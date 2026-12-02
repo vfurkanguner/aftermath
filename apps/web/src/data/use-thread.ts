@@ -43,7 +43,10 @@ interface Entry {
   live: number;
   dispose: (() => void) | null;
   readonly listeners: Set<() => void>;
-  /** When this view was first held (ms): an event written before it is history, not news. */
+  /**
+   * When this window first held the thread's view (ms), kept across evictions (`firstHeld`): an
+   * event written before it is history, not news.
+   */
   readonly heldSince: number;
 }
 
@@ -92,9 +95,21 @@ const markDirty = (entry: Entry): void => {
   if (fallback === null) fallback = setTimeout(flush, NOTIFY_MAX_DELAY_MS);
 };
 
+/**
+ * When each thread's view was first held in this window (ms). Outlives the view itself: an evicted
+ * view held again is not new to this window, so what its agent did meanwhile still counts as news.
+ * One number per thread ever opened.
+ */
+const firstHeld = new Map<string, number>();
+
 const entryFor = (threadId: string): Entry => {
   let entry = entries.get(threadId);
   if (entry === undefined) {
+    let heldSince = firstHeld.get(threadId);
+    if (heldSince === undefined) {
+      heldSince = Date.now();
+      firstHeld.set(threadId, heldSince);
+    }
     entry = {
       threadId,
       view: emptyThreadView,
@@ -102,7 +117,7 @@ const entryFor = (threadId: string): Entry => {
       live: 0,
       dispose: null,
       listeners: new Set(),
-      heldSince: Date.now(),
+      heldSince,
     };
     entries.set(threadId, entry);
   }

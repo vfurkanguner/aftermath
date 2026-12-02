@@ -2008,6 +2008,9 @@ test("side-tasks-auto-open-live", async () => {
 
   // Live: the next calls update the mounted view in place (the same element, no remount).
   await e.page.getByTestId("side-tasks").evaluate((el) => el.setAttribute("data-e2e-mark", "kept"));
+  // `todo-start` streams its text slowly (the list lands mid-turn): a send before it ends is ThreadBusy.
+  // Every later send is an `rpcTurn`, which waits for its own turn's end.
+  await expect(panel.getByTestId("turn-running")).toHaveCount(0, { timeout: TURN_MS });
   await rpcTurn(e.page, e.dataDir, a.id, "todo-step");
   await expect(e.page.getByTestId("side-tasks-count")).toHaveText("1 of 3 done", { timeout: UI_MS });
   expect(await taskRows(e.page)).toEqual(["completed:Read the config", "in_progress:Writing the parser", "pending:Run the tests"]);

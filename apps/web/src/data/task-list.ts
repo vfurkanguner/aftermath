@@ -82,13 +82,16 @@ const createdTaskId = (output: string | null): string | null => {
   } catch {
     // Not JSON: the CLI's own sentence.
   }
-  return /#([\w-]+)/.exec(output)?.[1] ?? null;
+  return /Task #([\w-]+)/.exec(output)?.[1] ?? null;
 };
 
-/** Whether a call writes the task list (opens the Tasks tab): a well-formed list or a new task. */
+/**
+ * Whether a call writes a task list worth opening the Tasks tab for: a well-formed list with at
+ * least one task (a deliberate `todos: []` clears, it opens nothing) or a new task.
+ */
 export const isTaskListWrite = (name: string, input: unknown): boolean =>
   name === TODO_WRITE_TOOL
-    ? parseTodos(input) !== null
+    ? (parseTodos(input)?.length ?? 0) > 0
     : name === TASK_CREATE_TOOL && text(record(input)?.["subject"]) !== null;
 
 interface Draft {

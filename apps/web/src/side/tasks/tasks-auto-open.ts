@@ -6,13 +6,14 @@ import { onThreadFold } from "@/data/use-thread";
 import { openBackgroundTab } from "../side-tabs-store";
 
 /*
- * The Tasks tab opens itself: the first time a thread's agent writes a task list (a well-formed
- * `TodoWrite` or a `TaskCreate`), the chat's column set gains a Tasks tab if it has none, in the
- * background (`openBackgroundTab`: never activated over another tab, the column never opened,
- * focus never moved). Driven by every batch folded into any thread's view (`onThreadFold`), not by
+ * The Tasks tab opens itself: the first time a thread's agent writes a task list (a `TodoWrite`
+ * with at least one task, or a `TaskCreate`), the chat's column set gains a Tasks tab if it has
+ * none, in the background (`openBackgroundTab`: never activated over another tab, the column never
+ * opened, focus never moved). Driven by every batch folded into any thread's view (`onThreadFold`), not by
  * a mounted chat: a hidden chat whose stream was released catches up when it streams again, and
- * that catch-up counts. History does not: a write counts when it happened after this window first
- * held the thread's view, or when its turn is still running (the app opened mid-run). Once per
+ * that catch-up counts, as does the replay of a view evicted meanwhile. History does not: a write
+ * counts when it happened after this window first held the thread's view (`heldSince`, kept
+ * across evictions), or when its turn is still running (the app opened mid-run). Once per
  * thread per app session, in renderer memory like the tab sets: a Tasks tab the owner closed stays
  * closed for the rest of the session.
  */
@@ -43,12 +44,19 @@ export const installTasksAutoOpen = (): (() => void) => {
     autoOpened.add(threadId);
     openBackgroundTab(threadId, "tasks");
   });
-  // A thread gone from the workspace (removed with its card or project) is forgotten.
+  // A thread gone from the workspace (removed with its card or project) is forgotten. Only one the
+  // previous snapshot listed: a brand-new thread may fold its first list before any snapshot
+  // names it, and forgetting it would let its next list open the tab again.
+  let listed = new Set<string>();
+  let last: unknown = null;
   const offWorkspace = onWorkspace((workspace) => {
-    if (autoOpened.size === 0) return;
+    // The store also emits for agents and errors: the same workspace object lists the same threads.
+    if (workspace === last) return;
+    last = workspace;
     const ids = new Set<string>();
     for (const entry of workspace.projects) for (const t of entry.threads) ids.add(t.id);
-    for (const id of autoOpened) if (!ids.has(id)) autoOpened.delete(id);
+    for (const id of autoOpened) if (listed.has(id) && !ids.has(id)) autoOpened.delete(id);
+    listed = ids;
   });
   return () => {
     offFold();
