@@ -63,7 +63,8 @@ const PERSON = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as cons
  * readable; read-only, never written): per signing identifier, `DenyMulticast` and whether the
  * user decided (`MulticastPreferenceSet`). An entry for a bundle appears when macOS first meets
  * its local-network use (the prompt); the app (`local.aftermath.desktop`) and its helper (the
- * server's process) each have one.
+ * server's process) each have one. The test reads them only to fail on a new one (a prompt during
+ * the run) and to record them; they do not decide whether the advert is judged.
  */
 const NETWORK_EXTENSION_PREFS = "/Library/Preferences/com.apple.networkextension.plist";
 const APP_SIGNING_IDS = ["local.aftermath.desktop", "local.aftermath.desktop.helper"] as const;
@@ -201,8 +202,7 @@ test("remote-packaged", async () => {
 
   // 2. The probe on a scratch HOME; its first server is replaced by one that loads the shim.
   browser = await captureBrowser();
-  // The probe's own listed test type (an advert of an unlisted type is refused by NSBonjourServices
-  // once Local Network is allowed). One fixed type, not a per-run one: the probe is built once, and
+  // The probe's own listed test type, so the run matches the shipped NSBonjourServices shape. One fixed type, not a per-run one: the probe is built once, and
   // runs are serialised by the E2E lock; no other advert of it may be on the LAN when the run starts.
   const runType = PROBE_BONJOUR_TYPE;
   // Remote final wave (Task 13 minor): an advert a crashed earlier run left behind (its dns-sd and
@@ -274,12 +274,10 @@ test("remote-packaged", async () => {
   expect(advert!.used as string[]).toContain(runType);
   expect(advert!.used as string[]).not.toContain(PRODUCTION_TYPE);
   // The redirected advert runs (macOS's dns-sd, the probe's listed test type); nothing of A's runs
-  // with the production type. Whether a `dns-sd -B` browser sees it is macOS's Local Network
-  // decision for the app and its helper (fix round 1, I3, measured: with `DenyMulticast` and no
-  // user decision, even an advert spawned from the probe's MAIN process with a listed type stays
-  // unseen). One attempt per run, never a retry loop:
-  // - the owner allowed Local Network for Aftermath (both bundles, `DenyMulticast` false): asserted;
-  // - otherwise: recorded with the decision, a test annotation, and the spec's owner check.
+  // with the production type. A `dns-sd -B` browser must see it, whatever macOS's Local Network
+  // entries for the app and its helper say: the advert goes through mDNSResponder's socket, and
+  // `DenyMulticast` with no user decision did not hide it (advert investigation 2026-12-02,
+  // measured; the "unseen" of Task 13 I3 was the browse parser dropping lines before 10:00).
   // A NEW entry for either bundle during this run means macOS prompted the owner: that fails.
   const advertProcesses = dnsSdProcessesFor(runType).filter((l) => l.includes(" -R ") && l.includes(`id=${host.hostId}`));
   expect(advertProcesses.length, "A's dns-sd -R runs with the probe's test type").toBeGreaterThan(0);
@@ -287,15 +285,7 @@ test("remote-packaged", async () => {
   const localNetworkAfter = localNetworkDecisions();
   const promptedNow = localNetworkAfter.filter((d) => d.present && !localNetworkBefore.find((x) => x.id === d.id)?.present).map((d) => d.id);
   expect(promptedNow, "macOS met Aftermath's local-network use for the first time in this run (a prompt on the owner's screen)").toEqual([]);
-  const allowed = localNetworkAfter.every((d) => d.present && d.denyMulticast === false);
-  if (allowed) {
-    expect(found, "the packaged advert is visible to dns-sd -B (Local Network allowed for Aftermath)").not.toBeNull();
-  } else {
-    test.info().annotations.push({
-      type: "owner-check",
-      description: `packaged advert publication not judged: Local Network for Aftermath is ${JSON.stringify(localNetworkAfter)} (browse saw it: ${found !== null}); see the spec's owner checks`,
-    });
-  }
+  expect(found, `the packaged advert is visible to dns-sd -B (Local Network entries: ${JSON.stringify(localNetworkAfter)})`).not.toBeNull();
   const tree = descendantsOf(serverPid, psAll());
   expect(tree.filter((p) => p.command.includes(PRODUCTION_TYPE))).toEqual([]);
 
@@ -349,6 +339,6 @@ test("remote-packaged", async () => {
     advertProcesses: advertProcesses.length,
     browseSawAdvert: found !== null,
     discoveredAfterMs: found?.afterMs ?? null,
-    localNetwork: { before: localNetworkBefore, after: localNetworkAfter, promptedNow, allowed, advertJudged: allowed },
+    localNetwork: { before: localNetworkBefore, after: localNetworkAfter, promptedNow },
   });
 });
