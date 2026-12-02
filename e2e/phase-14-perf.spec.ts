@@ -925,8 +925,18 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
     if (wait > 0) await sleep(wait);
   }
   await sampling;
+  // Reference (informational): the same server's idle CPU with remote access turned off, so a miss
+  // says whether remote access is what costs it.
+  ok(await rawRpc(r.a.page, "SetRemoteAccess", { on: false }), "SetRemoteAccess off");
+  await sleep(IDLE_SETTLE_MS);
+  const off0 = cpuSecondsOf(serverPid);
+  const offAt = Date.now();
+  await sleep(IDLE_WINDOW_MS);
+  const off1 = cpuSecondsOf(serverPid);
+  const hostCpuPctRemoteOff = off0 === null || off1 === null ? null : ((off1 - off0) * MS_PER_SECOND * PERCENT) / (Date.now() - offAt);
   const metrics = {
     hostCpuPct,
+    hostCpuPctRemoteOff,
     mdnsSendsOverSchedule,
     nonceSetMax: Math.max(...sizes.map((s) => s.size)),
     requestsPer60sMax: Math.max(...sizes.map((s) => s.window)),
