@@ -560,7 +560,9 @@ test("device-input-mapping", async () => {
   test.setTimeout(TEST_MS);
   // Review Focus 5: taps land where clicked in portrait and after rotating, at two panel widths
   // that are not the device's aspect (the column's default, and maximised).
-  await expect(tabRoot()).toHaveAttribute("data-state", "live");
+  // Live on its own, not only after device-tab-ios: `--failed` reruns this test without the test
+  // before it when that one passed (full run 3's rerun found no Device tab at all).
+  await liveIn(CHAT_ONE);
   simctl("openurl", SIM().udid, pages!.url("/grid"));
   const results: { orientation: string; width: string; cell: string; tapped: string; at: { x: number; y: number }; page: { w: number; h: number } }[] = [];
   const layouts: Record<string, Record<string, { x: number; y: number } | null>> = {};
