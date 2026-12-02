@@ -95,6 +95,11 @@ const STREAM_FIXTURE = "stream-perf";
 const TURN_MS = 120_000;
 /** Idle: windows of host CPU and advert behaviour, after remote access settled. */
 const IDLE_SETTLE_MS = 10_000;
+/**
+ * The host goes quiet after the rig's sign-ins, pairing and B's quit: measured 20 s windows read
+ * 1.3 % (10-30 s after), then 0.65 % flat. The idle window starts after this.
+ */
+const IDLE_AFTER_SETUP_MS = 30_000;
 const IDLE_WINDOW_MS = 30_000;
 const SAMPLE_EVERY_MS = 1_000;
 const PERCENT = 100;
@@ -867,7 +872,7 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
   // No clients: B quits (its device stays paired; this process signs as it for the nonce run).
   await r.b.app.close();
   live = live.filter((i) => i !== r.b);
-  await sleep(IDLE_SETTLE_MS);
+  await sleep(IDLE_AFTER_SETUP_MS);
   const serverPid = await appServerPid(r.a.page);
   const advertPids = () => [...guardPidsFor(r.type), ...dnsSdProcessesFor(r.type).map((l) => Number(l.trim().split(/\s+/)[0]))];
   const advertBefore = new Set(advertPids());
