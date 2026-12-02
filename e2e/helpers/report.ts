@@ -33,7 +33,15 @@ export type TestRecord = {
    * evidence that the skip came before any spawn.
    */
   pendingDependencies?: string[];
+  /**
+   * The test's `owner-check` annotations: something the test could not judge on this machine and
+   * left to the owner (the spec's owner checks). `run.mjs` lists them in the run summary.
+   */
+  ownerChecks?: string[];
 };
+
+/** The annotation type of a check left to the owner (listed in the run summary). */
+export const OWNER_CHECK = "owner-check";
 
 /** The annotation type of a skip that waits on another phase's task. */
 export const PENDING_DEPENDENCY = "pending-dependency";
@@ -75,17 +83,20 @@ export function readBudgetsFile(): Record<string, unknown> {
   return JSON.parse(readFileSync(BUDGETS_FILE, "utf8")) as Record<string, unknown>;
 }
 
-/** The running test's `pending-dependency` descriptions; empty outside a test. */
-function pendingDependenciesOfCurrentTest(): string[] {
+/** The running test's annotations of `type` (their descriptions); empty outside a test. */
+function annotationsOfCurrentTest(type: string): string[] {
   try {
     return playwrightTest
       .info()
-      .annotations.filter((a) => a.type === PENDING_DEPENDENCY && typeof a.description === "string")
+      .annotations.filter((a) => a.type === type && typeof a.description === "string")
       .map((a) => a.description!);
   } catch {
     return [];
   }
 }
+
+/** The running test's `pending-dependency` descriptions; empty outside a test. */
+const pendingDependenciesOfCurrentTest = (): string[] => annotationsOfCurrentTest(PENDING_DEPENDENCY);
 
 /** The fill of a masked region in a screenshot: the dark surface token, so PNGs stay dark. */
 const SCREENSHOT_MASK_COLOR = "#232323";
@@ -199,6 +210,8 @@ export function createReporter(phase: string) {
     };
     const pending = pendingDependenciesOfCurrentTest();
     if (pending.length > 0) rec.pendingDependencies = pending;
+    const ownerChecks = annotationsOfCurrentTest(OWNER_CHECK);
+    if (ownerChecks.length > 0) rec.ownerChecks = ownerChecks;
     // One line per append: parallel workers append to the same file (O_APPEND keeps lines whole).
     appendFileSync(recordsFile, JSON.stringify({ ...rec, ...orderOfCurrentTest() }) + "\n");
   }

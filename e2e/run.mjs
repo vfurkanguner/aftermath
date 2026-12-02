@@ -352,6 +352,27 @@ function failedTests() {
   return out;
 }
 
+/**
+ * Remote final wave (Task 13 minor): checks a test left to the owner (`owner-check` annotations,
+ * carried in each record's `ownerChecks`), so a run that passed says what it could not judge.
+ */
+function ownerChecks() {
+  if (!existsSync(TEST_RESULTS)) return [];
+  const out = [];
+  for (const f of readdirSync(TEST_RESULTS).filter((n) => n.endsWith("-records.jsonl"))) {
+    const phase = f.slice(0, -"-records.jsonl".length);
+    for (const line of readFileSync(join(TEST_RESULTS, f), "utf8").split("\n").filter(Boolean)) {
+      try {
+        const r = JSON.parse(line);
+        for (const d of Array.isArray(r.ownerChecks) ? r.ownerChecks : []) if (typeof d === "string") out.push(`${phase}/${r.test}: ${d}`);
+      } catch {
+        // a torn line is not a test result
+      }
+    }
+  }
+  return out;
+}
+
 console.log("\n=== lanes ===");
 for (const lane of LANES) {
   const l = lanes[lane];
@@ -360,6 +381,11 @@ for (const lane of LANES) {
   else console.log(`${lane}: ${l.status}, ${minutes(l.wallMs)} min wall clock`);
 }
 if (loadGateWaitMs !== null) console.log(`load gate before the perf lane: ${minutes(loadGateWaitMs)} min`);
+const owed = ownerChecks();
+if (owed.length > 0) {
+  console.log("\n=== owner checks (not judged by this run) ===");
+  for (const line of owed) console.log(`OWNER-CHECK ${line}`);
+}
 const failures = failedTests();
 if (failures.length > 0 || exitCode !== 0) {
   for (const f of failures) console.error(`FAILED ${f}`);
