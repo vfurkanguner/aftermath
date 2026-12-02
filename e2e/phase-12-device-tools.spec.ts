@@ -111,9 +111,9 @@ const QUIET_MS = 2_000;
 const REST_MS = 120_000;
 /** A tab that reads nothing for this long while the screen changes falls far behind. */
 const STALL_MS = 15_000;
-/** A swipe up, as shares of the screen's height, and its pacing. */
-const SWIPE_FROM = 0.8;
-const SWIPE_TO = 0.3;
+/** A swipe up over the empty workspace (never from an icon: that drags it), as shares of the screen's height, and its pacing. */
+const SWIPE_FROM = 0.5;
+const SWIPE_TO = 0.1;
 const SWIPE_STEP = 0.1;
 const SWIPE_STEP_MS = 16;
 /** A launcher animation (drawer, Home) ends within this. */
