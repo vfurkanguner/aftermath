@@ -17,6 +17,15 @@ const PERF = "perf";
 /** Measured on the 10-core M4 (see the e2e-lanes report). `AFTERMATH_E2E_WORKERS` overrides it for a measurement. */
 const FUNCTIONAL_WORKERS = 4;
 
+/**
+ * Telemetry switches the caller's shell may carry (an owner who keeps `E2E_TELEMETRY_DISABLED=1`
+ * exported, say). The suite never inherits them: an app launched from a runner that has one would
+ * pass it to every child, so a test proving that Aftermath's own spawn turns telemetry off
+ * (`test-run-telemetry-off`) would prove nothing. Dropped here, before any worker or app starts.
+ */
+const CALLER_TELEMETRY_ENV = ["E2E_TELEMETRY_DISABLED", "DO_NOT_TRACK"] as const;
+for (const name of CALLER_TELEMETRY_ENV) delete process.env[name];
+
 const lane = process.env[LANE_ENV];
 if (lane !== undefined && lane !== FUNCTIONAL && lane !== PERF) {
   throw new Error(`${LANE_ENV} must be "${FUNCTIONAL}" or "${PERF}", got "${lane}"`);
