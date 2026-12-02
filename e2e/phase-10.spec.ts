@@ -1592,10 +1592,19 @@ test("turn-rail-keyboard", async () => {
   // Backward from the composer: Shift+Tab walks the rendered turns' controls (bottom up), then the
   // scroller, then reaches the rail once, on the tick that is active when it arrives.
   await settleAtBottom();
+  // Focusing a turn's control scrolls the conversation at once, but the active turn moves only when
+  // that scroll's event is dispatched, in the next frame (the virtualizer's range, published in its
+  // commit). Pressed with no frame in between, as a loaded run does, the presses outran the rail:
+  // focus reached it on the previous turn's tick, and the active tick moved on under it a frame
+  // later (expected 0, received 1). A person's key presses always have frames between them, so each
+  // press waits for two: the first dispatches the scroll and its commit, the second takes in the
+  // ResizeObserver re-measure of the turns that scroll mounted.
+  const afterFrames = (): Promise<void> => e.page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   let back: string | null = null;
   let presses = 0;
   for (; presses < BACKWARD_TAB_LIMIT && back === null; presses++) {
     await e.page.keyboard.press("Shift+Tab");
+    await afterFrames();
     back = await focusedTick();
   }
   expect(back, `Shift+Tab from the composer never reached the rail (${await railFacts()})`).not.toBeNull();
