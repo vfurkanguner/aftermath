@@ -98,6 +98,13 @@ const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
  */
 const IMAGE_PICTURES_UNSENT = 1;
 /**
+ * The newest skipped picture is held, never lost: the emulator sends a picture only when the
+ * screen changes, so one skipped as the screen came to rest would leave the tab on an older
+ * screen until the next change (full run 6: a wallpaper drawn after boot never reached the tab).
+ * While one is held, the backlog is looked at this often and the picture sent once it fits.
+ */
+const HELD_PICTURE_RECHECK_MS = 50;
+/**
  * Task 5: zlib level 1 for the raw pictures (on the threadpool, one at a time). Measured: a 4.2 MB
  * solid picture -> 18 KB in 1.4 ms, a 1.1 MB settings screen -> 72 KB in 1.1 ms; raw, the
  * socket's ~190 MB/s held the drawn rate under 30/s.
@@ -990,6 +997,26 @@ export class DeviceManager {
     } else if (session.android !== null) {
       let pending: { image: Buffer; width: number; height: number; ts: number } | null = null;
       let deflating = false;
+      /** The newest picture skipped for the backlog, sent once the socket has room (or replaced). */
+      let held: Uint8Array | null = null;
+      let recheck: ReturnType<typeof setTimeout> | null = null;
+      const fits = (message: Uint8Array): boolean => sub.sink.backlog() < IMAGE_PICTURES_UNSENT * message.byteLength;
+      const send = (message: Uint8Array): void => {
+        this.reportDropped(sub);
+        sub.sink.push(message);
+      };
+      const sendHeld = (): void => {
+        recheck = null;
+        if (held === null || session.subscriber !== sub) {
+          held = null;
+          return;
+        }
+        if (fits(held)) {
+          const message = held;
+          held = null;
+          send(message);
+        } else recheck = setTimeout(sendHeld, HELD_PICTURE_RECHECK_MS).unref();
+      };
       const deflateNext = (): void => {
         const next = pending;
         pending = null;
@@ -998,11 +1025,17 @@ export class DeviceManager {
         deflateRaw(next.image, { level: IMAGE_DEFLATE_LEVEL }, (error, packed) => {
           deflating = false;
           if (session.subscriber === sub && error === null) {
+            const message = imageMessage(packed, next.width, next.height, next.ts);
             // A socket that is behind skips pictures (each one stands alone): at most one unsent.
-            if (sub.sink.backlog() >= IMAGE_PICTURES_UNSENT * packed.length) sub.dropped += 1;
+            // The newest skipped one is held, replacing (and so skipping) any held before it.
+            if (held !== null) {
+              held = null;
+              sub.dropped += 1;
+            }
+            if (fits(message)) send(message);
             else {
-              this.reportDropped(sub);
-              sub.sink.push(imageMessage(packed, next.width, next.height, next.ts));
+              held = message;
+              if (recheck === null) recheck = setTimeout(sendHeld, HELD_PICTURE_RECHECK_MS).unref();
             }
           }
           deflateNext();
