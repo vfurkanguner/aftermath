@@ -1,14 +1,30 @@
 import { CheckIcon } from "lucide-react";
+import type { KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { THEMES, setTheme, useTheme } from "./theme";
 
-/** Appearance: the colour theme, a radio group of swatch cards. Applies at once, kept per profile. */
+/** Arrow keys move the choice (and focus) to the previous or next theme, wrapping. */
+const STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+/**
+ * Appearance: the colour theme, a radio group of swatch cards. Applies at once, kept per profile.
+ * One tab stop (the checked card); the arrow keys move the choice, as a native radio group does.
+ */
 export function AppearanceSection() {
   const theme = useTheme();
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = STEP[e.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    const at = THEMES.findIndex((t) => t.id === theme);
+    const next = THEMES[(at + step + THEMES.length) % THEMES.length]!;
+    setTheme(next.id);
+    e.currentTarget.querySelector<HTMLElement>(`[data-theme-id="${next.id}"]`)?.focus();
+  };
   return (
     <section data-testid="settings-appearance" aria-label="Appearance" className="flex flex-col gap-3">
       <h3 className="text-[13px] font-medium text-text">Appearance</h3>
-      <div role="radiogroup" aria-label="Theme" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {THEMES.map((t) => {
           const checked = t.id === theme;
           return (
@@ -17,6 +33,8 @@ export function AppearanceSection() {
               type="button"
               role="radio"
               aria-checked={checked}
+              tabIndex={checked ? 0 : -1}
+              data-theme-id={t.id}
               data-testid={`theme-option-${t.id}`}
               onClick={() => setTheme(t.id)}
               className={cn(

@@ -124,6 +124,19 @@ test("appearance-themes", async () => {
     seen[theme.id] = await bodyBg(page);
     await screenshot(page, t, theme.id);
   }
+  // Keyboard, as a radio group: one tab stop (the checked card), arrows move the choice and wrap.
+  await expect(section.locator('[role="radio"][tabindex="0"]')).toHaveCount(1);
+  await expect(section.getByTestId("theme-option-ember")).toHaveAttribute("tabindex", "0");
+  await section.getByTestId("theme-option-ember").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("forest");
+  await expect(section.getByTestId("theme-option-forest")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("graphite");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("ember");
+  await expect(section.getByTestId("theme-option-ember")).toBeFocused();
   // Ember was picked last: a relaunch on the same profile opens in it.
   await first.app.close();
   const again = await launch(dataDir);
