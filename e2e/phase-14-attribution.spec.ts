@@ -271,9 +271,12 @@ test("attribution-chat-and-approvals", async () => {
   const events = c.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
   const isType = (type: string) => (e: unknown) => (e as { body?: { type?: string } }).body?.type === type;
   const isAsk = isType("approval-request");
-  /** B asks for a tool; C answers with `decision` once the request shows. */
+  /**
+   * C asks for a tool; C answers with `decision` once the request shows. Device final wave I1 (owner
+   * ruling 2026-12-02): an owner's turn's asks are the owner's alone, so C answers its own turn's.
+   */
   const askAndAnswer = async (decision: "approve" | "deny", nth: number): Promise<{ turnId: string; requestId: string }> => {
-    const { turnId } = ok<{ turnId: string }>(await b.call("SendMessage", { threadId: thread.id, text: "tools please" }), "B SendMessage");
+    const { turnId } = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: "tools please" }), "C SendMessage");
     const asked = (await events.waitFor((v) => v.filter(isAsk).length >= nth)).filter(isAsk);
     const requestId = (asked[nth - 1] as { body: { requestId: string } }).body.requestId;
     ok(await c.call("RespondToApproval", { threadId: thread.id, requestId, decision }), `C ${decision}`);
@@ -281,7 +284,7 @@ test("attribution-chat-and-approvals", async () => {
     return { turnId, requestId };
   };
 
-  // B's message, approved by C; B's second, denied by C.
+  // C's message, approved by C; C's second, denied by C.
   const approved = await askAndAnswer("approve", 1);
   const denied = await askAndAnswer("deny", 2);
   // The live stream carried the actor too (a client renders it from what it receives).
@@ -303,7 +306,8 @@ test("attribution-chat-and-approvals", async () => {
 
   const rows = messageRows(r, thread.id);
   const row = (turnId: string, type: string) => rows.find((m) => m.turnId === turnId && m.type === type);
-  expect(row(approved.turnId, "user-message")!.actor).toEqual(owner);
+  expect(row(approved.turnId, "user-message")!.actor).toEqual(ayse);
+  expect(row(stoppedTurn, "user-message")!.actor).toEqual(owner);
   expect(row(approved.turnId, "approval-resolved")!.actor).toEqual(ayse);
   expect(row(denied.turnId, "approval-resolved")!.body.decision).toBe("deny");
   expect(row(denied.turnId, "approval-resolved")!.actor).toEqual(ayse);
@@ -317,7 +321,8 @@ test("attribution-chat-and-approvals", async () => {
 
   // A's chat shows each line on the right item, and none under its own message.
   const panel = await openThreadById(r.a.page, thread.id);
-  await expect(turnOf(panel, approved.turnId).getByTestId("message-actor")).toHaveText(byRemote(owner.name), { timeout: UI_MS });
+  await expect(turnOf(panel, approved.turnId).getByTestId("message-actor")).toHaveText(byRemote(ayse.name), { timeout: UI_MS });
+  await expect(turnOf(panel, stoppedTurn).getByTestId("message-actor")).toHaveText(byRemote(owner.name), { timeout: UI_MS });
   const approvedCard = turnOf(panel, approved.turnId).getByTestId("approval-card");
   await expect(approvedCard.getByTestId("approval-decision")).toContainText(COPY_APPROVED);
   await expect(approvedCard.getByTestId("approval-actor")).toHaveText(byRemote(ayse.name));
@@ -337,7 +342,7 @@ test("attribution-chat-and-approvals", async () => {
     localMessageActor: row(localTurn, "user-message")!.actor,
     liveResolvedActor: resolvedLive.actor ?? null,
     forgedActor: { sent: { accountId: r.bDevice.accountId, name: FORGED_NAME }, answer: forged.ok ? "accepted, ignored" : forged.tag },
-    shown: { message: byRemote(owner.name), approved: byRemote(ayse.name), denied: `${COPY_DENIED} ${byRemote(ayse.name)}`, stop: byRemote(ayse.name) },
+    shown: { message: byRemote(ayse.name), ownerMessage: byRemote(owner.name), approved: byRemote(ayse.name), denied: `${COPY_DENIED} ${byRemote(ayse.name)}`, stop: byRemote(ayse.name) },
   });
 });
 
