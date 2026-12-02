@@ -25,12 +25,12 @@
 // record is the proof that the packaged build asks for `0.0.0.0` and `_aftermath._tcp`. No
 // Google: A's owner and B's account are passkeys on the capture browser's virtual authenticator.
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { dnsSdProcessesFor, firstInstance, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { dnsSdProcessesFor, firstInstance, macNames, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { PROBE_BONJOUR_TYPE } from "./helpers/probe";
 import { type Launched, launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
 import { descendantsOf, psAll } from "./helpers/packaged";
@@ -57,6 +57,22 @@ const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const OWNER = { name: "Packaged Owner", email: "owner-packaged@e2e.aftermath.test" } as const;
 const PERSON = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as const;
+
+/**
+ * macOS's Local Network decisions (`/Library/Preferences/com.apple.networkextension.plist`, world
+ * readable): the signing identifiers it holds that name the app (`local.aftermath…`). An entry
+ * appears when macOS asks the user (a prompt) for that bundle; read-only, never written.
+ */
+const NETWORK_EXTENSION_PREFS = "/Library/Preferences/com.apple.networkextension.plist";
+const APP_SIGNING_PREFIX = "local.aftermath";
+const localNetworkEntries = (): string[] => {
+  try {
+    const text = execFileSync("/usr/bin/plutil", ["-p", NETWORK_EXTENSION_PREFS], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    return [...text.matchAll(/"(local\.aftermath[^"]*)"/g)].map((m) => m[1]!).filter((s) => s.startsWith(APP_SIGNING_PREFIX));
+  } catch {
+    return [];
+  }
+};
 
 type ShimRecord = { kind: string; asked?: unknown; used?: unknown; command?: string; port?: number | null; pid?: number };
 
@@ -137,7 +153,12 @@ test("remote-packaged", async () => {
 
   // 2. The probe on a scratch HOME; its first server is replaced by one that loads the shim.
   browser = await captureBrowser();
-  const runType = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
+  // The probe's own listed test type (I3: macOS publishes only types the bundle's NSBonjourServices
+  // lists). One fixed type, not a per-run one: the probe is built once, and runs are serialised
+  // by the E2E lock; no other advert of it may be on the LAN when the run starts.
+  const runType = PROBE_BONJOUR_TYPE;
+  expect(await presentAfter(runType, DISCOVERY_MS), `no advert of ${runType} before the run`).toEqual([]);
+  const localNetworkBefore = localNetworkEntries();
   const { root, home } = makeTempHome();
   probeRoot = root;
   const recordFile = join(root, "probe-remote.jsonl");
@@ -201,13 +222,14 @@ test("remote-packaged", async () => {
   expect(asked.filter((x) => /^(v|id)=/.test(x)).sort()).toEqual([`id=${host.hostId}`, "v=1"]);
   expect(advert!.used as string[]).toContain(runType);
   expect(advert!.used as string[]).not.toContain(PRODUCTION_TYPE);
-  // The redirected advert runs (macOS's dns-sd, this run's type); nothing of A's runs with the
-  // production type. Whether mDNSResponder publishes it is macOS's Local Network permission for the
-  // probe's bundle (never granted on this Mac, and never asked for by the harness): a `dns-sd -B`
-  // lookup is recorded, not judged. The dev target's listener tests prove the advert's visibility.
+  // The redirected advert runs (macOS's dns-sd, the probe's listed test type), and a `dns-sd -B`
+  // browser sees it; nothing of A's runs with the production type. One attempt per run: a miss is
+  // reported with whether macOS recorded a Local Network decision for the probe (a prompt).
   const advertProcesses = dnsSdProcessesFor(runType).filter((l) => l.includes(" -R ") && l.includes(`id=${host.hostId}`));
-  expect(advertProcesses.length, "A's dns-sd -R runs with this run's type").toBeGreaterThan(0);
+  expect(advertProcesses.length, "A's dns-sd -R runs with the probe's test type").toBeGreaterThan(0);
   const found = await firstInstance(runType, DISCOVERY_MS);
+  const localNetworkAdded = localNetworkEntries().filter((e) => !localNetworkBefore.includes(e));
+  expect(found, `the packaged advert is visible to dns-sd -B (Local Network entries added for the probe: ${JSON.stringify(localNetworkAdded)})`).not.toBeNull();
   const tree = descendantsOf(serverPid, psAll());
   expect(tree.filter((p) => p.command.includes(PRODUCTION_TYPE))).toEqual([]);
 
@@ -260,5 +282,7 @@ test("remote-packaged", async () => {
     proxiedGetAppInfo: info.ok,
     advertProcesses: advertProcesses.length,
     browseSawAdvert: found !== null,
+    discoveredAfterMs: found?.afterMs ?? null,
+    localNetworkEntriesAdded: localNetworkAdded,
   });
 });

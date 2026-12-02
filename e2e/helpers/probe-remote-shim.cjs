@@ -32,7 +32,8 @@ const nodeModule = require("node:module");
 const PRODUCTION_TYPE = "_aftermath._tcp";
 const PRODUCTION_BIND = "0.0.0.0";
 const LOOPBACK = "127.0.0.1";
-const E2E_TYPE = /^_aftermath-e2e-[0-9a-f]{6,32}\._tcp$/;
+/** A per-run type, or the probe's own listed one (`helpers/probe.ts` `PROBE_BONJOUR_TYPE`). */
+const E2E_TYPE = /^_aftermath-e2e-(probe|[0-9a-f]{6,32})\._tcp$/;
 
 const recordFile = process.env.PROBE_REMOTE_RECORD ?? "";
 const runType = process.env.PROBE_REMOTE_TYPE ?? "";

@@ -28,8 +28,15 @@ const UNPACKED_SUFFIX = ".unpacked";
 const INTEGRITY_KEY = ":ElectronAsarIntegrity:Resources/app.asar:hash";
 /** Info.plist key making the probe an accessory (no Dock tile, never activated) from launch. */
 export const UI_ELEMENT_KEY = "LSUIElement";
-/** Bumped whenever the probe's build changes in a way its inputs do not show (3: LSUIElement). */
-const PROBE_LAYOUT = 3;
+/**
+ * Remote access Task 13 (fix round 1, I3): the probe's Info.plist also lists this Bonjour type
+ * after the shipped `_aftermath._tcp`, so `remote-packaged` can redirect the packaged advert to a
+ * test-only type that macOS still lets the bundle publish (`NSBonjourServices`).
+ */
+export const BONJOUR_SERVICES_KEY = "NSBonjourServices";
+export const PROBE_BONJOUR_TYPE = "_aftermath-e2e-probe._tcp";
+/** Bumped whenever the probe's build changes in a way its inputs do not show (3: LSUIElement; 4: the e2e Bonjour type). */
+const PROBE_LAYOUT = 4;
 /** What the probe's asar adds (probe-only test instrumentation; the shipped app never has them). */
 export { PROBE_BOOTSTRAP_SOURCE };
 export const PROBE_BOOTSTRAP_NAME = "aftermath-probe-bootstrap.cjs";
@@ -148,8 +155,10 @@ function repackWithBootstrap(shippedAsar: string, probePath: string, scratch: st
  * 3. `LSUIElement = true` in Info.plist: the probe is an accessory app from the moment it launches,
  *    so no Dock tile can flash before any JavaScript runs (the hider's activation policy comes too
  *    late for that; the hiding proof's LaunchServices sampling caught such a flash).
- * Info.plist therefore differs from the shipped one in exactly `ElectronAsarIntegrity` and
- * `LSUIElement` (codesign-and-fuses checks that). Every shipped file is byte-identical inside the probe's asar. Reused only when built from the
+ * 4. `NSBonjourServices` gains `PROBE_BONJOUR_TYPE` after the shipped type (remote access Task 13):
+ *    the packaged remote test advertises that test-only type, never the shipped one.
+ * Info.plist therefore differs from the shipped one in exactly `ElectronAsarIntegrity`,
+ * `LSUIElement` and the appended Bonjour type (codesign-and-fuses checks that). Every shipped file is byte-identical inside the probe's asar. Reused only when built from the
  * same shipped asar and the same bootstrap and hider. Returns the probe's path.
  */
 export async function ensureProbe(appPath: string = APP_PATH, probePath: string = PROBE_APP): Promise<string> {
@@ -194,6 +203,8 @@ export async function ensureProbe(appPath: string = APP_PATH, probePath: string 
     });
     // No Dock tile from the very first moment of the launch (before any JavaScript).
     execFileSync(PLIST_BUDDY, ["-c", `Add :${UI_ELEMENT_KEY} bool true`, join(probePath, INFO_PLIST_REL)], { stdio: "ignore" });
+    // A test-only Bonjour type beside the shipped one (remote-packaged advertises it, never the shipped type).
+    execFileSync(PLIST_BUDDY, ["-c", `Add :${BONJOUR_SERVICES_KEY}: string ${PROBE_BONJOUR_TYPE}`, join(probePath, INFO_PLIST_REL)], { stdio: "ignore" });
 
     flipInspectFuse(probePath);
     // The flip rewrote the framework's binary: sign it again, then the bundle that seals it

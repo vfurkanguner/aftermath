@@ -62,7 +62,7 @@ import {
   type PsRow,
 } from "./helpers/packaged";
 import { rawRpc } from "./helpers/observe";
-import { asarHeaderHash, PROBE_BOOTSTRAP_NAME, PROBE_BOOTSTRAP_SOURCE, PROBE_HIDER_NAME, UI_ELEMENT_KEY } from "./helpers/probe";
+import { asarHeaderHash, BONJOUR_SERVICES_KEY, PROBE_BONJOUR_TYPE, PROBE_BOOTSTRAP_NAME, PROBE_BOOTSTRAP_SOURCE, PROBE_HIDER_NAME, UI_ELEMENT_KEY } from "./helpers/probe";
 import { appServerPid, openCdp, startFrameProbe, stopFrameProbe, type FrameReport } from "./helpers/perf";
 import { addProject, FIXTURES_DIR, makeGitRepo, realPath, repoName } from "./helpers/project";
 import { artifactDirOf, createReporter, PERF_TAG } from "./helpers/report";
@@ -617,9 +617,13 @@ test("codesign-and-fuses", async () => {
   const probeIntegrity = plistIntegrityHash(PROBE_APP);
   expect(probeIntegrity).toBe(asarHeaderHash(probeAsar));
   expect(plistIntegrityHash(APP_PATH)).toBe(asarHeaderHash(SHIPPED_ASAR));
-  // Info.plist: only the integrity hash and the probe's LSUIElement (no Dock tile from launch) may differ.
+  // Info.plist: only the integrity hash, the probe's LSUIElement (no Dock tile from launch) and the
+  // test-only Bonjour type appended to NSBonjourServices (remote access Task 13) may differ.
   const plistDiff = infoPlistDiff(APP_PATH, PROBE_APP);
-  expect(plistDiff).toEqual(["ElectronAsarIntegrity", UI_ELEMENT_KEY].sort());
+  expect(plistDiff).toEqual(["ElectronAsarIntegrity", UI_ELEMENT_KEY, BONJOUR_SERVICES_KEY].sort());
+  const bonjourOf = (app: string): unknown =>
+    JSON.parse(execFileSync("/usr/bin/plutil", ["-extract", BONJOUR_SERVICES_KEY, "json", "-o", "-", join(app, "Contents/Info.plist")], { encoding: "utf8" }));
+  expect(bonjourOf(PROBE_APP)).toEqual([...(bonjourOf(APP_PATH) as string[]), PROBE_BONJOUR_TYPE]);
   const probeUiElement = execFileSync("/usr/libexec/PlistBuddy", ["-c", `Print :${UI_ELEMENT_KEY}`, join(PROBE_APP, "Contents/Info.plist")], {
     encoding: "utf8",
   }).trim();
