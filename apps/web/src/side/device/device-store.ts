@@ -56,6 +56,8 @@ export type UnavailableReason =
   | "sdk-missing"
   | "busy"
   | "server-stopping"
+  /** Final wave I6: a person (a paired non-owner) never boots a device. */
+  | "owner-only"
   | "disconnected"
   /**
    * Remote access, Task 12 fix round 1 (M8): in a host's window a person opened a device from a chat
@@ -110,6 +112,7 @@ const UNAVAILABLE: ReadonlySet<string> = new Set<UnavailableReason>([
   "sdk-missing",
   "busy",
   "server-stopping",
+  "owner-only",
 ]);
 
 const closeSession = (deviceSessionId: string): void => {

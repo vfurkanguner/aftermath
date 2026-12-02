@@ -43,6 +43,7 @@ const UNAVAILABLE_COPY: Record<UnavailableReason, string> = {
   "sdk-missing": "The Android SDK wasn't found",
   busy: "The device is starting or stopping. Try again in a moment.",
   "server-stopping": "Aftermath is quitting",
+  "owner-only": "Only the owner can start this device. Ask them to open it in this chat.",
   disconnected: "Lost the connection to Aftermath",
   "no-chat": "Open a device from a saved chat in a project you can use",
   error: "Couldn't open the device",

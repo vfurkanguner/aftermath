@@ -446,6 +446,10 @@ export class DeviceManager {
         ...(existing.takenBy === undefined ? {} : { actor: existing.takenBy }),
       });
     }
+    // Final wave I6 (owner ruling 2026-12-02): a person never boots a device (an owner's AVD, a
+    // simulator of the private set). Only a session already running opens for them: their own
+    // (above), or another chat's through the attributed take-over (`DeviceInUse` above).
+    if (person) throw new DeviceUnavailable({ reason: "owner-only" });
     const booting: Booting = { chatKey, abort: new AbortController(), by };
     this.booting.set(key, booting);
     let session: Session;

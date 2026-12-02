@@ -192,6 +192,11 @@ export class DeviceUnavailable extends Schema.TaggedError<DeviceUnavailable>()("
     "cancelled",
     /** The server is shutting down. */
     "server-stopping",
+    /**
+     * Device final wave I6 (owner ruling 2026-12-02): a remote non-owner never boots a device. Only
+     * one already running in a session granted to them opens (or the attributed take-over).
+     */
+    "owner-only",
   ]),
 }) {}
 
