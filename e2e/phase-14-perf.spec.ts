@@ -916,6 +916,9 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
   const browser = browse(r.type);
   await sleep(SAMPLE_EVERY_MS * 3);
   const eventsBefore = browser.events.length;
+  // A blind browse would count 0 (a parser that drops lines read 0 before 10:00, advert
+  // investigation 2026-12-02): the browser must first have seen A's advert come up.
+  expect(browser.events.filter((e) => e.op === "Add").length, `the browse saw A's advert of ${r.type} before the window`).toBeGreaterThan(0);
   const pids = [serverPid, ...advertBefore];
   // perf-idle's shape (review M6): `IDLE_ROUNDS` windows, the median judged. A process of the set
   // that is gone at a window's end (an advert restart) fails the round with its name, never a null.
@@ -1000,7 +1003,7 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
   };
   // The set did record them (a dead instrument never passes): it held at least one TTL's worth.
   expect(metrics.nonceSetMax).toBeGreaterThan(NONCE_RATE_PER_S * (NONCE_TTL_MS / MS_PER_SECOND) * 0.5);
-  await judge(BUDGET_IDLE, r.a.page, metrics, [{ idleWindowMs: IDLE_WINDOW_MS, series, advert: { before: advertBefore.size, restarts, windowEvents }, nonces: { requests: sent.length, statuses: Object.fromEntries(statuses), sizes: sizes.map((s) => [s.size, s.window]) } }], ["hostCpuPct", "mdnsSendsOverSchedule", "nonceSetMax"]);
+  await judge(BUDGET_IDLE, r.a.page, metrics, [{ idleWindowMs: IDLE_WINDOW_MS, series, advert: { before: advertBefore.size, browseEventsBefore: eventsBefore, restarts, windowEvents }, nonces: { requests: sent.length, statuses: Object.fromEntries(statuses), sizes: sizes.map((s) => [s.size, s.window]) } }], ["hostCpuPct", "mdnsSendsOverSchedule", "nonceSetMax"]);
 });
 
 test("perf-remote-idle-existing", { tag: PERF_TAG }, async () => {
