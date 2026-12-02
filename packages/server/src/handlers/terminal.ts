@@ -1,5 +1,5 @@
 import { OwnerOnlySetting, TerminalRpcs } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import { currentActor } from "../remote/caller.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
@@ -12,10 +12,16 @@ import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
 export const terminalHandlersLayer = TerminalRpcs.toLayer(
   Effect.gen(function* () {
     const terminals = yield* TerminalService;
+    /** Fails for a remote non-owner: every terminal is the owner's shell. */
+    const ownerOnly = (terminalId: string): Effect.Effect<void, OwnerOnlySetting> =>
+      Effect.flatMap(isRemoteNonOwner, (nonOwner) => (nonOwner ? Effect.fail(new OwnerOnlySetting({ terminalId })) : Effect.void));
     return {
       // Attribution (remote-access Task 11): a paired account's terminal carries its actor.
-      // Task 5b fix round 5 (owner ruling): a shell is unsandboxed and runs as the owner, so a remote
-      // non-owner opens none and types into none (attaching, resizing and closing stay grant-scoped).
+      // Task 5b fix round 5 + remote final wave I3 (owner rulings): a shell is unsandboxed and runs
+      // as the owner, with the owner's scrollback (which can hold secrets). A remote non-owner opens
+      // none, types into none, and attaches to, holds, resizes or closes none; it lists none either
+      // (the `terminals` filter). The project guard runs first, so an ungranted or missing id still
+      // answers `NotFound` like any other.
       OpenTerminal: ({ projectId, threadId, cols, rows }) =>
         Effect.all([currentActor, isRemoteNonOwner]).pipe(
           Effect.flatMap(([actor, nonOwner]) =>
@@ -26,15 +32,12 @@ export const terminalHandlersLayer = TerminalRpcs.toLayer(
           dbBoundary("OpenTerminal"),
         ),
       AttachTerminal: ({ terminalId }) =>
-        terminals.attach(terminalId).pipe(dbBoundaryStream("AttachTerminal")),
+        Stream.unwrap(Effect.as(ownerOnly(terminalId), terminals.attach(terminalId))).pipe(dbBoundaryStream("AttachTerminal")),
       HoldTerminal: ({ terminalId }) =>
-        terminals.hold(terminalId).pipe(dbBoundaryStream("HoldTerminal")),
-      WriteTerminal: ({ terminalId, data, seq }) =>
-        Effect.flatMap(isRemoteNonOwner, (nonOwner) => (nonOwner ? Effect.fail(new OwnerOnlySetting({ terminalId })) : Effect.void)).pipe(
-          Effect.andThen(terminals.write(terminalId, data, seq)),
-        ),
-      ResizeTerminal: ({ terminalId, cols, rows }) => terminals.resize(terminalId, cols, rows),
-      CloseTerminal: ({ terminalId }) => terminals.close(terminalId),
+        Stream.unwrap(Effect.as(ownerOnly(terminalId), terminals.hold(terminalId))).pipe(dbBoundaryStream("HoldTerminal")),
+      WriteTerminal: ({ terminalId, data, seq }) => ownerOnly(terminalId).pipe(Effect.andThen(terminals.write(terminalId, data, seq))),
+      ResizeTerminal: ({ terminalId, cols, rows }) => ownerOnly(terminalId).pipe(Effect.andThen(terminals.resize(terminalId, cols, rows))),
+      CloseTerminal: ({ terminalId }) => ownerOnly(terminalId).pipe(Effect.andThen(terminals.close(terminalId))),
       ListTerminals: () => terminals.list,
     };
   }),

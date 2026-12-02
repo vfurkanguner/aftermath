@@ -123,7 +123,8 @@ export const TerminalRpcs = RpcGroup.make(
   Rpc.make("AttachTerminal", {
     payload: { terminalId: Schema.String },
     success: TerminalEvent,
-    error: Schema.Union([TerminalNotFound, DbError]),
+    /** `OwnerOnlySetting` (remote final wave I3): a remote non-owner reads no shell. */
+    error: Schema.Union([TerminalNotFound, OwnerOnlySetting, DbError]),
     stream: true,
   }),
   /**
@@ -136,7 +137,7 @@ export const TerminalRpcs = RpcGroup.make(
   Rpc.make("HoldTerminal", {
     payload: { terminalId: Schema.String },
     success: TerminalHoldEvent,
-    error: Schema.Union([TerminalNotFound, DbError]),
+    error: Schema.Union([TerminalNotFound, OwnerOnlySetting, DbError]),
     stream: true,
   }),
   /**
@@ -159,10 +160,10 @@ export const TerminalRpcs = RpcGroup.make(
   }),
   Rpc.make("ResizeTerminal", {
     payload: { terminalId: Schema.String, cols: Cols, rows: Rows },
-    error: TerminalNotFound,
+    error: Schema.Union([TerminalNotFound, OwnerOnlySetting]),
   }),
-  /** Idempotent: an unknown id is a no-op. */
-  Rpc.make("CloseTerminal", { payload: { terminalId: Schema.String } }),
-  /** Live PTYs only. */
+  /** Idempotent: an unknown id is a no-op. `OwnerOnlySetting`: a remote non-owner closes no shell. */
+  Rpc.make("CloseTerminal", { payload: { terminalId: Schema.String }, error: OwnerOnlySetting }),
+  /** Live PTYs only. A remote non-owner gets none (remote final wave I3). */
   Rpc.make("ListTerminals", { payload: {}, success: Schema.Array(TerminalInfo) }),
 );

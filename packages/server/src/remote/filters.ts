@@ -201,11 +201,9 @@ const makeFilters = (deps: FilterDeps) => {
           return list.filter((b) => g.has(b.projectId));
         });
       case "terminals":
-        return Effect.gen(function* () {
-          const g = yield* grants(person);
-          const list = (yield* (original(payload, options) as Effect.Effect<ReadonlyArray<TerminalInfo>, unknown, unknown>)) as ReadonlyArray<TerminalInfo>;
-          return list.filter((t) => t.projectId !== null && g.has(t.projectId));
-        });
+        // Remote final wave I3 (owner ruling): every terminal is the owner's unsandboxed shell, and
+        // a person reaches none of them (the handlers refuse each terminal RPC), so none is listed.
+        return Effect.succeed<ReadonlyArray<TerminalInfo>>([]);
       case "presence":
         return Effect.gen(function* () {
           const g = yield* grants(person);

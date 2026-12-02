@@ -63,7 +63,7 @@ export const FILTER_IDS = [
   "usage",
   /** `WatchAgentStarts`: granted projects only. */
   "agent-starts",
-  /** `ListTerminals`: terminals of granted projects only. */
+  /** `ListTerminals`: none for a person (every terminal is the owner's shell, remote final wave I3). */
   "terminals",
   /** `ReportPresence`: threads of granted projects only. */
   "presence",
