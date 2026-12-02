@@ -1704,13 +1704,26 @@ test("side-terminal-worktree-removal-offers-close", async () => {
   evidence(t, { held, refusal: noteText, folderRemoved: true, columnTerminalsClosed: true, sideKeysIgnoredUnderDialog: true });
 });
 
+/** `hup-$((6*7))` prints `hup-42`: the typed line never matches the printed one. */
+const HUP_MARK_A = 6;
+const HUP_MARK_B = 7;
+const HUP_MARK = `hup-${HUP_MARK_A * HUP_MARK_B}`;
+
 test("side-terminal-limit-offers-close", async () => {
   const t = "side-terminal-limit-offers-close";
   const e = await setupP10(tr);
   const { a, b } = await twoChats(e);
   const panelA = await openThreadPanel(e.page, a);
   await openColumn(e.page);
-  const heldA = [await openTerminalTab(e), await openTerminalTab(e)];
+  // A's shells ignore the hangup, as a busy or trapping shell does: each close then takes the
+  // server's kill grace, and the server still counts the shell toward the limit until it is gone
+  // (full run 3: under load B's terminal reopened at the limit before A's shells had exited).
+  const heldA: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    heldA.push(await openTerminalTab(e));
+    await run(sideTerminal(e.page), `trap '' HUP; echo "hup-$((${HUP_MARK_A}*${HUP_MARK_B}))"`);
+    await waitForLine(sideTerminal(e.page), HUP_MARK);
+  }
   // A's dock tab closes: its two column shells stay held, out of sight.
   await panelA.getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyW");
