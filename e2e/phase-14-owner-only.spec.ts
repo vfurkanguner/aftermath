@@ -1102,8 +1102,10 @@ test("owner-only-owner-turn-approvals", async () => {
   const panel = await openThreadPanel(remote, { id: thread.id, title: "Owner turn approvals" });
   const webTurn = await sendRpc(r.a.page, thread.id, "bash");
   const webAsk = await nthAsk(r, thread.id, webTurn);
-  await expect(panel.getByTestId("approval-card")).toBeVisible({ timeout: UI_MS });
-  await panel.getByTestId("approval-approve").click();
+  // The chat holds the earlier, answered cards too: the pending one is the one with buttons.
+  const pendingCard = panel.getByTestId("approval-card").filter({ has: remote.getByTestId("approval-approve") });
+  await expect(pendingCard).toHaveCount(1, { timeout: UI_MS });
+  await pendingCard.getByTestId("approval-approve").click();
   const sidebarError = remote.getByTestId("sidebar-error");
   await expect.soft(sidebarError, "C's refused answer reads as copy").toHaveText(`Could not respond: ${COPY_APPROVAL_OWNER_ONLY}`, { timeout: UI_MS });
   const webApprovalCopy = (await sidebarError.textContent().catch(() => null)) ?? "";
