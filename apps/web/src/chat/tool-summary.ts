@@ -1,4 +1,4 @@
-import { doneCount, parseTodos, TODO_WRITE_TOOL } from "@/data/task-list";
+import { doneCount, parseTodos, TASK_UPDATE_TOOL, TODO_WRITE_TOOL } from "@/data/task-list";
 
 const field = (input: unknown, key: string): string | null => {
   if (typeof input !== "object" || input === null) return null;
@@ -17,6 +17,7 @@ const VERBS: Record<string, { pending: string; done: string; key: string }> = {
   Glob: { pending: "Find", done: "Found", key: "pattern" },
   WebFetch: { pending: "Fetch", done: "Fetched", key: "url" },
   Agent: { pending: "Start agent", done: "Ran agent", key: "description" },
+  TaskCreate: { pending: "Add task", done: "Added task", key: "subject" },
 };
 
 /**
@@ -30,6 +31,13 @@ export const toolSummary = (name: string, input: unknown, completed = true): str
     const tasks = parseTodos(input);
     if (tasks === null) return name;
     return `${completed ? "Updated" : "Update"} tasks (${doneCount(tasks)}/${tasks.length} done)`;
+  }
+  if (name === TASK_UPDATE_TOOL) {
+    const id = field(input, "taskId");
+    if (id === null) return name;
+    const status = field(input, "status");
+    const verb = completed ? "Updated" : "Update";
+    return `${verb} task #${id}${status === null ? "" : ` (${status.replace("_", " ")})`}`;
   }
   const verbs = VERBS[name];
   if (verbs === undefined) return name;

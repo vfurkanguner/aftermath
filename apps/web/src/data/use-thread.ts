@@ -1,3 +1,4 @@
+import type { ThreadEvent } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { onConnected } from "./connection";
@@ -42,7 +43,27 @@ interface Entry {
   live: number;
   dispose: (() => void) | null;
   readonly listeners: Set<() => void>;
+  /** When this view was first held (ms): an event written before it is history, not news. */
+  readonly heldSince: number;
 }
+
+/**
+ * Told of every batch folded into any thread's view, whoever holds it: the events, the view after
+ * them and `heldSince` (`Entry`). Side panels' Tasks opens its tab from here, not from a mounted
+ * panel, so a hidden chat's catch-up counts too.
+ */
+export type FoldListener = (
+  threadId: string,
+  events: ReadonlyArray<ThreadEvent>,
+  view: ThreadView,
+  heldSince: number,
+) => void;
+const foldListeners = new Set<FoldListener>();
+
+export const onThreadFold = (listener: FoldListener): (() => void) => {
+  foldListeners.add(listener);
+  return () => foldListeners.delete(listener);
+};
 
 /** Every folded view held: the retained, the streaming and the idle ones. */
 const entries = new Map<string, Entry>();
@@ -74,7 +95,15 @@ const markDirty = (entry: Entry): void => {
 const entryFor = (threadId: string): Entry => {
   let entry = entries.get(threadId);
   if (entry === undefined) {
-    entry = { threadId, view: emptyThreadView, retainers: 0, live: 0, dispose: null, listeners: new Set() };
+    entry = {
+      threadId,
+      view: emptyThreadView,
+      retainers: 0,
+      live: 0,
+      dispose: null,
+      listeners: new Set(),
+      heldSince: Date.now(),
+    };
     entries.set(threadId, entry);
   }
   return entry;
@@ -173,6 +202,7 @@ const acquire = (entry: Entry): (() => void) => {
             if (next === entry.view) return;
             entry.view = next;
             markDirty(entry);
+            for (const listener of foldListeners) listener(entry.threadId, events, next, entry.heldSince);
           }),
       ),
     );

@@ -1,25 +1,57 @@
-import { useEffect } from "react";
-import { liveTaskWrite } from "@/data/task-list";
+import type { ThreadEvent } from "@aftermath/contracts";
+import { getThreadMeta, onWorkspace } from "@/data/store";
+import { isTaskListWrite } from "@/data/task-list";
 import type { ThreadView } from "@/data/thread-view";
+import { onThreadFold } from "@/data/use-thread";
 import { openBackgroundTab } from "../side-tabs-store";
 
 /*
- * The Tasks tab opens itself: the first time a chat's agent writes a task list in a running turn
- * (a replayed old list opens nothing), the chat's column set gains a Tasks tab if it has none, in
- * the background (`openBackgroundTab`: never activated over another tab, the column never opened,
- * focus never moved). Once per chat per app session, in renderer memory like the tab sets
- * themselves: a Tasks tab the owner closed stays closed for the rest of the session.
+ * The Tasks tab opens itself: the first time a thread's agent writes a task list (a well-formed
+ * `TodoWrite` or a `TaskCreate`), the chat's column set gains a Tasks tab if it has none, in the
+ * background (`openBackgroundTab`: never activated over another tab, the column never opened,
+ * focus never moved). Driven by every batch folded into any thread's view (`onThreadFold`), not by
+ * a mounted chat: a hidden chat whose stream was released catches up when it streams again, and
+ * that catch-up counts. History does not: a write counts when it happened after this window first
+ * held the thread's view, or when its turn is still running (the app opened mid-run). Once per
+ * thread per app session, in renderer memory like the tab sets: a Tasks tab the owner closed stays
+ * closed for the rest of the session.
  */
 
 /** Thread ids whose agent already opened (or was refused) a Tasks tab this session. */
 const autoOpened = new Set<string>();
 
-/** Called by a chat's turn list with its folded view: the one place every open chat's stream lands. */
-export function useTasksAutoOpen(threadId: string, view: ThreadView): void {
-  const call = liveTaskWrite(view);
-  useEffect(() => {
-    if (call === null || autoOpened.has(threadId)) return;
+/** Whether `e` is a task-list write made now: after the view was first held, or in a running turn. */
+const liveListWrite = (
+  threadId: string,
+  e: ThreadEvent,
+  view: ThreadView,
+  heldSince: number,
+): boolean => {
+  if (e.body.type !== "tool-call" || !isTaskListWrite(e.body.name, e.body.input)) return false;
+  const at = Date.parse(e.at);
+  if (Number.isFinite(at) && at >= heldSince) return true;
+  // An old event: news only while its turn runs (an idle thread's replay is history, however chunked).
+  const running = view.turns.findLast((t) => t.turnId === e.turnId)?.state === "running";
+  return running && (getThreadMeta(threadId)?.status ?? "idle") !== "idle";
+};
+
+/** Starts watching folded batches (and pruning gone threads); returns the stop. Idempotent per install. */
+export const installTasksAutoOpen = (): (() => void) => {
+  const offFold = onThreadFold((threadId, events, view, heldSince) => {
+    if (autoOpened.has(threadId)) return;
+    if (!events.some((e) => liveListWrite(threadId, e, view, heldSince))) return;
     autoOpened.add(threadId);
     openBackgroundTab(threadId, "tasks");
-  }, [threadId, call]);
-}
+  });
+  // A thread gone from the workspace (removed with its card or project) is forgotten.
+  const offWorkspace = onWorkspace((workspace) => {
+    if (autoOpened.size === 0) return;
+    const ids = new Set<string>();
+    for (const entry of workspace.projects) for (const t of entry.threads) ids.add(t.id);
+    for (const id of autoOpened) if (!ids.has(id)) autoOpened.delete(id);
+  });
+  return () => {
+    offFold();
+    offWorkspace();
+  };
+};

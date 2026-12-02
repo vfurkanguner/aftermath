@@ -1933,6 +1933,10 @@ test("side-panel-overlay-drag-no-app-render", async () => {
 
 /** `TASKS_EMPTY_COPY` (apps/web/src/side/tasks/tasks-tab.tsx). */
 const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this chat yet.";
+/** `STREAM_RELEASE_DELAY_MS` (apps/web/src/data/use-thread.ts): a hidden panel's stream is let go after this. */
+const STREAM_RELEASE_DELAY_MS = 10_000;
+/** The Tasks tests that run several turns or wait out a stream release: past the default 30 s. */
+const TASKS_TEST_MS = 90_000;
 /** The launcher's cards, in registry order (`SIDE_KINDS`, apps/web/src/side/side-kinds.tsx). */
 const LAUNCHER_KINDS = ["terminal", "device", "tasks"];
 
@@ -1971,6 +1975,7 @@ test("side-tasks-launcher-empty", async () => {
 
 test("side-tasks-auto-open-live", async () => {
   const t = "side-tasks-auto-open-live";
+  test.setTimeout(TASKS_TEST_MS);
   const e = await setupP10(tr);
   await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
   const a = await threadOf(e.page, e.projectId, "tasks live chat");
@@ -2022,26 +2027,43 @@ test("side-tasks-auto-open-live", async () => {
   ]);
   await screenshot(e.page, t, "list-done");
 
-  // Reduced motion: the bar's width moves with no transition.
+  // Reduced motion: the bar's width moves with no transition (a duration rounded to nothing).
   await setReducedMotion(e.page, true);
   const reducedDuration = await e.page.getByTestId("side-tasks-progress-fill").evaluate((el) => getComputedStyle(el).transitionDuration);
-  expect(reducedDuration).toBe("0s");
+  expect(Number.parseFloat(reducedDuration)).toBeLessThan(0.01);
   await setReducedMotion(e.page, false);
+
+  // A malformed list (no row is a task) never wipes the list shown; its row keeps the bare name.
+  await rpcTurn(e.page, e.dataDir, a.id, "todo-bad");
+  await expect.poll(() => toolRowTexts(panel), { timeout: UI_MS }).toHaveLength(4);
+  expect((await toolRowTexts(panel))[3]).toContain("TodoWrite");
+  await expect(e.page.getByTestId("side-tasks-count")).toHaveText("3 of 3 done");
+  expect(await taskRows(e.page)).toEqual(["completed:Read the config", "completed:Write the parser", "completed:Run the tests"]);
+  // `todos: []` is a deliberate clear: the empty state.
+  await rpcTurn(e.page, e.dataDir, a.id, "todo-clear");
+  await expect(e.page.getByTestId("side-tasks-empty")).toHaveText(TASKS_EMPTY_COPY, { timeout: UI_MS });
+  await expect.poll(async () => (await toolRowTexts(panel)).at(-1), { timeout: UI_MS }).toContain("Updated tasks (0/0 done)");
+  await screenshot(e.page, t, "cleared");
 
   // A Tasks tab the owner closed stays closed: a later list in this session opens nothing.
   await e.page.locator('[data-testid="side-tab-close"]').nth(1).click();
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "new" })]);
   await rpcTurn(e.page, e.dataDir, a.id, "todo-start");
-  await expect.poll(() => toolRowTexts(panel), { timeout: UI_MS }).toHaveLength(4);
+  // Only list rows are counted: nothing else (a grouped command) may shift the tally.
+  const listRows = async () => (await toolRowTexts(panel)).filter((x) => x.includes("tasks (") || x.includes("TodoWrite"));
+  await expect.poll(listRows, { timeout: UI_MS }).toHaveLength(6);
   expect((await sideTabsOf(e.page)).map((x) => x.kind)).toEqual(["new"]);
-  evidence(t, { background: true, focusInColumn, counts: ["0 of 3 done", "1 of 3 done", "3 of 3 done"], reducedDuration, closedStaysClosed: true });
+  evidence(t, { background: true, focusInColumn, counts: ["0 of 3 done", "1 of 3 done", "3 of 3 done"], reducedDuration, malformedKept: true, clearEmpties: true, closedStaysClosed: true });
 });
 
 test("side-tasks-open-for-own-chat", async () => {
   const t = "side-tasks-open-for-own-chat";
+  test.setTimeout(TASKS_TEST_MS);
   const e = await setupP10(tr);
   const { a, b } = await twoChats(e);
-  // B is in focus; A's agent writes a list while A's hidden panel still streams.
+  // B is in focus; A's hidden panel has let its stream go (`STREAM_RELEASE_DELAY_MS`, use-thread.ts)
+  // before A's agent writes a list, so the tab can only open from A's catch-up when A is shown.
+  await sleep(STREAM_RELEASE_DELAY_MS + 1_000);
   await rpcTurn(e.page, e.dataDir, a.id, "todo-start");
   await openColumn(e.page);
   // B's set is untouched and B stays the chat in focus.
@@ -2054,5 +2076,24 @@ test("side-tasks-open-for-own-chat", async () => {
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "tasks", selected: true })]);
   await expect(e.page.getByTestId("side-tasks-count")).toHaveText("0 of 3 done", { timeout: UI_MS });
   await screenshot(e.page, t, "a-tasks");
-  evidence(t, { otherChatUntouched: true, openedForOwnChat: true });
+  evidence(t, { otherChatUntouched: true, openedForOwnChat: true, afterStreamRelease: true });
+});
+
+test("side-tasks-task-tools", async () => {
+  const t = "side-tasks-task-tools";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const a = await threadOf(e.page, e.projectId, "task tools chat");
+  const panel = await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  // TaskCreate adds tasks, TaskUpdate changes them by the id the create's result named.
+  await rpcTurn(e.page, e.dataDir, a.id, "task-tools");
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "tasks", selected: true })]);
+  await expect(e.page.getByTestId("side-tasks-count")).toHaveText("1 of 2 done", { timeout: UI_MS });
+  expect(await taskRows(e.page)).toEqual(["completed:Read the config", "in_progress:Running the tests"]);
+  const rows = await toolRowTexts(panel);
+  expect(rows[0]).toContain("Added task Read the config");
+  expect(rows[2]).toContain("Updated task #1 (completed)");
+  await screenshot(e.page, t, "task-tools");
+  evidence(t, { rows: await taskRows(e.page) });
 });

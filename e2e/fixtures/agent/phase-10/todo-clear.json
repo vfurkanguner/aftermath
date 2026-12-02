@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "TodoWrite",
+      "input": { "todos": [] },
+      "output": "Todos have been modified successfully."
+    },
+    { "type": "text", "text": "Cleared the list." }
+  ]
+}

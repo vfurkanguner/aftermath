@@ -16,6 +16,7 @@ import { RemoteChrome } from "@/remote/link-overlay";
 import { RemoteChip } from "@/shell/remote-chip";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
+import { installTasksAutoOpen } from "@/side/tasks/tasks-auto-open";
 import { DOCK_INSET_VAR, useSideLayout } from "@/side/side-layout-store";
 
 /** The overlaid column's inset, read from the root's CSS variable (never React state). */
@@ -27,6 +28,8 @@ export function App() {
   useEffect(startStore, []);
   // Notification clicks (focus-thread) for the app's life.
   useEffect(startShellEvents, []);
+  // A thread's first task list opens its Tasks tab in the background, whichever chat is shown.
+  useEffect(installTasksAutoOpen, []);
   // A stray file drop anywhere must never navigate the window to the file.
   useEffect(() => {
     const stop = (e: Event) => e.preventDefault();

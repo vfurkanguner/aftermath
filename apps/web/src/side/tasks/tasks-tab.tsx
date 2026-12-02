@@ -4,10 +4,11 @@ import type { ActiveChat } from "@/dock/dock-store";
 import { type AgentTask, latestTaskList, type TaskList, type TaskStatus } from "@/data/task-list";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
+import { useWindowShown } from "../device/device-view";
 
 /*
- * The Tasks side-panel kind: the agent's latest task list for the chat (each `TodoWrite` re-sends
- * the whole list, so the latest call IS the list) and each task's status. Read from the thread's
+ * The Tasks side-panel kind: the agent's task list for the chat (`latestTaskList`: the latest
+ * `TodoWrite`, with `TaskCreate`/`TaskUpdate` folded in) and each task's status. Read from the thread's
  * folded view, so it follows the stream live and needs no store of its own. Static glyphs, no
  * spinner; the bar's width transition is a Tailwind one, zeroed by the app's reduced-motion block.
  */
@@ -100,12 +101,14 @@ const TaskListView = memo(function TaskListView({ list }: { list: TaskList | nul
 
 /** A thread's list, live: shares the thread's folded view (and stream) with its chat panel. */
 function ThreadTasks({ threadId }: { threadId: string }) {
-  const { view } = useThread(threadId, true);
+  // Only the active tab of an open column is mounted, so the window is what can still hide it: a
+  // hidden window lets the stream go (after `STREAM_RELEASE_DELAY_MS`) and catches up when shown.
+  const { view } = useThread(threadId, useWindowShown());
   const shown = useRef<TaskList | null>(null);
   const list = useMemo(() => {
     const next = latestTaskList(view);
-    // A streamed text delta changes the view, not the list: the same call keeps the same object.
-    if (next?.toolCallId !== shown.current?.toolCallId) shown.current = next;
+    // A streamed text delta changes the view, not the list: an equal list keeps the same object.
+    if (next?.key !== shown.current?.key) shown.current = next;
     return shown.current;
   }, [view]);
   return <TaskListView list={list} />;

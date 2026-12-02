@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "TodoWrite",
+      "input": {
+        "todos": [
+          { "content": "Read the config", "status": "done" },
+          { "content": "", "status": "pending", "activeForm": "Nothing" }
+        ]
+      },
+      "output": "Todos have been modified successfully."
+    },
+    { "type": "text", "text": "That list was malformed." }
+  ]
+}

@@ -97,7 +97,7 @@ const shownNow = (): { main: boolean; page: boolean } => ({
  * page's own visibility counts too once it has ever been visible (a hidden E2E window never is,
  * and would otherwise never stream). Hidden → the Device tab closes its stream like an unmount.
  */
-const useWindowShown = (): boolean => {
+export const useWindowShown = (): boolean => {
   // Read now, not defaulted: a view mounting under a minimised window must start hidden.
   const [state, setState] = useState(shownNow);
   useEffect(() => {

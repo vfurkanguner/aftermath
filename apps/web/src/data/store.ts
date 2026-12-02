@@ -110,6 +110,12 @@ const findThread = (workspace: Workspace, threadId: string): Thread | undefined 
 export const getThreadMeta = (threadId: string): Thread | undefined =>
   state.workspace === null ? undefined : findThread(state.workspace, threadId);
 
+/** Calls `listener` with the workspace whenever the store changes and holds one; returns the unsubscribe. */
+export const onWorkspace = (listener: (workspace: Workspace) => void): (() => void) =>
+  subscribe(() => {
+    if (state.workspace !== null) listener(state.workspace);
+  });
+
 /** The workspace's record of a thread (undefined when unknown); stable while it is unchanged. */
 export const useThreadMeta = (threadId: string | null): Thread | undefined =>
   useWorkspaceRecord(threadId, findThread);

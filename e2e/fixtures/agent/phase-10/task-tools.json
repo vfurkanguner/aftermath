@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "TaskCreate",
+      "input": { "subject": "Read the config", "description": "Read the project config", "activeForm": "Reading the config" },
+      "output": "Task #1 created successfully: Read the config"
+    },
+    {
+      "type": "tool",
+      "name": "TaskCreate",
+      "input": { "subject": "Run the tests", "description": "Run the test suite" },
+      "output": "Task #2 created successfully: Run the tests"
+    },
+    {
+      "type": "tool",
+      "name": "TaskUpdate",
+      "input": { "taskId": "1", "status": "completed" },
+      "output": "Updated task #1 status"
+    },
+    {
+      "type": "tool",
+      "name": "TaskUpdate",
+      "input": { "taskId": "2", "status": "in_progress", "activeForm": "Running the tests" },
+      "output": "Updated task #2 status, activeForm"
+    },
+    { "type": "text", "text": "Config read; running the tests now.", "chunkSize": 4, "chunkMs": 100 }
+  ]
+}
