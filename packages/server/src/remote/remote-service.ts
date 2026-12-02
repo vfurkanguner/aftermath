@@ -582,6 +582,10 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       const endPairingsBeforeSignIn = Effect.gen(function* () {
         const at = yield* auth.signedInAt;
         if (at === undefined) return;
+        // The test switch fails every end of the pairings (a database refusing writes would too).
+        if (config.testFailEndPairingsFile !== undefined && existsSync(config.testFailEndPairingsFile)) {
+          return yield* Effect.die(new Error("ending the pairings failed (test switch)"));
+        }
         const ended = yield* withSql(endPairingsOlderThan(ENDED_HOST_SIGNED_OUT, at));
         if (ended > 0) log(`ended ${ended} pairing(s) older than the current sign-in`);
       }).pipe(safely("ending the pairings older than the current sign-in"));
