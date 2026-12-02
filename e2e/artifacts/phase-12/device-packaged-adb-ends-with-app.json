@@ -1,0 +1,15 @@
+{
+  "adbPort": 65308,
+  "buttons": [
+    "back",
+    "home",
+    "overview",
+    "power"
+  ],
+  "sigkill": {
+    "adbServer": "gone",
+    "guard": "gone",
+    "emulator": "gone",
+    "helpers": 0
+  }
+}

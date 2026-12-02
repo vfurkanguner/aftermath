@@ -1,0 +1,27 @@
+{
+  "afterDeny": {
+    "pinsOnC": [],
+    "devicesOnA": [],
+    "accountsOnA": []
+  },
+  "timeoutAnswer": {
+    "refused": "timeout"
+  },
+  "answeredAfterMs": 12012,
+  "windowMs": 12000,
+  "probeStatuses": [
+    401,
+    401
+  ],
+  "devicesForRawKey": 0,
+  "audit": [
+    {
+      "event": "deny",
+      "reason": "denied"
+    },
+    {
+      "event": "deny",
+      "reason": "timeout"
+    }
+  ]
+}

@@ -1,0 +1,536 @@
+{
+  "refused": [
+    {
+      "tag": "WatchAccounts",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "WatchAccounts"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "WatchAccounts"
+        }
+      }
+    },
+    {
+      "tag": "CreateAccount",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "CreateAccount"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "CreateAccount"
+        }
+      }
+    },
+    {
+      "tag": "RenameAccount",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "RenameAccount"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "RenameAccount"
+        }
+      }
+    },
+    {
+      "tag": "SetDefaultAccount",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SetDefaultAccount"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SetDefaultAccount"
+        }
+      }
+    },
+    {
+      "tag": "RemoveAccount",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "RemoveAccount"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "RemoveAccount"
+        }
+      }
+    },
+    {
+      "tag": "RelinkAccountSetup",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "RelinkAccountSetup"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "RelinkAccountSetup"
+        }
+      }
+    },
+    {
+      "tag": "CheckAccountLogin",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "CheckAccountLogin"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "CheckAccountLogin"
+        }
+      }
+    },
+    {
+      "tag": "OpenAccountTerminal",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "OpenAccountTerminal"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "OpenAccountTerminal"
+        }
+      }
+    },
+    {
+      "tag": "GetServerStats",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetServerStats"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetServerStats"
+        }
+      }
+    },
+    {
+      "tag": "AuthStart",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthStart"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthStart"
+        }
+      }
+    },
+    {
+      "tag": "AuthCancel",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthCancel"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthCancel"
+        }
+      }
+    },
+    {
+      "tag": "AuthState",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthState"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthState"
+        }
+      }
+    },
+    {
+      "tag": "AuthAttempt",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthAttempt"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "AuthAttempt"
+        }
+      }
+    },
+    {
+      "tag": "GetSignInOptions",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetSignInOptions"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetSignInOptions"
+        }
+      }
+    },
+    {
+      "tag": "SignOut",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SignOut"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SignOut"
+        }
+      }
+    },
+    {
+      "tag": "ListPasskeys",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "ListPasskeys"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "ListPasskeys"
+        }
+      }
+    },
+    {
+      "tag": "DeletePasskey",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "DeletePasskey"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "DeletePasskey"
+        }
+      }
+    },
+    {
+      "tag": "GetDiagnostics",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetDiagnostics"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetDiagnostics"
+        }
+      }
+    },
+    {
+      "tag": "GetLayout",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetLayout"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "GetLayout"
+        }
+      }
+    },
+    {
+      "tag": "SaveLayout",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SaveLayout"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SaveLayout"
+        }
+      }
+    },
+    {
+      "tag": "SetRemoteAccess",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SetRemoteAccess"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SetRemoteAccess"
+        }
+      }
+    },
+    {
+      "tag": "WatchRemoteHost",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "WatchRemoteHost"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "WatchRemoteHost"
+        }
+      }
+    },
+    {
+      "tag": "WatchShellEvents",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "WatchShellEvents"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "WatchShellEvents"
+        }
+      }
+    },
+    {
+      "tag": "SendTestNotification",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SendTestNotification"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SendTestNotification"
+        }
+      }
+    },
+    {
+      "tag": "SetGrants",
+      "fromB": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SetGrants"
+        }
+      },
+      "fromC": {
+        "ok": false,
+        "tag": "NotFound",
+        "error": {
+          "_tag": "NotFound",
+          "what": "rpc",
+          "id": "SetGrants"
+        }
+      }
+    }
+  ],
+  "hostStillOn": true,
+  "grants": [
+    {
+      "accountId": "acct-8bd2fb36d9d3202e",
+      "projectId": "9da9d7fb-aaa8-430c-a157-624fea698d95"
+    }
+  ]
+}

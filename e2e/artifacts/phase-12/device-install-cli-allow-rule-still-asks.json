@@ -1,0 +1,11 @@
+{
+  "cli": "the bundled claude, fake Messages API",
+  "allowRule": "the account's settings.json allows device_install_app (user level)",
+  "approval": {
+    "reason": "device-install",
+    "shownPath": "<repo>/build/AftermathFlip.app"
+  },
+  "decision": "deny",
+  "installed": false,
+  "apiRequests": 2
+}

@@ -1,0 +1,71 @@
+{
+  "view": [
+    {
+      "accountId": "rVqzfcHIb7zGcChzqSgJ9A",
+      "kind": "owner",
+      "name": "Deniz Owner",
+      "email": "owner@e2e.aftermath.test",
+      "verified": true,
+      "grants": [],
+      "devices": [
+        {
+          "deviceId": "DeofIv2apKtWxaf5dLePXw",
+          "name": "Deniz's MacBook Pro",
+          "pairedAt": "2026-12-02T12:05:36.477Z",
+          "lastSeenAt": null,
+          "address": null,
+          "online": false
+        }
+      ]
+    },
+    {
+      "accountId": "YPWTObaqX_huJoNeEwy4Gg",
+      "kind": "person",
+      "name": "Ayşe",
+      "email": "ayse@e2e.aftermath.test",
+      "verified": true,
+      "grants": [
+        "69e1b790-750d-42e6-9b02-0d9828f12184"
+      ],
+      "devices": [
+        {
+          "deviceId": "alXFVcLqyDT9Xh7yc_8ZHg",
+          "name": "Ayşe's MacBook Air",
+          "pairedAt": "2026-12-02T12:05:37.293Z",
+          "lastSeenAt": "2026-12-02T12:05:37.345Z",
+          "address": "127.0.0.1",
+          "online": true
+        }
+      ]
+    }
+  ],
+  "audit": [
+    {
+      "at": "2026-12-02T12:05:37.345Z",
+      "kind": "connect",
+      "accountId": "YPWTObaqX_huJoNeEwy4Gg",
+      "deviceId": "alXFVcLqyDT9Xh7yc_8ZHg",
+      "accountName": "Ayşe",
+      "deviceName": "Ayşe's MacBook Air",
+      "detail": "{\"address\":\"127.0.0.1\"}"
+    },
+    {
+      "at": "2026-12-02T12:05:37.293Z",
+      "kind": "pair",
+      "accountId": "YPWTObaqX_huJoNeEwy4Gg",
+      "deviceId": "alXFVcLqyDT9Xh7yc_8ZHg",
+      "accountName": "Ayşe",
+      "deviceName": "Ayşe's MacBook Air",
+      "detail": "{\"kind\":\"person\",\"verification\":\"google\",\"account\":\"new\",\"grants\":1}"
+    },
+    {
+      "at": "2026-12-02T12:05:36.477Z",
+      "kind": "pair",
+      "accountId": "rVqzfcHIb7zGcChzqSgJ9A",
+      "deviceId": "DeofIv2apKtWxaf5dLePXw",
+      "accountName": "Deniz Owner",
+      "deviceName": "Deniz's MacBook Pro",
+      "detail": "{\"kind\":\"owner\",\"verification\":\"google\",\"account\":\"new\",\"grants\":null}"
+    }
+  ]
+}

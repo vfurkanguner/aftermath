@@ -1,0 +1,13 @@
+{
+  "statesForeign": [
+    "connecting"
+  ],
+  "statesAfterRestartWrongKey": [
+    "connecting"
+  ],
+  "statesProven": [
+    "connecting",
+    "online"
+  ],
+  "wrongKeyHellos": 3
+}

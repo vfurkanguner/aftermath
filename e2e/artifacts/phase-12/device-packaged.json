@@ -1,0 +1,19 @@
+{
+  "hidden": {
+    "visible": false,
+    "windows": 1,
+    "onscreen": 0,
+    "dockVisible": false,
+    "applicationType": "UIElement"
+  },
+  "listed": {
+    "fixtureAvd": true,
+    "testSetSimulator": false
+  },
+  "pictures": 5,
+  "picture": "device-packaged--android.png",
+  "emulator": {
+    "headless": true,
+    "onscreenWindows": 0
+  }
+}

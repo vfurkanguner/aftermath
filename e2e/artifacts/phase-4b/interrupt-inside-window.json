@@ -1,11 +1,11 @@
 {
   "test": "interrupt-inside-window",
   "stopAfterMs": 2000,
-  "persistedChars": 1500,
+  "persistedChars": 1440,
   "fixtureChars": 12063,
   "persistedIsPrefix": true,
-  "deltaRows": 45,
+  "deltaRows": 51,
   "deltaRowsAfterInterrupted": 0,
   "interruptedRows": 1,
-  "liveInnerTextChars": 1490
+  "liveInnerTextChars": 1429
 }

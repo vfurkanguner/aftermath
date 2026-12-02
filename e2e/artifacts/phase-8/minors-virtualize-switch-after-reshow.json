@@ -9,7 +9,7 @@
     "textShrinks": 0,
     "textRewrites": 0,
     "finalText": "2211 chars",
-    "samples": 502,
+    "samples": 504,
     "flipFrameShiftPx": 0,
     "followMaxMovePx": 0,
     "newlyRenderedAtFlip": 1,
@@ -17,7 +17,7 @@
     "mountedAtFlip": 6,
     "flipFrames": "1:0(sh 25886 ch 656 st 25230) 2:0(sh 25886 ch 656 st 25230) 3:0(sh 25886 ch 656 st 25230) ",
     "longTaskControlMs": 120,
-    "switchedAt": 5136.199999928474,
+    "switchedAt": 5149.900000095367,
     "longTaskMaxMs": 0,
     "longTasksInWindow": 0
   },

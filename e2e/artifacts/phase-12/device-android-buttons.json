@@ -1,0 +1,9 @@
+{
+  "avd": "hw.keyboard=yes",
+  "homeDrawerVsHome": 0.904,
+  "homeAfterVsDrawer": 0.906,
+  "homeAfterVsHome": 0,
+  "backDrawerVsHome": 0.285,
+  "backAfterVsDrawer": 0.284,
+  "backAfterVsHome": 0
+}

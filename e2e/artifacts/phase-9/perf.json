@@ -1,9 +1,9 @@
 {
   "sandbox-options-auto-root": {
-    "recordedAt": "2026-11-30T10:22:35.046Z",
+    "recordedAt": "2026-12-02T13:28:09.200Z",
     "metrics": {
       "TURN_SETUP_MAX_MS": {
-        "value": 3.3099169999999845,
+        "value": 3.6621659999999565,
         "budget": 5,
         "ok": true,
         "hard": false
@@ -11,11 +11,11 @@
     },
     "measured": {
       "turns": 21,
-      "p50Ms": 1.9959579999999733
+      "p50Ms": 2.1251250000000255
     }
   },
   "notify-burst-4-chats": {
-    "recordedAt": "2026-11-30T10:23:13.418Z",
+    "recordedAt": "2026-12-02T13:28:47.785Z",
     "metrics": {
       "NOTIFY_BURST_SHOWN_MAX": {
         "value": 4,
@@ -49,7 +49,7 @@
       }
     },
     "measured": {
-      "burstMs": 293,
+      "burstMs": 291,
       "burstWithinMs": 2000,
       "turns": 20,
       "model": {
@@ -67,10 +67,10 @@
     }
   },
   "notify-latency": {
-    "recordedAt": "2026-11-30T10:24:07.021Z",
+    "recordedAt": "2026-12-02T13:29:41.507Z",
     "metrics": {
       "NOTIFY_LATENCY_P95_MS": {
-        "value": 1.0500000000000007,
+        "value": 1,
         "budget": 250,
         "ok": true,
         "hard": false
@@ -79,11 +79,11 @@
     "measured": {
       "turns": 20,
       "medianMs": 1,
-      "maxMs": 2
+      "maxMs": 1
     }
   },
   "presence-idle": {
-    "recordedAt": "2026-11-30T10:24:14.238Z",
+    "recordedAt": "2026-12-02T13:29:48.726Z",
     "metrics": {
       "PRESENCE_IDLE_FRAMES": {
         "value": 0,
@@ -101,10 +101,10 @@
     "measured": {}
   },
   "usage-migration-backfill": {
-    "recordedAt": "2026-11-30T10:24:17.885Z",
+    "recordedAt": "2026-12-02T13:29:52.565Z",
     "metrics": {
       "ACCOUNT_MIGRATION_10K_MAX_MS": {
-        "value": 30,
+        "value": 34,
         "budget": 2000,
         "ok": true,
         "hard": false
@@ -115,16 +115,16 @@
     }
   },
   "perf-usage-10k-accounts": {
-    "recordedAt": "2026-11-30T10:24:21.274Z",
+    "recordedAt": "2026-12-02T13:29:55.904Z",
     "metrics": {
       "USAGE_SERVER_QUERY_MAX_MS.unfiltered": {
-        "value": 12.654875000000004,
+        "value": 12.510416999999961,
         "budget": 50,
         "ok": true,
         "hard": true
       },
       "USAGE_SERVER_QUERY_MAX_MS.filtered": {
-        "value": 5.311333000000104,
+        "value": 5.446334000000093,
         "budget": 50,
         "ok": true,
         "hard": true
@@ -133,10 +133,10 @@
     "measured": {}
   },
   "settings-open-close-20": {
-    "recordedAt": "2026-11-30T10:24:23.748Z",
+    "recordedAt": "2026-12-02T13:30:08.250Z",
     "metrics": {
       "SETTINGS_OPEN_MAX_MS": {
-        "value": 8.600000023841858,
+        "value": 7.700000047683716,
         "budget": 300,
         "ok": true,
         "hard": false
@@ -154,7 +154,7 @@
         "hard": true
       },
       "LEAK_HEAP_SLACK_BYTES": {
-        "value": 1547052,
+        "value": 1791880,
         "budget": 4194304,
         "ok": true,
         "hard": true
@@ -169,11 +169,11 @@
     },
     "measured": {
       "opens": [
-        11.100000023841858,
-        3.200000047683716,
-        8.600000023841858,
-        8.699999928474426,
-        7.799999952316284
+        15.600000143051147,
+        7.700000047683716,
+        4.299999952316284,
+        7.6000001430511475,
+        10.5
       ]
     }
   }

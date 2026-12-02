@@ -3,7 +3,7 @@
     "cardsRebuilt": true,
     "cardsKept": 4,
     "triggersKept": 3,
-    "ledgerRowsRemoved": 3
+    "ledgerRowsRemoved": 8
   },
   "before": {
     "maxMigration": 12,
@@ -20,7 +20,7 @@
     "worktreesLinked": 0
   },
   "after": {
-    "maxMigration": 15,
+    "maxMigration": 20,
     "cardsAllowTest": true,
     "cardsAllowTestAttention": true,
     "cardTriggers": [

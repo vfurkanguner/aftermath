@@ -1,0 +1,6 @@
+{
+  "killedPort": 60271,
+  "result": "The device did not answer. Try again.",
+  "log": "adb: a command ended without its exit status",
+  "respawnedPort": 61405
+}

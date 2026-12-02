@@ -1,0 +1,15 @@
+{
+  "refused": {
+    "_tag": "DeviceUnavailable",
+    "reason": "foreign-emulator"
+  },
+  "foreignPid": "recorded",
+  "listed": {
+    "avd": "aftermath-e2e-d5326724",
+    "name": "aftermath-e2e-d5326724",
+    "api": 33,
+    "state": "running",
+    "port": 5556,
+    "keyboard": true
+  }
+}

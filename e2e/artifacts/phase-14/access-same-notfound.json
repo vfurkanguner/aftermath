@@ -1,0 +1,299 @@
+{
+  "probes": [
+    {
+      "kind": "project",
+      "tag": "CreateThread",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "722ea2d2-4a2a-4ad1-98e3-a2ca6a545cd4"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "b3d2ee7286e6686dd3e62275"
+      }
+    },
+    {
+      "kind": "project",
+      "tag": "GetProjectHead",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "722ea2d2-4a2a-4ad1-98e3-a2ca6a545cd4"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "b3d2ee7286e6686dd3e62275"
+      }
+    },
+    {
+      "kind": "project",
+      "tag": "WatchBoard",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "722ea2d2-4a2a-4ad1-98e3-a2ca6a545cd4"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "b3d2ee7286e6686dd3e62275"
+      }
+    },
+    {
+      "kind": "project",
+      "tag": "OpenTerminal",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "722ea2d2-4a2a-4ad1-98e3-a2ca6a545cd4"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "b3d2ee7286e6686dd3e62275"
+      }
+    },
+    {
+      "kind": "thread",
+      "tag": "RenameThread",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "b640432f-f9bf-4718-8f79-adc4041d48e1"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "9b1143fb79ccd7b627fae42f"
+      }
+    },
+    {
+      "kind": "thread",
+      "tag": "SendMessage",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "b640432f-f9bf-4718-8f79-adc4041d48e1"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "9b1143fb79ccd7b627fae42f"
+      }
+    },
+    {
+      "kind": "thread",
+      "tag": "SubscribeThread",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "b640432f-f9bf-4718-8f79-adc4041d48e1"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "9b1143fb79ccd7b627fae42f"
+      }
+    },
+    {
+      "kind": "thread",
+      "tag": "GetDiffSummary",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "b640432f-f9bf-4718-8f79-adc4041d48e1"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "9b1143fb79ccd7b627fae42f"
+      }
+    },
+    {
+      "kind": "card",
+      "tag": "GetCard",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "04bde15b-760f-42f7-9a46-ff1b728ca816"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "6680aef93c3f3f99b179ed0a"
+      }
+    },
+    {
+      "kind": "card",
+      "tag": "MoveCard",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "04bde15b-760f-42f7-9a46-ff1b728ca816"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "6680aef93c3f3f99b179ed0a"
+      }
+    },
+    {
+      "kind": "terminal",
+      "tag": "WriteTerminal",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "terminal",
+        "id": "t-695193ca-8bd8-43b0-959c-927684523240"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "terminal",
+        "id": "09444b575560aa9f0ff69514"
+      }
+    },
+    {
+      "kind": "terminal",
+      "tag": "AttachTerminal",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "terminal",
+        "id": "t-695193ca-8bd8-43b0-959c-927684523240"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "terminal",
+        "id": "09444b575560aa9f0ff69514"
+      }
+    },
+    {
+      "kind": "worktree",
+      "tag": "RemoveOrphanWorktree",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "worktree",
+        "id": "08c5ff74-28ec-42bf-8c61-d41c5a720569"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "worktree",
+        "id": "64c453f434b8914b6a79bfe5"
+      }
+    },
+    {
+      "kind": "approval",
+      "tag": "RespondToApproval",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "b640432f-f9bf-4718-8f79-adc4041d48e1"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "9b1143fb79ccd7b627fae42f"
+      }
+    },
+    {
+      "kind": "project + a granted thread",
+      "tag": "GetProjectHead",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "722ea2d2-4a2a-4ad1-98e3-a2ca6a545cd4"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "b3d2ee7286e6686dd3e62275"
+      }
+    },
+    {
+      "kind": "project + a granted thread",
+      "tag": "OpenTerminal",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "722ea2d2-4a2a-4ad1-98e3-a2ca6a545cd4"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "project",
+        "id": "b3d2ee7286e6686dd3e62275"
+      }
+    },
+    {
+      "kind": "thread + an upload",
+      "tag": "SendMessage",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "b640432f-f9bf-4718-8f79-adc4041d48e1"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "9b1143fb79ccd7b627fae42f"
+      }
+    },
+    {
+      "kind": "card + an upload",
+      "tag": "AddCardImage",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "04bde15b-760f-42f7-9a46-ff1b728ca816"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "6680aef93c3f3f99b179ed0a"
+      }
+    },
+    {
+      "kind": "media: attachment",
+      "tag": "GrantMedia",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "attachment",
+        "id": "d0c6b8e7-0861-4506-80fd-dcedd02f76ab"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "attachment",
+        "id": "acbe339dee5a938b7f922eda"
+      }
+    },
+    {
+      "kind": "media: path",
+      "tag": "GrantMedia",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "b640432f-f9bf-4718-8f79-adc4041d48e1"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "thread",
+        "id": "9b1143fb79ccd7b627fae42f"
+      }
+    },
+    {
+      "kind": "media: test report",
+      "tag": "GrantMedia",
+      "ofBeta": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "04bde15b-760f-42f7-9a46-ff1b728ca816"
+      },
+      "ofMissing": {
+        "_tag": "NotFound",
+        "what": "card",
+        "id": "6680aef93c3f3f99b179ed0a"
+      }
+    }
+  ],
+  "betaEventsAfter": 0
+}

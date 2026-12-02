@@ -1,0 +1,65 @@
+{
+  "quit": {
+    "watched": [
+      "helper",
+      "helper",
+      "emulator",
+      "netsimd",
+      "<defunct>",
+      "<defunct>",
+      "<defunct>",
+      "<defunct>",
+      "<defunct>",
+      "crashpad",
+      "crashpad",
+      "guard",
+      "guard",
+      "guard",
+      "cat",
+      "adb",
+      "cat",
+      "cat"
+    ],
+    "reapMs": 2779,
+    "simulatorShutdownMs": 3674,
+    "preBootedState": "booted",
+    "simulatorOnscreen": 0
+  },
+  "sigkill": {
+    "watched": [
+      "helper",
+      "helper",
+      "emulator",
+      "netsimd",
+      "crashpad",
+      "crashpad",
+      "guard",
+      "guard",
+      "cat",
+      "cat"
+    ],
+    "reapMs": 3308,
+    "simulatorShutdownMs": 3423,
+    "preBootedState": "booted",
+    "simulatorOnscreen": 0
+  },
+  "owner": {
+    "sims": 12,
+    "avdFiles": 4,
+    "changedElsewhere": [],
+    "audit": {
+      "exec": 18,
+      "emulator-keys": 3,
+      "emulator-env": 3,
+      "emulator-spawn": 3,
+      "grpc": 723,
+      "adb-spawn": 1,
+      "adb": 8,
+      "helper-spawn": 6,
+      "guard-emulator-stop": 4,
+      "guard-shutdown-armed": 2,
+      "guard-shutdown": 2
+    }
+  },
+  "guardShutdownsOfS": 2
+}

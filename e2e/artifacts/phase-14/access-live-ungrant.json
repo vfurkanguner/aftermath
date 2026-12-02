@@ -1,0 +1,36 @@
+{
+  "ungrantAt": 1796213140090,
+  "chatEnd": {
+    "ok": false,
+    "tag": "AccessRemoved",
+    "error": {
+      "_tag": "AccessRemoved",
+      "projectId": "b1debac7-3136-4db3-8252-7536ebe0f618"
+    },
+    "at": 1796213140092
+  },
+  "boardEnd": {
+    "ok": false,
+    "tag": "AccessRemoved",
+    "error": {
+      "_tag": "AccessRemoved",
+      "projectId": "b1debac7-3136-4db3-8252-7536ebe0f618"
+    },
+    "at": 1796213140093
+  },
+  "chatMs": 2,
+  "boardMs": 3,
+  "budgetMs": 1000,
+  "selfEvent": {
+    "type": "access-changed",
+    "granted": [],
+    "removed": [
+      "b1debac7-3136-4db3-8252-7536ebe0f618"
+    ]
+  },
+  "afterUngrant": {
+    "_tag": "NotFound",
+    "what": "thread",
+    "id": "a525b8e4-0226-4e15-8147-8770c39e6a81"
+  }
+}

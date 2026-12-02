@@ -1,0 +1,28 @@
+{
+  "term": "quokka5a05b0",
+  "ownerHits": 8,
+  "personHits": [
+    {
+      "kind": "thread",
+      "id": "ec87418b-b262-4b5a-9bce-73f82bf18dd0",
+      "projectId": "36f8f8c3-1ef0-4de8-bafb-5146f2c0bb54",
+      "threadId": "ec87418b-b262-4b5a-9bce-73f82bf18dd0",
+      "turnId": null,
+      "cardId": null,
+      "path": null,
+      "title": "quokka5a05b0 alpha chat with a much longer title",
+      "snippet": [
+        {
+          "text": "quokka5a05b0",
+          "hit": true
+        },
+        {
+          "text": " alpha chat with a much longer title",
+          "hit": false
+        }
+      ],
+      "atMs": 1796213146675
+    }
+  ],
+  "personIndexPending": 0
+}

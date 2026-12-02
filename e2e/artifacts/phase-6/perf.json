@@ -2,7 +2,7 @@
   {
     "test": "perf-board-open-200",
     "metric": "openMedianMs",
-    "value": 25.600000023841858,
+    "value": 30.200000047683716,
     "budget": 400,
     "ok": true,
     "H": true,
@@ -19,8 +19,8 @@
   {
     "test": "perf-board-drag-200",
     "metric": "pointerFrameP95Ms",
-    "value": 9.199999999998363,
-    "budget": 10.375000000001364,
+    "value": 10.200000000000728,
+    "budget": 10.37499999999909,
     "ok": true,
     "H": true,
     "unit": "ms",
@@ -30,8 +30,8 @@
   {
     "test": "perf-board-drag-200",
     "metric": "keyboardFrameP95Ms",
-    "value": 9.199999999998909,
-    "budget": 10.375000000001364,
+    "value": 10.105000000001926,
+    "budget": 10.37499999999909,
     "ok": true,
     "H": true,
     "unit": "ms",
@@ -50,7 +50,7 @@
   {
     "test": "perf-board-drag-200",
     "metric": "droppedFramePct",
-    "value": 0.5622925275975226,
+    "value": 0.563935317316767,
     "budget": 5,
     "ok": true,
     "unit": "%"
@@ -67,7 +67,7 @@
   {
     "test": "perf-board-drop-commit",
     "metric": "dropConfirmP95Ms",
-    "value": 108.64500002264977,
+    "value": 108.9350000858307,
     "budget": 150,
     "ok": true,
     "unit": "ms"
@@ -75,7 +75,7 @@
   {
     "test": "perf-board-drop-commit",
     "metric": "snapshotServerMaxMs",
-    "value": 1.8683329999994385,
+    "value": 1.7409170000000813,
     "budget": 20,
     "ok": true,
     "unit": "ms"
@@ -138,7 +138,7 @@
   {
     "test": "board-open-close-50",
     "metric": "heapGrowthBytes",
-    "value": 3847160,
+    "value": 3860940,
     "budget": 4194304,
     "ok": true,
     "H": true,
@@ -147,7 +147,7 @@
   {
     "test": "board-open-close-50",
     "metric": "serverHeapGrowthBytes",
-    "value": 606444,
+    "value": 587228,
     "budget": 8388608,
     "ok": true,
     "H": true,
@@ -219,7 +219,7 @@
   {
     "test": "drawer-open-close-50",
     "metric": "heapGrowthBytes",
-    "value": 878184,
+    "value": 890896,
     "budget": 4194304,
     "ok": true,
     "H": true,
@@ -228,7 +228,7 @@
   {
     "test": "drawer-open-close-50",
     "metric": "serverHeapGrowthBytes",
-    "value": 904252,
+    "value": 885808,
     "budget": 8388608,
     "ok": true,
     "H": true,
@@ -300,7 +300,7 @@
   {
     "test": "perf-board-starts",
     "metric": "serverLoopDelayMaxMs",
-    "value": 12.017663,
+    "value": 12.394495,
     "budget": 50,
     "ok": true,
     "unit": "ms"

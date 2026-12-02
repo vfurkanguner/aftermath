@@ -1,0 +1,24 @@
+{
+  "ackMs": 64,
+  "screens": [
+    "portrait",
+    "landscape-left",
+    "portrait"
+  ],
+  "landscapePicture": [
+    432,
+    199
+  ],
+  "toolLandscape": {
+    "width": 1599,
+    "height": 738
+  },
+  "chrome": {
+    "x": 1292,
+    "y": 283
+  },
+  "portraitPicture": [
+    432,
+    936
+  ]
+}

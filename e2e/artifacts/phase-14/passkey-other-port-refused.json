@@ -1,0 +1,9 @@
+{
+  "assertionOrigin": "other localhost port",
+  "expectedOrigin": "this server's port",
+  "otherPortStatus": 400,
+  "refusedBy": "origin check",
+  "sessionsAfterRefusal": 0,
+  "controlSignedIn": true,
+  "secretHits": []
+}

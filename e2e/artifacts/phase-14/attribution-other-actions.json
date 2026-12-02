@@ -1,0 +1,187 @@
+{
+  "createdThreads": {
+    "plain": [
+      {
+        "cardId": null,
+        "threadId": "ae3fd26b-fbda-4fe4-81ec-d7b72002ecf8",
+        "subject": "attribution created by C",
+        "text": "Created (permission mode ask) by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      }
+    ],
+    "worktree": [
+      {
+        "cardId": null,
+        "threadId": "a7452ba2-a2f5-4d65-a493-6d30bda290d4",
+        "subject": "attribution chat by C",
+        "text": "Created (permission mode ask, worktree) by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      }
+    ]
+  },
+  "thread": {
+    "id": "4766e667-a025-4e61-ad75-da5ad6893384",
+    "lines": [
+      {
+        "cardId": null,
+        "threadId": "4766e667-a025-4e61-ad75-da5ad6893384",
+        "subject": "attribution settings (C)",
+        "text": "Renamed to “attribution settings (C)” by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      },
+      {
+        "cardId": null,
+        "threadId": "4766e667-a025-4e61-ad75-da5ad6893384",
+        "subject": "attribution settings (C)",
+        "text": "Permission mode set to ask by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      },
+      {
+        "cardId": null,
+        "threadId": "4766e667-a025-4e61-ad75-da5ad6893384",
+        "subject": "attribution settings (C)",
+        "text": "Sandbox set to on by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      }
+    ]
+  },
+  "worktreeChat": {
+    "id": "432fe7ff-285e-4ca2-80d6-57fcba2de774",
+    "lines": [
+      {
+        "cardId": null,
+        "threadId": "432fe7ff-285e-4ca2-80d6-57fcba2de774",
+        "subject": "attribution worktree chat",
+        "text": "Worktree removed by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      },
+      {
+        "cardId": null,
+        "threadId": "432fe7ff-285e-4ca2-80d6-57fcba2de774",
+        "subject": "attribution worktree chat",
+        "text": "Worktree recreated by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      }
+    ]
+  },
+  "undoCard": [
+    {
+      "text": "Created in To do by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Moved to In progress by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Undone by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    }
+  ],
+  "deletedCard": {
+    "id": "af85a57d-1e40-4276-b636-3b4b0a08fd87",
+    "lines": [
+      {
+        "cardId": "af85a57d-1e40-4276-b636-3b4b0a08fd87",
+        "threadId": null,
+        "subject": "hang attribution resume",
+        "text": "Deleted by Ayşe (remote)",
+        "actor": {
+          "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+          "name": "Ayşe",
+          "remote": true
+        }
+      }
+    ]
+  },
+  "setupCard": [
+    {
+      "text": "Created in To do by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Moved to Test (e2e) by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "E2e setup started by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    }
+  ],
+  "projectLines": [
+    {
+      "cardId": null,
+      "threadId": null,
+      "subject": null,
+      "text": "Orphan worktree removed by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "cardId": null,
+      "threadId": null,
+      "subject": null,
+      "text": "Test settings changed by Ayşe (remote)",
+      "actor": {
+        "accountId": "PhM8GP8HG7dw_tpgyJvg8g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    }
+  ]
+}

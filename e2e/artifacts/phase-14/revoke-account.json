@@ -1,0 +1,24 @@
+{
+  "reachMs": 25,
+  "audit": [
+    {
+      "event": "revoke",
+      "accountId": "Nvj7XEv5A3QWNosxq1z51g",
+      "deviceId": null,
+      "detail": "{\"devices\":2}"
+    }
+  ],
+  "repaired": {
+    "accountId": "Evq0O95WzVwF1seQ_sEQqQ",
+    "oldDevices": [
+      {
+        "id": "FRXhZ3Cr7wmTAy-jB2ffMw",
+        "at": "2026-12-02T12:05:50.260Z"
+      },
+      {
+        "id": "dev-686d400471be57a0",
+        "at": "2026-12-02T12:05:50.260Z"
+      }
+    ]
+  }
+}

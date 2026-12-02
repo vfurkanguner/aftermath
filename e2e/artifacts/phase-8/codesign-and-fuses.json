@@ -35,9 +35,9 @@
   "probeDiffersOnlyIn": [
     "EnableNodeCliInspectArguments"
   ],
-  "asarSha256": "c68566acf075e8f2e0d6039ac38c880e63ace07117318490716d3eace4a1b231",
+  "asarSha256": "a6889d14b9483f79d46c9ee38b3e6ac35472042504fd15fb527e4f539c4d8a55",
   "probeAsar": {
-    "sameFiles": 3802,
+    "sameFiles": 3813,
     "changed": [
       "package.json"
     ],
@@ -56,7 +56,8 @@
     "integrityHashMatchesHeader": true,
     "infoPlistKeysDiffering": [
       "ElectronAsarIntegrity",
-      "LSUIElement"
+      "LSUIElement",
+      "NSBonjourServices"
     ],
     "codesignVerifyDeepStrict": true
   },

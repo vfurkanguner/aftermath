@@ -1,10 +1,11 @@
 {
-  "serverPid": 58041,
-  "port": 49703,
+  "serverPid": 50007,
+  "port": 65174,
   "listeningBefore": [
-    "Electron  58041  <user>   33u  IPv4 0xa9c9841ed6bfcfd4      0t0  TCP 127.0.0.1:49703 (LISTEN)"
+    "Electron  50007  <user>   36u  IPv4 0x10ea3ea9a0910c42      0t0  TCP 127.0.0.1:65174 (LISTEN)",
+    "Electron  50007  <user>   40u  IPv6 0xd758f6623d6981d4      0t0  TCP [::1]:65174 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 52,
+  "goneWithinMs": 60,
   "listeningAfter": []
 }

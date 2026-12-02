@@ -1,0 +1,1856 @@
+[
+  {
+    "test": "access-isolation-c",
+    "status": "passed",
+    "durationMs": 2429,
+    "screenshots": [
+      "artifacts/phase-14/access-isolation-c--host.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/access-isolation-c.json"
+    ]
+  },
+  {
+    "test": "access-same-notfound",
+    "status": "passed",
+    "durationMs": 2244,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-same-notfound.json"
+    ]
+  },
+  {
+    "test": "access-c-does-everything-in-alpha",
+    "status": "passed",
+    "durationMs": 3234,
+    "screenshots": [
+      "artifacts/phase-14/access-c-does-everything-in-alpha--host.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/access-c-does-everything-in-alpha.json"
+    ]
+  },
+  {
+    "test": "access-host-only-from-b-and-c",
+    "status": "passed",
+    "durationMs": 1898,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-host-only-from-b-and-c.json"
+    ]
+  },
+  {
+    "test": "access-owner-remote",
+    "status": "passed",
+    "durationMs": 2438,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-owner-remote.json"
+    ]
+  },
+  {
+    "test": "access-add-project-host-picker",
+    "status": "passed",
+    "durationMs": 2187,
+    "screenshots": [
+      "artifacts/phase-14/access-add-project-host-picker--host-after-add.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/access-add-project-host-picker.json"
+    ]
+  },
+  {
+    "test": "access-boot-check",
+    "status": "passed",
+    "durationMs": 501,
+    "screenshots": [
+      "artifacts/phase-14/access-boot-check--refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/access-boot-check.json"
+    ]
+  },
+  {
+    "test": "access-live-ungrant",
+    "status": "passed",
+    "durationMs": 2052,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-live-ungrant.json"
+    ]
+  },
+  {
+    "test": "access-live-grant",
+    "status": "passed",
+    "durationMs": 1851,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-live-grant.json"
+    ]
+  },
+  {
+    "test": "access-ungrant-during-check",
+    "status": "passed",
+    "durationMs": 2441,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-ungrant-during-check.json"
+    ]
+  },
+  {
+    "test": "access-search-scoped-before-limit",
+    "status": "passed",
+    "durationMs": 2033,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-search-scoped-before-limit.json"
+    ]
+  },
+  {
+    "test": "access-ungrant-holds-unary",
+    "status": "passed",
+    "durationMs": 2175,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-ungrant-holds-unary.json"
+    ]
+  },
+  {
+    "test": "access-refusal-shapes",
+    "status": "passed",
+    "durationMs": 1980,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-refusal-shapes.json"
+    ]
+  },
+  {
+    "test": "cap-cross-project-refused",
+    "status": "passed",
+    "durationMs": 2030,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/cap-cross-project-refused.json"
+    ]
+  },
+  {
+    "test": "device-from-alpha-chat",
+    "status": "passed",
+    "durationMs": 3160,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/device-from-alpha-chat.json"
+    ]
+  },
+  {
+    "test": "device-hidden-from-c",
+    "status": "passed",
+    "durationMs": 2471,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/device-hidden-from-c.json"
+    ]
+  },
+  {
+    "test": "access-live-ungrant-device",
+    "status": "passed",
+    "durationMs": 3223,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-live-ungrant-device.json"
+    ]
+  },
+  {
+    "test": "attribution-device-take-over",
+    "status": "passed",
+    "durationMs": 4816,
+    "screenshots": [
+      "artifacts/phase-14/attribution-device-take-over--owner-live.png",
+      "artifacts/phase-14/attribution-device-take-over--owner-sees-take-over.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/attribution-device-take-over.json"
+    ]
+  },
+  {
+    "test": "device-nonowner-turns",
+    "status": "passed",
+    "durationMs": 20642,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/device-nonowner-turns.json"
+    ]
+  },
+  {
+    "test": "access-ungrant-races-device-open",
+    "status": "passed",
+    "durationMs": 7340,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-ungrant-races-device-open.json"
+    ]
+  },
+  {
+    "test": "device-session-not-another-chats",
+    "status": "passed",
+    "durationMs": 3720,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/device-session-not-another-chats.json"
+    ]
+  },
+  {
+    "test": "access-terminals-owner-only",
+    "status": "passed",
+    "durationMs": 2183,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-terminals-owner-only.json"
+    ]
+  },
+  {
+    "test": "access-scoped-stream-order",
+    "status": "passed",
+    "durationMs": 8850,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/access-scoped-stream-order.json"
+    ]
+  },
+  {
+    "test": "accounts-view",
+    "status": "passed",
+    "durationMs": 5674,
+    "screenshots": [
+      "artifacts/phase-14/accounts-view.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/accounts-view.json"
+    ]
+  },
+  {
+    "test": "revoke-device",
+    "status": "passed",
+    "durationMs": 6693,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/revoke-device.json"
+    ]
+  },
+  {
+    "test": "revoke-account",
+    "status": "passed",
+    "durationMs": 6422,
+    "screenshots": [
+      "artifacts/phase-14/revoke-account.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/revoke-account.json"
+    ]
+  },
+  {
+    "test": "signout-client-ends-pairing",
+    "status": "passed",
+    "durationMs": 5789,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/signout-client-ends-pairing.json"
+    ]
+  },
+  {
+    "test": "signout-host-ends-all",
+    "status": "passed",
+    "durationMs": 12022,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/signout-host-ends-all.json"
+    ]
+  },
+  {
+    "test": "reset-identity",
+    "status": "passed",
+    "durationMs": 6047,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/reset-identity.json"
+    ]
+  },
+  {
+    "test": "no-time-limit",
+    "status": "passed",
+    "durationMs": 6689,
+    "screenshots": [
+      "artifacts/phase-14/no-time-limit.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/no-time-limit.json"
+    ]
+  },
+  {
+    "test": "host-chip-and-notify",
+    "status": "passed",
+    "durationMs": 6612,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/host-chip-and-notify.json"
+    ]
+  },
+  {
+    "test": "remote-never-manages-access",
+    "status": "passed",
+    "durationMs": 6357,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/remote-never-manages-access.json"
+    ]
+  },
+  {
+    "test": "audit-retention",
+    "status": "passed",
+    "durationMs": 3832,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/audit-retention.json"
+    ]
+  },
+  {
+    "test": "forget-ends-host-device",
+    "status": "passed",
+    "durationMs": 6071,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/forget-ends-host-device.json"
+    ]
+  },
+  {
+    "test": "client-notifies-host-threads",
+    "status": "passed",
+    "durationMs": 7871,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/client-notifies-host-threads.json"
+    ]
+  },
+  {
+    "test": "signout-host-end-fails",
+    "status": "passed",
+    "durationMs": 10845,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/signout-host-end-fails.json"
+    ]
+  },
+  {
+    "test": "signout-client-unpair-fails",
+    "status": "passed",
+    "durationMs": 9847,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/signout-client-unpair-fails.json"
+    ]
+  },
+  {
+    "test": "signout-host-boot-invariant",
+    "status": "passed",
+    "durationMs": 10628,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/signout-host-boot-invariant.json"
+    ]
+  },
+  {
+    "test": "session-expiry-keeps-pairings",
+    "status": "passed",
+    "durationMs": 10084,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/session-expiry-keeps-pairings.json"
+    ]
+  },
+  {
+    "test": "attribution-chat-and-approvals",
+    "status": "passed",
+    "durationMs": 7381,
+    "screenshots": [
+      "artifacts/phase-14/attribution-chat-and-approvals--a-chat.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/attribution-chat-and-approvals.json"
+    ]
+  },
+  {
+    "test": "attribution-board",
+    "status": "passed",
+    "durationMs": 12068,
+    "screenshots": [
+      "artifacts/phase-14/attribution-board--a-drawer.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/attribution-board.json"
+    ]
+  },
+  {
+    "test": "attribution-terminal",
+    "status": "passed",
+    "durationMs": 6461,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/attribution-terminal.json"
+    ]
+  },
+  {
+    "test": "attribution-name-fixed",
+    "status": "passed",
+    "durationMs": 1412,
+    "screenshots": [
+      "artifacts/phase-14/attribution-name-fixed--c-renamed.png",
+      "artifacts/phase-14/attribution-name-fixed--a-chat.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/attribution-name-fixed.json"
+    ]
+  },
+  {
+    "test": "attribution-other-actions",
+    "status": "passed",
+    "durationMs": 18835,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/attribution-other-actions.json"
+    ]
+  },
+  {
+    "test": "hygiene-secret-scan",
+    "status": "passed",
+    "durationMs": 9383,
+    "screenshots": [
+      "artifacts/phase-14/hygiene-secret-scan--b-remote-window.png",
+      "artifacts/phase-14/hygiene-secret-scan--c-remote-window.png",
+      "artifacts/phase-14/hygiene-secret-scan--c-after-revoke.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/hygiene-secret-scan.json"
+    ]
+  },
+  {
+    "test": "hygiene-quit-clean",
+    "status": "passed",
+    "durationMs": 8267,
+    "screenshots": [
+      "artifacts/phase-14/hygiene-quit-clean--a-before-quit.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/hygiene-quit-clean.json"
+    ]
+  },
+  {
+    "test": "hygiene-kill-clean",
+    "status": "passed",
+    "durationMs": 7153,
+    "screenshots": [
+      "artifacts/phase-14/hygiene-kill-clean--b-host-gone.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/hygiene-kill-clean.json"
+    ]
+  },
+  {
+    "test": "link-open-remote-window",
+    "status": "passed",
+    "durationMs": 4282,
+    "screenshots": [
+      "artifacts/phase-14/link-open-remote-window--b-remote-window.png",
+      "artifacts/phase-14/link-open-remote-window--b-own-window.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-open-remote-window.json"
+    ]
+  },
+  {
+    "test": "link-owner-does-everything",
+    "status": "passed",
+    "durationMs": 5920,
+    "screenshots": [
+      "artifacts/phase-14/link-owner-does-everything--b-approval.png",
+      "artifacts/phase-14/link-owner-does-everything--b-review.png",
+      "artifacts/phase-14/link-owner-does-everything--b-terminal.png",
+      "artifacts/phase-14/link-owner-does-everything--b-search.png",
+      "artifacts/phase-14/link-owner-does-everything--b-board.png",
+      "artifacts/phase-14/link-owner-does-everything--a-same-state.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-owner-does-everything.json"
+    ]
+  },
+  {
+    "test": "link-renderer-holds-no-credential",
+    "status": "passed",
+    "durationMs": 3364,
+    "screenshots": [
+      "artifacts/phase-14/link-renderer-holds-no-credential--b-remote-window.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-renderer-holds-no-credential.json"
+    ]
+  },
+  {
+    "test": "link-layout-on-client",
+    "status": "passed",
+    "durationMs": 4746,
+    "screenshots": [
+      "artifacts/phase-14/link-layout-on-client--b-remote-before-close.png",
+      "artifacts/phase-14/link-layout-on-client--b-remote-reopened.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-layout-on-client.json"
+    ]
+  },
+  {
+    "test": "link-version-mismatch",
+    "status": "passed",
+    "durationMs": 6050,
+    "screenshots": [
+      "artifacts/phase-14/link-version-mismatch--b-version-mismatch.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-version-mismatch.json"
+    ]
+  },
+  {
+    "test": "link-proxy-not-parsing",
+    "status": "passed",
+    "durationMs": 5986,
+    "screenshots": [
+      "artifacts/phase-14/link-proxy-not-parsing--b-still-online.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-proxy-not-parsing.json"
+    ]
+  },
+  {
+    "test": "link-identity-changed",
+    "status": "passed",
+    "durationMs": 1742,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-identity-changed.json"
+    ]
+  },
+  {
+    "test": "link-transient-hello-and-dial",
+    "status": "passed",
+    "durationMs": 5974,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-transient-hello-and-dial.json"
+    ]
+  },
+  {
+    "test": "link-close-codes",
+    "status": "passed",
+    "durationMs": 10719,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-close-codes.json"
+    ]
+  },
+  {
+    "test": "link-host-says-unpaired",
+    "status": "passed",
+    "durationMs": 2722,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-host-says-unpaired.json"
+    ]
+  },
+  {
+    "test": "link-access-removed-banner",
+    "status": "passed",
+    "durationMs": 3221,
+    "screenshots": [
+      "artifacts/phase-14/link-access-removed-banner--b-access-removed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-access-removed-banner.json"
+    ]
+  },
+  {
+    "test": "link-scoped-window-token",
+    "status": "passed",
+    "durationMs": 2926,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-scoped-window-token.json"
+    ]
+  },
+  {
+    "test": "link-proxy-guard",
+    "status": "passed",
+    "durationMs": 2684,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-proxy-guard.json"
+    ]
+  },
+  {
+    "test": "replay-captured",
+    "status": "passed",
+    "durationMs": 3182,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/replay-captured.json"
+    ]
+  },
+  {
+    "test": "replay-forged",
+    "status": "passed",
+    "durationMs": 2864,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/replay-forged.json"
+    ]
+  },
+  {
+    "test": "link-socket-cap",
+    "status": "passed",
+    "durationMs": 2472,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-socket-cap.json"
+    ]
+  },
+  {
+    "test": "link-reconnect-restart",
+    "status": "passed",
+    "durationMs": 38655,
+    "screenshots": [
+      "artifacts/phase-14/link-reconnect-restart--b-reconnecting.png",
+      "artifacts/phase-14/link-reconnect-restart--c-reconnecting.png",
+      "artifacts/phase-14/link-reconnect-restart--b-online-after-restart.png",
+      "artifacts/phase-14/link-reconnect-restart--c-online-after-restart.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-reconnect-restart.json"
+    ]
+  },
+  {
+    "test": "remote-port-taken-on-restart",
+    "status": "passed",
+    "durationMs": 5078,
+    "screenshots": [
+      "artifacts/phase-14/remote-port-taken-on-restart--b-online-new-port.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-port-taken-on-restart.json"
+    ]
+  },
+  {
+    "test": "remote-host-frozen",
+    "status": "passed",
+    "durationMs": 55004,
+    "screenshots": [
+      "artifacts/phase-14/remote-host-frozen--b-reconnecting.png",
+      "artifacts/phase-14/remote-host-frozen--b-online-after-thaw.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-host-frozen.json"
+    ]
+  },
+  {
+    "test": "remote-clock-skew",
+    "status": "passed",
+    "durationMs": 18166,
+    "screenshots": [
+      "artifacts/phase-14/remote-clock-skew--b-clock-skew.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-clock-skew.json"
+    ]
+  },
+  {
+    "test": "remote-proxy-large-media",
+    "status": "passed",
+    "durationMs": 17279,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/remote-proxy-large-media.json"
+    ]
+  },
+  {
+    "test": "identity-reset-stops-signing",
+    "status": "passed",
+    "durationMs": 8146,
+    "screenshots": [
+      "artifacts/phase-14/identity-reset-stops-signing--a-reset-notice.png",
+      "artifacts/phase-14/identity-reset-stops-signing--b-identity-changed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/identity-reset-stops-signing.json"
+    ]
+  },
+  {
+    "test": "spoofed-advert",
+    "status": "passed",
+    "durationMs": 3634,
+    "screenshots": [
+      "artifacts/phase-14/spoofed-advert--b-online-despite-spoof.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/spoofed-advert.json"
+    ]
+  },
+  {
+    "test": "link-spoof-drain-not-final",
+    "status": "passed",
+    "durationMs": 11019,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-spoof-drain-not-final.json"
+    ]
+  },
+  {
+    "test": "link-repair-unwedges-window",
+    "status": "passed",
+    "durationMs": 7558,
+    "screenshots": [
+      "artifacts/phase-14/link-repair-unwedges-window--b-removed.png",
+      "artifacts/phase-14/link-repair-unwedges-window--b-online-after-repair.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-repair-unwedges-window.json"
+    ]
+  },
+  {
+    "test": "link-window-token-revoked-on-close",
+    "status": "passed",
+    "durationMs": 3003,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-window-token-revoked-on-close.json"
+    ]
+  },
+  {
+    "test": "link-window-close-mid-wait",
+    "status": "passed",
+    "durationMs": 10737,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-window-close-mid-wait.json"
+    ]
+  },
+  {
+    "test": "replay-after-window-and-restart",
+    "status": "passed",
+    "durationMs": 4370,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/replay-after-window-and-restart.json"
+    ]
+  },
+  {
+    "test": "link-reset-hint",
+    "status": "passed",
+    "durationMs": 19401,
+    "screenshots": [
+      "artifacts/phase-14/link-reset-hint--b-reset-hint.png",
+      "artifacts/phase-14/link-reset-hint--b-forget-confirm.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-reset-hint.json"
+    ]
+  },
+  {
+    "test": "link-untrusted-survives-restart",
+    "status": "passed",
+    "durationMs": 10274,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/link-untrusted-survives-restart.json"
+    ]
+  },
+  {
+    "test": "link-device-through-proxy",
+    "status": "passed",
+    "durationMs": 5824,
+    "screenshots": [
+      "artifacts/phase-14/link-device-through-proxy--window-live.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-device-through-proxy.json"
+    ]
+  },
+  {
+    "test": "link-test-report-viewer",
+    "status": "passed",
+    "durationMs": 3488,
+    "screenshots": [
+      "artifacts/phase-14/link-test-report-viewer--drawer.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/link-test-report-viewer.json"
+    ]
+  },
+  {
+    "test": "remote-off-by-default",
+    "status": "passed",
+    "durationMs": 4301,
+    "screenshots": [
+      "artifacts/phase-14/remote-off-by-default--off.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-off-by-default.json"
+    ]
+  },
+  {
+    "test": "remote-on-needs-sign-in",
+    "status": "passed",
+    "durationMs": 1324,
+    "screenshots": [
+      "artifacts/phase-14/remote-on-needs-sign-in--signed-out.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-on-needs-sign-in.json"
+    ]
+  },
+  {
+    "test": "remote-on-listener-and-advert",
+    "status": "passed",
+    "durationMs": 2553,
+    "screenshots": [
+      "artifacts/phase-14/remote-on-listener-and-advert--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-on-listener-and-advert.json"
+    ]
+  },
+  {
+    "test": "remote-advert-seen-before-ten",
+    "status": "passed",
+    "durationMs": 2001,
+    "screenshots": [
+      "artifacts/phase-14/remote-advert-seen-before-ten--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-advert-seen-before-ten.json"
+    ]
+  },
+  {
+    "test": "remote-unsigned-401",
+    "status": "passed",
+    "durationMs": 2368,
+    "screenshots": [
+      "artifacts/phase-14/remote-unsigned-401--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-unsigned-401.json"
+    ]
+  },
+  {
+    "test": "remote-host-proof",
+    "status": "passed",
+    "durationMs": 2007,
+    "screenshots": [
+      "artifacts/phase-14/remote-host-proof--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-host-proof.json"
+    ]
+  },
+  {
+    "test": "remote-no-auth-routes-on-lan",
+    "status": "passed",
+    "durationMs": 1989,
+    "screenshots": [
+      "artifacts/phase-14/remote-no-auth-routes-on-lan--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-no-auth-routes-on-lan.json"
+    ]
+  },
+  {
+    "test": "remote-caps",
+    "status": "passed",
+    "durationMs": 10561,
+    "screenshots": [
+      "artifacts/phase-14/remote-caps--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-caps.json"
+    ]
+  },
+  {
+    "test": "remote-port-persisted",
+    "status": "passed",
+    "durationMs": 5110,
+    "screenshots": [
+      "artifacts/phase-14/remote-port-persisted--on.png",
+      "artifacts/phase-14/remote-port-persisted--off.png",
+      "artifacts/phase-14/remote-port-persisted--relaunched.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-port-persisted.json"
+    ]
+  },
+  {
+    "test": "remote-sign-out-closes",
+    "status": "passed",
+    "durationMs": 6805,
+    "screenshots": [
+      "artifacts/phase-14/remote-sign-out-closes--on.png",
+      "artifacts/phase-14/remote-sign-out-closes--signed-out.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-sign-out-closes.json"
+    ]
+  },
+  {
+    "test": "remote-advert-gone-after-quit-and-sigkill",
+    "status": "passed",
+    "durationMs": 9575,
+    "screenshots": [
+      "artifacts/phase-14/remote-advert-gone-after-quit-and-sigkill--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-advert-gone-after-quit-and-sigkill.json"
+    ]
+  },
+  {
+    "test": "remote-advert-guard-killed",
+    "status": "passed",
+    "durationMs": 4545,
+    "screenshots": [
+      "artifacts/phase-14/remote-advert-guard-killed--on.png",
+      "artifacts/phase-14/remote-advert-guard-killed--advert-back.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-advert-guard-killed.json"
+    ]
+  },
+  {
+    "test": "remote-advert-retries-exhausted",
+    "status": "passed",
+    "durationMs": 37661,
+    "screenshots": [
+      "artifacts/phase-14/remote-advert-retries-exhausted--on.png",
+      "artifacts/phase-14/remote-advert-retries-exhausted--not-discoverable.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-advert-retries-exhausted.json"
+    ]
+  },
+  {
+    "test": "remote-caps-in-flight",
+    "status": "passed",
+    "durationMs": 4705,
+    "screenshots": [
+      "artifacts/phase-14/remote-caps-in-flight--on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-caps-in-flight.json"
+    ]
+  },
+  {
+    "test": "owner-only-settings",
+    "status": "passed",
+    "durationMs": 8820,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-settings.json"
+    ]
+  },
+  {
+    "test": "owner-only-device",
+    "status": "passed",
+    "durationMs": 49523,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-device.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-force-ask",
+    "status": "passed",
+    "durationMs": 3316,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-force-ask.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-forced-sandbox",
+    "status": "passed",
+    "durationMs": 3692,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-forced-sandbox.json"
+    ]
+  },
+  {
+    "test": "owner-only-test-settings-and-terminals",
+    "status": "passed",
+    "durationMs": 1776,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-test-settings-and-terminals.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-mcp-strict",
+    "status": "passed",
+    "durationMs": 2940,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-mcp-strict.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-config-writes",
+    "status": "passed",
+    "durationMs": 3726,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-config-writes.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-subagent",
+    "status": "passed",
+    "durationMs": 3436,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-subagent.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-outside-writes",
+    "status": "passed",
+    "durationMs": 3616,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-outside-writes.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-config-spellings",
+    "status": "passed",
+    "durationMs": 2488,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-config-spellings.json"
+    ]
+  },
+  {
+    "test": "owner-only-owner-turn-approvals",
+    "status": "passed",
+    "durationMs": 7344,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-owner-turn-approvals.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-recheck-after-answer",
+    "status": "passed",
+    "durationMs": 3133,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-recheck-after-answer.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-aftermath-dir",
+    "status": "passed",
+    "durationMs": 3340,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-aftermath-dir.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-owner-hooks",
+    "status": "passed",
+    "durationMs": 3753,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-owner-hooks.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-owner-plugin-mcp",
+    "status": "passed",
+    "durationMs": 3533,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-owner-plugin-mcp.json"
+    ]
+  },
+  {
+    "test": "owner-only-device-boot",
+    "status": "passed",
+    "durationMs": 3427,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-device-boot.json"
+    ]
+  },
+  {
+    "test": "owner-only-redaction-vectors",
+    "status": "passed",
+    "durationMs": 4,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-redaction-vectors.json"
+    ]
+  },
+  {
+    "test": "owner-only-foreign-mcp-gate",
+    "status": "passed",
+    "durationMs": 2120,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-foreign-mcp-gate.json"
+    ]
+  },
+  {
+    "test": "owner-only-cli-foreign-mcp-guard",
+    "status": "passed",
+    "durationMs": 2689,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-cli-foreign-mcp-guard.json"
+    ]
+  },
+  {
+    "test": "owner-only-card-run-starter",
+    "status": "passed",
+    "durationMs": 8226,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-14/owner-only-card-run-starter.json"
+    ]
+  },
+  {
+    "test": "remote-packaged",
+    "status": "passed",
+    "durationMs": 12187,
+    "screenshots": [
+      "artifacts/phase-14/remote-packaged--a-remote-on.png",
+      "artifacts/phase-14/remote-packaged--a-prompt.png",
+      "artifacts/phase-14/remote-packaged--b-remote-window.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/remote-packaged.json"
+    ]
+  },
+  {
+    "test": "discovery-lists-host",
+    "status": "passed",
+    "durationMs": 3820,
+    "screenshots": [
+      "artifacts/phase-14/discovery-lists-host--b-before.png",
+      "artifacts/phase-14/discovery-lists-host--b-lists-a.png",
+      "artifacts/phase-14/discovery-lists-host--c-lists-a.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/discovery-lists-host.json"
+    ]
+  },
+  {
+    "test": "discovery-manual-address",
+    "status": "passed",
+    "durationMs": 7346,
+    "screenshots": [
+      "artifacts/phase-14/discovery-manual-address--b-nothing-discovered.png",
+      "artifacts/phase-14/discovery-manual-address--a-window-open.png",
+      "artifacts/phase-14/discovery-manual-address--b-address-typed.png",
+      "artifacts/phase-14/discovery-manual-address--b-signing-in.png",
+      "artifacts/phase-14/discovery-manual-address--b-code.png",
+      "artifacts/phase-14/discovery-manual-address--a-prompt.png",
+      "artifacts/phase-14/discovery-manual-address--a-prompt-confirmed.png",
+      "artifacts/phase-14/discovery-manual-address--b-paired.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/discovery-manual-address.json"
+    ]
+  },
+  {
+    "test": "pairing-discovers-before-ten",
+    "status": "passed",
+    "durationMs": 4815,
+    "screenshots": [
+      "artifacts/phase-14/pairing-discovers-before-ten--a-window-open.png",
+      "artifacts/phase-14/pairing-discovers-before-ten--b-discovered.png",
+      "artifacts/phase-14/pairing-discovers-before-ten--b-signing-in.png",
+      "artifacts/phase-14/pairing-discovers-before-ten--b-code.png",
+      "artifacts/phase-14/pairing-discovers-before-ten--a-prompt.png",
+      "artifacts/phase-14/pairing-discovers-before-ten--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-discovers-before-ten--b-paired.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-discovers-before-ten.json"
+    ]
+  },
+  {
+    "test": "pairing-owner-mac",
+    "status": "passed",
+    "durationMs": 4234,
+    "screenshots": [
+      "artifacts/phase-14/pairing-owner-mac--a-window-open.png",
+      "artifacts/phase-14/pairing-owner-mac--b-discovered.png",
+      "artifacts/phase-14/pairing-owner-mac--b-signing-in.png",
+      "artifacts/phase-14/pairing-owner-mac--b-code.png",
+      "artifacts/phase-14/pairing-owner-mac--a-prompt.png",
+      "artifacts/phase-14/pairing-owner-mac--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-owner-mac--b-paired.png",
+      "artifacts/phase-14/pairing-owner-mac--b-paired-list.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-owner-mac.json"
+    ]
+  },
+  {
+    "test": "pairing-seeded-equals-paired",
+    "status": "passed",
+    "durationMs": 4212,
+    "screenshots": [
+      "artifacts/phase-14/pairing-seeded-equals-paired--a-window-open.png",
+      "artifacts/phase-14/pairing-seeded-equals-paired--b-address-typed.png",
+      "artifacts/phase-14/pairing-seeded-equals-paired--b-signing-in.png",
+      "artifacts/phase-14/pairing-seeded-equals-paired--b-code.png",
+      "artifacts/phase-14/pairing-seeded-equals-paired--a-prompt.png",
+      "artifacts/phase-14/pairing-seeded-equals-paired--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-seeded-equals-paired--b-paired.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-seeded-equals-paired.json"
+    ]
+  },
+  {
+    "test": "pairing-window-expires",
+    "status": "passed",
+    "durationMs": 6039,
+    "screenshots": [
+      "artifacts/phase-14/pairing-window-expires--open.png",
+      "artifacts/phase-14/pairing-window-expires--closed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-window-expires.json"
+    ]
+  },
+  {
+    "test": "pairing-other-client-not-owner",
+    "status": "passed",
+    "durationMs": 4427,
+    "screenshots": [
+      "artifacts/phase-14/pairing-other-client-not-owner--a-prompt-not-verified.png",
+      "artifacts/phase-14/pairing-other-client-not-owner--b-denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-other-client-not-owner.json"
+    ]
+  },
+  {
+    "test": "pairing-revoked-owner-stays-dead",
+    "status": "passed",
+    "durationMs": 5532,
+    "screenshots": [
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead--a-window-open.png",
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead--b-address-typed.png",
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead--b-signing-in.png",
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead--b-code.png",
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead--a-prompt.png",
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead--b-paired.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-revoked-owner-stays-dead.json"
+    ]
+  },
+  {
+    "test": "pairing-identity-changed-refused",
+    "status": "passed",
+    "durationMs": 4305,
+    "screenshots": [
+      "artifacts/phase-14/pairing-identity-changed-refused--a-window-open.png",
+      "artifacts/phase-14/pairing-identity-changed-refused--b-address-typed.png",
+      "artifacts/phase-14/pairing-identity-changed-refused--b-signing-in.png",
+      "artifacts/phase-14/pairing-identity-changed-refused--b-code.png",
+      "artifacts/phase-14/pairing-identity-changed-refused--a-prompt.png",
+      "artifacts/phase-14/pairing-identity-changed-refused--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-identity-changed-refused--b-paired.png",
+      "artifacts/phase-14/pairing-identity-changed-refused--b-refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-identity-changed-refused.json"
+    ]
+  },
+  {
+    "test": "pairing-person-ayse",
+    "status": "passed",
+    "durationMs": 5329,
+    "screenshots": [
+      "artifacts/phase-14/pairing-person-ayse--c-address-typed.png",
+      "artifacts/phase-14/pairing-person-ayse--c-signing-in.png",
+      "artifacts/phase-14/pairing-person-ayse--c-code.png",
+      "artifacts/phase-14/pairing-person-ayse--a-prompt.png",
+      "artifacts/phase-14/pairing-person-ayse--a-prompt-alpha-ticked.png",
+      "artifacts/phase-14/pairing-person-ayse--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-person-ayse--c-paired.png",
+      "artifacts/phase-14/pairing-person-ayse--a-prompt-matched.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-person-ayse.json"
+    ]
+  },
+  {
+    "test": "pairing-deniz-not-verified",
+    "status": "passed",
+    "durationMs": 4058,
+    "screenshots": [
+      "artifacts/phase-14/pairing-deniz-not-verified--c-address-typed.png",
+      "artifacts/phase-14/pairing-deniz-not-verified--c-code.png",
+      "artifacts/phase-14/pairing-deniz-not-verified--a-prompt-choice.png",
+      "artifacts/phase-14/pairing-deniz-not-verified--a-prompt-link-warning.png",
+      "artifacts/phase-14/pairing-deniz-not-verified--a-prompt-same-as-deniz.png",
+      "artifacts/phase-14/pairing-deniz-not-verified--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-deniz-not-verified--c-paired.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-deniz-not-verified.json"
+    ]
+  },
+  {
+    "test": "pairing-sniffed-token-replay",
+    "status": "passed",
+    "durationMs": 4440,
+    "screenshots": [
+      "artifacts/phase-14/pairing-sniffed-token-replay--a-window-open.png",
+      "artifacts/phase-14/pairing-sniffed-token-replay--b-address-typed.png",
+      "artifacts/phase-14/pairing-sniffed-token-replay--b-signing-in.png",
+      "artifacts/phase-14/pairing-sniffed-token-replay--b-code.png",
+      "artifacts/phase-14/pairing-sniffed-token-replay--a-prompt.png",
+      "artifacts/phase-14/pairing-sniffed-token-replay--a-prompt-confirmed.png",
+      "artifacts/phase-14/pairing-sniffed-token-replay--b-paired.png",
+      "artifacts/phase-14/pairing-sniffed-token-replay--a-prompt-replay.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-sniffed-token-replay.json"
+    ]
+  },
+  {
+    "test": "pairing-deny-and-timeout",
+    "status": "passed",
+    "durationMs": 15938,
+    "screenshots": [
+      "artifacts/phase-14/pairing-deny-and-timeout--c-address-typed.png",
+      "artifacts/phase-14/pairing-deny-and-timeout--c-signing-in.png",
+      "artifacts/phase-14/pairing-deny-and-timeout--c-code.png",
+      "artifacts/phase-14/pairing-deny-and-timeout--c-denied.png",
+      "artifacts/phase-14/pairing-deny-and-timeout--a-pending-before-timeout.png",
+      "artifacts/phase-14/pairing-deny-and-timeout--a-window-closed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-deny-and-timeout.json"
+    ]
+  },
+  {
+    "test": "pairing-codes-dont-match",
+    "status": "passed",
+    "durationMs": 3863,
+    "screenshots": [
+      "artifacts/phase-14/pairing-codes-dont-match--c-address-typed.png",
+      "artifacts/phase-14/pairing-codes-dont-match--c-signing-in.png",
+      "artifacts/phase-14/pairing-codes-dont-match--c-code.png",
+      "artifacts/phase-14/pairing-codes-dont-match--c-cancelled.png",
+      "artifacts/phase-14/pairing-codes-dont-match--a-cancelled.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-codes-dont-match.json"
+    ]
+  },
+  {
+    "test": "pairing-one-pending",
+    "status": "passed",
+    "durationMs": 3935,
+    "screenshots": [
+      "artifacts/phase-14/pairing-one-pending--a-pending-unconfirmed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-one-pending.json"
+    ]
+  },
+  {
+    "test": "pairing-three-refusals-close",
+    "status": "passed",
+    "durationMs": 2006,
+    "screenshots": [
+      "artifacts/phase-14/pairing-three-refusals-close--a-window-closed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-three-refusals-close.json"
+    ]
+  },
+  {
+    "test": "pairing-unsigned-outside-window",
+    "status": "passed",
+    "durationMs": 2104,
+    "screenshots": [
+      "artifacts/phase-14/pairing-unsigned-outside-window--a-window-stopped.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-unsigned-outside-window.json"
+    ]
+  },
+  {
+    "test": "pairing-rogue-host-unconfirmed",
+    "status": "passed",
+    "durationMs": 1524,
+    "screenshots": [
+      "artifacts/phase-14/pairing-rogue-host-unconfirmed--b-refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/pairing-rogue-host-unconfirmed.json"
+    ]
+  },
+  {
+    "test": "perf-remote",
+    "status": "passed",
+    "durationMs": 27885,
+    "screenshots": [
+      "artifacts/phase-14/perf-remote--b-remote-window.png"
+    ],
+    "evidence": []
+  },
+  {
+    "test": "perf-remote-device",
+    "status": "passed",
+    "durationMs": 75001,
+    "screenshots": [],
+    "evidence": []
+  },
+  {
+    "test": "perf-remote-two-clients",
+    "status": "passed",
+    "durationMs": 30745,
+    "screenshots": [
+      "artifacts/phase-14/perf-remote-two-clients--b-remote-window.png"
+    ],
+    "evidence": []
+  },
+  {
+    "test": "perf-remote-two-clients-device",
+    "status": "passed",
+    "durationMs": 72017,
+    "screenshots": [],
+    "evidence": []
+  },
+  {
+    "test": "perf-remote-idle",
+    "status": "passed",
+    "durationMs": 245602,
+    "screenshots": [],
+    "evidence": []
+  },
+  {
+    "test": "perf-remote-idle-existing",
+    "status": "passed",
+    "durationMs": 43796,
+    "screenshots": [
+      "artifacts/phase-14/perf-remote-idle-existing--four-panels.png"
+    ],
+    "evidence": []
+  },
+  {
+    "test": "perf-remote-soak",
+    "status": "passed",
+    "durationMs": 28789,
+    "screenshots": [
+      "artifacts/phase-14/perf-remote-soak--b-after-cycles.png"
+    ],
+    "evidence": []
+  },
+  {
+    "test": "secrets-google-client-in-keychain-only",
+    "status": "passed",
+    "durationMs": 1855,
+    "screenshots": [
+      "artifacts/phase-14/secrets-google-client-in-keychain-only--empty.png",
+      "artifacts/phase-14/secrets-google-client-in-keychain-only--saved.png",
+      "artifacts/phase-14/secrets-google-client-in-keychain-only--relaunched.png",
+      "artifacts/phase-14/secrets-google-client-in-keychain-only--cleared.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/secrets-google-client-in-keychain-only.json"
+    ]
+  },
+  {
+    "test": "secrets-no-keychain-outside-stand-in",
+    "status": "passed",
+    "durationMs": 1617,
+    "screenshots": [
+      "artifacts/phase-14/secrets-no-keychain-outside-stand-in--saved.png",
+      "artifacts/phase-14/secrets-no-keychain-outside-stand-in--relaunched.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/secrets-no-keychain-outside-stand-in.json"
+    ]
+  },
+  {
+    "test": "secrets-keychain-refusal-keeps-data-key",
+    "status": "passed",
+    "durationMs": 2527,
+    "screenshots": [
+      "artifacts/phase-14/secrets-keychain-refusal-keeps-data-key--refused.png",
+      "artifacts/phase-14/secrets-keychain-refusal-keeps-data-key--allowed-again.png",
+      "artifacts/phase-14/secrets-keychain-refusal-keeps-data-key--corrupt-replaced.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/secrets-keychain-refusal-keeps-data-key.json"
+    ]
+  },
+  {
+    "test": "secrets-probe-keychain-is-stand-in",
+    "status": "passed",
+    "durationMs": 783,
+    "screenshots": [
+      "artifacts/phase-14/secrets-probe-keychain-is-stand-in.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/secrets-probe-keychain-is-stand-in.json"
+    ]
+  },
+  {
+    "test": "secrets-data-key-read-error-keeps-key",
+    "status": "passed",
+    "durationMs": 1639,
+    "screenshots": [
+      "artifacts/phase-14/secrets-data-key-read-error-keeps-key--read-error.png",
+      "artifacts/phase-14/secrets-data-key-read-error-keeps-key--readable-again.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/secrets-data-key-read-error-keeps-key.json"
+    ]
+  },
+  {
+    "test": "secrets-data-key-transient-keychain-keeps-key",
+    "status": "passed",
+    "durationMs": 1321,
+    "screenshots": [
+      "artifacts/phase-14/secrets-data-key-transient-keychain-keeps-key.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/secrets-data-key-transient-keychain-keeps-key.json"
+    ]
+  },
+  {
+    "test": "signin-google-owner",
+    "status": "passed",
+    "durationMs": 3577,
+    "screenshots": [
+      "artifacts/phase-14/signin-google-owner--A-signed-out.png",
+      "artifacts/phase-14/signin-google-owner--A-browser-done.png",
+      "artifacts/phase-14/signin-google-owner--A-signed-in.png",
+      "artifacts/phase-14/signin-google-owner--B-signed-out.png",
+      "artifacts/phase-14/signin-google-owner--B-browser-done.png",
+      "artifacts/phase-14/signin-google-owner--B-signed-in.png",
+      "artifacts/phase-14/signin-google-owner--C-signed-out.png",
+      "artifacts/phase-14/signin-google-owner--C-browser-done.png",
+      "artifacts/phase-14/signin-google-owner--C-signed-in.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-google-owner.json"
+    ]
+  },
+  {
+    "test": "signin-stranger-refused",
+    "status": "passed",
+    "durationMs": 2701,
+    "screenshots": [
+      "artifacts/phase-14/signin-stranger-refused--A-browser-done.png",
+      "artifacts/phase-14/signin-stranger-refused--owner-signed-out.png",
+      "artifacts/phase-14/signin-stranger-refused--browser-refused.png",
+      "artifacts/phase-14/signin-stranger-refused--app-still-signed-out.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-stranger-refused.json"
+    ]
+  },
+  {
+    "test": "signin-local-use-unlocked",
+    "status": "passed",
+    "durationMs": 1441,
+    "screenshots": [
+      "artifacts/phase-14/signin-local-use-unlocked--chat.png",
+      "artifacts/phase-14/signin-local-use-unlocked--board.png",
+      "artifacts/phase-14/signin-local-use-unlocked--terminal.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-local-use-unlocked.json"
+    ]
+  },
+  {
+    "test": "signin-session-server-side",
+    "status": "passed",
+    "durationMs": 1060,
+    "screenshots": [
+      "artifacts/phase-14/signin-session-server-side--app-signed-in.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-session-server-side.json"
+    ]
+  },
+  {
+    "test": "signin-abandoned",
+    "status": "passed",
+    "durationMs": 5992,
+    "screenshots": [
+      "artifacts/phase-14/signin-abandoned--pending.png",
+      "artifacts/phase-14/signin-abandoned--cancelled.png",
+      "artifacts/phase-14/signin-abandoned--expired.png",
+      "artifacts/phase-14/signin-abandoned--late-finish-browser.png",
+      "artifacts/phase-14/signin-abandoned--after-replays.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-abandoned.json"
+    ]
+  },
+  {
+    "test": "signin-auth-url-guard",
+    "status": "passed",
+    "durationMs": 834,
+    "screenshots": [
+      "artifacts/phase-14/signin-auth-url-guard.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-auth-url-guard.json"
+    ]
+  },
+  {
+    "test": "signin-better-auth-routes-closed",
+    "status": "passed",
+    "durationMs": 1024,
+    "screenshots": [
+      "artifacts/phase-14/signin-better-auth-routes-closed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-better-auth-routes-closed.json"
+    ]
+  },
+  {
+    "test": "signin-state-bound-to-attempt",
+    "status": "passed",
+    "durationMs": 1369,
+    "screenshots": [
+      "artifacts/phase-14/signin-state-bound-to-attempt--browser.png",
+      "artifacts/phase-14/signin-state-bound-to-attempt--app.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-state-bound-to-attempt.json"
+    ]
+  },
+  {
+    "test": "signin-callback-replay-refused",
+    "status": "passed",
+    "durationMs": 1276,
+    "screenshots": [
+      "artifacts/phase-14/signin-callback-replay-refused--A-browser-done.png",
+      "artifacts/phase-14/signin-callback-replay-refused--replay-browser.png",
+      "artifacts/phase-14/signin-callback-replay-refused--app.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/signin-callback-replay-refused.json"
+    ]
+  },
+  {
+    "test": "passkey-add-sign-out-in",
+    "status": "passed",
+    "durationMs": 1928,
+    "screenshots": [
+      "artifacts/phase-14/passkey-add-sign-out-in--A-browser-done.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--signed-in-google.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--add-page.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--add-done.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--passkey-added.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--signed-out.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--sign-in-page.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--sign-in-done.png",
+      "artifacts/phase-14/passkey-add-sign-out-in--signed-in-passkey.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-add-sign-out-in.json"
+    ]
+  },
+  {
+    "test": "passkey-first-deniz",
+    "status": "passed",
+    "durationMs": 1294,
+    "screenshots": [
+      "artifacts/phase-14/passkey-first-deniz--C-fresh.png",
+      "artifacts/phase-14/passkey-first-deniz--sign-up-page.png",
+      "artifacts/phase-14/passkey-first-deniz--sign-up-done.png",
+      "artifacts/phase-14/passkey-first-deniz--C-signed-in.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-first-deniz.json"
+    ]
+  },
+  {
+    "test": "passkey-first-refused-after-owner",
+    "status": "passed",
+    "durationMs": 1926,
+    "screenshots": [
+      "artifacts/phase-14/passkey-first-refused-after-owner--C-fresh.png",
+      "artifacts/phase-14/passkey-first-refused-after-owner--sign-up-page.png",
+      "artifacts/phase-14/passkey-first-refused-after-owner--sign-up-done.png",
+      "artifacts/phase-14/passkey-first-refused-after-owner--C-signed-in.png",
+      "artifacts/phase-14/passkey-first-refused-after-owner--signed-out.png",
+      "artifacts/phase-14/passkey-first-refused-after-owner--sign-in-only.png",
+      "artifacts/phase-14/passkey-first-refused-after-owner--owner-signed-in-again.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-first-refused-after-owner.json"
+    ]
+  },
+  {
+    "test": "passkey-other-port-refused",
+    "status": "passed",
+    "durationMs": 3070,
+    "screenshots": [
+      "artifacts/phase-14/passkey-other-port-refused--A-browser-done.png",
+      "artifacts/phase-14/passkey-other-port-refused--signed-in-google.png",
+      "artifacts/phase-14/passkey-other-port-refused--add-page.png",
+      "artifacts/phase-14/passkey-other-port-refused--add-done.png",
+      "artifacts/phase-14/passkey-other-port-refused--other-port-page.png",
+      "artifacts/phase-14/passkey-other-port-refused--app-still-signed-out.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-other-port-refused.json"
+    ]
+  },
+  {
+    "test": "passkey-unbound-page",
+    "status": "passed",
+    "durationMs": 2476,
+    "screenshots": [
+      "artifacts/phase-14/passkey-unbound-page--no-attempt.png",
+      "artifacts/phase-14/passkey-unbound-page--made-up.png",
+      "artifacts/phase-14/passkey-unbound-page--dead-attempt.png",
+      "artifacts/phase-14/passkey-unbound-page--live-page.png",
+      "artifacts/phase-14/passkey-unbound-page--app-unchanged.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-unbound-page.json"
+    ]
+  },
+  {
+    "test": "passkey-first-not-offered-with-google",
+    "status": "passed",
+    "durationMs": 1000,
+    "screenshots": [
+      "artifacts/phase-14/passkey-first-not-offered-with-google--page-after-client-saved.png",
+      "artifacts/phase-14/passkey-first-not-offered-with-google--google-only.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-first-not-offered-with-google.json"
+    ]
+  },
+  {
+    "test": "passkey-owner-links-google",
+    "status": "passed",
+    "durationMs": 1918,
+    "screenshots": [
+      "artifacts/phase-14/passkey-owner-links-google--sign-up-1.png",
+      "artifacts/phase-14/passkey-owner-links-google--implicit-link-refused.png",
+      "artifacts/phase-14/passkey-owner-links-google--link-offered.png",
+      "artifacts/phase-14/passkey-owner-links-google--linked-browser.png",
+      "artifacts/phase-14/passkey-owner-links-google--recovered-with-google.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-owner-links-google.json"
+    ]
+  },
+  {
+    "test": "passkey-delete",
+    "status": "passed",
+    "durationMs": 2099,
+    "screenshots": [
+      "artifacts/phase-14/passkey-delete--sign-up-1.png",
+      "artifacts/phase-14/passkey-delete--two-passkeys.png",
+      "artifacts/phase-14/passkey-delete--one-left.png",
+      "artifacts/phase-14/passkey-delete--last-refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-delete.json"
+    ]
+  },
+  {
+    "test": "passkey-first-atomic",
+    "status": "passed",
+    "durationMs": 1342,
+    "screenshots": [
+      "artifacts/phase-14/passkey-first-atomic--insert-failed.png",
+      "artifacts/phase-14/passkey-first-atomic--sign-up-2.png",
+      "artifacts/phase-14/passkey-first-atomic--signed-up-after.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-first-atomic.json"
+    ]
+  },
+  {
+    "test": "passkey-other-port-cannot-replace-challenge",
+    "status": "passed",
+    "durationMs": 1530,
+    "screenshots": [
+      "artifacts/phase-14/passkey-other-port-cannot-replace-challenge--A-browser-done.png",
+      "artifacts/phase-14/passkey-other-port-cannot-replace-challenge--signed-in-google.png",
+      "artifacts/phase-14/passkey-other-port-cannot-replace-challenge--add-page.png",
+      "artifacts/phase-14/passkey-other-port-cannot-replace-challenge--add-done.png",
+      "artifacts/phase-14/passkey-other-port-cannot-replace-challenge--other-port.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-other-port-cannot-replace-challenge.json"
+    ]
+  },
+  {
+    "test": "passkey-uv-required",
+    "status": "passed",
+    "durationMs": 1579,
+    "screenshots": [
+      "artifacts/phase-14/passkey-uv-required--A-browser-done.png",
+      "artifacts/phase-14/passkey-uv-required--signed-in-google.png",
+      "artifacts/phase-14/passkey-uv-required--add-page.png",
+      "artifacts/phase-14/passkey-uv-required--add-done.png",
+      "artifacts/phase-14/passkey-uv-required--refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-uv-required.json"
+    ]
+  },
+  {
+    "test": "passkey-verify-replay-refused",
+    "status": "passed",
+    "durationMs": 2076,
+    "screenshots": [
+      "artifacts/phase-14/passkey-verify-replay-refused--A-browser-done.png",
+      "artifacts/phase-14/passkey-verify-replay-refused--signed-in-google.png",
+      "artifacts/phase-14/passkey-verify-replay-refused--add-page.png",
+      "artifacts/phase-14/passkey-verify-replay-refused--add-done.png",
+      "artifacts/phase-14/passkey-verify-replay-refused--replays-refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-verify-replay-refused.json"
+    ]
+  },
+  {
+    "test": "passkey-add-signed-out-refused",
+    "status": "passed",
+    "durationMs": 1088,
+    "screenshots": [
+      "artifacts/phase-14/passkey-add-signed-out-refused--A-browser-done.png",
+      "artifacts/phase-14/passkey-add-signed-out-refused--refused-page.png"
+    ],
+    "evidence": [
+      "artifacts/phase-14/passkey-add-signed-out-refused.json"
+    ]
+  }
+]

@@ -1,0 +1,203 @@
+{
+  "test": "perf-remote-idle-existing",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "calibrations": [
+        {
+          "durationMs": 3005.300000190735,
+          "frames": 348,
+          "frameP50Ms": 8.300000000000182,
+          "frameP95Ms": 9.900000000000546,
+          "droppedFramePct": 2.7728790246579207,
+          "longTasks50": 1,
+          "longTasks100": 0,
+          "longTaskMaxMs": 64,
+          "longTaskTotalMs": 64,
+          "loafMaxBlockingMs": 14.7,
+          "typingLatencyP95Ms": null,
+          "typingLatencyMaxMs": null,
+          "keyToFrameP95Ms": null,
+          "keystrokes": 0,
+          "rafAlive": true,
+          "mainBusyMs": 287.311,
+          "mainBusyPct": 9.560143745441902,
+          "observed": [
+            "longtask",
+            "long-animation-frame"
+          ]
+        },
+        {
+          "durationMs": 3005.300000190735,
+          "frames": 360,
+          "frameP50Ms": 8.300000000000182,
+          "frameP95Ms": 9.899999999999727,
+          "droppedFramePct": 0,
+          "longTasks50": 0,
+          "longTasks100": 0,
+          "longTaskMaxMs": 0,
+          "longTaskTotalMs": 0,
+          "loafMaxBlockingMs": 0,
+          "typingLatencyP95Ms": null,
+          "typingLatencyMaxMs": null,
+          "keyToFrameP95Ms": null,
+          "keystrokes": 0,
+          "rafAlive": true,
+          "mainBusyMs": 39.39599999999999,
+          "mainBusyPct": 1.3108841046650808,
+          "observed": [
+            "longtask",
+            "long-animation-frame"
+          ]
+        },
+        {
+          "durationMs": 3003.4000000953674,
+          "frames": 361,
+          "frameP50Ms": 8.300000000001091,
+          "frameP95Ms": 10,
+          "droppedFramePct": 0,
+          "longTasks50": 0,
+          "longTasks100": 0,
+          "longTaskMaxMs": 0,
+          "longTaskTotalMs": 0,
+          "loafMaxBlockingMs": 0,
+          "typingLatencyP95Ms": null,
+          "typingLatencyMaxMs": null,
+          "keyToFrameP95Ms": null,
+          "keystrokes": 0,
+          "rafAlive": true,
+          "mainBusyMs": 45.54600000000003,
+          "mainBusyPct": 1.5164813211211892,
+          "observed": [
+            "longtask",
+            "long-animation-frame"
+          ]
+        }
+      ]
+    },
+    {
+      "rafCalls": 255,
+      "framesRan": 1201,
+      "rafCallsPerSec": 25.5,
+      "longTasks": 0,
+      "series": {
+        "serverCpuPctWindow": 0.29691211401425205,
+        "samples": 9,
+        "browser": {
+          "cpuPctMedian": 0.02036133957431147,
+          "cpuPctMax": 0.04672481573938463,
+          "memMbMedian": 176.671875,
+          "memMbMax": 176.671875
+        },
+        "renderer": {
+          "cpuPctMedian": 0.3020000079161208,
+          "cpuPctMax": 0.9908318069602613,
+          "memMbMedian": 253.59375,
+          "memMbMax": 253.703125
+        },
+        "gpu": {
+          "cpuPctMedian": 0.14917283637458978,
+          "cpuPctMax": 0.7797671908787887,
+          "memMbMedian": 104.359375,
+          "memMbMax": 128.703125
+        },
+        "server": {
+          "cpuPctMedian": 0,
+          "cpuPctMax": 0.992063492063493,
+          "memMbMedian": 175.796875,
+          "memMbMax": 175.796875
+        }
+      }
+    },
+    {
+      "rafCalls": 0,
+      "framesRan": 1201,
+      "rafCallsPerSec": 0,
+      "longTasks": 0,
+      "series": {
+        "serverCpuPctWindow": 1.4863258026159338,
+        "samples": 9,
+        "browser": {
+          "cpuPctMedian": 0.017565645525074936,
+          "cpuPctMax": 0.1859819611107855,
+          "memMbMedian": 176.515625,
+          "memMbMax": 176.53125
+        },
+        "renderer": {
+          "cpuPctMedian": 0.294453278273527,
+          "cpuPctMax": 1.100729091867959,
+          "memMbMedian": 253.625,
+          "memMbMax": 253.640625
+        },
+        "gpu": {
+          "cpuPctMedian": 0.14413230804899727,
+          "cpuPctMax": 0.1492208677126509,
+          "memMbMedian": 104.359375,
+          "memMbMax": 104.359375
+        },
+        "server": {
+          "cpuPctMedian": 0,
+          "cpuPctMax": 7.9443892750744745,
+          "memMbMedian": 175.8125,
+          "memMbMax": 175.8125
+        }
+      }
+    },
+    {
+      "rafCalls": 0,
+      "framesRan": 1201,
+      "rafCallsPerSec": 0,
+      "longTasks": 0,
+      "series": {
+        "serverCpuPctWindow": 0.09898050084133435,
+        "samples": 9,
+        "browser": {
+          "cpuPctMedian": 0.020572693974998394,
+          "cpuPctMax": 0.03644540559363769,
+          "memMbMedian": 175.078125,
+          "memMbMax": 175.15625
+        },
+        "renderer": {
+          "cpuPctMedian": 0.29656904097896963,
+          "cpuPctMax": 0.34954720019944163,
+          "memMbMedian": 220.78125,
+          "memMbMax": 221.859375
+        },
+        "gpu": {
+          "cpuPctMedian": 0.14644513214160393,
+          "cpuPctMax": 0.16008436531129494,
+          "memMbMedian": 104.359375,
+          "memMbMax": 104.359375
+        },
+        "server": {
+          "cpuPctMedian": 0,
+          "cpuPctMax": 0.9881422924901194,
+          "memMbMedian": 162.625,
+          "memMbMax": 162.671875
+        }
+      }
+    }
+  ],
+  "metrics": {
+    "idleFrameP50Ms": 8.300000000000182,
+    "idleFrameP95Ms": 9.900000000000546,
+    "rafCallsPerSec": 0,
+    "rendererCpuPct": 0.29656904097896963,
+    "mainCpuPct": 0.02036133957431147,
+    "gpuCpuPct": 0.14644513214160393,
+    "serverCpuPct": 0.29691211401425205,
+    "longTasks": 0,
+    "idleMainBusyPct": 1.5164813211211892
+  }
+}

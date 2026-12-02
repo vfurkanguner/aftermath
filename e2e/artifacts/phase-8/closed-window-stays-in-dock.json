@@ -1,5 +1,5 @@
 {
-  "idleSleepAssertion": "pid 97651(Aftermath): [0x000fc68100019bc8] 00:00:00 NoIdleSleepAssertion",
+  "idleSleepAssertion": "pid 9196(Aftermath): [0x001267a100018367] 00:00:00 NoIdleSleepAssertion",
   "windowsAfterClose": 0,
   "reopenedConnected": true
 }

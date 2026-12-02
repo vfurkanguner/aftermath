@@ -7,7 +7,7 @@
       "boardFrames": 0,
       "allFrames": 5,
       "rafCalls": 0,
-      "framesRan": 600,
+      "framesRan": 599,
       "rafPerSec": 0
     },
     {
@@ -21,7 +21,7 @@
       "boardFrames": 0,
       "allFrames": 5,
       "rafCalls": 0,
-      "framesRan": 601,
+      "framesRan": 600,
       "rafPerSec": 0
     }
   ],
@@ -36,19 +36,23 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-30T10:20:34.844Z",
+      "at": "2026-12-02T13:26:06.476Z",
       "loadAvg": [
-        6.29,
-        4.37,
-        5.11
+        2.57,
+        4.58,
+        12.5
       ],
       "top": [
         {
-          "cpuPct": 109.3,
+          "cpuPct": 151.9,
           "owner": "other"
         },
         {
-          "cpuPct": 7.2,
+          "cpuPct": 3.9,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 1.2,
           "owner": "ours"
         },
         {
@@ -56,53 +60,49 @@
           "owner": "other"
         },
         {
-          "cpuPct": 1,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 1,
+          "cpuPct": 0.8,
           "owner": "other"
         }
       ],
       "power": {
         "source": "AC Power",
-        "batteryPct": 99,
-        "charging": "finishing charge"
+        "batteryPct": 100,
+        "charging": "charged"
       }
     },
     "after": {
-      "at": "2026-11-30T10:20:49.988Z",
+      "at": "2026-12-02T13:26:21.605Z",
       "loadAvg": [
-        5.61,
-        4.31,
-        5.08
+        3,
+        4.57,
+        12.36
       ],
       "top": [
         {
-          "cpuPct": 141.7,
+          "cpuPct": 181.3,
           "owner": "other"
         },
         {
-          "cpuPct": 10.4,
+          "cpuPct": 9.4,
           "owner": "ours"
         },
         {
-          "cpuPct": 6.1,
+          "cpuPct": 6.6,
           "owner": "ours"
         },
         {
-          "cpuPct": 5.3,
+          "cpuPct": 5.9,
           "owner": "ours"
         },
         {
-          "cpuPct": 3.8,
-          "owner": "ours"
+          "cpuPct": 1.4,
+          "owner": "other"
         }
       ],
       "power": {
         "source": "AC Power",
-        "batteryPct": 99,
-        "charging": "finishing charge"
+        "batteryPct": 100,
+        "charging": "charged"
       }
     }
   }

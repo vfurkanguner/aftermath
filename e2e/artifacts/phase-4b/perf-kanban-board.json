@@ -15,39 +15,39 @@
   "rounds": [
     {
       "kind": "open",
-      "openMs": 178.29999995231628,
+      "openMs": 177.5,
       "longTaskMaxMs": 0,
       "longTasks": []
     },
     {
       "kind": "open",
-      "openMs": 132.19999992847443,
+      "openMs": 140.5,
       "longTaskMaxMs": 0,
       "longTasks": []
     },
     {
       "kind": "open",
-      "openMs": 135.89999997615814,
+      "openMs": 131.89999985694885,
       "longTaskMaxMs": 0,
       "longTasks": []
     },
     {
       "kind": "open",
-      "openMs": 133.39999997615814,
+      "openMs": 135.10000014305115,
       "longTaskMaxMs": 0,
       "longTasks": []
     },
     {
       "kind": "open",
-      "openMs": 126.70000004768372,
+      "openMs": 129.19999980926514,
       "longTaskMaxMs": 0,
       "longTasks": []
     },
     {
       "kind": "pointer",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.199999999998909,
-      "droppedFramePct": 2.538071065953173,
+      "frameP95Ms": 10.050000000000182,
+      "droppedFramePct": 2.5351252290773587,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "foreignRenders": 0
@@ -55,8 +55,8 @@
     {
       "kind": "keyboard",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.200000000000728,
-      "droppedFramePct": 1.9323671498659691,
+      "frameP95Ms": 9.985000000000218,
+      "droppedFramePct": 0.48024069896593585,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "foreignRenders": 0
@@ -64,17 +64,17 @@
     {
       "kind": "pointer",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.11999999999898,
-      "droppedFramePct": 1.098755626106453,
+      "frameP95Ms": 10,
+      "droppedFramePct": 1.6369732428937027,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "foreignRenders": 0
     },
     {
       "kind": "keyboard",
-      "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.200000000000728,
-      "droppedFramePct": 0.49045677481740585,
+      "frameP50Ms": 8.30000000000291,
+      "frameP95Ms": 10.100000000001819,
+      "droppedFramePct": 0.4829231395688018,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "foreignRenders": 0
@@ -82,8 +82,8 @@
     {
       "kind": "pointer",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.120000000001163,
-      "droppedFramePct": 1.0997747449492772,
+      "frameP95Ms": 10.200000000000728,
+      "droppedFramePct": 1.0962160734676922,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "foreignRenders": 0
@@ -91,8 +91,8 @@
     {
       "kind": "keyboard",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.100000000002183,
-      "droppedFramePct": 0.48674642272749463,
+      "frameP95Ms": 10.185000000000946,
+      "droppedFramePct": 0.959371207331446,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "foreignRenders": 0
@@ -100,73 +100,73 @@
     {
       "kind": "host",
       "before": {
-        "at": "2026-11-30T10:06:17.336Z",
+        "at": "2026-12-02T13:02:40.378Z",
         "loadAvg": [
-          3.63,
-          4.25,
-          6.72
+          55.28,
+          35.49,
+          27.54
         ],
         "top": [
           {
-            "cpuPct": 91.4,
+            "cpuPct": 128.7,
             "owner": "other"
           },
           {
-            "cpuPct": 31.8,
-            "owner": "other"
-          },
-          {
-            "cpuPct": 10.3,
+            "cpuPct": 9,
             "owner": "ours"
           },
           {
-            "cpuPct": 3,
+            "cpuPct": 2.6,
             "owner": "other"
           },
           {
-            "cpuPct": 2.3,
+            "cpuPct": 1.3,
+            "owner": "other"
+          },
+          {
+            "cpuPct": 0.9,
             "owner": "other"
           }
         ],
         "power": {
           "source": "AC Power",
-          "batteryPct": 94,
-          "charging": "charging"
+          "batteryPct": 100,
+          "charging": "charged"
         }
       },
       "after": {
-        "at": "2026-11-30T10:06:42.256Z",
+        "at": "2026-12-02T13:03:05.480Z",
         "loadAvg": [
-          3.93,
-          4.27,
-          6.66
+          36.97,
+          32.78,
+          26.8
         ],
         "top": [
           {
-            "cpuPct": 237.5,
+            "cpuPct": 202.7,
             "owner": "other"
           },
           {
-            "cpuPct": 18.2,
+            "cpuPct": 25.1,
             "owner": "ours"
           },
           {
-            "cpuPct": 15.6,
+            "cpuPct": 18.3,
             "owner": "ours"
           },
           {
-            "cpuPct": 7.8,
+            "cpuPct": 3.2,
+            "owner": "ours"
+          },
+          {
+            "cpuPct": 2.9,
             "owner": "other"
-          },
-          {
-            "cpuPct": 3.9,
-            "owner": "ours"
           }
         ],
         "power": {
           "source": "AC Power",
-          "batteryPct": 94,
-          "charging": "charging"
+          "batteryPct": 100,
+          "charging": "charged"
         }
       }
     }
@@ -174,13 +174,13 @@
   "metrics": {
     "cards": 1000,
     "activityLines": 20000,
-    "openMedianMs": 133.39999997615814,
+    "openMedianMs": 135.10000014305115,
     "openLongTaskMaxMs": 0,
-    "idleFrameP50Ms": 8.300000000001091,
-    "pointerFrameP95Ms": 9.120000000001163,
-    "keyboardFrameP95Ms": 9.200000000000728,
+    "idleFrameP50Ms": 8.299999999999272,
+    "pointerFrameP95Ms": 10.050000000000182,
+    "keyboardFrameP95Ms": 10.100000000001819,
     "longTasks50": 0,
-    "droppedFramePct": 1.0997747449492772,
+    "droppedFramePct": 1.6369732428937027,
     "foreignRenders": 0
   }
 }

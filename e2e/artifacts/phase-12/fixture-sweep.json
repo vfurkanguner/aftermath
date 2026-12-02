@@ -1,0 +1,18 @@
+{
+  "sweptAtStart": {
+    "swept": 0,
+    "kept": 0,
+    "refused": 0
+  },
+  "sweptNow": {
+    "swept": 1,
+    "kept": 1,
+    "refused": 1
+  },
+  "staleRemoved": true,
+  "ownSetKept": true,
+  "symlinkRefused": {
+    "linkKept": true,
+    "targetUntouched": true
+  }
+}

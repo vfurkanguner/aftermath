@@ -11,7 +11,7 @@
       "idle": 0,
       "idleBytes": 0,
       "hidden": 1,
-      "hiddenBytes": 386,
+      "hiddenBytes": 266,
       "hiddenDropped": 0
     }
   },
@@ -24,7 +24,7 @@
       "idle": 0,
       "idleBytes": 0,
       "hidden": 1,
-      "hiddenBytes": 15386,
+      "hiddenBytes": 14546,
       "hiddenDropped": 0
     }
   },

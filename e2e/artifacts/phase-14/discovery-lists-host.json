@@ -1,0 +1,24 @@
+{
+  "hostId": "6kclbveqqu6lb3o53kawkfmn6e",
+  "hostName": "Furkan’s MacBook Pro (2)",
+  "port": 54961,
+  "seenMs": {
+    "B": 253,
+    "C": 271
+  },
+  "names": [
+    "Furkan’s MacBook Pro (2)",
+    "Furkan’s MacBook Pro (2)"
+  ],
+  "discoveredB": [
+    {
+      "hostId": "6kclbveqqu6lb3o53kawkfmn6e",
+      "name": "Furkan’s MacBook Pro (2)",
+      "addresses": [
+        "127.0.0.1"
+      ],
+      "port": 54961,
+      "paired": false
+    }
+  ]
+}

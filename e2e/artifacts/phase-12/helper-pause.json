@@ -1,0 +1,18 @@
+{
+  "pauseWindowMs": 1000,
+  "statePaused": {
+    "callbacksRegistered": false,
+    "orientation": "portrait",
+    "paused": true,
+    "type": "state"
+  },
+  "unitsWhilePaused": 0,
+  "stateResumed": {
+    "callbacksRegistered": true,
+    "orientation": "portrait",
+    "paused": false,
+    "type": "state"
+  },
+  "unitsInSecondAfterResume": 85,
+  "firstAfterResumeIsKeyframe": true
+}

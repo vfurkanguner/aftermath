@@ -1,0 +1,14 @@
+{
+  "rogueSaw": [
+    "account,appVersion,commit,deviceName,devicePub,v",
+    "googleIdToken",
+    "clientNonce"
+  ],
+  "phase": "refused",
+  "reason": "closed",
+  "pins": [],
+  "listed": {
+    "ok": true,
+    "value": []
+  }
+}

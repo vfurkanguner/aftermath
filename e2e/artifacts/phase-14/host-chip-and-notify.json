@@ -1,0 +1,12 @@
+{
+  "notifications": [
+    {
+      "title": "Deniz's MacBook Pro connected",
+      "body": "Deniz Owner"
+    },
+    {
+      "title": "Ayşe's MacBook Air connected",
+      "body": "Ayşe"
+    }
+  ]
+}

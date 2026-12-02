@@ -4,18 +4,18 @@
   "turnOverscan": 4,
   "maxMountedReplies": 30,
   "atBottom": {
-    "replies": 6,
-    "items": 80,
+    "replies": 5,
+    "items": 79,
     "viewportTurns": 28,
     "bound": 30,
-    "domNodes": 630
+    "domNodes": 866
   },
   "atTop": {
     "replies": 6,
     "items": 84,
     "viewportTurns": 28,
     "bound": 30,
-    "domNodes": 986,
+    "domNodes": 988,
     "wheels": 153
   },
   "backAtBottom": {
@@ -23,6 +23,6 @@
     "items": 86,
     "viewportTurns": 28,
     "bound": 30,
-    "domNodes": 886
+    "domNodes": 888
   }
 }

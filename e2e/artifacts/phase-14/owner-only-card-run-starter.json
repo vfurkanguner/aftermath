@@ -1,0 +1,10 @@
+{
+  "card": "eb39f0a7-633d-4e4f-9b60-c1c20671d814",
+  "moveAsk": "Write",
+  "resumeAsk": "Write",
+  "answers": {
+    "dOnMove": "ApprovalOwnerOnly",
+    "dOnResume": "ApprovalOwnerOnly",
+    "cOnResume": "ok"
+  }
+}

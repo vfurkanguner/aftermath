@@ -1,0 +1,16 @@
+{
+  "thread": {
+    "sandbox": "off"
+  },
+  "person": {
+    "asked": [
+      "ask-mode"
+    ],
+    "written": false,
+    "notPermitted": true
+  },
+  "owner": {
+    "written": true
+  },
+  "outsideDir": "e2e/test-results/phase-9-outside/<random>"
+}

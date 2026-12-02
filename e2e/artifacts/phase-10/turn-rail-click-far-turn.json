@@ -4,8 +4,8 @@
   "tickActive": true,
   "stayed": true,
   "openProbe": {
-    "frames": 193,
-    "railFrames": 83,
+    "frames": 136,
+    "railFrames": 44,
     "maxMissing": 0,
     "missingFrames": 0,
     "firstFrameIndices": [
@@ -86,7 +86,7 @@
     ]
   },
   "jumpProbe": {
-    "frames": 186,
+    "frames": 183,
     "maxMissing": 0
   },
   "keyProbe": {

@@ -1,0 +1,18 @@
+{
+  "zone": "Etc/GMT+7",
+  "hour": 5,
+  "codes": {
+    "A": "172907",
+    "B": "172907"
+  },
+  "listed": {
+    "ok": true,
+    "value": [
+      {
+        "hostId": "6h7v6nogpvp23jnjcduz5x3djq",
+        "name": "Furkan’s MacBook Pro (2)",
+        "pairedAs": "owner"
+      }
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "reattach": [
+    116,
+    106
+  ],
+  "visibleFrames": 200,
+  "visibleConnections": 4,
+  "visibleCpuS": 0.19000000000000017,
+  "visibleMs": 4242,
+  "windows": {
+    "other-chat": {
+      "frames": 0,
+      "liveSockets": 0,
+      "serverConnections": 3,
+      "helperCpuS": 0
+    },
+    "column-closed": {
+      "frames": 0,
+      "liveSockets": 0,
+      "serverConnections": 3,
+      "helperCpuS": 0
+    },
+    "other-tab": {
+      "frames": 0,
+      "liveSockets": 0,
+      "serverConnections": 3,
+      "helperCpuS": 0
+    },
+    "window-minimised": {
+      "frames": 0,
+      "liveSockets": 0,
+      "serverConnections": 3,
+      "helperCpuS": 0
+    },
+    "window-hidden": {
+      "frames": 0,
+      "liveSockets": 0,
+      "serverConnections": 3,
+      "helperCpuS": 0.009999999999999787
+    },
+    "mounted-minimised": {
+      "frames": 0,
+      "liveSockets": 0,
+      "serverConnections": 3,
+      "helperCpuS": 0
+    }
+  },
+  "sockets": 7
+}

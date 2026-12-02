@@ -1,0 +1,11 @@
+{
+  "sent": "{\"_tag\":\"Request\",\"id\":\"1\",\"tag\":\"GetAppInfo\",\"payload\":{}, this is not json",
+  "hostAnswer": {
+    "got": [
+      "{\"_tag\":\"Defect\",\"defect\":{\"name\":\"SyntaxError\",\"message\":\"Expected double-quoted property name in JSON at position 60 (line 1 column 61)\"}}"
+    ],
+    "code": null
+  },
+  "reachedHostUnchanged": true,
+  "versionAfter": "0.1.0"
+}

@@ -1,0 +1,10 @@
+{
+  "stalledMs": 40537,
+  "swipes": 43,
+  "bytesWhileStalled": 282619,
+  "deliveredAroundStall": 1854961,
+  "bytesTotal": 29762319,
+  "pictureBytes": 282511,
+  "dropped": 462,
+  "picturesAfterResume": 65
+}

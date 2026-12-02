@@ -1,0 +1,47 @@
+{
+  "states": [
+    "connecting",
+    "online"
+  ],
+  "hostLog": [
+    {
+      "at": 1796213289533,
+      "kind": "hello",
+      "path": "/hello",
+      "signed": false,
+      "answered": "unauthorized"
+    },
+    {
+      "at": 1796213290808,
+      "kind": "hello",
+      "path": "/hello",
+      "signed": false,
+      "answered": "unauthorized"
+    },
+    {
+      "at": 1796213291532,
+      "kind": "hello",
+      "path": "/hello",
+      "signed": false,
+      "answered": "foreign-id"
+    },
+    {
+      "at": 1796213293400,
+      "kind": "hello",
+      "path": "/hello",
+      "signed": false,
+      "answered": "ok"
+    },
+    {
+      "at": 1796213293401,
+      "kind": "upgrade",
+      "path": "/rpc",
+      "signed": true,
+      "answered": "ok"
+    }
+  ],
+  "routes": [
+    "127.0.0.1:<dead>",
+    "localhost:<host>"
+  ]
+}

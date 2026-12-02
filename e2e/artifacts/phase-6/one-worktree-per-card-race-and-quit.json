@@ -6,8 +6,8 @@
     "state": "active"
   },
   "quit": {
-    "quitAndRelaunchMs": 668,
-    "worktreeStateAfterBoot": "none",
+    "quitAndRelaunchMs": 780,
+    "worktreeStateAfterBoot": "missing",
     "worktreesAfterResume": 2,
     "branchesAfterResume": 2,
     "secondSlug": false

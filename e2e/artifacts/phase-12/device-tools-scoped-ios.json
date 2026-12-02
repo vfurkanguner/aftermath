@@ -1,0 +1,5 @@
+{
+  "none": "no aftermath-device server on this turn",
+  "midTurnAfterShutdown": "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.",
+  "nextTurn": "no aftermath-device server on this turn"
+}

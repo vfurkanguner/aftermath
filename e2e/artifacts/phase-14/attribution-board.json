@@ -1,0 +1,101 @@
+{
+  "card": "e1598a60-683f-4983-a7d7-c0105ab77bf5",
+  "lines": [
+    {
+      "text": "Created in To do by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Edited by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Image added by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Image removed by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Moved to In progress by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Stopped by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    }
+  ],
+  "movedCard": "e2ab8da2-b813-4751-9b49-048e1950ac21",
+  "movedLines": [
+    {
+      "text": "Created in To do by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Moved to In progress by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Stopped by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    },
+    {
+      "text": "Moved to To do by Ayşe (remote)",
+      "actor": {
+        "accountId": "fPde4V02Is3EJDrrlJC09g",
+        "name": "Ayşe",
+        "remote": true
+      }
+    }
+  ],
+  "stopTurnActors": {
+    "stop": {
+      "accountId": "fPde4V02Is3EJDrrlJC09g",
+      "name": "Ayşe",
+      "remote": true
+    },
+    "moveOut": {
+      "accountId": "fPde4V02Is3EJDrrlJC09g",
+      "name": "Ayşe",
+      "remote": true
+    }
+  },
+  "localCardLines": 0
+}

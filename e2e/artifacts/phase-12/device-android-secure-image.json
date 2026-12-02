@@ -1,0 +1,10 @@
+{
+  "skipped": "the installed Google Play image never boots headless on this host (GPU auto crashed, GPU off no boot in 10 min, swiftshader_indirect SIGSEGV at 185 s): the Play-image measurement stays open; set AFTERMATH_E2E_PLAY_IMAGE=1 where it boots",
+  "image": "system-images;android-36.1;google_apis_playstore;arm64-v8a",
+  "pendingDependency": {
+    "skippedBeforeAnySpawn": true,
+    "turnsSent": 0,
+    "listenerConnections": 0,
+    "claudeDescendants": 0
+  }
+}

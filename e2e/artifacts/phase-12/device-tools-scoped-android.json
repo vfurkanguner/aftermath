@@ -1,0 +1,20 @@
+{
+  "none": "no aftermath-device server on this turn",
+  "takenMidTurn": "This chat's device is now in use by \"Device tools other chat\". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.",
+  "kNextTurn": "no aftermath-device server on this turn",
+  "closedMidTurn": "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.",
+  "bNextTurn": "no aftermath-device server on this turn",
+  "closed": "no aftermath-device server on this turn",
+  "audit": {
+    "exec": 23,
+    "guard-shutdown-armed": 1,
+    "helper-spawn": 1,
+    "guard-cancel": 2,
+    "emulator-keys": 2,
+    "emulator-env": 2,
+    "emulator-spawn": 2,
+    "grpc": 243,
+    "adb-spawn": 2,
+    "adb": 96
+  }
+}

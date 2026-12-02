@@ -1,22 +1,22 @@
 {
   "opens": [
-    11.100000023841858,
-    3.200000047683716,
-    8.600000023841858,
-    8.699999928474426,
-    7.799999952316284
+    15.600000143051147,
+    7.700000047683716,
+    4.299999952316284,
+    7.6000001430511475,
+    10.5
   ],
   "cycles": 20,
   "counters": {
     "before": {
-      "jsEventListeners": 487,
-      "nodes": 195,
-      "heapUsed": 9893368
+      "jsEventListeners": 489,
+      "nodes": 206,
+      "heapUsed": 25254056
     },
     "after": {
-      "jsEventListeners": 487,
-      "nodes": 195,
-      "heapUsed": 11440420
+      "jsEventListeners": 489,
+      "nodes": 206,
+      "heapUsed": 27045936
     }
   },
   "rendererDiag": {

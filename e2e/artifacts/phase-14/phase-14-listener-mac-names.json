@@ -1,0 +1,167 @@
+{
+  "before": {
+    "computerName": "Furkan’s MacBook Pro (2)",
+    "localHostName": "<host>"
+  },
+  "perTest": [
+    {
+      "test": "remote-off-by-default",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-on-needs-sign-in",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-on-listener-and-advert",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-advert-seen-before-ten",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-unsigned-401",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-host-proof",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-no-auth-routes-on-lan",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-caps",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-port-persisted",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-sign-out-closes",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-advert-gone-after-quit-and-sigkill",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-advert-guard-killed",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-advert-retries-exhausted",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-caps-in-flight",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    }
+  ],
+  "final": {
+    "computerName": "Furkan’s MacBook Pro (2)",
+    "localHostName": "<host>"
+  },
+  "unchanged": true
+}

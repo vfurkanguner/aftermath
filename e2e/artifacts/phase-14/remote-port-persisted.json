@@ -1,0 +1,10 @@
+{
+  "port": 51376,
+  "hostId": "wcwua7wl4yeogwpoo45ft7mfh4",
+  "afterOffOn": 51376,
+  "afterRelaunch": 51376,
+  "advertAfterRelaunch": {
+    "v": "1",
+    "id": "wcwua7wl4yeogwpoo45ft7mfh4"
+  }
+}

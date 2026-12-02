@@ -15,36 +15,36 @@
   "rounds": [
     {
       "durations": [
-        6837,
-        8353,
-        6912,
-        8419,
-        6828,
-        8349,
-        6829,
-        8344,
-        7086,
-        8361
+        6878,
+        8384,
+        6865,
+        8388,
+        6862,
+        8385,
+        6893,
+        8304,
+        6868,
+        8393
       ]
     },
     {
       "base": {
-        "fds": 54,
+        "fds": 57,
         "children": 0,
         "suitePids": 0,
-        "heapUsed": 26919352,
-        "nodes": 594,
-        "listeners": 2032,
-        "serverHeapUsed": 15867460
+        "heapUsed": 27277836,
+        "nodes": 596,
+        "listeners": 2034,
+        "serverHeapUsed": 21078980
       },
       "after": {
-        "fds": 54,
+        "fds": 57,
         "children": 0,
         "suitePids": 0,
-        "heapUsed": 27360712,
-        "nodes": 640,
-        "listeners": 2037,
-        "serverHeapUsed": 17021900
+        "heapUsed": 27845772,
+        "nodes": 642,
+        "listeners": 2039,
+        "serverHeapUsed": 22253448
       }
     },
     {
@@ -56,81 +56,81 @@
     {
       "kind": "host",
       "before": {
-        "at": "2026-11-30T10:06:43.058Z",
+        "at": "2026-12-02T13:03:06.263Z",
         "loadAvg": [
-          3.93,
-          4.27,
-          6.66
+          34.41,
+          32.32,
+          26.67
         ],
         "top": [
           {
-            "cpuPct": 184.5,
+            "cpuPct": 148.5,
             "owner": "other"
           },
           {
-            "cpuPct": 63.5,
+            "cpuPct": 55.1,
             "owner": "ours"
           },
           {
-            "cpuPct": 23.7,
+            "cpuPct": 28.2,
             "owner": "ours"
           },
           {
-            "cpuPct": 23.4,
+            "cpuPct": 23.2,
             "owner": "ours"
           },
           {
-            "cpuPct": 21.4,
-            "owner": "ours"
+            "cpuPct": 16.7,
+            "owner": "other"
           }
         ],
         "power": {
           "source": "AC Power",
-          "batteryPct": 94,
-          "charging": "charging"
+          "batteryPct": 100,
+          "charging": "charged"
         }
       },
       "after": {
-        "at": "2026-11-30T10:08:24.658Z",
+        "at": "2026-12-02T13:04:46.386Z",
         "loadAvg": [
-          3.91,
-          4.05,
-          6.29
+          9.02,
+          24.19,
+          24.11
         ],
         "top": [
           {
-            "cpuPct": 204.3,
+            "cpuPct": 175,
             "owner": "other"
           },
           {
-            "cpuPct": 29.8,
+            "cpuPct": 31.4,
             "owner": "ours"
           },
           {
-            "cpuPct": 26.6,
+            "cpuPct": 25.4,
             "owner": "ours"
           },
           {
-            "cpuPct": 13,
-            "owner": "other"
+            "cpuPct": 3.3,
+            "owner": "ours"
           },
           {
-            "cpuPct": 6.9,
-            "owner": "other"
+            "cpuPct": 2.7,
+            "owner": "ours"
           }
         ],
         "power": {
           "source": "AC Power",
-          "batteryPct": 95,
-          "charging": "charging"
+          "batteryPct": 100,
+          "charging": "charged"
         }
       }
     }
   ],
   "metrics": {
     "runs": 10,
-    "runMedianMs": 7715,
-    "fdsBaseline": 54,
+    "runMedianMs": 7598.5,
+    "fdsBaseline": 57,
     "fdsGrowth": 0,
     "childrenBaseline": 0,
     "childrenGrowth": 0,
@@ -139,7 +139,7 @@
     "reportDirsAfterDelete": 0,
     "listenersGrowth": 5,
     "nodesGrowth": 46,
-    "heapGrowthBytes": 441360,
-    "serverHeapGrowthBytes": 1154440
+    "heapGrowthBytes": 567936,
+    "serverHeapGrowthBytes": 1174468
   }
 }

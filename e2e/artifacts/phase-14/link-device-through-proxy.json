@@ -1,0 +1,13 @@
+{
+  "deviceSocketPaths": [
+    "/remote/bz7ne2nwg7jilwz55j2rynkxry/device"
+  ],
+  "framesOnWindowSocket": 13,
+  "capStatuses": [
+    101,
+    101,
+    503
+  ],
+  "afterOneClosed": 101,
+  "cap": 3
+}

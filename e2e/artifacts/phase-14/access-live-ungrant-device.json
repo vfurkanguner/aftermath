@@ -1,0 +1,18 @@
+{
+  "endedAfterMs": 5,
+  "closeCode": 4000,
+  "budgetMs": 1000,
+  "after": {
+    "file": 404,
+    "deviceCap": 404,
+    "input": {
+      "ok": false,
+      "tag": "NotFound",
+      "error": {
+        "_tag": "NotFound",
+        "what": "device-session",
+        "id": "522ad6b1-3c97-48c6-af34-2debfa03103c"
+      }
+    }
+  }
+}

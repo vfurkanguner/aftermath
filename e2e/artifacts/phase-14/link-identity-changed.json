@@ -1,0 +1,15 @@
+{
+  "states": [
+    "connecting",
+    "identity-changed"
+  ],
+  "hostLog": [
+    {
+      "at": 1796213282346,
+      "kind": "hello",
+      "path": "/hello",
+      "signed": false,
+      "answered": "wrong-key"
+    }
+  ]
+}

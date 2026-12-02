@@ -2,7 +2,7 @@
   "turns": 10000,
   "droppedTables": 7,
   "droppedTriggers": 15,
-  "indexingShownWith": 5936,
+  "indexingShownWith": 6224,
   "queries": 40,
   "mismatches": 0
 }

@@ -1,15 +1,15 @@
 {
-  "firstPaintMs": 415,
+  "firstPaintMs": 449,
   "paneDomNodes": 4940,
   "mountedDiffHosts": 2,
   "patchBytesPeak": 13362,
-  "serverLoopDelayMaxMs": 11.673599,
-  "rendererLongTaskMaxMs": 58,
-  "nodesGrowthAfterClose": 231,
+  "serverLoopDelayMaxMs": 12.886015,
+  "rendererLongTaskMaxMs": 75,
+  "nodesGrowthAfterClose": 230,
   "listedFiles": 302,
-  "listedMs": 124,
+  "listedMs": 158,
   "longTasks": 2,
-  "serverLoopDelayP99Ms": 11.395071,
-  "nodesBefore": 315,
-  "nodesAfter": 546
+  "serverLoopDelayP99Ms": 12.599295,
+  "nodesBefore": 318,
+  "nodesAfter": 548
 }

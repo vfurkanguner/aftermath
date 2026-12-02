@@ -2,82 +2,82 @@
   "test": "usage-panel-open-close-20",
   "cycles": 20,
   "before": {
-    "usedBytes": 9974948,
-    "totalBytes": 10534912,
-    "nodes": 212,
+    "usedBytes": 10314456,
+    "totalBytes": 11010048,
+    "nodes": 214,
     "documents": 1,
-    "jsEventListeners": 492
+    "jsEventListeners": 494
   },
   "after": {
-    "usedBytes": 11426952,
-    "totalBytes": 11845632,
-    "nodes": 212,
+    "usedBytes": 11766528,
+    "totalBytes": 12845056,
+    "nodes": 214,
     "documents": 1,
-    "jsEventListeners": 492
+    "jsEventListeners": 494
   },
   "listenersGrowth": 0,
   "nodesGrowth": 0,
-  "heapGrowthBytes": 1452004,
+  "heapGrowthBytes": 1452072,
   "serverWatchersAfter": 0,
   "rendererSubscriptionsAfter": 0,
   "rendererTimersAfter": 0,
   "machine": {
     "before": {
-      "at": "2026-11-30T10:18:10.423Z",
+      "at": "2026-12-02T13:23:39.620Z",
       "loadAvg": [
-        3,
-        3.83,
-        5.13
+        2.59,
+        5.49,
+        14.28
       ],
       "top": [
         {
-          "cpuPct": 65.8,
+          "cpuPct": 145.6,
           "owner": "other"
         },
         {
-          "cpuPct": 24.6,
+          "cpuPct": 17.4,
           "owner": "other"
         },
         {
-          "cpuPct": 5.3,
+          "cpuPct": 6.5,
           "owner": "ours"
         },
         {
-          "cpuPct": 3.3,
+          "cpuPct": 4.2,
           "owner": "other"
         },
         {
-          "cpuPct": 1.7,
+          "cpuPct": 1.5,
           "owner": "other"
         }
       ]
     },
     "after": {
-      "at": "2026-11-30T10:18:12.313Z",
+      "at": "2026-12-02T13:23:41.593Z",
       "loadAvg": [
-        2.92,
-        3.8,
-        5.11
+        2.62,
+        5.45,
+        14.22
       ],
       "top": [
         {
-          "cpuPct": 122.9,
+          "cpuPct": 155.9,
           "owner": "other"
         },
         {
-          "cpuPct": 36.3,
+          "cpuPct": 29.1,
           "owner": "ours"
         },
         {
-          "cpuPct": 15.9,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 7.9,
+          "cpuPct": 5.9,
           "owner": "ours"
         },
         {
-          "cpuPct": 7.2,
+          "cpuPct": 4.5,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 4.4,
           "owner": "other"
         }
       ]

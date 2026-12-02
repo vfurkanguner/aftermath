@@ -1,0 +1,25 @@
+{
+  "on": [
+    "mcp__aftermath-device__device_install_app",
+    "mcp__aftermath-device__device_launch_app",
+    "mcp__aftermath-device__device_open_url",
+    "mcp__aftermath-device__device_press",
+    "mcp__aftermath-device__device_screenshot",
+    "mcp__aftermath-device__device_swipe",
+    "mcp__aftermath-device__device_tap",
+    "mcp__aftermath-device__device_type",
+    "mcp__aftermath-device__device_ui_tree"
+  ],
+  "off": [],
+  "onAgain": [
+    "mcp__aftermath-device__device_install_app",
+    "mcp__aftermath-device__device_launch_app",
+    "mcp__aftermath-device__device_open_url",
+    "mcp__aftermath-device__device_press",
+    "mcp__aftermath-device__device_screenshot",
+    "mcp__aftermath-device__device_swipe",
+    "mcp__aftermath-device__device_tap",
+    "mcp__aftermath-device__device_type",
+    "mcp__aftermath-device__device_ui_tree"
+  ]
+}

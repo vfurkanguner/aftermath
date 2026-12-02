@@ -1,0 +1,23 @@
+{
+  "refusals": {
+    "DeviceInput": {
+      "_tag": "NotFound",
+      "what": "device-session",
+      "id": "f66be805-48c3-4c8e-8cef-1a6dca244110"
+    },
+    "CloseDevice": {
+      "_tag": "NotFound",
+      "what": "device-session",
+      "id": "f66be805-48c3-4c8e-8cef-1a6dca244110"
+    },
+    "openFromHolderChat": "DeviceInUse"
+  },
+  "intoBeta": {
+    "_tag": "NotFound",
+    "what": "chat",
+    "id": "4bf1ab59-9bce-4bbd-8cf4-068a5d479024"
+  },
+  "ownerFramesBefore": 7,
+  "ownerFramesAfter": 14,
+  "afterTakeOverInputs": 1
+}

@@ -1,0 +1,16 @@
+{
+  "buttons": [
+    "back",
+    "home",
+    "overview",
+    "power"
+  ],
+  "navModeAfterSwitch": "0",
+  "gestures-home": true,
+  "gestures-back": true,
+  "three-button-home": true,
+  "three-button-back": true,
+  "typed": "Typed 7 characters; the field now shows \"display\".",
+  "accented": "Only plain ASCII text can be typed on this emulator through adb (no keyboard input for other characters).",
+  "siri": "This Android emulator has no \"siri\" button. Buttons here: back, home, overview, power."
+}

@@ -1,0 +1,13 @@
+{
+  "cancelReturnedToSignedOut": true,
+  "expiredAfterMs": 3338,
+  "ttlMs": 3000,
+  "lateFinish": "This sign-in didn't finish",
+  "replays": {
+    "cancelled": "This sign-in didn't finish",
+    "expired": "This sign-in didn't finish"
+  },
+  "sessions": 0,
+  "users": 0,
+  "secretHits": []
+}

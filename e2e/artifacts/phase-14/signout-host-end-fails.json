@@ -1,0 +1,23 @@
+{
+  "forcedFailure": {
+    "liveAfterSignOut": 2,
+    "markSet": true,
+    "onRefusal": "RemoteUnavailable:pairings-not-ended"
+  },
+  "bootRetry": {
+    "ended": [
+      "host-signed-out",
+      "host-signed-out"
+    ],
+    "markCleared": true
+  },
+  "signInRetry": {
+    "ended": true,
+    "laterPairingKept": true
+  },
+  "oldDevicesAfterOn": {
+    "b": 401,
+    "c": 401,
+    "bSecond": 401
+  }
+}

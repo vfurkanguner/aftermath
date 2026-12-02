@@ -1,0 +1,27 @@
+{
+  "c": {
+    "sandboxOff": "OwnerOnlySetting",
+    "auto": "OwnerOnlySetting",
+    "sandboxOn": "ok",
+    "ask": "ok",
+    "cardAuto": "OwnerOnlySetting",
+    "cardAsk": "ok"
+  },
+  "b": {
+    "sandboxOff": "ok",
+    "auto": "ok",
+    "cardAuto": "ok"
+  },
+  "createdByC": {
+    "thread": "ask",
+    "cardDefault": "ask",
+    "cardAuto": "ask",
+    "boardToolCard": "ask",
+    "cardThread": "ask"
+  },
+  "createdByB": {
+    "thread": "auto",
+    "card": "auto"
+  },
+  "ruling": "a non-owner's create (auto or default) is made in ask; an update to auto is refused"
+}

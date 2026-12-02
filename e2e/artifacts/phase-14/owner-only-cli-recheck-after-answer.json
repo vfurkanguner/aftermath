@@ -1,0 +1,32 @@
+{
+  "swaps": [
+    "symlink -> ~/.zshrc (outside the roots)",
+    "symlink -> .mcp.json (project config)",
+    "hardlink of plain.txt (two links)"
+  ],
+  "asks": [
+    "ask-mode",
+    "ask-mode",
+    "ask-mode"
+  ],
+  "answers": "approve (C)",
+  "results": [
+    {
+      "isError": true,
+      "deniedByGate": true
+    },
+    {
+      "isError": true,
+      "deniedByGate": true
+    },
+    {
+      "isError": true,
+      "deniedByGate": true
+    }
+  ],
+  "unchanged": {
+    "zshrc": true,
+    "mcp": true,
+    "plain": true
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "noOwnerKey": {
+    "lines": 1,
+    "audit": [
+      "aftermath"
+    ]
+  },
+  "ownerKey": {
+    "lines": 2,
+    "secondIsFixtureOwner": true,
+    "audit": [
+      "aftermath+owner"
+    ]
+  },
+  "realOwnerKeyPresent": true,
+  "realOwnerKeyRead": false
+}

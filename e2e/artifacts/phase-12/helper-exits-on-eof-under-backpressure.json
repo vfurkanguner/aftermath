@@ -1,0 +1,25 @@
+{
+  "fillMs": 2000,
+  "limitMs": 2500,
+  "neverRead": {
+    "exit": {
+      "code": 0,
+      "signal": null
+    },
+    "exitMs": 513
+  },
+  "readerReturns": {
+    "exit": {
+      "code": 0,
+      "signal": null
+    },
+    "exitMs": 412,
+    "units": 17,
+    "trailingBytes": 0
+  },
+  "reattach": {
+    "input": true,
+    "unitsInOneSecond": 48,
+    "floor": 10
+  }
+}

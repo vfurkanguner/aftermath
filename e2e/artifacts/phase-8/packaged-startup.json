@@ -13,464 +13,464 @@
   },
   "conditions": {
     "loadavgStart": [
-      3.64,
-      4.03,
-      4.88
+      2.51,
+      3.95,
+      11.33
     ],
-    "busiestLaunch": 3.64,
-    "launchesWithConcurrentRunsOrBuilds": 9,
+    "busiestLaunch": 2.88,
+    "launchesWithConcurrentRunsOrBuilds": 0,
     "loadavgEnd": [
-      3.54,
-      3.99,
-      4.86
+      2.88,
+      3.95,
+      11.2
     ],
-    "idleFrameP50Ms": 8.199999999999932,
-    "idleFrameP95Ms": 8.900000000000091
+    "idleFrameP50Ms": 8.299999999999955,
+    "idleFrameP95Ms": 9.90000000000004
   },
   "warm": {
     "discarded": 1,
     "launches": [
       {
-        "connectedMs": 482.900146484375,
-        "fcpMs": 493.800048828125,
+        "connectedMs": 510.099853515625,
+        "fcpMs": 518.89990234375,
         "before": {
-          "loadavg1": 3.64,
+          "loadavg1": 2.39,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 87.4
+              "cpuPct": 49.3
             },
             {
               "owner": "other",
-              "cpuPct": 5.9
+              "cpuPct": 30.4
             },
             {
               "owner": "other",
-              "cpuPct": 4.4
+              "cpuPct": 4
             }
           ],
-          "totalCpuPct": 109.7,
-          "otherCpuPct": 106.3
+          "totalCpuPct": 94.6,
+          "otherCpuPct": 92.2
         },
         "after": {
-          "loadavg1": 3.59,
+          "loadavg1": 2.39,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 111.2
+              "cpuPct": 106.2
             },
             {
               "owner": "ours",
-              "cpuPct": 53.8
+              "cpuPct": 52.2
             },
             {
               "owner": "ours",
-              "cpuPct": 26.4
+              "cpuPct": 35.6
             }
           ],
-          "totalCpuPct": 280.4,
-          "otherCpuPct": 147.1
+          "totalCpuPct": 259,
+          "otherCpuPct": 132
         }
       },
       {
-        "connectedMs": 457.2998046875,
-        "fcpMs": 464.89990234375,
+        "connectedMs": 512.699951171875,
+        "fcpMs": 520.199951171875,
         "before": {
-          "loadavg1": 3.59,
+          "loadavg1": 2.39,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 73.9
+              "cpuPct": 68.9
             },
             {
               "owner": "other",
-              "cpuPct": 28.4
+              "cpuPct": 7.3
             },
             {
-              "owner": "other",
-              "cpuPct": 12
+              "owner": "ours",
+              "cpuPct": 4.9
             }
           ],
-          "totalCpuPct": 148.2,
-          "otherCpuPct": 139.8
+          "totalCpuPct": 99.2,
+          "otherCpuPct": 93.5
         },
         "after": {
-          "loadavg1": 3.59,
+          "loadavg1": 2.52,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 94.6
+              "cpuPct": 106.5
             },
             {
               "owner": "ours",
-              "cpuPct": 47.8
+              "cpuPct": 58.5
             },
             {
               "owner": "ours",
-              "cpuPct": 27.7
+              "cpuPct": 32.7
             }
           ],
-          "totalCpuPct": 260.9,
-          "otherCpuPct": 139.8
+          "totalCpuPct": 265.6,
+          "otherCpuPct": 128.9
         }
       },
       {
-        "connectedMs": 466.400146484375,
-        "fcpMs": 477.300048828125,
+        "connectedMs": 508.300048828125,
+        "fcpMs": 516.5,
         "before": {
-          "loadavg1": 3.59,
+          "loadavg1": 2.52,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 64
+              "cpuPct": 70.1
             },
             {
               "owner": "other",
-              "cpuPct": 8.4
+              "cpuPct": 9.3
             },
             {
               "owner": "ours",
-              "cpuPct": 5.4
+              "cpuPct": 4.8
             }
           ],
-          "totalCpuPct": 106.7,
-          "otherCpuPct": 100.8
+          "totalCpuPct": 101.8,
+          "otherCpuPct": 96.6
         },
         "after": {
-          "loadavg1": 3.59,
+          "loadavg1": 2.52,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 145.6
+              "cpuPct": 135.3
             },
             {
               "owner": "ours",
-              "cpuPct": 38.5
+              "cpuPct": 48.9
             },
             {
               "owner": "ours",
-              "cpuPct": 33.3
+              "cpuPct": 33.1
             }
           ],
-          "totalCpuPct": 301.2,
-          "otherCpuPct": 181.7
+          "totalCpuPct": 297.1,
+          "otherCpuPct": 161.4
         }
       },
       {
-        "connectedMs": 468.199951171875,
-        "fcpMs": 480,
+        "connectedMs": 491.39990234375,
+        "fcpMs": 501.89990234375,
         "before": {
-          "loadavg1": 3.59,
+          "loadavg1": 2.52,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 129
+              "cpuPct": 172
             },
             {
               "owner": "other",
-              "cpuPct": 12
-            },
-            {
-              "owner": "other",
-              "cpuPct": 5.4
-            }
-          ],
-          "totalCpuPct": 173.8,
-          "otherCpuPct": 168.8
-        },
-        "after": {
-          "loadavg1": 3.59,
-          "otherE2eRuns": 0,
-          "packageBuilds": 3,
-          "otherElectronApps": 0,
-          "topCpu": [
-            {
-              "owner": "other",
-              "cpuPct": 84.9
+              "cpuPct": 9.3
             },
             {
               "owner": "ours",
-              "cpuPct": 53.9
-            },
-            {
-              "owner": "ours",
-              "cpuPct": 25.8
-            }
-          ],
-          "totalCpuPct": 254.4,
-          "otherCpuPct": 126.4
-        }
-      },
-      {
-        "connectedMs": 461.199951171875,
-        "fcpMs": 468.5,
-        "before": {
-          "loadavg1": 3.59,
-          "otherE2eRuns": 0,
-          "packageBuilds": 3,
-          "otherElectronApps": 0,
-          "topCpu": [
-            {
-              "owner": "other",
-              "cpuPct": 85.2
-            },
-            {
-              "owner": "other",
-              "cpuPct": 10.9
-            },
-            {
-              "owner": "other",
-              "cpuPct": 10.8
-            }
-          ],
-          "totalCpuPct": 134.1,
-          "otherCpuPct": 128.8
-        },
-        "after": {
-          "loadavg1": 3.59,
-          "otherE2eRuns": 0,
-          "packageBuilds": 3,
-          "otherElectronApps": 0,
-          "topCpu": [
-            {
-              "owner": "other",
-              "cpuPct": 129.5
-            },
-            {
-              "owner": "ours",
-              "cpuPct": 51.3
-            },
-            {
-              "owner": "ours",
-              "cpuPct": 27.1
-            }
-          ],
-          "totalCpuPct": 307.7,
-          "otherCpuPct": 181.3
-        }
-      },
-      {
-        "connectedMs": 466.300048828125,
-        "fcpMs": 480.800048828125,
-        "before": {
-          "loadavg1": 3.59,
-          "otherE2eRuns": 0,
-          "packageBuilds": 3,
-          "otherElectronApps": 0,
-          "topCpu": [
-            {
-              "owner": "other",
-              "cpuPct": 85.2
-            },
-            {
-              "owner": "ours",
-              "cpuPct": 15.9
-            },
-            {
-              "owner": "other",
               "cpuPct": 9.1
             }
           ],
-          "totalCpuPct": 143.5,
-          "otherCpuPct": 125.2
+          "totalCpuPct": 214.6,
+          "otherCpuPct": 198.1
         },
         "after": {
-          "loadavg1": 3.59,
+          "loadavg1": 2.52,
           "otherE2eRuns": 0,
-          "packageBuilds": 3,
+          "packageBuilds": 0,
+          "otherElectronApps": 0,
+          "topCpu": [
+            {
+              "owner": "ours",
+              "cpuPct": 52.7
+            },
+            {
+              "owner": "other",
+              "cpuPct": 31.5
+            },
+            {
+              "owner": "ours",
+              "cpuPct": 31.5
+            }
+          ],
+          "totalCpuPct": 183.8,
+          "otherCpuPct": 53
+        }
+      },
+      {
+        "connectedMs": 519.800048828125,
+        "fcpMs": 524.699951171875,
+        "before": {
+          "loadavg1": 2.52,
+          "otherE2eRuns": 0,
+          "packageBuilds": 0,
           "otherElectronApps": 0,
           "topCpu": [
             {
               "owner": "other",
-              "cpuPct": 159.7
+              "cpuPct": 124.2
             },
             {
-              "owner": "ours",
-              "cpuPct": 42.6
+              "owner": "other",
+              "cpuPct": 8.9
             },
             {
-              "owner": "ours",
-              "cpuPct": 31.1
+              "owner": "other",
+              "cpuPct": 5.8
             }
           ],
-          "totalCpuPct": 318.9,
-          "otherCpuPct": 193
+          "totalCpuPct": 155.4,
+          "otherCpuPct": 149.3
+        },
+        "after": {
+          "loadavg1": 2.52,
+          "otherE2eRuns": 0,
+          "packageBuilds": 0,
+          "otherElectronApps": 0,
+          "topCpu": [
+            {
+              "owner": "other",
+              "cpuPct": 161
+            },
+            {
+              "owner": "ours",
+              "cpuPct": 57.2
+            },
+            {
+              "owner": "ours",
+              "cpuPct": 32.6
+            }
+          ],
+          "totalCpuPct": 316.2,
+          "otherCpuPct": 180.5
+        }
+      },
+      {
+        "connectedMs": 1525.89990234375,
+        "fcpMs": 1531.39990234375,
+        "before": {
+          "loadavg1": 2.52,
+          "otherE2eRuns": 0,
+          "packageBuilds": 0,
+          "otherElectronApps": 0,
+          "topCpu": [
+            {
+              "owner": "other",
+              "cpuPct": 102.9
+            },
+            {
+              "owner": "other",
+              "cpuPct": 9.3
+            },
+            {
+              "owner": "ours",
+              "cpuPct": 5.1
+            }
+          ],
+          "totalCpuPct": 136.3,
+          "otherCpuPct": 130.7
+        },
+        "after": {
+          "loadavg1": 2.52,
+          "otherE2eRuns": 0,
+          "packageBuilds": 0,
+          "otherElectronApps": 0,
+          "topCpu": [
+            {
+              "owner": "other",
+              "cpuPct": 233.3
+            },
+            {
+              "owner": "ours",
+              "cpuPct": 41
+            },
+            {
+              "owner": "ours",
+              "cpuPct": 36.4
+            }
+          ],
+          "totalCpuPct": 376.7,
+          "otherCpuPct": 254.2
         }
       }
     ]
   },
   "cold": [
     {
-      "connectedMs": 476.199951171875,
-      "fcpMs": 493,
+      "connectedMs": 510.39990234375,
+      "fcpMs": 522.699951171875,
       "before": {
-        "loadavg1": 3.59,
+        "loadavg1": 2.52,
         "otherE2eRuns": 0,
-        "packageBuilds": 3,
+        "packageBuilds": 0,
         "otherElectronApps": 0,
         "topCpu": [
           {
             "owner": "other",
-            "cpuPct": 158.3
-          },
-          {
-            "owner": "other",
-            "cpuPct": 10.9
-          },
-          {
-            "owner": "ours",
-            "cpuPct": 7.4
-          }
-        ],
-        "totalCpuPct": 199.6,
-        "otherCpuPct": 190.4
-      },
-      "after": {
-        "loadavg1": 3.59,
-        "otherE2eRuns": 0,
-        "packageBuilds": 3,
-        "otherElectronApps": 0,
-        "topCpu": [
-          {
-            "owner": "other",
-            "cpuPct": 82.4
-          },
-          {
-            "owner": "ours",
-            "cpuPct": 50.3
-          },
-          {
-            "owner": "ours",
-            "cpuPct": 26.7
-          }
-        ],
-        "totalCpuPct": 252,
-        "otherCpuPct": 119.7
-      }
-    },
-    {
-      "connectedMs": 458.199951171875,
-      "fcpMs": 477.199951171875,
-      "before": {
-        "loadavg1": 3.59,
-        "otherE2eRuns": 0,
-        "packageBuilds": 3,
-        "otherElectronApps": 0,
-        "topCpu": [
-          {
-            "owner": "other",
-            "cpuPct": 99.4
+            "cpuPct": 181.2
           },
           {
             "owner": "other",
             "cpuPct": 7.9
           },
           {
-            "owner": "other",
-            "cpuPct": 5.8
+            "owner": "ours",
+            "cpuPct": 4.9
           }
         ],
-        "totalCpuPct": 143.1,
-        "otherCpuPct": 138.3
+        "totalCpuPct": 213.1,
+        "otherCpuPct": 207.7
       },
       "after": {
-        "loadavg1": 3.59,
+        "loadavg1": 2.52,
         "otherE2eRuns": 0,
-        "packageBuilds": 3,
+        "packageBuilds": 0,
         "otherElectronApps": 0,
         "topCpu": [
           {
             "owner": "ours",
-            "cpuPct": 51.2
+            "cpuPct": 48.5
           },
           {
             "owner": "other",
-            "cpuPct": 47.6
+            "cpuPct": 40.3
           },
           {
             "owner": "ours",
-            "cpuPct": 27.8
+            "cpuPct": 35
           }
         ],
-        "totalCpuPct": 213.6,
-        "otherCpuPct": 83.4
+        "totalCpuPct": 198.5,
+        "otherCpuPct": 66.9
       }
     },
     {
-      "connectedMs": 478.199951171875,
-      "fcpMs": 504,
+      "connectedMs": 526,
+      "fcpMs": 545.89990234375,
       "before": {
-        "loadavg1": 3.59,
+        "loadavg1": 2.52,
         "otherE2eRuns": 0,
-        "packageBuilds": 3,
+        "packageBuilds": 0,
         "otherElectronApps": 0,
         "topCpu": [
           {
             "owner": "other",
-            "cpuPct": 38.5
-          },
-          {
-            "owner": "ours",
-            "cpuPct": 4.8
+            "cpuPct": 28.5
           },
           {
             "owner": "other",
-            "cpuPct": 4.7
+            "cpuPct": 5.9
+          },
+          {
+            "owner": "ours",
+            "cpuPct": 4.6
           }
         ],
-        "totalCpuPct": 71.9,
-        "otherCpuPct": 62.4
+        "totalCpuPct": 58.7,
+        "otherCpuPct": 53.7
       },
       "after": {
-        "loadavg1": 3.54,
+        "loadavg1": 2.88,
         "otherE2eRuns": 0,
-        "packageBuilds": 3,
+        "packageBuilds": 0,
         "otherElectronApps": 0,
         "topCpu": [
           {
             "owner": "other",
-            "cpuPct": 174.2
+            "cpuPct": 117.8
           },
           {
             "owner": "ours",
-            "cpuPct": 49.5
+            "cpuPct": 49.1
           },
           {
             "owner": "ours",
-            "cpuPct": 25.6
+            "cpuPct": 37.2
           }
         ],
-        "totalCpuPct": 325.9,
-        "otherCpuPct": 197.7
+        "totalCpuPct": 277.5,
+        "otherCpuPct": 143.1
+      }
+    },
+    {
+      "connectedMs": 531.10009765625,
+      "fcpMs": 546,
+      "before": {
+        "loadavg1": 2.88,
+        "otherE2eRuns": 0,
+        "packageBuilds": 0,
+        "otherElectronApps": 0,
+        "topCpu": [
+          {
+            "owner": "other",
+            "cpuPct": 76.3
+          },
+          {
+            "owner": "ours",
+            "cpuPct": 4.9
+          },
+          {
+            "owner": "other",
+            "cpuPct": 3.2
+          }
+        ],
+        "totalCpuPct": 99.5,
+        "otherCpuPct": 94.2
+      },
+      "after": {
+        "loadavg1": 2.88,
+        "otherE2eRuns": 0,
+        "packageBuilds": 0,
+        "otherElectronApps": 0,
+        "topCpu": [
+          {
+            "owner": "other",
+            "cpuPct": 133.2
+          },
+          {
+            "owner": "ours",
+            "cpuPct": 52.7
+          },
+          {
+            "owner": "ours",
+            "cpuPct": 34.9
+          }
+        ],
+        "totalCpuPct": 296.7,
+        "otherCpuPct": 159
       }
     }
   ],
   "metrics": {
-    "warmConnectedMs": 466.300048828125,
-    "warmFcpMs": 477.300048828125,
-    "coldConnectedMs": 476.199951171875,
-    "payloadLaunchToConnectedMs": 483.550048828125,
-    "ratio": 0.9643263400721289
+    "warmConnectedMs": 512.699951171875,
+    "warmFcpMs": 520.199951171875,
+    "coldConnectedMs": 526,
+    "payloadLaunchToConnectedMs": 533.0499267578125,
+    "ratio": 0.9618235092729253
   }
 }

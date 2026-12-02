@@ -1,0 +1,15 @@
+{
+  "chatTurn": {
+    "owner": true,
+    "person": false
+  },
+  "install": {
+    "reason": "device-install",
+    "c": "ApprovalOwnerOnly",
+    "b": "deny"
+  },
+  "cardRun": {
+    "person": false,
+    "owner": true
+  }
+}
