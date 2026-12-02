@@ -126,9 +126,10 @@ export function RemoteAccessSection() {
     void call((c) => c.SetRemoteAccess({ on }))
       .then((r) => {
         if (r.ok) return;
-        const advert = (r.error as { reason?: unknown }).reason === "advert-failed";
+        const reason = (r.error as { reason?: unknown }).reason;
         // An advert failure shows as the host's own problem below; anything else, by action.
-        if (!advert) setFailed(on ? REMOTE_COPY.turnOnFailed : REMOTE_COPY.turnOffFailed);
+        if (reason === "advert-failed") return;
+        setFailed(reason === "pairings-not-ended" ? REMOTE_COPY.pairingsNotEnded : on ? REMOTE_COPY.turnOnFailed : REMOTE_COPY.turnOffFailed);
       })
       .finally(() => setBusy(false));
   };

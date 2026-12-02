@@ -104,6 +104,17 @@ export const replaceHostIdentity = (row: { readonly hostId: string; readonly pub
       private_key_sealed = ${row.privateKeySealed} WHERE id = 1`;
   }).pipe(Effect.asVoid, Effect.orDie);
 
+/**
+ * Remote final wave I1: ends every live pairing made at or before `at` (an ISO time, the sign-out's):
+ * revoked now, with `reason`. A retry after a failed sign-out never ends a pairing made later.
+ */
+export const endPairingsMadeBy = (reason: string, at: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE paired_devices SET revoked_at = ${new Date().toISOString()}, ended_reason = ${reason}
+      WHERE revoked_at IS NULL AND paired_at <= ${at}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
 /** Ends every live pairing (a host identity reset): revoked now, with `reason`. */
 export const endAllPairings = (reason: string) =>
   Effect.gen(function* () {

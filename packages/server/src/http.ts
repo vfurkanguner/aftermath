@@ -558,6 +558,11 @@ export const startServer = (
         now: remoteWallClock(opts.testClockOffsetFile),
         // Task 10: this Mac's sign-out ends its pairings (a signed `/unpair` to each host, then its pins go).
         signOuts: Context.get(auth, AuthService).onSignOut,
+        // Remote final wave I1: a sign-out's unpairing that failed is retried at each sign-in (and at boot).
+        signIns: Context.get(auth, AuthService).state.pipe(
+          Stream.filter((s) => s.signedIn),
+          Stream.map(() => undefined),
+        ),
         testFailUnpairAllFile: opts.testFailUnpairAllFile,
         // Fix round 1 (I1): an open host's threads notify on this Mac too.
         onHostActivity: (activity) => Effect.runFork(Context.get(notify, Notifier).remoteThread(activity)),

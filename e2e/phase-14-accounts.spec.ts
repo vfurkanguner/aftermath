@@ -726,6 +726,14 @@ test("client-notifies-host-threads", async () => {
 // ---------------------------------------------------------------- remote final wave I1
 
 const settingValue = (inst: Instance, key: string): string => String(query(inst, `SELECT value FROM settings WHERE key = ?`, key)[0]?.value ?? "");
+/** `d`'s signed request is served (a refused connection counts as not served). */
+const reconnects = async (r: Rig, d: PairedDevice): Promise<boolean> => {
+  try {
+    return (await signedGet(r, d)).status === 200;
+  } catch {
+    return false;
+  }
+};
 const liveDeviceIds = (inst: Instance): string[] => query(inst, `SELECT id FROM paired_devices WHERE revoked_at IS NULL`).map((x) => String(x.id)).sort();
 
 test("signout-host-end-fails", async () => {
@@ -744,7 +752,7 @@ test("signout-host-end-fails", async () => {
     const afterSignOut = liveDeviceIds(r.a);
     expect(afterSignOut, "the forced failure left the pairings live").toEqual(paired);
     const mark = settingValue(r.a, HOST_END_PENDING_KEY);
-    expect(mark, "the pending end is recorded").not.toBe("");
+    expect.soft(mark, "the pending end is recorded").not.toBe("");
     // Signed back in while the end still fails: On is refused (RPC and the switch), nothing listens.
     await signInGoogle(auth!, r.a, "owner");
     const session = await rpcSession(r.a.page);
@@ -753,7 +761,8 @@ test("signout-host-end-fails", async () => {
     const refusal = refused.ok ? "on" : `${refused.tag}:${String(refused.error?.reason ?? "")}`;
     expect.soft(refusal, "On is refused while the pairings have not ended").toBe("RemoteUnavailable:pairings-not-ended");
     expect.soft(await listening(r.host.port), "nothing listens").toBe(false);
-    expect.soft((await signedGet(r, r.bDevice)).status, "B cannot reconnect").not.toBe(200);
+    expect.soft(await reconnects(r, r.bDevice), "B cannot reconnect").toBe(false);
+    expect.soft(await reconnects(r, r.cDevice), "C cannot reconnect").toBe(false);
     const section = await remoteSection(r.a.page);
     await section.getByTestId("remote-access-switch").click();
     await expect.soft(section.getByTestId("remote-access-failed")).toHaveText(COPY_PAIRINGS_NOT_ENDED, { timeout: UI_MS });
@@ -809,7 +818,7 @@ test("signout-client-unpair-fails", async () => {
     writeFileSync(failFile, "");
     await signOut(r.c);
     expect(pairedHostRows(r.c), "the forced failure left C's pin").toHaveLength(1);
-    expect(settingValue(r.c, CLIENT_UNPAIR_PENDING_KEY), "the pending unpairing is recorded").not.toBe("");
+    expect.soft(settingValue(r.c, CLIENT_UNPAIR_PENDING_KEY), "the pending unpairing is recorded").not.toBe("");
     expect(liveDeviceIds(r.a), "the host still has C's device").toContain(r.cDevice.deviceId);
     // ...yet nothing of that pairing works on C: its window says removed, no host is listed or linked.
     await expect.soft(remote.getByTestId("link-overlay")).toHaveAttribute("data-state", "removed", { timeout: UI_MS });

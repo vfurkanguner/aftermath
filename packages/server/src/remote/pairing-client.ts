@@ -26,6 +26,7 @@ import WebSocket from "ws";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
 import { discoverHosts } from "./discovery.js";
+import { UNPAIR_PENDING_KEY } from "./link-manager.js";
 import { commit, idTokenNonce, sas } from "./sas.js";
 
 /*
@@ -362,8 +363,12 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
         list: run(
           Effect.gen(function* () {
             const s = yield* SqlClient.SqlClient;
+            // Remote final wave I1: a host of a sign-out whose unpairing has not finished is not listed
+            // (it is not this account's any more, and no link to it is made).
             const rows = yield* s<{ hostId: string; name: string; pairedAs: PairedAs }>`
-              SELECT host_id AS hostId, name, paired_as AS pairedAs FROM paired_hosts ORDER BY paired_at, host_id`;
+              SELECT host_id AS hostId, name, paired_as AS pairedAs FROM paired_hosts
+              WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = ${UNPAIR_PENDING_KEY} AND value <> '' AND paired_hosts.paired_at <= settings.value)
+              ORDER BY paired_at, host_id`;
             return rows.map((r) => ({ hostId: r.hostId, name: r.name, pairedAs: r.pairedAs }));
           }),
         ).pipe(Effect.orDie),

@@ -33,13 +33,21 @@ import {
   UNPAIR_TIMEOUT_MS,
 } from "@aftermath/contracts";
 import { existsSync } from "node:fs";
-import { Context, Effect, Exit, Layer, Queue, Stream } from "effect";
+import { Cause, Context, Effect, Exit, Layer, Option, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
 import type { Sealer } from "../auth/sealed.js";
 import type { LanRoute, RemoteDialerShape } from "./dialer.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
 import { canonicalRequest } from "./signing.js";
+import * as settingsDb from "../db/settings.js";
+
+/**
+ * Remote final wave I1: set (to the sign-out's ISO time) before a sign-out unpairs this Mac, cleared
+ * once every host paired before then is unpaired and its pin and device key deleted. While set, the
+ * unpairing is retried at boot and at each sign-in, and no such host is linked.
+ */
+export const UNPAIR_PENDING_KEY = "remote.unpairAllPending";
 
 /*
  * The client's link to each paired host (remote-access spec, "The client: proxy, windows and UI").
@@ -194,6 +202,11 @@ export interface LinkManagerConfig {
    * anyway: the key no longer exists.
    */
   readonly signOuts?: Stream.Stream<void> | undefined;
+  /**
+   * Remote final wave I1: this Mac's sign-ins. A sign-out's unpairing that failed is retried on
+   * each (and at boot); until it has run, no host paired before that sign-out is linked.
+   */
+  readonly signIns?: Stream.Stream<void> | undefined;
   /** E2E (`AFTERMATH_TEST_FAIL_UNPAIR_ALL_FILE`): while this file exists, the sign-out's unpairing fails. */
   readonly testFailUnpairAllFile?: string | undefined;
   /**
@@ -607,7 +620,30 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
         Effect.runFork(sql`UPDATE paired_hosts SET last_addresses = ${text} WHERE host_id = ${hostId}`.pipe(Effect.ignore));
       };
 
+      /** Remote final wave I1: the sign-out whose unpairing has not finished (its ISO time), else null. */
+      let unpairPending: string | null = Option.getOrNull(yield* settingsDb.get(UNPAIR_PENDING_KEY)) || null;
+      /** True when `hostId` was paired at or before the pending sign-out: it is not this account's any more. */
+      const pendingUnpair = (hostId: string) =>
+        Effect.suspend(() => {
+          const at = unpairPending;
+          if (at === null) return Effect.succeed(false);
+          return sql<{ n: number }>`SELECT COUNT(*) AS n FROM paired_hosts WHERE host_id = ${hostId} AND paired_at <= ${at}`.pipe(
+            Effect.map((rows) => (rows[0]?.n ?? 0) > 0),
+            Effect.orElseSucceed(() => true),
+          );
+        });
+
       const link: LinkManagerShape["link"] = (hostId) =>
+        Effect.gen(function* () {
+          // Remote final wave I1: a host paired before a sign-out whose unpairing failed is never linked.
+          if (yield* pendingUnpair(hostId)) {
+            links.get(hostId)?.stop("removed");
+            return yield* Effect.fail(new NotFound({ what: "paired-host", id: hostId }));
+          }
+          return yield* openLink(hostId);
+        });
+
+      const openLink: LinkManagerShape["link"] = (hostId) =>
         Effect.gen(function* () {
           const notFound = new NotFound({ what: "paired-host", id: hostId });
           if (!REMOTE_HOST_ID_PATTERN.test(hostId) || config.sealer === undefined) return yield* Effect.fail(notFound);
@@ -696,23 +732,61 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
       /** Tells the host this Mac's device is gone (when it answers in time), then ends the link (`removed`). */
       const unpairHost = (hostId: string) =>
         Effect.gen(function* () {
-          const opened = yield* Effect.exit(link(hostId));
+          const opened = yield* Effect.exit(openLink(hostId));
           if (Exit.isSuccess(opened)) yield* Effect.promise(() => postUnpair(opened.value));
           links.get(hostId)?.stop("removed");
         });
 
-      const unpairAll = Effect.gen(function* () {
-        if (config.testFailUnpairAllFile !== undefined && existsSync(config.testFailUnpairAllFile)) {
-          return yield* Effect.die(new Error("the sign-out's unpairing failed (test switch)"));
-        }
-        const rows = yield* sql<{ hostId: string }>`SELECT host_id AS hostId FROM paired_hosts`.pipe(Effect.orDie);
-        yield* Effect.forEach(
-          rows,
-          ({ hostId }) => unpairHost(hostId).pipe(Effect.andThen(sql`DELETE FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie))),
-          { concurrency: "unbounded", discard: true },
+      /**
+       * Remote final wave I1: unpairs every host paired at or before the pending sign-out (a signed
+       * `/unpair`, then its pin and device key go), then clears the mark. A failure is logged and
+       * kept for the next boot or sign-in, and every such host's link ends now. True when done.
+       */
+      const finishUnpair: Effect.Effect<boolean> = Effect.suspend(() => {
+        const at = unpairPending;
+        if (at === null) return Effect.succeed(true);
+        return Effect.gen(function* () {
+          if (config.testFailUnpairAllFile !== undefined && existsSync(config.testFailUnpairAllFile)) {
+            return yield* Effect.die(new Error("the sign-out's unpairing failed (test switch)"));
+          }
+          const rows = yield* sql<{ hostId: string }>`SELECT host_id AS hostId FROM paired_hosts WHERE paired_at <= ${at}`.pipe(Effect.orDie);
+          yield* Effect.forEach(
+            rows,
+            ({ hostId }) => unpairHost(hostId).pipe(Effect.andThen(sql`DELETE FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie))),
+            { concurrency: "unbounded", discard: true },
+          );
+          if (unpairPending === at) unpairPending = null;
+          yield* settingsDb.set(UNPAIR_PENDING_KEY, "").pipe(
+            Effect.catchCause(() => Effect.sync(() => console.error("[remote] could not clear the pending unpairing mark"))),
+          );
+          return true;
+        }).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              console.error("[remote] sign-out could not end every pairing; tried again at the next boot or sign-in");
+              // Nothing paired before the sign-out stays linked meanwhile.
+              for (const l of [...links.values()]) l.stop("removed");
+              return false;
+            }).pipe(Effect.tap(() => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.void))),
+          ),
         );
-      }).pipe(Effect.catchCause(() => Effect.sync(() => console.error("[remote] sign-out could not end every pairing"))));
+      });
+
+      const unpairAll = Effect.gen(function* () {
+        // Recorded first (memory, then the database), so a failed unpairing is retried and refused meanwhile.
+        const at = new Date().toISOString();
+        unpairPending = at;
+        yield* settingsDb.set(UNPAIR_PENDING_KEY, at).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.catchCause(() => Effect.sync(() => console.error("[remote] could not record the pending unpairing"))),
+        );
+        yield* finishUnpair;
+      });
       if (config.signOuts !== undefined) yield* Stream.runForEach(config.signOuts, () => unpairAll).pipe(Effect.forkScoped);
+      // Remote final wave I1: a pending unpairing is retried at boot and at each sign-in.
+      yield* Effect.forkScoped(finishUnpair);
+      if (config.signIns !== undefined) yield* Stream.runForEach(config.signIns, () => finishUnpair).pipe(Effect.forkScoped);
 
       return {
         link,

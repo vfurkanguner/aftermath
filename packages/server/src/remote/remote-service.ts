@@ -22,7 +22,7 @@ import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Sema
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
-import { endAllPairings, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import { endPairingsMadeBy, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
 import {
   deviceInfo,
   ENDED_HOST_SIGNED_OUT,
@@ -128,6 +128,12 @@ export class RemoteService extends Context.Service<RemoteService, RemoteServiceS
 const COMPUTER_NAME_TIMEOUT_MS = 2_000;
 /** The settings row that keeps the owner's notice (`identity-reset`) until dismissed. */
 const NOTICE_KEY = "remote.notice";
+/**
+ * Remote final wave I1: set (to the sign-out's ISO time) before the sign-out ends the pairings, and
+ * cleared once they have ended. While set, the end is retried at boot, at the next sign-in and at
+ * every On, and remote access does not turn on: no device paired before that sign-out reconnects.
+ */
+const PAIRINGS_END_KEY = "remote.pairingsEndPending";
 const LOCAL_SUFFIX = /\.local\.?$/;
 const log = (line: string) => console.error(`[remote] ${line}`);
 
@@ -200,6 +206,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       const ticks = yield* PubSub.unbounded<void>();
       const tick = PubSub.publish(ticks, undefined).pipe(Effect.asVoid);
       yield* withSql(pruneAll);
+
+      /** Remote final wave I1: the sign-out whose pairings have not all ended yet (its ISO time), else null. */
+      let pairingsEndPending: string | null = Option.getOrNull(yield* withSql(settingsDb.get(PAIRINGS_END_KEY))) || null;
 
       const stored = yield* withSql(readHost);
       if (stored !== undefined) port = stored.port;
@@ -482,8 +491,33 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         );
       });
 
+      /**
+       * Remote final wave I1: ends the pairings a sign-out could not (a failure is logged and kept
+       * for the next try). True when nothing is pending afterwards.
+       */
+      const finishPendingEnd: Effect.Effect<boolean> = Effect.suspend(() => {
+        const at = pairingsEndPending;
+        if (at === null) return Effect.succeed(true);
+        const failing = config.testFailEndPairingsFile !== undefined && existsSync(config.testFailEndPairingsFile);
+        const end = failing ? Effect.die(new Error("ending the pairings failed (test switch)")) : withSql(endPairingsMadeBy(ENDED_HOST_SIGNED_OUT, at));
+        return Effect.exit(end).pipe(
+          Effect.flatMap((exit) => {
+            if (Exit.isFailure(exit)) {
+              if (Cause.hasInterruptsOnly(exit.cause)) return Effect.failCause(exit.cause as Cause.Cause<never>);
+              log("the pairings of a sign-out could not end; tried again at the next boot, sign-in or On");
+              return Effect.succeed(false);
+            }
+            if (pairingsEndPending === at) pairingsEndPending = null;
+            log("the pairings of a sign-out have ended");
+            return withSql(settingsDb.set(PAIRINGS_END_KEY, "")).pipe(safely("clearing the pending end of the pairings"), Effect.as(true));
+          }),
+        );
+      });
+
       const turnOn = Effect.gen(function* () {
         if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
+        // Remote final wave I1: a device paired before the last sign-out never reconnects.
+        if (!(yield* finishPendingEnd)) return yield* new RemoteUnavailable({ reason: "pairings-not-ended" });
         if (running === null) yield* start;
         yield* withSql(setHostEnabled(true));
       });
@@ -513,10 +547,12 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
        * this whatever happened here.
        */
       const endPairingsOnSignOut = Effect.gen(function* () {
-        yield* (config.testFailEndPairingsFile !== undefined && existsSync(config.testFailEndPairingsFile)
-          ? Effect.die(new Error("ending the pairings failed (test switch)"))
-          : withSql(endAllPairings(ENDED_HOST_SIGNED_OUT))
-        ).pipe(safely("ending the pairings at sign-out"));
+        // Remote final wave I1: recorded first (memory, then the database), so a failed end below
+        // is retried at boot, at the next sign-in and at On, which refuses until it has ended.
+        const at = new Date().toISOString();
+        pairingsEndPending = at;
+        yield* withSql(settingsDb.set(PAIRINGS_END_KEY, at)).pipe(safely("recording the pending end of the pairings"));
+        yield* finishPendingEnd.pipe(Effect.asVoid);
         yield* withSql(appendAudit("signed-out", null, null, { side: "host" }));
         control?.closeAll(REMOTE_CLOSE.hostSignedOut);
         yield* dropPresence(present.keys()).pipe(safely("dropping presence at sign-out"));
@@ -538,6 +574,12 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         ),
       ).pipe(Effect.forkScoped);
       yield* Effect.addFinalizer(() => Semaphore.withPermit(lock, stop));
+      // Remote final wave I1: a pending end is retried at boot and at each sign-in.
+      yield* finishPendingEnd.pipe(Effect.asVoid);
+      yield* Stream.runForEach(
+        auth.state.pipe(Stream.filter((s) => s.signedIn)),
+        () => finishPendingEnd.pipe(Effect.asVoid),
+      ).pipe(Effect.forkScoped);
 
       // A relaunch while signed in, with remote access left on: back on, on the same port.
       if (stored?.enabled === true && (yield* auth.signedIn)) {

@@ -120,6 +120,8 @@ export const REMOTE_COPY = {
   noPortYet: "Chosen when first turned on",
   signInFirst: "Sign in to turn on remote access",
   turnOnFailed: "Could not turn on remote access. Try again.",
+  /** Remote final wave I1: the last sign-out's pairings have not all ended yet. */
+  pairingsNotEnded: "Devices paired before you signed out could not be unpaired yet, so remote access stays off. Try again.",
   turnOffFailed: "Could not turn off remote access. Try again.",
   advertFailed: "Other Macs could not be told about this Mac on the network, so remote access is off. Try again.",
   advertRetrying: "Other Macs can't find this Mac on the network right now. Trying again…",
@@ -334,8 +336,10 @@ export class NotSignedIn extends Schema.TaggedError<NotSignedIn>()("NotSignedIn"
 /**
  * Remote access could not start: no Keychain data key to seal the host key with (the standalone
  * server), the LAN port could not be bound or served, or the advert could not be registered.
+ * `pairings-not-ended` (remote final wave I1): the pairings of the last sign-out have not all ended
+ * yet (the end failed and is retried); no device paired before it may reconnect.
  */
-export const REMOTE_UNAVAILABLE_REASONS = ["no-keychain", "listen-failed", "advert-failed"] as const;
+export const REMOTE_UNAVAILABLE_REASONS = ["no-keychain", "listen-failed", "advert-failed", "pairings-not-ended"] as const;
 export class RemoteUnavailable extends Schema.TaggedError<RemoteUnavailable>()("RemoteUnavailable", {
   reason: Schema.Literals(REMOTE_UNAVAILABLE_REASONS),
 }) {}
