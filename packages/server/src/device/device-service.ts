@@ -465,10 +465,10 @@ export class DeviceManager {
     // Final wave I6 (owner ruling 2026-12-02): a person never boots a device (an owner's AVD, a
     // simulator of the private set). Only a session already running opens for them: their own
     // (above), or another chat's through the attributed take-over (`DeviceInUse` above).
-    // Remote final wave (device #3): one answer for every device not running for them, whether it
-    // exists unbooted or not at all: `not-found`, the answer a device a hidden chat holds gets too
-    // (Task 12), so no answer tells the three apart.
-    if (person) throw new DeviceUnavailable({ reason: "not-found" });
+    // Remote final wave (device #3, closing patch N1): one answer for every device not running for
+    // them, whether it exists unbooted or not at all: `owner-only` ("Only the owner can start this
+    // device"), the answer a device a hidden chat holds gets too, so no answer tells the three apart.
+    if (person) throw new DeviceUnavailable({ reason: "owner-only" });
     const booting: Booting = { chatKey, abort: new AbortController(), by };
     this.booting.set(key, booting);
     let session: Session;
@@ -1197,13 +1197,17 @@ const typed = (error: unknown): DeviceInUse | DeviceUnavailable =>
 
 /** Task 12: the activity line a paired account's take-over leaves (`{line} by {name} (remote)`). */
 export const DEVICE_TAKEN_OVER_LINE = "Took over the device";
-const NOT_FOUND_DEVICE = new DeviceUnavailable({ reason: "not-found" });
+/**
+ * Closing patch N1: what a person's open of a device a hidden chat holds answers: the same as one
+ * that is missing or unbooted (`owner-only`), never the holder's title or session.
+ */
+const PERSON_CANNOT_OPEN = new DeviceUnavailable({ reason: "owner-only" });
 
 /**
  * The device panel's RPCs. Task 12: the access guard has already admitted the call by its chat or
  * session (`chat-key`, `device-session`, `device-take-over`); here a person (a paired non-owner)
  * also never learns of a device a chat outside its projects holds: the list leaves it out, and
- * opening it answers like a device that does not exist (never the holder's title or session).
+ * opening it answers like a device that does not exist or is not running (`owner-only`).
  */
 export const deviceHandlersLayer = DeviceRpcs.toLayer(
   Effect.gen(function* () {
@@ -1228,7 +1232,7 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
           Effect.tryPromise({ try: () => devices.open(platform, id, chatKey, remote?.accountId, remote !== undefined && !remote.isOwner), catch: typed }),
         ).pipe(
           Effect.catchTag("DeviceInUse", (inUse) =>
-            Effect.flatMap(access.seesChat(inUse.chatKey), (sees) => Effect.fail(sees ? inUse : NOT_FOUND_DEVICE)),
+            Effect.flatMap(access.seesChat(inUse.chatKey), (sees) => Effect.fail(sees ? inUse : PERSON_CANNOT_OPEN)),
           ),
         ),
       CancelDeviceOpen: ({ platform, id, chatKey }) =>
