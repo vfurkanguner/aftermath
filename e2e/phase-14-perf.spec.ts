@@ -1007,12 +1007,18 @@ test("perf-remote-idle-existing", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   // perf-idle's rows, with remote access on and a paired Mac that is not connected.
   // perf-idle's own scenario (helpers/idle-scenario, shared with phase-4b's perf-idle): A has its
-  // project already (the rig adds it), so perf-idle's add-project step has nothing to do here.
+  // project already (the rig adds it). Where perf-idle's add-project step leaves one draft panel,
+  // A's dock is empty after the rig's Settings rounds, so a new tab (⌘T) gives it that one draft.
   const r = await rig({ c: false });
   await r.b.app.close();
   live = live.filter((i) => i !== r.b);
   expect((await remoteHost(r.a.page, (h) => h.on)).on, "remote access is on for the whole scenario").toBe(true);
+  const drafts = r.a.page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]');
   const { calibrations, windows, metrics } = await idleScenario(r.a, {
+    beforeDrafts: async () => {
+      if ((await drafts.count()) === 0) await r.a.page.keyboard.press("Meta+KeyT");
+      await expect(drafts).toHaveCount(1, { timeout: UI_MS });
+    },
     afterTurns: (p) => screenshot(p, BUDGET_EXISTING, "four-panels"),
   });
   expect((await remoteHost(r.a.page, (h) => h.on)).on, "remote access is still on").toBe(true);
