@@ -23,8 +23,11 @@ export interface DiscoveredHost {
 const SERVICE_TYPE = /^_[A-Za-z0-9-]{1,63}\._(tcp|udp)$/;
 const DOMAIN = "local";
 const REGISTERED = /Name now registered and active/;
-/** `-B`: `<time>  Add|Rmv  <flags> <if> <domain> <type> <instance name>`. */
-const BROWSE_LINE = /^\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/;
+/**
+ * `-B`: `<time>  Add|Rmv  <flags> <if> <domain> <type> <instance name>`. `dns-sd` prints the time as
+ * `%2d:…` in local time, so before 10:00 the line starts with a space.
+ */
+const BROWSE_LINE = /^\s*\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/;
 /** `-L`: `<time>  <name> can be reached at <target>:<port> (interface n)`. */
 const REACHED = /can be reached at (\S+):(\d+) /;
 const log = (line: string) => console.error(`[remote] ${line}`);
