@@ -85,5 +85,12 @@ export const splitTags = (text: string, tags: ReadonlyArray<string>): TextSegmen
   return out;
 };
 
+/**
+ * The text with each tag that `renames` knows swapped in one pass (so `#1→#2, #2→#3` never
+ * chains); tags it doesn't know stay as written.
+ */
+export const renameTags = (text: string, renames: ReadonlyMap<string, string>): string =>
+  text.replace(TAG_PATTERN, (tag) => renames.get(tag) ?? tag);
+
 /** Nothing but tags and white space: what attaching during a send leaves in an emptied input. */
 export const onlyTags = (text: string): boolean => text.replace(TAG_PATTERN, "").trim() === "";

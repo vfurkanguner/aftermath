@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { compactTags, onlyTags, removeTag, splitTags, type TagLabel } from "./attachment-tags";
+import { compactTags, onlyTags, removeTag, renameTags, splitTags, type TagLabel } from "./attachment-tags";
 
 /*
  * The tag helpers are pure string work the composer and a sent message both lean on; a wrong
@@ -132,6 +132,20 @@ describe("splitTags", () => {
     { name: "returns nothing for empty text", text: "", out: [] },
   ])("$name", ({ text, out }) => {
     expect(splitTags(text, sent)).toEqual(out);
+  });
+});
+
+describe("renameTags", () => {
+  test("swaps known tags in one pass, so renames never chain", () => {
+    const renames = new Map([["[Image #1]", "[Image #2]"], ["[Image #2]", "[Image #3]"]]);
+    expect(renameTags("see [Image #1] then [Image #2]", renames)).toBe("see [Image #2] then [Image #3]");
+  });
+  test("leaves unknown tags and plain text alone", () => {
+    const renames = new Map([["[File #1]", "[File #4]"]]);
+    expect(renameTags("[Image #1] and [File #1] and [File #2]", renames)).toBe("[Image #1] and [File #4] and [File #2]");
+  });
+  test("renames every occurrence of a tag", () => {
+    expect(renameTags("[Image #1][Image #1]", new Map([["[Image #1]", "[Image #3]"]]))).toBe("[Image #3][Image #3]");
   });
 });
 

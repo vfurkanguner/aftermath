@@ -42,7 +42,7 @@ import {
   takeUnsentAttachments,
   useThreadMeta,
 } from "@/data/store";
-import { compactTags, onlyTags, removeTag } from "./attachment-tags";
+import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags";
 import { AttachmentTag, AttachmentTray } from "./attachment-tray";
 import { useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
@@ -684,12 +684,13 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       handledQueued.current.delete(message.id);
       return;
     }
+    // Its attachments join the draft's with new numbers; its text's tags follow them.
+    const back = renameTags(taken.text, tray.adopt(taken.attachments));
     setText((t) => {
-      const joined = t.trim() === "" ? taken.text : `${t}\n${taken.text}`;
+      const joined = t.trim() === "" ? back : `${t}\n${back}`;
       pendingCaret.current = joined.length;
       return joined;
     });
-    tray.adopt(taken.attachments);
   };
 
   const toggleMode = () => {

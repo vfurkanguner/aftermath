@@ -165,7 +165,9 @@ const restoredItem = (id: string, index: number, restored: RestoredAttachments):
 };
 
 /** A queued message's attachment, taken back for editing: still pending on the server, so ready. */
-const queuedItem = (a: QueuedAttachment): TrayItem => ({
+const queuedItem = (a: QueuedAttachment, tag: string, label: TagLabel): TrayItem => ({
+  tag,
+  label,
   localId: nextLocalId(),
   name: a.name,
   size: a.size,
@@ -194,7 +196,12 @@ export interface AttachmentTray {
   /** Revokes previews of held items once their send succeeded; an empty tray numbers from #1 again. */
   release(held: TrayItem[]): void;
   /** Puts a queued message's attachments (taken back for editing) in front of the current items. */
-  adopt(attachments: ReadonlyArray<QueuedAttachment>): void;
+  /**
+   * Takes a queued message's attachments back into the tray, numbered on from this draft's own
+   * tags. Returns the queued text's tags (`#1..n`, compacted when it was queued) mapped to the new
+   * ones, for the text to be renamed with (`renameTags`).
+   */
+  adopt(attachments: ReadonlyArray<QueuedAttachment>): ReadonlyMap<string, string>;
   readyIds: string[];
   blocking: boolean;
   trayError: string | null;
@@ -424,10 +431,23 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
     [slot],
   );
 
-  // The same merge as a failed send's: the limit still holds, the oldest give way.
+  // The same merge as a failed send's: the limit still holds, the oldest give way. Numbered on
+  // from the draft's tags, so a message taken back next to a draft's own attachments never shares
+  // a tag with them.
   const adopt = useCallback(
-    (attachments: ReadonlyArray<QueuedAttachment>) => restore(attachments.map(queuedItem), null),
-    [restore],
+    (attachments: ReadonlyArray<QueuedAttachment>): ReadonlyMap<string, string> => {
+      const renames = new Map<string, string>();
+      const items = attachments.map((a, i) => {
+        const label = tagLabelOf(a.kind);
+        const tag = formatTag(label, slot.nextTag + i);
+        renames.set(formatTag(label, i + 1), tag);
+        return queuedItem(a, tag, label);
+      });
+      slot.nextTag += attachments.length;
+      restore(items, null);
+      return renames;
+    },
+    [restore, slot],
   );
 
   // Leaving the chat (its panel closed, or a draft turned into its thread) discards what was
