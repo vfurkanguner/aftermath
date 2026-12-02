@@ -287,6 +287,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
         <CopyAction
           text={turn.userText}
           label="Copy message"
+          tabbable={false}
           className="opacity-0 focus-visible:opacity-100 group-hover/user:opacity-100"
         />
       )}

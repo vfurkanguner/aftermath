@@ -2,6 +2,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput } from "@/components/ai-elements/tool";
 import type { PartView } from "@/data/thread-view";
 import { ChevronRightIcon } from "lucide-react";
+import { useState } from "react";
 import { toolSummary } from "./tool-summary";
 
 export type ToolPart = Extract<PartView, { kind: "tool" }>;
@@ -31,7 +32,20 @@ const HEADER_STATE = {
   error: "output-error",
 } as const;
 
+/**
+ * Rows the owner opened, by tool call. A lone shell command becomes the first row of a command
+ * group when a second one arrives, which remounts it; this keeps it open through that. Only open
+ * rows are held, so the set is as small as what is open on screen.
+ */
+const openRows = new Set<string>();
+
 export function ToolRow({ part, grouped = false }: { part: ToolPart; grouped?: boolean }) {
+  const [open, setOpen] = useState(() => openRows.has(part.toolCallId));
+  const onOpenChange = (next: boolean): void => {
+    if (next) openRows.add(part.toolCallId);
+    else openRows.delete(part.toolCallId);
+    setOpen(next);
+  };
   const state = rowState(part);
   const command = shellCommand(part);
   // Claude Code writes what each command is for ("Count files in each folder"): the line reads
@@ -39,7 +53,7 @@ export function ToolRow({ part, grouped = false }: { part: ToolPart; grouped?: b
   const description = command === undefined ? undefined : stringField(part, "description");
   return (
     <div data-testid="tool-row" data-state={state}>
-      <Tool defaultOpen={false} grouped={grouped}>
+      <Tool open={open} onOpenChange={onOpenChange} grouped={grouped}>
         <ToolHeader
           type={`tool-${part.name}`}
           title={command ?? toolSummary(part.name, part.input, state !== "running")}

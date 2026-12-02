@@ -68,10 +68,9 @@
 }
 
 /*
- * Six columns share the strip, each 180..320 px: at a 1440 px window all six fit beside the
- * sidebar. A narrower board (the window minimum, a card chat docked beside it) keeps them at
- * 180 px and the strip scrolls sideways while each column's header stays put above its own
- * scrolling cards. "Needs approval" is never only in a column scrolled out of view: the header
+ * Six columns share the strip, each 240..380 px: when they do not fit (a 1440 px window beside
+ * the sidebar, the window minimum, a card chat docked beside it) they keep 240 px and the strip
+ * scrolls sideways while each column's header stays put above its own scrolling cards. "Needs approval" is never only in a column scrolled out of view: the header
  * carries a board-level count that jumps to the card.
  */
 /*

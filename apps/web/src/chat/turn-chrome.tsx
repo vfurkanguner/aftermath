@@ -1,6 +1,6 @@
 import type { PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AftermathMark } from "./aftermath-mark";
 import { isShellPart, type ToolPart } from "./tool-row";
@@ -28,8 +28,12 @@ export const formatElapsed = (ms: number): string => {
 };
 
 function useElapsed(turnId: string): number {
-  const started = firstSeenRunning.get(turnId) ?? Date.now();
-  if (!firstSeenRunning.has(turnId)) firstSeenRunning.set(turnId, started);
+  // Read (and first written) once per mount, not on every render.
+  const [started] = useState(() => {
+    const at = firstSeenRunning.get(turnId) ?? Date.now();
+    firstSeenRunning.set(turnId, at);
+    return at;
+  });
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), SECOND_MS);
@@ -48,7 +52,9 @@ export function TurnRunning({ turnId, label, children }: { turnId: string; label
     <div data-testid="turn-running" className="flex items-center gap-2.5 text-text-muted">
       <AftermathMark animated className="h-4 w-[23px] text-text" />
       {children ?? <span data-testid="turn-activity">{label}</span>}
-      <span data-testid="turn-elapsed" className="font-mono text-xs tabular-nums">
+      {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
+          re-rendered every second would be announced every second. The activity label speaks. */}
+      <span data-testid="turn-elapsed" aria-hidden="true" className="font-mono text-xs tabular-nums">
         {formatElapsed(elapsed)}
       </span>
     </div>
@@ -60,32 +66,68 @@ export const forgetTurnStart = (turnId: string): void => {
   firstSeenRunning.delete(turnId);
 };
 
-const COPIED_MS = 1500;
+const RESULT_MS = 1500;
 
-/** Copies `text`; the icon turns into a check for a moment so the copy is seen to have happened. */
-export function CopyAction({ text, label, className }: { text: string; label: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+type CopyResult = "idle" | "copied" | "failed";
+
+const RESULT_TEXT: Record<Exclude<CopyResult, "idle">, string> = { copied: "Copied", failed: "Could not copy" };
+
+/**
+ * Copies `text`. The icon turns into a check (or a cross when the clipboard refuses, e.g. the
+ * window lost focus) for a moment, and a polite status line says the same to assistive tech.
+ * `tabbable={false}` keeps a hover-only copy out of the tab order, so a long thread is not
+ * padded with one invisible stop per message.
+ */
+export function CopyAction({
+  text,
+  label,
+  className,
+  tabbable = true,
+}: {
+  text: string;
+  label: string;
+  className?: string;
+  tabbable?: boolean;
+}) {
+  const [result, setResult] = useState<CopyResult>("idle");
   useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), COPIED_MS);
+    if (result === "idle") return;
+    const t = setTimeout(() => setResult("idle"), RESULT_MS);
     return () => clearTimeout(t);
-  }, [copied]);
+  }, [result]);
+  const said = result === "idle" ? label : RESULT_TEXT[result];
   return (
-    <button
-      type="button"
-      data-testid="message-copy"
-      aria-label={copied ? "Copied" : label}
-      title={copied ? "Copied" : label}
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => setCopied(true));
-      }}
-      className={cn(
-        "inline-flex size-6 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-1 focus-visible:ring-ring",
-        className,
-      )}
-    >
-      {copied ? <CheckIcon className="size-3.5 text-ok" aria-hidden /> : <CopyIcon className="size-3.5" aria-hidden />}
-    </button>
+    <>
+      <button
+        type="button"
+        data-testid="message-copy"
+        data-result={result}
+        aria-label={said}
+        title={said}
+        tabIndex={tabbable ? undefined : -1}
+        onClick={() => {
+          navigator.clipboard.writeText(text).then(
+            () => setResult("copied"),
+            () => setResult("failed"),
+          );
+        }}
+        className={cn(
+          "inline-flex size-6 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-1 focus-visible:ring-ring",
+          className,
+        )}
+      >
+        {result === "copied" ? (
+          <CheckIcon className="size-3.5 text-ok" aria-hidden />
+        ) : result === "failed" ? (
+          <XIcon className="size-3.5 text-danger" aria-hidden />
+        ) : (
+          <CopyIcon className="size-3.5" aria-hidden />
+        )}
+      </button>
+      <span role="status" className="sr-only">
+        {result === "idle" ? "" : RESULT_TEXT[result]}
+      </span>
+    </>
   );
 }
 

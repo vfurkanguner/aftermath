@@ -373,6 +373,8 @@ test("command-group-and-copy", async () => {
   // While running: one live line with the mark at work and a clock.
   await expect(page.getByTestId("turn-running")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("turn-elapsed")).toHaveText(/^\d+s$/);
+  // The clock is not announced every second: it is hidden from assistive tech.
+  await expect(page.getByTestId("turn-elapsed")).toHaveAttribute("aria-hidden", "true");
   await screenshot(page, "command-group-and-copy", "running");
   await expect(page.getByText("Two folders:")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await completed(page);
@@ -407,6 +409,18 @@ test("command-group-and-copy", async () => {
     await launched.app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
   }
   await screenshot(page, "command-group-and-copy", "copied");
+  // The message's own copy is hover-only: out of the tab order, so a long thread is not padded.
+  const userCopy = page.getByTestId("message-user").locator("..").getByTestId("message-copy");
+  await expect(userCopy).toHaveAttribute("tabindex", "-1");
+  // A clipboard that refuses is said, not swallowed: a cross on the button and a status line.
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+  });
+  await page.getByTestId("message-user").hover();
+  await userCopy.click();
+  await expect(userCopy).toHaveAttribute("data-result", "failed");
+  await expect(userCopy).toHaveAttribute("aria-label", "Could not copy");
+  await expect(page.getByRole("status").filter({ hasText: "Could not copy" })).toHaveCount(1);
 });
 
 test("auto-mode-no-prompt", async () => {

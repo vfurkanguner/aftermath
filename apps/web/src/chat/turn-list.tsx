@@ -822,18 +822,19 @@ export function TurnList({
     void ctx.scrollToBottom("instant");
   }, [dropped, kept, ctx]);
   // The owner sent a message here: back to the bottom and following it, even from far up. A short
-  // way is animated; a long one (through history) is a jump, as a bulk arrival is.
+  // way is animated; a long one (through history) is a jump, as a bulk arrival is. Only the panel
+  // on screen answers: a hidden copy of the same thread keeps its own kept place.
   useEffect(
     () =>
       onMessageSent(threadId, () => {
         const el = ctx.scrollRef.current;
-        if (el === null) return;
+        if (el === null || !visible) return;
         kept.current = null;
         ctx.state.escapedFromLock = false;
         const far = el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight;
         void ctx.scrollToBottom(far || !motionAllowed() ? "instant" : "smooth");
       }),
-    [threadId, ctx, kept],
+    [threadId, ctx, kept, visible],
   );
   const props: ListProps = {
     threadId,
