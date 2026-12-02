@@ -1325,6 +1325,14 @@ test("side-terminal-window-reopen-no-orphan", async () => {
 const PAST_TTL_TEST_MS = UNSEEN_PAST_TTL_MS + 90_000;
 /** The hidden flood: 50 MB of `y` lines, far more than every ring and socket buffer on the way. */
 const FLOOD_BYTES = 50_000_000;
+/**
+ * How long the flood may take to finish. The PTY itself is the bottleneck: node-pty alone, on an
+ * idle M4 with no Aftermath in the way, takes 13.6 s for this flood (10 M reads of a few bytes);
+ * under the 4-worker lane it took past the 30 s default test timeout (full run 3).
+ */
+const FLOOD_MS = 90_000;
+/** The flood test: setup, the flood and the replay afterwards. */
+const FLOOD_TEST_MS = FLOOD_MS + 60_000;
 
 test("side-terminal-unseen-past-ttl", async () => {
   test.setTimeout(PAST_TTL_TEST_MS);
@@ -1378,6 +1386,7 @@ test("side-terminal-unseen-past-ttl", async () => {
 });
 
 test("side-terminal-flood-while-unseen", async () => {
+  test.setTimeout(FLOOD_TEST_MS);
   const t = "side-terminal-flood-while-unseen";
   const e = await setupP10(tr);
   const { a } = await twoChats(e);
@@ -1393,7 +1402,7 @@ test("side-terminal-flood-while-unseen", async () => {
   await expect(sideTerminal(e.page)).toHaveAttribute("data-terminal-id", quiet);
   const before = await receivedUnits(e.page, flooder);
   expect(before, "the received-output counter exists").toBeGreaterThanOrEqual(0);
-  await expect.poll(() => existsSync(done), { timeout: UI_MS * 3 }).toBe(true);
+  await expect.poll(() => existsSync(done), { timeout: FLOOD_MS }).toBe(true);
   const after = await receivedUnits(e.page, flooder);
   expect(after - before, "no byte of the unseen flood reached the renderer").toBe(0);
   expect(await sideHolds(e.page)).toBe(2);
