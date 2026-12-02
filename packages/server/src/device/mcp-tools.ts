@@ -21,6 +21,7 @@ import { run, simctlArgs, xcrun } from "./discovery.js";
 import type { TurnCaller } from "../chat/chat-service.js";
 import { TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 import { takeApprovedInstall } from "./install-approvals.js";
+import { redactHostPaths } from "./redact.js";
 
 /*
  * Claude's device tools (plan 2026-11-30-device-panel, Task 4): the in-process MCP server
@@ -72,14 +73,8 @@ const PATH_MAX_CHARS = 4096;
 const OUTSIDE_ROOTS =
   "That build is outside this chat's folders (its folder, its project and worktrees, or a temp dir). Build into this chat's folder (xcodebuild -derivedDataPath ./build) and install from there.";
 const DERIVED_DATA = "Library/Developer/Xcode/DerivedData";
-/** Absolute paths in a tool's stderr, replaced before the agent sees it (fix round 2). */
-/**
- * A host path: a `/` at the start or after a space, quote, bracket, `=` or (round 4) `:` (`error:/Users/…`),
- * or after `file://` (`file:///Users/…`). A URL's `//host/path` is left alone: the `/` that follows
- * a `:` must not start `//`.
- */
-const HOST_PATH = /(^|[\s'"(=]|:(?!\/\/)|\bfile:\/\/)\/(?!\/)[^\s'"()]+/g;
-const redact = (text: string): string => text.replace(HOST_PATH, "$1<path>");
+/** Absolute paths in a tool's stderr, replaced before the agent sees it (`redact.ts`). */
+const redact = redactHostPaths;
 
 /** Tool copy (fixed text; the E2E checks it). */
 export const DEVICE_TOOL_COPY = {

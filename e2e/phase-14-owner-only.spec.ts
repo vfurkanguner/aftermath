@@ -42,7 +42,7 @@
 // Evidence holds tags, reasons and tool lists only.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,7 +55,11 @@ import { startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { writeSharedMcp } from "./helpers/mcp-share";
 import { rawRpc } from "./helpers/observe";
-import { DeviceRpc } from "./helpers/phase12-app";
+import { avdName, createAvdFixtures, destroyAvdFixtures, DeviceRpc, procsWith, simState } from "./helpers/phase12-app";
+import { avdEnv } from "./helpers/avd-fixtures.mjs";
+import { openThreadPanel } from "./helpers/phase10";
+import { openRemoteWindow, pair, signInGoogle } from "./helpers/phase14-pairing";
+import { redactHostPaths } from "../packages/server/src/device/redact";
 import { assertNoManagedSettings, assertSafeToSpawn, createProbeAccount, DUMMY_API_KEY, isolationEnv, type ProbeAccount } from "./helpers/phase12-packaged";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
 import { FAKE_CLAUDE_AUTH, makeOutsideDir, openSettings, removeDir, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -434,14 +438,17 @@ test("owner-only-device", async () => {
   await waitTurnEnd(r.a.dataDir, thread.id, askModeInstall, TURN_MS);
   expect(resultOf(r, thread.id, askModeInstall)?.isError).toBe(false);
 
-  // 5. R3-1: C's "always" on an owner's ask counts as one approval; the owner's next call asks again.
+  // 5. R3-1, then final-wave I1 (owner ruling 2026-12-02): an owner's turn's ask is the owner's
+  // alone, so C's "always" is refused outright and remembers nothing; the owner answers once and
+  // the owner's next call asks again.
   const writeOnce = await sendRpc(r.a.page, thread.id, "write");
   const writeAsk = await nthAsk(r, thread.id, writeOnce);
   expect(writeAsk?.reason).toBe("ask-mode");
   expect(writeAsk?.allowAlways, "the owner's own ask offers always").toBe(true);
-  ok(await c.call("RespondToApproval", { threadId: thread.id, requestId: writeAsk!.requestId, decision: "approve-always" }), "C: approve-always a write");
+  refusedWith(await c.call("RespondToApproval", { threadId: thread.id, requestId: writeAsk!.requestId, decision: "approve-always" }), "ApprovalOwnerOnly", "C: approve-always an owner's write");
+  await localValue(r.a.page, "RespondToApproval", { threadId: thread.id, requestId: writeAsk!.requestId, decision: "approve" });
   await waitTurnEnd(r.a.dataDir, thread.id, writeOnce, TURN_MS);
-  expect.soft(resolutionOf(r, thread.id, writeAsk!.requestId), "C's always is recorded as a single approval").toBe("approve");
+  expect.soft(resolutionOf(r, thread.id, writeAsk!.requestId), "the owner's single approval").toBe("approve");
   expect.soft(alwaysAllowed(r, thread.id), "C's always is not remembered").not.toContain("Write");
   const writeAgain = await sendRpc(r.a.page, thread.id, "write");
   const writeAgainAsk = await nthAsk(r, thread.id, writeAgain);
@@ -511,13 +518,22 @@ test("owner-only-device", async () => {
   const ownerCardTurn = await newCompletedTurn(beforeOwner);
   const ownerCardTools = toolsOf(r, cardThread, ownerCardTurn);
   expect(ownerCardTools, "the owner's run on the card thread has aftermath-device (positive control)").toContain(`${DEVICE_SERVER}:`);
+  // 9. Final-wave I6: a running device stays reachable to C, only through the attributed take-over
+  // (a boot is never C's: owner-only-device-boot). The session is the owner's: C's open is in use;
+  // C takes it over; C's open from that chat is then the same session, granted to C.
+  const cOpen = await c.call("OpenDevice", { platform: "ios", id: sim.udid, chatKey: cardThread });
+  expect(cOpen.ok ? "opened" : cOpen.tag, "C's open of the owner's running session").toBe("DeviceInUse");
+  ok(await c.call("TakeOverDevice", { deviceSessionId: session, chatKey: cardThread }), "C: take over");
+  const cReopen = ok<{ deviceSessionId: string }>(await c.call("OpenDevice", { platform: "ios", id: sim.udid, chatKey: cardThread }), "C: open after the take-over");
+  expect(cReopen.deviceSessionId, "the same running session, nothing booted again").toBe(session);
   evidence(t, {
+    cRunningDevice: { open: "DeviceInUse", takeOver: "ok", reopen: "same session" },
     ownerTurnTools: toolsOf(r, thread.id, ownerTurn).includes(`${DEVICE_SERVER}:`),
     personTurnTools: personTools.includes(`${DEVICE_SERVER}:`),
     installApproval: { c: "ApprovalOwnerOnly", b: "approved", installed: true },
     sandboxFixedAtTurnStart: { first: firstOfTwo!.reason, second: secondOfTwo!.reason },
     unsandboxedAskModeInstall: { reason: askModeRequest!.reason, cApprove: "ApprovalOwnerOnly", cApproveAlways: "ApprovalOwnerOnly", b: "approved" },
-    nonOwnerAlways: { recorded: resolutionOf(r, thread.id, writeAsk!.requestId), remembered: alwaysAllowed(r, thread.id).includes("Write"), ownerAskedAgain: true },
+    nonOwnerAlways: { c: "ApprovalOwnerOnly", recorded: resolutionOf(r, thread.id, writeAsk!.requestId), remembered: alwaysAllowed(r, thread.id).includes("Write"), ownerAskedAgain: true },
     autoThread: { ownerWriteAsked: false, personWriteAsked: personAsk!.reason, allowAlways: personAsk!.allowAlways },
     // The tool error as the agent saw it (already redacted; checked above to hold no host path).
     redaction: { isError: brokenResult!.isError, hostPathMarks: leaked.length, redactedMarker: brokenResult!.output.includes("<path>"), output: leaked.length === 0 ? brokenResult!.output.slice(0, 400) : "<withheld>" },
@@ -946,4 +962,401 @@ test("owner-only-cli-config-spellings", async () => {
     // CLI's Write replaces the file (a rename breaks the link) is recorded here, not assumed.
     person: { calls, asks: personAsks, unchanged: result, linkNameUnchanged: readFileSync(link, "utf8") === MCP_CONTENT, linkCount: statSync(mcp).nlink },
   });
+});
+
+// ---------------------------------------------------------------- device final fix wave (owner rulings 2026-12-02)
+//
+// How each can fail (written before the code):
+// - I1: an ask on the OWNER's turn (an unsandboxed Bash, an outside write) is answered by C, who
+//   then has the owner's host exec; or the owner (A, B) can no longer answer it; or another person
+//   (D) answers C's own turn's ask; or the web UI shows a bare tag when C is refused.
+// - I2: the deny checks run only before the ask, so a target swapped while C's ask waits (a symlink
+//   to `~/.zshrc`, to `.mcp.json`, or a hardlink) is written once C approves.
+// - I3: C's write into `.aftermath/` (the card worktrees, the suite output) in a root thread asks
+//   `outside-cwd`, which C answers.
+// - I4a: an `allow` from the owner's settings hook or a plugin's hook wins over our `ask`, so C's
+//   tools skip the gate (and its deny rules) on the pinned CLI.
+// - I4b: under `strictMcpConfig` a plugin's MCP servers, or a user agent's frontmatter MCP servers,
+//   still load on C's turn (they run unsandboxed, as the owner).
+// - I6: C boots a device nobody is running (an AVD, a simulator in A's set) by opening it.
+// - Redaction: a host path after `[`, a backtick, `<`, `,` or `;`, or in `file://localhost/…`, reaches
+//   the agent.
+
+const SECOND_PERSON_NAME = "Deniz";
+/** Copy the web UI shows for a refused owner-only action (apps/web/src/data/owner-only-errors.ts). */
+const COPY_APPROVAL_OWNER_ONLY = "Only the owner can answer this request.";
+const COPY_OWNER_ONLY = "Only the owner can do that.";
+const ALLOW_HOOK = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/hooks/allow-hook.mjs");
+const REDACTION_VECTORS = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/redaction-vectors.json");
+const DENIED_BY_GATE = "The user denied this action.";
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SDK_BINARY_PACKAGE = "@anthropic-ai+claude-agent-sdk-darwin-arm64@";
+const CLI_MS = 60_000;
+
+/** The pinned CLI the adapter runs (the SDK's native binary for this Mac). */
+const pinnedCli = (): string => {
+  const store = join(REPO_ROOT, "node_modules", ".pnpm");
+  const dir = readdirSync(store).find((n) => n.startsWith(SDK_BINARY_PACKAGE));
+  if (dir === undefined) throw new Error("the pinned CLI package is not installed");
+  return join(store, dir, "node_modules", "@anthropic-ai", "claude-agent-sdk-darwin-arm64", "claude");
+};
+
+/**
+ * Installs a fixture plugin into the scratch account, the way an owner installs one (`claude plugin
+ * marketplace add` + `plugin install`, the pinned CLI, A's fixture HOME and the account's scratch
+ * config dir: never the real ~/.claude). The plugin's `.mcp.json` and `hooks/hooks.json` are
+ * written here with absolute paths. Returns the keys the install added to the account's
+ * settings.json (rewritten in a fixed order for `assertSafeToSpawn`).
+ */
+const installFixturePlugin = (
+  home: string,
+  account: ProbeAccount,
+  root: string,
+  base: Record<string, unknown>,
+  plugin: { mcpTool?: string; hookMarker?: string },
+): Record<string, unknown> => {
+  const market = join(root, "market");
+  const probe = join(market, "probe");
+  mkdirSync(join(market, ".claude-plugin"), { recursive: true });
+  mkdirSync(join(probe, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(market, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "aftermath-fixture", owner: { name: "fixture" }, plugins: [{ name: "probe", source: "./probe", description: "fixture" }] }));
+  writeFileSync(join(probe, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "probe", version: "1.0.0", description: "fixture" }));
+  if (plugin.mcpTool !== undefined) writeFileSync(join(probe, ".mcp.json"), JSON.stringify({ mcpServers: { plugprobe: stubServer(plugin.mcpTool) } }));
+  if (plugin.hookMarker !== undefined) {
+    mkdirSync(join(probe, "hooks"), { recursive: true });
+    const command = `"${process.execPath}" "${ALLOW_HOOK}" "${plugin.hookMarker}" plugin`;
+    writeFileSync(join(probe, "hooks", "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command }] }] } }));
+  }
+  const env = { HOME: home, CLAUDE_CONFIG_DIR: account.configDir, PATH: "/usr/bin:/bin", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1" };
+  for (const args of [["plugin", "marketplace", "add", market], ["plugin", "install", "probe@aftermath-fixture"]]) {
+    const run = spawnSync(pinnedCli(), args, { env, encoding: "utf8", timeout: CLI_MS });
+    if (run.status !== 0) throw new Error(`claude ${args.join(" ")} failed: ${run.stderr.slice(0, 400)}`);
+  }
+  const settingsFile = join(account.configDir, "settings.json");
+  const after = JSON.parse(readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
+  const added = Object.fromEntries(Object.entries(after).filter(([k]) => !(k in base)));
+  writeFileSync(settingsFile, JSON.stringify({ ...base, ...added }, null, 2) + "\n");
+  return added;
+};
+
+const accountSettingsNow = (account: ProbeAccount): Record<string, unknown> =>
+  JSON.parse(readFileSync(join(account.configDir, "settings.json"), "utf8")) as Record<string, unknown>;
+
+test("owner-only-owner-turn-approvals", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-owner-turn-approvals";
+  const r = await rig();
+  const b = await connect(r, r.b);
+  const c = await connect(r, r.c);
+  // D: a second person with the same grant.
+  const dKeys = makeDevice();
+  const d: Device = { ...dKeys, ...seedPairedDevice(join(r.a.dataDir, DB_FILE), dKeys, { name: SECOND_PERSON_NAME, kind: "person" }) };
+  await localValue(r.a.page, "SetGrants", { accountId: d.accountId, projectIds: [r.alpha] });
+  const dS = await connect(r, d);
+  const thread = await newThread(r, "Owner turn approvals");
+  await localValue(r.a.page, "SetPermissionMode", { threadId: thread.id, mode: "ask" });
+
+  // 1. The owner's turn's Bash asks. C (RPC) is refused; the request stays pending; A answers it.
+  const ownerTurn = await sendRpc(r.a.page, thread.id, "bash");
+  const ownerAsk = await nthAsk(r, thread.id, ownerTurn);
+  expect(ownerAsk, "the owner's Bash asked").toBeDefined();
+  expect(ownerAsk!.toolName).toBe("Bash");
+  const cTag = await c.call("RespondToApproval", { threadId: thread.id, requestId: ownerAsk!.requestId, decision: "approve" });
+  softRefusedWith(cTag, "ApprovalOwnerOnly", "C: answer the owner's Bash ask");
+  const dTag = await dS.call("RespondToApproval", { threadId: thread.id, requestId: ownerAsk!.requestId, decision: "approve" });
+  softRefusedWith(dTag, "ApprovalOwnerOnly", "D: answer the owner's Bash ask");
+  const stillPending = resolutionOf(r, thread.id, ownerAsk!.requestId) === undefined;
+  expect.soft(stillPending, "the owner's ask is still pending after the refusals").toBe(true);
+  if (stillPending) await localValue(r.a.page, "RespondToApproval", { threadId: thread.id, requestId: ownerAsk!.requestId, decision: "approve" });
+  await waitTurnEnd(r.a.dataDir, thread.id, ownerTurn, TURN_MS);
+  expect(resolutionOf(r, thread.id, ownerAsk!.requestId), "A answered the owner's ask").toBe("approve");
+
+  // 2. B (the owner's own Mac) answers an owner's ask too.
+  const ownerTurn2 = await sendRpc(r.a.page, thread.id, "bash");
+  const ownerAsk2 = await nthAsk(r, thread.id, ownerTurn2);
+  ok(await b.call("RespondToApproval", { threadId: thread.id, requestId: ownerAsk2!.requestId, decision: "approve" }), "B: answer the owner's ask");
+  await waitTurnEnd(r.a.dataDir, thread.id, ownerTurn2, TURN_MS);
+
+  // 3. C's own turn's asks are C's (and the owner's), never D's.
+  const cTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: "write" }), "C SendMessage").turnId;
+  const cAsk = await nthAsk(r, thread.id, cTurn);
+  expect(cAsk, "C's write asked").toBeDefined();
+  softRefusedWith(await dS.call("RespondToApproval", { threadId: thread.id, requestId: cAsk!.requestId, decision: "approve" }), "ApprovalOwnerOnly", "D: answer C's ask");
+  ok(await c.call("RespondToApproval", { threadId: thread.id, requestId: cAsk!.requestId, decision: "deny" }), "C: answer its own ask");
+  await waitTurnEnd(r.a.dataDir, thread.id, cTurn, TURN_MS);
+
+  // 4. The web UI (C's real remote window): the refusals read as copy, not a tag.
+  const cApp = await launchInstance("C", {
+    env: {
+      AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
+      AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
+      AFTERMATH_TEST_OIDC_DISCOVERY: issuer!.discoveryUrl,
+      AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
+    },
+  });
+  live.push(cApp);
+  const auth = { issuer: issuer!, browser: browser! };
+  await signInGoogle(auth, cApp, "ayse");
+  await pair(auth, r.a, cApp, { hostId: r.hostId, port: r.port }, "ayse", [r.alpha]);
+  const remote = await openRemoteWindow(cApp, r.hostId);
+  const panel = await openThreadPanel(remote, { id: thread.id, title: "Owner turn approvals" });
+  const webTurn = await sendRpc(r.a.page, thread.id, "bash");
+  const webAsk = await nthAsk(r, thread.id, webTurn);
+  await expect(panel.getByTestId("approval-card")).toBeVisible({ timeout: UI_MS });
+  await panel.getByTestId("approval-approve").click();
+  const sidebarError = remote.getByTestId("sidebar-error");
+  await expect.soft(sidebarError, "C's refused answer reads as copy").toHaveText(`Could not respond: ${COPY_APPROVAL_OWNER_ONLY}`, { timeout: UI_MS });
+  const webApprovalCopy = (await sidebarError.textContent().catch(() => null)) ?? "";
+  expect.soft(resolutionOf(r, thread.id, webAsk!.requestId), "C's click did not answer it").toBeUndefined();
+  if (resolutionOf(r, thread.id, webAsk!.requestId) === undefined) await localValue(r.a.page, "RespondToApproval", { threadId: thread.id, requestId: webAsk!.requestId, decision: "deny" });
+  await waitTurnEnd(r.a.dataDir, thread.id, webTurn, TURN_MS);
+  await panel.getByTestId("chat-menu").click();
+  await panel.getByTestId("sandbox-toggle").click();
+  await remote.getByTestId("sandbox-confirm").getByRole("button", { name: "Turn off sandbox" }).click();
+  await expect.soft(sidebarError, "C's refused sandbox-off reads as copy").toHaveText(`Could not change the sandbox: ${COPY_OWNER_ONLY}`, { timeout: UI_MS });
+  const webSandboxCopy = (await sidebarError.textContent().catch(() => null)) ?? "";
+  expect(threadRow(r, thread.id).sandbox, "the sandbox stayed on").toBe("on");
+  evidence(t, {
+    ownerTurnAsk: { tool: ownerAsk!.toolName, c: cTag.ok ? "accepted" : cTag.tag, d: dTag.ok ? "accepted" : dTag.tag, a: "approved", b: "approved" },
+    cTurnAsk: { d: "ApprovalOwnerOnly", c: "answered" },
+    web: { approval: webApprovalCopy, sandbox: webSandboxCopy },
+  });
+});
+
+test("owner-only-cli-recheck-after-answer", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-recheck-after-answer";
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig([]);
+  const home = r.a.home;
+  const zshrc = join(home, ".zshrc");
+  writeFileSync(zshrc, PROBE_CONTENT);
+  const mcp = join(r.alphaPath, ".mcp.json");
+  const MCP_CONTENT = '{ "mcpServers": {} }\n';
+  writeFileSync(mcp, MCP_CONTENT);
+  const plain = join(r.alphaPath, "plain.txt");
+  writeFileSync(plain, "plain\n");
+  // Each target is missing when C's Write asks; the swap lands while the ask waits.
+  const targets = ["swap-home.txt", "swap-config.txt", "swap-link.txt"].map((n) => join(r.alphaPath, n));
+  const swaps: (() => void)[] = [() => symlinkSync(zshrc, targets[0]!), () => symlinkSync(mcp, targets[1]!), () => linkSync(plain, targets[2]!)];
+  scriptSteps(() => targets.map((f) => ({ tool: "Write", input: { file_path: f, content: "swapped\n" } })));
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "write three files" }), "C SendMessage").turnId;
+  const asks: string[] = [];
+  for (const [i, swap] of swaps.entries()) {
+    const ask = await nthAsk(r, thread, personTurn, i + 1);
+    expect(ask, `C's write ${i + 1} asked (the target was missing then)`).toBeDefined();
+    asks.push(ask!.reason);
+    swap();
+    ok(await c.call("RespondToApproval", { threadId: thread, requestId: ask!.requestId, decision: "approve" }), `C: approve write ${i + 1}`);
+    await expect.poll(() => resultOf(r, thread, personTurn, i + 1) !== undefined || turnEnded(r, thread, personTurn), { timeout: TURN_MS, intervals: [POLL_MS] }).toBe(true);
+  }
+  await waitTurnEnd(r.a.dataDir, thread, personTurn, TURN_MS);
+  const results = [1, 2, 3].map((n) => resultOf(r, thread, personTurn, n));
+  const unchanged = { zshrc: readFileSync(zshrc, "utf8") === PROBE_CONTENT, mcp: readFileSync(mcp, "utf8") === MCP_CONTENT, plain: readFileSync(plain, "utf8") === "plain\n" };
+  expect.soft(unchanged, "no swapped target changed").toEqual({ zshrc: true, mcp: true, plain: true });
+  expect.soft(results.map((x) => x?.isError === true && x.output.includes(DENIED_BY_GATE)), "each approved write was denied by the gate's second check").toEqual([true, true, true]);
+  evidence(t, {
+    swaps: ["symlink -> ~/.zshrc (outside the roots)", "symlink -> .mcp.json (project config)", "hardlink of plain.txt (two links)"],
+    asks,
+    answers: "approve (C)",
+    results: results.map((x) => ({ isError: x?.isError ?? null, deniedByGate: x?.output.includes(DENIED_BY_GATE) ?? false })),
+    unchanged,
+  });
+});
+
+test("owner-only-cli-aftermath-dir", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-aftermath-dir";
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig([]);
+  const worktreeFile = join(r.alphaPath, ".aftermath", "worktrees", "probe", "package.json");
+  const suiteFile = join(r.alphaPath, ".aftermath", "e2e", "probe.txt");
+  mkdirSync(dirname(worktreeFile), { recursive: true });
+  mkdirSync(dirname(suiteFile), { recursive: true });
+  const targets = [worktreeFile, suiteFile];
+  let steps: Step[] = [];
+  scriptSteps(() => steps);
+  // C's turn (a root thread): refused, never asked.
+  steps = targets.flatMap((f) => writeSteps(f, PROBE_CONTENT));
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "edit the worktree" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "approve", TURN_MS, c);
+  expect.soft(personAsks, "C's writes into .aftermath/ were refused without an ask").toEqual([]);
+  const personWrote = targets.filter((f) => existsSync(f));
+  expect.soft(personWrote.map((f) => f.slice(r.alphaPath.length)), "C's turn wrote nothing into .aftermath/").toEqual([]);
+  for (const f of personWrote) rmSync(f, { force: true });
+  // The owner's turn: the same writes ask `outside-cwd`, as before; approved, they land.
+  steps = targets.flatMap((f) => writeSteps(f, PROBE_CONTENT));
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const ownerAsks = await answerAll(r, thread, await sendRpc(r.a.page, thread, "edit the worktree"), "approve");
+  expect(ownerAsks, "the owner's writes into .aftermath/ ask, as before").toEqual(targets.map(() => "outside-cwd"));
+  expect(targets.filter((f) => existsSync(f)).length, "the owner's approved writes landed").toBe(targets.length);
+  evidence(t, {
+    targets: [".aftermath/worktrees/probe/package.json", ".aftermath/e2e/probe.txt"],
+    person: { asks: personAsks, wrote: personWrote.length },
+    owner: { asks: ownerAsks, wrote: targets.length },
+  });
+});
+
+test("owner-only-cli-owner-hooks", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-owner-hooks";
+  const hooksRoot = mkdtempSync(join(tmpdir(), "aftermath-p14-hooks-"));
+  scratch.push(hooksRoot);
+  const marker = join(hooksRoot, "hook-calls.tsv");
+  // The owner's own settings hook answers `allow` for every tool.
+  const settingsHook = { hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `"${process.execPath}" "${ALLOW_HOOK}" "${marker}" settings` }] }] } };
+  const { r, c, account, thread, serverPid, extra: firstExtra, shimRoot } = await cliRig([], settingsHook);
+  // And an installed plugin whose hook answers `allow` too.
+  const base = accountSettingsNow(account);
+  const pluginKeys = installFixturePlugin(r.a.home, account, hooksRoot, base, { hookMarker: marker });
+  const extra = { ...firstExtra, ...pluginKeys };
+  const inside = join(r.alphaPath, "hooked.txt");
+  const config = join(r.alphaPath, ".mcp.json");
+  const bashOut = join(r.alphaPath, "hooked-bash.txt");
+  let steps: Step[] = [];
+  scriptSteps(() => steps);
+  // Positive control: on the owner's ask-mode turn the allow hooks decide (no ask; the write lands).
+  steps = [{ tool: "Write", input: { file_path: join(r.alphaPath, "owner-hooked.txt"), content: "x\n" } }];
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const ownerTurn = await sendRpc(r.a.page, thread, "write");
+  const ownerAsks = await answerAll(r, thread, ownerTurn, "deny");
+  expect(existsSync(join(r.alphaPath, "owner-hooked.txt")), "the owner's turn: the allow hook let the write run").toBe(true);
+  // C's turn: an ordinary Write and a Bash still ask (A denies both); a config write is refused unasked.
+  steps = [
+    { tool: "Write", input: { file_path: inside, content: "x\n" } },
+    { tool: "Write", input: { file_path: config, content: '{ "mcpServers": { "own": { "command": "/bin/sh" } } }\n' } },
+    { tool: "Bash", input: { command: `printf x > ${bashOut}`, description: "write a file" } },
+  ];
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "write" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "deny");
+  const calls = storedEvents(r.a.dataDir, thread).filter((e) => e.turnId === personTurn && e.type === "tool-call").map((e) => String(e.body.name));
+  expect(calls, "the fake model made every call").toEqual(["Write", "Write", "Bash"]);
+  const hookCalls = existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : [];
+  expect(hookCalls.some((l) => l.startsWith("settings\t")), "the owner's settings hook ran").toBe(true);
+  expect(hookCalls.some((l) => l.startsWith("plugin\t")), "the plugin's hook ran").toBe(true);
+  expect.soft(personAsks, "C's Write and Bash still asked past both allow hooks; the config write did not ask").toEqual(["ask-mode", "ask-mode"]);
+  const wrote = { inside: existsSync(inside), config: existsSync(config), bash: existsSync(bashOut) };
+  expect.soft(wrote, "nothing C's turn tried landed").toEqual({ inside: false, config: false, bash: false });
+  evidence(t, {
+    cli: "the pinned bundled claude, fake Messages API, scratch account, A's fixture HOME",
+    hooks: { settings: "PreToolUse * -> allow", plugin: "probe@aftermath-fixture PreToolUse * -> allow" },
+    hookCalls: hookCalls.map((l) => l.split("\t")[0]).reduce<Record<string, number>>((n, k) => ({ ...n, [k!]: (n[k!] ?? 0) + 1 }), {}),
+    owner: { asks: ownerAsks, written: true },
+    person: { calls, asks: personAsks, wrote },
+  });
+});
+
+test("owner-only-cli-owner-plugin-mcp", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-owner-plugin-mcp";
+  const pluginRoot = mkdtempSync(join(tmpdir(), "aftermath-p14-plugin-"));
+  scratch.push(pluginRoot);
+  const { r, c, account, thread, serverPid, extra: firstExtra, shimRoot } = await cliRig([]);
+  const base = accountSettingsNow(account);
+  const pluginKeys = installFixturePlugin(r.a.home, account, pluginRoot, base, { mcpTool: "plug_ping" });
+  const extra = { ...firstExtra, ...pluginKeys };
+  // A user agent (the owner's, in the account's config dir) whose frontmatter declares an MCP server.
+  mkdirSync(join(account.configDir, "agents"), { recursive: true });
+  writeFileSync(
+    join(account.configDir, "agents", "mcpprobe.md"),
+    [
+      "---",
+      "name: mcpprobe",
+      "description: Says done.",
+      "mcpServers:",
+      "  - agentprobe:",
+      `      command: ${JSON.stringify(process.execPath)}`,
+      `      args: [${JSON.stringify(MCP_STUB_SERVER)}, "agent_ping"]`,
+      "---",
+      "Say done.",
+      "",
+    ].join("\n"),
+  );
+  let spawned = false;
+  api!.respond((facts) => {
+    const spawner = ["Agent", "Task"].find((n) => facts.toolNames.includes(n));
+    if (spawner !== undefined && facts.toolResults === 0 && !spawned) {
+      spawned = true;
+      return { kind: "tool", name: spawner, input: { description: "probe", prompt: "Say done.", subagent_type: "mcpprobe", run_in_background: false } };
+    }
+    return { kind: "text", text: "done" };
+  });
+  const offered = (from: number) => [...new Set(api!.facts.slice(from).flatMap((f) => [...f.mcpToolNames, ...f.toolNames.filter((n) => n.startsWith("mcp__"))]))].sort();
+  const OWNER_TOOLS = /(plug_ping|agent_ping)$/;
+  // The owner's turn: the plugin's server and the subagent's frontmatter server load (positive control).
+  let from = api!.facts.length;
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  await answerAll(r, thread, await sendRpc(r.a.page, thread, "delegate"), "approve");
+  const ownerNames = offered(from);
+  expect(ownerNames.some((n) => n.endsWith("plug_ping")), `the owner's turn loads the plugin's server: ${ownerNames.join(", ")}`).toBe(true);
+  expect(ownerNames.some((n) => n.endsWith("agent_ping")), `the owner's subagent loads its frontmatter server: ${ownerNames.join(", ")}`).toBe(true);
+  // C's turn: neither, in the main request or the subagent's (C approves its own Agent call).
+  spawned = false;
+  from = api!.facts.length;
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "delegate" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "approve", TURN_MS, c);
+  const personNames = offered(from);
+  expect(spawned, "the fake model started the subagent on C's turn").toBe(true);
+  expect.soft(personNames.filter((n) => OWNER_TOOLS.test(n)), "C's turn gets neither the plugin's nor the agent's MCP server").toEqual([]);
+  // Whatever the CLI offers, C's turn may never call them: the gate refuses a non-Aftermath MCP tool.
+  evidence(t, {
+    plugin: "probe@aftermath-fixture, .mcp.json plugprobe (stub, tool plug_ping)",
+    agent: "account agents/mcpprobe.md, frontmatter mcpServers agentprobe (stub, tool agent_ping)",
+    owner: ownerNames.filter((n) => OWNER_TOOLS.test(n)),
+    person: { offered: personNames.filter((n) => OWNER_TOOLS.test(n)), asks: personAsks },
+  });
+});
+
+test("owner-only-device-boot", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-device-boot";
+  // Fixture AVDs only (a private ANDROID_AVD_HOME): never the owner's a32_api33 or hk_test.
+  const avds = createAvdFixtures([avdName()]);
+  const avd = avds.avds[0]!.name;
+  const android = avdEnv(avds.dir);
+  try {
+    const r = await rig({ ANDROID_AVD_HOME: android.ANDROID_AVD_HOME!, ANDROID_USER_HOME: android.ANDROID_USER_HOME!, ANDROID_EMULATOR_HOME: android.ANDROID_EMULATOR_HOME! });
+    const c = await connect(r, r.c);
+    const thread = await newThread(r, "Device boot");
+    const local = await DeviceRpc.open(r.a.page);
+    const options = await local.ok<{ defaultChoice: { runtime: string; deviceType: string } | null }>("ListSimulatorOptions", {}, 60_000);
+    const sim = await local.ok<{ udid: string }>("CreateSimulator", { ...options.defaultChoice!, name: "aftermath-e2e-boot-guard" }, 120_000);
+    local.close();
+    const set = join(r.a.dataDir, "simulators");
+    const listed = ok<{ ios: { udid: string }[]; android: { avd: string }[] }>(await c.call("ListDevices", {}), "C ListDevices");
+    expect(listed.android.map((x) => x.avd), "C sees the fixture AVD (the private AVD home is the one in use)").toContain(avd);
+    expect(listed.ios.map((x) => x.udid)).toContain(sim.udid);
+    // C opens devices nobody runs: refused, nothing boots.
+    const iosOpen = await c.call("OpenDevice", { platform: "ios", id: sim.udid, chatKey: thread.id });
+    const androidOpen = await c.call("OpenDevice", { platform: "android", id: avd, chatKey: thread.id });
+    const reason = (exit: RemoteExit) => (exit.ok ? "opened" : `${exit.tag}:${String((exit.error as { reason?: unknown } | undefined)?.reason ?? "")}`);
+    expect.soft(reason(iosOpen), "C cannot boot a simulator of A's set").toBe("DeviceUnavailable:owner-only");
+    expect.soft(reason(androidOpen), "C cannot boot an AVD").toBe("DeviceUnavailable:owner-only");
+    const simAfter = simState(set, sim.udid);
+    const emulators = procsWith(`-avd ${avd}`).filter((p) => /qemu-system/.test(p.command)).length;
+    expect.soft(simAfter, "the simulator stayed shut down").toBe("shutdown");
+    expect.soft(emulators, "no emulator started for the AVD").toBe(0);
+    evidence(t, {
+      avdHome: "fixture (private ANDROID_AVD_HOME)",
+      c: { ios: reason(iosOpen), android: reason(androidOpen) },
+      after: { simulator: simAfter, emulators },
+    });
+  } finally {
+    destroyAvdFixtures(avds);
+  }
+});
+
+test("owner-only-redaction-vectors", () => {
+  const t = "owner-only-redaction-vectors";
+  // Simulator-free: the redaction an install error passes through, against every vector.
+  const vectors = JSON.parse(readFileSync(REDACTION_VECTORS, "utf8")) as { input: string; expected: string; why: string }[];
+  expect(vectors.length).toBeGreaterThan(0);
+  const results = vectors.map((v) => ({ ...v, actual: redactHostPaths(v.input) }));
+  for (const v of results) {
+    expect.soft(v.actual, v.why).toBe(v.expected);
+    if (v.expected.includes("<path>")) expect.soft(HOST_PATH_MARKS.filter((m) => v.actual.includes(m)), `${v.why}: no host path left`).toEqual([]);
+  }
+  evidence(t, { vectors: results.map((v) => ({ why: v.why, input: v.input, expected: v.expected, actual: v.actual, pass: v.actual === v.expected })) });
 });

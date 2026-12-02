@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": { "command": "echo owner-turn", "description": "print a line" },
+      "output": "owner-turn"
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

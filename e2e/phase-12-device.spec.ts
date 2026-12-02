@@ -37,9 +37,10 @@
 // are the stream's last picture as ffmpeg decodes it, and simctl screenshots around the tap.
 import { expect, test } from "@playwright/test";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   annexB,
@@ -250,6 +251,60 @@ test("fixture-sweep", async () => {
   } finally {
     unlinkSync(link);
     removeScratch(target);
+  }
+});
+
+// Device final wave (review M5, carried "sweep protection depends on the checkout folder name"):
+// the server's start-up sweep of picture-file dirs (`aftermath-frames-<pid>-<start>-<rand>` in its
+// temp dir) decides by the pid's process alone, never by a command line naming "aftermath".
+// How this can fail (written before the code):
+// - a live server whose recorded start drifted (slow to start) and whose command line does not
+//   name the checkout (a renamed clone, another app name) loses its dir, and its streams fall to gRPC;
+// - a dir whose pid is gone, or now belongs to a process started after the dir was made (a reused
+//   pid), is kept for ever.
+test("device-frames-sweep", async () => {
+  test.setTimeout(TEST_MS * 3);
+  const SETTLE_S = 3;
+  const root = tmpdir();
+  const dirFor = (pid: number, startS: number) => join(root, `aftermath-frames-${pid}-${startS}-e2e${randomBytes(3).toString("hex")}`);
+  const sleeper = () => spawn("/bin/sleep", ["600"], { stdio: "ignore", detached: false });
+  const nowS = () => Math.floor(Date.now() / 1000);
+  // 1. Gone: a pid that has exited.
+  const gonePid = spawnSync("/bin/sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim();
+  const gone = dirFor(Number(gonePid), nowS());
+  mkdirSync(gone);
+  // 2. Live, started before its dir, a start in the name that drifted, a command naming nothing of
+  //    Aftermath (`/bin/sleep`): the stand-in for a live server in a checkout of another name.
+  const live = sleeper();
+  await sleep(SETTLE_S * 1000);
+  const kept = dirFor(live.pid!, nowS() - 60);
+  mkdirSync(kept);
+  // 3. Reused: the dir exists before its pid's process started.
+  const early = join(root, `aftermath-frames-e2e-pending-${randomBytes(3).toString("hex")}`);
+  mkdirSync(early);
+  await sleep(SETTLE_S * 1000);
+  const reusedProc = sleeper();
+  const reused = dirFor(reusedProc.pid!, nowS() - 60);
+  renameSync(early, reused);
+  const sims = createSimSet(0);
+  const avds = createAvdFixtures([]);
+  let app: Launched | null = null;
+  try {
+    app = await launchDeviceApp(sims, avds);
+    await until(() => !existsSync(gone) && !existsSync(reused), 30_000, "the start-up sweep");
+    expect(existsSync(kept), "a live process's dir is kept, whatever its command line").toBe(true);
+    evidence("device-frames-sweep", {
+      gone: { removed: !existsSync(gone) },
+      liveOtherCommand: { command: "/bin/sleep", startInNameDrifted: true, kept: existsSync(kept) },
+      reusedPid: { removed: !existsSync(reused) },
+    });
+  } finally {
+    await app?.cleanup();
+    live.kill("SIGKILL");
+    reusedProc.kill("SIGKILL");
+    for (const dir of [gone, kept, reused, early]) rmSync(dir, { recursive: true, force: true });
+    destroyAvdFixtures(avds);
+    destroySimSet(sims);
   }
 });
 
@@ -707,6 +762,8 @@ test.describe("device service", () => {
   /** Panel width asked of the Android stream, in device pixels. */
   const PANEL_WIDTH = 432;
   const STREAM_MS = 3_000;
+  /** Whole swipe-and-Home cycles the picture window holds at least (an idle machine fits 3 in STREAM_MS). */
+  const STREAM_CYCLES = 3;
   /**
    * Floor for the functional check (pictures keep coming while the screen changes); the perf
    * budget (≥ 30 fps p50) is Task 5's. The rate here is paced by this spec's one-at-a-time input
@@ -942,7 +999,12 @@ test.describe("device service", () => {
     // Keep the screen moving: swipe the launcher's drawer open, Home closes it again.
     const started = stream.pictures.length;
     const t0 = Date.now();
-    while (Date.now() - t0 < STREAM_MS) {
+    // Final wave (the carried flake, root cause): the distinct-picture floor counts the screens the
+    // swipes produce, but the window was wall-clock only, so under load (slow input RPCs) it held
+    // fewer swipe cycles and fewer distinct screens (6-8 distinct of 29-39 pictures measured, the
+    // floor is > 5). The window now also runs to a fixed number of whole cycles; the floors are as before.
+    let cycles = 0;
+    while (Date.now() - t0 < STREAM_MS || cycles < STREAM_CYCLES) {
       const input = (event: unknown) => rpc!.ok("DeviceInput", { deviceSessionId: opened.deviceSessionId, event });
       await input({ type: "touch", phase: "down", x: 540, y: 1900 });
       for (let y = 1800; y >= 700; y -= 220) {
@@ -953,7 +1015,9 @@ test.describe("device service", () => {
       await sleep(400);
       await input({ type: "button", name: "home" });
       await sleep(400);
+      cycles += 1;
     }
+    const windowMs = Date.now() - t0;
     const counted = stream.pictures.slice(started);
     const perSecond = Math.max(...counted.map((p) => counted.filter((q) => q.at >= p.at && q.at < p.at + 1000).length));
     expect(perSecond).toBeGreaterThanOrEqual(MIN_PICTURES_PER_SECOND);
@@ -980,7 +1044,24 @@ test.describe("device service", () => {
     expect(listed.android.find((d) => d.avd === AVD_A)).toMatchObject({ state: "running" });
     expect(listed.android.find((d) => d.avd === AVD_A)?.port).toBeGreaterThan(0);
     stream.close();
+    // Review M5: the server's picture-file dir, removed under a live server, is made again: the
+    // next stream still travels by picture file (a dir for this server exists again), not gRPC.
+    const serverPid = (await rpc!.ok<{ pid: number }>("GetAppInfo", {})).pid;
+    const framesDirs = () => readdirSync(tmpdir()).filter((n) => n.startsWith(`aftermath-frames-${serverPid}-`));
+    const framesBefore = framesDirs();
+    expect(framesBefore.length, "the stream used a picture file (this server's frames dir exists)").toBe(1);
+    rmSync(join(tmpdir(), framesBefore[0]!), { recursive: true, force: true });
+    const again = await DeviceStream.open(serverUrl, opened.stream, { w: String(PANEL_WIDTH - 2) });
+    const againFrom = Date.now();
+    while (again.pictures.length < 2 && Date.now() - againFrom < 20_000) await animateAndroid(opened, 1_000);
+    const framesAfter = framesDirs();
+    again.close();
+    expect(again.pictures.length, "pictures after the frames dir was removed").toBeGreaterThan(0);
+    expect(framesAfter.length, "the frames dir was made again (still the picture file, not gRPC)").toBe(1);
     evidence("device-open-android", {
+      launcherFocus: focus.replace(/\s+/g, " ").slice(0, 200),
+      window: { ms: windowMs, cycles, minCycles: STREAM_CYCLES },
+      framesDirRecreated: { before: framesBefore.length, removed: true, after: framesAfter.length, picturesAfter: again.pictures.length },
       screen: opened.screen,
       flags: argv.filter((a) => a.startsWith("-")),
       grpcListeners,

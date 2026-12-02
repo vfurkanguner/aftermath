@@ -758,7 +758,11 @@ const SOAK_CYCLES = 20;
 const SETTLED_SAMPLES = 3;
 const SETTLED_GAP_MS = 3_500;
 
-/** The event listeners on `window` and `document`, by type (CDP), so a listener breach names its holders. */
+/**
+ * The event listeners by holder (CDP), so a listener breach names them: `window` and `document` by
+ * type, and every element below `document` (final wave: element targets too) as `elements`, by
+ * `<tag>:<type>`.
+ */
 async function listenerHolders(page: Page): Promise<Record<string, Record<string, number>>> {
   const cdp = await page.context().newCDPSession(page);
   try {
@@ -770,6 +774,23 @@ async function listenerHolders(page: Page): Promise<Record<string, Record<string
       const byType: Record<string, number> = {};
       for (const l of listeners) byType[l.type] = (byType[l.type] ?? 0) + 1;
       out[target] = byType;
+      await cdp.send("Runtime.releaseObject", { objectId: result.objectId });
+    }
+    // Every element (shadow roots included), one array the page builds; each element asked once.
+    const { result } = await cdp.send("Runtime.evaluate", {
+      expression: `(() => { const all = []; const walk = (root) => { for (const el of root.querySelectorAll("*")) { all.push(el); if (el.shadowRoot) walk(el.shadowRoot); } }; walk(document); return all; })()`,
+    });
+    if (result.objectId !== undefined) {
+      const elements: Record<string, number> = {};
+      const { result: props } = await cdp.send("Runtime.getProperties", { objectId: result.objectId, ownProperties: true });
+      for (const prop of props) {
+        const objectId = prop.value?.objectId;
+        if (!/^\d+$/.test(prop.name) || objectId === undefined) continue;
+        const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId });
+        const tag = String(prop.value?.description ?? "element").split(/[.#\s]/)[0]!.toLowerCase();
+        for (const l of listeners) elements[`${tag}:${l.type}`] = (elements[`${tag}:${l.type}`] ?? 0) + 1;
+      }
+      out.elements = elements;
       await cdp.send("Runtime.releaseObject", { objectId: result.objectId });
     }
     return out;
@@ -1045,7 +1066,7 @@ test.describe.serial("device perf", () => {
     // component the cycles exercise, so its own leaks must count): no device socket is open, and the
     // counters are the minimum of three snapshots a poll interval and a margin apart (a real leak
     // survives a minimum; a poll in flight does not). Which targets hold listeners (window,
-    // document) is recorded each time, so a breach names its holders.
+    // document, and every element by tag) is recorded each time, so a breach names its holders.
     const snapshot = async () => ({
       renderer: await rendererCounters(page),
       server: (await serverDiagnostics(page, true)).memory,
