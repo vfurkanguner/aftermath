@@ -116,6 +116,18 @@ const SOAK_CYCLES = 20;
 const SETTLED_SAMPLES = 3;
 const SETTLED_GAP_MS = 1_500;
 const SETTLE_MS = 2_000;
+/**
+ * Before each settled read, B's renderer heap must be at rest: two GC'd reads `SETTLED_GAP_MS`
+ * apart within `STEADY_DELTA_MB`. Full run 3 (2026-12-02) read the base while B's renderer was
+ * still building its post-launch working set: with no cycle at all its heap climbs ~8 MB over the
+ * first ~4 s after the rig is ready, then creeps < 0.01 MB/s, while each connect/disconnect cycle
+ * adds ~0.01 MB. A base read inside that climb (the least of three reads 20.7, 24.5, 25.3 MB)
+ * charged the launch to the cycles (20.5 % of a 22 MB base). The threshold sits far below the
+ * climb's per-gap step (2.6 MB) and above the at-rest creep (< 0.04 MB per gap).
+ */
+const STEADY_DELTA_MB = 0.25;
+/** How long B's renderer may take to come to rest before a settled read; past it the test fails. */
+const STEADY_MAX_MS = 60_000;
 /** Device rows (iOS only: they compare with `perf-device.ios*`). */
 const FPS_WINDOW_S = 10;
 const TAPS = 20;
@@ -1064,9 +1076,22 @@ test("perf-remote-soak", { tag: PERF_TAG }, async () => {
     clientListeners: tcpOf(bServer, "LISTEN"),
     renderer: await rendererCounters(r.b.page),
   });
-  /** Least of `SETTLED_SAMPLES` snapshots, field by field (closes and GCs settle at their own pace). */
+  /** Waits until two GC'd reads of B's renderer heap agree within `STEADY_DELTA_MB` (see the constant). */
+  const atRest = async (): Promise<void> => {
+    const deadline = Date.now() + STEADY_MAX_MS;
+    let last = toMb((await rendererCounters(r.b.page)).heapUsed);
+    for (;;) {
+      await sleep(SETTLED_GAP_MS);
+      const now = toMb((await rendererCounters(r.b.page)).heapUsed);
+      if (Math.abs(now - last) < STEADY_DELTA_MB) return;
+      if (Date.now() > deadline) throw new Error(`B's renderer heap never came to rest (last reads ${last.toFixed(2)} and ${now.toFixed(2)} MB)`);
+      last = now;
+    }
+  };
+  /** Least of `SETTLED_SAMPLES` snapshots, field by field (closes and GCs settle at their own pace), once B's renderer is at rest. */
   const settled = async (): Promise<Snap> => {
     await sleep(SETTLE_MS);
+    await atRest();
     const snaps: Snap[] = [];
     for (let i = 0; i < SETTLED_SAMPLES; i += 1) {
       snaps.push(await snapOnce());
