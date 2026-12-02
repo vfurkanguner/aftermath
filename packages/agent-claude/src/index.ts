@@ -311,12 +311,23 @@ const makeOutsideCwdHook =
 /**
  * Task 5b fix round 4 (R3-3): on a non-owner's turn (`ctx.forceAsk`), every tool that is not read-only
  * goes to `canUseTool` (the gate, which asks), even when the account's settings allow it outright.
+ * Device final wave I4: a call the gate's deny rules refuse is answered `deny` here already (a hook
+ * deny holds whatever another hook, the owner's or a plugin's, answers); a check that throws denies.
  */
-const forceAskHook: HookCallback = async (input) => {
-  if (input.hook_event_name !== "PreToolUse") return {};
-  if (READ_ONLY_TOOLS.includes(input.tool_name)) return {};
-  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
-};
+const makeForceAskHook =
+  (ctx: TurnContext): HookCallback =>
+  async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    let denied: boolean;
+    try {
+      denied = ctx.forceAskDenied?.(input.tool_name, input.tool_input) ?? false;
+    } catch {
+      denied = true;
+    }
+    if (denied) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: DENY_MESSAGE } };
+    if (READ_ONLY_TOOLS.includes(input.tool_name)) return {};
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
+  };
 
 const sleep = (ms: number): { done: Promise<false>; cancel: () => void } => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -564,7 +575,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             // past any allow rule in the owner's or the project's settings.
             { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(ctx)] },
             // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
-            ...(ctx.forceAsk === true ? [{ hooks: [forceAskHook] }] : []),
+            ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(ctx)] }] : []),
           ],
         },
         includePartialMessages: true,

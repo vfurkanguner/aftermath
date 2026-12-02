@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
@@ -63,8 +63,8 @@ import { loginPathReady } from "../login-path.js";
 import { realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
-import { excludedFor, workdirFor } from "../workdir.js";
-import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
+import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
+import { ApprovalGate, forceAskDenies, isOutsideCwd, type TurnGate } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
   DELTA_COALESCE_MS,
@@ -249,6 +249,8 @@ interface RunningTurn {
   interruptActor: Actor | undefined;
   /** Who started it (Task 5b fix round 2): the device tools are attached by this. */
   readonly caller: TurnCaller;
+  /** Final wave I1: the remote account that sent it (a chat send), whose asks are theirs to answer. */
+  readonly accountId: string | undefined;
 }
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
@@ -523,6 +525,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const sandboxOn = thread.sandbox !== "off" || nonOwnerTurn;
       /** Round 5: the folders whose Claude config a non-owner's turn never writes (set once the turn's roots are known, before any tool). */
       let configRoots: ReadonlyArray<string> = [];
+      /** Final wave I3: the project's `.aftermath/`, which a non-owner's turn never writes (set with `configRoots`). */
+      let deniedDirs: ReadonlyArray<string> = [];
       let terminalWritten = false;
       let released = false;
 
@@ -580,10 +584,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const resolveAllApprovals = Effect.suspend(() =>
         Effect.forEach([...openApprovals.keys()], approvalResolved, { discard: true }),
       );
+      /** The turn's own facts for the gate (fixed at its start; the roots once known). */
+      const turnGate = (): TurnGate => ({
+        sandboxed: sandboxOn,
+        forceAsk: nonOwnerTurn,
+        configRoots,
+        deniedDirs,
+        ...(turn.accountId === undefined ? {} : { accountId: turn.accountId }),
+      });
       const approve = (ask: Parameters<TurnContext["approve"]>[0]) => {
         let opened: string | undefined;
         return gate
-          .approve(threadId, turnId, ask, { sandboxed: sandboxOn, forceAsk: nonOwnerTurn, configRoots }, (requestId, at) =>
+          .approve(threadId, turnId, ask, turnGate(), (requestId, at) =>
             Effect.suspend(() => {
               opened = requestId;
               openApprovals.set(requestId, ask.toolCallId);
@@ -852,6 +864,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // Task 5b fix round 2: the chat's folders, the roots a device install may read from.
         const toolRoots = [cwd, project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))];
         configRoots = toolRoots;
+        deniedDirs = [join(project.path, AFTERMATH_DIR)];
 
         const adapter = registry.get(thread.agent);
 
@@ -898,6 +911,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   ),
                 ),
               isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn),
+              // Final wave I4: the force-ask hook answers `deny` for these itself (a hook deny holds
+              // whatever another hook answers); only on a non-owner's turn.
+              ...(nonOwnerTurn ? { forceAskDenied: (toolName: string, input: unknown) => forceAskDenies({ cwd, toolName, input, configRoots, deniedDirs }) } : {}),
               // Round 4 (R3-3): a non-owner's turn asks for every non-read-only tool in the adapter
               // too, past any allow rule in the account's settings (the gate alone is skipped then).
               forceAsk: nonOwnerTurn,
@@ -1077,6 +1093,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           turnMcpServers,
           interruptActor: undefined,
           caller: callerOverride ?? (actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner"),
+          accountId: callerOverride === undefined ? actor?.accountId : undefined,
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {

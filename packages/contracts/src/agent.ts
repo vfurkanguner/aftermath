@@ -90,6 +90,13 @@ export interface TurnContext {
    * hook answering `ask`). Absent or false: the settings' own rules apply.
    */
   readonly forceAsk?: boolean;
+  /**
+   * Device final wave I4: on a `forceAsk` turn, true when the gate's deny rules refuse this call
+   * outright (project config, outside the turn's roots, a linked file, `.aftermath/`). The Claude
+   * adapter's force-ask hook answers `deny` for it itself, so no other hook's `allow` can skip the
+   * rule. Absent on every other turn.
+   */
+  readonly forceAskDenied?: (toolName: string, input: unknown) => boolean;
   /** The thread's account: the only credential source of the turn. */
   readonly account: AccountContext;
   /** `null`: the thread is unsandboxed (the adapter disables the sandbox explicitly). */

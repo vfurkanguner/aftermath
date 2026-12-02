@@ -15,7 +15,7 @@ import { branchPoint } from "./git/worktree.js";
  */
 
 /** The folder every card worktree lives under, relative to the project root. */
-const AFTERMATH_DIR = ".aftermath";
+export const AFTERMATH_DIR = ".aftermath";
 /** A full object name (SHA-1 or SHA-256): the only base sha ever handed to git. */
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 

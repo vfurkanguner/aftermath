@@ -65,6 +65,12 @@ export interface DecideInput {
    * turn's cwd, the project root, its held worktrees); `cwd` always counts.
    */
   readonly configRoots?: ReadonlyArray<string> | undefined;
+  /**
+   * Device final wave I3: folders a `forceAsk` turn may never write into, as its Bash sandbox
+   * denies them: the project's `.aftermath/` (card worktrees, suite output). A target inside the
+   * turn's own cwd stays allowed when the cwd itself lies inside one (a card thread's worktree).
+   */
+  readonly deniedDirs?: ReadonlyArray<string> | undefined;
 }
 
 /** The running turn's own facts the gate decides by (fix round 3, R2-2): fixed at the turn's start. */
@@ -73,9 +79,16 @@ export interface TurnGate {
   readonly forceAsk: boolean;
   /** Round 5: see `DecideInput.configRoots`. */
   readonly configRoots?: ReadonlyArray<string>;
+  /** Final wave I3: see `DecideInput.deniedDirs`. */
+  readonly deniedDirs?: ReadonlyArray<string>;
+  /**
+   * Final wave I1: the remote account whose turn this is (a `forceAsk` turn a person started in
+   * chat); its asks are that person's (and the owner's) to answer, never another person's. Absent
+   * when unknown (a board run): any person with the grant may answer, as before.
+   */
+  readonly accountId?: string;
 }
 
-/** The build a `device_install_app` call names, resolved as far as it resolves (what the owner is shown). */
 /** The raw `path` a `device_install_app` call names (trimmed, as the tool reads it), or "". */
 const installRaw = (input: unknown): string => {
   const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).path : undefined;
@@ -251,20 +264,65 @@ const writesLinkedFile = (cwd: string, toolName: string, input: unknown): boolea
   }
 };
 
+/**
+ * Final wave I3: a write tool whose target lies inside one of `dirs` (by either spelling, case-folded
+ * on a case-insensitive volume), unless the turn's own cwd lies inside that dir and the target
+ * inside the cwd. Anything that cannot be resolved counts as inside (fail closed).
+ */
+const writesDeniedDir = (cwd: string, toolName: string, input: unknown, dirs: ReadonlyArray<string>): boolean => {
+  if (dirs.length === 0 || !WRITE_TOOLS.includes(toolName)) return false;
+  const target = writeTarget(input);
+  if (typeof target !== "string" || target === "") return true;
+  try {
+    const realCwd = physicalPath(cwd);
+    const candidates = targetCandidates(cwd, target);
+    return dirs.some((dir) => {
+      let real: string;
+      try {
+        real = physicalPath(dir);
+      } catch {
+        real = dir; // a `.aftermath/` not made yet: its spelled path
+      }
+      const ownCwd = isInsideExcluded(real, realCwd);
+      return candidates.some((c) => isInsideExcluded(real, c) && !(ownCwd && isInsideExcluded(realCwd, c)));
+    });
+  } catch {
+    return true;
+  }
+};
+
+/** What a `forceAsk` (remote non-owner) turn's deny rules read: `decide`'s, also run again after an answer. */
+export interface ForceAskDenyInput {
+  readonly cwd: string;
+  readonly toolName: string;
+  readonly input: unknown;
+  readonly configRoots?: ReadonlyArray<string> | undefined;
+  readonly deniedDirs?: ReadonlyArray<string> | undefined;
+}
+
+/**
+ * The deny rules of a non-owner's turn (owner rulings, rounds 5 and final): refused, never asked
+ * (the non-owner answers their own asks). Run by `decide` before any ask, again after an `allow`
+ * (final wave I2: the target may have been swapped while the ask waited), and by the Claude
+ * adapter's force-ask hook (final wave I4: a hook `deny` holds whatever other hooks answer).
+ */
+export const forceAskDenies = (d: ForceAskDenyInput): boolean =>
+  // Round 5: the project's Claude config, however it is spelled (the Bash sandbox denies it too).
+  writesProjectConfig(d.cwd, d.toolName, d.input, d.configRoots ?? []) ||
+  // Final must-fix (a) and (b): anything outside the turn's roots, and a hardlinked file.
+  writesOutsideRoots(d.cwd, d.toolName, d.input, d.configRoots ?? []) ||
+  writesLinkedFile(d.cwd, d.toolName, d.input) ||
+  // Final wave I3: `.aftermath/` (its card worktrees' scripts run as a suite's commands).
+  writesDeniedDir(d.cwd, d.toolName, d.input, d.deniedDirs ?? []);
+
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
     return { kind: "ask", reason: "device-install", path: installPath(d.input), allowAlways: false };
   }
-  // Round 5: a non-owner's turn never writes the project's Claude config (the Bash sandbox already
-  // denies it; this binds the Write tools), however it is spelled. Refused, not asked: the
-  // non-owner answers their own asks.
-  if (d.forceAsk === true && writesProjectConfig(d.cwd, d.toolName, d.input, d.configRoots ?? [])) return { kind: "deny" };
-  // Final must-fix (a) and (b): nor anything outside the turn's roots, nor a hardlinked file. Refused,
-  // not asked, for the same reason. The owner's turns (`forceAsk` false) still ask as before.
-  if (d.forceAsk === true && writesOutsideRoots(d.cwd, d.toolName, d.input, d.configRoots ?? [])) return { kind: "deny" };
-  if (d.forceAsk === true && writesLinkedFile(d.cwd, d.toolName, d.input)) return { kind: "deny" };
+  // A non-owner's turn: the deny rules first. The owner's turns (`forceAsk` false) still ask as before.
+  if (d.forceAsk === true && forceAskDenies(d)) return { kind: "deny" };
   const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
   if (Option.isSome(outside)) {
     return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
@@ -281,8 +339,14 @@ interface Pending {
   readonly turnId: string;
   readonly toolName: string;
   readonly allowAlways: boolean;
-  /** Fix round 3 / round 4 (R3-1): any `device_install_app` request is the owner's to answer, whatever its reason. */
+  /**
+   * Fix round 3 / round 4 (R3-1): any `device_install_app` request is the owner's to answer, whatever
+   * its reason. Final wave I1 (owner ruling): so is every request of a turn that is not a remote
+   * non-owner's (`forceAsk` false): approving an owner's unsandboxed Bash is host exec as the owner.
+   */
   readonly ownerOnly: boolean;
+  /** Final wave I1: a person's turn (`TurnGate.accountId`): another person may not answer it. */
+  readonly turnAccountId: string | undefined;
   readonly deferred: Deferred.Deferred<"allow" | "deny">;
 }
 
@@ -300,7 +364,8 @@ export class ApprovalGate extends Context.Service<
       threadId: string,
       turnId: string,
       ask: ToolAsk,
-      turnGate?: TurnGate,
+      /** Review M1: required (an omitted gate used to default `forceAsk` to false: fail open). */
+      turnGate: TurnGate,
       onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
     ) => Effect.Effect<"allow" | "deny">;
     /**
@@ -337,7 +402,7 @@ export const approvalGateLayer = Layer.effect(
       threadId: string,
       turnId: string,
       ask: ToolAsk,
-      turnGate?: TurnGate,
+      turnGate: TurnGate,
       onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
     ) =>
       Effect.gen(function* () {
@@ -352,17 +417,21 @@ export const approvalGateLayer = Layer.effect(
         );
         if (Option.isNone(workdir)) return "deny" as const;
         const excluded = yield* excludedFor(threadId).pipe(Effect.provideContext(db));
-        const decision = decide({
-          mode: thread.value.permissionMode,
+        const denyInput: ForceAskDenyInput = {
+          cwd: workdir.value.path,
           toolName: ask.toolName,
           input: ask.input,
-          cwd: workdir.value.path,
+          configRoots: turnGate.configRoots,
+          deniedDirs: turnGate.deniedDirs,
+        };
+        const decision = decide({
+          ...denyInput,
+          mode: thread.value.permissionMode,
           excluded,
           alwaysAllowed: thread.value.alwaysAllowedTools,
           blockedPath: ask.blockedPath,
-          sandboxed: turnGate?.sandboxed ?? thread.value.sandbox !== "off",
-          forceAsk: turnGate?.forceAsk ?? false,
-          configRoots: turnGate?.configRoots,
+          sandboxed: turnGate.sandboxed,
+          forceAsk: turnGate.forceAsk,
         });
         if (decision.kind === "allow") return "allow" as const;
         if (decision.kind === "deny") return "deny" as const;
@@ -380,8 +449,10 @@ export const approvalGateLayer = Layer.effect(
               toolName: ask.toolName,
               allowAlways: decision.allowAlways,
               // Round 4 (R3-1): keyed on the tool, not the reason: an unsandboxed ask-mode install
-              // asks with reason `ask-mode` and is still the owner's alone.
-              ownerOnly: ask.toolName === DEVICE_INSTALL_TOOL,
+              // asks with reason `ask-mode` and is still the owner's alone. Final wave I1: and every
+              // ask of a turn that is not a remote non-owner's.
+              ownerOnly: ask.toolName === DEVICE_INSTALL_TOOL || !turnGate.forceAsk,
+              turnAccountId: turnGate.forceAsk ? turnGate.accountId : undefined,
               deferred,
             });
             const event = yield* append(turnId, {
@@ -405,6 +476,10 @@ export const approvalGateLayer = Layer.effect(
         const answer = yield* Deferred.await(deferred).pipe(
           Effect.onInterrupt(() => abandon(threadId, requestId)),
         );
+        // Final wave I2: the non-owner chose when to answer; a target swapped meanwhile (a symlink
+        // or hardlink to config, or out of the roots) is refused now. The race between this check
+        // and the tool's own write is parked (owner ruling): it is milliseconds, not the answer's wait.
+        if (answer === "allow" && turnGate.forceAsk && forceAskDenies(denyInput)) return "deny" as const;
         // Fix round 3: the install may only read what the owner was shown (`install-approvals.ts`).
         if (answer === "allow" && decision.reason === "device-install") recordApprovedInstall(threadId, installRaw(ask.input), decision.path);
         return answer;
@@ -446,8 +521,10 @@ export const approvalGateLayer = Layer.effect(
             if (request === undefined || request.threadId !== threadId) {
               return yield* Effect.fail(new ApprovalNotPending({ requestId }));
             }
-            // Fix round 3 (owner ruling): an install is answered by this Mac or the owner's own Mac only.
-            if (request.ownerOnly && actor !== undefined && actorIsOwner !== true) {
+            // Fix round 3 (owner ruling): an install is answered by this Mac or the owner's own Mac only;
+            // final wave I1: so is any ask of the owner's turns, and a person's turn is that person's.
+            const person = actor !== undefined && actorIsOwner !== true;
+            if (person && (request.ownerOnly || (request.turnAccountId !== undefined && request.turnAccountId !== actor.accountId))) {
               return yield* Effect.fail(new ApprovalOwnerOnly({ requestId }));
             }
             // approve-always on a request that cannot be remembered is a single approve. Round 4
