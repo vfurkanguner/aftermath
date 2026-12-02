@@ -246,7 +246,8 @@ test("attach-button-image", async () => {
   const red = media("red.png");
   await attach(page, [{ path: red, mime: "image/png" }]);
   await expect(readyChips(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
-  await expect(page.getByTestId("composer-input")).toHaveValue("");
+  // Attaching puts the file's tag in the text, at the caret.
+  await expect(page.getByTestId("composer-input")).toHaveValue("[Image #1] ");
   await expect(page.getByTestId("composer-send")).toBeEnabled();
   await screenshot(page, "attach-button-image", "chip-ready");
 
@@ -364,7 +365,7 @@ test("paste-image", async () => {
   const { page } = await chatWithProject();
   await pasteFiles(page, "composer-input", [{ path: media("red.png"), mime: "image/png" }]);
   await expect(readyChips(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
-  await expect(page.getByTestId("composer-input")).toHaveValue("");
+  await expect(page.getByTestId("composer-input")).toHaveValue("[Image #1] ");
   await screenshot(page, "paste-image", "chip-ready");
   await send(page, "echo pasted");
   await expect(assistant(page)).toHaveText("You said: echo pasted", { timeout: UI_TIMEOUT_MS });
@@ -372,6 +373,131 @@ test("paste-image", async () => {
   await expect(page.getByTestId("message-attachment")).toHaveCount(1);
   await imageLoaded(page.getByTestId("message-attachment"));
   await screenshot(page, "paste-image", "sent");
+});
+
+const tagsOf = (scope: Locator): Promise<string[]> =>
+  scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
+const chipTags = (page: Page): Promise<(string | null)[]> =>
+  chips(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-tag")));
+
+test("attachment-tags", async () => {
+  const { page } = await chatWithProject();
+  const input = page.getByTestId("composer-input");
+  await input.fill("echo look at ");
+  await input.press("End");
+  await attach(page, [{ path: media("red.png"), mime: "image/png" }]);
+  await expect(input).toHaveValue("echo look at [Image #1] ");
+  // A paste lands at the caret too; a non-image is a "File".
+  await pasteFiles(page, "composer-input", [{ path: media("photo.jpg"), mime: "image/jpeg" }]);
+  await dropFiles(page, "composer", [{ path: media("clip.webm"), mime: "video/webm" }]);
+  await expect(input).toHaveValue("echo look at [Image #1] [Image #2] [File #3] ");
+  await expect(readyChips(page)).toHaveCount(3, { timeout: UI_TIMEOUT_MS });
+  expect(await chipTags(page)).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
+  expect(await tagsOf(page.getByTestId("attachment-tray"))).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
+  await screenshot(page, "attachment-tags", "tagged");
+
+  // Removing a chip takes its tag out of the text; its number is never handed out again.
+  await chips(page).first().getByTestId("attachment-remove").click();
+  await expect(input).toHaveValue("echo look at [Image #2] [File #3] ");
+  await attach(page, [{ path: media("red.png"), mime: "image/png" }]);
+  await expect(input).toHaveValue("echo look at [Image #2] [File #3] [Image #4] ");
+  await expect(readyChips(page)).toHaveCount(3, { timeout: UI_TIMEOUT_MS });
+  expect(await chipTags(page)).toEqual(["[Image #2]", "[File #3]", "[Image #4]"]);
+
+  // Deleting a tag's text keeps the attachment.
+  await input.fill("echo compare [Image #4] with [Image #2]");
+  await expect(chips(page)).toHaveCount(3);
+  await screenshot(page, "attachment-tags", "tag-text-deleted");
+
+  // On send the tags follow the attachments' order (#2, #3, #4 become #1, #2, #3): what the agent read.
+  await page.getByTestId("composer-send").click();
+  const sentText = "echo compare [Image #3] with [Image #1]";
+  await expect(assistant(page)).toHaveText(`You said: ${sentText}`, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await expect(input).toHaveValue("");
+  const message = page.getByTestId("message-user").last();
+  await expect(message.getByTestId("message-user-text")).toHaveText(sentText);
+  // Each thumbnail shows its tag, then the text's two tags render as chips.
+  expect(await tagsOf(message)).toEqual(["[Image #1]", "[File #2]", "[Image #3]", "[Image #3]", "[Image #1]"]);
+  expect(await tagsOf(message.getByTestId("message-user-text"))).toEqual(["[Image #3]", "[Image #1]"]);
+  await screenshot(page, "attachment-tags", "sent");
+
+  // The next message numbers from #1 again.
+  await attach(page, [{ path: media("red.png"), mime: "image/png" }]);
+  await expect(input).toHaveValue("[Image #1] ");
+  evidence("attachment-tags", { sentText, sentTags: await tagsOf(message) });
+});
+
+test("attachment-mention-menu", async () => {
+  const { page } = await chatWithProject();
+  const input = page.getByTestId("composer-input");
+  const menu = page.getByTestId("mention-menu");
+  const options = page.getByTestId("mention-option");
+  // No attachments: `@` is only a character.
+  await input.click();
+  await page.keyboard.type("@");
+  await expect(input).toHaveValue("@");
+  await expect(menu).toHaveCount(0);
+  await input.fill("");
+
+  await attach(page, [
+    { path: media("red.png"), mime: "image/png" },
+    { path: media("photo.jpg"), mime: "image/jpeg" },
+  ]);
+  await expect(readyChips(page)).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await input.fill("echo see ");
+  await input.press("End");
+  // An address is not a mention.
+  await page.keyboard.type("me@");
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+
+  await page.keyboard.type("@");
+  await expect(menu).toBeVisible();
+  await expect(options).toHaveText(["[Image #1]red.png", "[Image #2]photo.jpg"]);
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  await expect(input).toHaveAttribute("aria-activedescendant", (await options.first().getAttribute("id"))!);
+  await screenshot(page, "attachment-mention-menu", "open");
+  await page.keyboard.press("ArrowDown");
+  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+  // Enter picks the row; it never sends the message.
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("echo see [Image #2] ");
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByTestId("message-user")).toHaveCount(0);
+
+  // What follows `@` narrows the list.
+  await page.keyboard.type("and @red");
+  await expect(options).toHaveText(["[Image #1]red.png"]);
+  await screenshot(page, "attachment-mention-menu", "filtered");
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("echo see [Image #2] and [Image #1] ");
+
+  // Escape closes only the menu, leaving the `@` typed.
+  await page.keyboard.type("@");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(input).toHaveValue("echo see [Image #2] and [Image #1] @");
+  await expect(page.getByTestId("composer")).toBeVisible();
+  await page.keyboard.press("Backspace");
+
+  // A click picks a row too.
+  await page.keyboard.type("then @");
+  await options.nth(1).click();
+  await expect(input).toHaveValue("echo see [Image #2] and [Image #1] then [Image #2] ");
+  await expect(input).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  const sentText = "echo see [Image #2] and [Image #1] then [Image #2]";
+  await expect(assistant(page)).toHaveText(`You said: ${sentText}`, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  const message = page.getByTestId("message-user").last();
+  expect(await tagsOf(message.getByTestId("message-user-text"))).toEqual(["[Image #2]", "[Image #1]", "[Image #2]"]);
+  await screenshot(page, "attachment-mention-menu", "sent");
+  evidence("attachment-mention-menu", { sentText });
 });
 
 test("attachment-rejected-too-large", async () => {

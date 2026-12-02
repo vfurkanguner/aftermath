@@ -10,6 +10,7 @@ import {
 } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { call } from "@/data/connection";
+import { formatTag, labelOfTagNumber, tagLabelOf, type TagLabel } from "./attachment-tags";
 
 export interface TrayItem {
   localId: string;
@@ -23,6 +24,9 @@ export interface TrayItem {
   ref: AttachmentRef | null;
   /** The server's id once `BeginAttachment` answered; the one `readyIds` carries. */
   attachmentId: string | null;
+  /** `[Image #1]`: how the message text refers to it (attachment-tags.ts). */
+  tag: string;
+  label: TagLabel;
 }
 
 export const TRAY_FULL_ERROR = `Up to ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`;
@@ -128,14 +132,23 @@ export const uploadAttachment = async (
 export interface RestoredAttachments {
   ids: string[];
   rejection: { attachmentId: string | undefined; reason: AttachmentRejectedReason; kind: MediaKind | null } | null;
+  /**
+   * The message's text, whose tags were compacted to the ids' order on send: the n-th id is `#n`.
+   * Only its label is unknown here (no kind is kept), so it is read back from the text.
+   */
+  text: string;
 }
 
 let localCounter = 0;
 const nextLocalId = (): string => `att-${(localCounter += 1)}`;
 
-const restoredItem = (id: string, restored: RestoredAttachments): TrayItem => {
+const restoredItem = (id: string, index: number, restored: RestoredAttachments): TrayItem => {
   const rejected = restored.rejection?.attachmentId === id ? restored.rejection : null;
+  // A tag the owner deleted from the text leaves no label to read: "File" claims nothing.
+  const label = labelOfTagNumber(restored.text, index + 1) ?? "File";
   return {
+    tag: formatTag(label, index + 1),
+    label,
     localId: nextLocalId(),
     name: RESTORED_NAME,
     size: 0,
@@ -165,7 +178,8 @@ const kindOfFile = (file: File): "image" | "video" | null => mediaKindOf(file.ty
 
 export interface AttachmentTray {
   items: TrayItem[];
-  add(files: File[]): void;
+  /** The items it took (a full tray takes fewer), each with its new tag. */
+  add(files: File[]): TrayItem[];
   /** Discards the upload on the server and revokes the preview. */
   remove(localId: string): void;
   /** Discards and revokes every item. */
@@ -174,7 +188,7 @@ export interface AttachmentTray {
   hold(): TrayItem[];
   /** Puts held items back after a failed send, marking the one the server refused. */
   restore(held: TrayItem[], rejection: RestoredAttachments["rejection"]): void;
-  /** Revokes previews of held items once their send succeeded. */
+  /** Revokes previews of held items once their send succeeded; an empty tray numbers from #1 again. */
   release(held: TrayItem[]): void;
   /** Puts a queued message's attachments (taken back for editing) in front of the current items. */
   adopt(attachments: ReadonlyArray<QueuedAttachment>): void;
@@ -223,9 +237,15 @@ interface TraySlot {
   closed: boolean;
   /** Counted in the diagnostics' live trays: from its first mount until it closes. */
   counted: boolean;
+  /**
+   * The next tag number. Only ever grows while a message is being written, so a removed
+   * attachment's number is never handed to a new one the text might still mean by it.
+   */
+  nextTag: number;
 }
 
 const newSlot = (items: TrayItem[]): TraySlot => ({
+  nextTag: items.length + 1,
   items,
   trayError: null,
   dropped: new Set(),
@@ -247,7 +267,7 @@ const disposeItem = (slot: TraySlot, item: TrayItem): void => {
 /** The composer's tray; whatever it still holds is discarded when the composer unmounts. */
 export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTray {
   const [slot] = useState<TraySlot>(() =>
-    newSlot(restored === undefined ? [] : restored.ids.map((id) => restoredItem(id, restored))),
+    newSlot(restored === undefined ? [] : restored.ids.map((id, i) => restoredItem(id, i, restored))),
   );
   const [, rerender] = useState(0);
   const items = slot.items;
@@ -312,27 +332,35 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
   );
 
   const add = useCallback(
-    (files: File[]) => {
-      if (files.length === 0) return;
+    (files: File[]): TrayItem[] => {
+      if (files.length === 0) return [];
       const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - itemsRef.current.length);
       setTrayError(files.length > room ? TRAY_FULL_ERROR : null);
       const taken = files.slice(0, room);
-      const fresh: TrayItem[] = taken.map((file) => ({
-        localId: nextLocalId(),
-        name: file.name,
-        size: file.size,
-        previewUrl: createPreviewUrl(file),
-        kind: kindOfFile(file),
-        state: "uploading",
-        error: null,
-        ref: null,
-        attachmentId: null,
-      }));
-      if (fresh.length === 0) return;
+      const fresh: TrayItem[] = taken.map((file) => {
+        const label = tagLabelOf(kindOfFile(file));
+        const tag = formatTag(label, slot.nextTag);
+        slot.nextTag += 1;
+        return {
+          localId: nextLocalId(),
+          name: file.name,
+          size: file.size,
+          previewUrl: createPreviewUrl(file),
+          kind: kindOfFile(file),
+          state: "uploading",
+          error: null,
+          ref: null,
+          attachmentId: null,
+          tag,
+          label,
+        };
+      });
+      if (fresh.length === 0) return [];
       setItems([...itemsRef.current, ...fresh]);
       fresh.forEach((item, i) => void upload(item.localId, taken[i] as File));
+      return fresh;
     },
-    [setItems, upload],
+    [setItems, upload, slot],
   );
 
   const dispose = useCallback((item: TrayItem): void => disposeItem(slot, item), [slot]);
@@ -384,7 +412,14 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
     [dispose, setItems, slot],
   );
 
-  const release = useCallback((held: TrayItem[]) => held.forEach(revoke), []);
+  const release = useCallback(
+    (held: TrayItem[]) => {
+      held.forEach(revoke);
+      // The sent message took its tags with it; files attached during the send keep counting on.
+      if (slot.items.length === 0) slot.nextTag = 1;
+    },
+    [slot],
+  );
 
   // The same merge as a failed send's: the limit still holds, the oldest give way.
   const adopt = useCallback(

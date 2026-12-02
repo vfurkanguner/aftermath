@@ -79,6 +79,8 @@ const HEADING_MIN_SIDE_GAP_PX = 12;
 /** Text with spaces, punctuation and non-ASCII: a reset or a re-fill would not reproduce it. */
 const KEPT_TEXT_A = "draft for A — keep ✓ exactly, 42 chars?";
 const KEPT_TEXT_DRAG = "keep me — through the drag ✓";
+/** Attaching red.png after typing appends its tag (and a space) at the caret, the text's end. */
+const RED_TAG = " [Image #1] ";
 const LAYOUT_TOO_LARGE_CHARS = 300_000;
 
 /** The `stream-slow.json` fixture's fixed text after `Streaming <prompt>: `. */
@@ -755,7 +757,7 @@ test("composer-state-per-panel", async () => {
   await attachRed(panelA);
   await expect(panelB.getByTestId("attachment-chip")).toHaveCount(0);
   const typedA = await composerStateIn(panelA);
-  expect(typedA.text).toBe(KEPT_TEXT_A);
+  expect(typedA.text).toBe(KEPT_TEXT_A + RED_TAG);
   expect(typedA.chips).toHaveLength(1);
   expect(typedA.chips[0]!.name).toBe("red.png");
   expect(typedA.chips[0]!.state).toBe("ready");
@@ -781,7 +783,7 @@ test("composer-state-per-panel", async () => {
   await expect(panelA).toHaveCount(0);
   await screenshot(page, "composer-state-per-panel", "c-over-a");
   await tabOf(page, a).click();
-  await expect(inputIn(panelA)).toHaveValue(KEPT_TEXT_A);
+  await expect(inputIn(panelA)).toHaveValue(KEPT_TEXT_A + RED_TAG);
   const afterTabSwitch = await composerStateIn(panelA);
   // The same text and the same tray item (same local preview), not a rebuilt one.
   expect(afterTabSwitch).toEqual(typedA);
@@ -825,7 +827,7 @@ test("drag-tab-between-groups", async () => {
   await tabOf(page, b).click();
   await tabOf(page, a).click();
   const beforeDrag = await composerStateIn(panelOf(page, a));
-  expect(beforeDrag.text).toBe(KEPT_TEXT_DRAG);
+  expect(beforeDrag.text).toBe(KEPT_TEXT_DRAG + RED_TAG);
   expect(beforeDrag.chips).toHaveLength(1);
   expect(beforeDrag.chips[0]!.name).toBe("red.png");
   expect(beforeDrag.chips[0]!.state).toBe("ready");
@@ -844,7 +846,7 @@ test("drag-tab-between-groups", async () => {
   expect(merged).toHaveLength(1);
   expect([...merged[0]!].sort()).toEqual([a, b].sort());
   if ((await panelOf(page, a).count()) === 0) await tabOf(page, a).click();
-  await expect(inputIn(panelOf(page, a))).toHaveValue(KEPT_TEXT_DRAG);
+  await expect(inputIn(panelOf(page, a))).toHaveValue(KEPT_TEXT_DRAG + RED_TAG);
   const afterMerge = await composerStateIn(panelOf(page, a));
   expect(afterMerge).toEqual(beforeDrag);
   expect(attachmentFiles(launched.dataDir)).toEqual(uploadsBefore);

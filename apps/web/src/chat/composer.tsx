@@ -1,7 +1,7 @@
 import "./composer.css";
 import type { Account, AgentInfo, PermissionMode, QueuedMessage } from "@aftermath/contracts";
 import { CheckIcon, GitBranchIcon, ListPlusIcon, PaperclipIcon, UserRoundIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import {
   PromptInput,
   PromptInputBody,
@@ -41,8 +41,9 @@ import {
   takeUnsentAttachments,
   useThreadMeta,
 } from "@/data/store";
-import { AttachmentTray } from "./attachment-tray";
-import { useAttachmentTray, type RestoredAttachments } from "./attachments";
+import { compactTags, onlyTags, removeTag } from "./attachment-tags";
+import { AttachmentTag, AttachmentTray } from "./attachment-tray";
+import { useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
@@ -257,6 +258,61 @@ const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : 
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
+const MENTION_MENU_LABEL = "Attachments";
+/** Ids under the composer's own `useId`: several chat panels show at once. */
+const mentionOptionId = (menuId: string, i: number): string => `${menuId}-${i}`;
+
+/**
+ * The `@` menu: the tray's attachments, tag and name. The input keeps focus throughout (the
+ * arrows, Enter and Escape are read there, `aria-activedescendant` names the active row), so a
+ * row is chosen on mouse down before the input could blur.
+ */
+function MentionMenu({
+  id,
+  items,
+  active,
+  onHover,
+  onChoose,
+}: {
+  id: string;
+  items: ReadonlyArray<TrayItem>;
+  active: number;
+  onHover: (i: number) => void;
+  onChoose: (item: TrayItem) => void;
+}) {
+  return (
+    <div
+      id={id}
+      role="listbox"
+      aria-label={MENTION_MENU_LABEL}
+      data-testid="mention-menu"
+      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-60 w-72 max-w-full flex-col overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg"
+    >
+      {items.map((item, i) => (
+        <div
+          key={item.localId}
+          id={mentionOptionId(id, i)}
+          role="option"
+          aria-selected={i === active}
+          data-testid="mention-option"
+          className={cn(
+            "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px]",
+            i === active ? "bg-surface-2 text-text" : "text-text-muted",
+          )}
+          onMouseEnter={() => onHover(i)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onChoose(item);
+          }}
+        >
+          <AttachmentTag tag={item.tag} />
+          <span className="min-w-0 truncate">{item.name}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Diagnostics: mounted composers holding unsent text (a count, never the text). */
 let composersWithText = 0;
 export const composerDiagnostics = (): { keptText: number } => ({ keptText: composersWithText });
@@ -299,11 +355,15 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   // A first message that failed to send after its thread was created comes back here.
   const [initial] = useState(() => {
     const threadId = target.kind === "thread" ? target.threadId : null;
+    const unsentText = threadId === null ? null : takeUnsent(threadId);
     const restored: RestoredAttachments | undefined =
       threadId === null
         ? undefined
-        : { ids: takeUnsentAttachments(threadId), rejection: takeSendRejection(threadId) };
-    const unsentText = threadId === null ? null : takeUnsent(threadId);
+        : {
+            ids: takeUnsentAttachments(threadId),
+            rejection: takeSendRejection(threadId),
+            text: unsentText ?? "",
+          };
     return { text: unsentText ?? "", restored };
   });
   const accounts = useAccounts();
@@ -330,7 +390,16 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   /** Where a file drag opens the drop overlay: the chat's panel, else the composer (set once mounted). */
   const [dropZone, setDropZone] = useState<HTMLElement | null>(null);
   const addFiles = (files: File[]): void => {
-    if (!startingRef.current) tray.add(files);
+    if (startingRef.current) return;
+    const added = tray.add(files);
+    // Each attachment's tag goes in at the caret, so the owner can go on writing about it.
+    if (added.length > 0) insertAtCaret(`${added.map((i) => i.tag).join(" ")} `, true);
+  };
+  /** A chip's removal takes its tag out of the text; deleting the tag text keeps the file. */
+  const removeAttachment = (item: TrayItem): void => {
+    tray.remove(item.localId);
+    setText((t) => removeTag(t, item.tag));
+    setMention(null);
   };
   const addFilesRef = useRef(addFiles);
   addFilesRef.current = addFiles;
@@ -371,12 +440,95 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     }
   }, [queue, queueThreadId]);
 
-  const restore = (body: string) => setText((t) => (t === "" ? body : t));
+  // Text typed during the send wins; tags of files attached during it alone do not, they follow.
+  const restore = (body: string) =>
+    setText((t) => (t === "" ? body : onlyTags(t) ? `${body} ${t.trimStart()}` : t));
 
   /** The input's last selection while it had focus; `null` until it ever had one. */
   const caret = useRef<{ start: number; end: number } | null>(null);
   /** Where the caret goes after an `insertIntoComposer`, applied once the new text rendered. */
   const pendingCaret = useRef<number | null>(null);
+  /**
+   * Puts `snippet` at the caret (else at the end) and moves the caret after it. `spaced` keeps a
+   * tag from gluing onto the word before it.
+   */
+  const insertAtCaret = (snippet: string, spaced = false): void => {
+    setText((t) => {
+      const at = caret.current;
+      const start = at === null ? t.length : Math.min(at.start, t.length);
+      const end = at === null ? t.length : Math.min(at.end, t.length);
+      const piece = spaced && start > 0 && !/\s/.test(t[start - 1] ?? "") ? ` ${snippet}` : snippet;
+      pendingCaret.current = start + piece.length;
+      return t.slice(0, start) + piece + t.slice(end);
+    });
+  };
+
+  /**
+   * The `@` menu: open from an `@` typed at a word's start while the tray holds anything. `at` is
+   * the `@`'s index; `query` what was typed after it, narrowing the list.
+   */
+  const mentionMenuId = useId();
+  const [mention, setMention] = useState<{ at: number; query: string; active: number } | null>(null);
+  const mentionMatches =
+    mention === null
+      ? []
+      : tray.items.filter((i) => {
+          const q = mention.query.toLowerCase();
+          return i.tag.toLowerCase().includes(q) || i.name.toLowerCase().includes(q);
+        });
+  const mentionOpen = mentionMatches.length > 0;
+  const activeMention = mentionOpen && mention !== null ? mention.active % mentionMatches.length : 0;
+  const chooseMention = (item: TrayItem): void => {
+    if (mention === null) return;
+    const { at, query } = mention;
+    setMention(null);
+    setText((t) => {
+      const piece = `${item.tag} `;
+      pendingCaret.current = at + piece.length;
+      return t.slice(0, at) + piece + t.slice(at + 1 + query.length);
+    });
+  };
+  /** Follows the input after a change: opens, narrows or closes the menu. */
+  const trackMention = (value: string, caretAt: number, typedOne: boolean): void => {
+    if (mention !== null) {
+      const query = value.slice(mention.at + 1, caretAt);
+      const closed = caretAt <= mention.at || value[mention.at] !== "@" || /\s/.test(query);
+      setMention(closed ? null : { at: mention.at, query, active: 0 });
+      return;
+    }
+    const at = caretAt - 1;
+    if (!typedOne || tray.items.length === 0 || value[at] !== "@") return;
+    // `a@b` is an address, not a mention.
+    if (at > 0 && !/\s/.test(value[at - 1] ?? "")) return;
+    setMention({ at, query: "", active: 0 });
+  };
+  const onMentionKey = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!mentionOpen || mention === null) return false;
+    const n = mentionMatches.length;
+    switch (e.key) {
+      case "ArrowDown":
+        setMention({ ...mention, active: (activeMention + 1) % n });
+        break;
+      case "ArrowUp":
+        setMention({ ...mention, active: (activeMention - 1 + n) % n });
+        break;
+      case "Enter":
+      case "Tab": {
+        const item = mentionMatches[activeMention];
+        if (item !== undefined) chooseMention(item);
+        break;
+      }
+      case "Escape":
+        setMention(null);
+        break;
+      default:
+        return false;
+    }
+    e.preventDefault();
+    // Escape closes only the menu, never the panel or a dialog around it.
+    e.stopPropagation();
+    return true;
+  };
   const inputEl = (): HTMLTextAreaElement | null =>
     composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
   useLayoutEffect(() => {
@@ -397,15 +549,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     const panelId = panel?.dataset.panelId;
     if (panelId === undefined) return;
     setPanelId(panelId);
-    const insert = (snippet: string): void => {
-      setText((t) => {
-        const at = caret.current;
-        const start = at === null ? t.length : Math.min(at.start, t.length);
-        const end = at === null ? t.length : Math.min(at.end, t.length);
-        pendingCaret.current = start + snippet.length;
-        return t.slice(0, start) + snippet + t.slice(end);
-      });
-    };
+    // Uses only refs and the state setter, so the first render's copy stays right.
+    const insert = (snippet: string): void => insertAtCaret(snippet);
     inserters.set(panelId, insert);
     // The first composer to mount after a hand-over takes it if it is the one, else drops it.
     const queued = pendingInsert;
@@ -442,10 +587,16 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
 
   const submit = async () => {
     const body = text.trim();
+    // A running turn no longer blocks: the message is queued instead (below).
     if ((body === "" && tray.readyIds.length === 0) || tray.blocking || noProject) return;
+    // Nothing blocks, so every item is ready and `readyIds` is the tray's order: the tags are
+    // renumbered to it, which is all a sent (or queued) message needs to show them again.
+    const compacted = compactTags(body, tray.items);
+    const sent = compacted.text;
     const attachmentIds = tray.readyIds;
-    const held = tray.hold();
+    const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
     setText("");
+    setMention(null);
     // On a failed send the held items return to the tray, the refused one marked.
     const failed = (threadId: string | null) =>
       tray.restore(held, threadId === null ? null : takeSendRejection(threadId));
@@ -462,7 +613,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         permissionMode: target.draft.mode,
         // Sent explicitly, resolved now: a default that changed or was removed since the draft opened.
         accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id,
-        text: body,
+        text: sent,
         attachmentIds,
         ...(target.worktree ? { worktree: true } : {}),
         onCreated: target.onThreadStarted,
@@ -472,7 +623,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       });
       // If the thread exists, the text and attachments are restored by the thread's composer instead.
       if (result.status === "failed") {
-        restore(body);
+        restore(sent);
         failed(null);
       } else {
         tray.release(held);
@@ -481,20 +632,20 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     } else if (running) {
       // Queued, not sent: nothing leaves yet, so the view stays where the reader is. The scroll
       // comes when the server actually sends it (see `announceQueuedSends`).
-      if (await queueMessage(target.threadId, body, attachmentIds)) {
+      if (await queueMessage(target.threadId, sent, attachmentIds)) {
         // The server holds it now: the tray's ids are no longer this composer's.
         tray.release(held);
       } else {
-        restore(body);
+        restore(sent);
         failed(target.threadId);
       }
     } else {
       // Back to the bottom as the message leaves, so it and the reply are in view.
       announceMessageSent(target.threadId);
-      if (await send(target.threadId, body, attachmentIds)) {
+      if (await send(target.threadId, sent, attachmentIds)) {
         tray.release(held);
       } else {
-        restore(body);
+        restore(sent);
         failed(target.threadId);
       }
     }
@@ -546,9 +697,19 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       <div
         ref={composerRef}
         data-testid="composer"
+        className="relative"
         onDragOver={(e) => e.preventDefault()}
       >
         <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
+        {mentionOpen ? (
+          <MentionMenu
+            id={mentionMenuId}
+            items={mentionMatches}
+            active={activeMention}
+            onHover={(i) => mention !== null && setMention({ ...mention, active: i })}
+            onChoose={chooseMention}
+          />
+        ) : null}
         <PromptInput
           maxFiles={0}
           onSubmit={() => void submit()}
@@ -556,7 +717,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         >
           {tray.items.length > 0 || tray.trayError !== null ? (
             <PromptInputHeader className="p-0">
-              <AttachmentTray tray={tray} />
+              <AttachmentTray tray={tray} onRemove={removeAttachment} />
             </PromptInputHeader>
           ) : null}
           <PromptInputBody>
@@ -564,12 +725,28 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
               data-testid="composer-input"
               placeholder={PLACEHOLDER}
               value={text}
-              onChange={(e) => setText(e.currentTarget.value)}
+              aria-autocomplete="list"
+              aria-controls={mentionOpen ? mentionMenuId : undefined}
+              aria-activedescendant={mentionOpen ? mentionOptionId(mentionMenuId, activeMention) : undefined}
+              onChange={(e) => {
+                const input = e.currentTarget;
+                trackMention(input.value, input.selectionStart, input.value.length === text.length + 1);
+                setText(input.value);
+              }}
               onSelect={(e) => {
                 const input = e.currentTarget;
                 caret.current = { start: input.selectionStart, end: input.selectionEnd };
+                // The caret left the `@…` being typed (a click, an arrow key): the menu goes.
+                if (mention !== null && (input.selectionStart !== input.selectionEnd || input.selectionStart <= mention.at)) {
+                  setMention(null);
+                }
               }}
+              onBlur={() => setMention(null)}
               onPaste={onPaste}
+              // The @ menu takes its keys first; Enter while a turn runs queues (submit), never blocks.
+              onKeyDown={(e) => {
+                onMentionKey(e);
+              }}
             />
           </PromptInputBody>
           <PromptInputFooter>

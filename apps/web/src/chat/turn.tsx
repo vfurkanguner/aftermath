@@ -10,6 +10,8 @@ import { useAccounts } from "@/data/accounts";
 import { send, useThreadMeta } from "@/data/store";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { ApprovalCard } from "./approval-card";
+import { sentTags, splitTags } from "./attachment-tags";
+import { AttachmentTag } from "./attachment-tray";
 import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
@@ -259,6 +261,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
   useEffect(() => {
     if (!running) forgetTurnStart(turn.turnId);
   }, [running, turn.turnId]);
+  // Derived, never stored: the composer compacted the tags to the attachments' order on send.
+  const tags = useMemo(() => sentTags(turn.userAttachments), [turn.userAttachments]);
+  const userSegments = useMemo(() => splitTags(turn.userText, tags), [turn.userText, tags]);
   return (
     <div className="flex flex-col gap-6" data-turn-state={turn.state}>
       <div className="group/user flex flex-col items-end gap-1">
@@ -266,13 +271,18 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
         <MessageContent className="group-[.is-user]:bg-surface-2">
           {turn.userAttachments.length > 0 ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
-              {turn.userAttachments.map((a) => (
-                <UserAttachment key={a.id} attachment={a} />
+              {turn.userAttachments.map((a, i) => (
+                <div key={a.id} className="relative min-w-0">
+                  <UserAttachment attachment={a} />
+                  <AttachmentTag tag={tags[i] ?? ""} className="pointer-events-none absolute left-1.5 top-1.5" />
+                </div>
               ))}
             </div>
           ) : null}
           {turn.userText === "" ? null : (
-            <span className="whitespace-pre-wrap break-words">{turn.userText}</span>
+            <span data-testid="message-user-text" className="whitespace-pre-wrap break-words">
+              {userSegments.map((s, i) => (s.tag ? <AttachmentTag key={i} tag={s.text} /> : s.text))}
+            </span>
           )}
           {/* Attribution (remote-access Task 11): a message another Mac sent, named as this Mac stored it. */}
           {turn.userActor === null ? null : (
