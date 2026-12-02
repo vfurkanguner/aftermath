@@ -79,11 +79,6 @@ const WIDTH_SETTLE_MS = 300;
 const WIDTH_CHANGE_SHARE = 0.1;
 
 /**
- * Whether the window can be seen. The main process reports minimise/hide/restore/show; the
- * page's own visibility counts too once it has ever been visible (a hidden E2E window never is,
- * and would otherwise never stream). Hidden → the Device tab closes its stream like an unmount.
- */
-/**
  * Whether the page has ever been visible: module-wide, so a view that mounts while the window is
  * hidden knows a real window from a hidden E2E one (whose page is never visible).
  */
@@ -97,6 +92,11 @@ const shownNow = (): { main: boolean; page: boolean } => ({
   page: document.visibilityState === "visible",
 });
 
+/**
+ * Whether the window can be seen. The main process reports minimise/hide/restore/show; the
+ * page's own visibility counts too once it has ever been visible (a hidden E2E window never is,
+ * and would otherwise never stream). Hidden → the Device tab closes its stream like an unmount.
+ */
 const useWindowShown = (): boolean => {
   // Read now, not defaulted: a view mounting under a minimised window must start hidden.
   const [state, setState] = useState(shownNow);

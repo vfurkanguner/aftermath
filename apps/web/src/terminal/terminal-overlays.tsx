@@ -21,6 +21,7 @@ export const TERMINAL_FAILURE_COPY: Record<TerminalFailReason, string> = {
   "spawn-failed": "The shell could not be started",
   "helper-not-executable": "The terminal helper is not executable",
   "project-missing": "Project not found",
+  "owner-only": "Only the owner can open a terminal on this Mac",
   error: "The terminal could not be opened",
 };
 

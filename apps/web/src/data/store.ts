@@ -14,6 +14,7 @@ import { Effect, Stream } from "effect";
 import { useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { accountErrorCopy } from "./account-errors";
+import { ownerOnlyCopy } from "./owner-only-errors";
 import { call, onConnected, startConnection } from "./connection";
 import { invalidateWorkdir } from "./diff";
 import { awaitUserMessage, turnCount } from "./use-thread";
@@ -177,7 +178,7 @@ const fail = (what: string, error: unknown, threadId?: string): void => {
     const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: MediaKind | null };
     rejections.set(threadId, { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind });
   }
-  set({ error: `${what}: ${accountErrorCopy(error) ?? tagOf(error)}` });
+  set({ error: `${what}: ${accountErrorCopy(error) ?? ownerOnlyCopy(error) ?? tagOf(error)}` });
 };
 
 export interface SendRejection {

@@ -13,6 +13,7 @@ import { pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { getBoardHost, registerBoardDiagnostics } from "./board-host";
 import { accountErrorCopy } from "./account-errors";
+import { ownerOnlyCopy } from "./owner-only-errors";
 import { call, onConnected } from "./connection";
 import { isRemoteWindow, localCall } from "@/remote/remote-config";
 
@@ -598,6 +599,7 @@ const ACTION_ERROR_FALLBACK = "Something went wrong.";
 /** The fixed copy for a failed card action (drawer, menu, resume). */
 export const actionErrorCopy = (error: unknown): string =>
   accountErrorCopy(error) ??
+  ownerOnlyCopy(error) ??
   (isTerminalOpen(error) ? TERMINAL_OPEN_COPY : undefined) ??
   ACTION_ERROR_COPY[tagOf(error) ?? ""] ??
   ACTION_ERROR_FALLBACK;

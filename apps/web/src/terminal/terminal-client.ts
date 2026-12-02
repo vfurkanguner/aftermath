@@ -26,6 +26,8 @@ export type TerminalFailReason =
   | "spawn-failed"
   | "helper-not-executable"
   | "project-missing"
+  /** Device final wave (review M4): a person (a paired non-owner) opens no shell on the host. */
+  | "owner-only"
   | "error";
 
 export interface TerminalOpenError {
@@ -47,6 +49,7 @@ export type AttachEvent =
 const NOT_FOUND_TAG = "NotFound";
 const UNAVAILABLE_TAG = "TerminalUnavailable";
 const TERMINAL_NOT_FOUND_TAG = "TerminalNotFound";
+const OWNER_ONLY_TAG = "OwnerOnlySetting";
 const BUSY_TAG = "TerminalBusy";
 const DISCONNECTED_TAG = "Disconnected";
 /** The first wait before a `TerminalBusy` write is sent again; doubles each time. */
@@ -81,6 +84,7 @@ const openError = (reason: TerminalFailReason): TerminalOpenError => ({
 const toOpenError = (error: unknown): TerminalOpenError => {
   const tag = tagOf(error);
   if (tag === NOT_FOUND_TAG) return openError("project-missing");
+  if (tag === OWNER_ONLY_TAG) return openError("owner-only");
   if (tag === UNAVAILABLE_TAG) {
     return openError((error as { reason: TerminalFailReason }).reason);
   }
