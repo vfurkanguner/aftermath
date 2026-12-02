@@ -1,6 +1,5 @@
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, ftruncateSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,8 +75,6 @@ const FRAME_FILE_MODE = 0o600;
 /** Fix round 2: how long an emulator stays on gRPC after a failed picture-file stream, and how many failures end the retries. */
 const MMAP_RETRY_MS = 30_000;
 const MMAP_MAX_FAILURES = 3;
-/** A process `ps` names like this is an Aftermath server (dev: the server's main.js; packaged: the app). */
-const AFTERMATH_SERVER_COMMAND = /aftermath|packages\/server\/dist\/main\.js/i;
 const FRAME_FILE_ID_BYTES = 6;
 /**
  * The emulator takes the handle as a `file://` path verbatim. Measured (emulator 36.2.11): a path
@@ -88,22 +85,12 @@ const SAFE_HANDLE_PATH = /^[A-Za-z0-9/._-]+$/;
 const FILE_SCHEME = "file://";
 
 const ownStartS = (): number => Math.floor((Date.now() - process.uptime() * MS_PER_S) / MS_PER_S);
-const PS_COMMAND_TIMEOUT_MS = 5_000;
-/** A pid's command line (`ps -o command=`), or null when `ps` gives none. */
-const commandOf = (pid: number): Promise<string | null> =>
-  new Promise((resolve) => {
-    execFile("/bin/ps", ["-o", "command=", "-p", String(pid)], { timeout: PS_COMMAND_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C" } }, (error, stdout) => {
-      const line = String(stdout).trim();
-      resolve(error !== null || line === "" ? null : line);
-    });
-  });
 
 /**
  * Review M2: removes the frames dirs of server processes that are gone: dirs this user owns (real
- * dirs, not links), whose pid is positively gone, or now runs a process started at another time
- * that is not an Aftermath server. A pid `ps` cannot answer for is kept; each entry is handled on
- * its own. Runs when the device
- * service starts and when this process makes its own dir.
+ * dirs, not links), whose pid is positively gone, or now runs a process that started after the dir
+ * was made (a reused pid). A pid `ps` cannot answer for is kept; each entry is handled on its own.
+ * Runs when the device service starts and when this process makes its own dir.
  */
 export const sweepFrameDirs = async (): Promise<void> => {
   const root = tmpdir();
@@ -126,12 +113,11 @@ export const sweepFrameDirs = async (): Promise<void> => {
       const now = await identifyChecked(pid);
       if (now.kind === "unknown") continue;
       if (now.kind === "proc" && Math.abs(Math.floor(now.proc.startedAt / MS_PER_S) - started) <= START_TOLERANCE_S) continue;
-      // Fix round 2: a live server whose own start reading drifted past the tolerance (slow to
-      // start under load) keeps its dir; a reused pid running something else does not.
-      if (now.kind === "proc") {
-        const command = await commandOf(pid);
-        if (command === null || AFTERMATH_SERVER_COMMAND.test(command)) continue;
-      }
+      // Final wave (review M5): a live process that started before the dir was made is the one that
+      // made it (a server whose own start reading drifted, whatever its checkout or app is called):
+      // kept. A pid whose process started after the dir was born was reused: removed. The command
+      // line is never read.
+      if (now.kind === "proc" && now.proc.startedAt <= st.birthtimeMs + START_TOLERANCE_S * MS_PER_S) continue;
       rmSync(join(root, name), { recursive: true, force: true });
     } catch {
       // Not ours to remove, or already gone: the next entry.
@@ -140,13 +126,24 @@ export const sweepFrameDirs = async (): Promise<void> => {
 };
 
 let framesDirMade: string | null = null;
-/** This process's frames dir, made once (removed when the process exits). */
+let framesDirExitHook = false;
+/**
+ * This process's frames dir (removed when the process exits). Review M5: made again when it is
+ * gone (a sweep or a temp cleaner removed it), so its streams keep the picture file, never gRPC.
+ */
 const framesDir = (): string => {
-  if (framesDirMade !== null) return framesDirMade;
+  if (framesDirMade !== null && existsSync(framesDirMade)) return framesDirMade;
+  const first = framesDirMade === null;
   const dir = mkdtempSync(join(tmpdir(), `${FRAMES_DIR_PREFIX}${process.pid}-${ownStartS()}-`));
-  process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   framesDirMade = dir;
-  void sweepFrameDirs();
+  if (!framesDirExitHook) {
+    framesDirExitHook = true;
+    process.once("exit", () => {
+      if (framesDirMade !== null) rmSync(framesDirMade, { recursive: true, force: true });
+    });
+  }
+  if (first) void sweepFrameDirs();
+  else log("android: the picture-file dir was gone; made again");
   return dir;
 };
 
@@ -647,6 +644,9 @@ const connect = async (
     call.on("end", end);
     return {
       cancel: () => {
+        // Final wave I5: most working streams end here (a hidden tab, a new width, a close), so a
+        // stream that delivered pictures by the file clears the failures, as one ending on its own does.
+        if (!ended && file !== null && pictures > 0) mmapFailures = 0;
         ended = true;
         call.cancel();
         release();
