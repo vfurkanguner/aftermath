@@ -925,3 +925,32 @@ test("signout-host-boot-invariant", async () => {
     rmSync(failDir, { recursive: true, force: true });
   }
 });
+
+test("session-expiry-keeps-pairings", async () => {
+  // Closing patch correction (owner: "remote clients can do everything, no time limit"): only an
+  // explicit sign-out ends pairings. An owner session that expires (its rows gone while A is down,
+  // as an expiry cleanup leaves them), then a fresh sign-in with no sign-out, keeps B and C paired.
+  test.setTimeout(RIG_MS * 2);
+  const r = await rig();
+  const paired = [r.bDevice.deviceId, r.cDevice.deviceId].sort();
+  const a2 = await relaunchInstance(r.a, {
+    beforeLaunch: () => {
+      const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
+      try {
+        db.exec(`DELETE FROM auth_binding; DELETE FROM auth_session;`);
+      } finally {
+        db.close();
+      }
+    },
+  });
+  current = { ...current!, a: a2 };
+  expect(await signedIn(a2.page), "the expired session left A signed out").toBe(false);
+  await signInGoogle(auth!, a2, "owner");
+  // Give a sign-in check time to act, then judge.
+  await new Promise((res) => setTimeout(res, REVOKE_REACH_MS * 2));
+  expect.soft(liveDeviceIds(a2), "no pairing ended without a sign-out").toEqual(paired);
+  const back = await turnOn(a2);
+  await expect.poll(() => reconnects({ ...r, host: back }, r.bDevice), { timeout: UI_MS }).toBe(true);
+  expect(await (await live({ ...r, a: a2, host: back }, r.bDevice)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  evidence("session-expiry-keeps-pairings", { kept: liveDeviceIds(a2).length, bReconnects: true });
+});
