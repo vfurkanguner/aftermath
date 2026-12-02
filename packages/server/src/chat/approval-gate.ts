@@ -6,6 +6,7 @@ import {
   ApprovalNotPending,
   ApprovalOwnerOnly,
   DEVICE_INSTALL_TOOL,
+  foreignMcpCall,
   type ApprovalDecision,
   type ApprovalResolution,
   type PermissionMode,
@@ -309,20 +310,6 @@ export interface ForceAskDenyInput {
   readonly ownMcpServers?: ReadonlyArray<string> | undefined;
 }
 
-const MCP_TOOL_PREFIX = "mcp__";
-/** The SDK's spelling of a server name inside a tool name (anything outside `[A-Za-z0-9_-]` is `_`). */
-const mcpToolServerSpelling = (server: string): string => server.replace(/[^A-Za-z0-9_-]/g, "_");
-
-/**
- * Remote final wave I4: an MCP tool (`mcp__<server>__<tool>`) of a server that is not one of the
- * turn's own (Aftermath's). The exclusion no longer rests on the SDK's `strictMcpConfig` alone: an
- * owner's server that loads anyway is refused here, never asked (the non-owner answers their own
- * asks, and the tool runs with the owner's credentials).
- */
-const foreignMcpTool = (toolName: string, own: ReadonlyArray<string>): boolean =>
-  toolName.startsWith(MCP_TOOL_PREFIX) &&
-  !own.some((server) => server !== "" && toolName.startsWith(`${MCP_TOOL_PREFIX}${mcpToolServerSpelling(server)}__`));
-
 /**
  * The deny rules of a non-owner's turn (owner rulings, rounds 5 and final): refused, never asked
  * (the non-owner answers their own asks). Run by `decide` before any ask, again after an `allow`
@@ -331,7 +318,8 @@ const foreignMcpTool = (toolName: string, own: ReadonlyArray<string>): boolean =
  */
 export const forceAskDenies = (d: ForceAskDenyInput): boolean =>
   // Remote final wave I4: only Aftermath's own MCP servers (fail closed: no list, no MCP tool).
-  foreignMcpTool(d.toolName, d.ownMcpServers ?? []) ||
+  // (Closing patch: exact server match, MCP resource tools too; one shared check, `mcp-guard.ts`.)
+  foreignMcpCall(d.toolName, d.input, d.ownMcpServers ?? []) ||
   // Round 5: the project's Claude config, however it is spelled (the Bash sandbox denies it too).
   writesProjectConfig(d.cwd, d.toolName, d.input, d.configRoots ?? []) ||
   // Final must-fix (a) and (b): anything outside the turn's roots, and a hardlinked file.

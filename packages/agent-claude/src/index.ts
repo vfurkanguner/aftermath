@@ -4,6 +4,7 @@ import {
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
   READ_ONLY_TOOLS,
+  foreignMcpCall,
   type AccountContext,
   type AgentAdapter,
   type AgentEvent,
@@ -308,18 +309,8 @@ const makeOutsideCwdHook =
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
   };
 
-const MCP_TOOL_PREFIX = "mcp__";
-
-/**
- * Remote final wave I4: `toolName` is an MCP tool (`mcp__<server>__<tool>`) of a server that is not
- * one of the turn's own (its per-turn servers and in-process tool servers, Aftermath's). The SDK
- * spells a server name with anything outside `[A-Za-z0-9_-]` as `_`.
- */
-const foreignMcpTool = (ctx: TurnContext, toolName: string): boolean => {
-  if (!toolName.startsWith(MCP_TOOL_PREFIX)) return false;
-  const own = [...Object.keys(ctx.turnMcpServers ?? {}), ...(ctx.turnToolServers ?? []).map((s) => s.name)];
-  return !own.some((server) => server !== "" && toolName.startsWith(`${MCP_TOOL_PREFIX}${server.replace(/[^A-Za-z0-9_-]/g, "_")}__`));
-};
+/** Remote final wave I4: Aftermath's own MCP servers on this turn (its per-turn and in-process servers). */
+const ownMcpServers = (ctx: TurnContext): ReadonlyArray<string> => [...Object.keys(ctx.turnMcpServers ?? {}), ...(ctx.turnToolServers ?? []).map((s) => s.name)];
 
 /**
  * Task 5b fix round 4 (R3-3): on a non-owner's turn (`ctx.forceAsk`), every tool that is not read-only
@@ -335,7 +326,7 @@ const makeForceAskHook =
     try {
       // Remote final wave I4: an MCP tool of any server but the turn's own (Aftermath's) is refused
       // here too, unasked, whatever the server's deny rules answer.
-      denied = foreignMcpTool(ctx, input.tool_name) || (ctx.forceAskDenied?.(input.tool_name, input.tool_input) ?? false);
+      denied = foreignMcpCall(input.tool_name, input.tool_input, ownMcpServers(ctx)) || (ctx.forceAskDenied?.(input.tool_name, input.tool_input) ?? false);
     } catch {
       denied = true;
     }

@@ -21,3 +21,4 @@ export * from "./device.js";
 export * from "./auth.js";
 export * from "./remote.js";
 export * from "./access.js";
+export * from "./mcp-guard.js";
