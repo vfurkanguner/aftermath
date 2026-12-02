@@ -309,6 +309,8 @@ export type TurnToolsProvider = (turn: {
   /** The thread runs sandboxed (`sandbox` not `off`). */
   readonly sandboxed: boolean;
   readonly caller: TurnCaller;
+  /** Remote final wave M1: the remote account that started the turn (undefined: this Mac). */
+  readonly starterAccountId: string | undefined;
 }) => ReadonlyArray<TurnToolServer>;
 
 export interface ChatServiceShape {
@@ -398,6 +400,8 @@ export interface ChatServiceShape {
     turnMcpServers?: Readonly<Record<string, TurnMcpServer>>,
     /** Who started the card run (fix round 3, R2-3); the engine always passes it. */
     caller?: TurnCaller,
+    /** Remote final wave M1: the remote account that started the card run (absent: this Mac). */
+    starterAccountId?: string,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   /**
    * Internal: a card's thread, on the card's account (checked like `createThread`'s), or a
@@ -923,7 +927,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
-              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId, cwd, roots: toolRoots, sandboxed: sandboxOn, caller: turn.caller }),
+              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId, cwd, roots: toolRoots, sandboxed: sandboxOn, caller: turn.caller, starterAccountId: turn.accountId }),
             };
 
             const write = (event: AgentEvent) =>
@@ -1076,6 +1080,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       actorIsOwner?: boolean,
       /** A board run's starter (fix round 3, R2-3): who moved, resumed or queued the card. */
       callerOverride?: TurnCaller,
+      /** Remote final wave M1: with `callerOverride`, the starter's account (absent: this Mac). */
+      starterAccountId?: string,
     ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
@@ -1093,7 +1099,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           turnMcpServers,
           interruptActor: undefined,
           caller: callerOverride ?? (actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner"),
-          accountId: callerOverride === undefined ? actor?.accountId : undefined,
+          // Remote final wave M1: a board run records its starter's account too, so only that
+          // person (or the owner, for an owner's run) answers its asks.
+          accountId: callerOverride === undefined ? actor?.accountId : starterAccountId,
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
@@ -1308,8 +1316,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setSandbox,
       sendMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
         sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
-      sendFromBoard: (threadId, text, attachmentIds, turnMcpServers, caller) =>
-        sendMessage(threadId, text, attachmentIds, "board", turnMcpServers, undefined, undefined, caller),
+      sendFromBoard: (threadId, text, attachmentIds, turnMcpServers, caller, starterAccountId) =>
+        sendMessage(threadId, text, attachmentIds, "board", turnMcpServers, undefined, undefined, caller, starterAccountId),
       createThreadInternal,
       activity: Stream.fromPubSub(activityHub),
       addTurnTools: (provider) => {

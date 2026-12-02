@@ -240,6 +240,12 @@ export interface LiveRun {
    * sandboxed and asking).
    */
   readonly caller: TurnCaller;
+  /**
+   * Remote final wave M1: the remote account that started it (the mover, the Resume or Set-up
+   * presser, or the calling turn's starter for an agent's move); undefined for this Mac. Its turn
+   * records it, so only that person (or the owner) answers the run's asks.
+   */
+  readonly starterAccountId: string | undefined;
   /** The label of the agent whose board-tool move requested it (its toast names no one else); null: the owner. */
   readonly byAgent: string | null;
 }
@@ -254,6 +260,8 @@ export interface AgentMove {
   readonly label: string;
   /** Who started the calling turn (Task 5b fix round 3): the run it starts inherits it. */
   readonly caller: TurnCaller;
+  /** Remote final wave M1: the calling turn's starter account (undefined: this Mac). */
+  readonly starterAccountId: string | undefined;
 }
 
 /** A move's or button's starter as a turn caller (Task 5b fix round 3): an actor without the owner flag is a non-owner. */
@@ -339,12 +347,12 @@ export interface KanbanEngineShape {
    */
   readonly undo: (cardId: string, runId: string, actor?: Actor) => Effect.Effect<void, CardNotFound | UndoExpired>;
   /** `caller`: who pressed Resume (Task 5b fix round 3); its run's turn inherits it. */
-  readonly resume: (cardId: string, caller: TurnCaller) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
+  readonly resume: (cardId: string, caller: TurnCaller, starterAccountId?: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /**
    * "Set up e2e for this project": a `setup` run (one agent turn, one slot) on a Test card whose
    * test errored for want of an e2e setup. The card stays in Test; no test starts afterwards.
    */
-  readonly setUpE2e: (cardId: string, caller: TurnCaller) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
+  readonly setUpE2e: (cardId: string, caller: TurnCaller, starterAccountId?: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /** `actor`: a remote account's Stop (remote-access Task 11): on the turn and a "Stopped" line. */
   readonly stop: (cardId: string, actor?: Actor) => Effect.Effect<void, CardNotFound>;
   /** The card's live `test` run while it only waits (window or queued), else undefined. */
@@ -967,7 +975,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* forget(run);
             return "gone" as const;
           }
-          const sent = yield* chat.sendFromBoard(threadId, text, images, mcp, run.caller).pipe(Effect.result);
+          const sent = yield* chat.sendFromBoard(threadId, text, images, mcp, run.caller, run.starterAccountId).pipe(Effect.result);
           if (sent._tag === "Failure") {
             const error = sent.failure;
             if (error._tag === "ThreadBusy") {
@@ -1443,6 +1451,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         agent?: { readonly depth: number; readonly label: string };
         /** Who started it (Task 5b fix round 3). */
         caller: TurnCaller;
+        /** Remote final wave M1: the remote account that started it (absent: this Mac). */
+        starterAccountId?: string | undefined;
       },
     ) =>
       Effect.gen(function* () {
@@ -1485,6 +1495,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           depth: opts.agent?.depth ?? 0,
           byAgent: opts.agent?.label ?? null,
           caller: opts.caller,
+          starterAccountId: opts.starterAccountId,
         };
         runs.set(run.id, run);
         return run;
@@ -1495,11 +1506,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * same undo window as a move into In progress. It reserves no agent slot; Undo puts the card
      * back where it was (`fromColumn`/`fromRank`). Called under the project lock.
      */
-    const requestTest = (card: CardRow, toIndex: number, caller: TurnCaller, agent?: { readonly depth: number; readonly label: string }) =>
+    const requestTest = (
+      card: CardRow,
+      toIndex: number,
+      caller: TurnCaller,
+      starterAccountId: string | undefined,
+      agent?: { readonly depth: number; readonly label: string },
+    ) =>
       Effect.gen(function* () {
         yield* placeCard(card, "test", toIndex).pipe(withDb);
         const run = yield* insertLive(card, "test", "window", {
           caller,
+          starterAccountId,
           reserved: false,
           fromColumn: card.column,
           fromRank: card.rank,
@@ -1537,6 +1555,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         // Task 5b fix round 3: who starts any run this move queues (an agent's: its calling turn's).
         const startCaller: TurnCaller = agent !== undefined ? agent.caller : callerOf(actor, actorIsOwner);
+        // Remote final wave M1: and the account behind it (an agent's: its calling turn's starter).
+        const startAccountId = agent !== undefined ? agent.starterAccountId : actor?.accountId;
         const first = yield* getCard(cardId);
         /** The column the card left, as read under the project lock. */
         let movedFrom: BoardColumn | undefined;
@@ -1651,7 +1671,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (toColumn === "test" && from !== "test") {
               if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
-              return { start: yield* requestTest(card, toIndex, startCaller, agentStart), freed };
+              return { start: yield* requestTest(card, toIndex, startCaller, startAccountId, agentStart), freed };
             }
             if (toColumn === "in_progress" && from !== "in_progress") {
               if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
@@ -1660,6 +1680,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               const reserved = slotFree();
               const run = yield* insertLive(card, card.threadId === null ? "first" : "continue", "window", {
                 caller: startCaller,
+                starterAccountId: startAccountId,
                 reserved,
                 fromColumn: from,
                 fromRank: card.rank,
@@ -1757,7 +1778,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* promote;
       });
 
-    const resume: KanbanEngineShape["resume"] = (cardId, caller) =>
+    const resume: KanbanEngineShape["resume"] = (cardId, caller, starterAccountId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const start = yield* withProject(
@@ -1787,6 +1808,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // attention it cleared.
               const test = yield* insertLive(card, "test", "window", {
                 caller,
+                starterAccountId,
                 reserved: false,
                 fromColumn: null,
                 fromRank: null,
@@ -1800,6 +1822,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // and no queued run that could start is ahead of it.
             const run = yield* insertLive(card, "resume", "queued", {
               caller,
+              starterAccountId,
               reserved: false,
               fromColumn: null,
               fromRank: null,
@@ -1821,7 +1844,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return start;
       });
 
-    const setUpE2e: KanbanEngineShape["setUpE2e"] = (cardId, caller) =>
+    const setUpE2e: KanbanEngineShape["setUpE2e"] = (cardId, caller, starterAccountId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const start = yield* withProject(
@@ -1845,6 +1868,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // slot like any run (ruling K-R2), queued when none is free.
             const run = yield* insertLive(card, "setup", "queued", {
               caller,
+              starterAccountId,
               reserved: false,
               fromColumn: null,
               fromRank: null,
