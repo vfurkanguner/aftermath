@@ -194,6 +194,11 @@ export const claudeAccountRecipe: AccountRecipe = {
  */
 export interface TestApi {
   readonly url: string;
+  /**
+   * E2E only (remote final wave I4): a non-owner's turn is started without `strictMcpConfig`, so
+   * an owner's plugin or user MCP server loads and the product's own guard must refuse its tools.
+   */
+  readonly looseForceAskMcp?: boolean;
 }
 
 const LOOPBACK_TEST_API = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/;

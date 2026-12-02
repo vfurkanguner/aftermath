@@ -8,7 +8,7 @@ import type { AttachmentStore } from "../media/attachment-store.js";
 import type { TerminalService } from "../terminal/terminal-service.js";
 import { type AccessGuardOptions, accessGuardLayer } from "./access-guard.js";
 import { accessHandlersLayer } from "./access-handlers.js";
-import { applyAccessFilters } from "./filters.js";
+import { type AccessFilterOptions, applyAccessFilters } from "./filters.js";
 import { RemoteAccessRegistry, remoteAccessRegistryLayer } from "./registry.js";
 
 /*
@@ -54,11 +54,12 @@ export const withAccessFilters = <R extends Rpc.Any, A, E, RIn>(
   group: RpcGroup.RpcGroup<R>,
   handlers: Layer.Layer<A, E, RIn>,
   registry: Context.Context<RemoteAccessRegistry>,
+  options: AccessFilterOptions = {},
 ): Layer.Layer<A, E | ServerStartError, Exclude<RIn, Scope.Scope> | SqlClient.SqlClient> =>
   Layer.effectContext(
     Effect.gen(function* () {
       const built = yield* Layer.build(handlers);
-      return (yield* applyAccessFilters(group, built as Context.Context<never>).pipe(
+      return (yield* applyAccessFilters(group, built as Context.Context<never>, options).pipe(
         Effect.provideService(RemoteAccessRegistry, Context.get(registry, RemoteAccessRegistry)),
       )) as Context.Context<A>;
     }),

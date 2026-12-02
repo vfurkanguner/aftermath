@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "mcp__ownerplug__plug_ping",
+      "input": {},
+      "output": "pong"
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

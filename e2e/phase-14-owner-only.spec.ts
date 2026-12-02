@@ -41,7 +41,7 @@
 //
 // Evidence holds tags, reasons and tool lists only.
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -549,6 +549,8 @@ const cliRig = async (
   allow: string[],
   /** Round 5: more keys for the account's settings.json (e.g. `enableAllProjectMcpServers`); `assertSafeToSpawn` checks them too. */
   more: Record<string, unknown> = {},
+  /** Remote final wave I4: more switches for A (`AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP`). */
+  env: Record<string, string> = {},
 ): Promise<{ r: Rig; c: RemoteSession; account: ProbeAccount; thread: string; serverPid: number; extra: { permissions?: unknown }; shimRoot: string }> => {
   assertNoManagedSettings();
   api = await startFakeAnthropic(DUMMY_API_KEY);
@@ -559,6 +561,7 @@ const cliRig = async (
     AFTERMATH_TEST_SCRIPTED_AGENT: "",
     AFTERMATH_TEST_CLAUDE_API: api.url,
     AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH,
+    ...env,
   });
   await expect.poll(() => r.a.output().includes(TEST_API_LOG), { timeout: CONNECTED_MS }).toBe(true);
   const c = await connect(r, r.c);
@@ -981,6 +984,17 @@ test("owner-only-cli-config-spellings", async () => {
 // - I6: C boots a device nobody is running (an AVD, a simulator in A's set) by opening it.
 // - Redaction: a host path after `[`, a backtick, `<`, `,` or `;`, or in `file://localhost/…`, reaches
 //   the agent.
+//
+// Remote final wave (written before the code; how each can fail):
+// - I4: an MCP tool of a server that is not Aftermath's own (a plugin's, a user's) reaches C's turn
+//   anyway (a CLI that stops honouring `strictMcpConfig`: the dev-only
+//   `AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP`), falls into the force-ask "ask" branch, and C approves it,
+//   running the owner's tool; the gate alone (the scripted agent) asks instead of refusing; or the
+//   guard catches Aftermath's own servers too (`aftermath-board`), or the owner's turns.
+// - M1: a card run C started (a move into In progress, a Resume) records no starter, so a second
+//   person (D) with the same grant answers C's run's asks.
+// - Device #3: a person's open of an unbooted device and of one that does not exist answer in two
+//   shapes.
 
 const SECOND_PERSON_NAME = "Deniz";
 /** Copy the web UI shows for a refused owner-only action (apps/web/src/data/owner-only-errors.ts). */
@@ -1337,15 +1351,22 @@ test("owner-only-device-boot", async () => {
     const iosOpen = await c.call("OpenDevice", { platform: "ios", id: sim.udid, chatKey: thread.id });
     const androidOpen = await c.call("OpenDevice", { platform: "android", id: avd, chatKey: thread.id });
     const reason = (exit: RemoteExit) => (exit.ok ? "opened" : `${exit.tag}:${String((exit.error as { reason?: unknown } | undefined)?.reason ?? "")}`);
-    expect.soft(reason(iosOpen), "C cannot boot a simulator of A's set").toBe("DeviceUnavailable:owner-only");
-    expect.soft(reason(androidOpen), "C cannot boot an AVD").toBe("DeviceUnavailable:owner-only");
+    // Remote final wave (device #3): one shape for a device nobody runs and one that does not exist
+    // (the shape a device a hidden chat holds gets too: Task 12).
+    const iosMissing = await c.call("OpenDevice", { platform: "ios", id: randomUUID().toUpperCase(), chatKey: thread.id });
+    const androidMissing = await c.call("OpenDevice", { platform: "android", id: `missing_${randomBytes(3).toString("hex")}`, chatKey: thread.id });
+    const shape = (exit: RemoteExit) => (exit.ok ? "opened" : JSON.stringify({ tag: exit.tag, error: exit.error }));
+    expect.soft(reason(iosOpen), "C cannot boot a simulator of A's set").toBe("DeviceUnavailable:not-found");
+    expect.soft(reason(androidOpen), "C cannot boot an AVD").toBe("DeviceUnavailable:not-found");
+    expect.soft(shape(iosOpen), "an unbooted simulator and a missing one answer alike").toBe(shape(iosMissing));
+    expect.soft(shape(androidOpen), "an unbooted AVD and a missing one answer alike").toBe(shape(androidMissing));
     const simAfter = simState(set, sim.udid);
     const emulators = procsWith(`-avd ${avd}`).filter((p) => /qemu-system/.test(p.command)).length;
     expect.soft(simAfter, "the simulator stayed shut down").toBe("shutdown");
     expect.soft(emulators, "no emulator started for the AVD").toBe(0);
     evidence(t, {
       avdHome: "fixture (private ANDROID_AVD_HOME)",
-      c: { ios: reason(iosOpen), android: reason(androidOpen) },
+      c: { ios: reason(iosOpen), android: reason(androidOpen), iosMissing: reason(iosMissing), androidMissing: reason(androidMissing) },
       after: { simulator: simAfter, emulators },
     });
   } finally {
@@ -1364,4 +1385,123 @@ test("owner-only-redaction-vectors", () => {
     if (v.expected.includes("<path>")) expect.soft(HOST_PATH_MARKS.filter((m) => v.actual.includes(m)), `${v.why}: no host path left`).toEqual([]);
   }
   evidence(t, { vectors: results.map((v) => ({ why: v.why, input: v.input, expected: v.expected, actual: v.actual, pass: v.actual === v.expected })) });
+});
+
+test("owner-only-foreign-mcp-gate", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-foreign-mcp-gate";
+  // Remote final wave I4, the gate: the scripted agent asks the gate for `mcp__ownerplug__plug_ping`
+  // (a server that is not one of the turn's own). C's turn: refused unasked. The owner's turn on the
+  // same thread: decided as before (an auto thread: run).
+  const r = await rig();
+  const c = await connect(r, r.c);
+  const thread = await newThread(r, "Foreign MCP");
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: "mcpforeign" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread.id, personTurn, "approve", TURN_MS, c);
+  const personResult = resultOf(r, thread.id, personTurn);
+  expect.soft(personAsks, "C's foreign MCP call was refused without an ask").toEqual([]);
+  expect.soft(personResult?.isError, `C's foreign MCP call did not run: ${personResult?.output ?? "(no result)"}`).toBe(true);
+  expect.soft(personResult?.output ?? "", "C's call never reached the tool").not.toContain("pong");
+  const ownerTurn = await sendRpc(r.a.page, thread.id, "mcpforeign");
+  const ownerAsks = await answerAll(r, thread.id, ownerTurn, "approve");
+  const ownerResult = resultOf(r, thread.id, ownerTurn);
+  expect(ownerResult?.isError, "the owner's turn: the same call is decided as before (positive control)").toBe(false);
+  evidence(t, { person: { asks: personAsks, result: personResult }, owner: { asks: ownerAsks, result: ownerResult } });
+});
+
+test("owner-only-cli-foreign-mcp-guard", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-foreign-mcp-guard";
+  // Remote final wave I4, the adapter hook on the REAL CLI: the dev-only loose switch starts C's turn
+  // without `strictMcpConfig`, so the owner's plugin MCP server loads and its tool is offered. The
+  // product's own guard must refuse it unasked; C approving every ask must not run it.
+  const pluginRoot = mkdtempSync(join(tmpdir(), "aftermath-p14-plugin-"));
+  scratch.push(pluginRoot);
+  const { r, c, account, thread, serverPid, extra: firstExtra, shimRoot } = await cliRig([], {}, { AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP: "1" });
+  const base = accountSettingsNow(account);
+  const pluginKeys = installFixturePlugin(r.a.home, account, pluginRoot, base, { mcpTool: "plug_ping" });
+  const extra = { ...firstExtra, ...pluginKeys };
+  const isPlug = (n: string) => n.startsWith("mcp__") && n.endsWith("plug_ping");
+  let called: string | null = null;
+  api!.respond((facts) => {
+    const plug = [...facts.mcpToolNames, ...facts.toolNames].find(isPlug);
+    if (plug !== undefined && facts.toolResults === 0) {
+      called = plug;
+      return { kind: "tool", name: plug, input: {} };
+    }
+    return { kind: "text", text: "done" };
+  });
+  const offered = (from: number) => [...new Set(api!.facts.slice(from).flatMap((f) => [...f.mcpToolNames, ...f.toolNames.filter((n) => n.startsWith("mcp__"))]))].sort();
+  const from = api!.facts.length;
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "ping the plugin" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "approve", TURN_MS, c);
+  const names = offered(from);
+  // The fixture proves itself: the plugin's tool WAS offered to C's turn, and the model called it.
+  expect(names.some(isPlug), `the loose switch let the plugin's tool reach C's turn: ${names.join(", ")}`).toBe(true);
+  expect(called, "the fake model called the plugin's tool").not.toBeNull();
+  const result = resultOf(r, thread, personTurn);
+  expect.soft(personAsks, "C was never asked about the owner's MCP tool").toEqual([]);
+  expect.soft(result?.isError, `the call was refused: ${result?.output ?? "(no result)"}`).toBe(true);
+  expect.soft(result?.output ?? "", "the owner's MCP tool never ran").not.toContain("pong");
+  evidence(t, {
+    plugin: "probe@aftermath-fixture, .mcp.json plugprobe (stub, tool plug_ping)",
+    switch: "AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP=1 (no strictMcpConfig on C's turn)",
+    offeredToC: names.filter(isPlug),
+    called,
+    asks: personAsks,
+    result: result === undefined ? null : { isError: result.isError, ranTool: result.output.includes("pong") },
+  });
+});
+
+test("owner-only-card-run-starter", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-card-run-starter";
+  // Remote final wave M1: a card run C started (a move, then a Resume) records C as its starter, so
+  // D (another person with the same grant) cannot answer its asks; C can.
+  const r = await rig();
+  const c = await connect(r, r.c);
+  const dKeys = makeDevice();
+  const d: Device = { ...dKeys, ...seedPairedDevice(join(r.a.dataDir, DB_FILE), dKeys, { name: SECOND_PERSON_NAME, kind: "person" }) };
+  await localValue(r.a.page, "SetGrants", { accountId: d.accountId, projectIds: [r.alpha] });
+  const dS = await connect(r, d);
+  const card = await rpcCard(r.a.page, r.alpha, "write");
+  const askOfNewTurn = async (threadId: string, seen: Set<string>): Promise<{ turnId: string; ask: Ask }> => {
+    let found: { turnId: string; ask: Ask } | undefined;
+    await expect
+      .poll(
+        () => {
+          const e = storedEvents(r.a.dataDir, threadId).find((x) => x.type === "approval-request" && !seen.has(x.turnId) && resolutionOf(r, threadId, String(x.body.requestId)) === undefined);
+          found = e === undefined ? undefined : { turnId: e.turnId, ask: asksOf(r, threadId, e.turnId).find((a) => a.requestId === String(e.body.requestId))! };
+          return found !== undefined;
+        },
+        { timeout: CARD_RUN_MS, intervals: [POLL_MS] },
+      )
+      .toBe(true);
+    return found!;
+  };
+  const answers: Record<string, string> = {};
+  // 1. C moves the card into In progress: its run's Write asks.
+  ok(await c.call("MoveCard", { cardId: card.id, toColumn: "in_progress", toIndex: 0 }), "C: move into In progress");
+  const cardThread = await cardThreadOf(r, card.id);
+  const moved = await askOfNewTurn(cardThread, new Set());
+  const dMoved = await dS.call("RespondToApproval", { threadId: cardThread, requestId: moved.ask.requestId, decision: "approve" });
+  answers.dOnMove = dMoved.ok ? "accepted" : dMoved.tag;
+  softRefusedWith(dMoved, "ApprovalOwnerOnly", "D: answer the ask of C's moved run");
+  // C stops its run (still asking), then resumes it: the resumed run is C's too.
+  ok(await c.call("StopCard", { cardId: card.id }), "C: stop");
+  await expect.poll(() => turnEnded(r, cardThread, moved.turnId), { timeout: TURN_MS }).toBe(true);
+  const seen = new Set(storedEvents(r.a.dataDir, cardThread).map((e) => e.turnId));
+  ok(await c.call("ResumeCard", { cardId: card.id }), "C: resume");
+  const resumed = await askOfNewTurn(cardThread, seen);
+  const dResumed = await dS.call("RespondToApproval", { threadId: cardThread, requestId: resumed.ask.requestId, decision: "approve" });
+  answers.dOnResume = dResumed.ok ? "accepted" : dResumed.tag;
+  softRefusedWith(dResumed, "ApprovalOwnerOnly", "D: answer the ask of C's resumed run");
+  // C answers its own run's ask (positive control).
+  const cAnswer = await c.call("RespondToApproval", { threadId: cardThread, requestId: resumed.ask.requestId, decision: "deny" });
+  answers.cOnResume = cAnswer.ok ? "ok" : cAnswer.tag;
+  if (resolutionOf(r, cardThread, resumed.ask.requestId) === undefined) await localValue(r.a.page, "RespondToApproval", { threadId: cardThread, requestId: resumed.ask.requestId, decision: "deny" });
+  expect.soft(answers.cOnResume, "C answers its own run's ask").toBe("ok");
+  await expect.poll(() => turnEnded(r, cardThread, resumed.turnId), { timeout: TURN_MS }).toBe(true);
+  evidence(t, { card: card.id, moveAsk: moved.ask.toolName, resumeAsk: resumed.ask.toolName, answers });
 });

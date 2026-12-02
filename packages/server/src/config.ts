@@ -169,6 +169,21 @@ export interface ServerConfig {
    * integer milliseconds are added to the remote link's and the LAN verifier's wall clock.
    */
   readonly testClockOffsetFile: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP=1`, honoured only on the fake-API tier): a
+   * non-owner's turn is started without the SDK's `strictMcpConfig`, as a CLI that stopped
+   * honouring it would, so the product's own MCP guard (remote final wave I4) is what is proven.
+   */
+  readonly testLooseForceAskMcp: boolean | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_SCOPED_GROW_HOLD_MS`, 1..10000): a filtered stream's setup for grants
+   * that grew holds this long, so a later shrink is set up first (remote final wave I2).
+   */
+  readonly testScopedGrowHoldMs: number | undefined;
+  /** E2E only (`AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE`, an absolute path): while it exists, the host's sign-out end of its pairings fails. */
+  readonly testFailEndPairingsFile: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_FAIL_UNPAIR_ALL_FILE`, an absolute path): while it exists, the client's sign-out unpairing fails. */
+  readonly testFailUnpairAllFile: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -226,6 +241,10 @@ export const readConfig = (
       testDropAccessTag: undefined,
       testAccessCheckDelayMs: undefined,
       testClockOffsetFile: undefined,
+      testLooseForceAskMcp: undefined,
+      testScopedGrowHoldMs: undefined,
+      testFailEndPairingsFile: undefined,
+      testFailUnpairAllFile: undefined,
     };
   }
   return {
@@ -262,6 +281,10 @@ export const readConfig = (
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
     testAccessCheckDelayMs: testAccessCheckDelay(env.AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS),
     testClockOffsetFile: testAbsolutePath(env.AFTERMATH_TEST_CLOCK_OFFSET_FILE),
+    testLooseForceAskMcp: env.AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP === "1" ? true : undefined,
+    testScopedGrowHoldMs: testAccessCheckDelay(env.AFTERMATH_TEST_SCOPED_GROW_HOLD_MS),
+    testFailEndPairingsFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE),
+    testFailUnpairAllFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_UNPAIR_ALL_FILE),
   };
 };
 

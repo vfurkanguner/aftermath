@@ -604,7 +604,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Task 5b fix round 5 (owner ruling): a non-owner's turn loads Aftermath's own servers only,
         // never the account's `.claude.json`, plugin or project `.mcp.json` servers (they run
         // outside the Bash sandbox, as the owner).
-        ...(ctx.forceAsk === true ? { strictMcpConfig: true } : {}),
+        // (`looseForceAskMcp`, the fake-API tier only: the product's own guard is proven without it.)
+        ...(ctx.forceAsk === true && opts.testApi?.looseForceAskMcp !== true ? { strictMcpConfig: true } : {}),
       };
 
       let markEnded: () => void = () => {};

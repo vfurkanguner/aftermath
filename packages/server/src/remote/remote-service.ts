@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import {
   ADVERT_RETRY_DELAYS_MS,
@@ -91,6 +92,8 @@ export interface RemoteServiceConfig {
   readonly registry?: Pick<RemoteAccessRegistryShape, "revokeDevice" | "revokeAccount" | "allChanges"> | undefined;
   /** Task 10: the host tells its present owner `{deviceName} connected`. */
   readonly notifyConnected?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
+  /** E2E (`AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE`): while this file exists, ending the pairings fails. */
+  readonly testFailEndPairingsFile?: string | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -510,7 +513,10 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
        * this whatever happened here.
        */
       const endPairingsOnSignOut = Effect.gen(function* () {
-        yield* withSql(endAllPairings(ENDED_HOST_SIGNED_OUT)).pipe(safely("ending the pairings at sign-out"));
+        yield* (config.testFailEndPairingsFile !== undefined && existsSync(config.testFailEndPairingsFile)
+          ? Effect.die(new Error("ending the pairings failed (test switch)"))
+          : withSql(endAllPairings(ENDED_HOST_SIGNED_OUT))
+        ).pipe(safely("ending the pairings at sign-out"));
         yield* withSql(appendAudit("signed-out", null, null, { side: "host" }));
         control?.closeAll(REMOTE_CLOSE.hostSignedOut);
         yield* dropPresence(present.keys()).pipe(safely("dropping presence at sign-out"));

@@ -32,6 +32,7 @@ import {
   UNPAIR_PATH,
   UNPAIR_TIMEOUT_MS,
 } from "@aftermath/contracts";
+import { existsSync } from "node:fs";
 import { Context, Effect, Exit, Layer, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
@@ -193,6 +194,8 @@ export interface LinkManagerConfig {
    * anyway: the key no longer exists.
    */
   readonly signOuts?: Stream.Stream<void> | undefined;
+  /** E2E (`AFTERMATH_TEST_FAIL_UNPAIR_ALL_FILE`): while this file exists, the sign-out's unpairing fails. */
+  readonly testFailUnpairAllFile?: string | undefined;
   /**
    * Fix round 1 (I1): while a host's link is held (its window open), the control socket watches the
    * host's workspace (`WatchWorkspace`: a person's is filtered to its grants on the host) and reports
@@ -699,6 +702,9 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
         });
 
       const unpairAll = Effect.gen(function* () {
+        if (config.testFailUnpairAllFile !== undefined && existsSync(config.testFailUnpairAllFile)) {
+          return yield* Effect.die(new Error("the sign-out's unpairing failed (test switch)"));
+        }
         const rows = yield* sql<{ hostId: string }>`SELECT host_id AS hostId FROM paired_hosts`.pipe(Effect.orDie);
         yield* Effect.forEach(
           rows,

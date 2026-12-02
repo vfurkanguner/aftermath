@@ -11,7 +11,7 @@ import {
   type UsageTotals,
   type Workspace,
 } from "@aftermath/contracts";
-import { Context, Deferred, Effect, Stream } from "effect";
+import { Context, Deferred, Duration, Effect, Stream } from "effect";
 import { type Rpc, type RpcGroup, RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { projectOfThread, projectsOfThreads } from "../db/remote-grants.js";
@@ -64,7 +64,21 @@ const usage = (u: UsageSummary, g: Grants): UsageSummary => ({
 interface FilterDeps {
   readonly registry: RemoteAccessRegistryShape;
   readonly sql: SqlClient.SqlClient;
+  readonly options: AccessFilterOptions;
 }
+
+export interface AccessFilterOptions {
+  /**
+   * E2E only (`AFTERMATH_TEST_SCOPED_GROW_HOLD_MS`; never set in a packaged build): a `scopedStream`
+   * setup for grants that grew holds this long before it runs (after the line
+   * `SCOPED_GROW_HELD_LOG`), so a later shrink's setup runs first: the ordering remote final wave I2
+   * guards against, made deterministic.
+   */
+  readonly testGrowHoldMs?: number | undefined;
+}
+
+/** Printed when the test hold starts (the test waits for it before it shrinks the grants). */
+export const SCOPED_GROW_HELD_LOG = "[remote] scoped-stream grow setup held";
 
 type Handler = (payload: unknown, options: unknown) => unknown;
 
@@ -94,11 +108,23 @@ const makeFilters = (deps: FilterDeps) => {
       const live: Array<{ readonly grants: Grants; readonly superseded: Deferred.Deferred<void> }> = [];
       const endOlderThan = (index: number) =>
         Effect.forEach(live.splice(0, index), (old) => Deferred.succeed(old.superseded, undefined), { discard: true });
+      /** The grants of the previous change, read in emission order (the test hold's "grew"). */
+      let previous: Grants | undefined;
+      const hold = deps.options.testGrowHoldMs;
       return deps.registry.watchGrants(person.accountId, false).pipe(
+        Stream.map((g) => {
+          const grew = previous !== undefined && [...g].some((id) => !previous!.has(id));
+          previous = g;
+          return { g, grew };
+        }),
         Stream.flatMap(
-          (g) =>
+          ({ g, grew }) =>
             Stream.unwrap(
               Effect.gen(function* () {
+                if (hold !== undefined && grew) {
+                  yield* Effect.sync(() => console.error(`${SCOPED_GROW_HELD_LOG} ${hold}ms`));
+                  yield* Effect.sleep(Duration.millis(hold));
+                }
                 const self = { grants: g, superseded: yield* Deferred.make<void>() };
                 // A project taken away: every older subscription ends now (it may hold that project).
                 const shrank = live.some((old) => [...old.grants].some((id) => !g.has(id)));
@@ -232,9 +258,10 @@ interface HandlerEntry {
 export const applyAccessFilters = <R extends Rpc.Any>(
   group: RpcGroup.RpcGroup<R>,
   handlers: Context.Context<never>,
+  options: AccessFilterOptions = {},
 ): Effect.Effect<Context.Context<never>, ServerStartError, RemoteAccessRegistry | SqlClient.SqlClient> =>
   Effect.gen(function* () {
-    const wrap = makeFilters({ registry: yield* RemoteAccessRegistry, sql: yield* SqlClient.SqlClient });
+    const wrap = makeFilters({ registry: yield* RemoteAccessRegistry, sql: yield* SqlClient.SqlClient, options });
     // The handler entries live under each tag's `Rpc` key, the way `RpcGroup.toHandlers` stores
     // them (`Context.makeUnsafe` over a map, read back by key).
     const map = new Map(handlers.mapUnsafe);

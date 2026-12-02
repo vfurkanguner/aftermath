@@ -20,6 +20,14 @@
 // - an ungrant leaves a running stream (a chat, a terminal) open past 1 s, ends it with something a
 //   client cannot tell apart from a network error, or a grant needs a reconnect to show.
 //
+// Remote final wave (written before the code; how each can fail):
+// - I3: a person attaches to, holds, resizes or closes the owner's terminal (only Open and Write are
+//   refused today), or `ListTerminals` lists the owner's shells to them; or the refusal comes after
+//   the attach already replayed the scrollback; or the owner's own Mac (B) is refused too;
+// - I2: a filtered stream (`WatchUsage`) set up for a grow AFTER a later shrink's setup (the
+//   dev-only hold `AFTERMATH_TEST_SCOPED_GROW_HOLD_MS` makes that order certain) pushes itself, ends
+//   the newer subscription and keeps serving the removed project.
+//
 // The rig: host A signed in as the owner (fake issuer), remote access on (loopback bind, a per-test
 // service type), projects alpha (A's fixture repo) and beta; devices are paired by writing the rows
 // pairing writes (Task 5 is not built yet): B is the owner's own Mac, C belongs to "Ayşe", granted
@@ -66,6 +74,11 @@ const UNGRANT_INSIDE_WINDOW_MS = 300;
 const SEARCH_GROUP_LIMIT = 8;
 const ACCESS_TABLE_PREFIX = "access-table:";
 const UPLOAD_CHUNK_BYTES = 256 * 1024;
+/** I2: `AFTERMATH_TEST_SCOPED_GROW_HOLD_MS`, and the line the server prints when the hold starts (`filters.ts`). */
+const GROW_HOLD_MS = 3_000;
+const GROW_HELD_LOG = "[remote] scoped-stream grow setup held";
+/** Past the hold, the held setup has run (or been dropped) by then. */
+const GROW_SETTLE_MS = GROW_HOLD_MS + 2_000;
 
 /**
  * The spec's classes, restated per tag from the spec's table (E2E cannot import the app): what a
@@ -475,18 +488,15 @@ test("access-c-does-everything-in-alpha", async () => {
   const foreign = await c.call("SendMessage", { threadId: thread.id, text: "echo foreign", attachmentIds: [ownersUpload] });
   const foreignDenied = expectNotFound(foreign, "C sends B's upload");
 
-  // A terminal in alpha (Task 5b round 5, owner ruling): C opens none and types into none; a shell
-  // the owner opened there is C's to watch (attach is grant-scoped), never to type into.
+  // A terminal in alpha (Task 5b round 5 + remote final wave I3, owner rulings): C opens none and
+  // types into none, and the owner's shell there is not C's to watch either (access-terminals-owner-only).
   const openRefused = await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
   expect(openRefused.ok ? "opened" : openRefused.tag, "C opens no terminal").toBe("OwnerOnlySetting");
   const term = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
-  const output = c.stream("AttachTerminal", { terminalId: term.terminalId });
   const writeRefused = await c.call("WriteTerminal", { terminalId: term.terminalId, data: "echo hi-from-c\n" });
   expect(writeRefused.ok ? "written" : writeRefused.tag, "C types into no terminal").toBe("OwnerOnlySetting");
-  await localValue(r.a.page, "WriteTerminal", { terminalId: term.terminalId, data: "echo hi-from-owner\n" });
-  await output.waitFor((v) => v.some((e) => /hi-from-owner\r?\n/.test(String((e as { data?: string }).data ?? ""))), UI_MS);
-  const typedByC = output.values.some((e) => String((e as { data?: string }).data ?? "").includes("hi-from-c"));
-  expect(typedByC, "nothing C typed reached the shell").toBe(false);
+  const attachRefused = await c.stream("AttachTerminal", { terminalId: term.terminalId }).ended;
+  expect(attachRefused.ok ? "attached" : attachRefused.tag, "C watches no terminal").toBe("OwnerOnlySetting");
 
   // A board move: exactly one run on A.
   const card = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: "echo card from C" }), "CreateCard");
@@ -504,8 +514,11 @@ test("access-c-does-everything-in-alpha", async () => {
     attachmentBoundTo: bound,
     foreignUploadDenied: foreignDenied,
     terminal: term.terminalId,
-    terminalRefusals: { open: openRefused.ok ? "opened" : openRefused.tag, write: writeRefused.ok ? "written" : writeRefused.tag },
-    terminalEcho: output.values.length,
+    terminalRefusals: {
+      open: openRefused.ok ? "opened" : openRefused.tag,
+      write: writeRefused.ok ? "written" : writeRefused.tag,
+      attach: attachRefused.ok ? "attached" : attachRefused.tag,
+    },
     card: card.id,
     cardRuns: runs,
   });
@@ -605,19 +618,20 @@ test("access-live-ungrant", async () => {
   const c = await connect(r, r.c);
   const thread = await createThread(r.a.page, r.alpha, "alpha chat");
   await echoTurn(r, thread.id, "hello");
-  const term = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
+  // Remote final wave I3: a person holds no terminal stream any more; alpha's board is the second
+  // project stream (a different handler than the chat's) that the ungrant must end.
   const chat = c.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
-  const terminal = c.stream("AttachTerminal", { terminalId: term.terminalId });
+  const board = c.stream("WatchBoard", { projectId: r.alpha });
   const self = c.stream("WatchRemoteSelf", {});
   await chat.waitFor((v) => v.length > 0);
-  await terminal.waitFor((v) => v.length > 0);
+  await board.waitFor((v) => v.length > 0);
   await self.waitFor((v) => v.length > 0);
   const ungrantAt = Date.now();
   await setGrants(r.a.page, r.c.accountId, []);
-  const [chatEnd, termEnd] = await Promise.all([chat.ended, terminal.ended]);
+  const [chatEnd, termEnd] = await Promise.all([chat.ended, board.ended]);
   const chatMs = chatEnd.at - ungrantAt;
   const termMs = termEnd.at - ungrantAt;
-  for (const [label, end] of [["chat", chatEnd], ["terminal", termEnd]] as const) {
+  for (const [label, end] of [["chat", chatEnd], ["board", termEnd]] as const) {
     expect(end.ok, `${label} must end with a failure`).toBe(false);
     if (end.ok) continue;
     expect(end.tag, label).toBe("AccessRemoved");
@@ -631,10 +645,7 @@ test("access-live-ungrant", async () => {
   expect(event).toEqual({ type: "access-changed", granted: [], removed: [r.alpha] });
   // Later calls in alpha are refused like a missing id.
   const after = expectNotFound(await c.call("SubscribeThread", { threadId: thread.id, afterSeq: 0 }), "C after ungrant");
-  // The terminal itself lives on for the owner.
-  const onHost = await localValue<{ terminalId: string }[]>(r.a.page, "ListTerminals", {});
-  expect(onHost.map((x) => x.terminalId)).toContain(term.terminalId);
-  evidence(t, { ungrantAt, chatEnd, termEnd, chatMs, termMs, budgetMs: REVOKE_REACH_MS, selfEvent: event, afterUngrant: after });
+  evidence(t, { ungrantAt, chatEnd, boardEnd: termEnd, chatMs, boardMs: termMs, budgetMs: REVOKE_REACH_MS, selfEvent: event, afterUngrant: after });
   // Deferred to Task 7 (no remote window yet): C's window shows `Access to alpha was removed`.
 });
 
@@ -1272,4 +1283,92 @@ test("device-session-not-another-chats", async () => {
   await expect.poll(() => inputsOf(devices, udid).filter((m) => m.type === "touch").length, { timeout: UI_MS }).toBe(1);
   ownerStream.close();
   evidence(t, { refusals, intoBeta, ownerFramesBefore: before, ownerFramesAfter: ownerStream.binaries(), afterTakeOverInputs: 1 });
+});
+
+test("access-terminals-owner-only", async () => {
+  // Remote final wave I3 (owner ruling): every terminal is the owner's unsandboxed shell (its
+  // scrollback can hold secrets). A person reaches none: open, write, attach, hold, resize and close
+  // are all refused, and the list is empty. The owner's own Mac (B) keeps all of it.
+  const t = "access-terminals-owner-only";
+  const r = await rig();
+  const b = await connect(r, r.b);
+  const c = await connect(r, r.c);
+  const term = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
+  const secret = `scrollback-${randomBytes(4).toString("hex")}`;
+  await localValue(r.a.page, "WriteTerminal", { terminalId: term.terminalId, data: `echo ${secret}\n` });
+  const tagOf = (exit: RemoteExit) => (exit.ok ? "accepted" : exit.tag);
+  // C: every terminal RPC is refused; nothing of the scrollback reaches it.
+  const attach = c.stream("AttachTerminal", { terminalId: term.terminalId });
+  const hold = c.stream("HoldTerminal", { terminalId: term.terminalId });
+  const [attachEnd, holdEnd] = await Promise.all([attach.ended, hold.ended]);
+  const cTags = {
+    list: ok<unknown[]>(await c.call("ListTerminals", {}), "C ListTerminals"),
+    open: tagOf(await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 })),
+    write: tagOf(await c.call("WriteTerminal", { terminalId: term.terminalId, data: "echo from-c\n" })),
+    attach: tagOf(attachEnd),
+    hold: tagOf(holdEnd),
+    resize: tagOf(await c.call("ResizeTerminal", { terminalId: term.terminalId, cols: 100, rows: 30 })),
+    close: tagOf(await c.call("CloseTerminal", { terminalId: term.terminalId })),
+  };
+  expect.soft(cTags.list, "C lists no terminal").toEqual([]);
+  for (const tag of ["open", "write", "attach", "hold", "resize", "close"] as const) {
+    expect.soft(cTags[tag], `C: ${tag} is the owner's`).toBe("OwnerOnlySetting");
+  }
+  const leaked = [...attach.values, ...hold.values].some((v) => JSON.stringify(v).includes(secret));
+  expect.soft(leaked, "nothing of the owner's scrollback reached C").toBe(false);
+  // The shell lives on (C's close did nothing) and the owner's Mac reaches it.
+  const onHost = await localValue<{ terminalId: string }[]>(r.a.page, "ListTerminals", {});
+  expect(onHost.map((x) => x.terminalId), "C's close did not end the owner's shell").toContain(term.terminalId);
+  const bList = ok<{ terminalId: string }[]>(await b.call("ListTerminals", {}), "B ListTerminals");
+  expect(bList.map((x) => x.terminalId), "the owner's Mac lists it").toContain(term.terminalId);
+  const bAttach = b.stream("AttachTerminal", { terminalId: term.terminalId });
+  await bAttach.waitFor((v) => v.some((e) => JSON.stringify(e).includes(secret)), UI_MS);
+  ok(await b.call("ResizeTerminal", { terminalId: term.terminalId, cols: 100, rows: 30 }), "B ResizeTerminal");
+  ok(await b.call("CloseTerminal", { terminalId: term.terminalId }), "B CloseTerminal");
+  evidence(t, { c: cTags, scrollbackReachedC: leaked, b: { list: "ok", attach: "replayed", resize: "ok", close: "ok" } });
+});
+
+test("access-scoped-stream-order", async () => {
+  // Remote final wave I2: grant changes are numbered; a setup older than one already set up serves
+  // nothing. The dev-only hold makes the grow's setup run AFTER the later shrink's (the order a
+  // concurrent scheduler may pick), so the check is deterministic, not a race.
+  const t = "access-scoped-stream-order";
+  const r = await rig({ AFTERMATH_TEST_SCOPED_GROW_HOLD_MS: String(GROW_HOLD_MS) });
+  const alphaThread = await createThread(r.a.page, r.alpha, "alpha chat");
+  const betaThread = await createThread(r.a.page, r.beta, "beta chat");
+  await echoTurn(r, alphaThread.id, "hello alpha");
+  await echoTurn(r, betaThread.id, "hello beta");
+  const b = await connect(r, r.b);
+  const c = await connect(r, r.c);
+  const today = new Date().toISOString().slice(0, 10);
+  const usagePayload = { timeZone: "UTC", endDay: today, range: "30d" };
+  type Usage = { byProject: { projectId: string }[] };
+  // The owner's view has beta's usage (so C's never seeing beta is the filter, not an empty row).
+  await expect
+    .poll(async () => ok<Usage>(await b.call("GetUsageSummary", usagePayload), "B usage").byProject.some((p) => p.projectId === r.beta), { timeout: UI_MS })
+    .toBe(true);
+  const usage = c.stream("WatchUsage", usagePayload);
+  await usage.waitFor((v) => v.length > 0);
+  const projectsOf = (v: unknown) => (v as Usage).byProject.map((p) => p.projectId);
+  expect(projectsOf(usage.values.at(-1)), "C starts with alpha only").not.toContain(r.beta);
+  // The grow (alpha + beta): its setup is held. Then, inside the hold, the shrink (alpha only).
+  const heldBefore = r.a.output().split(GROW_HELD_LOG).length - 1;
+  await setGrants(r.a.page, r.c.accountId, [r.alpha, r.beta]);
+  await expect.poll(() => r.a.output().split(GROW_HELD_LOG).length - 1, { timeout: UI_MS }).toBeGreaterThan(heldBefore);
+  const shrinkAt = Date.now();
+  await setGrants(r.a.page, r.c.accountId, [r.alpha]);
+  // Past the hold, and a new turn in each project (usage changes in both).
+  await new Promise((res) => setTimeout(res, GROW_SETTLE_MS));
+  const countBefore = usage.values.length;
+  await echoTurn(r, alphaThread.id, "again alpha");
+  await echoTurn(r, betaThread.id, "again beta");
+  await usage.waitFor((v) => v.length > countBefore, UI_MS);
+  await new Promise((res) => setTimeout(res, REVOKE_REACH_MS));
+  const afterShrink = usage.values.slice(countBefore).map(projectsOf);
+  const withBeta = usage.values.map(projectsOf).filter((ids) => ids.includes(r.beta)).length;
+  expect.soft(afterShrink.filter((ids) => ids.includes(r.beta)), "after the shrink, no summary C gets holds beta").toEqual([]);
+  expect.soft(projectsOf(usage.values.at(-1)), "C's latest summary is alpha's only").not.toContain(r.beta);
+  // Beta was granted for one held moment only: no summary C ever got may hold it.
+  expect.soft(withBeta, "summaries holding beta").toBe(0);
+  evidence(t, { holdMs: GROW_HOLD_MS, shrinkAt, summaries: usage.values.length, afterShrink, summariesWithBeta: withBeta });
 });

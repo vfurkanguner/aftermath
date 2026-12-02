@@ -121,8 +121,16 @@ export interface StartServerOptions {
   readonly testDropAccessTag?: string | undefined;
   /** E2E only: a remote call, registered and past its grant check, waits this long before its handler. */
   readonly testAccessCheckDelayMs?: number | undefined;
+  /** E2E only: while this file exists, the host's end of its pairings fails (remote final wave I1). */
+  readonly testFailEndPairingsFile?: string | undefined;
+  /** E2E only: while this file exists, the client's sign-out unpairing fails (remote final wave I1). */
+  readonly testFailUnpairAllFile?: string | undefined;
+  /** E2E only: a scoped stream's setup for grown grants holds this long (remote final wave I2's ordering proof). */
+  readonly testScopedGrowHoldMs?: number | undefined;
   /** E2E (`AFTERMATH_TEST_CLOCK_OFFSET_FILE`): an offset added to the remote wall clock while the file exists. */
   readonly testClockOffsetFile?: string | undefined;
+  /** E2E only (fake-API tier): a non-owner's turn runs without `strictMcpConfig` (remote final wave I4's proof). */
+  readonly testLooseForceAskMcp?: boolean | undefined;
   /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd?: string | undefined;
   /** E2E only: each LAN device lookup waits this long. */
@@ -351,7 +359,9 @@ export const startServer = (
       Layer.provideMerge(
         agentRegistryLayer(
           opts.scriptedAgentDir,
-          opts.testClaudeApi === undefined ? {} : { testApi: { url: opts.testClaudeApi } },
+          opts.testClaudeApi === undefined
+            ? {}
+            : { testApi: { url: opts.testClaudeApi, ...(opts.testLooseForceAskMcp === true ? { looseForceAskMcp: true } : {}) } },
         ),
       ),
       Layer.provide(Layer.succeedContext(db)),
@@ -523,6 +533,7 @@ export const startServer = (
         // Task 10: a revoke ends registered streams too; the owner hears of each new connection.
         registry: Context.get(access, RemoteAccessRegistry),
         notifyConnected: (deviceName, accountName) => Context.get(notify, Notifier).remoteConnected(deviceName, accountName),
+        testFailEndPairingsFile: opts.testFailEndPairingsFile,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
@@ -547,6 +558,7 @@ export const startServer = (
         now: remoteWallClock(opts.testClockOffsetFile),
         // Task 10: this Mac's sign-out ends its pairings (a signed `/unpair` to each host, then its pins go).
         signOuts: Context.get(auth, AuthService).onSignOut,
+        testFailUnpairAllFile: opts.testFailUnpairAllFile,
         // Fix round 1 (I1): an open host's threads notify on this Mac too.
         onHostActivity: (activity) => Effect.runFork(Context.get(notify, Notifier).remoteThread(activity)),
       }).pipe(Layer.provide(Layer.succeedContext(db))),
@@ -608,7 +620,7 @@ export const startServer = (
           .pipe(Effect.andThen(presence.drop(clientId))),
     }).pipe(
       // Non-owners see filtered answers; the guard classes every call by its caller.
-      Layer.provide(withAccessFilters(AftermathRpcs, handlers, access).pipe(Layer.provide(Layer.succeedContext(db)))),
+      Layer.provide(withAccessFilters(AftermathRpcs, handlers, access, { testGrowHoldMs: opts.testScopedGrowHoldMs }).pipe(Layer.provide(Layer.succeedContext(db)))),
       Layer.provide(
         accessParts.guard.pipe(
           Layer.provide(Layer.succeedContext(devices)),

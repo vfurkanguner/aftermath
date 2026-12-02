@@ -19,6 +19,13 @@
 // - the audit view misses the pairing events or the attributed actions, or either table grows
 //   without bound.
 //
+// Remote final wave I1 (written before the code; how each can fail): a forced failure ending the
+// pairings at the host's sign-out (`AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE`), or unpairing at a
+// client's sign-out (`AFTERMATH_TEST_FAIL_UNPAIR_ALL_FILE`), is only logged: the host's On works at
+// the next sign-in and B and C reconnect unpaired; the client keeps its pin and key and links again
+// (its window works, the host still lists it); the end is never retried at boot or sign-in; or a
+// retry ends a pairing made AFTER the failed sign-out.
+//
 // The rig (per test: most tests end pairings): host A signed in as the owner (fake issuer), remote
 // access on (loopback bind, a per-test service type); B (the owner's own Mac) and C ("Ayşe's
 // MacBook Air", granted alpha only) really paired through `helpers/phase14-pairing`. Raw signed
@@ -36,7 +43,7 @@ import { makeBoardRepo, streamValues } from "./helpers/board";
 import { presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, startFakeIssuer } from "./helpers/fake-oidc";
 import { notifyLog } from "./helpers/notify-sink";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeInstances, type Instance, type InstanceName, launchInstance, p14, relaunchInstance, UI_MS } from "./helpers/phase14";
 import {
   deviceOf,
@@ -108,6 +115,10 @@ const RIG_MS = 300_000;
 const ADVERT_GONE_MS = 2_000;
 /** A live socket's close is awaited at most this long (far past the 1 s budget, so a miss fails fast). */
 const CLOSE_WAIT_MS = 15_000;
+/** Remote final wave I1: the settings rows that mark a sign-out whose pairings have not all ended. */
+const HOST_END_PENDING_KEY = "remote.pairingsEndPending";
+const CLIENT_UNPAIR_PENDING_KEY = "remote.unpairAllPending";
+const COPY_PAIRINGS_NOT_ENDED = "Devices paired before you signed out could not be unpaired yet, so remote access stays off. Try again.";
 
 // ---------------------------------------------------------------- the rig
 
@@ -163,12 +174,12 @@ const launch = (name: InstanceName, type: string, extra: Record<string, string> 
   });
 
 /** A fresh rig: A on, B paired as the owner, C paired as Ayşe with alpha granted. */
-const rig = async (env: { a?: Record<string, string>; b?: Record<string, string> } = {}): Promise<Rig & { type: string }> => {
+const rig = async (env: { a?: Record<string, string>; b?: Record<string, string>; c?: Record<string, string> } = {}): Promise<Rig & { type: string }> => {
   auth = { issuer: await startFakeIssuer(), browser: await captureBrowser() };
   const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
   const a = await launch("A", type, env.a);
   const b = await launch("B", type, { AFTERMATH_TEST_DEVICE_NAME: OWNER_DEVICE, ...env.b });
-  const c = await launch("C", type, { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
+  const c = await launch("C", type, { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE, ...env.c });
   current = { a, b, c } as Rig;
   await signInGoogle(auth, a, "owner");
   await signInGoogle(auth, b, "owner");
@@ -709,5 +720,139 @@ test("client-notifies-host-threads", async () => {
     evidence("client-notifies-host-threads", { b: bLog.map((e) => ({ title: e.title, body: e.body })), c: cLog.map((e) => ({ title: e.title, body: e.body })) });
   } finally {
     rmSync(betaRepo, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------- remote final wave I1
+
+const settingValue = (inst: Instance, key: string): string => String(query(inst, `SELECT value FROM settings WHERE key = ?`, key)[0]?.value ?? "");
+const liveDeviceIds = (inst: Instance): string[] => query(inst, `SELECT id FROM paired_devices WHERE revoked_at IS NULL`).map((x) => String(x.id)).sort();
+
+test("signout-host-end-fails", async () => {
+  test.setTimeout(RIG_MS * 3);
+  const failDir = mkdtempSync(join(tmpdir(), "aftermath-fail-end-"));
+  const failFile = join(failDir, "fail");
+  try {
+    const r = await rig({ a: { AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE: failFile } });
+    const paired = [r.bDevice.deviceId, r.cDevice.deviceId].sort();
+    expect(liveDeviceIds(r.a)).toEqual(paired);
+    const b1 = await live(r, r.bDevice);
+    // 1. The end fails at sign-out: the sockets still close, the pairings are still live, the mark stays.
+    writeFileSync(failFile, "");
+    await signOut(r.a);
+    expect((await b1.closedAt).code).toBe(CLOSE.hostSignedOut);
+    const afterSignOut = liveDeviceIds(r.a);
+    expect(afterSignOut, "the forced failure left the pairings live").toEqual(paired);
+    const mark = settingValue(r.a, HOST_END_PENDING_KEY);
+    expect(mark, "the pending end is recorded").not.toBe("");
+    // Signed back in while the end still fails: On is refused (RPC and the switch), nothing listens.
+    await signInGoogle(auth!, r.a, "owner");
+    const session = await rpcSession(r.a.page);
+    const refused = await session.call("SetRemoteAccess", { on: true });
+    session.close();
+    const refusal = refused.ok ? "on" : `${refused.tag}:${String(refused.error?.reason ?? "")}`;
+    expect.soft(refusal, "On is refused while the pairings have not ended").toBe("RemoteUnavailable:pairings-not-ended");
+    expect.soft(await listening(r.host.port), "nothing listens").toBe(false);
+    expect.soft((await signedGet(r, r.bDevice)).status, "B cannot reconnect").not.toBe(200);
+    const section = await remoteSection(r.a.page);
+    await section.getByTestId("remote-access-switch").click();
+    await expect.soft(section.getByTestId("remote-access-failed")).toHaveText(COPY_PAIRINGS_NOT_ENDED, { timeout: UI_MS });
+    await screenshot(r.a.page, "signout-host-end-fails-refused");
+    await r.a.page.keyboard.press("Escape");
+    expect(liveDeviceIds(r.a), "still live while the end fails").toEqual(paired);
+    // 2. The boot retry: relaunched with the failure gone, the pairings end before anything else.
+    const a2 = await relaunchInstance(r.a, { beforeLaunch: () => rmSync(failFile, { force: true }) });
+    current = { ...current!, a: a2 };
+    await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
+    const reasons = query(a2, `SELECT ended_reason AS reason FROM paired_devices WHERE id IN (?, ?)`, ...paired).map((x) => String(x.reason));
+    expect(reasons).toEqual(["signed-out", "signed-out"]);
+    expect(settingValue(a2, HOST_END_PENDING_KEY), "the mark is cleared").toBe("");
+    const back = await turnOn(a2);
+    expect(back.port).toBe(r.host.port);
+    expect((await signedGet(r, r.bDevice)).status, "B must pair again").toBe(401);
+    expect((await signedGet(r, r.cDevice)).status, "C must pair again").toBe(401);
+    // 3. The sign-in retry: B pairs again; a second sign-out fails; the failure is gone by the next
+    // sign-in, which ends B's pairing before any On. A pairing made later is never ended by a retry.
+    await pair(auth!, a2, r.b, back, "owner", []);
+    const b2 = deviceOf(a2, r.b, back.hostId);
+    writeFileSync(failFile, "");
+    await signOut(a2);
+    expect(liveDeviceIds(a2), "the second forced failure left B's new pairing live").toEqual([b2.deviceId]);
+    rmSync(failFile, { force: true });
+    await signInGoogle(auth!, a2, "owner");
+    await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
+    const again = await turnOn(a2);
+    expect((await signedGet(r, b2)).status, "B's second pairing ended at the sign-in").toBe(401);
+    await pair(auth!, a2, r.b, again, "owner", []);
+    const b3 = deviceOf(a2, r.b, again.hostId);
+    expect(liveDeviceIds(a2), "the new pairing stays").toEqual([b3.deviceId]);
+    expect(await (await live({ ...r, a: a2, host: again }, b3)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+    evidence("signout-host-end-fails", {
+      forcedFailure: { liveAfterSignOut: afterSignOut.length, markSet: mark !== "", onRefusal: refusal },
+      bootRetry: { ended: reasons, markCleared: true },
+      signInRetry: { ended: true, laterPairingKept: true },
+      oldDevicesAfterOn: { b: 401, c: 401, bSecond: 401 },
+    });
+  } finally {
+    rmSync(failDir, { recursive: true, force: true });
+  }
+});
+
+test("signout-client-unpair-fails", async () => {
+  test.setTimeout(RIG_MS * 3);
+  const failDir = mkdtempSync(join(tmpdir(), "aftermath-fail-unpair-"));
+  const failFile = join(failDir, "fail");
+  try {
+    const r = await rig({ c: { AFTERMATH_TEST_FAIL_UNPAIR_ALL_FILE: failFile } });
+    const remote = await openRemoteWindow(r.c, r.host.hostId);
+    // 1. C's unpairing fails at its sign-out: its pin and key are still there, the host was never told.
+    writeFileSync(failFile, "");
+    await signOut(r.c);
+    expect(pairedHostRows(r.c), "the forced failure left C's pin").toHaveLength(1);
+    expect(settingValue(r.c, CLIENT_UNPAIR_PENDING_KEY), "the pending unpairing is recorded").not.toBe("");
+    expect(liveDeviceIds(r.a), "the host still has C's device").toContain(r.cDevice.deviceId);
+    // ...yet nothing of that pairing works on C: its window says removed, no host is listed or linked.
+    await expect.soft(remote.getByTestId("link-overlay")).toHaveAttribute("data-state", "removed", { timeout: UI_MS });
+    const listed = async (inst: Instance) => {
+      const exit = await rawRpc(inst.page, "ListPairedHosts", {});
+      return exit.ok ? (exit.value as unknown[]).length : -1;
+    };
+    expect.soft(await listed(r.c), "C lists no host").toBe(0);
+    const linkExit = await rawRpc(r.c.page, "WatchRemoteLink", { hostId: r.host.hostId });
+    expect.soft(linkExit.ok ? "linked" : linkExit.tag, "C links to no host").toBe("NotFound");
+    // Signed back in while the unpairing still fails: still nothing.
+    await signInGoogle(auth!, r.c, "ayse");
+    expect(pairedHostRows(r.c)).toHaveLength(1);
+    expect.soft(await listed(r.c), "C lists no host after the sign-in").toBe(0);
+    // 2. The boot retry: relaunched with the failure gone, C unpairs (the host hears it) and its pin goes.
+    const c2 = await relaunchInstance(r.c, { beforeLaunch: () => rmSync(failFile, { force: true }) });
+    current = { ...current!, c: c2 };
+    await expect.poll(() => pairedHostRows(c2).length, { timeout: UI_MS }).toBe(0);
+    await expect
+      .poll(() => String(query(r.a, `SELECT ended_reason AS reason FROM paired_devices WHERE id = ?`, r.cDevice.deviceId)[0]?.reason ?? ""), { timeout: UI_MS })
+      .toBe("signed-out");
+    expect(settingValue(c2, CLIENT_UNPAIR_PENDING_KEY), "the mark is cleared").toBe("");
+    expect((await signedGet(r, r.cDevice)).status, "C's old key is refused").toBe(401);
+    // 3. The sign-in retry: C pairs again; a second sign-out fails; the failure is gone by the next
+    // sign-in, which unpairs. Then C must pair again to reconnect.
+    await pair(auth!, r.a, c2, r.host, "ayse", [r.alpha]);
+    const c3 = deviceOf(r.a, c2, r.host.hostId);
+    writeFileSync(failFile, "");
+    await signOut(c2);
+    expect(pairedHostRows(c2), "the second forced failure left C's new pin").toHaveLength(1);
+    rmSync(failFile, { force: true });
+    await signInGoogle(auth!, c2, "ayse");
+    await expect.poll(() => pairedHostRows(c2).length, { timeout: UI_MS }).toBe(0);
+    await expect.poll(async () => (await signedGet(r, c3)).status, { timeout: UI_MS }).toBe(401);
+    await pair(auth!, r.a, c2, r.host, "ayse", [r.alpha]);
+    const c4 = deviceOf(r.a, c2, r.host.hostId);
+    expect(await (await live(r, c4)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+    evidence("signout-client-unpair-fails", {
+      forcedFailure: { pinKept: true, hostStillHasDevice: true, listed: 0, link: linkExit.ok ? "linked" : linkExit.tag },
+      bootRetry: { pinGone: true, hostEnded: "signed-out" },
+      signInRetry: { pinGone: true, oldKey: 401 },
+    });
+  } finally {
+    rmSync(failDir, { recursive: true, force: true });
   }
 });
