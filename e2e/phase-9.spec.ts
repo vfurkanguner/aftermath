@@ -383,7 +383,8 @@ test("accounts-composer-lock", async () => {
   await page.getByTestId("composer-input").fill("echo-options");
   await page.getByTestId("composer-send").click();
   await expect(page.getByTestId("account-chip").first()).toContainText("B", { timeout: UI_MS });
-  await expect(page.getByTestId("account-picker")).toHaveCount(0);
+  // The thread keeps its picker (the owner switches a chat's account from it), showing B.
+  await expect(page.locator('[data-panel-kind="thread"]').getByTestId("account-picker")).toContainText("B", { timeout: UI_MS });
   const [row] = dbAll<{ id: string; accountId: string }>(dataDir, "SELECT id, account_id AS accountId FROM threads ORDER BY created_at DESC LIMIT 1");
   expect(row!.accountId).toBe(b.id);
   await waitTurnEnd(dataDir, row!.id);
@@ -394,9 +395,9 @@ test("accounts-composer-lock", async () => {
   await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: b.id });
   expect(threadRow(dataDir, row!.id).accountId).toBe(b.id);
   await page.getByTestId("new-chat").first().click();
-  await expect(page.getByTestId("account-picker")).toContainText("B", { timeout: UI_MS });
+  await expect(page.locator('[data-panel-kind="draft"]').getByTestId("account-picker")).toContainText("B", { timeout: UI_MS });
   await shot(page, t, "new-default");
-  evidence(t, { pickerListed: [DEFAULT_ACCOUNT_NAME, "B"], defaultedTo: DEFAULT_ACCOUNT_NAME, chosen: "B", echoedConfigDirIsB: true, pickerGoneAfterFirstMessage: true, newDraftDefault: "B", existingThreadKept: true });
+  evidence(t, { pickerListed: [DEFAULT_ACCOUNT_NAME, "B"], defaultedTo: DEFAULT_ACCOUNT_NAME, chosen: "B", echoedConfigDirIsB: true, pickerKeptOnThread: true, newDraftDefault: "B", existingThreadKept: true });
 });
 
 test("accounts-login-required-no-fallback", async () => {

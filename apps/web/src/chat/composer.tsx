@@ -43,6 +43,7 @@ import {
   removeQueued,
   send,
   setMode,
+  setThreadAccount,
   startThread,
   takeQueued,
   takeSendRejection,
@@ -102,57 +103,90 @@ export type ComposerTarget =
       model: string;
       mode: PermissionMode;
       running: boolean;
+      /** The thread's account; absent until the workspace has the thread. */
+      accountId?: string | undefined;
+      /** A card's chat: its account is the card's, so no picker. */
+      cardChat?: boolean;
     };
 
 /** The account picker's "Add account…" row; never an account id (those are UUIDs). */
 const ADD_ACCOUNT_VALUE = "__add-account__";
 
-/** The draft's account `Select`: live accounts of the agent's kind only; gone after the first message. */
+/** The thread's account is gone (removed): the picker says so until another is chosen. */
+const REMOVED_ACCOUNT_VALUE = "__removed-account__";
+const REMOVED_ACCOUNT_LABEL = "Removed account";
+const ACCOUNT_BUSY_HINT = "Stop the running turn to switch accounts";
+
+/**
+ * The composer's account `Select`: live accounts of the agent's kind, each with the login it
+ * shows in Settings, and "Add another account…". A draft picks the account its first message
+ * starts on; a thread moves to the chosen one from its next turn (`SetThreadAccount`).
+ * `current` undefined with `removed`: a thread whose account was removed.
+ */
 function AccountPicker({
   accounts,
   agent,
-  chosen,
+  current,
+  removed = false,
+  disabled = false,
+  disabledHint,
   onChange,
 }: {
   accounts: ReadonlyArray<Account> | null;
   agent: AgentInfo["id"];
-  chosen: string | null;
+  current: Account | undefined;
+  removed?: boolean;
+  disabled?: boolean;
+  disabledHint?: string;
   onChange: (accountId: string) => void;
 }) {
   const ofKind = (accounts ?? []).filter((a) => a.kind === agent);
-  const current = resolveDraftAccount(accounts, agent, chosen);
-  if (current === undefined) return null;
+  if (current === undefined && !removed) return null;
+  const label = current?.name ?? REMOVED_ACCOUNT_LABEL;
   return (
     <Select
-      value={current.id}
+      value={current?.id ?? REMOVED_ACCOUNT_VALUE}
+      disabled={disabled}
       onValueChange={(v) => {
         // Not an account: opens Settings, where accounts are added; the choice stays as it was.
         if (v === ADD_ACCOUNT_VALUE) openSettings();
-        else onChange(v);
+        else if (v !== REMOVED_ACCOUNT_VALUE) onChange(v);
       }}
     >
       <SelectTrigger
         data-testid="account-picker"
         aria-label="Account"
-        title={`Account: ${current.name}`}
+        title={disabled && disabledHint !== undefined ? disabledHint : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}`}
         size="sm"
-        className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS, "gap-1.5")}
+        className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS, "gap-1.5", removed && current === undefined && "text-warn")}
       >
         <UserRoundIcon className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
-        <SelectValue />
+        <SelectValue>{label}</SelectValue>
       </SelectTrigger>
       <SelectContent>
         <SelectGroup>
           <SelectLabel>Account</SelectLabel>
+          {current === undefined ? (
+            <SelectItem value={REMOVED_ACCOUNT_VALUE} disabled>
+              {REMOVED_ACCOUNT_LABEL}
+            </SelectItem>
+          ) : null}
           {ofKind.map((a) => (
-            <SelectItem key={a.id} value={a.id}>
-              {a.name}
+            <SelectItem key={a.id} value={a.id} textValue={a.name}>
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate">{a.name}</span>
+                {a.identity?.email ? (
+                  <span data-testid="account-picker-email" className="truncate text-xs text-text-muted">
+                    {a.identity.email}
+                  </span>
+                ) : null}
+              </span>
             </SelectItem>
           ))}
         </SelectGroup>
         <SelectSeparator />
         <SelectItem value={ADD_ACCOUNT_VALUE} data-testid="account-picker-add">
-          Add account…
+          Add another account…
         </SelectItem>
       </SelectContent>
     </Select>
@@ -395,6 +429,8 @@ export function Composer({
     return { text: unsentText ?? "", restored };
   });
   const accounts = useAccounts();
+  /** A thread's account move in flight: the picker waits for it. */
+  const [switchingAccount, setSwitchingAccount] = useState(false);
   const [text, setText] = useState(initial.text);
   const hasText = text !== "";
   useEffect(() => {
@@ -890,8 +926,22 @@ export function Composer({
                 <AccountPicker
                   accounts={accounts}
                   agent={target.draft.agent}
-                  chosen={target.draft.accountId}
+                  current={resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)}
                   onChange={(accountId) => target.onDraft({ ...target.draft, accountId })}
+                />
+              ) : target.accountId !== undefined && target.cardChat !== true && accounts !== null ? (
+                // A thread's account: switching moves the chat to it from the next turn.
+                <AccountPicker
+                  accounts={accounts}
+                  agent={target.agent}
+                  current={accounts.find((a) => a.id === target.accountId)}
+                  removed={!accounts.some((a) => a.id === target.accountId)}
+                  disabled={target.running || switchingAccount}
+                  disabledHint={ACCOUNT_BUSY_HINT}
+                  onChange={(accountId) => {
+                    setSwitchingAccount(true);
+                    void setThreadAccount(target.threadId, accountId).finally(() => setSwitchingAccount(false));
+                  }}
                 />
               ) : null}
               {target.kind === "draft" && target.projectId !== null ? (

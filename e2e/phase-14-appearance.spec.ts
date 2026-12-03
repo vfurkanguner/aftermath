@@ -13,7 +13,7 @@ import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
  *    body's background follows), and the choice survives a relaunch on the same profile.
  *  - composer-worktree-toggle-reads-on: turning the toggle on under the pointer changes how it
  *    looks (it used to differ from its hover only), and the first send makes a worktree chat.
- *  - composer-account-picker-add: the account picker is labelled and its "Add account…" row
+ *  - composer-account-picker-add: the account picker is labelled and its "Add another account…" row
  *    opens Settings without changing the chosen account.
  *  - composer-model-versions: the model picker lists the pinned versions and the aliases, and a
  *    pinned version reaches the stored thread.
@@ -198,7 +198,7 @@ test("composer-account-picker-add", async () => {
   test.setTimeout(120_000);
   const t = "composer-account-picker-add";
   const { page, draft } = await withDraft();
-  // A second, non-default account: were "Add account…" ever taken as a choice, the draft would
+  // A second, non-default account: were "Add another account…" ever taken as a choice, the draft would
   // fall back to the default account and the picker would stop showing it.
   const chosen = "Second";
   await createAccount(page, chosen, { shareSetup: false });
@@ -213,7 +213,7 @@ test("composer-account-picker-add", async () => {
   await expect(picker).toHaveText(chosen, { timeout: UI_MS });
   await expect(picker).toHaveAttribute("title", `Account: ${chosen}`);
   await picker.click();
-  const add = page.getByRole("option", { name: "Add account…" });
+  const add = page.getByRole("option", { name: "Add another account…" });
   await expect(add).toBeVisible({ timeout: UI_MS });
   await expect(page.getByRole("option", { name: defaultName, exact: true })).toHaveCount(1);
   await screenshot(page, t, "open");

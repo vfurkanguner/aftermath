@@ -1,15 +1,16 @@
 import { ACCOUNT_NAME_MAX, ACCOUNTS_MAX, type Account } from "@aftermath/contracts";
+import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { call } from "@/data/connection";
 import { AccountRow, failureCopy } from "./account-row";
 import { ActionButton, Row, Section, Switch } from "./controls";
 
-const SECTION_NOTE = "Each account is its own login. A chat uses the account it was started with.";
+const SECTION_NOTE = "Each account is its own login. A chat starts on the default account; switch a chat's account from its composer.";
 const MCP_NOTE =
   "MCP servers added with `claude mcp add` at user scope are per account: add them again in each account's terminal, or move them into a plugin or a project .mcp.json.";
 const LOADING_COPY = "Loading accounts…";
 
-/** The "Add Claude account" form: a name, an optional existing config folder and the share switch. */
+/** The "Add another account" form: a name, an optional existing config folder and the share switch. */
 function AddAccount() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -49,7 +50,10 @@ function AddAccount() {
     return (
       <div className="px-4 py-2.5">
         <ActionButton testId="account-add" onClick={() => setOpen(true)}>
-          Add Claude account
+          <span className="flex items-center gap-1.5">
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            Add another account
+          </span>
         </ActionButton>
       </div>
     );

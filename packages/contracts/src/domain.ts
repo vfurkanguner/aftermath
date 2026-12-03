@@ -118,7 +118,7 @@ export const Thread = Schema.Struct({
   model: Schema.String,
   permissionMode: PermissionMode,
   status: ThreadStatus,
-  /** The account the thread runs on, fixed for its life (phase 9). */
+  /** The account the thread runs on (phase 9); the owner may move a non-card chat to another. */
   accountId: Schema.String,
   /** `off` only behind the owner's confirmed "Unsandboxed" toggle (phase 9). */
   sandbox: Schema.Literals(SANDBOX_MODES),

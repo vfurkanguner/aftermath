@@ -122,6 +122,9 @@ export function ChatArea({
                 model: modelId,
                 mode,
                 running,
+                accountId: thread?.accountId,
+                // A card's chat keeps the card's account (the server refuses a move too).
+                cardChat: thread?.worktree?.cardId != null,
               }
         }
       />

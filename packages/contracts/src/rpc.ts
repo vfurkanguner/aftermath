@@ -115,6 +115,18 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /**
+   * Moves the thread to another live account of its agent's kind, from its next turn. Its session
+   * transcript is copied into the new account's config dir so the next turn resumes it; when that
+   * copy is missing, the turn starts a fresh session with a notice (as a pruned session does).
+   * Refused while a turn runs (`ThreadBusy`) and for a card's chat (`AccountInvalid("in-use")`:
+   * the card fixes its account). A remote non-owner may not (`OwnerOnlySetting`).
+   */
+  Rpc.make("SetThreadAccount", {
+    payload: { threadId: Schema.String, accountId: Schema.String },
+    success: Thread,
+    error: Schema.Union([NotFound, ThreadBusy, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
+  }),
+  /**
    * Deletes the thread with its events, attachments, queue, usage and bookmarks. Refused while a
    * turn runs (`ThreadBusy`: stop it first) or while it is an active card's chat
    * (`ThreadOnActiveCard`). Its worktree, if any, is kept on disk: a worktree chat's becomes an

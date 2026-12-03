@@ -95,6 +95,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // The sidebar's pin and delete are the owner's: a remote non-owner may do neither.
       SetThreadPinned: ({ threadId, pinned }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setPinned(threadId, pinned)), dbBoundary("SetThreadPinned")),
+      SetThreadAccount: ({ threadId, accountId }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setAccount(threadId, accountId)), dbBoundary("SetThreadAccount")),
       DeleteThread: ({ threadId }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.deleteThread(threadId)), dbBoundary("DeleteThread")),
       // Owner ruling 2026-12-01 (Task 5b fix round 3): a remote non-owner never puts a thread in a

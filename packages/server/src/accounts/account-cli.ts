@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { claudeExecutablePath } from "@aftermath/agent-claude";
-import type { AccountContext, AccountKind, AccountRecipe } from "@aftermath/contracts";
+import type { AccountContext, AccountIdentity, AccountKind, AccountRecipe } from "@aftermath/contracts";
 import { agentChildHooks } from "../agents/agent-pids.js";
 import type { ServerConfig } from "../config.js";
 import { shellEnv, withoutCredentials } from "../terminal/env.js";
@@ -10,8 +10,8 @@ import type { AccountCommand } from "../terminal/terminal-service.js";
 
 /*
  * The agent CLI's auth actions for one account (spec §10.6 ruling 11): `login` and `logout` run in
- * an account terminal, `status` runs here and only its exit code is kept. The CLI's output is
- * never read: `status` runs with every stdio stream ignored.
+ * an account terminal, `status` runs here: its exit code says logged in or not, and its JSON
+ * stdout says who (`AccountIdentity`, memory only). Its stderr is never read.
  *
  * The owner's real profile is never touched by a test (Review Focus 5): whenever a test switch is
  * set (dev profile only; a packaged config has none), the real CLI is never run, for any account.
@@ -100,35 +100,83 @@ export const authCommand = (
   return { file, args, env: { ...withoutCredentials(shellEnv(process.env)), ...recipe.env(account) } };
 };
 
+/** `auth status`'s JSON output (the CLI's default today, asked for explicitly). */
+const JSON_FLAG = "--json";
+/** `auth status` prints a small JSON object; more than this is not it and is not parsed. */
+const AUTH_STATUS_MAX_BYTES = 64 * 1024;
+
+/** A non-empty string field of the status JSON, else `null`. */
+const field = (json: Record<string, unknown>, key: string): string | null => {
+  const value = json[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+};
+
 /**
- * Runs `auth status` and keeps only whether it exited 0. Recorded in `<dataDir>/agent-pids` while
- * it runs (the agent children's record), so a hard-killed server's next boot sweeps it. A spawn
- * failure, a non-zero exit, a signal or the timeout all read as not logged in.
+ * The login `auth status`'s JSON names (`email`, `orgName`, `subscriptionType`, `authMethod`);
+ * `null` when the output is not that JSON or reports no login. Exported for tests.
  */
-export const runAuthStatus = (command: AccountCommand): Promise<boolean> =>
+export const parseAuthIdentity = (stdout: string): AccountIdentity | null => {
+  let json: unknown;
+  try {
+    json = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return null;
+  const record = json as Record<string, unknown>;
+  if (record.loggedIn !== true) return null;
+  return {
+    email: field(record, "email"),
+    orgName: field(record, "orgName"),
+    plan: field(record, "subscriptionType"),
+    authMethod: field(record, "authMethod"),
+  };
+};
+
+export interface AuthStatus {
+  readonly ok: boolean;
+  /** Who it is logged in as (`--json` output); `null` when not logged in or not reported. */
+  readonly identity: AccountIdentity | null;
+}
+
+/**
+ * Runs `auth status --json`: logged in when it exits 0, and the identity from its JSON (memory
+ * only; stderr is never read). Recorded in `<dataDir>/agent-pids` while it runs (the agent
+ * children's record), so a hard-killed server's next boot sweeps it. A spawn failure, a non-zero
+ * exit, a signal or the timeout all read as not logged in.
+ */
+export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
   new Promise((resolve) => {
     let settled = false;
-    const done = (ok: boolean): void => {
+    const done = (status: AuthStatus): void => {
       if (settled) return;
       settled = true;
-      resolve(ok);
+      resolve(status);
     };
+    const out: Buffer[] = [];
+    let outBytes = 0;
     try {
-      const child = spawn(command.file, [...command.args], {
+      const child = spawn(command.file, [...command.args, JSON_FLAG], {
         cwd: homedir(),
         env: command.env,
-        stdio: ["ignore", "ignore", "ignore"],
+        stdio: ["ignore", "pipe", "ignore"],
         timeout: AUTH_STATUS_TIMEOUT_MS,
         killSignal: KILL_SIGNAL,
       });
       const pid = child.pid;
       if (pid !== undefined) agentChildHooks.onChildSpawned(pid);
-      child.once("error", () => done(false));
-      child.once("exit", (code) => {
+      child.stdout?.on("data", (chunk: Buffer) => {
+        outBytes += chunk.length;
+        if (outBytes <= AUTH_STATUS_MAX_BYTES) out.push(chunk);
+      });
+      child.once("error", () => done({ ok: false, identity: null }));
+      child.once("close", (code) => {
         if (pid !== undefined) agentChildHooks.onChildExited(pid);
-        done(code === EXIT_OK);
+        const ok = code === EXIT_OK;
+        const identity = ok && outBytes <= AUTH_STATUS_MAX_BYTES ? parseAuthIdentity(Buffer.concat(out).toString("utf8")) : null;
+        done({ ok, identity });
       });
     } catch {
-      done(false);
+      done({ ok: false, identity: null });
     }
   });

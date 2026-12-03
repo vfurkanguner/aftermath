@@ -14,7 +14,9 @@ import {
 /*
  * Agent accounts (phase 9, spec §10.6 rulings 10-14). Browser-safe: Schema and RPC definitions
  * only. An account is `{ kind, name, config dir }`: Aftermath never stores a token, an email or
- * a Keychain item name, and never reads anything inside a config dir.
+ * a Keychain item name, and never reads anything inside a config dir (moving a chat to another
+ * account copies its session transcript between config dirs, unread). The login's identity
+ * (`AccountIdentity`) is shown from the CLI's `auth status` output, kept in memory only.
  */
 
 /** Equals `AgentId`'s literals; Codex adds `"codex"` to both. */
@@ -85,6 +87,21 @@ export const AccountMcpShare = Schema.Struct({
 });
 export type AccountMcpShare = typeof AccountMcpShare.Type;
 
+/**
+ * Who an account is logged in as, read from the CLI's `auth status` JSON at the last check. Memory
+ * only on the server (never stored, never logged; the owner asked to see it, 2026-12-03) and host-only (`WatchAccounts` never reaches a
+ * remote Mac). Each field is `null` when the CLI did not report it (an API-key login has no email).
+ */
+export const AccountIdentity = Schema.Struct({
+  email: Schema.NullOr(Schema.String),
+  orgName: Schema.NullOr(Schema.String),
+  /** The subscription, e.g. `max` or `pro`. */
+  plan: Schema.NullOr(Schema.String),
+  /** How it is logged in, e.g. `claude.ai` or `api_key`. */
+  authMethod: Schema.NullOr(Schema.String),
+});
+export type AccountIdentity = typeof AccountIdentity.Type;
+
 export const Account = Schema.Struct({
   id: Schema.String,
   kind: AccountKind,
@@ -105,6 +122,8 @@ export const Account = Schema.Struct({
    * first turn resolved them (the last state is kept in memory, never stored).
    */
   mcpShare: Schema.NullOr(AccountMcpShare),
+  /** The login the last check saw; `null` before a check, or when it was not logged in. */
+  identity: Schema.NullOr(AccountIdentity),
   isDefault: Schema.Boolean,
   createdAt: Schema.String,
 });

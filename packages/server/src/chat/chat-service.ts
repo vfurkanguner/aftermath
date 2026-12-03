@@ -6,7 +6,7 @@ import { performance } from "node:perf_hooks";
 import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
   type AccountContext,
-  type AccountInvalid,
+  AccountInvalid,
   type AccountNotFound,
   type AgentError,
   type AttachmentRejected,
@@ -80,6 +80,7 @@ import {
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
+import { copySessionTranscript } from "./session-move.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
@@ -350,6 +351,14 @@ export interface ChatServiceShape {
   /** Pins the thread to the top of its project's list, or unpins it. */
   readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
   /**
+   * Moves an idle non-card thread to another live account of its kind, copying its session
+   * transcript into that account's config dir (`session-move.ts`).
+   */
+  readonly setAccount: (
+    threadId: string,
+    accountId: string,
+  ) => Effect.Effect<Thread, NotFound | ThreadBusy | AccountNotFound | AccountInvalid>;
+  /**
    * Deletes an idle thread (`ThreadBusy` while a turn runs) that is no active card's chat
    * (`ThreadOnActiveCard`). A send that starts while it is being deleted fails `ThreadBusy`.
    */
@@ -510,8 +519,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
-    /** Threads `deleteThread` is removing: a send claiming one fails `ThreadBusy`, as a running one. */
-    const deleting = new Set<string>();
+    /** Threads a delete or an account move holds: a send claiming one fails `ThreadBusy`, as a running one. */
+    const held = new Set<string>();
     const turnToolsProviders: TurnToolsProvider[] = [];
     /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
     const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
@@ -1246,7 +1255,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || deleting.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
+          if (turns.has(threadId) || held.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
           turns.set(threadId, turn);
           return Effect.void;
         });
@@ -1415,15 +1424,50 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    const setAccount: ChatServiceShape["setAccount"] = (threadId, accountId) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        if (thread.accountId === accountId) return yield* threadView(threadId);
+        if (yield* Threads.isCardThread(threadId).pipe(withDb)) {
+          return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
+        }
+        // A live account of the thread's own kind, or AccountNotFound / AccountInvalid.
+        const next = yield* accountFor(thread.agent, accountId);
+        const target = yield* accounts.contextFor(next);
+        // Held like a delete: no turn may start on the old account while the transcript moves.
+        yield* Effect.suspend(() => {
+          if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
+            return Effect.fail(new ThreadBusy({ threadId }));
+          }
+          held.add(threadId);
+          return Effect.void;
+        });
+        yield* Effect.gen(function* () {
+          // Re-read under the hold: a turn that ended just before may have stored a new session.
+          const current = yield* getThread(threadId);
+          const sessionId = current.agentSessionId;
+          if (sessionId !== null) {
+            const source = yield* accounts.contextFor(current.accountId).pipe(Effect.option);
+            const copied = Option.isSome(source)
+              ? yield* Effect.promise(() => copySessionTranscript(source.value.configDir, target.configDir, sessionId))
+              : false;
+            yield* log(`thread account moved; session transcript ${copied ? "copied" : "not copied (next turn starts fresh)"}`);
+          }
+          yield* Threads.setAccount(threadId, next).pipe(withDb);
+        }).pipe(Effect.ensuring(Effect.sync(() => held.delete(threadId))));
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
     const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
         // Check-and-claim in one synchronous step, as a send claims its turn: neither can slip past.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || deleting.has(threadId) || hub.status(threadId) !== "idle") {
+          if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
             return Effect.fail(new ThreadBusy({ threadId }));
           }
-          deleting.add(threadId);
+          held.add(threadId);
           return Effect.void;
         });
         // The card check runs under the claim: a board run starting meanwhile fails ThreadBusy
@@ -1432,7 +1476,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
           if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
           yield* Threads.remove(threadId).pipe(withDb);
-        }).pipe(Effect.ensuring(Effect.sync(() => deleting.delete(threadId))));
+        }).pipe(Effect.ensuring(Effect.sync(() => held.delete(threadId))));
         turnSandboxes.delete(threadId);
         yield* hub.workspaceChanged;
       });
@@ -1484,6 +1528,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       createThread,
       renameThread,
       setPinned,
+      setAccount,
       deleteThread,
       setPermissionMode,
       setSandbox,

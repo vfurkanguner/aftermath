@@ -12,6 +12,7 @@ import {
   AccountInvalid,
   type AccountKind,
   type AccountLink,
+  type AccountIdentity,
   type AccountMcpShare,
   AccountNotFound,
   type AccountStatus,
@@ -206,6 +207,8 @@ export const accountServiceLayer = (
        * resolved it: memory only, never stored; counts and a reason tag, never a value.
        */
       const mcpShares = new Map<string, AccountMcpShare>();
+      /** Each account's login as its last check read it (`auth status`): memory only, never stored. */
+      const identities = new Map<string, AccountIdentity>();
 
       const isLive = (row: AccountRow | undefined): row is AccountRow => row !== undefined && row.removedAt === null;
 
@@ -232,6 +235,8 @@ export const accountServiceLayer = (
         credentialWarning: row.credentialWarning,
         links: links.get(row.id) ?? [],
         mcpShare: row.configDir === null ? null : (mcpShares.get(row.id) ?? null),
+        // A login the last check saw, while the account still reads as logged in.
+        identity: row.status === "ok" ? (identities.get(row.id) ?? null) : null,
         isDefault: defaultIdOf(row.kind) === row.id,
         createdAt: row.createdAt,
       });
@@ -509,6 +514,7 @@ export const accountServiceLayer = (
             rows.set(id, { ...row, removedAt: at });
             links.delete(id);
             mcpShares.delete(id);
+            identities.delete(id);
             log("removed (dir kept)");
             yield* changed(id);
           }),
@@ -558,8 +564,16 @@ export const accountServiceLayer = (
             return toAccount(row);
           }
           // Outside the write lock: the check may take up to its timeout.
-          const ok = yield* Effect.promise(() => runAuthStatus(command));
+          const { ok, identity } = yield* Effect.promise(() => runAuthStatus(command));
+          const known = identities.get(id) ?? null;
+          if (identity === null) identities.delete(id);
+          else identities.set(id, identity);
+          const before = rows.get(id);
           yield* writeStatus(id, ok ? "ok" : "needs-login", undefined);
+          // `writeStatus` publishes only a status change; a new identity alone needs its own frame.
+          if (rows.get(id) === before && JSON.stringify(known) !== JSON.stringify(identity)) {
+            yield* PubSub.publish(hub, liveList());
+          }
           return yield* get(id);
         });
 

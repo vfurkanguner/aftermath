@@ -226,6 +226,24 @@ export const setPinned = (id: string, pinned: boolean) =>
       : sql`UPDATE threads SET pinned_at = NULL WHERE id = ${id}`,
   );
 
+/**
+ * Moves the thread to another account. Does not bump `updated_at`. The session id stays: the
+ * caller has copied its transcript into the new account's config dir (or the next turn's resume
+ * misses and starts fresh).
+ */
+export const setAccount = (id: string, accountId: string) =>
+  update((sql) => sql`UPDATE threads SET account_id = ${accountId} WHERE id = ${id}`);
+
+/** Whether the thread is any card's chat (its implement thread, or a review run's). */
+export const isCardThread = (id: string) =>
+  query(
+    `SELECT 1 AS hit FROM cards WHERE thread_id = ? UNION SELECT 1 FROM card_runs WHERE thread_id = ? LIMIT 1`,
+    [id, id],
+  ).pipe(
+    Effect.map((rows) => rows.length > 0),
+    Effect.orDie,
+  );
+
 /** The board columns whose card still runs on its chat (`DeleteThread` refuses those). */
 const ACTIVE_CARD_COLUMNS = "('in_progress','review','test')";
 

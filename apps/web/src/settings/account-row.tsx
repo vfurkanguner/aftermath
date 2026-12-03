@@ -1,12 +1,13 @@
 import type {
   Account,
+  AccountIdentity,
   AccountInvalidReason,
   AccountMcpShare,
   AccountStatus,
   LinkState,
   McpShareReason,
 } from "@aftermath/contracts";
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { type CallResult, call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { cn } from "@/lib/utils";
@@ -81,6 +82,42 @@ export const failureCopy = (error: unknown): string => {
   return FAILED_COPY;
 };
 
+/** `max` → `Max`; the CLI's plan names are lower-case words. */
+const planLabel = (plan: string): string => `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan`;
+const AUTH_METHOD_LABEL: Readonly<Record<string, string>> = {
+  "claude.ai": "Claude account",
+  api_key: "API key",
+  console: "Console account",
+};
+
+/** Who the account is logged in as: email, then organization, plan and login kind. */
+function AccountIdentityLine({ accountId, identity }: { accountId: string; identity: AccountIdentity }) {
+  const details = [
+    identity.orgName,
+    identity.plan === null ? null : planLabel(identity.plan),
+    identity.authMethod === null ? null : (AUTH_METHOD_LABEL[identity.authMethod] ?? identity.authMethod),
+  ].filter((d): d is string => d !== null);
+  const initial = (identity.email ?? identity.orgName ?? "?").charAt(0).toUpperCase();
+  return (
+    <div data-testid={`account-identity-${accountId}`} className="flex items-center gap-2.5 pl-7">
+      <span
+        aria-hidden="true"
+        className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-2 text-xs font-medium text-text"
+      >
+        {initial}
+      </span>
+      <div className="flex min-w-0 flex-col">
+        <span data-testid={`account-email-${accountId}`} className="truncate text-[13px] text-text">
+          {identity.email ?? "Logged in (no email reported)"}
+        </span>
+        {details.length > 0 ? (
+          <span className="truncate text-xs text-text-muted">{details.join(" · ")}</span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 type Mode = "view" | "rename" | "confirm-remove";
 
 /** One account: name, kind, status, default, setup links and its actions. */
@@ -114,6 +151,16 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
     if (!ok) setMode("view");
   };
   const busy = pending !== null;
+
+  // A logged-in account whose login this server has not read yet (it keeps it in memory only, so
+  // after a restart): read it once, as Check would. Never for an account that needs a login.
+  const autoChecked = useRef(false);
+  useEffect(() => {
+    if (autoChecked.current || account.status !== "ok" || account.identity !== null) return;
+    autoChecked.current = true;
+    void run("check", () => call((c) => c.CheckAccountLogin({ accountId: account.id })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mounted row
+  }, [account.status, account.identity, account.id]);
 
   return (
     <div
@@ -165,6 +212,14 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           </span>
         </div>
       </div>
+
+      {account.identity !== null ? (
+        <AccountIdentityLine accountId={account.id} identity={account.identity} />
+      ) : account.status === "ok" ? (
+        <div className="pl-7 text-xs text-text-muted">
+          {pending === "check" ? "Reading the login…" : "Press Check to see who is logged in."}
+        </div>
+      ) : null}
 
       {account.credentialWarning ? (
         <div data-testid={`account-warning-${account.id}`} className="text-xs text-warn">

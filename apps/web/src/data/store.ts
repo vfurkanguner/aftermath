@@ -444,6 +444,26 @@ export const rename = async (threadId: string, title: string): Promise<RenameRes
   return "error";
 };
 
+const ACCOUNT_MOVE_REFUSED: Readonly<Record<string, string>> = {
+  ThreadBusy: "Stop the running turn first, then switch the account.",
+  AccountInvalid: "This chat cannot move to that account (a card's chat keeps the card's account).",
+  AccountNotFound: "That account is gone. Pick another one.",
+};
+
+/**
+ * Moves the thread to another account from its next turn. The composer reads the stored account
+ * back from the workspace stream; a refusal is shown in the sidebar's error line.
+ */
+export const setThreadAccount = async (threadId: string, accountId: string): Promise<boolean> => {
+  set({ error: null });
+  const r = await call((c) => c.SetThreadAccount({ threadId, accountId }));
+  if (r.ok) return true;
+  const copy = ACCOUNT_MOVE_REFUSED[tagOf(r.error)];
+  if (copy !== undefined) set({ error: copy });
+  else fail("Could not switch the account", r.error);
+  return false;
+};
+
 /** Pins the thread to the top of its project in the sidebar, or unpins it. */
 export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {
   set({ error: null });
