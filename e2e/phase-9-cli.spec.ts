@@ -687,6 +687,8 @@ test("cli-subagent-gated-call-background", async () => {
   test.setTimeout(TEST_MS);
   const t = "cli-subagent-gated-call-background";
   const { e, thread, evidence: ev } = await probeSubagentGate(t, true);
+  // The subagent's Write ask was raised: without it the checks below pass vacuously.
+  expect(ev.askArrived, "the subagent's Write ask was stored").toBe(true);
   // The turn ends within CLI_TURN_MS, whatever the end type.
   expect(ev.endType, "the turn ended").not.toBeNull();
   // After turn-ended no approval-request lacks an approval-resolved.

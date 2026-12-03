@@ -481,12 +481,16 @@ test("auto-temp-write-no-prompt", async () => {
   const { page } = await chatWithProject();
   // Auto-mode approvals: the OS temp dirs are writable roots, so Auto writes there unasked.
   await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+  // A file left by an earlier run must not satisfy the check below.
+  rmSync(ABSOLUTE_OUTSIDE, { force: true });
   await send(page, "write-absolute");
   await expect(assistant(page)).toContainText("Finished.", { timeout: UI_TIMEOUT_MS });
   await completed(page);
   await expect(page.getByTestId("approval-card")).toHaveCount(0);
   const row = page.getByTestId("tool-row");
   await expect(row).toHaveAttribute("data-state", "done");
+  // The write really happened, with no prompt.
+  expect(existsSync(ABSOLUTE_OUTSIDE)).toBe(true);
   await screenshot(page, "auto-temp-write-no-prompt", "done");
   evidence("auto-temp-write-no-prompt", { fixturePath: ABSOLUTE_OUTSIDE, approvalCards: 0, toolState: "done" });
 });

@@ -434,45 +434,49 @@ test("composer-focus-ring", async () => {
   const rootVar = (name: string): Promise<string> =>
     page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
   const shadowOf = (loc: Locator): Promise<string> => loc.evaluate((el) => getComputedStyle(el).boxShadow);
-  for (const id of THEME_IDS) {
-    await setTheme(page, id);
-    await page.getByTestId("composer-input").blur();
-    // Resting: hairline border, no ring, no shadow.
-    expect(await form.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
-    await expect.poll(() => shadowOf(form)).toBe("none");
-    expect(await shadowOf(group)).toBe("none");
-    await expect
-      .poll(async () => {
-        const [rest, themeBorder] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--border")]);
-        return JSON.stringify(rest) === JSON.stringify(themeBorder);
-      })
-      .toBe(true);
-    await screenshot(page, "composer-focus-ring", `${id}-resting`);
-    await page.getByTestId("composer-input").focus();
-    // Focused: the shared InputGroup ring is gone, the frame lifts, the border passes 3:1 on --bg.
-    expect(await shadowOf(group)).toBe("none");
-    await expect.poll(() => shadowOf(form)).not.toBe("none");
-    await expect
-      .poll(async () => {
-        const [border, bg] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--bg")]);
-        return contrast(border!, bg!);
-      })
-      .toBeGreaterThanOrEqual(3);
-    await screenshot(page, "composer-focus-ring", `${id}-focused`);
+  try {
+    for (const id of THEME_IDS) {
+      await setTheme(page, id);
+      await page.getByTestId("composer-input").blur();
+      // Resting: hairline border, no ring, no shadow.
+      expect(await form.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
+      await expect.poll(() => shadowOf(form)).toBe("none");
+      expect(await shadowOf(group)).toBe("none");
+      await expect
+        .poll(async () => {
+          const [rest, themeBorder] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--border")]);
+          return JSON.stringify(rest) === JSON.stringify(themeBorder);
+        })
+        .toBe(true);
+      await screenshot(page, "composer-focus-ring", `${id}-resting`);
+      await page.getByTestId("composer-input").focus();
+      // Focused: the shared InputGroup ring is gone, the frame lifts, the border passes 3:1 on --bg.
+      expect(await shadowOf(group)).toBe("none");
+      await expect.poll(() => shadowOf(form)).not.toBe("none");
+      await expect
+        .poll(async () => {
+          const [border, bg] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--bg")]);
+          return contrast(border!, bg!);
+        })
+        .toBeGreaterThanOrEqual(3);
+      await screenshot(page, "composer-focus-ring", `${id}-focused`);
+    }
+    const transition = (): Promise<{ duration: string; property: string }> =>
+      form.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { duration: cs.transitionDuration, property: cs.transitionProperty };
+      });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect((await transition()).duration).toBe("0s");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const motion = await transition();
+    expect(motion.duration).not.toBe("0s");
+    expect(motion.property).toContain("border-color");
+    expect(motion.property).toContain("box-shadow");
+  } finally {
+    await setTheme(page, "graphite");
+    await page.emulateMedia({ reducedMotion: null });
   }
-  const transition = (): Promise<{ duration: string; property: string }> =>
-    form.evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return { duration: cs.transitionDuration, property: cs.transitionProperty };
-    });
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  expect((await transition()).duration).toBe("0s");
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  const motion = await transition();
-  expect(motion.duration).not.toBe("0s");
-  expect(motion.property).toContain("border-color");
-  expect(motion.property).toContain("box-shadow");
-  await setTheme(page, "graphite");
 });
 
 const tagsOf = (scope: Locator): Promise<string[]> =>
@@ -553,6 +557,8 @@ const boxesMatch = (page: Page): Promise<string[]> =>
     for (const p of props) if (ca[p] !== cb[p]) diffs.push(`${p}: ${ca[p]} vs ${cb[p]}`);
     return diffs;
   });
+const kindsOf = (scope: Locator): Promise<(string | null)[]> =>
+  scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind")));
 const highlightMarks = (page: Page): Locator => page.getByTestId("composer-tag-mark");
 
 test("attachment-tags", async () => {
@@ -570,8 +576,6 @@ test("attachment-tags", async () => {
   expect(await chipTags(page)).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
   expect(await tagsOf(page.getByTestId("attachment-tray"))).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
   await screenshot(page, "attachment-tags", "tagged");
-  const kindsOf = (scope: Locator) =>
-    scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind")));
   expect(await kindsOf(page.getByTestId("attachment-tray"))).toEqual(["image", "image", "file"]);
   // The input tints each tag behind its text, exactly under it, in its chip's colour.
   const highlight = page.getByTestId("composer-tag-highlight");
@@ -651,31 +655,34 @@ test("attachment-tags", async () => {
 
   // A narrow panel rewraps the text; the tints rewrap with it (a tag may break at its space).
   const composer = page.getByTestId("composer");
-  await composer.evaluate((el) => {
-    el.style.width = "320px";
-  });
-  // Rewrapping keeps the old scrollTop; back to the bottom so `[Image #4]` is in view.
-  await input.evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
-  await expect
-    .poll(async () => {
-      const [inputTop, mirrorTop] = await scrollTops();
-      return inputTop! > 0 && inputTop === mirrorTop;
-    })
-    .toBe(true);
-  await expect.poll(() => boxesMatch(page)).toEqual([]);
-  await expect
-    .poll(async () => {
-      const probes = await probeMarks(page);
-      return probes.length > 0 && misaligned(probes).length === 0;
-    })
-    .toBe(true);
-  expect(misaligned(await probeMarks(page))).toEqual([]);
-  await screenshot(page, "attachment-tags", "narrow");
-  await composer.evaluate((el) => {
-    el.style.removeProperty("width");
-  });
+  try {
+    await composer.evaluate((el) => {
+      el.style.width = "320px";
+    });
+    // Rewrapping keeps the old scrollTop; back to the bottom so `[Image #4]` is in view.
+    await input.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect
+      .poll(async () => {
+        const [inputTop, mirrorTop] = await scrollTops();
+        return inputTop! > 0 && inputTop === mirrorTop;
+      })
+      .toBe(true);
+    await expect.poll(() => boxesMatch(page)).toEqual([]);
+    await expect
+      .poll(async () => {
+        const probes = await probeMarks(page);
+        return probes.length > 0 && misaligned(probes).length === 0;
+      })
+      .toBe(true);
+    expect(misaligned(await probeMarks(page))).toEqual([]);
+    await screenshot(page, "attachment-tags", "narrow");
+  } finally {
+    await composer.evaluate((el) => {
+      el.style.removeProperty("width");
+    });
+  }
 
   // Deleting a tag's text keeps the attachment.
   await input.fill("echo compare [Image #4] with [Image #2]");
@@ -737,9 +744,7 @@ test("attachment-mention-menu", async () => {
   await expect(options.first()).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveAttribute("aria-activedescendant", (await options.first().getAttribute("id"))!);
   await screenshot(page, "attachment-mention-menu", "open");
-  expect(
-    await menu.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind"))),
-  ).toEqual(["image", "image"]);
+  expect(await kindsOf(menu)).toEqual(["image", "image"]);
   await page.keyboard.press("ArrowDown");
   await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
   // Enter picks the row; it never sends the message.
