@@ -146,3 +146,13 @@ export const treeKeyAction = (
       return null;
   }
 };
+
+/** "2 card chats, 1 running, 1 needs you": what a collapsed parent's count and lamp show. */
+export function childSummary(statuses: readonly ChildStatus[]): string {
+  const running = statuses.filter((s) => CHILD_LAMP[s] === "running").length;
+  const waiting = statuses.filter((s) => s === "needs-approval").length;
+  const parts = [`${statuses.length} card ${statuses.length === 1 ? "chat" : "chats"}`];
+  if (running > 0) parts.push(`${running} running`);
+  if (waiting > 0) parts.push(`${waiting} needs you`);
+  return parts.join(", ");
+}

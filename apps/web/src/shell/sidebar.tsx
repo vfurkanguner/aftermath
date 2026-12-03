@@ -62,6 +62,7 @@ import {
   CHILD_STATUS_LABEL,
   childDeletable,
   childStatus,
+  childSummary,
   defaultExpanded,
   type SidebarNode,
   type TreeKey,
@@ -208,6 +209,8 @@ interface ParentProps {
   readonly groupId: string;
   /** Shown beside the count while collapsed: a child that runs or waits for approval. */
   readonly collapsedLamp: RunLampState | null;
+  /** The collapsed summary as text for screen readers, e.g. "2 card chats, 1 running". */
+  readonly summary: string;
 }
 
 /** The focus ring shared by tree rows: inset, so the list's clipping edge never cuts it. */
@@ -287,6 +290,7 @@ function ThreadRow({
       aria-expanded={parent === undefined ? undefined : parent.expanded}
       // The children's group is a sibling in the DOM (a button cannot hold it): owned here.
       aria-owns={parent?.groupId}
+      aria-describedby={parent !== undefined && !parent.expanded ? `${parent.groupId}-summary` : undefined}
       tabIndex={tree.tabIndex}
       onKeyDown={tree.onKeyDown}
       onFocus={tree.onFocus}
@@ -342,6 +346,9 @@ function ThreadRow({
               )}
             />
           </button>
+          <span id={`${parent.groupId}-summary`} className="sr-only">
+            {parent.summary}
+          </span>
           {/* Left of the pin and menu slot, so pinning or hovering never moves it. */}
           <span
             aria-hidden="true"
@@ -442,11 +449,15 @@ function ChildRow({
   active,
   open,
   tree,
+  posInSet,
+  setSize,
 }: {
   thread: Thread;
   active: boolean;
   open: boolean;
   tree: TreeItemProps;
+  posInSet: number;
+  setSize: number;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -471,6 +482,8 @@ function ChildRow({
         data-open={open ? "true" : "false"}
         role="treeitem"
         aria-level={2}
+        aria-posinset={posInSet}
+        aria-setsize={setSize}
         title={CHILD_STATUS_LABEL[status]}
         tabIndex={tree.tabIndex}
         onKeyDown={tree.onKeyDown}
@@ -608,7 +621,15 @@ function ThreadTree({
               tree={treeItem(thread.id)}
               {...(children.length === 0
                 ? {}
-                : { parent: { childCount: children.length, expanded, groupId, collapsedLamp } })}
+                : {
+                    parent: {
+                      childCount: children.length,
+                      expanded,
+                      groupId,
+                      collapsedLamp,
+                      summary: childSummary(statuses),
+                    },
+                  })}
             />
             {children.length === 0 ? null : (
               // The app's collapsible pattern (`.am-collapse`): grows open (instant under reduced
@@ -621,8 +642,10 @@ function ThreadTree({
                 className="am-collapse"
               >
                 <div className="am-collapse-inner flex flex-col">
-                  {children.map((child) => (
+                  {children.map((child, i) => (
                     <ChildRow
+                      posInSet={i + 1}
+                      setSize={children.length}
                       key={child.id}
                       thread={child}
                       active={activeThreadId === child.id}

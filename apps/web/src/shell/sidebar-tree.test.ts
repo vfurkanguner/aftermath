@@ -6,6 +6,7 @@ import {
   CHILD_STATUS_LABEL,
   childDeletable,
   childStatus,
+  childSummary,
   defaultExpanded,
   treeKeyAction,
   type VisibleItem,
@@ -145,5 +146,13 @@ describe("treeKeyAction", () => {
   ];
   test.each(rows)("%s", (_n, id, key, want) => {
     expect(treeKeyAction(items, id, key as never)).toEqual(want);
+  });
+});
+
+describe("childSummary", () => {
+  test("counts the chats, running ones and ones needing you", () => {
+    expect(childSummary(["waiting"])).toBe("1 card chat");
+    expect(childSummary(["running", "testing", "waiting"])).toBe("3 card chats, 2 running");
+    expect(childSummary(["needs-approval", "running"])).toBe("2 card chats, 1 running, 1 needs you");
   });
 });
