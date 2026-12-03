@@ -1031,7 +1031,7 @@ export function Composer({
         <PromptInput
           maxFiles={0}
           onSubmit={() => void submit()}
-          className="am-composer-frame rounded-2xl border border-border bg-surface [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
+          className="am-composer-frame isolate rounded-2xl border border-border bg-surface [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
           {tray.items.length > 0 || tray.trayError !== null ? (
             <PromptInputHeader className="p-0">

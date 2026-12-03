@@ -15,7 +15,13 @@ export const tagLabelOf = (kind: "image" | "video" | null): TagLabel => (kind ==
 /** What a tag chip is coloured by: an image tag or any other file's. */
 export type TagKind = "image" | "file";
 
-export const tagKindOf = (tag: string): TagKind => (tag.startsWith("[Image ") ? "image" : "file");
+const KIND_OF_LABEL: Readonly<Record<TagLabel, TagKind>> = { Image: "image", File: "file" };
+
+/** Read from the tag's label through `TAG_PATTERN`, so renaming a label cannot silently turn a kind into "file". */
+export const tagKindOf = (tag: string): TagKind => {
+  const label = new RegExp(TAG_PATTERN.source).exec(tag)?.[1];
+  return label === undefined ? "file" : KIND_OF_LABEL[label as TagLabel];
+};
 
 export const formatTag = (label: TagLabel, n: number): string => `[${label} #${n}]`;
 

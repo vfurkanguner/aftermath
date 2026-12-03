@@ -43,3 +43,10 @@
     transform: translateY(6px) scale(0.92);
   }
 }
+
+/* Forced colors repaint the mirror's transparent text, so it would draw over the real text. */
+@media (forced-colors: active) {
+  [data-testid="composer-tag-highlight"] {
+    display: none;
+  }
+}

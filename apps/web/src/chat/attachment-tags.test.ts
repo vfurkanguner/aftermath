@@ -1,12 +1,14 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
   compactTags,
+  formatTag,
   mirrorSegments,
   onlyTags,
   removeTag,
   renameTags,
   splitTags,
   tagKindOf,
+  tagLabelOf,
   type TagLabel,
 } from "./attachment-tags";
 
@@ -175,6 +177,12 @@ describe("tagKindOf", () => {
     { tag: "[File #12]", kind: "file" },
   ])("$tag is $kind", ({ tag, kind }) => {
     expect(tagKindOf(tag)).toBe(kind);
+  });
+
+  test("a formatted tag of each label maps to that label's kind, and a non-tag is a file", () => {
+    expect(tagKindOf(formatTag(tagLabelOf("image"), 3))).toBe("image");
+    expect(tagKindOf(formatTag(tagLabelOf("video"), 3))).toBe("file");
+    expect(tagKindOf("Image #1")).toBe("file");
   });
 });
 
