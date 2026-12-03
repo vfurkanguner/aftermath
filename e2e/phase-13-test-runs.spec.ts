@@ -145,7 +145,7 @@ test("test-run-fail", async () => {
   expect(failure.name).toContain("the card says goodbye");
   expect(failure.message).toContain("Goodbye fixture");
   expect(failure.screenshot !== undefined && existsSync(failure.screenshot)).toBe(true);
-  // A test outcome never starts a run: the card waits in In progress.
+  // With the pipeline off, a test outcome never starts a run: the card waits in In progress.
   await sleep(PAST_WINDOW_MS);
   expect(await runsOf(e, c.id)).toEqual(["test:failed"]);
   await screenshot(e.page, "test-run-fail", "tests-failed");

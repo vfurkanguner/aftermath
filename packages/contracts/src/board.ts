@@ -729,7 +729,9 @@ export const BoardRpcs = RpcGroup.make(
   }),
   /**
    * `toIndex` is the position in the target column's list with the moved card left out,
-   * clamped to its length. Moving a running or needs-approval card out of `in_progress`
+   * clamped to its length. In progress, Review and Test (e2e) are run columns: a move into one
+   * requests a run behind `START_UNDO_MS`. Any owner move cancels a pending pipeline step and
+   * resets the card's rounds. Moving a running or needs-approval card out of `in_progress`
    * without `confirmInterrupt: true` fails `CardBusy("running")`.
    */
   Rpc.make("MoveCard", {
@@ -748,7 +750,8 @@ export const BoardRpcs = RpcGroup.make(
     error: Schema.Union([CardNotFound, UndoExpired, DbError]),
   }),
   /**
-   * In progress: resumes an interrupted or failed card's agent. Test (e2e): "Run tests again",
+   * In progress: resumes an interrupted or failed card's agent. Review: "Retry review", a new
+   * review run on a fresh thread. Test (e2e): "Run tests again",
    * the test requested again behind `START_UNDO_MS` (Undo, like a move into Test). Elsewhere `CardBusy("not-in-progress")`.
    */
   Rpc.make("ResumeCard", {

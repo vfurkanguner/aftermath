@@ -10,8 +10,9 @@ import { worktreeStatus } from "../git/worktree.js";
 /**
  * Boot only, after `recoverInterruptedTurns` and before the listener opens: no card run
  * survives a restart. Every `pending`, `queued` and `running` run becomes `interrupted` and its
- * card shows Resume. Nobody started those runs in this process, so nothing is restarted,
- * queued, forked or scheduled here (no paid work the owner did not start).
+ * card shows Resume (Retry review in Review). Nobody started those runs in this process, so nothing
+ * is restarted, queued, forked or scheduled here, and the pipeline does not resume: a card caught
+ * mid-pipeline shows `interrupted` (no paid work the owner did not start).
  */
 export const recoverCardRuns: Effect.Effect<number, never, SqlClient.SqlClient> = Effect.gen(
   function* () {

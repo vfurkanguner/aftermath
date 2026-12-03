@@ -124,15 +124,18 @@ import { slugify } from "./slug.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
- * action or a pipeline step: a move into In Progress (after its server-side undo window), a move
- * into Test (e2e) (a `test` run, same window), a card entering Review (a `review` run on its own
- * fresh thread, same window, while "Run the pipeline automatically" is on and the card has run
- * before), the owner's Resume (Retry review in Review), the owner's own chat reply, a queue
- * promotion of a run requested in THIS process, or (while the pipeline is on) a review verdict or a
- * failed suite: approve starts the test run, changes and a failure a `fix` run, each behind the
- * same undo window and bounded by `board.autoRounds` (`rounds-exhausted`: nothing starts). Boot interrupts
- * every unfinished run (`recoverCardRuns`) and this engine starts with no live run, so nothing
- * a previous process requested can ever start.
+ * action (a move into In progress, Review or Test, Resume or Retry, the owner's reply, the e2e
+ * set-up button) or a pipeline step (a completed implement run -> review; a verdict or a suite
+ * outcome -> test or fix), or from a queue promotion of a run requested in THIS process. Every
+ * start sits behind the server-side undo window. Boot interrupts every unfinished run
+ * (`recoverCardRuns`) and this engine starts with no live run, so nothing a previous process
+ * requested can ever start and a card caught mid-pipeline shows `interrupted`.
+ *
+ * Pipeline bounds: rounds are counted against `board.autoRounds` (`rounds-exhausted`: nothing
+ * starts); any owner move cancels a pending step and resets the rounds. A reviewer is read-only:
+ * its write tools are disallowed and a worktree fingerprint guard (taken before the turn, checked
+ * at its end) marks a changed worktree as a failed review. A review run's thread is its own
+ * (`card_runs.thread_id`) while its cwd is the card's worktree.
  *
  * Every transition runs under the project's `Semaphore(1)` (shared with the board service's
  * card mutations) and goes through `CardRuns.setState`'s compare-and-set, so two actors can
@@ -408,6 +411,9 @@ export interface KanbanEngineShape {
      * meanwhile, is already in `toColumn`, has another turn's run going, or the run it would start
      * is deeper than `board.agentRunDepth`. Its caller's own run ends as done (never interrupted:
      * its turn goes on to its end).
+     * In Progress, Review and Test (e2e) are run columns (a move into one requests a run behind the
+     * undo window); Backlog, To do and Done start nothing. Any owner move cancels a pending
+     * pipeline step and resets the card's rounds.
      */
     readonly agent?: AgentMove;
     /**
@@ -423,7 +429,10 @@ export interface KanbanEngineShape {
    * in place of the owner's "Undone by the owner" (which an agent's start gets).
    */
   readonly undo: (cardId: string, runId: string, actor?: Actor) => Effect.Effect<void, CardNotFound | UndoExpired>;
-  /** `caller`: who pressed Resume (Task 5b fix round 3); its run's turn inherits it. */
+  /**
+   * `caller`: who pressed Resume (Task 5b fix round 3); its run's turn inherits it. In Review,
+   * Resume is "Retry review": a new `review` run on a fresh thread.
+   */
   readonly resume: (cardId: string, caller: TurnCaller, starterAccountId?: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /**
    * "Set up e2e for this project": a `setup` run (one agent turn, one slot) on a Test card whose
@@ -1038,7 +1047,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return w;
       }).pipe(Effect.tapError((e) => logWorktree(`failed:${e.reason}`)));
 
-    /** The send step, under the project lock. `requeue`: the thread is busy (an owner turn). */
     /**
      * Spec decision 2: the worktree as the review finds it, taken before its turn (git, so never
      * under the project lock). A failed read fails the start: the guard cannot be left unset.
@@ -1052,6 +1060,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
       });
 
+    /** The send step, under the project lock. `requeue`: the thread is busy (an owner turn). */
     const send = (run: LiveRun, threadId: string) =>
       withProject(
         run.projectId,
@@ -2677,7 +2686,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* markMissingFromTurn(activity.threadId);
         }
         // The project comes from memory first (a stopping turn, or a live run on this thread,
-        // registered or still in `send`), so no DB read stands between a turn end and its slot.
+        // registered or still in `send`), so no DB read is needed to find it. The review's
+        // worktree guard below may run up to two git calls (each capped at 10 s) before the
+        // slot is released; nothing else does I/O here.
         // The lock is taken BEFORE the turn lookup: `send` registers a turn under the same lock,
         // so a turn that ends fast is never mistaken for an untracked one.
         const tracked =

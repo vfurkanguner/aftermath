@@ -38,6 +38,7 @@ import {
   disposeP13,
   newP13Tracker,
   p13,
+  relaunchP13,
   setupP13,
   setupP13E2e,
   setWindowSize,
@@ -772,4 +773,31 @@ test("pipeline-retry-review-button", async () => {
   await waitRuns(e, c.id, ["review:failed", "review:failed", "first:completed"]);
   expect((await pipelineDetail(e, c.id)).card.badge).toBe("review-error");
   evidence("pipeline-retry-review-button", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
+// Spec decision 3: boot interrupts every run and nothing resumes. How it can fail: the review
+// restarts after the relaunch (paid work nobody asked for), or the card shows no badge, or the
+// owner has no way back in.
+test("pipeline-restart-interrupts", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve-slow restart");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The barrier holds the review's turn: it is running when the app quits.
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).join(","), { timeout: PIPELINE_MS, ...POLL })
+    .toBe("review:running,first:completed");
+  e = await relaunchP13(tr, e);
+  const restarted = card(e.page, "pipe-approve-slow restart");
+  await expect(restarted).toHaveAttribute("data-column", "review", { timeout: UI_MS });
+  await expect(restarted).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.runs[0]).toMatchObject({ kind: "review", state: "interrupted", error: "app-restart" });
+  // Nothing resumes: past the undo window the card still has no live run.
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, c.id)).toEqual(["review:interrupted", "first:completed"]);
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("review");
+  const drawer = await openPipelineDrawer(e, "pipe-approve-slow restart");
+  await expect(drawer.getByTestId("drawer-retry-review")).toBeVisible({ timeout: UI_MS });
+  evidence("pipeline-restart-interrupts", { cardId: c.id, runs: await runsOf(e, c.id), badge: "interrupted" });
 });
