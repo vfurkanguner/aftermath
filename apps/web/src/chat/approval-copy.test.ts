@@ -1,5 +1,10 @@
 import { expect, test } from "vite-plus/test";
-import { reasonLine } from "./approval-copy";
+import { folderLine, reasonLine } from "./approval-copy";
+
+// The folder "Always allow this folder" remembers, in the card's visible text; a read ask grants
+// writes there too, so the line says so.
+test("folderLine names the folder and that writes stop asking too", () =>
+  expect(folderLine("/Users/me/repo")).toBe("Remembers /Users/me/repo: reads and writes there stop asking."));
 
 test.each([
   [{ reason: "outside-cwd", toolName: "Write", path: "/x/a" }, "Writes outside the project: /x/a"],

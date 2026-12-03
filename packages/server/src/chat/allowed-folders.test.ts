@@ -55,6 +55,9 @@ test.each([
   ["<R>/repo/.claude/settings.json (the repo holds it)", () => p("repo/.claude/settings.json")],
   ["<R>/repo/.mcp.json", () => p("repo/.mcp.json")],
   ["/etc/hosts (top-level parent)", () => "/etc/hosts"],
+  ["<R>/repo/.aftermath/worktrees/b1/x (another project's card worktree)", () => p("repo/.aftermath/worktrees/b1/x")],
+  ["<R>/repo/.Aftermath/board.json (case variant)", () => p("repo/.Aftermath/board.json")],
+  ["<R>/plain/.aftermath/x (no repo)", () => p("plain/.aftermath/x")],
 ])("%s → null", (_label, asked) => {
   expect(rememberableFolder(asked(), home, [])).toBeNull();
 });

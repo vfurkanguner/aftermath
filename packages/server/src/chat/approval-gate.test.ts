@@ -25,6 +25,10 @@ beforeAll(() => {
   mkdirSync(p("proj/.aftermath/worktrees/a"), { recursive: true });
   mkdirSync(p("proj/.aftermath/worktrees/b"), { recursive: true });
   for (const dir of ["tmpx", "extra", "rem", "else"]) mkdirSync(p(dir), { recursive: true });
+  // Another project B, its card worktree `b1`; and one more B under a temp (writable) root.
+  mkdirSync(p("other/.git"), { recursive: true });
+  mkdirSync(p("other/.aftermath/worktrees/b1"), { recursive: true });
+  mkdirSync(p("tmpx/projB/.aftermath/worktrees/b1"), { recursive: true });
   symlinkSync(p("proj/.aftermath"), p("tmpx/to-aft"));
   // A remembered folder swapped for a symlink to another directory after it was stored.
   symlinkSync(p("else"), p("swapped"));
@@ -208,6 +212,52 @@ const rows: ReadonlyArray<Row> = [
     blockedPath: "R/tmpx/x/.claude/settings.json",
     auto: "outside-x",
     ask: "outside-x",
+  },
+  // Another project's `.aftermath/` (its card worktrees, board state) is guarded too: no remembered
+  // folder or writable root covers it, and no folder is offered.
+  {
+    name: "remembered-other-project-worktree-asks",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Write",
+    target: "R/other/.aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-other-project-aftermath-case-variant-asks",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Edit",
+    target: "R/other/.Aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "bash-unsandboxed-remembered-other-project-worktree-asks",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Bash",
+    blockedPath: "R/other/.aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "writable-other-project-worktree-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/projB/.aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-other-project-file-allowed",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Write",
+    target: "R/other/x.txt",
+    auto: "allow",
+    ask: "ask-mode",
   },
   {
     // Stored `R/swapped`, now a symlink to `R/else`: ignored (fail closed), so `R/else` asks.

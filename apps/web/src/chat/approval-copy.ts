@@ -1,5 +1,12 @@
 import { approvalAccess } from "@aftermath/contracts";
 
+/**
+ * The visible line under "Always allow this folder": the folder it remembers (it can be a whole
+ * repo), and that it grants writes there too, even on a read ask.
+ */
+export const folderLine = (folder: string): string =>
+  `Remembers ${folder}: reads and writes there stop asking.`;
+
 /** The line under an approval card's title: why the request needs an answer. */
 export const reasonLine = (part: {
   reason: "ask-mode" | "outside-cwd" | "device-install";
