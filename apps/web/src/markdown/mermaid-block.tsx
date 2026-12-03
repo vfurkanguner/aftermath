@@ -1,10 +1,12 @@
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CircleAlertIcon, CopyIcon, LoaderIcon, PlayIcon } from "lucide-react";
+import { runInTerminal } from "@/dock/panel-openers";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { createContext, createElement, isValidElement, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { CodeBlock, CodeBlockCopyButton, defaultComponents, StreamdownContext, useIsCodeFenceIncomplete } from "streamdown";
 import type { ExtraProps, StreamdownContextType } from "streamdown";
 import { MERMAID_SOURCE_MAX_CHARS } from "./constants";
 import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
+import { commandLines, isShellLanguage, terminalInput } from "./run-command";
 
 /*
  * ```mermaid fences, through Streamdown's `components.code` (spike S2: its DiagramPlugin path
@@ -175,6 +177,57 @@ function LiveCopyButton() {
   return live === null ? button : <StreamdownContext.Provider value={live}>{button}</StreamdownContext.Provider>;
 }
 
+/**
+ * The chat thread a message's shell fences run in (▶ types them into that chat's terminal). Not
+ * provided (reasoning, card descriptions): no ▶ is drawn.
+ */
+export const CodeRunThreadContext = createContext<string | null>(null);
+
+const RUN_LABEL = "Run in terminal";
+const RUN_FAILED_LABEL = "Could not run in a terminal";
+const RUN_RESULT_RESET_MS = 2_000;
+
+type RunState = "idle" | "running" | "sent" | "failed";
+
+/**
+ * ▶ on a shell fence: one click types the block's commands into the chat's terminal and runs them
+ * (run-command.ts has the rules). Disabled while the message streams, like the copy button, so a
+ * half-written command never runs; a second click while one is on its way does nothing.
+ */
+function LiveRunButton({ threadId, lines }: { threadId: string; lines: readonly string[] }) {
+  const live = useContext(LiveStreamdownContext);
+  const incomplete = useIsCodeFenceIncomplete();
+  const [state, setState] = useState<RunState>("idle");
+  useEffect(() => {
+    if (state !== "sent" && state !== "failed") return;
+    const timer = window.setTimeout(() => setState("idle"), RUN_RESULT_RESET_MS);
+    return () => window.clearTimeout(timer);
+  }, [state]);
+  const disabled = live?.isAnimating === true || incomplete || state === "running";
+  const label = state === "failed" ? RUN_FAILED_LABEL : RUN_LABEL;
+  const Icon = state === "running" ? LoaderIcon : state === "sent" ? CheckIcon : state === "failed" ? CircleAlertIcon : PlayIcon;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      data-testid="code-run-button"
+      data-state={state}
+      disabled={disabled}
+      className="cursor-pointer p-1 text-muted-foreground transition-all hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 data-[state=failed]:text-danger"
+      onClick={() => {
+        setState("running");
+        void runInTerminal(threadId, terminalInput(lines)).then(
+          (result) => setState(result === "sent" ? "sent" : "failed"),
+          () => setState("failed"),
+        );
+      }}
+    >
+      <Icon aria-hidden="true" size={14} className={state === "running" ? "animate-spin" : undefined} />
+    </button>
+  );
+}
+
 /** Streamdown's `<code>` metastring switches (its own `startLine=` and `noLineNumbers`). */
 const START_LINE = /startLine=(\d+)/;
 const NO_LINE_NUMBERS = /\bnoLineNumbers\b/;
@@ -283,6 +336,11 @@ function StableCodeBlock(props: CodeProps) {
   const codeControls = typeof controls === "boolean" ? controls : controls.code;
   const copy =
     codeControls !== false && (typeof codeControls !== "object" || codeControls === null || codeControls.copy !== false);
+  const runThreadId = useContext(CodeRunThreadContext);
+  const runLines = useMemo(
+    () => (runThreadId !== null && isShellLanguage(language) ? commandLines(code) : null),
+    [runThreadId, language, code],
+  );
   // Streamdown hands a fresh attribute object every render: the memo keys on its serialised value.
   const restKey = JSON.stringify(rest);
   const block = useMemo(
@@ -296,10 +354,11 @@ function StableCodeBlock(props: CodeProps) {
         startLine={startLine}
         {...rest}
       >
+        {runThreadId !== null && runLines !== null ? <LiveRunButton threadId={runThreadId} lines={runLines} /> : null}
         {copy ? <LiveCopyButton /> : null}
       </CodeBlock>
     ),
-    [className, code, incomplete, language, lineNumbers, startLine, copy, restKey],
+    [className, code, incomplete, language, lineNumbers, startLine, copy, restKey, runThreadId, runLines],
   );
   return (
     <LiveStreamdownContext.Provider value={live}>

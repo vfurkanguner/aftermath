@@ -16,6 +16,7 @@ import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { ReaderJumpContext } from "@/markdown/footnotes";
+import { CodeRunThreadContext } from "@/markdown/mermaid-block";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
 import { CommandGroup, ToolRow } from "./tool-row";
@@ -189,6 +190,7 @@ const Part = memo(function Part({
       return (
         // Not resolved while its own text still streams, so a half-typed path is never requested.
         <AgentMediaProvider threadId={threadId} resolve={!streaming}>
+          <CodeRunThreadContext.Provider value={threadId}>
           <RichMarkdown
             text={part.text}
             scopeId={`${turnId}-${part.partId}`}
@@ -198,6 +200,7 @@ const Part = memo(function Part({
             components={agentImages}
             remarkPlugins={agentTextRemarkPlugins}
           />
+          </CodeRunThreadContext.Provider>
           <AgentMediaStrip text={part.text} />
         </AgentMediaProvider>
       );

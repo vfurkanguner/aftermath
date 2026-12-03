@@ -390,6 +390,12 @@ const countReceived = (terminalId: string, units: number): void => {
   receivedUnits.set(terminalId, (receivedUnits.get(terminalId) ?? 0) + units);
 };
 
+/** Output units this page has received from a terminal so far (0 before its shell printed anything). */
+export const receivedOutputUnits = (terminalId: string): number => receivedUnits.get(terminalId) ?? 0;
+
+/** Whether the terminal ended for this page (its shell exited, it was closed, or the server lost it). */
+export const isTerminalGone = (terminalId: string): boolean => goneTerminals.has(terminalId);
+
 // ---------------------------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------------------------

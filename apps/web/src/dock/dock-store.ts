@@ -11,7 +11,10 @@ import {
   addKnownTerminalIds,
   closeTerminal,
   isTerminalExited,
+  isTerminalGone,
+  receivedOutputUnits,
   releasePanel,
+  write as writeTerminal,
 } from "@/terminal/terminal-client";
 import { dropSideTabs, rekeySideTabs } from "@/side/side-tabs-store";
 import {
@@ -813,6 +816,106 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
     ...(p.kind === "thread" ? { threadId: p.threadId } : {}),
     split: "below",
   });
+};
+
+/** How long ▶ waits for a fresh terminal's PTY and first prompt before typing anyway / giving up. */
+const RUN_PTY_TIMEOUT_MS = 10_000;
+const RUN_PROMPT_TIMEOUT_MS = 4_000;
+/** Output quiet this long after the first byte: the shell's prompt (and its startup) is drawn. */
+const RUN_PROMPT_QUIET_MS = 150;
+const RUN_POLL_MS = 50;
+
+export type RunInTerminalResult = "sent" | "no-dock" | "unknown-thread" | "failed";
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** The panel's PTY id once its open has landed; `null` if the panel went away or never got one. */
+const waitForTerminalId = async (panelId: string): Promise<string | null> => {
+  const deadline = Date.now() + RUN_PTY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const panel = dockApi?.getPanel(panelId);
+    if (panel === undefined) return null;
+    const p = panelParams(panel);
+    if (p?.kind === "terminal" && p.terminalId !== undefined) return p.terminalId;
+    await sleep(RUN_POLL_MS);
+  }
+  return null;
+};
+
+/**
+ * Waits until a fresh shell has printed its prompt and gone quiet: input typed before the shell
+ * reads its line editor can be dropped by some setups (zsh instant prompts flush typeahead).
+ * Gives up waiting after `RUN_PROMPT_TIMEOUT_MS`; the input is then typed anyway.
+ */
+const waitForPrompt = async (terminalId: string): Promise<void> => {
+  const deadline = Date.now() + RUN_PROMPT_TIMEOUT_MS;
+  let last = receivedOutputUnits(terminalId);
+  let quietSince = last > 0 ? Date.now() : Number.POSITIVE_INFINITY;
+  while (Date.now() < deadline && !isTerminalGone(terminalId)) {
+    await sleep(RUN_POLL_MS);
+    const now = receivedOutputUnits(terminalId);
+    if (now !== last) {
+      last = now;
+      quietSince = Date.now();
+    } else if (now > 0 && Date.now() - quietSince >= RUN_PROMPT_QUIET_MS) {
+      return;
+    }
+  }
+};
+
+/**
+ * ▶ on a shell fence of `threadId`'s chat: types `input` into the terminal of that chat's checkout
+ * (the one ⌘J would focus: same project, same worktree, shell still running), or into a new one
+ * opened below the chat. The terminal is shown and focused, so the person sees it run.
+ */
+export const runInTerminal = async (threadId: string, input: string): Promise<RunInTerminalResult> => {
+  const api = dockApi;
+  if (api === null) return "no-dock";
+  const meta = getThreadMeta(threadId);
+  if (meta === undefined) return "unknown-thread";
+  const own: DockPanelParams = { kind: "thread", projectId: meta.projectId, threadId };
+  const workdir = workdirOfParams(own);
+  const existing = api.panels.find((panel) => {
+    const q = panelParams(panel);
+    return (
+      q?.kind === "terminal" &&
+      q.projectId === meta.projectId &&
+      workdir !== undefined &&
+      workdirOfParams(q) === workdir &&
+      !isTerminalExited(panel.id)
+    );
+  });
+  let panelId: string;
+  let fresh: boolean;
+  if (existing !== undefined) {
+    existing.api.setActive();
+    panelId = existing.id;
+    // A terminal whose open has not landed yet is as fresh as a new one: its shell may not be up.
+    const q = panelParams(existing);
+    fresh = q?.kind === "terminal" && q.terminalId === undefined;
+  } else {
+    const chatPanel = api.panels.find((panel) => {
+      const q = panelParams(panel);
+      return q?.kind === "thread" && q.threadId === threadId;
+    });
+    panelId = addDockPanel(
+      api,
+      TERMINAL_COMPONENT,
+      TERMINAL_COMPONENT,
+      { kind: "terminal", projectId: meta.projectId, threadId },
+      "below",
+      undefined,
+      undefined,
+      chatPanel?.group.id,
+    );
+    fresh = true;
+  }
+  const terminalId = await waitForTerminalId(panelId);
+  if (terminalId === null || isTerminalGone(terminalId)) return "failed";
+  if (fresh) await waitForPrompt(terminalId);
+  if (!writeTerminal(terminalId, input)) return "failed";
+  focusTerminalPanel(panelId);
+  return "sent";
 };
 
 /** A no-op on an empty dock. */

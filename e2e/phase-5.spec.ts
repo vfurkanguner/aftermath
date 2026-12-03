@@ -34,6 +34,7 @@ import {
   terminals,
   terminalTab,
   termLines,
+  termText,
   typeIn,
   waitForLine,
   waitForPrompt,
@@ -196,6 +197,61 @@ function savedKinds(dataDir: string): string[] {
 }
 
 // ---- terminal tests ----
+
+test("terminal-run-from-chat", async () => {
+  // ▶ on a shell fence: types the block into the chat's terminal (a new one below the chat, then
+  // the same one again) and runs it. Only shell fences get ▶; a console block runs its `$` lines only.
+  const r = repo();
+  const launched = await launchTerminalApp();
+  apps.push(launched);
+  tempDirs.push((launched as Launched & { zdotdir: string }).zdotdir);
+  await addProject(launched, r);
+  const page = launched.page;
+  await send(page, "run-cmd");
+  const first = page.getByTestId("chat-panel").first();
+  await expect(first).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+  const chat = panelOf(page, (await first.getAttribute("data-thread-id"))!);
+  await expect(chat.getByTestId("message-assistant")).toContainText("Not a shell", { timeout: UI_TIMEOUT_MS });
+  await expect(chat.getByTestId("composer-stop")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+
+  const blocks = chat.locator('[data-streamdown="code-block"]');
+  await expect(blocks).toHaveCount(3);
+  const runButtons = chat.getByTestId("code-run-button");
+  await expect(runButtons).toHaveCount(2);
+  await expect(blocks.nth(2).getByTestId("code-run-button")).toHaveCount(0);
+  await expect(page.getByTestId("terminal-panel")).toHaveCount(0);
+  await screenshot(page, "terminal-run-from-chat", "buttons");
+
+  await blocks.nth(0).getByTestId("code-run-button").click();
+  const panel = page.getByTestId("terminal-panel");
+  await expect(panel).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(panel).toHaveAttribute("data-terminal-id", /.+/, { timeout: UI_TIMEOUT_MS });
+  expect(await panel.getAttribute("data-project-id")).toBe(await chat.getAttribute("data-project-id"));
+  await waitForLine(panel, realPath(r));
+  await waitForLine(panel, "RUN-42");
+  await expect(blocks.nth(0).getByTestId("code-run-button")).toHaveAttribute("data-state", "sent");
+  const chatBox = await boxOf(chat);
+  const termBox = await boxOf(panel);
+  expect(termBox.y).toBeGreaterThan(chatBox.y);
+  await screenshot(page, "terminal-run-from-chat", "ran-bash");
+
+  // The console block, into the same terminal: its `$` line runs, its output lines are never typed.
+  await blocks.nth(1).getByTestId("code-run-button").click();
+  await waitForLine(panel, "CON-2");
+  await expect(page.getByTestId("terminal-panel")).toHaveCount(1);
+  await sleep(NO_CHANGE_SETTLE_MS);
+  const text = await termText(panel);
+  expect(text).not.toContain("oops-this-is-output");
+  expect(text).not.toContain("command not found");
+  await screenshot(page, "terminal-run-from-chat", "ran-console");
+  evidence("terminal-run-from-chat", {
+    runButtons: 2,
+    pythonButton: 0,
+    terminalsOpened: 1,
+    cwdMatches: true,
+    outputLinesTyped: 0,
+  });
+});
 
 test("terminal-echo", async () => {
   const { page, repo: r, chat } = await setup();

@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "Run these:\n\n```bash\npwd\necho \"RUN-$((40+2))\"\n```\n\nA session log:\n\n```console\n$ echo \"CON-$((1+1))\"\nCON-2\noops-this-is-output\n```\n\nNot a shell:\n\n```python\nprint(\"PY-1\")\n```\n"
+    }
+  ]
+}
