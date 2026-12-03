@@ -5,6 +5,7 @@ import {
   GitBranchIcon,
   ListPlusIcon,
   MessageSquareTextIcon,
+  PanelBottomCloseIcon,
   PaperclipIcon,
   UserRoundIcon,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import {
   useState,
   useSyncExternalStore,
   type ClipboardEvent,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -324,6 +326,7 @@ const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : 
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
+const HIDE_LABEL = "Hide composer";
 const SHOW_LABEL = "Show composer";
 const SHOW_KEPT_HINT = "Show composer: your unsent message is kept";
 
@@ -467,8 +470,8 @@ export function Composer({
   const hidden = fold?.hidden === true;
   const foldRef = useRef(fold);
   foldRef.current = fold;
-  /** Focus for the input once an unfold shows it (folding is the header's toggle, which keeps focus). */
-  const focusAfterFold = useRef<"input" | null>(null);
+  /** Where focus goes once the fold flips: the input after unfolding, the button after folding. */
+  const focusAfterFold = useRef<"input" | "button" | null>(null);
   const showButton = useRef<HTMLButtonElement>(null);
   const [showTipOpen, setShowTipOpen] = useState(false);
   /** Unfolds a folded composer (focusing its input if asked); refs only, safe from any closure. */
@@ -608,6 +611,8 @@ export function Composer({
    * the `@`'s index; `query` what was typed after it, narrowing the list.
    */
   const mentionMenuId = useId();
+  /** The input's CSS anchor, for the hide button pinned to its top right (unique per composer). */
+  const inputAnchor = `--composer-input-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [mention, setMention] = useState<{ at: number; query: string; active: number } | null>(null);
   const mentionMatches =
     mention === null
@@ -724,10 +729,15 @@ export function Composer({
     input.setSelectionRange(at, at);
     caret.current = { start: at, end: at };
   });
-  // Focus follows an unfold into the input, once it is shown.
+  // Focus follows a fold: into the input once shown, onto the floating button once folded (the
+  // hide button itself is gone, and focus must not fall to the page).
   useLayoutEffect(() => {
-    if (focusAfterFold.current !== "input" || hidden) return;
-    inputEl()?.focus();
+    const next = focusAfterFold.current;
+    if (next === "input" && !hidden) inputEl()?.focus();
+    else if (next === "button" && hidden) {
+      showButton.current?.setAttribute(QUIET_FOCUS_ATTR, "");
+      showButton.current?.focus();
+    } else return;
     focusAfterFold.current = null;
   }, [hidden]);
   // Every "focus the composer" (⌘T on this draft, the Spotlight, a focus request) unfolds it.
@@ -894,12 +904,8 @@ export function Composer({
     return registerPanelVoice(panelId, () => voice.current);
   }, [panelId]);
   // A dictation (or its error) aimed at this composer unfolds it, once as it starts: the live
-  // strip and the error sit inside the folded part. Folded while it listens (the header's toggle),
-  // the microphone would listen with nothing on screen: the composer stays open until it ends.
+  // strip and the error sit inside the folded part. The hide button is off while it listens.
   const dictatingHere = useSyncExternalStore(subscribeDictation, () => dictatingInto(panelId));
-  useEffect(() => {
-    if (hidden && dictatingHere) reveal(false);
-  }, [hidden, dictatingHere]);
   useEffect(() => {
     if (panelId === null) return;
     let shown = false;
@@ -1042,8 +1048,10 @@ export function Composer({
           ) : null}
             <PromptInputTextarea
               data-testid="composer-input"
-              // Above the tag highlight; a stable gutter so the mirror wraps at the same width.
-              className="relative z-[1] [scrollbar-gutter:stable]"
+              // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
+              // the hide button in its top right, text keeps clear of it (the mirror copies padding).
+              className={cn("relative z-[1] [scrollbar-gutter:stable]", fold !== undefined && "pr-10")}
+              style={{ anchorName: inputAnchor } as CSSProperties}
               placeholder={PLACEHOLDER}
               value={text}
               // While the `@` menu is open the input points at it and at its active row. No
@@ -1077,6 +1085,38 @@ export function Composer({
                 if (!onMentionKey(e)) onHistoryKey(e);
               }}
             />
+            {fold !== undefined ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    data-testid="composer-hide"
+                    aria-label={HIDE_LABEL}
+                    // Folded mid-dictation, the microphone would listen with nothing on screen.
+                    disabled={dictatingHere}
+                    // Pinned to the input's own top right (CSS anchor), not the frame's: the
+                    // attachment tray and the history banner above it never sit under it.
+                    className="absolute z-[2] text-text-muted hover:text-text"
+                    style={
+                      {
+                        positionAnchor: inputAnchor,
+                        top: "calc(anchor(top) + 4px)",
+                        right: "calc(anchor(right) + 4px)",
+                      } as CSSProperties
+                    }
+                    onClick={() => {
+                      focusAfterFold.current = "button";
+                      fold.set(true);
+                    }}
+                  >
+                    <PanelBottomCloseIcon className="size-4" aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top">{HIDE_LABEL}</TooltipContent>
+              </Tooltip>
+            ) : null}
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools className="flex-1 overflow-hidden">
@@ -1237,7 +1277,6 @@ export function Composer({
                 {MODE_LABEL[values.mode]}
               </Button>
             </PromptInputTools>
-            {/* Folding is the chat header's toggle (`ChatHeader`'s ComposerToggle), not a control here. */}
             {/* Outside the tools row, which clips on a narrow panel: the mic stays reachable. */}
             <DictationButton panelId={panelId} disabled={starting} />
             {running ? (

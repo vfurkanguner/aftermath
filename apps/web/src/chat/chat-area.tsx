@@ -81,8 +81,6 @@ export function ChatArea({
           modelId={modelId}
           review={review}
           usage={thread?.usage}
-          composerHidden={composerHidden}
-          onComposerHidden={onComposerHidden}
         />
       </div>
       {threadId === null ? (

@@ -18,7 +18,7 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *    the words to expect; both reach the recogniser with the next dictation.
  *  - dictation-language-menu: the chevron beside the mic picks the language; the next dictation
  *    starts in it.
- *  - composer-toggle-in-header: the chat header's toggle folds the composer and brings it back.
+ *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer.
  *  - voice-command-send-undo: "gönder" on the command key waits with an Undo (Undo keeps the
  *    message), and a second "send" sends it once the window passes.
  *  - voice-command-not-a-command: an utterance that is no command goes into the composer as text.
@@ -215,21 +215,33 @@ test("dictation-language-menu", async () => {
   await page.keyboard.press("Escape");
 });
 
-test("composer-toggle-in-header", async () => {
+test("composer-hide-in-input", async () => {
   const { page, draft } = await withDraft();
-  const toggle = draft.getByTestId("composer-toggle");
-  await expect(toggle).toHaveAttribute("aria-label", "Hide composer");
-  // The header with its toggle, and the composer's footer with the mic and its language chevron.
-  await screenshot(page, "composer-toggle-in-header", "open");
-  await toggle.click();
+  const input = draft.getByTestId("composer-input");
+  const hide = draft.getByTestId("composer-hide");
+  await expect(hide).toHaveAttribute("aria-label", "Hide composer");
+  // Pinned inside the input's top right corner.
+  const box = await input.boundingBox();
+  const at = await hide.boundingBox();
+  expect(box !== null && at !== null).toBe(true);
+  if (box !== null && at !== null) {
+    expect(at.y).toBeGreaterThanOrEqual(box.y);
+    expect(at.y + at.height).toBeLessThanOrEqual(box.y + box.height / 2 + at.height);
+    expect(at.x + at.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(at.x).toBeGreaterThan(box.x + box.width / 2);
+  }
+  // The composer with the hide button in the input, and the mic with its language chevron.
+  await screenshot(page, "composer-hide-in-input", "open");
+  await hide.click();
   await expect(draft.getByTestId("composer")).toBeHidden({ timeout: UI_MS });
-  await expect(draft.getByTestId("composer-show")).toBeVisible();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await screenshot(page, "composer-toggle-in-header", "folded");
-  // The same toggle brings it back.
-  await toggle.click();
-  await expect(draft.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
-  await expect(draft.getByTestId("composer-show")).toBeHidden();
+  const show = draft.getByTestId("composer-show");
+  await expect(show).toBeVisible();
+  // Focus moved to the floating button, not to the page.
+  await expect(show).toBeFocused();
+  await screenshot(page, "composer-hide-in-input", "folded");
+  await show.click();
+  await expect(input).toBeVisible({ timeout: UI_MS });
+  await expect(show).toBeHidden();
 });
 
 test("voice-command-send-undo", async () => {
