@@ -15,6 +15,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -75,6 +76,10 @@ import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
 import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
 import { TagHighlight } from "./tag-highlight";
+import { getDictationView, setDictationSink, subscribeDictation } from "@/voice/dictation";
+import { noteComposerFocus } from "@/voice/dictation-hotkey";
+import { DictationButton, DictationStrip } from "@/voice/dictation-ui";
+import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
 
@@ -403,28 +408,42 @@ export const composerDiagnostics = (): { keptText: number } => ({ keptText: comp
 const PANEL_ID_SELECTOR = "[data-panel-id]";
 const COMPOSER_INPUT_SELECTOR = '[data-testid="composer-input"]';
 /** Mounted composers by their chat panel's id (a thread or a draft panel). */
-const inserters = new Map<string, (text: string) => void>();
+const inserters = new Map<string, (text: string, spaced: boolean) => void>();
+interface PendingText {
+  readonly text: string;
+  readonly spaced: boolean;
+}
 /**
  * Text handed to a panel whose composer has not mounted yet (a draft just opened for it). One
  * slot: a newer hand-over replaces it, and the first composer to mount takes or drops it, so text
  * for a panel that never mounts cannot pile up. No timer.
  */
-let pendingInsert: { readonly panelId: string; readonly texts: ReadonlyArray<string> } | null = null;
+let pendingInsert: { readonly panelId: string; readonly texts: ReadonlyArray<PendingText> } | null = null;
 
 /**
  * Phase 10 (Spotlight, R9): puts `text` into the composer of the chat panel `panelId`, at the
  * caret when the input has had one, else appended, and focuses the input with the caret after
  * it. Keyed by panel id, not thread id, so a focused draft is reachable too. A panel whose
- * composer is not mounted yet (a draft just opened) takes the text when it mounts.
+ * composer is not mounted yet (a draft just opened) takes the text when it mounts. `spaced` keeps
+ * the text from gluing onto the word before the caret (dictation).
  */
-export const insertIntoComposer = (panelId: string, text: string): void => {
+export const insertIntoComposer = (panelId: string, text: string, spaced = false): void => {
   const insert = inserters.get(panelId);
   if (insert !== undefined) {
-    insert(text);
+    insert(text, spaced);
     return;
   }
   const queued = pendingInsert?.panelId === panelId ? pendingInsert.texts : [];
-  pendingInsert = { panelId, texts: [...queued, text] };
+  pendingInsert = { panelId, texts: [...queued, { text, spaced }] };
+};
+
+// Dictation's finished text lands at the caret like a Spotlight hand-over, spaced from the word before.
+setDictationSink((panelId, text) => insertIntoComposer(panelId, text, true));
+
+/** Whether a dictation is listening (or finishing) for the composer of panel `panelId`. */
+const dictatingInto = (panelId: string | null): boolean => {
+  const v = getDictationView();
+  return panelId !== null && v.purpose === "dictate" && v.panelId === panelId && v.phase !== "idle";
 };
 
 /*
@@ -730,15 +749,15 @@ export function Composer({
     if (panelId === undefined) return;
     setPanelId(panelId);
     // Uses only refs and the state setter, so the first render's copy stays right.
-    const insert = (snippet: string): void => {
+    const insert = (snippet: string, spaced: boolean): void => {
       reveal(false);
-      insertAtCaret(snippet);
+      insertAtCaret(snippet, spaced);
     };
     inserters.set(panelId, insert);
     // The first composer to mount after a hand-over takes it if it is the one, else drops it.
     const queued = pendingInsert;
     pendingInsert = null;
-    if (queued?.panelId === panelId) for (const snippet of queued.texts) insert(snippet);
+    if (queued?.panelId === panelId) for (const pending of queued.texts) insert(pending.text, pending.spaced);
     return () => {
       if (inserters.get(panelId) === insert) inserters.delete(panelId);
     };
@@ -851,6 +870,48 @@ export function Composer({
     }
   };
 
+  /** Voice commands' view of this composer ("send", "stop", "clear"), read fresh when one runs. */
+  const voice = useRef<PanelVoiceActions | null>(null);
+  voice.current = {
+    threadId: target.kind === "thread" ? target.threadId : null,
+    running,
+    // The send button's own rule.
+    canSend: !((text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject || starting),
+    hasText: text !== "",
+    text,
+    send: () => void submit(),
+    stop: () => {
+      if (target.kind === "thread") void interrupt(target.threadId);
+    },
+    clear: () => {
+      const before = text;
+      setText("");
+      setMention(null);
+      // Undo puts it back unless something was typed since.
+      return () => setText((t) => (t === "" ? before : t));
+    },
+  };
+  useEffect(() => {
+    if (panelId === null) return;
+    return registerPanelVoice(panelId, () => voice.current);
+  }, [panelId]);
+  // A dictation (or its error) aimed at this composer unfolds it, once as it starts: the live
+  // strip and the error sit inside the folded part. The fold button is off while it listens.
+  const dictatingHere = useSyncExternalStore(subscribeDictation, () => dictatingInto(panelId));
+  useEffect(() => {
+    if (panelId === null) return;
+    let shown = false;
+    const check = (): void => {
+      const v = getDictationView();
+      const failed = v.error !== null && v.error.purpose === "dictate" && v.error.panelId === panelId;
+      const now = dictatingInto(panelId) || failed;
+      if (now && !shown) reveal(false);
+      shown = now;
+    };
+    check();
+    return subscribeDictation(check);
+  }, [panelId]);
+
   /**
    * Edit on a queued message: it leaves the queue and comes back here, its text after anything
    * already typed and its attachments (still pending on the server) back in the tray.
@@ -950,6 +1011,7 @@ export function Composer({
         onDragOver={(e) => e.preventDefault()}
       >
         <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
+        <DictationStrip panelId={panelId} />
         {mentionOpen ? (
           <MentionMenu
             id={mentionMenuId}
@@ -999,6 +1061,8 @@ export function Composer({
                 }
               }}
               onBlur={() => setMention(null)}
+              // The dictation key, with no chat panel active, dictates into the composer last focused.
+              onFocus={() => noteComposerFocus(panelId)}
               onPaste={onPaste}
               // The @ menu takes its keys first, then ↑/↓ may walk the prompt history; Enter while a
               // turn runs queues (submit), never blocks.
@@ -1175,6 +1239,8 @@ export function Composer({
                     size="icon-sm"
                     data-testid="composer-hide"
                     aria-label={HIDE_LABEL}
+                    // Folded mid-dictation, the microphone would listen with nothing on screen.
+                    disabled={dictatingHere}
                     className="shrink-0 text-text-muted hover:text-text"
                     onClick={() => {
                       focusAfterFold.current = "button";
@@ -1187,6 +1253,8 @@ export function Composer({
                 <TooltipContent side="top">{HIDE_LABEL}</TooltipContent>
               </Tooltip>
             ) : null}
+            {/* Outside the tools row, which clips on a narrow panel: the mic stays reachable. */}
+            <DictationButton panelId={panelId} disabled={starting} />
             {running ? (
               // While a turn runs, sending queues (Enter too) and Stop still ends the turn.
               <>

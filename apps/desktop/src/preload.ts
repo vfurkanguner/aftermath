@@ -1,6 +1,14 @@
 import { contextBridge, ipcRenderer } from "electron";
 import {
   CONFIG_CHANNEL,
+  DICTATION_AUDIO_CHANNEL,
+  DICTATION_CANCEL_CHANNEL,
+  DICTATION_EVENT_CHANNEL,
+  DICTATION_PREPARE_CHANNEL,
+  DICTATION_START_CHANNEL,
+  DICTATION_STOP_CHANNEL,
+  type DictationEvent,
+  type DictationReadiness,
   GOOGLE_CLIENT_CONFIGURED_CHANNEL,
   OPEN_AUTH_URL_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
@@ -65,5 +73,27 @@ contextBridge.exposeInMainWorld("aftermathShell", {
     return () => {
       ipcRenderer.removeListener(WINDOW_SHOWN_CHANNEL, handler);
     };
+  },
+  /**
+   * Dictation in the composer: the on-device recogniser, fed the microphone's samples by the
+   * renderer. `prepare` first (it asks macOS for the microphone the first time), then one dictation
+   * at a time by its id; `onDictation` hears this window's dictations only and returns its remover.
+   */
+  dictation: {
+    /** `{ microphone: false }`: the recogniser only, no microphone prompt (Settings' language list). */
+    prepare: (options?: { microphone?: boolean }): Promise<DictationReadiness> =>
+      ipcRenderer.invoke(DICTATION_PREPARE_CHANNEL, { microphone: options?.microphone !== false }),
+    start: (id: string, locale: string, words: readonly string[]): void =>
+      ipcRenderer.send(DICTATION_START_CHANNEL, { id, locale, words: [...words] }),
+    audio: (id: string, pcm: Uint8Array): void => ipcRenderer.send(DICTATION_AUDIO_CHANNEL, { id, pcm }),
+    stop: (id: string): void => ipcRenderer.send(DICTATION_STOP_CHANNEL, { id }),
+    cancel: (id: string): void => ipcRenderer.send(DICTATION_CANCEL_CHANNEL, { id }),
+    onEvent: (listener: (event: DictationEvent) => void): (() => void) => {
+      const handler = (_event: unknown, payload: DictationEvent): void => listener(payload);
+      ipcRenderer.on(DICTATION_EVENT_CHANNEL, handler);
+      return () => {
+        ipcRenderer.removeListener(DICTATION_EVENT_CHANNEL, handler);
+      };
+    },
   },
 });

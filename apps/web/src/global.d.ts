@@ -19,7 +19,33 @@ declare global {
       windowShown?: () => boolean;
       /** Settings → Other Macs → Connect: opens (or focuses) that paired host's window. */
       openRemoteWindow?: (hostId: string) => Promise<boolean>;
+      /** Dictation in the composer: the desktop's on-device recogniser (absent in a browser). */
+      dictation?: DictationBridge;
     };
+  }
+
+  /** Mirrors `apps/desktop/src/ipc.ts` (`DictationReadiness`, `DictationEvent`). */
+  type DictationReadiness =
+    | { readonly ok: true; readonly locales: readonly string[]; readonly installed: readonly string[] }
+    | {
+        readonly ok: false;
+        readonly reason: "unsupported-os" | "no-helper" | "engine-unavailable" | "helper-failed" | "mic-denied" | "mic-restricted";
+      };
+
+  type DictationEvent =
+    | { readonly type: "state"; readonly id: string; readonly state: "preparing" | "downloading" | "listening" }
+    | { readonly type: "text"; readonly id: string; readonly final: string; readonly volatile: string }
+    | { readonly type: "error"; readonly id: string; readonly reason: string; readonly detail: string }
+    | { readonly type: "done"; readonly id: string; readonly text: string; readonly cancelled: boolean };
+
+  interface DictationBridge {
+    /** `{ microphone: false }`: the recogniser only, no microphone prompt. */
+    prepare: (options?: { microphone?: boolean }) => Promise<DictationReadiness>;
+    start: (id: string, locale: string, words: readonly string[]) => void;
+    audio: (id: string, pcm: Uint8Array) => void;
+    stop: (id: string) => void;
+    cancel: (id: string) => void;
+    onEvent: (listener: (event: DictationEvent) => void) => () => void;
   }
 }
 export {};

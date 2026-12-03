@@ -1,0 +1,232 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { launchApp, type Launched } from "./helpers/launch";
+import { p14 } from "./helpers/phase14";
+import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
+
+/*
+ * Dictation in the composer (2026-12-03), on the real built app with the speech stand-in
+ * (`e2e/fixtures/speech/stand-in.mjs`, AFTERMATH_TEST_SPEECH_HELPER) and Chromium's fake
+ * microphone: no real microphone, recogniser or model is touched.
+ *  - dictation-button-inserts: the mic button opens the strip, the live text shows, and the second
+ *    press puts the text into the composer at the caret, spaced, without sending it.
+ *  - dictation-hotkey-hold: holding ⌥Space dictates; letting go inserts.
+ *  - dictation-escape-cancels: Esc drops a running dictation; nothing is inserted.
+ *  - dictation-settings-language-words: Settings › Dictation lists the recogniser's languages and
+ *    the words to expect; both reach the recogniser with the next dictation.
+ *  - voice-command-send-undo: "gönder" on the command key waits with an Undo (Undo keeps the
+ *    message), and a second "send" sends it once the window passes.
+ *  - voice-command-not-a-command: an utterance that is no command goes into the composer as text.
+ *  - voice-command-open-settings: "open settings" opens Settings at once.
+ */
+
+const { screenshot, record, writeReport } = p14;
+
+const CONNECT_MS = 20_000;
+const UI_MS = 10_000;
+const STAND_IN = resolve(FIXTURES_DIR, "../speech/stand-in.mjs");
+const DICTATED = "hello from the stand-in";
+
+let apps: Launched[] = [];
+let dirs: string[] = [];
+
+test.afterEach(async () => {
+  const info = test.info();
+  const last = apps.at(-1);
+  if (last !== undefined && info.status !== "passed") {
+    await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  }
+  record(info.title, info.status ?? "unknown", info.duration);
+  try {
+    for (const a of apps) await a.cleanup().catch(() => undefined);
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  } finally {
+    apps = [];
+    dirs = [];
+  }
+});
+test.afterAll(() => writeReport());
+
+/** A launched app with the speech stand-in, one git project and its draft open. */
+const withDraft = async (): Promise<{ page: Page; draft: Locator; speechLog: string; say: (text: string) => void }> => {
+  const scratch = mkdtempSync(join(tmpdir(), "aftermath-dictation-"));
+  dirs.push(scratch);
+  const speechLog = join(scratch, "speech.log");
+  const sayFile = join(scratch, "say.txt");
+  const launched = await launchApp({
+    AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR,
+    AFTERMATH_TEST_SPEECH_HELPER: STAND_IN,
+    AFTERMATH_TEST_SPEECH_LOG: speechLog,
+    AFTERMATH_TEST_SPEECH_SAY: sayFile,
+  });
+  apps.push(launched);
+  await expect(launched.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
+  const repo = makeGitRepo();
+  dirs.push(dirname(repo));
+  await addProject(launched, repo);
+  const draft = launched.page.locator('[data-panel-kind="draft"]').first();
+  await expect(draft.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  return { page: launched.page, draft, speechLog, say: (text) => writeFileSync(sayFile, text) };
+};
+
+/**
+ * A press shorter than the app's tap threshold (`hotkey.ts` TAP_MS, 300 ms) is a tap: the session
+ * keeps listening as a toggle. With a warm recogniser the stand-in's first text can come sooner
+ * than that, so a hold waits out the threshold before letting go.
+ */
+const HOLD_MS = 450;
+const holdPastTap = async (page: Page, since: number): Promise<void> => {
+  const left = HOLD_MS - (Date.now() - since);
+  if (left > 0) await page.waitForTimeout(left);
+};
+
+/** Holds the voice command key (⌥⇧Space) until the stand-in hears audio, then lets go. */
+const speakCommand = async (page: Page): Promise<void> => {
+  await page.keyboard.down("Alt");
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("Space");
+  const pressed = Date.now();
+  const bar = page.getByTestId("voice-command-bar");
+  await expect(bar).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("voice-command-heard")).toContainText("hello", { timeout: UI_MS });
+  await holdPastTap(page, pressed);
+  await page.keyboard.up("Space");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Alt");
+  await expect(bar).toBeHidden({ timeout: UI_MS });
+};
+
+/** The commands the stand-in received, audio as byte counts. */
+const commands = (speechLog: string): Array<Record<string, unknown>> => {
+  try {
+    return readFileSync(speechLog, "utf8")
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+  } catch {
+    return [];
+  }
+};
+
+test("dictation-button-inserts", async () => {
+  const { page, draft, speechLog } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  await input.fill("Note:");
+  await draft.getByTestId("dictation-button").click();
+  const strip = draft.getByTestId("dictation-strip");
+  await expect(strip).toBeVisible({ timeout: UI_MS });
+  await expect(strip).toHaveAttribute("data-phase", "listening", { timeout: UI_MS });
+  // The fake microphone's audio reaches the stand-in; its text shows live.
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await screenshot(page, "dictation-button-inserts", "listening");
+  await draft.getByTestId("dictation-button").click();
+  await expect(strip).toBeHidden({ timeout: UI_MS });
+  // At the caret (the end), one space from the word before, and not sent.
+  await expect(input).toHaveValue(`Note: ${DICTATED}`);
+  await expect(draft.getByTestId("composer-send")).toBeEnabled();
+  const log = commands(speechLog);
+  expect(log.some((c) => c.type === "audio" && (c.bytes as number) > 0)).toBe(true);
+  expect(log.filter((c) => c.type === "stop")).toHaveLength(1);
+});
+
+test("dictation-hotkey-hold", async () => {
+  const { page, draft } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  await input.click();
+  await page.keyboard.down("Alt");
+  await page.keyboard.down("Space");
+  const pressed = Date.now();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await holdPastTap(page, pressed);
+  await page.keyboard.up("Space");
+  await page.keyboard.up("Alt");
+  await expect(draft.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  // ⌥Space typed nothing of its own (no no-break space): only the dictated text.
+  await expect(input).toHaveValue(DICTATED);
+});
+
+test("dictation-escape-cancels", async () => {
+  const { page, draft, speechLog } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello", { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(draft.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  await expect(input).toHaveValue("");
+  await expect.poll(() => commands(speechLog).some((c) => c.type === "cancel"), { timeout: UI_MS }).toBe(true);
+  // The draft is still there (Esc reached no panel or dialog).
+  await expect(draft).toBeVisible();
+});
+
+test("dictation-settings-language-words", async () => {
+  const { page, draft, speechLog } = await withDraft();
+  await page.keyboard.press("Meta+Comma");
+  const section = page.getByTestId("settings-dictation");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  await expect(section.getByTestId("dictation-hotkey")).toHaveText("⌥Space");
+  await section.getByTestId("dictation-locale").click();
+  // The recogniser's own list (the stand-in's), installed ones marked. Matched by tag: the
+  // language names are ICU's and may change wording between Chromium versions.
+  await expect(page.getByRole("option", { name: /\(en-US\) · installed$/ })).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByRole("option", { name: /\(tr-TR\)$/ })).toBeVisible();
+  await page.getByRole("option", { name: /\(tr-TR\)$/ }).click();
+  const words = section.getByTestId("dictation-words");
+  await words.fill("Aftermath\nSpeechAnalyzer");
+  await words.blur();
+  await screenshot(page, "dictation-settings-language-words", "settings");
+  // Close Settings (⌘W, the active tab) and dictate in the draft: the choice reaches the recogniser.
+  await page.keyboard.press("Meta+KeyW");
+  await expect(section).toBeHidden({ timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-button")).toBeVisible({ timeout: UI_MS });
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello", { timeout: UI_MS });
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("composer-input")).toHaveValue(DICTATED, { timeout: UI_MS });
+  const start = commands(speechLog).find((c) => c.type === "start");
+  expect(start?.locale).toBe("tr-TR");
+  expect(start?.words).toEqual(["Aftermath", "SpeechAnalyzer"]);
+});
+
+test("voice-command-send-undo", async () => {
+  const { page, draft, speechLog, say } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  await input.fill("Hello from a voice command");
+  say("Gönder.");
+  await speakCommand(page);
+  const toast = page.getByTestId("voice-toast");
+  await expect(toast).toHaveAttribute("data-kind", "pending", { timeout: UI_MS });
+  await screenshot(page, "voice-command-send-undo", "pending");
+  await page.getByTestId("voice-toast-undo").click();
+  await expect(toast).toHaveText(/Cancelled/);
+  // Well past the window: nothing was sent.
+  await page.waitForTimeout(3_500);
+  await expect(input).toHaveValue("Hello from a voice command");
+  // The command phrases reached the recogniser as words to expect.
+  const start = commands(speechLog).find((c) => c.type === "start");
+  expect(start?.words).toEqual(expect.arrayContaining(["send", "gönder", "new chat"]));
+  // Again, and let it run.
+  say("send");
+  await speakCommand(page);
+  await expect(toast).toHaveAttribute("data-kind", "pending", { timeout: UI_MS });
+  await expect(toast).toHaveText(/Sent/, { timeout: 6_000 });
+  await expect(page.getByText("Hello from a voice command").first()).toBeVisible({ timeout: UI_MS });
+});
+
+test("voice-command-not-a-command", async () => {
+  const { page, draft, say } = await withDraft();
+  await draft.getByTestId("composer-input").click();
+  say("refactor the parser");
+  await speakCommand(page);
+  await expect(page.getByTestId("voice-toast")).toContainText("Not a command", { timeout: UI_MS });
+  await expect(draft.getByTestId("composer-input")).toHaveValue("refactor the parser");
+});
+
+test("voice-command-open-settings", async () => {
+  const { page, say } = await withDraft();
+  say("open settings");
+  await speakCommand(page);
+  await expect(page.getByTestId("settings-panel")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("settings-dictation").getByTestId("dictation-command-hotkey")).toHaveText("⌥⇧Space");
+});

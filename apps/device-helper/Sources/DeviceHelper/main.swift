@@ -8,6 +8,9 @@ import IOSurface
 //   aftermath-device-helper --udid <UDID> [--set <path>]
 //                                           stream that booted simulator over stdio (Protocol.swift);
 //                                           --set names a non-default device set (simctl --set)
+//   aftermath-device-helper --speech        on-device dictation over stdio (Speech.swift)
+//   aftermath-device-helper --speech-file <path> [--locale <id>]
+//                                           transcribe one audio file and print it (a manual check)
 //
 // Exit codes of a stream: 0 when stdin closes (the server ended the session), 2 after an `error`
 // message, 65 after `error protocol` (a frame from the server that cannot be read), 64 for a usage
@@ -231,6 +234,15 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.contains("--probe") {
     runProbe()
 }
+// Dictation (Speech.swift): its own mode, nothing of the device stream runs.
+if arguments.first == "--speech" {
+    runSpeech()
+}
+if arguments.first == "--speech-file", arguments.count >= 2 {
+    let localeIndex = arguments.firstIndex(of: "--locale")
+    let locale = localeIndex.flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } ?? ""
+    runSpeechFile(path: arguments[1], locale: locale)
+}
 // Task 5b: a device set is required. Aftermath's devices live in its own set; without `--set` the
 // helper would reach the owner's default set, so it refuses instead (defence in depth).
 if let index = arguments.firstIndex(of: "--udid"), index + 1 < arguments.count,
@@ -238,5 +250,5 @@ if let index = arguments.firstIndex(of: "--udid"), index + 1 < arguments.count,
    !arguments[setIndex + 1].isEmpty, !arguments[setIndex + 1].hasPrefix("--") {
     runStream(udid: arguments[index + 1], deviceSetPath: arguments[setIndex + 1])
 }
-log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path>")
+log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path> | --speech | --speech-file <path> [--locale <id>]")
 exit(ExitCode.usage)

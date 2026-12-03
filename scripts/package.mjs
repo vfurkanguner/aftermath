@@ -142,6 +142,8 @@ export const ENTITLEMENTS = [
   "com.apple.security.cs.allow-jit",
   "com.apple.security.cs.allow-unsigned-executable-memory",
   "com.apple.security.cs.disable-library-validation",
+  // Dictation: the composer's microphone (the renderer captures it; the helper only transcribes).
+  "com.apple.security.device.audio-input",
 ];
 /**
  * Task 5 review I1: the iOS device helper's own entitlements: none. It does no JIT and maps no
@@ -541,7 +543,7 @@ export const postChecks = async (stamp, expectedFuses) => {
   const asarPath = join(resources, "app.asar");
   const unpacked = join(resources, "app.asar.unpacked");
 
-  // 1. Signature: ad hoc, hardened runtime, exactly the three entitlements.
+  // 1. Signature: ad hoc, hardened runtime, exactly the `ENTITLEMENTS` (V8's three and the microphone).
   const verify = capture("codesign", ["--verify", "--deep", "--strict", appPath]);
   if (verify.status !== 0) fail(`codesign --verify --deep --strict: ${verify.stderr.trim()}`);
   const details = capture("codesign", ["-dv", appPath]);
@@ -676,6 +678,16 @@ export const postChecks = async (stamp, expectedFuses) => {
   if (plist.NSLocalNetworkUsageDescription !== LOCAL_NETWORK_USAGE) fail(`${INFO_PLIST} NSLocalNetworkUsageDescription is ${JSON.stringify(plist.NSLocalNetworkUsageDescription)}`);
   if (!isDeepStrictEqual(plist.NSBonjourServices, BONJOUR_SERVICES)) fail(`${INFO_PLIST} NSBonjourServices is ${JSON.stringify(plist.NSBonjourServices)}`);
   ok("8 local network", `${INFO_PLIST} NSLocalNetworkUsageDescription set; NSBonjourServices ${JSON.stringify(plist.NSBonjourServices)} (contracts BONJOUR_SERVICE_TYPE)`);
+
+  // 9. Dictation: macOS asks for the microphone (and for speech recognition) in the app's name,
+  // with the builder config's own words; the hardened runtime admits the microphone only with the
+  // audio-input entitlement (checked with the others in 1).
+  const { MICROPHONE_USAGE, SPEECH_RECOGNITION_USAGE } = await import(pathToFileURL(BUILDER_CONFIG).href);
+  if (typeof MICROPHONE_USAGE !== "string" || MICROPHONE_USAGE === "") fail("electron-builder config has no MICROPHONE_USAGE");
+  if (typeof SPEECH_RECOGNITION_USAGE !== "string" || SPEECH_RECOGNITION_USAGE === "") fail("electron-builder config has no SPEECH_RECOGNITION_USAGE");
+  if (plist.NSMicrophoneUsageDescription !== MICROPHONE_USAGE) fail(`${INFO_PLIST} NSMicrophoneUsageDescription is ${JSON.stringify(plist.NSMicrophoneUsageDescription)}`);
+  if (plist.NSSpeechRecognitionUsageDescription !== SPEECH_RECOGNITION_USAGE) fail(`${INFO_PLIST} NSSpeechRecognitionUsageDescription is ${JSON.stringify(plist.NSSpeechRecognitionUsageDescription)}`);
+  ok("9 dictation", `${INFO_PLIST} NSMicrophoneUsageDescription and NSSpeechRecognitionUsageDescription set`);
 };
 
 const main = async () => {

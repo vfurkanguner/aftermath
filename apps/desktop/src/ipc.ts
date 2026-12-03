@@ -53,3 +53,46 @@ export const OPEN_AUTH_URL_CHANNEL = "aftermath:open-auth-url";
  * Connect focuses it). Resolves `false` for an unknown host.
  */
 export const OPEN_REMOTE_WINDOW_CHANNEL = "aftermath:open-remote-window";
+
+/**
+ * Dictation (the composer's microphone). Renderer → main, invoke: get ready to dictate. Starts the
+ * on-device recogniser (the device helper's `--speech` mode) if it is not running and asks macOS
+ * for the microphone the first time. Payload `{ microphone }`: `false` skips the microphone (Settings
+ * lists the recogniser's languages without a prompt). Resolves to a `DictationReadiness`.
+ */
+export const DICTATION_PREPARE_CHANNEL = "aftermath:dictation-prepare";
+
+/** Renderer → main, send: `{ id, locale, words }`, a new dictation (one at a time; it replaces any other). */
+export const DICTATION_START_CHANNEL = "aftermath:dictation-start";
+
+/** Renderer → main, send: `{ id, pcm }`, the next chunk of audio (Int16 LE, mono, 16 kHz, a `Uint8Array`). */
+export const DICTATION_AUDIO_CHANNEL = "aftermath:dictation-audio";
+
+/** Renderer → main, send: `{ id }`, the speaker is done; the text is finalised, then `done`. */
+export const DICTATION_STOP_CHANNEL = "aftermath:dictation-stop";
+
+/** Renderer → main, send: `{ id }`, drop the dictation; `done` comes back with `cancelled`. */
+export const DICTATION_CANCEL_CHANNEL = "aftermath:dictation-cancel";
+
+/** Main → renderer: a `DictationEvent` for the dictation this window started. */
+export const DICTATION_EVENT_CHANNEL = "aftermath:dictation-event";
+
+/** Why dictation cannot start; the renderer words each one. */
+export type DictationUnavailable =
+  | "unsupported-os"
+  | "no-helper"
+  | "engine-unavailable"
+  | "helper-failed"
+  | "mic-denied"
+  | "mic-restricted";
+
+export type DictationReadiness =
+  | { readonly ok: true; readonly locales: readonly string[]; readonly installed: readonly string[] }
+  | { readonly ok: false; readonly reason: DictationUnavailable };
+
+/** What the recogniser says about one dictation (the helper's `--speech` output, checked). */
+export type DictationEvent =
+  | { readonly type: "state"; readonly id: string; readonly state: "preparing" | "downloading" | "listening" }
+  | { readonly type: "text"; readonly id: string; readonly final: string; readonly volatile: string }
+  | { readonly type: "error"; readonly id: string; readonly reason: string; readonly detail: string }
+  | { readonly type: "done"; readonly id: string; readonly text: string; readonly cancelled: boolean };

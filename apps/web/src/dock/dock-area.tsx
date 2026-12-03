@@ -10,6 +10,9 @@ import { BoardPanel } from "@/board/board-panel";
 import { setBoardHost } from "@/data/board-host";
 import { useWorkspace } from "@/data/store";
 import { EmptyThread } from "@/shell/empty-thread";
+import { installDictationHotkey } from "@/voice/dictation-hotkey";
+import { VoiceCommandBar } from "@/voice/voice-command-bar";
+import { setDockRunner } from "@/voice/voice-targets";
 import { ChatPanel } from "./chat-panel";
 import { BoardTab } from "./board-tab";
 import { ChatTab } from "./chat-tab";
@@ -128,56 +131,64 @@ export function DockArea() {
     return () => setBoardHost(null);
   }, []);
 
-  useEffect(
-    () =>
-      installShortcuts((id: ShortcutId) => {
-        // ⌘⌥S / ⌘⌥J under a modal dialog would move layout and focus behind it (final review
-        // M7): they do nothing until it closes, as ⌘K does.
-        if ((id === "toggle-sidebar" || id === "toggle-side-panel") && modalDialogOpen()) return;
-        if (id === "toggle-sidebar") {
-          toggleLeft();
-          return;
-        }
-        if (id === "toggle-side-panel") {
-          toggleRightWithFocus();
-          return;
-        }
-        // ⌘T / ⌘W act on the column while focus is inside it, on the dock everywhere else.
-        if ((id === "new-tab" || id === "close-tab") && sideColumnShortcut(id)) return;
-        if (id === "close-tab") {
-          closeActivePanel();
-          return;
-        }
-        if (id === "usage") {
-          openUsage();
-          return;
-        }
-        if (id === "settings") {
-          openSettings();
-          return;
-        }
-        if (id === "board") {
-          // The active panel's project, else the first project; nothing without a project.
-          boardShortcut(workspaceRef.current?.projects[0]?.project.id);
-          return;
-        }
-        if (id === "terminal") {
-          // On an empty dock: the first project's terminal, or nothing without a project.
-          terminalShortcut(workspaceRef.current?.projects[0]?.project.id);
-          return;
-        }
-        const projectId = activeProjectId() ?? workspaceRef.current?.projects[0]?.project.id;
-        // With no project yet, every new-chat key does what the sidebar's New chat does.
-        if (projectId === undefined) {
-          void addProjectAndOpen(true);
-          return;
-        }
-        if (id === "split-right") openDraft(projectId, { split: "right", focusComposer: true });
-        else if (id === "split-down") openDraft(projectId, { split: "below", focusComposer: true });
-        else openDraft(projectId, { focusComposer: true });
-      }),
-    [],
-  );
+  // The voice keys (Settings › Dictation): hold to talk into the active chat's composer, or to say a command.
+  useEffect(() => installDictationHotkey(), []);
+
+  useEffect(() => {
+    const run = (id: ShortcutId): void => {
+      // ⌘⌥S / ⌘⌥J under a modal dialog would move layout and focus behind it (final review
+      // M7): they do nothing until it closes, as ⌘K does.
+      if ((id === "toggle-sidebar" || id === "toggle-side-panel") && modalDialogOpen()) return;
+      if (id === "toggle-sidebar") {
+        toggleLeft();
+        return;
+      }
+      if (id === "toggle-side-panel") {
+        toggleRightWithFocus();
+        return;
+      }
+      // ⌘T / ⌘W act on the column while focus is inside it, on the dock everywhere else.
+      if ((id === "new-tab" || id === "close-tab") && sideColumnShortcut(id)) return;
+      if (id === "close-tab") {
+        closeActivePanel();
+        return;
+      }
+      if (id === "usage") {
+        openUsage();
+        return;
+      }
+      if (id === "settings") {
+        openSettings();
+        return;
+      }
+      if (id === "board") {
+        // The active panel's project, else the first project; nothing without a project.
+        boardShortcut(workspaceRef.current?.projects[0]?.project.id);
+        return;
+      }
+      if (id === "terminal") {
+        // On an empty dock: the first project's terminal, or nothing without a project.
+        terminalShortcut(workspaceRef.current?.projects[0]?.project.id);
+        return;
+      }
+      const projectId = activeProjectId() ?? workspaceRef.current?.projects[0]?.project.id;
+      // With no project yet, every new-chat key does what the sidebar's New chat does.
+      if (projectId === undefined) {
+        void addProjectAndOpen(true);
+        return;
+      }
+      if (id === "split-right") openDraft(projectId, { split: "right", focusComposer: true });
+      else if (id === "split-down") openDraft(projectId, { split: "below", focusComposer: true });
+      else openDraft(projectId, { focusComposer: true });
+    };
+    // Voice commands ("new chat", "open the board") run these exactly as their keys do.
+    setDockRunner(run);
+    const dispose = installShortcuts(run);
+    return () => {
+      dispose();
+      setDockRunner(null);
+    };
+  }, []);
 
   return (
     <div data-testid="dock" className="min-h-0 flex-1">
@@ -197,6 +208,7 @@ export function DockArea() {
         rightHeaderActionsComponent={GroupActions}
         onReady={onReady}
       />
+      <VoiceCommandBar />
     </div>
   );
 }

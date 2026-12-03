@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { PartView } from "@/data/thread-view";
 import { useThreadSnapshot } from "@/data/use-thread";
+import { setPendingApprovals } from "@/voice/voice-targets";
 import { ApprovalCard } from "./approval-card";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -25,6 +26,12 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
     }
     return out;
   }, [view.turns]);
+  // Voice "approve" / "deny" answer the oldest of these.
+  const requestIds = pending.map((p) => p.requestId).join("\n");
+  useEffect(() => {
+    setPendingApprovals(threadId, requestIds === "" ? [] : requestIds.split("\n"));
+    return () => setPendingApprovals(threadId, []);
+  }, [threadId, requestIds]);
   if (pending.length === 0) return null;
   return (
     // A tray docked on the composer: inset from its edges, rounded on top only, open at the bottom

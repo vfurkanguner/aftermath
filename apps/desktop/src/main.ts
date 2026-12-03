@@ -12,6 +12,7 @@ import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindow
 import { OPEN_AUTH_URL_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
 import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
+import { installDictationIpc } from "./dictation.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
 // path. Already installed by the first import; kept as the explicit, idempotent statement of it.
@@ -194,6 +195,7 @@ if (!app.requestSingleInstanceLock()) {
       installSecretsIpc(opened, (m) => server?.post(m));
       installAuthUrlIpc(opened);
       installRemoteWindowIpc(opened);
+      installDictationIpc(opened);
       watchWindowState(opened, sendWindowState);
       sendWindowState();
     });
@@ -218,6 +220,7 @@ if (!app.requestSingleInstanceLock()) {
       installSecretsIpc(window, (m) => server?.post(m));
       installAuthUrlIpc(window);
       installRemoteWindowIpc(window);
+      installDictationIpc(window);
       watchWindowState(window, sendWindowState);
       sendWindowState();
       if (stoppedWith !== undefined) await showError(window, STOPPED_TITLE, stoppedWith);

@@ -829,6 +829,21 @@ export const activePanelKind = (): DockPanelParams["kind"] | null =>
 /** Whether the dock holds any panel (⌘W has something to close). */
 export const hasDockPanels = (): boolean => (dockApi?.panels.length ?? 0) > 0;
 
+/**
+ * Voice "next tab" / "previous tab": activates the tab beside the active one in its group,
+ * wrapping. `false` when there is no other tab to go to.
+ */
+export const activateSiblingTab = (step: 1 | -1): boolean => {
+  const active = dockApi?.activePanel;
+  const tabs = active?.group.panels ?? [];
+  if (active === undefined || tabs.length < 2) return false;
+  const at = tabs.indexOf(active);
+  const next = tabs[(at + step + tabs.length) % tabs.length];
+  if (next === undefined || next === active) return false;
+  next.api.setActive();
+  return true;
+};
+
 /** The active panel's id when it is a chat (a thread or a draft), else `null`. */
 export const activeChatPanelId = (): string | null => {
   const active = dockApi?.activePanel;

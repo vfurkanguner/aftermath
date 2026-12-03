@@ -46,6 +46,13 @@ const FOLDER_USAGE = "Aftermath's agents, terminals and diffs work in the projec
 export const LOCAL_NETWORK_USAGE = "Aftermath lets your other Macs connect to this one over your local network when you turn on remote access.";
 export const BONJOUR_SERVICES = ["_aftermath._tcp"];
 
+/**
+ * Dictation: macOS asks in the app's name before the composer's microphone opens, and before the
+ * on-device recogniser runs. package.mjs checks both keys in the built Info.plist against these.
+ */
+export const MICROPHONE_USAGE = "Aftermath turns what you say into text in the chat composer when you dictate.";
+export const SPEECH_RECOGNITION_USAGE = "Aftermath transcribes your dictation on this Mac; the audio never leaves it.";
+
 /** Ruling 4. package.mjs checks the built binary against this exact table. */
 export const ELECTRON_FUSES = {
   runAsNode: false,
@@ -134,6 +141,8 @@ export default {
       NSNetworkVolumesUsageDescription: FOLDER_USAGE,
       NSLocalNetworkUsageDescription: LOCAL_NETWORK_USAGE,
       NSBonjourServices: BONJOUR_SERVICES,
+      NSMicrophoneUsageDescription: MICROPHONE_USAGE,
+      NSSpeechRecognitionUsageDescription: SPEECH_RECOGNITION_USAGE,
       LSMinimumSystemVersion: "14.0",
     },
   },
