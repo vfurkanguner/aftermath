@@ -726,17 +726,32 @@ test("composer-prompt-history", async () => {
   const input = inputIn(panel);
   await input.click();
   await input.fill("half typed");
+  const banner = panel.getByTestId("composer-history-banner");
+  const position = panel.getByTestId("composer-history-position");
+  await expect(banner).toHaveCount(0);
   await input.press("ArrowUp");
   await expect(input).toHaveValue("echo second");
+  await expect(position).toHaveText("1/2");
   await input.press("ArrowUp");
   await expect(input).toHaveValue("echo first");
+  await expect(position).toHaveText("2/2");
   // Past the oldest there is nothing more: the text stays.
   await input.press("ArrowUp");
   await expect(input).toHaveValue("echo first");
+  await expect(position).toHaveText("2/2");
   await input.press("ArrowDown");
   await expect(input).toHaveValue("echo second");
+  await expect(position).toHaveText("1/2");
+  // ↓ past the newest: the draft is back and the banner goes.
   await input.press("ArrowDown");
   await expect(input).toHaveValue("half typed");
+  await expect(banner).toHaveCount(0);
+  // An edit ends the walk: the banner goes with it.
+  await input.press("ArrowUp");
+  await expect(banner).toBeVisible();
+  await input.press("End");
+  await input.pressSequentially("!");
+  await expect(banner).toHaveCount(0);
   // With the caret below the first line, ↑ moves the caret, never the history.
   await input.fill("line one\nline two");
   await input.press("End");

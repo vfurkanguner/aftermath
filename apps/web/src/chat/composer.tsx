@@ -69,6 +69,7 @@ import {
   useThreadMeta,
 } from "@/data/store";
 import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags";
+import { HistoryBanner } from "./history-banner";
 import { AttachmentTag, AttachmentTray } from "./attachment-tray";
 import { useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
@@ -681,6 +682,12 @@ export function Composer({
    * draft a new walk sets aside.
    */
   const historyWalk = useRef<HistoryWalk | null>(null);
+  /** The walk's position for the banner above the input: 1 is the newest prompt. */
+  const [historyAt, setHistoryAt] = useState<{ position: number; total: number } | null>(null);
+  const setWalk = (walk: HistoryWalk | null): void => {
+    historyWalk.current = walk;
+    setHistoryAt(walk === null ? null : { position: walk.index + 1, total: walk.entries.length });
+  };
   const onHistoryKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -688,13 +695,13 @@ export function Composer({
     const input = e.currentTarget;
     // Any change since the last step (typed, a dropped file's tag, a Spotlight insert, a queued
     // message taken back) ends the walk: the text as it is now is the draft a new walk keeps.
-    if (historyWalk.current !== null && input.value !== shownText(historyWalk.current)) historyWalk.current = null;
+    if (historyWalk.current !== null && input.value !== shownText(historyWalk.current)) setWalk(null);
     const direction = e.key === "ArrowUp" ? "older" : "newer";
     if (!walksHistory(direction, input.value, input.selectionStart, input.selectionEnd, historyWalk.current)) return;
     const next = stepHistory(direction, input.value, historyWalk.current);
     if (next === null) return;
     e.preventDefault();
-    historyWalk.current = next.index === -1 ? null : next;
+    setWalk(next.index === -1 ? null : next);
     const shown = shownText(next);
     setMention(null);
     if (shown === input.value) {
@@ -811,7 +818,7 @@ export function Composer({
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
     // Remembered as typed for ↑ (attachments are not): a message of tags alone is not worth recalling.
     if (!onlyTags(body)) recordPrompt(body);
-    historyWalk.current = null;
+    setWalk(null);
     setText("");
     setMention(null);
     // On a failed send the held items return to the tray, the refused one marked.
@@ -1033,6 +1040,11 @@ export function Composer({
           ) : null}
           <PromptInputBody>
             <TagHighlight text={text} tags={tray.items.map((i) => i.tag)} getInput={inputEl} />
+          {/* Only while the input still shows what the walk put there: text set some other way
+              (dictation, an attachment removed, a queued message taken back) has left the walk. */}
+          {historyAt !== null && historyWalk.current !== null && text === shownText(historyWalk.current) ? (
+            <HistoryBanner position={historyAt.position} total={historyAt.total} />
+          ) : null}
             <PromptInputTextarea
               data-testid="composer-input"
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width.
@@ -1049,7 +1061,7 @@ export function Composer({
               onChange={(e) => {
                 const input = e.currentTarget;
                 trackMention(input.value, input.selectionStart, input.value.length === text.length + 1);
-                historyWalk.current = null;
+                setWalk(null);
                 setText(input.value);
               }}
               onSelect={(e) => {
