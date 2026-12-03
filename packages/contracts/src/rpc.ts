@@ -106,8 +106,9 @@ export const ChatRpcs = RpcGroup.make(
   }),
   /**
    * Pins the thread to the top of its project in the sidebar, or unpins it. Pinning an already
-   * pinned thread keeps its first pin time. Does not bump `updatedAt`. A remote non-owner may not
-   * (`OwnerOnlySetting`).
+   * pinned thread keeps its first pin time. Does not bump `updatedAt`. Only a shown root is pinned:
+   * pinning a nested (`parentThreadId` set) or hidden thread is a no-op that returns the thread as
+   * it is. A remote non-owner may not (`OwnerOnlySetting`).
    */
   Rpc.make("SetThreadPinned", {
     payload: { threadId: Schema.String, pinned: Schema.Boolean },
@@ -130,7 +131,9 @@ export const ChatRpcs = RpcGroup.make(
    * Deletes the thread with its events, attachments, queue, usage and bookmarks. Refused while a
    * turn runs (`ThreadBusy`: stop it first) or while it is an active card's chat
    * (`ThreadOnActiveCard`). Its worktree, if any, is kept on disk: a worktree chat's becomes an
-   * orphan the board lists for removal. A remote non-owner may not (`OwnerOnlySetting`).
+   * orphan the board lists for removal. The card chats under it are hidden and unlinked
+   * (`parentThreadId` becomes null); they stay reachable from their cards and their runs go on. A
+   * remote non-owner may not (`OwnerOnlySetting`).
    */
   Rpc.make("DeleteThread", {
     payload: { threadId: Schema.String },

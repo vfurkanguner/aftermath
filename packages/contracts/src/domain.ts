@@ -150,12 +150,35 @@ export const Thread = Schema.Struct({
   queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
   /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
   pinnedAt: Schema.optionalKey(Schema.String),
+  /**
+   * The root chat this thread hangs under in the sidebar (a card's chat, or a card's review chat,
+   * made from that chat or one of its sub-chats); null for a root. A parent is always a root.
+   */
+  parentThreadId: Schema.NullOr(Schema.String),
+  /**
+   * Left out of the sidebar (a review chat, a done card's chat, a card chat no chat made, or one
+   * whose parent was deleted). Still in the workspace and still reachable from its card.
+   */
+  hidden: Schema.Boolean,
+  /**
+   * The card whose main thread this is (`cards.thread_id`); absent for any other thread, review
+   * chats included. Plain strings: `board.ts` imports this module.
+   */
+  card: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      column: Schema.String,
+      attention: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
 export type Thread = typeof Thread.Type;
 
 /**
  * Projects ordered by `createdAt` ascending; threads pinned ones first, each part by `updatedAt`
- * descending.
+ * descending. Hidden threads are included, flagged `hidden: true`: only the sidebar leaves them
+ * out (the chat panel, header and card drawer read a thread's metadata from here).
  */
 export const Workspace = Schema.Struct({
   projects: Schema.Array(

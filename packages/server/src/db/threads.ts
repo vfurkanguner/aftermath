@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { AgentId, PermissionMode, type SandboxMode, Thread, WORKTREE_ORIGINS } from "@aftermath/contracts";
+import type { CardThreadState, CreatorFacts } from "./thread-tree.js";
 import { toTotals } from "./usage.js";
 import { bindChatThread } from "./worktrees.js";
 
@@ -25,6 +26,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.agent_session_id AS agentSessionId, threads.always_allowed_tools AS alwaysAllowedTools,
   threads.account_id AS accountId, threads.sandbox AS sandbox,
   threads.created_at AS createdAt, threads.updated_at AS updatedAt, threads.pinned_at AS pinnedAt,
+  threads.parent_thread_id AS parentThreadId, threads.hidden_at AS hiddenAt,
+  card.id AS cardId, card.title AS cardTitle, card.column_id AS cardColumn, card.attention AS cardAttention,
   (SELECT COALESCE(MAX(m.seq), 0) FROM messages m WHERE m.thread_id = threads.id) AS lastSeq,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
@@ -33,12 +36,21 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   wt.base_dirty AS worktreeBaseDirty`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
- * and the dirty-base flag only, never a path.
+ * and the dirty-base flag only, never a path. With the card whose main thread it is
+ * (`cards.thread_id` is unique), for a card chat's row.
  */
 const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
-  LEFT JOIN worktrees wt ON wt.thread_id = threads.id`;
+  LEFT JOIN worktrees wt ON wt.thread_id = threads.id
+  LEFT JOIN cards card ON card.thread_id = threads.id`;
 
-const { usage: _usage, worktree: _worktree, pinnedAt: _pinnedAt, ...rowFields } = ThreadRow.fields;
+const {
+  usage: _usage,
+  worktree: _worktree,
+  pinnedAt: _pinnedAt,
+  hidden: _hidden,
+  card: _card,
+  ...rowFields
+} = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
 const StoredRow = Schema.Struct({
   ...rowFields,
@@ -55,6 +67,12 @@ const StoredRow = Schema.Struct({
   worktreeOrigin: Schema.NullOr(Schema.Literals(WORKTREE_ORIGINS)),
   /** SQLite hands the flag back as 0 or 1. */
   worktreeBaseDirty: Schema.NullOr(Schema.Int),
+  /** Epoch ms the thread left the sidebar; NULL while shown. */
+  hiddenAt: Schema.NullOr(Schema.Number),
+  cardId: Schema.NullOr(Schema.String),
+  cardTitle: Schema.NullOr(Schema.String),
+  cardColumn: Schema.NullOr(Schema.String),
+  cardAttention: Schema.NullOr(Schema.String),
 });
 
 const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
@@ -71,9 +89,19 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     worktreeOrigin,
     worktreeBaseDirty,
     pinnedAt,
+    hiddenAt,
+    cardId,
+    cardTitle,
+    cardColumn,
+    cardAttention,
     ...fields
   } = stored;
-  const rest: ThreadRow = pinnedAt === null ? fields : { ...fields, pinnedAt };
+  const tree: ThreadRow = { ...fields, hidden: hiddenAt !== null };
+  const withCard: ThreadRow =
+    cardId === null
+      ? tree
+      : { ...tree, card: { id: cardId, title: cardTitle ?? "", column: cardColumn ?? "", attention: cardAttention } };
+  const rest: ThreadRow = pinnedAt === null ? withCard : { ...withCard, pinnedAt };
   const row: ThreadRow =
     worktreeBranch === null
       ? rest
@@ -142,12 +170,20 @@ export const insert = (t: {
    * defect, like any failed insert). Absent: a root or card thread, the insert unchanged.
    */
   readonly bindWorktreeId?: string | undefined;
+  /** The root chat it hangs under (`parentFor`); default null, a root. */
+  readonly parentThreadId?: string | null | undefined;
+  /** Out of the sidebar from its insert (a review chat, say); default false. */
+  readonly hidden?: boolean | undefined;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    const write = sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at)
-      VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now})`;
+    const parent = t.parentThreadId ?? null;
+    const hiddenAt = t.hidden === true ? Date.now() : null;
+    const write = sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
+        parent_thread_id, hidden_at)
+      VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
+        ${parent}, ${hiddenAt})`;
     const worktreeId = t.bindWorktreeId;
     if (worktreeId === undefined) {
       yield* write;
@@ -212,17 +248,30 @@ export const addAlwaysAllowed = (id: string, toolName: string) =>
     );
   }).pipe(Effect.orDie);
 
+/** Bumps the thread's activity and its parent's: a sub-chat's turn is activity under its root. */
 export const touch = (id: string) =>
-  update((sql, now) => sql`UPDATE threads SET updated_at = ${now} WHERE id = ${id}`);
+  update(
+    (sql, now) => sql`UPDATE threads SET updated_at = ${now}
+      WHERE id = ${id} OR id = (SELECT parent_thread_id FROM threads WHERE id = ${id})`,
+  );
+
+/** Bumps only the thread's parent (none: a no-op), as when a sub-chat is made under it. */
+export const touchParentOf = (id: string) =>
+  update(
+    (sql, now) => sql`UPDATE threads SET updated_at = ${now}
+      WHERE id = (SELECT parent_thread_id FROM threads WHERE id = ${id})`,
+  );
 
 /**
  * Pins (keeping an existing pin's time) or unpins. Does not bump `updated_at`: pinning moves the
- * chat by its pin, not as activity.
+ * chat by its pin, not as activity. Only a shown root is pinned: pinning a nested or hidden thread
+ * is a no-op.
  */
 export const setPinned = (id: string, pinned: boolean) =>
   update((sql, now) =>
     pinned
-      ? sql`UPDATE threads SET pinned_at = COALESCE(pinned_at, ${now}) WHERE id = ${id}`
+      ? sql`UPDATE threads SET pinned_at = COALESCE(pinned_at, ${now})
+          WHERE id = ${id} AND parent_thread_id IS NULL AND hidden_at IS NULL`
       : sql`UPDATE threads SET pinned_at = NULL WHERE id = ${id}`,
   );
 
@@ -270,16 +319,119 @@ export const activeCardOf = (id: string) =>
  * Deletes the thread. Its events, attachment rows, queue, usage, bookmarks and search entries go
  * with it (foreign keys and triggers); a card or worktree that named it keeps its row with the link
  * cleared. A card's images sent in it go back to pending first (in the same transaction), so the
- * card keeps them and sends them to its next chat. Attachment files left on disk are swept at the
- * next boot.
+ * card keeps them and sends them to its next chat. Its sub-chats are hidden first, then unlinked by
+ * `ON DELETE SET NULL`. Attachment files left on disk are swept at the next boot.
  */
 export const remove = (id: string) =>
   update((sql) =>
     sql.withTransaction(
       Effect.gen(function* () {
+        yield* sql`UPDATE threads SET hidden_at = ${Date.now()} WHERE parent_thread_id = ${id} AND hidden_at IS NULL`;
         yield* sql`UPDATE attachments SET thread_id = NULL, turn_id = NULL
           WHERE thread_id = ${id} AND id IN (SELECT attachment_id FROM card_attachments)`;
         yield* sql`DELETE FROM threads WHERE id = ${id}`;
       }),
     ),
+  );
+
+/**
+ * Hides or shows the threads; returns only the rows whose state changed (with their parent, so
+ * the caller knows which roots to refresh). Does not bump `updated_at`.
+ */
+export const setHidden = (
+  ids: ReadonlyArray<string>,
+  hidden: boolean,
+): Effect.Effect<
+  ReadonlyArray<{ readonly id: string; readonly parentThreadId: string | null }>,
+  never,
+  SqlClient.SqlClient
+> => {
+  if (ids.length === 0) return Effect.succeed([]);
+  const marks = ids.map(() => "?").join(", ");
+  const text = hidden
+    ? `UPDATE threads SET hidden_at = ? WHERE id IN (${marks}) AND hidden_at IS NULL
+       RETURNING id, parent_thread_id AS parentThreadId`
+    : `UPDATE threads SET hidden_at = NULL WHERE id IN (${marks}) AND hidden_at IS NOT NULL
+       RETURNING id, parent_thread_id AS parentThreadId`;
+  const params: ReadonlyArray<string | number> = hidden ? [Date.now(), ...ids] : ids;
+  return Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params)).pipe(
+    Effect.map((rows) =>
+      (rows as ReadonlyArray<{ readonly id: string; readonly parentThreadId: string | null }>).map((r) => ({
+        id: r.id,
+        parentThreadId: r.parentThreadId,
+      })),
+    ),
+    Effect.orDie,
+  );
+};
+
+/**
+ * What `parentFor` needs about a thread that creates another: its own parent, and whether it is a
+ * card's chat (`isCardThread`'s test) or an orphaned card thread. Null when it does not exist.
+ */
+export const creatorFacts = (threadId: string): Effect.Effect<CreatorFacts | null, never, SqlClient.SqlClient> =>
+  query(
+    `SELECT t.id AS id, t.parent_thread_id AS parentThreadId,
+       (EXISTS (SELECT 1 FROM cards WHERE thread_id = t.id)
+         OR EXISTS (SELECT 1 FROM card_runs WHERE thread_id = t.id)
+         OR EXISTS (SELECT 1 FROM worktrees WHERE thread_id = t.id AND origin = 'card')) AS cardish
+     FROM threads t WHERE t.id = ?`,
+    [threadId],
+  ).pipe(
+    Effect.map((rows) => {
+      const row = rows[0] as { readonly id: string; readonly parentThreadId: string | null; readonly cardish: number } | undefined;
+      return row === undefined ? null : { id: row.id, parentThreadId: row.parentThreadId, cardish: row.cardish !== 0 };
+    }),
+    Effect.orDie,
+  );
+
+/**
+ * The project's card threads (`cards.thread_id`) and review threads (`card_runs.thread_id`, only
+ * those that still exist), each with its card and that card's column.
+ */
+export const cardThreadStates = (
+  projectId: string,
+): Effect.Effect<ReadonlyArray<CardThreadState>, never, SqlClient.SqlClient> =>
+  query(
+    `SELECT t.id AS threadId, c.id AS cardId, 'card' AS kind, c.column_id AS "column",
+       t.parent_thread_id AS parentThreadId, t.hidden_at IS NOT NULL AS hidden
+     FROM cards c JOIN threads t ON t.id = c.thread_id WHERE c.project_id = ?
+     UNION
+     SELECT t.id, c.id, 'review', c.column_id, t.parent_thread_id, t.hidden_at IS NOT NULL
+     FROM card_runs r JOIN cards c ON c.id = r.card_id JOIN threads t ON t.id = r.thread_id
+     WHERE c.project_id = ?`,
+    [projectId, projectId],
+  ).pipe(
+    Effect.map((rows) =>
+      (
+        rows as ReadonlyArray<{
+          readonly threadId: string;
+          readonly cardId: string;
+          readonly kind: "card" | "review";
+          readonly column: string;
+          readonly parentThreadId: string | null;
+          readonly hidden: number;
+        }>
+      ).map((r) => ({
+        threadId: r.threadId,
+        cardId: r.cardId,
+        kind: r.kind,
+        column: r.column,
+        parentThreadId: r.parentThreadId,
+        hidden: r.hidden !== 0,
+      })),
+    ),
+    Effect.orDie,
+  );
+
+/** The card's main thread and its review threads (those that still exist). */
+export const cardThreadIds = (cardId: string): Effect.Effect<ReadonlyArray<string>, never, SqlClient.SqlClient> =>
+  query(
+    `SELECT thread_id AS id FROM cards WHERE id = ? AND thread_id IS NOT NULL
+     UNION
+     SELECT r.thread_id FROM card_runs r JOIN threads t ON t.id = r.thread_id WHERE r.card_id = ?`,
+    [cardId, cardId],
+  ).pipe(
+    Effect.map((rows) => (rows as ReadonlyArray<{ readonly id: string }>).map((r) => r.id)),
+    Effect.orDie,
   );

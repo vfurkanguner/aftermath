@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0025_card_subchats: `threads.hidden_at`, `threads.parent_thread_id` (and its index
+ *   `threads_parent`);
  * - 0024_kanban_pipeline: `card_runs.thread_id` (and its index `card_runs_by_thread`),
  *   `card_runs.review_report`. Its `cards` rebuild (`auto_rounds`, the two new attention flags) is
  *   left alone: the re-run is idempotent (it rebuilds `cards` only when the table lacks them), and a
@@ -25,8 +27,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0024_kanban_pipeline`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 24;
+/** The newest migration this helper undoes (`0025_card_subchats`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 25;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -49,6 +51,16 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0025: the index first, then the columns (the foreign-key column drops once unindexed).
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'threads_parent'").get() !== undefined) {
+    db.exec('DROP INDEX "threads_parent"');
+    dropped.push("threads_parent");
+  }
+  for (const column of ["hidden_at", "parent_thread_id"]) {
+    if (!hasColumn(db, "threads", column)) continue;
+    db.exec(`ALTER TABLE threads DROP COLUMN "${column}"`);
+    dropped.push(`threads.${column}`);
+  }
   // 0024: the index first, since SQLite refuses to drop a column an index names.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'card_runs_by_thread'").get() !== undefined) {
     db.exec('DROP INDEX "card_runs_by_thread"');

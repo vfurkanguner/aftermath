@@ -1,3 +1,4 @@
+import { REVIEW_THREAD_TITLE_PREFIX, TITLE_MAX } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { authMigration } from "./auth-schema.js";
@@ -5,6 +6,7 @@ import { bookmarksMigration } from "./bookmarks-schema.js";
 import { remoteMigration } from "./remote.js";
 import { attachmentAccountMigration } from "./attachments.js";
 import { SEARCH_DDL } from "./search-schema.js";
+import { planBackfill } from "./thread-tree.js";
 import { USAGE_ACCOUNTS_DDL, USAGE_DDL, USAGE_TURNS_DDL } from "./usage-schema.js";
 
 /*
@@ -541,6 +543,71 @@ const kanbanPipeline = Effect.gen(function* () {
   for (const statement of CARD_SEARCH_TRIGGERS) yield* sql.unsafe(statement);
 });
 
+/**
+ * 0025 (card sub-chats): the thread tree.
+ * - `threads.parent_thread_id`: the root chat a card's chat (or review chat) hangs under in the
+ *   sidebar; `ON DELETE SET NULL`, indexed (`threads_parent`). 0024 already indexed
+ *   `card_runs.thread_id` (`card_runs_by_thread`).
+ * - `threads.hidden_at`: when the thread left the sidebar (epoch ms; NULL: shown). A hidden thread
+ *   stays in the workspace, flagged.
+ * Backfill (`planBackfill`): a card thread hangs under the chat that made its card (or under that
+ * chat's own parent), and only when that chat still exists; a review thread under its card
+ * thread's parent; owner-made card threads, done cards' threads, review threads, orphaned card
+ * threads and stray empty `Review: <card title>` threads (a review cancelled while its thread was
+ * being made) are hidden. Every row it writes loses its pin: only shown roots are pinned.
+ * Idempotent: the columns and index are guarded, and a re-run writes the same tree.
+ */
+const cardSubchatsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!columns.some((c) => c.name === "parent_thread_id")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN parent_thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL`;
+  }
+  if (!columns.some((c) => c.name === "hidden_at")) yield* sql`ALTER TABLE threads ADD COLUMN hidden_at INTEGER`;
+  yield* sql`CREATE INDEX IF NOT EXISTS threads_parent ON threads(parent_thread_id)`;
+
+  const cardThreads = yield* sql<{
+    readonly id: string;
+    readonly createdByThreadId: string | null;
+    readonly column: string;
+  }>`SELECT t.id AS id,
+      CASE WHEN EXISTS (SELECT 1 FROM threads p WHERE p.id = c.created_by_thread_id)
+        THEN c.created_by_thread_id END AS createdByThreadId,
+      c.column_id AS "column"
+    FROM cards c JOIN threads t ON t.id = c.thread_id
+    ORDER BY t.created_at, t.rowid`;
+  const reviewThreads = yield* sql<{ readonly id: string; readonly cardThreadId: string | null }>`
+    SELECT DISTINCT r.thread_id AS id, c.thread_id AS cardThreadId
+    FROM card_runs r JOIN cards c ON c.id = r.card_id
+    WHERE r.thread_id IS NOT NULL AND EXISTS (SELECT 1 FROM threads t WHERE t.id = r.thread_id)`;
+  const orphans = yield* sql<{ readonly id: string }>`SELECT thread_id AS id FROM worktrees
+    WHERE origin = 'card' AND card_id IS NULL AND thread_id IS NOT NULL`;
+  const strays = yield* sql<{ readonly id: string }>`SELECT t.id AS id FROM threads t
+    WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.thread_id = t.id)
+      AND NOT EXISTS (SELECT 1 FROM card_runs r WHERE r.thread_id = t.id)
+      AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id)
+      AND EXISTS (SELECT 1 FROM cards c WHERE c.project_id = t.project_id
+        AND t.title = substr(${REVIEW_THREAD_TITLE_PREFIX} || c.title, 1, ${TITLE_MAX}))`;
+
+  const plan = planBackfill({
+    cardThreads,
+    reviewThreads,
+    orphanCardThreads: orphans.map((o) => o.id),
+    strayReviewThreads: strays.map((s) => s.id),
+  });
+  // A parent is written only when that thread exists; anything else would dangle (and break the
+  // foreign key), so such a row is treated as having no parent: hidden.
+  const existing = new Set((yield* sql<{ readonly id: string }>`SELECT id FROM threads`).map((t) => t.id));
+  const now = Date.now();
+  for (const row of plan) {
+    const parent = row.parentThreadId !== null && existing.has(row.parentThreadId) ? row.parentThreadId : null;
+    const hidden = row.hidden || parent === null;
+    yield* sql`UPDATE threads SET parent_thread_id = ${parent},
+      hidden_at = CASE WHEN ${hidden ? 1 : 0} = 1 THEN COALESCE(hidden_at, ${now}) END, pinned_at = NULL
+      WHERE id = ${row.id}`;
+  }
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -566,4 +633,5 @@ export const migrations = {
   "0022_project_allowed_paths": projectAllowedPathsMigration,
   "0023_thread_pins": threadPinsMigration,
   "0024_kanban_pipeline": kanbanPipeline,
+  "0025_card_subchats": cardSubchatsMigration,
 };

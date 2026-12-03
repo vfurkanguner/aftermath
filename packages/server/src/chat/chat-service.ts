@@ -287,6 +287,9 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean, 
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
+  parentThreadId: row.parentThreadId,
+  hidden: row.hidden,
+  ...(row.card === undefined ? {} : { card: row.card }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -496,6 +499,10 @@ export interface ChatServiceShape {
     readonly title: string;
     readonly accountId: string;
     readonly bindWorktreeId?: string | undefined;
+    /** The root chat it hangs under; default null. */
+    readonly parentThreadId?: string | null | undefined;
+    /** Out of the sidebar from its insert (a review chat); default false. */
+    readonly hidden?: boolean | undefined;
   }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
 }
 
@@ -1435,6 +1442,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           accountId,
           // A worktree chat's row is bound in this insert's transaction, before the emit below.
           ...(p.bindWorktreeId === undefined ? {} : { bindWorktreeId: p.bindWorktreeId }),
+          parentThreadId: p.parentThreadId ?? null,
+          hidden: p.hidden ?? false,
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
