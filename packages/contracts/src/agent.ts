@@ -91,7 +91,7 @@ export interface TurnContext {
   /**
    * True when the call must reach `approve` (the PreToolUse hook forces `canUseTool`): a write
    * tool's target (symlinks resolved) is not inside the cwd. On an owner's turn, the project's
-   * remembered folders (read at the turn's start) and, in Auto, the temp dirs and `extraWritePaths`
+   * remembered folders (an in-memory copy that a removal drops at once) and, in Auto, the temp dirs and `extraWritePaths`
    * count as inside, while `.aftermath/` and other cards' worktrees never do. The gate decides
    * again on every ask; this only routes.
    */

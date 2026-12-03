@@ -961,18 +961,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // Auto-mode approvals: a non-owner's turn never gets writable or remembered folders.
         writableRoots = nonOwnerTurn ? [] : [...tempWriteRoots(), ...settings.get().sandbox.extraWritePaths];
         forbiddenRoots = [...accounts.configDirs(), opts.dataDir];
-        // The PreToolUse hook's copy, read once here; the gate reads the table again on every ask.
-        const rememberedFolders = nonOwnerTurn
-          ? []
-          : (yield* AllowedPaths.list(project.id).pipe(withDb)).map((row) => row.path);
+        // Fills the hook's in-memory copy (`AllowedPaths.cachedPaths`), which every hook call reads
+        // afresh: `add`/`remove` drop it at once, and a missing copy counts as no folder (every
+        // outside write goes to the gate, which reads the table on every ask and refills it).
+        if (!nonOwnerTurn) yield* AllowedPaths.list(project.id).pipe(withDb);
         // The hook only routes a call to `canUseTool`; the gate stays the authority (a mode switch or a
         // folder remembered mid-turn). A non-owner's turn keeps today's check, unchanged.
-        const outsideScope = {
+        const outsideScope = () => ({
           deniedDirs,
           projectRoot: project.path,
-          rememberedFolders,
+          rememberedFolders: AllowedPaths.cachedPaths(project.id) ?? [],
           writableRoots: thread.permissionMode === "auto" ? writableRoots : [],
-        };
+        });
 
         const adapter = registry.get(thread.agent);
 
@@ -1032,7 +1032,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 ),
               isOutsideCwd: nonOwnerTurn
                 ? (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn)
-                : (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn, outsideScope),
+                : (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn, outsideScope()),
               // Final wave I4: the force-ask hook answers `deny` for these itself (a hook deny holds
               // whatever another hook answers); only on a non-owner's turn.
               ...(nonOwnerTurn ? { forceAskDenied: (toolName: string, input: unknown) => forceAskDenies({ cwd, toolName, input, configRoots, deniedDirs, ownMcpServers }) } : {}),

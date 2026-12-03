@@ -15,14 +15,19 @@ let R = "";
 const p = (rel: string): string => join(R, rel);
 
 beforeAll(() => {
-  R = mkdtempSync(join(tmpdir(), "gate-"));
+  // Physical, as production stores remembered folders (a stored folder whose physical path differs
+  // from its spelling is ignored).
+  R = physicalPath(mkdtempSync(join(tmpdir(), "gate-")));
   mkdirSync(p("proj/.git"), { recursive: true });
+  mkdirSync(p("proj/.claude/hooks"), { recursive: true });
   mkdirSync(p("proj/src"), { recursive: true });
   writeFileSync(p("proj/src/a.ts"), "");
   mkdirSync(p("proj/.aftermath/worktrees/a"), { recursive: true });
   mkdirSync(p("proj/.aftermath/worktrees/b"), { recursive: true });
   for (const dir of ["tmpx", "extra", "rem", "else"]) mkdirSync(p(dir), { recursive: true });
   symlinkSync(p("proj/.aftermath"), p("tmpx/to-aft"));
+  // A remembered folder swapped for a symlink to another directory after it was stored.
+  symlinkSync(p("else"), p("swapped"));
 });
 
 afterAll(() => {
@@ -97,6 +102,62 @@ const rows: ReadonlyArray<Row> = [
     target: "R/proj/.aftermath/worktrees/b/x",
     auto: "outside-x",
     ask: "outside-x",
+  },
+  // A remembered folder never covers its own Claude config (hooks run unsandboxed next turn).
+  {
+    name: "remembered-claude-settings-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-claude-hook-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.claude/hooks/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-mcp-json-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.mcp.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-claude-case-variant-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Edit",
+    target: "R/proj/.Claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    // Stored `R/swapped`, now a symlink to `R/else`: ignored (fail closed), so `R/else` asks.
+    name: "remembered-swapped-for-symlink-asks",
+    thread: "root",
+    remembered: ["R/swapped"],
+    tool: "Write",
+    target: "R/else/f",
+    auto: "outside",
+    ask: "outside",
+  },
+  {
+    name: "bash-unsandboxed-remembered-swapped-asks",
+    thread: "root",
+    remembered: ["R/swapped"],
+    tool: "Bash",
+    blockedPath: "R/else/f",
+    auto: "outside",
+    ask: "outside",
   },
   {
     name: "symlink-temp-into-aftermath-asks",

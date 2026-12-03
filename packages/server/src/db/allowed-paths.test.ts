@@ -52,6 +52,30 @@ test("remove drops only that path", async () => {
   expect(rows.map((r) => r.path)).toEqual(["/work/b"]);
 });
 
+test("the hook's snapshot: list fills it, add and remove drop it at once", async () => {
+  const out = await run((id) =>
+    Effect.gen(function* () {
+      const initial = AllowedPaths.cachedPaths(id);
+      yield* AllowedPaths.add(id, "/work/a");
+      yield* AllowedPaths.list(id);
+      const listed = AllowedPaths.cachedPaths(id);
+      yield* AllowedPaths.remove(id, "/work/a");
+      const removed = AllowedPaths.cachedPaths(id);
+      yield* AllowedPaths.list(id);
+      const relisted = AllowedPaths.cachedPaths(id);
+      yield* AllowedPaths.add(id, "/work/b");
+      const added = AllowedPaths.cachedPaths(id);
+      return { initial, listed, removed, relisted, added };
+    }),
+  );
+  expect(out.initial).toBeUndefined();
+  expect(out.listed).toEqual(["/work/a"]);
+  // Dropped, not stale: the hook then counts no folder and routes every outside write to the gate.
+  expect(out.removed).toBeUndefined();
+  expect(out.relisted).toEqual([]);
+  expect(out.added).toBeUndefined();
+});
+
 test("deleting the project cascades", async () => {
   const rows = await run((id) =>
     Effect.gen(function* () {

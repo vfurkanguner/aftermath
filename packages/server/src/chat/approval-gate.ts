@@ -18,6 +18,7 @@ import { Context, Deferred, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Threads from "../db/threads.js";
+import { PROJECT_CLAUDE_DENIED } from "../sandbox/policy.js";
 import { rememberableFolder } from "./allowed-folders.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { excludedFor, workdirFor } from "../workdir.js";
@@ -246,12 +247,22 @@ const realOrSpelled = (dir: string): string => {
   }
 };
 
+/** A stored remembered folder that still resolves to exactly itself (no symlink swapped in, not gone). */
+const isStillPhysical = (dir: string): boolean => {
+  try {
+    return physicalPath(dir) === dir;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * The class of `target` (a path, relative to `scope.cwd` when relative) and the physical path to
  * show. Both spellings (kernel and lexical, `targetCandidates`) are classified and the most
  * restrictive wins. Per spelling, the first match of: guarded (inside an `excluded` or `deniedDirs`
  * dir, case-folded, unless the cwd itself lies in that dir and the spelling in the cwd:
- * `writesDeniedDir`'s own-cwd rule), inside the cwd, remembered, project, writable, outside.
+ * `writesDeniedDir`'s own-cwd rule), inside the cwd, remembered (guarded instead for its own
+ * `.claude/` or `.mcp.json`; a stored folder no longer physical is ignored), project, writable, outside.
  * Never throws: a path that cannot be resolved is `unknown`.
  */
 export const classifyTarget = (scope: PathScope, target: unknown): { readonly cls: PathClass; readonly path: string } => {
@@ -259,7 +270,10 @@ export const classifyTarget = (scope: PathScope, target: unknown): { readonly cl
   try {
     const realCwd = physicalPath(scope.cwd);
     const guarded = [...scope.excluded, ...scope.deniedDirs].map(realOrSpelled);
-    const remembered = scope.rememberedFolders.map(realOrSpelled);
+    // Fail closed: a stored folder is physical when remembered; one whose physical path no longer
+    // equals it (a component swapped for a symlink, or gone) is ignored, so its scope never follows
+    // a symlink planted later (e.g. `rm -r x && ln -s ~ x`).
+    const remembered = scope.rememberedFolders.filter(isStillPhysical);
     const writable = scope.writableRoots.map(realOrSpelled);
     const project = scope.projectRoot === undefined ? undefined : realOrSpelled(scope.projectRoot);
     const classOf = (real: string): PathClass => {
@@ -272,7 +286,13 @@ export const classifyTarget = (scope: PathScope, target: unknown): { readonly cl
       );
       if (isGuarded) return "guarded";
       if (isInsideDir(realCwd, real)) return "inside";
-      if (remembered.some((dir) => isInsideDir(dir, real))) return "remembered";
+      if (remembered.some((dir) => isInsideDir(dir, real))) {
+        // A remembered folder never covers its own Claude config (`PROJECT_CLAUDE_DENIED`, as the
+        // sandbox denies it under every project root): its hooks run unsandboxed on a later turn.
+        // Case-folded, so a case variant asks too.
+        const config = remembered.some((dir) => PROJECT_CLAUDE_DENIED.some((rel) => isInsideExcluded(join(dir, rel), real)));
+        return config ? "guarded" : "remembered";
+      }
       // Case-folded, as a guard: over-matching the project only asks more.
       if (project !== undefined && isInsideExcluded(project, real)) return "project";
       if (writable.some((dir) => isInsideDir(dir, real))) return "writable";
