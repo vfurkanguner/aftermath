@@ -41,6 +41,10 @@ interface Row {
   /** The write target (relative to the thread's cwd, or `R/...`); null: no `file_path`. */
   readonly target?: string | null;
   readonly blockedPath?: string;
+  /** The target goes in `notebook_path` (NotebookEdit) instead of `file_path`. */
+  readonly notebook?: boolean;
+  /** Which of `target` / `blockedPath` the ask shows; default `blockedPath ?? target`. */
+  readonly askedOf?: "target" | "blockedPath";
   readonly writable?: ReadonlyArray<string>;
   readonly remembered?: ReadonlyArray<string>;
   readonly configRoots?: ReadonlyArray<string>;
@@ -104,6 +108,73 @@ const rows: ReadonlyArray<Row> = [
   },
   { name: "write-elsewhere", thread: "root", tool: "Write", target: "R/else/f", auto: "outside", ask: "outside" },
   { name: "write-unknown", thread: "root", tool: "Write", target: null, auto: "outside-x", ask: "outside-x" },
+  {
+    // Most restrictive wins: the SDK's writable blockedPath never hides a guarded file_path.
+    name: "write-guarded-target-writable-blocked",
+    thread: "wt",
+    tool: "Write",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    blockedPath: "R/tmpx/f",
+    askedOf: "target",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "write-writable-target-guarded-blocked",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/f",
+    blockedPath: ".aftermath/x",
+    askedOf: "blockedPath",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "edit-inside", thread: "root", tool: "Edit", target: "src/a.ts", auto: "allow", ask: "ask-mode" },
+  { name: "edit-temp", thread: "root", tool: "Edit", target: "R/tmpx/f", auto: "allow", ask: "outside" },
+  {
+    name: "edit-sibling-worktree",
+    thread: "wt",
+    tool: "Edit",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "notebook-edit-temp",
+    thread: "root",
+    tool: "NotebookEdit",
+    notebook: true,
+    target: "R/tmpx/n.ipynb",
+    auto: "allow",
+    ask: "outside",
+  },
+  {
+    name: "notebook-edit-sibling-worktree",
+    thread: "wt",
+    tool: "NotebookEdit",
+    notebook: true,
+    target: "R/proj/.aftermath/worktrees/b/n.ipynb",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "notebook-edit-elsewhere",
+    thread: "root",
+    tool: "NotebookEdit",
+    notebook: true,
+    target: "R/else/n.ipynb",
+    auto: "outside",
+    ask: "outside",
+  },
+  {
+    name: "bash-relative-blocked-elsewhere",
+    thread: "root",
+    tool: "Bash",
+    blockedPath: "../else/f",
+    auto: "outside",
+    ask: "outside",
+  },
+  { name: "bash-relative-blocked-temp", thread: "root", tool: "Bash", blockedPath: "../tmpx/f", auto: "allow", ask: "outside" },
   { name: "read-blocked-elsewhere", thread: "root", tool: "Read", blockedPath: "R/else/f", auto: "allow", ask: "outside" },
   { name: "read-blocked-aftermath", thread: "root", tool: "Read", blockedPath: ".aftermath/x", auto: "allow", ask: "outside-x" },
   { name: "read-blocked-remembered", thread: "root", tool: "Read", blockedPath: "R/rem/f", auto: "allow", ask: "allow" },
@@ -168,7 +239,14 @@ const inputOf = (row: Row): DecideInput => {
   return {
     mode: "auto",
     toolName: row.tool,
-    input: target === undefined ? (row.tool === "Bash" ? { command: "true" } : {}) : { file_path: target },
+    input:
+      target === undefined
+        ? row.tool === "Bash"
+          ? { command: "true" }
+          : {}
+        : row.notebook === true
+          ? { notebook_path: target }
+          : { file_path: target },
     cwd,
     excluded: row.thread === "root" ? [aftermath] : [],
     deniedDirs: [aftermath],
@@ -185,7 +263,8 @@ const inputOf = (row: Row): DecideInput => {
 
 /** The path an ask shows: the asked path, physical, relative to the thread's cwd when relative. */
 const askedPath = (row: Row): string => {
-  const raw = row.blockedPath ?? row.target;
+  const raw =
+    row.askedOf === "target" ? row.target : row.askedOf === "blockedPath" ? row.blockedPath : (row.blockedPath ?? row.target);
   if (raw === undefined || raw === null) return "(unknown path)";
   const a = abs(raw);
   return physicalPath(a.startsWith("/") ? a : join(cwdOf(row.thread), a));

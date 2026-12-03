@@ -248,8 +248,12 @@ export const classifyTarget = (scope: PathScope, target: unknown): { readonly cl
     const writable = scope.writableRoots.map(realOrSpelled);
     const project = scope.projectRoot === undefined ? undefined : realOrSpelled(scope.projectRoot);
     const classOf = (real: string): PathClass => {
+      // Case variants err toward asking. The guard matches case-folded (`isInsideExcluded`), so
+      // `.AFTERMATH/...` is still guarded; the own-cwd exemption needs the target inside the cwd
+      // exactly (`isInsideDir`), so `worktrees/A` never borrows `worktrees/a`'s exemption on a
+      // case-sensitive volume. A same-folder case variant only asks.
       const isGuarded = guarded.some(
-        (dir) => isInsideExcluded(dir, real) && !(isInsideExcluded(dir, realCwd) && isInsideExcluded(realCwd, real)),
+        (dir) => isInsideExcluded(dir, real) && !(isInsideExcluded(dir, realCwd) && isInsideDir(realCwd, real)),
       );
       if (isGuarded) return "guarded";
       if (isInsideDir(realCwd, real)) return "inside";
@@ -325,7 +329,20 @@ const ownerPathAsk = (d: DecideInput): Decision | undefined => {
   if (d.blockedPath !== undefined && READ_ONLY_TOOLS.includes(d.toolName) && auto) return undefined;
   if (d.blockedPath !== undefined && d.toolName === "Bash" && d.sandboxed === true && auto) return undefined;
   if (d.blockedPath === undefined && !WRITE_TOOLS.includes(d.toolName)) return undefined;
-  const { cls, path } = classifyTarget(scopeOf(d), d.blockedPath ?? writeTarget(d.input));
+  const scope = scopeOf(d);
+  // Most restrictive wins: a write tool's own target is classified even when the SDK flagged
+  // another path, so a writable `blockedPath` never lets a guarded `file_path` through.
+  const targets = [
+    ...(d.blockedPath === undefined ? [] : [d.blockedPath]),
+    ...(WRITE_TOOLS.includes(d.toolName) ? [writeTarget(d.input)] : []),
+  ];
+  let picked: { readonly cls: PathClass; readonly path: string } | undefined;
+  for (const target of targets) {
+    const next = classifyTarget(scope, target);
+    if (picked === undefined || CLASS_ORDER.indexOf(next.cls) < CLASS_ORDER.indexOf(picked.cls)) picked = next;
+  }
+  if (picked === undefined) return undefined;
+  const { cls, path } = picked;
   switch (cls) {
     case "unknown":
     case "guarded":
