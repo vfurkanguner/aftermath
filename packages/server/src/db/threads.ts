@@ -234,12 +234,12 @@ export const setPinned = (id: string, pinned: boolean) =>
 export const setAccount = (id: string, accountId: string) =>
   update((sql) => sql`UPDATE threads SET account_id = ${accountId} WHERE id = ${id}`);
 
-/** Whether the thread is any card's chat (its implement thread, or a review run's). */
+/**
+ * Whether the thread is any card's chat. (When the kanban agent pipeline lands, its review runs'
+ * threads — `card_runs.thread_id` — count too.)
+ */
 export const isCardThread = (id: string) =>
-  query(
-    `SELECT 1 AS hit FROM cards WHERE thread_id = ? UNION SELECT 1 FROM card_runs WHERE thread_id = ? LIMIT 1`,
-    [id, id],
-  ).pipe(
+  query(`SELECT 1 AS hit FROM cards WHERE thread_id = ? LIMIT 1`, [id]).pipe(
     Effect.map((rows) => rows.length > 0),
     Effect.orDie,
   );
