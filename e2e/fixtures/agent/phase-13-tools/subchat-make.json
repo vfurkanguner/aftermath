@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "subchat-hang child", "column": "in_progress" }
+    },
+    { "type": "text", "text": "Made it." }
+  ]
+}

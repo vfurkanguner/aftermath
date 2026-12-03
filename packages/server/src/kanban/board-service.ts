@@ -684,6 +684,8 @@ export const boardServiceLayer = (
             // The thread and the worktree survive (their card link becomes NULL); the card's kept
             // test reports go with it (review I4b).
             const testRuns = yield* CardRuns.testRunIds(cardId).pipe(withDb);
+            // Before the row goes: its review-thread links (`card_runs`) go with it.
+            yield* engine.hideCardThreads(cardId);
             yield* Cards.remove(cardId).pipe(withDb);
             yield* engine.dropReports(testRuns);
             engine.setMissing(cardId, null);

@@ -63,6 +63,7 @@ import {
 } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
+import { sweepThread } from "../agents/agent-pids.js";
 import { ChatService, type TurnCaller, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
@@ -71,6 +72,7 @@ import * as Cards from "../db/cards.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
+import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import {
@@ -86,6 +88,7 @@ import {
   worktreeStatus,
 } from "../git/worktree.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
+import { makeCardThreadSync } from "./card-threads.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -451,6 +454,12 @@ export interface KanbanEngineShape {
    * The caller holds the project lock. True when one was cancelled.
    */
   readonly cancelWaitingTest: (cardId: string) => Effect.Effect<boolean>;
+  /**
+   * Card sub-chats: a card about to be deleted hides its thread and review threads (before the
+   * card row goes, which takes the review-thread links with it), interrupts their live turns and
+   * sweeps their processes (forked: never awaited).
+   */
+  readonly hideCardThreads: (cardId: string) => Effect.Effect<void>;
   readonly setMaxRunning: (n: number) => Effect.Effect<number, CardInvalid>;
   /** Review I1: `projectIds`' agent-opened undo windows open now, then each new one as it opens. */
   readonly agentStarts: (projectIds: ReadonlyArray<string>) => Stream.Stream<AgentStart>;
@@ -624,6 +633,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const starts = yield* FiberSet.make();
     const signals = yield* PubSub.unbounded<string>();
     yield* Effect.addFinalizer(() => PubSub.shutdown(signals));
+    /** Card sub-chats: parents for new card and review threads, and their sidebar visibility. */
+    const cardThreads = makeCardThreadSync({ chat, hub, db, sweep: (threadId) => sweepThread(threadId), scope });
 
     const lockOf = (locks: Map<string, Semaphore.Semaphore>, key: string) => {
       let lock = locks.get(key);
@@ -1432,6 +1443,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Cancelled meanwhile (a move out, an owner reply): no thread is made. Checked right
           // before the create, the last point a cancel can still prevent an empty review thread.
           if (!stillStarting(run)) return;
+          // Under the card thread's parent (none: no parent), and hidden from its insert: a review
+          // thread never reaches the sidebar, not even before it is bound to its run.
+          const cardThread =
+            card.value.threadId === null ? Option.none() : yield* Threads.get(card.value.threadId).pipe(withDb);
+          const reviewParent = Option.isSome(cardThread) ? cardThread.value.parentThreadId : null;
           // A fresh thread (never a self-review), on the card's agent, model, mode and account.
           const thread = yield* chat
             .createThreadInternal({
@@ -1441,6 +1457,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               permissionMode: card.value.permissionMode,
               title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
               accountId: card.value.accountId,
+              parentThreadId: reviewParent,
+              hidden: true,
             })
             .pipe(
               Effect.mapError((e) =>
@@ -1464,7 +1482,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }).pipe(withDb),
           );
           yield* hub.workspaceChanged;
-          if (!bound) return;
+          if (!bound) {
+            // Cancelled while its thread was made: the empty thread goes (idle, bound to no card,
+            // so the delete rules allow it). A failed delete leaves it hidden.
+            const deleted = yield* Effect.exit(chat.deleteThread(thread.id));
+            if (Exit.isFailure(deleted)) {
+              if (Cause.hasInterruptsOnly(deleted.cause)) return yield* Effect.interrupt;
+              yield* log(`card run ${run.id} unbound review thread ${thread.id} not deleted; left hidden`);
+            }
+            return;
+          }
           yield* CardActivity.add(run.cardId, CardActivity.REVIEW_STARTED_LINE).pipe(
             withDb,
             Effect.catchCause((cause) =>
@@ -1478,7 +1505,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return;
         }
         let threadId = card.value.threadId;
+        let made = false;
         if (threadId === null) {
+          // Under the root of the chat that made the card; hidden when it has none (or is done).
+          const placement = yield* cardThreads.parentForCard(card.value);
           const thread = yield* chat
             .createThreadInternal({
               projectId: card.value.projectId,
@@ -1488,6 +1518,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               title: card.value.title,
               // The card's own account, never the default one.
               accountId: card.value.accountId,
+              parentThreadId: placement.parentThreadId,
+              hidden: placement.hidden,
             })
             .pipe(
               Effect.mapError((e) =>
@@ -1505,6 +1537,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             .pipe(withDb, Effect.orDie);
           if (!bound) return yield* Effect.fail(GENERIC_START_FAILURE);
           threadId = thread.id;
+          made = true;
           yield* hub.workspaceChanged;
         } else if (worktree.threadId === null) {
           yield* Worktrees.bindThread(worktree.id, threadId).pipe(withDb);
@@ -1512,6 +1545,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         run.threadId = threadId;
         const outcome = yield* send(run, threadId);
+        if (made) {
+          // A sub-chat made under its parent is activity there: the parent moves up the sidebar.
+          yield* Threads.touchParentOf(threadId).pipe(withDb);
+          yield* hub.workspaceChanged;
+        }
         yield* changed(run.projectId);
         if (outcome === "requeue") yield* promote;
       }).pipe(
@@ -2923,6 +2961,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       );
     yield* Effect.forkScoped(watchAccounts());
 
+    // Card sub-chats: every board change re-applies the card threads' visibility (Done hides,
+    // leaving Done shows). Subscribed here, before any signal can be published to it.
+    const cardThreadSignals = yield* PubSub.subscribe(signals);
+    yield* Effect.forkScoped(
+      Stream.fromSubscription(cardThreadSignals).pipe(
+        Stream.runForEach((projectId) =>
+          cardThreads.sync(projectId).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card thread sync of ${projectId} failed`),
+            ),
+          ),
+        ),
+      ),
+    );
+
     return KanbanEngine.of({
       withProject,
       withGit,
@@ -2960,6 +3013,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       stop,
       waitingTestOf,
       cancelWaitingTest,
+      hideCardThreads: cardThreads.hideCard,
       setMaxRunning,
       agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline, autoRounds }),
       agentStarts: (projectIds) =>
