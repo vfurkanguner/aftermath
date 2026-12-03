@@ -962,7 +962,14 @@ export function CardDrawer({
 
         {detail !== null ? <RunsSection runs={detail.runs} lastError={runsError(detail)} /> : null}
 
-        {detail !== null ? <ActivitySection activity={detail.activity} /> : null}
+        {detail !== null ? <ActivitySection
+            activity={
+              // The Review section says "rounds used up" while the card is in that state: not again here.
+              live?.badge === "rounds-exhausted"
+                ? detail.activity.filter((line) => line.text !== ROUNDS_EXHAUSTED_COPY)
+                : detail.activity
+            }
+          /> : null}
 
         {removeNote !== null ? (
           <p data-testid="drawer-remove-note" className="text-[12px] text-text-muted">
