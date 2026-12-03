@@ -367,6 +367,37 @@ test("tool-and-reasoning", async () => {
   await screenshot(page, "tool-and-reasoning", "tool-expanded");
 });
 
+test("chat-no-horizontal-scroll", async () => {
+  const { page } = await chatWithProject();
+  await send(page, "commands");
+  await completed(page);
+  // An over-wide line in the transcript must never let a sideways swipe shift the whole chat.
+  await page.evaluate(() => {
+    const wide = document.createElement("div");
+    wide.dataset.testid = "probe-wide";
+    wide.style.width = "4000px";
+    wide.style.height = "8px";
+    document.querySelector(".turn-scroll [data-testid='tool-row']")!.closest("[data-testid='command-group']")!.appendChild(wide);
+  });
+  const log = page.locator('[role="log"]').first();
+  const box = (await log.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(600, 0);
+  await page.waitForTimeout(300);
+  const lefts = await page.evaluate(() => {
+    const out: number[] = [];
+    let el: HTMLElement | null = document.querySelector(".turn-scroll");
+    while (el !== null && el !== document.body) {
+      out.push(el.scrollLeft);
+      el = el.parentElement;
+    }
+    return out;
+  });
+  expect(lefts.every((l) => l === 0), `scrollLeft along the chain: ${lefts.join(",")}`).toBe(true);
+  expect(await page.locator(".turn-scroll").evaluate((el) => getComputedStyle(el).overflowX)).toBe("hidden");
+  expect(await log.evaluate((el) => getComputedStyle(el).overflowX)).toBe("hidden");
+});
+
 test("command-group-and-copy", async () => {
   const { launched, page } = await chatWithProject();
   await send(page, "commands");
