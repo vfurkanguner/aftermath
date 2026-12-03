@@ -343,12 +343,21 @@ const writeRootIssue = (
   return null;
 };
 
+const PROJECT_CLAUDE_NAMES: ReadonlySet<string> = new Set(PROJECT_CLAUDE_DENIED.map(fold));
+
+/** `path` runs through a `PROJECT_CLAUDE_DENIED` name (case-folded): it is or lies inside one. */
+const inProjectClaudeConfig = (path: string): boolean =>
+  fold(path)
+    .split(SEP)
+    .some((segment) => PROJECT_CLAUDE_NAMES.has(segment));
+
 /**
  * One owner extra write path, refused in this order: a bad shape (`empty`, `not-normalised` for
  * surrounding whitespace or `.`/`..` segments, `relative`); `/` or a top-level dir; the home dir
  * or an ancestor of it; an R9-7 location (`protected`) or R9-7c PATH dir (`on-path`) it is,
  * holds or sits in; anything at or under `~/.claude`, `~/.claude.json`, an account config dir
- * or the data dir (`forbiddenRoots`), by its own spelling or its realpath (`claude-dir`); over
+ * or the data dir (`forbiddenRoots`), by its own spelling or its realpath, or that is or lies
+ * inside any `.claude` directory or `.mcp.json` (case-folded: `claude-dir`); over
  * `SANDBOX_PATH_MAX` bytes (`too-long`). `duplicate` is the settings service's own check.
  */
 export const validateExtraWritePath = (
@@ -360,6 +369,8 @@ export const validateExtraWritePath = (
   if (shape !== null && shape !== "too-long") return shape;
   const issue = writeRootIssue(path, protectedHomes(home), credentialRoots(home, forbiddenRoots));
   if (issue !== null) return issue;
+  // Any project's Claude config: a path that is, or lies inside, a `.claude` dir or `.mcp.json`.
+  if (withRealpaths([path]).some(inProjectClaudeConfig)) return "claude-dir";
   if (shape === "too-long") return "too-long";
   return "ok";
 };

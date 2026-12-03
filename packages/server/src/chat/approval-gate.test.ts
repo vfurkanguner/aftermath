@@ -83,7 +83,7 @@ const rows: ReadonlyArray<Row> = [
   {
     name: "project-under-writable-asks",
     thread: "wt",
-    writable: ["R"],
+    writable: ["R/."],
     tool: "Write",
     target: "R/proj/x.txt",
     auto: "outside",
