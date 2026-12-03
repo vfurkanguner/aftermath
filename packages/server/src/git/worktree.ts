@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, type Dirent } from "node:fs";
 import { appendFile, lstat, mkdir, readdir, readFile, readlink, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -1526,4 +1527,43 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
       Effect.catch(toWorktreeError),
     );
     return FULL_SHA.test(base) ? base : sha;
+  });
+
+/** The worktree as a review run found it: its `HEAD` commit and a hash of its porcelain status. */
+export interface WorktreeFingerprint {
+  readonly head: string;
+  readonly statusSha256: string;
+}
+
+/**
+ * Spec decision 2: a fingerprint of the worktree (`HEAD` and `git status --porcelain=v1 -z`
+ * with untracked files listed one by one), compared before and after a review run. The status
+ * is hashed as it streams, so its size is no limit.
+ */
+export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerprint, WorktreeError> =>
+  Effect.gen(function* () {
+    if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
+    const paths = makeResolver();
+    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const dir = yield* checkedPath(paths, layout, path);
+    // R9-8: git runs IN the worktree here, so its own links into the project `.git` are checked.
+    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+    const env = baseEnv();
+    const head = yield* runGit(dir, ["rev-parse", "--verify", "HEAD^{commit}"], env, {
+      readOnly: true,
+      notEngine: true,
+    }).pipe(
+      Effect.map((out) => out.trim()),
+      Effect.catch(toWorktreeError),
+    );
+    if (!FULL_SHA.test(head)) return yield* fail("git-error", "bad-head");
+    const hash = createHash("sha256");
+    yield* runGit(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], env, {
+      readOnly: true,
+      notEngine: true,
+      onStdout: (chunk) => {
+        hash.update(chunk);
+      },
+    }).pipe(Effect.catch(toWorktreeError));
+    return { head, statusSha256: hash.digest("hex") };
   });

@@ -76,6 +76,8 @@ import {
   pickSlug,
   reattach,
   repoFacts,
+  worktreeFingerprint,
+  type WorktreeFingerprint,
   worktreeSlot,
   worktreeStatus,
 } from "../git/worktree.js";
@@ -91,7 +93,7 @@ import {
   safeProjectFolder,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
-import { retryReviewAllowed, reviewDecision, startFailureAttention, type WorktreeFingerprint } from "./pipeline.js";
+import { retryReviewAllowed, reviewDecision, startFailureAttention } from "./pipeline.js";
 import { continuePrompt, firstPrompt, reviewPrompt, setupPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
@@ -219,8 +221,10 @@ export interface LiveReview {
   readonly worktreePath: string;
   /** The verdict its turn submitted (`board_submit_review`); null until then. */
   report: ReviewReport | null;
-  /** Task 4: the worktree as the review found it; null until recorded. */
+  /** The worktree as the review found it, taken before its turn; null until recorded. */
   guard: WorktreeFingerprint | null;
+  /** Set at the turn's end: the worktree differs from `guard` (or could not be read). */
+  worktreeChanged: boolean;
 }
 
 /** Under the data dir: one folder per test run with its kept report and screenshots. */
@@ -986,6 +990,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       }).pipe(Effect.tapError((e) => logWorktree(`failed:${e.reason}`)));
 
     /** The send step, under the project lock. `requeue`: the thread is busy (an owner turn). */
+    /**
+     * Spec decision 2: the worktree as the review finds it, taken before its turn (git, so never
+     * under the project lock). A failed read fails the start: the guard cannot be left unset.
+     */
+    const recordGuard = (run: LiveRun) =>
+      Effect.gen(function* () {
+        const review = run.review;
+        if (review === null) return;
+        review.guard = yield* worktreeFingerprint(review.worktreePath).pipe(
+          Effect.mapError(() => GENERIC_START_FAILURE),
+        );
+      });
+
     const send = (run: LiveRun, threadId: string) =>
       withProject(
         run.projectId,
@@ -1299,6 +1316,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         if (run.kind === "review" && run.review !== null && run.threadId !== null) {
           // Requeued after its thread was made: the same thread, never a second one.
+          yield* recordGuard(run);
           const outcome = yield* send(run, run.threadId);
           yield* changed(run.projectId);
           if (outcome === "requeue") yield* promote;
@@ -1334,7 +1352,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 (yield* CardRuns.setState(run.id, "queued", "queued", { threadId: thread.id }));
               if (!recorded) return false;
               run.threadId = thread.id;
-              run.review = { baseSha: worktree.baseSha, worktreePath: worktree.path, report: null, guard: null };
+              run.review = { baseSha: worktree.baseSha, worktreePath: worktree.path, report: null, guard: null, worktreeChanged: false };
               reviewThreads.set(thread.id, run.id);
               return true;
             }).pipe(withDb),
@@ -1347,6 +1365,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review line not recorded`),
             ),
           );
+          yield* recordGuard(run);
           const outcome = yield* send(run, thread.id);
           yield* changed(run.projectId);
           if (outcome === "requeue") yield* promote;
@@ -2338,8 +2357,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 ? ACCOUNT_LOGIN_LAST_ERROR
                 : (activity.message ?? null),
           report: run.review?.report ?? null,
-          // Task 4 compares the worktree with the review's fingerprint.
-          worktreeChanged: false,
+          worktreeChanged: run.review?.worktreeChanged ?? false,
         });
         if (decision.kind === "approve" || decision.kind === "changes") {
           const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
@@ -2430,6 +2448,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             (r) => r.threadId === activity.threadId && (r.phase === "running" || r.phase === "starting"),
           );
         const projectId = stopping.get(activity.turnId) ?? tracked?.projectId;
+        // Spec decision 2: a review that finished its turn is checked against the worktree it
+        // found. Git runs here, before the lock; a failed read counts as changed (fail closed).
+        if (tracked?.kind === "review" && tracked.review !== null && activity.outcome === "completed") {
+          const review = tracked.review;
+          const before = review.guard;
+          const after = yield* worktreeFingerprint(review.worktreePath).pipe(
+            Effect.map((f) => f as typeof f | null),
+            Effect.catch(() => Effect.succeed(null)),
+          );
+          review.worktreeChanged =
+            before === null || after === null || before.head !== after.head || before.statusSha256 !== after.statusSha256;
+          if (review.worktreeChanged) yield* log(`card run ${tracked.id} review worktree changed`);
+        }
         if (projectId === undefined) {
           // Not a run's turn (an owner turn outside a run): only the board signal needs it.
           const card = yield* Cards.byThread(activity.threadId).pipe(withDb);

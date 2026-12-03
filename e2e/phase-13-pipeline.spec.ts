@@ -20,7 +20,8 @@
 // - the owner's move during the review's undo window does not cancel it;
 // - the switch off still starts reviews; a never-run card moved to Review starts one;
 // - a review takes a slot past `maxRunning`, or an agent's own move to Review starts none.
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
@@ -350,4 +351,38 @@ test("pipeline-retry-after-undo", async () => {
   await waitRuns(e, c.id, ["review:completed", "review:cancelled", "first:completed"]);
   expect((await pipelineDetail(e, c.id)).review?.report?.verdict).toBe("approve");
   evidence("pipeline-retry-after-undo", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
+test("pipeline-review-changed-worktree", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  // The pipeline is off: the implement run ends in Review with no review.
+  await setBoardSettings(e.page, { autoPipeline: false });
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve tamper");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("review");
+  // Its title picks the tampering fixture for the review thread's first prompt.
+  const renamed = await rawRpc(e.page, "UpdateCard", { cardId: c.id, title: "pipe-tamper tamper" });
+  expect(renamed.ok).toBe(true);
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, c.id, "todo", 0);
+  await rpcMove(e.page, c.id, "review", 0);
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await expect(card(e.page, "pipe-tamper tamper")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe("The reviewer changed the worktree.");
+  expect(d.review?.state).toBe("failed");
+  expect(d.review?.error).toBe("The reviewer changed the worktree.");
+  // The verdict was submitted and stays stored; nothing was reverted.
+  expect(d.review?.report?.verdict).toBe("approve");
+  expect(existsSync(join(d.worktree!.path, "tamper.txt"))).toBe(true);
+  evidence("pipeline-review-changed-worktree", {
+    cardId: c.id,
+    badge: "review-error",
+    reportStored: true,
+    reverted: false,
+    runs: await runsOf(e, c.id),
+  });
 });

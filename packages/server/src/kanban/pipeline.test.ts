@@ -1,4 +1,4 @@
-import { REVIEW_NO_VERDICT_COPY, type ReviewReport } from "@aftermath/contracts";
+import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
 import { REVIEW_FAILED_COPY, retryReviewAllowed, reviewDecision, startFailureAttention } from "./pipeline.js";
 import { reviewPrompt } from "./prompt.js";
@@ -29,7 +29,8 @@ test("failed gives its message, else the generic copy", () => {
 
 test("a changed worktree discards the verdict", () => {
   const got = reviewDecision({ ...base, outcome: "completed", report: approve, worktreeChanged: true });
-  expect(got.kind).toBe("error");
+  expect(got).toEqual({ kind: "error", message: REVIEW_CHANGED_WORKTREE_COPY });
+  expect(REVIEW_CHANGED_WORKTREE_COPY).toBe("The reviewer changed the worktree.");
 });
 
 test("completed without a report is the no-verdict error", () => {

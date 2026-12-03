@@ -1,4 +1,4 @@
-import { REVIEW_NO_VERDICT_COPY, type ReviewReport } from "@aftermath/contracts";
+import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport } from "@aftermath/contracts";
 
 /*
  * Kanban agent pipeline: the pure decisions the engine takes at a pipeline run's end. No I/O.
@@ -6,21 +6,6 @@ import { REVIEW_NO_VERDICT_COPY, type ReviewReport } from "@aftermath/contracts"
 
 /** A review run that failed with no message of its own. */
 export const REVIEW_FAILED_COPY = "The review run failed.";
-/**
- * Spec decision 2: the reviewer changed the worktree (its `HEAD` or `git status`), so its verdict is
- * discarded. Task 4 computes `worktreeChanged`; until then it is always false.
- */
-export const REVIEW_CHANGED_WORKTREE_COPY = "The reviewer changed the worktree, so its verdict was discarded.";
-
-/**
- * Spec decision 2: the worktree as the review found it (its `HEAD` and a hash of
- * `git status --porcelain`). Task 4 records and compares it; Task 3 only carries the slot.
- */
-export interface WorktreeFingerprint {
-  readonly head: string;
-  readonly statusHash: string;
-}
-
 /**
  * The attention a run that failed to start leaves on its card, or null to leave the card alone:
  * a review `review-error` (only while the card is still in Review), a test or e2e set-up

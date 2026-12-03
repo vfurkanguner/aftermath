@@ -223,6 +223,8 @@ export const AUTO_PIPELINE_COPY = "Run the pipeline automatically";
 export const RETRY_REVIEW_COPY = "Retry review";
 /** A review turn that ended without calling `board_submit_review`: the card's `review-error`. */
 export const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
+/** Spec decision 2: a review that changed the worktree (its `HEAD` or `git status`) is discarded. */
+export const REVIEW_CHANGED_WORKTREE_COPY = "The reviewer changed the worktree.";
 
 /** A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`). */
 export const ReviewReport = Schema.Struct({

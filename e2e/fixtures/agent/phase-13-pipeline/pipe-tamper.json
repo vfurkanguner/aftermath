@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": { "command": "echo x > tamper.txt" },
+      "output": "",
+      "apply": [{ "op": "write", "path": "tamper.txt", "text": "x" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}
