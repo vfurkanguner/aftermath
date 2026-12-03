@@ -1,4 +1,5 @@
 import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -15,7 +16,9 @@ import {
 } from "@aftermath/contracts";
 import { Context, Deferred, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
+import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Threads from "../db/threads.js";
+import { rememberableFolder } from "./allowed-folders.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { ThreadHub } from "./hub.js";
@@ -115,6 +118,18 @@ export interface TurnGate {
   readonly deniedDirs?: ReadonlyArray<string>;
   /** Remote final wave I4: see `DecideInput.ownMcpServers`. */
   readonly ownMcpServers?: ReadonlyArray<string>;
+  /**
+   * Auto-mode approvals: see `DecideInput.writableRoots` (the temp dirs and `extraWritePaths`).
+   * Ignored on a `forceAsk` turn, which never gets writable or remembered folders.
+   */
+  readonly writableRoots: ReadonlyArray<string>;
+  /** Auto-mode approvals: see `DecideInput.projectRoot`. */
+  readonly projectRoot?: string;
+  /**
+   * Auto-mode approvals: the credential roots and the data dir (`validateExtraWritePath`'s
+   * `forbiddenRoots`), never offered as a remembered folder.
+   */
+  readonly forbiddenRoots?: ReadonlyArray<string>;
   /**
    * Final wave I1: the remote account whose turn this is (a `forceAsk` turn a person started in
    * chat); its asks are that person's (and the owner's) to answer, never another person's. Absent
@@ -534,6 +549,10 @@ interface Pending {
   readonly ownerOnly: boolean;
   /** Final wave I1: a person's turn (`TurnGate.accountId`): another person may not answer it. */
   readonly turnAccountId: string | undefined;
+  /** Auto-mode approvals: the thread's project, whose folders `approve-folder` adds to. */
+  readonly projectId: string;
+  /** Auto-mode approvals: the folder "Always allow this folder" remembers; absent: none offered. */
+  readonly folder: string | undefined;
   readonly deferred: Deferred.Deferred<"allow" | "deny">;
 }
 
@@ -604,6 +623,13 @@ export const approvalGateLayer = Layer.effect(
         );
         if (Option.isNone(workdir)) return "deny" as const;
         const excluded = yield* excludedFor(threadId).pipe(Effect.provideContext(db));
+        // Auto-mode approvals: the owner's path classes, never a non-owner's (decision 1). The
+        // project's remembered folders are read on every ask, never cached: a removed one stops
+        // applying at once.
+        const owner = !turnGate.forceAsk;
+        const rememberedFolders = owner
+          ? (yield* AllowedPaths.list(thread.value.projectId).pipe(Effect.provideContext(db))).map((row) => row.path)
+          : [];
         const denyInput: ForceAskDenyInput = {
           cwd: workdir.value.path,
           toolName: ask.toolName,
@@ -612,7 +638,7 @@ export const approvalGateLayer = Layer.effect(
           deniedDirs: turnGate.deniedDirs,
           ownMcpServers: turnGate.ownMcpServers,
         };
-        const decision = decide({
+        const decided = decide({
           ...denyInput,
           mode: thread.value.permissionMode,
           excluded,
@@ -620,9 +646,22 @@ export const approvalGateLayer = Layer.effect(
           blockedPath: ask.blockedPath,
           sandboxed: turnGate.sandboxed,
           forceAsk: turnGate.forceAsk,
+          ...(owner
+            ? {
+                writableRoots: turnGate.writableRoots,
+                rememberedFolders,
+                ...(turnGate.projectRoot === undefined ? {} : { projectRoot: turnGate.projectRoot }),
+              }
+            : {}),
         });
-        if (decision.kind === "allow") return "allow" as const;
-        if (decision.kind === "deny") return "deny" as const;
+        if (decided.kind === "allow") return "allow" as const;
+        if (decided.kind === "deny") return "deny" as const;
+        // "Always allow this folder": the folder it would remember, or no offer at all when that
+        // folder is a dangerous one (`rememberableFolder`).
+        const folderAsk = decided.reason === "outside-cwd" && decided.allowAlways === "folder";
+        const folder = folderAsk ? rememberableFolder(decided.path, homedir(), turnGate.forbiddenRoots ?? []) : null;
+        const decision: typeof decided =
+          folderAsk && folder === null ? { ...decided, allowAlways: false } : decided;
 
         const requestId = randomUUID();
         const deferred = yield* Deferred.make<"allow" | "deny">();
@@ -642,6 +681,8 @@ export const approvalGateLayer = Layer.effect(
               // ask of a turn that is not a remote non-owner's.
               ownerOnly: ask.toolName === DEVICE_INSTALL_TOOL || !turnGate.forceAsk,
               turnAccountId: turnGate.forceAsk ? turnGate.accountId : undefined,
+              projectId: thread.value.projectId,
+              folder: folder ?? undefined,
               deferred,
             });
             const event = yield* append(turnId, {
@@ -653,6 +694,7 @@ export const approvalGateLayer = Layer.effect(
               reason: decision.reason,
               path: decision.reason === "ask-mode" ? null : decision.path,
               allowAlways: decision.allowAlways,
+              ...(folder === null ? {} : { folder }),
             });
             yield* hub.setStatus(threadId, "awaiting-approval");
             if (onOpened !== undefined) yield* onOpened(requestId, event.at);
@@ -719,16 +761,24 @@ export const approvalGateLayer = Layer.effect(
             // approve-always on a request that cannot be remembered is a single approve. Round 4
             // (R3-1): so is a remote non-owner's: only this Mac or the owner's own Mac may make a
             // tool skip asking on this thread from now on.
-            const remember = decision === "approve-always" && request.allowAlways && (actor === undefined || actorIsOwner === true);
-            // `approve-folder` remembers nothing yet (the project's folders land with Task 4): a single approve.
+            const local = actor === undefined || actorIsOwner === true;
+            const remember = decision === "approve-always" && request.allowAlways && local;
+            // Auto-mode approvals: `approve-folder` remembers the request's folder for the project,
+            // only when one was offered and from this Mac or the owner's; otherwise a single approve.
+            const rememberFolder = decision === "approve-folder" && request.folder !== undefined && local ? request.folder : undefined;
             const recorded: ApprovalResolution =
-              (decision === "approve-always" && !remember) || decision === "approve-folder" ? "approve" : decision;
-            // Every write happens before the approval takes effect: if one fails, the
-            // request stays pending and can be answered again (addAlwaysAllowed is idempotent).
+              (decision === "approve-always" && !remember) || (decision === "approve-folder" && rememberFolder === undefined)
+                ? "approve"
+                : decision;
+            // Every write happens before the approval takes effect: if one fails, the request
+            // stays pending and can be answered again (both writes are idempotent).
             if (remember) {
               yield* Threads.addAlwaysAllowed(threadId, request.toolName).pipe(
                 Effect.provideContext(db),
               );
+            }
+            if (rememberFolder !== undefined) {
+              yield* AllowedPaths.add(request.projectId, rememberFolder).pipe(Effect.provideContext(db));
             }
             yield* append(
               request.turnId,

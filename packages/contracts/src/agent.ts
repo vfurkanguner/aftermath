@@ -88,7 +88,13 @@ export interface TurnContext {
   readonly input: TurnInput;
   /** The server's ApprovalGate: decides by policy, prompts the owner when needed. */
   readonly approve: (ask: ToolAsk) => Effect.Effect<"allow" | "deny">;
-  /** True when a write tool's target resolves outside cwd (symlinks resolved). */
+  /**
+   * True when the call must reach `approve` (the PreToolUse hook forces `canUseTool`): a write
+   * tool's target (symlinks resolved) is not inside the cwd. On an owner's turn, the project's
+   * remembered folders (read at the turn's start) and, in Auto, the temp dirs and `extraWritePaths`
+   * count as inside, while `.aftermath/` and other cards' worktrees never do. The gate decides
+   * again on every ask; this only routes.
+   */
   readonly isOutsideCwd: (toolName: string, input: unknown) => boolean;
   /**
    * Task 5b fix round 4 (R3-3, owner ruling 2026-12-01): a remote non-owner's turn. Every tool not

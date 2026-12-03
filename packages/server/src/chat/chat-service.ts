@@ -47,6 +47,7 @@ import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
+import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Projects from "../db/projects.js";
 import * as Queued from "../db/queued-messages.js";
 import * as Threads from "../db/threads.js";
@@ -64,7 +65,7 @@ import {
 import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { loginPathReady } from "../login-path.js";
-import { realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
+import { realpathCached, sandboxPolicyFor, tempWriteRoots } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
@@ -608,6 +609,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let deniedDirs: ReadonlyArray<string> = [];
       /** Remote final wave I4: Aftermath's own MCP servers on this turn (set with each attempt's context, before any tool). */
       let ownMcpServers: ReadonlyArray<string> = [];
+      /**
+       * Auto-mode approvals (set with `configRoots`): the temp dirs and `extraWritePaths` an owner's
+       * write goes through to in Auto; always empty on a non-owner's turn.
+       */
+      let writableRoots: ReadonlyArray<string> = [];
+      /** Auto-mode approvals: never offered as a remembered folder (the credential roots, the data dir). */
+      let forbiddenRoots: ReadonlyArray<string> = [];
       let terminalWritten = false;
       let released = false;
 
@@ -672,6 +680,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         configRoots,
         deniedDirs,
         ownMcpServers,
+        writableRoots,
+        projectRoot: project.path,
+        forbiddenRoots,
         ...(turn.accountId === undefined ? {} : { accountId: turn.accountId }),
       });
       const approve = (ask: Parameters<TurnContext["approve"]>[0]) => {
@@ -947,6 +958,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const toolRoots = [cwd, project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))];
         configRoots = toolRoots;
         deniedDirs = [join(project.path, AFTERMATH_DIR)];
+        // Auto-mode approvals: a non-owner's turn never gets writable or remembered folders.
+        writableRoots = nonOwnerTurn ? [] : [...tempWriteRoots(), ...settings.get().sandbox.extraWritePaths];
+        forbiddenRoots = [...accounts.configDirs(), opts.dataDir];
+        // The PreToolUse hook's copy, read once here; the gate reads the table again on every ask.
+        const rememberedFolders = nonOwnerTurn
+          ? []
+          : (yield* AllowedPaths.list(project.id).pipe(withDb)).map((row) => row.path);
+        // The hook only routes a call to `canUseTool`; the gate stays the authority (a mode switch or a
+        // folder remembered mid-turn). A non-owner's turn keeps today's check, unchanged.
+        const outsideScope = {
+          deniedDirs,
+          projectRoot: project.path,
+          rememberedFolders,
+          writableRoots: thread.permissionMode === "auto" ? writableRoots : [],
+        };
 
         const adapter = registry.get(thread.agent);
 
@@ -1004,7 +1030,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                     Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
                   ),
                 ),
-              isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn),
+              isOutsideCwd: nonOwnerTurn
+                ? (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn)
+                : (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn, outsideScope),
               // Final wave I4: the force-ask hook answers `deny` for these itself (a hook deny holds
               // whatever another hook answers); only on a non-owner's turn.
               ...(nonOwnerTurn ? { forceAskDenied: (toolName: string, input: unknown) => forceAskDenies({ cwd, toolName, input, configRoots, deniedDirs, ownMcpServers }) } : {}),
