@@ -20,10 +20,11 @@
 // - the owner's move during the review's undo window does not cancel it;
 // - the switch off still starts reviews; a never-run card moved to Review starts one;
 // - a review takes a slot past `maxRunning`, or an agent's own move to Review starts none.
+import { rmSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
-import { createThread, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { createThread, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, newP13Tracker, p13, setupP13, setWindowSize, sleep, START_UNDO_MS, UI_MS, WINDOW_WIDE } from "./helpers/phase13";
 import {
   echoOf,
@@ -274,14 +275,20 @@ test("pipeline-self-move-starts-review", async () => {
   await setBoardSettings(e.page, { agentsManageCards: true });
   const c = await rpcCard(e.page, e.projectId, "pipe-selfmove one");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  // Its review runs the same fixture: the move is refused there (no card of its own) and no
-  // verdict comes, so the review ends as an error.
+  // Its review runs the same fixture: a review turn gets no board tools (the reviewer only
+  // reads), so both board calls fail there and no verdict comes: the review ends as an error.
   await waitRuns(e, c.id, ["review:failed", "first:completed"]);
   await expect(card(e.page, "pipe-selfmove one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
   expect(d.review?.threadId).not.toBe(d.card.threadId);
-  evidence("pipeline-self-move-starts-review", { cardId: c.id, runs: await runsOf(e, c.id) });
+  const reviewResults = storedEvents(e.dataDir, d.review!.threadId!).filter((ev) => ev.type === "tool-result");
+  expect(reviewResults.length).toBe(2);
+  for (const r of reviewResults) {
+    expect(r.body.isError).toBe(true);
+    expect(String(r.body.output)).toBe("no aftermath-board server on this turn");
+  }
+  evidence("pipeline-self-move-starts-review", { cardId: c.id, runs: await runsOf(e, c.id), reviewBoardTools: false });
 });
 
 test("pipeline-retry-review", async () => {
@@ -301,4 +308,46 @@ test("pipeline-retry-review", async () => {
   expect(d.review!.threadId).not.toBe(d.card.threadId);
   expect(d.card.badge).toBe("review-error");
   evidence("pipeline-retry-review", { cardId: c.id, runs: await runsOf(e, c.id), newThread: true, undoMs: 0 });
+});
+
+test("pipeline-review-start-fails", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve broken");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Completed, its review in its window: the worktree folder goes, so the review cannot start.
+  await waitRuns(e, c.id, ["review:pending", "first:completed"]);
+  rmSync((await pipelineDetail(e, c.id)).worktree!.path, { recursive: true, force: true });
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await expect(card(e.page, "pipe-approve broken")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe("The worktree folder is missing.");
+  expect(d.review?.threadId).toBeNull();
+  // Retry review is offered for it (it fails the same way while the folder is gone).
+  const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
+  expect(resumed.ok).toBe(true);
+  await waitRuns(e, c.id, ["review:failed", "review:failed", "first:completed"]);
+  expect((await pipelineDetail(e, c.id)).card.badge).toBe("review-error");
+  evidence("pipeline-review-start-fails", { cardId: c.id, badge: "review-error", retryAccepted: true });
+});
+
+test("pipeline-retry-after-undo", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve undone");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["review:pending", "first:completed"]);
+  const pending = (await pipelineDetail(e, c.id)).runs[0]!;
+  expect((await rawRpc(e.page, "UndoStart", { cardId: c.id, runId: pending.id })).ok).toBe(true);
+  await waitRuns(e, c.id, ["review:cancelled", "first:completed"]);
+  const before = await pipelineDetail(e, c.id);
+  expect(before.card.column).toBe("review");
+  expect(before.card.badge).toBeNull();
+  // No attention flag, but the review never ran: Retry review starts it.
+  const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
+  expect(resumed.ok).toBe(true);
+  await waitRuns(e, c.id, ["review:completed", "review:cancelled", "first:completed"]);
+  expect((await pipelineDetail(e, c.id)).review?.report?.verdict).toBe("approve");
+  evidence("pipeline-retry-after-undo", { cardId: c.id, runs: await runsOf(e, c.id) });
 });

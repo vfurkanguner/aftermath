@@ -21,6 +21,33 @@ export interface WorktreeFingerprint {
   readonly statusHash: string;
 }
 
+/**
+ * The attention a run that failed to start leaves on its card, or null to leave the card alone:
+ * a review `review-error` (only while the card is still in Review), a test or e2e set-up
+ * `test-error`, any other `failed`.
+ */
+export const startFailureAttention = (
+  kind: string,
+  column: string | null,
+): "review-error" | "test-error" | "failed" | null =>
+  kind === "review" ? (column === "review" ? "review-error" : null) : kind === "test" || kind === "setup" ? "test-error" : "failed";
+
+/**
+ * Whether "Retry review" (Resume on a card in Review with no live run) may start a review: after a
+ * review that errored, was stopped, or ran out of rounds; or on a card that has run (a thread) but
+ * whose review never started: its newest run is no review (an end saved only by the background
+ * retry), or a review cancelled in its window (Undo).
+ */
+export const retryReviewAllowed = (p: {
+  readonly attention: string | null;
+  readonly hasThread: boolean;
+  readonly newest: { readonly kind: string; readonly state: string } | null;
+}): boolean => {
+  if (p.attention === "review-error" || p.attention === "interrupted" || p.attention === "rounds-exhausted") return true;
+  if (p.attention !== null || !p.hasThread || p.newest === null) return false;
+  return p.newest.kind !== "review" || p.newest.state === "cancelled";
+};
+
 export type ReviewDecision =
   | { readonly kind: "approve"; readonly report: ReviewReport }
   | { readonly kind: "changes"; readonly report: ReviewReport }

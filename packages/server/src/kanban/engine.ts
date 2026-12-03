@@ -91,7 +91,7 @@ import {
   safeProjectFolder,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
-import { reviewDecision, type WorktreeFingerprint } from "./pipeline.js";
+import { retryReviewAllowed, reviewDecision, startFailureAttention, type WorktreeFingerprint } from "./pipeline.js";
 import { continuePrompt, firstPrompt, reviewPrompt, setupPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
@@ -401,6 +401,11 @@ export interface KanbanEngineShape {
   readonly agentStarts: (projectIds: ReadonlyArray<string>) => Stream.Stream<AgentStart>;
   /** Review M1: true once an agent move from inside `turnId` ended that turn's own run. */
   readonly selfMoveEnded: (turnId: string) => boolean;
+  /**
+   * Pipeline: the thread is a review run's own thread, from the moment its start made it until
+   * the run ends (a review turn gets no board tools: the reviewer only reads).
+   */
+  readonly isReviewThread: (threadId: string) => boolean;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
   readonly agentSettings: () => {
     readonly agentsManageCards: boolean;
@@ -730,9 +735,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (ok) {
               // A test (or e2e set-up) run that could not start its agent or find its e2e setup:
               // `test-error`, the card stays in Test.
-              const inTest = run.kind === "test" || run.kind === "setup";
-              yield* Cards.setAttention(run.cardId, inTest ? "test-error" : "failed", message).pipe(withDb);
-              yield* logRun(run.id, "failed");
+              // A review that could not start: `review-error` (Retry review), only while the card
+              // is still in Review; a card moved on keeps what it has.
+              const column =
+                run.kind === "review"
+                  ? Option.match(yield* Cards.get(run.cardId).pipe(withDb), { onNone: () => null, onSome: (c) => c.column })
+                  : null;
+              const attention = startFailureAttention(run.kind, column);
+              if (attention !== null) yield* Cards.setAttention(run.cardId, attention, message).pipe(withDb);
+              yield* logRun(run.id, attention === null || attention === "failed" ? "failed" : `failed:${attention}`);
             }
           }),
         ),
@@ -1294,6 +1305,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return;
         }
         if (run.kind === "review") {
+          // Cancelled meanwhile (a move out, an owner reply): no thread is made. Checked right
+          // before the create, the last point a cancel can still prevent an empty review thread.
+          if (!stillStarting(run)) return;
           // A fresh thread (never a self-review), on the card's agent, model, mode and account.
           const thread = yield* chat
             .createThreadInternal({
@@ -1984,9 +1998,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (card.column === "review") {
               // Pipeline "Retry review": only after a review that errored, was stopped, or ran out
               // of rounds. No undo window (the owner pressed a button); a new review thread.
-              if (card.attention !== "review-error" && card.attention !== "interrupted" && card.attention !== "rounds-exhausted") {
-                return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
-              }
+              const newest = yield* CardRuns.latest(card.id).pipe(withDb);
+              const allowed = retryReviewAllowed({
+                attention: card.attention,
+                hasThread: card.threadId !== null,
+                newest: Option.isSome(newest) ? { kind: newest.value.kind, state: newest.value.state } : null,
+              });
+              if (!allowed) return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
               const review = yield* requestReview(card, { window: false, caller, starterAccountId });
               if (review === null) return yield* Effect.fail(new CardBusy({ reason: "not-in-progress" }));
               return review;
@@ -2657,6 +2675,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }),
         ),
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
+      isReviewThread: (threadId) => reviewThreads.has(threadId),
       setAgentSettings,
       stats: () => {
         let pending = 0;

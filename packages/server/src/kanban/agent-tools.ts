@@ -482,8 +482,12 @@ export const agentToolsLayer = Layer.effectDiscard(
 
     // Asked when each turn starts: the setting off, and no turn gets the server at all.
     // Only turns in a project with a board get them (final review B-M1).
+    // A review run's turn never gets them (pipeline): the reviewer only reads, so it can neither
+    // make cards nor start runs.
     chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId }) =>
-      engine.agentSettings().agentsManageCards && board.hasBoard(projectId) ? [serverFor(threadId, turnId, caller, starterAccountId)] : [],
+      engine.agentSettings().agentsManageCards && board.hasBoard(projectId) && !engine.isReviewThread(threadId)
+        ? [serverFor(threadId, turnId, caller, starterAccountId)]
+        : [],
     );
   }),
 );
