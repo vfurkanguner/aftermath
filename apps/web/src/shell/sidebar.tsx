@@ -19,6 +19,7 @@ import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { deleteThread, rename, setPinned, useSidebarError, useWorkspace } from "@/data/store";
 import { ConfirmDialog } from "@/board/confirm-dialog";
+import { closeChatTerminals } from "@/side/side-terminal-relief";
 import {
   activeProjectId,
   addProjectAndOpen,
@@ -107,7 +108,9 @@ const DELETE_REFUSED: Record<"busy" | "card", string> = {
 
 /** The delete confirmation's text: what goes with the chat, and what stays. */
 const deleteText = (thread: Thread): string =>
-  `Its messages, attachments and usage history are deleted with it. This cannot be undone.${
+  `Its messages, attachments and usage history are deleted with it${
+    thread.queue === undefined ? "" : `, and its ${thread.queue.length} queued message(s) are never sent`
+  }. This cannot be undone.${
     thread.worktree === undefined ? "" : ` Its worktree (${thread.worktree.branch}) stays on disk.`
   }`;
 
@@ -137,6 +140,8 @@ function ThreadRow({
     const result = await deleteThread(thread.id).finally(() => setDeleting(false));
     if (result === "ok") {
       setConfirming(false);
+      // Its terminals (column tabs, dock panels and PTYs the server still holds) end with it.
+      await closeChatTerminals(thread.id).catch(() => undefined);
       closeThreadPanels(thread.id);
     } else if (result === "error") {
       setConfirming(false);
@@ -175,15 +180,15 @@ function ThreadRow({
     );
   }
   return (
-    <div
-      className="group/thread relative ml-3 w-[calc(100%-0.75rem)]"
+    <div className="group/thread relative ml-3 w-[calc(100%-0.75rem)]">
+    <button
+      type="button"
+      // On the row itself, not its wrapper: the menu and dialog portals nest in the wrapper and
+      // a right-click inside them would bubble up and reopen the menu.
       onContextMenu={(e) => {
         e.preventDefault();
         setMenuOpen(true);
       }}
-    >
-    <button
-      type="button"
       data-testid="thread-row"
       data-thread-id={thread.id}
       data-status={thread.status}

@@ -286,7 +286,11 @@ const closeTerminalOnRemove = (panel: IDockviewPanel): void => {
  */
 const dropClosedDraft = (panel: IDockviewPanel): void => {
   if (panelParams(panel)?.kind !== "draft") return;
-  const key = draftKey(panel.id);
+  forgetChat(draftKey(panel.id));
+};
+
+/** Drops a chat that is gone for good (a closed draft, a deleted thread): its column tabs and recency. */
+const forgetChat = (key: string): void => {
   dropSideTabs(key);
   recentChats = recentChats.filter((c) => c.key !== key);
   // The column falls back to the most recent chat that is still open, else nothing.
@@ -360,18 +364,22 @@ const findThreadPanel = (api: DockviewApi, threadId: string): IDockviewPanel | u
 export const threadPanelOpen = (threadId: string): boolean =>
   dockApi !== null && findThreadPanel(dockApi, threadId) !== undefined;
 
-/** Closes every panel showing `threadId` and its dock terminals: the thread was deleted. */
+/**
+ * The thread was deleted: closes every panel showing it and forgets its column tabs and recency.
+ * Its terminals are the caller's to end first (`closeChatTerminals`, which also reaches the server).
+ */
 export const closeThreadPanels = (threadId: string): void => {
   const api = dockApi;
-  if (api === null) return;
   const claimant = claimedThreads.get(threadId);
   claimedThreads.delete(threadId);
-  const shown = api.panels.filter((panel) => {
-    const p = panelParams(panel);
-    return panel.id === claimant || (p?.kind === "thread" && p.threadId === threadId);
-  });
-  for (const panel of shown) panel.api.close();
-  closeDockTerminalsOf(threadId);
+  if (api !== null) {
+    const shown = api.panels.filter((panel) => {
+      const p = panelParams(panel);
+      return panel.id === claimant || (p?.kind === "thread" && p.threadId === threadId);
+    });
+    for (const panel of shown) panel.api.close();
+  }
+  forgetChat(threadId);
 };
 
 /** A draft panel's first send created `threadId`: opening that thread now focuses this panel. */

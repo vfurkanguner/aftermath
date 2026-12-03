@@ -1418,8 +1418,6 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
-        const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
-        if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
         // Check-and-claim in one synchronous step, as a send claims its turn: neither can slip past.
         yield* Effect.suspend(() => {
           if (turns.has(threadId) || deleting.has(threadId) || hub.status(threadId) !== "idle") {
@@ -1428,10 +1426,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           deleting.add(threadId);
           return Effect.void;
         });
-        yield* Threads.remove(threadId).pipe(
-          withDb,
-          Effect.ensuring(Effect.sync(() => deleting.delete(threadId))),
-        );
+        // The card check runs under the claim: a board run starting meanwhile fails ThreadBusy
+        // (and retries), so it cannot start on a chat that is about to go.
+        yield* Effect.gen(function* () {
+          const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
+          if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
+          yield* Threads.remove(threadId).pipe(withDb);
+        }).pipe(Effect.ensuring(Effect.sync(() => deleting.delete(threadId))));
         turnSandboxes.delete(threadId);
         yield* hub.workspaceChanged;
       });
