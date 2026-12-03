@@ -11,6 +11,7 @@ import {
   type CardRunSummary,
   type CardWorktree,
   type PermissionMode,
+  RETRY_REVIEW_COPY,
   mediaKindOf,
 } from "@aftermath/contracts";
 import { ImagePlus, X } from "lucide-react";
@@ -47,6 +48,7 @@ import { useAgents, useThreadMeta } from "@/data/store";
 import { useMediaGrant } from "@/media/grants";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
 import { cn } from "@/lib/utils";
+import { CardReview } from "./card-review";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
 
@@ -783,10 +785,13 @@ export function CardDrawer({
   // e2e set-up. Nowhere else.
   const canResume =
     live?.column === "in_progress" &&
-    (badge === "interrupted" || badge === "failed" || badge === "tests-failed" || badge === "test-error");
+    (badge === "interrupted" || badge === "failed" || badge === "tests-failed" || badge === "test-error" || badge === "rounds-exhausted");
+  // Review: the review run is started again (the server's Resume on a Review card).
+  const canRetryReview =
+    live?.column === "review" && (badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted");
   const canRunTests =
     live?.column === "test" && (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
-  const canStop = badge === "running" || badge === "needs-approval";
+  const canStop = badge === "running" || badge === "needs-approval" || badge === "reviewing";
   const retryRemoval = worktree?.state === "removal-failed";
   const canRemoveWorktree = (live?.column === "done" && worktree?.state === "active") || retryRemoval;
 
@@ -934,6 +939,10 @@ export function CardDrawer({
           <WorktreeSection card={live} worktree={worktree} projectId={projectId} onDetail={takeDetail} />
         ) : null}
 
+        {detail !== null && detail.review !== null && live !== undefined ? (
+          <CardReview card={live} review={detail.review} projectId={projectId} />
+        ) : null}
+
         {detail !== null && live !== undefined ? (
           <CardTests card={live} report={detail.testReport} lastError={detail.lastError} onError={setActionError} />
         ) : null}
@@ -1001,6 +1010,18 @@ export function CardDrawer({
               onClick={() => void runAction(() => resumeCard(cardId))}
             >
               Resume
+            </Button>
+          ) : null}
+          {canRetryReview ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="drawer-retry-review"
+              disabled={busy}
+              onClick={() => void runAction(() => resumeCard(cardId))}
+            >
+              {RETRY_REVIEW_COPY}
             </Button>
           ) : null}
           {canRunTests ? (

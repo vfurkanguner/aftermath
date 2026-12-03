@@ -2,11 +2,19 @@ import {
   AGENT_RUN_DEPTH_COPY,
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
+  AUTO_PIPELINE_COPY,
+  AUTO_ROUNDS_MAX,
+  AUTO_ROUNDS_MIN,
   type AllowedFolder,
+  type BoardPresets,
   type BoardSettings as BoardSettingsData,
   LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
+  PRESET_KINDS,
+  PRESET_MAX_CHARS,
+  type PresetKind,
+  RESET_TO_DEFAULT_COPY,
   type OrphanWorktree,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -16,8 +24,9 @@ import { Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { actionErrorCopy, setMaxRunning } from "@/data/board";
+import { actionErrorCopy, getBoardPresets, setBoardPresets, setMaxRunning, setPipelineSettings } from "@/data/board";
 import { call } from "@/data/connection";
 import { ConfirmDialog } from "./confirm-dialog";
 
@@ -75,6 +84,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
     </div>
     <TestSettingsButton projectId={projectId} />
     <AgentSettingsButton />
+    <PipelineSettingsButton projectId={projectId} />
     <AllowedFoldersButton projectId={projectId} />
     </>
   );
@@ -360,6 +370,233 @@ function AgentSettingsButton() {
               {error}
             </p>
           )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+const PIPELINE_COPY = {
+  open: "Pipeline",
+  title: "Pipeline",
+  intro:
+    "After an agent finishes, a review run reads the work. An approve moves the card into Test (e2e); requested changes or failing tests send it back to the agent, up to the automatic rounds.",
+  roundsHint: "Automatic returns to In progress per card, until you act on it.",
+  presetsTitle: "Presets",
+  presetsHint: "Added to the system prompt of every run of that kind, in every project.",
+  loadFailed: "Could not load the pipeline settings.",
+  fewer: "Fewer automatic rounds",
+  more: "More automatic rounds",
+  save: "Save",
+  cancel: "Cancel",
+} as const;
+
+const PRESET_LABEL: Readonly<Record<PresetKind, string>> = {
+  implement: "Implement preset",
+  review: "Review preset",
+  test: "Test preset",
+};
+
+interface PipelineForm {
+  readonly auto: boolean;
+  readonly rounds: number;
+  readonly presets: Readonly<Record<PresetKind, string>>;
+}
+
+/** The text a preset's box starts with: what is stored, else the default (stored empty = default). */
+const shownPreset = (presets: BoardPresets, kind: PresetKind): string =>
+  presets[kind] === "" ? presets.defaults[kind] : presets[kind];
+
+/**
+ * "Pipeline": "Run the pipeline automatically", "Automatic rounds" and the three column presets
+ * (Implement, Review, Test), saved together with Save. A preset box holds the default text when
+ * nothing is stored; a box saved with the default's text stores nothing (it stays the default).
+ */
+function PipelineSettingsButton({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState(false);
+  const [loaded, setLoaded] = useState<{ settings: BoardSettingsData; presets: BoardPresets } | null>(null);
+  const [form, setForm] = useState<PipelineForm | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void Promise.all([call((c) => c.GetBoardSettings({})), getBoardPresets(projectId)]).then(([s, presets]) => {
+      if (!live) return;
+      if (!s.ok || presets === null) {
+        setError(PIPELINE_COPY.loadFailed);
+        return;
+      }
+      setError(null);
+      setLoaded({ settings: s.value, presets });
+      setForm({
+        auto: s.value.autoPipeline,
+        rounds: s.value.autoRounds,
+        presets: {
+          implement: shownPreset(presets, "implement"),
+          review: shownPreset(presets, "review"),
+          test: shownPreset(presets, "test"),
+        },
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [open, projectId]);
+
+  const save = async (): Promise<void> => {
+    if (form === null || loaded === null) return;
+    setBusy(true);
+    setError(null);
+    const settingsPatch: { autoPipeline?: boolean; autoRounds?: number } = {};
+    if (form.auto !== loaded.settings.autoPipeline) settingsPatch.autoPipeline = form.auto;
+    if (form.rounds !== loaded.settings.autoRounds) settingsPatch.autoRounds = form.rounds;
+    if (Object.keys(settingsPatch).length > 0) {
+      const r = await setPipelineSettings(settingsPatch);
+      if (!r.ok) {
+        setBusy(false);
+        setError(r.error);
+        return;
+      }
+    }
+    const presetPatch: { implement?: string; review?: string; test?: string } = {};
+    for (const kind of PRESET_KINDS) {
+      const draft = form.presets[kind].trim();
+      if (draft === shownPreset(loaded.presets, kind).trim()) continue;
+      presetPatch[kind] = draft === loaded.presets.defaults[kind].trim() ? "" : draft;
+    }
+    if (Object.keys(presetPatch).length > 0) {
+      const r = await setBoardPresets(projectId, presetPatch);
+      if (!r.ok) {
+        setBusy(false);
+        setError(r.error);
+        return;
+      }
+    }
+    setBusy(false);
+    setOpen(false);
+  };
+
+  const setPreset = (kind: PresetKind, text: string): void =>
+    setForm((f) => (f === null ? f : { ...f, presets: { ...f.presets, [kind]: text } }));
+  const rounds = form?.rounds ?? null;
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="board-pipeline-open"
+        onClick={() => setOpen(true)}
+        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        {PIPELINE_COPY.open}
+      </button>
+      <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
+        <DialogContent data-testid="board-pipeline-settings" className="max-h-[85vh] max-w-lg overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{PIPELINE_COPY.title}</DialogTitle>
+            <DialogDescription>{PIPELINE_COPY.intro}</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center gap-2">
+              <span id="pipeline-auto-label" className="flex-1 text-[12px] text-text">
+                {AUTO_PIPELINE_COPY}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                data-testid="pipeline-auto"
+                aria-checked={form?.auto ?? false}
+                aria-labelledby="pipeline-auto-label"
+                disabled={form === null || busy}
+                onClick={() => setForm((f) => (f === null ? f : { ...f, auto: !f.auto }))}
+                className="relative h-5 w-9 shrink-0 rounded-full bg-surface-2 transition-colors disabled:opacity-50 aria-checked:bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-background transition-transform ${form?.auto === true ? "translate-x-4" : ""}`}
+                />
+              </button>
+            </div>
+            <div className="flex flex-col gap-1">
+              <div role="group" aria-label="Automatic rounds" className="flex items-center gap-1">
+                <span className="flex-1 text-[12px] text-text">Automatic rounds</span>
+                <button
+                  type="button"
+                  data-testid="pipeline-rounds-dec"
+                  aria-label={PIPELINE_COPY.fewer}
+                  disabled={rounds === null || busy || rounds <= AUTO_ROUNDS_MIN}
+                  onClick={() => setForm((f) => (f === null ? f : { ...f, rounds: f.rounds - 1 }))}
+                  className={STEP_CLASS}
+                >
+                  <Minus className="size-3.5" aria-hidden="true" />
+                </button>
+                <span data-testid="pipeline-rounds" aria-live="polite" className="min-w-4 text-center text-[12px] text-text tabular-nums">
+                  {rounds ?? ""}
+                </span>
+                <button
+                  type="button"
+                  data-testid="pipeline-rounds-inc"
+                  aria-label={PIPELINE_COPY.more}
+                  disabled={rounds === null || busy || rounds >= AUTO_ROUNDS_MAX}
+                  onClick={() => setForm((f) => (f === null ? f : { ...f, rounds: f.rounds + 1 }))}
+                  className={STEP_CLASS}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <span className="text-[11px] text-text-muted">{PIPELINE_COPY.roundsHint}</span>
+            </div>
+            <div className="flex flex-col gap-3">
+              <span className="text-[12px] font-medium text-text">{PIPELINE_COPY.presetsTitle}</span>
+              <span className="-mt-2 text-[11px] text-text-muted">{PIPELINE_COPY.presetsHint}</span>
+              {PRESET_KINDS.map((kind) => {
+                const isDefault = loaded !== null && form !== null && form.presets[kind].trim() === loaded.presets.defaults[kind].trim();
+                return (
+                  <div key={kind} className="flex flex-col gap-1">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor={`pipeline-preset-${kind}`} className="flex-1 text-[12px] text-text">
+                        {PRESET_LABEL[kind]}
+                      </label>
+                      <button
+                        type="button"
+                        data-testid={`pipeline-preset-reset-${kind}`}
+                        disabled={form === null || busy || isDefault}
+                        onClick={() => loaded !== null && setPreset(kind, loaded.presets.defaults[kind])}
+                        className="h-6 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-40"
+                      >
+                        {RESET_TO_DEFAULT_COPY}
+                      </button>
+                    </div>
+                    <Textarea
+                      id={`pipeline-preset-${kind}`}
+                      data-testid={`pipeline-preset-${kind}`}
+                      className="max-h-48 min-h-20 overflow-auto font-mono text-[12px] md:text-[12px]"
+                      value={form?.presets[kind] ?? ""}
+                      placeholder={loaded?.presets.defaults[kind]}
+                      maxLength={PRESET_MAX_CHARS}
+                      disabled={form === null || busy}
+                      onChange={(e) => setPreset(kind, e.target.value)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          {error === null ? null : (
+            <p role="alert" className="text-[12px] text-danger">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+              {PIPELINE_COPY.cancel}
+            </Button>
+            <Button type="button" size="sm" data-testid="pipeline-save" disabled={form === null || busy} onClick={() => void save()}>
+              {PIPELINE_COPY.save}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </>

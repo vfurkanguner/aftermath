@@ -45,6 +45,7 @@ import {
   START_UNDO_MS,
   TEST_RUN_MS,
   UI_MS,
+  WINDOW_MIN,
   WINDOW_WIDE,
 } from "./helpers/phase13";
 import {
@@ -624,4 +625,149 @@ test("pipeline-switch-off-mid-review", async () => {
   expect(d.review?.report?.verdict).toBe("approve");
   expect(d.activity.map((a) => a.text)).not.toContain(REVIEW_APPROVED_LINE);
   evidence("pipeline-switch-off-mid-review", { cardId: c.id, runs: await runsOf(e, c.id), verdictStored: true });
+});
+
+// The pipeline's UI (Task 6), how it can fail:
+// - the dialog shows an empty box where the default applies, or "Reset to default" stores the
+//   default's text instead of clearing the stored value;
+// - Save drops the switch or the rounds, or sends presets that did not change;
+// - the drawer shows a reviewer's finding as markup, or has no way into the review thread;
+// - a review error or a used-up card has no badge, or no "Retry review" in the drawer.
+const PIPELINE_DEFAULT_TEXT = /\S/;
+const rpcOk = async <T>(e: { page: import("@playwright/test").Page }, tag: string, payload: unknown): Promise<T> => {
+  const exit = await rawRpc(e.page, tag, payload);
+  expect(exit.ok, `${tag} ${JSON.stringify(exit)}`).toBe(true);
+  return (exit as { value: T }).value;
+};
+const openPipelineDrawer = async (e: { page: import("@playwright/test").Page }, title: string) => {
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  return drawer;
+};
+
+test("pipeline-settings-dialog", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const defaults = (await getPresets(e.page, e.projectId)).defaults;
+  const dialog = e.page.getByTestId("board-pipeline-settings");
+  const open = async () => {
+    await e.page.getByTestId("board-pipeline-open").click();
+    await expect(dialog).toBeVisible({ timeout: UI_MS });
+  };
+  await setWindowSize(e, WINDOW_MIN);
+  await open();
+  await expect(dialog.getByTestId("pipeline-auto")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
+  await expect(dialog.getByTestId("pipeline-rounds")).toHaveText("3");
+  for (const kind of ["implement", "review", "test"] as const) {
+    await expect(dialog.getByTestId(`pipeline-preset-${kind}`)).toHaveValue(defaults[kind]);
+    expect(defaults[kind]).toMatch(PIPELINE_DEFAULT_TEXT);
+  }
+  await screenshot(e.page, "pipeline-settings-dialog", "min");
+  await setWindowSize(e, WINDOW_WIDE);
+  await screenshot(e.page, "pipeline-settings-dialog", "wide");
+
+  // An edited preset is stored; the others stay unset.
+  await dialog.getByTestId("pipeline-preset-review").fill("PRESET-REVIEW-9");
+  await dialog.getByTestId("pipeline-save").click();
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  let read = await getPresets(e.page, e.projectId);
+  expect(read.review).toBe("PRESET-REVIEW-9");
+  expect(read.implement).toBe("");
+  expect(read.test).toBe("");
+
+  // Reset to default clears the stored value; the box shows the default again.
+  await open();
+  await expect(dialog.getByTestId("pipeline-preset-review")).toHaveValue("PRESET-REVIEW-9");
+  await dialog.getByTestId("pipeline-preset-reset-review").click();
+  await expect(dialog.getByTestId("pipeline-preset-review")).toHaveValue(defaults.review);
+  await dialog.getByTestId("pipeline-save").click();
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  read = await getPresets(e.page, e.projectId);
+  expect(read.review).toBe("");
+
+  // The switch and the rounds are saved with it.
+  await open();
+  await expect(dialog.getByTestId("pipeline-preset-review")).toHaveValue(defaults.review);
+  await dialog.getByTestId("pipeline-auto").click();
+  await dialog.getByTestId("pipeline-rounds-dec").click();
+  await expect(dialog.getByTestId("pipeline-rounds")).toHaveText("2");
+  await dialog.getByTestId("pipeline-save").click();
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  const settings = await rpcOk<{ autoPipeline: boolean; autoRounds: number }>(e, "GetBoardSettings", {});
+  expect(settings.autoPipeline).toBe(false);
+  expect(settings.autoRounds).toBe(2);
+  expect((await getPresets(e.page, e.projectId)).review).toBe("");
+  evidence("pipeline-settings-dialog", { savedPreset: true, reset: true, autoPipeline: false, autoRounds: 2 });
+});
+
+test("pipeline-drawer-review-section", async () => {
+  test.setTimeout(PIPELINE_MS * 3);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { autoRounds: 1 });
+  const c = await rpcCard(e.page, e.projectId, "pipe-changes ui");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["review:completed", "fix:completed", "review:completed", "first:completed"], PIPELINE_MS * 2);
+  await expect(card(e.page, "pipe-changes ui")).toHaveAttribute("data-badge", "rounds-exhausted", { timeout: UI_MS });
+  const drawer = await openPipelineDrawer(e, "pipe-changes ui");
+  const section = drawer.getByTestId("drawer-review");
+  await expect(section).toHaveAttribute("data-verdict", "changes", { timeout: UI_MS });
+  await expect(section.getByTestId("drawer-review-summary")).toContainText("One thing to fix.");
+  await expect(section.getByTestId("drawer-review-finding")).toHaveCount(1);
+  await expect(section.getByTestId("drawer-review-finding-loc")).toHaveText("src/app.ts:1");
+  await expect(section.getByTestId("drawer-review-finding-text")).toContainText("FINDING-ALPHA");
+  await expect(section).toContainText(ROUNDS_EXHAUSTED_COPY);
+  await screenshot(e.page, "pipeline-drawer-review-section", "changes");
+  const threadId = (await pipelineDetail(e, c.id)).review!.threadId!;
+  await section.getByTestId("drawer-review-open-thread").click();
+  const tab = e.page.locator(`[data-testid="dock-tab"][data-thread-id="${threadId}"]`);
+  await expect(tab).toBeVisible({ timeout: UI_MS });
+  await expect(tab).toContainText("Review: pipe-changes ui");
+  evidence("pipeline-drawer-review-section", { cardId: c.id, verdict: "changes", findings: 1, threadOpened: true });
+});
+
+test("pipeline-badges", async () => {
+  test.setTimeout(PIPELINE_MS * 3);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  // Reviewing: the review's turn is held about 3 s after it submits.
+  const slow = await rpcCard(e.page, e.projectId, "pipe-approve-slow badge");
+  await rpcMove(e.page, slow.id, "in_progress", 0);
+  const slowCard = card(e.page, "pipe-approve-slow badge");
+  await expect(slowCard).toHaveAttribute("data-badge", "reviewing", { timeout: PIPELINE_MS });
+  await expect(slowCard.getByTestId("card-badge")).toHaveText("Reviewing");
+  await screenshot(e.page, "pipeline-badges", "reviewing");
+  // Review error: a review that never submits.
+  const silent = await rpcCard(e.page, e.projectId, "pipe-silent badge");
+  await rpcMove(e.page, silent.id, "in_progress", 0);
+  const silentCard = card(e.page, "pipe-silent badge");
+  await expect(silentCard).toHaveAttribute("data-badge", "review-error", { timeout: PIPELINE_MS });
+  await expect(silentCard.getByTestId("card-badge")).toHaveText("Review error");
+  const drawer = await openPipelineDrawer(e, "pipe-silent badge");
+  await expect(drawer.getByTestId("drawer-review-error")).toHaveText(REVIEW_NO_VERDICT_COPY, { timeout: UI_MS });
+  await screenshot(e.page, "pipeline-badges", "review-error");
+  // Rounds used up.
+  await setBoardSettings(e.page, { autoRounds: 1 });
+  const spent = await rpcCard(e.page, e.projectId, "pipe-changes badge");
+  await rpcMove(e.page, spent.id, "in_progress", 0);
+  const spentCard = card(e.page, "pipe-changes badge");
+  await expect(spentCard).toHaveAttribute("data-badge", "rounds-exhausted", { timeout: PIPELINE_MS * 2 });
+  await expect(spentCard.getByTestId("card-badge")).toHaveText("Rounds used up");
+  await screenshot(e.page, "pipeline-badges", "rounds-exhausted");
+  evidence("pipeline-badges", { badges: ["reviewing", "review-error", "rounds-exhausted"] });
+});
+
+test("pipeline-retry-review-button", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-silent retry");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await expect(card(e.page, "pipe-silent retry")).toHaveAttribute("data-badge", "review-error", { timeout: PIPELINE_MS });
+  const drawer = await openPipelineDrawer(e, "pipe-silent retry");
+  const retry = drawer.getByTestId("drawer-retry-review");
+  await expect(retry).toHaveText("Retry review");
+  await retry.click();
+  // A new review run starts (it fails the same way: the fixture never submits).
+  await waitRuns(e, c.id, ["review:failed", "review:failed", "first:completed"]);
+  expect((await pipelineDetail(e, c.id)).card.badge).toBe("review-error");
+  evidence("pipeline-retry-review-button", { cardId: c.id, runs: await runsOf(e, c.id) });
 });

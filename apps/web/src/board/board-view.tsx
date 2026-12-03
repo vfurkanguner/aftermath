@@ -197,9 +197,9 @@ const isColumnId = (id: string): id is BoardColumnId => (BOARD_COLUMNS as readon
 /** Moving this card to `toColumn` would stop its agent: ask first. */
 const stopsAgent = (card: BoardCardData | undefined, toColumn: BoardColumnId): boolean =>
   card !== undefined &&
-  card.column === "in_progress" &&
-  toColumn !== "in_progress" &&
-  (card.badge === "running" || card.badge === "needs-approval");
+  toColumn !== card.column &&
+  ((card.column === "in_progress" && (card.badge === "running" || card.badge === "needs-approval")) ||
+    (card.column === "review" && (card.badge === "reviewing" || card.badge === "needs-approval")));
 
 interface DragState {
   readonly cardId: string;

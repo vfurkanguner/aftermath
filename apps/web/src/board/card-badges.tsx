@@ -57,6 +57,7 @@ const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   "rounds-exhausted": "needs-you",
 };
 const TESTING = "Testing…";
+const REVIEWING_STARTING = "Reviewing…";
 /** A starting "Set up e2e for this project" run (an agent turn, not a test). */
 const SETTING_UP = "Setting up e2e…";
 const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
@@ -98,7 +99,7 @@ export const CardBadges = memo(function CardBadges({
   testing?: boolean;
 }) {
   if (badge === null && permissionMode === "auto" && imageCount === 0 && testsPassed === null) return null;
-  const failedTone = badge === "failed" || badge === "tests-failed" || badge === "test-error";
+  const failedTone = badge === "failed" || badge === "tests-failed" || badge === "test-error" || badge === "review-error";
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
       {badge !== null ? (
@@ -110,9 +111,11 @@ export const CardBadges = memo(function CardBadges({
               : `Queued #${queuePosition}`
             : badge === "starting" && liveKind === "setup"
               ? SETTING_UP
-              : badge === "starting" && testing
-                ? TESTING
-                : BADGE_TEXT[badge]}
+              : badge === "starting" && liveKind === "review"
+                ? REVIEWING_STARTING
+                : badge === "starting" && testing
+                  ? TESTING
+                  : BADGE_TEXT[badge]}
         </span>
       ) : null}
       {badge === "queued" && waitingFor === "account-login" ? (

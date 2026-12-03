@@ -4,6 +4,8 @@ import {
   type Board,
   type BoardCard,
   type BoardColumn,
+  type BoardPresets,
+  type BoardSettings,
   type MoveResult,
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
@@ -923,4 +925,28 @@ export const setMaxRunning = async (projectId: string, maxRunning: number): Prom
   const entry = entries.get(projectId);
   if (entry !== undefined) setMeta(entry, { ...entry.meta, maxRunning: r.value.maxRunning });
   return true;
+};
+
+/** `GetBoardPresets`: the stored presets (empty = the default applies) and the defaults. */
+export const getBoardPresets = async (projectId: string): Promise<BoardPresets | null> => {
+  const r = await call((c) => c.GetBoardPresets({ projectId }));
+  return r.ok ? r.value : null;
+};
+
+/** `SetBoardPresets`: the new stored presets, or the error copy. */
+export const setBoardPresets = async (
+  projectId: string,
+  patch: { readonly implement?: string; readonly review?: string; readonly test?: string },
+): Promise<{ readonly ok: true; readonly presets: BoardPresets } | { readonly ok: false; readonly error: string }> => {
+  const r = await call((c) => c.SetBoardPresets({ projectId, ...patch }));
+  return r.ok ? { ok: true, presets: r.value } : { ok: false, error: actionErrorCopy(r.error) };
+};
+
+/** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
+export const setPipelineSettings = async (patch: {
+  readonly autoPipeline?: boolean;
+  readonly autoRounds?: number;
+}): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {
+  const r = await call((c) => c.SetBoardSettings(patch));
+  return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
