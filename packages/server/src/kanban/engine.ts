@@ -10,7 +10,12 @@ import {
   AGENTS_MANAGE_CARDS_DEFAULT,
   AGENT_DONE_REFUSED_COPY,
   AUTO_PIPELINE_DEFAULT,
+  AUTO_ROUNDS_MAX,
+  AUTO_ROUNDS_MIN,
   BOARD_AUTO_PIPELINE_KEY,
+  BOARD_AUTO_ROUNDS_KEY,
+  ROUNDS_EXHAUSTED_COPY,
+  type TestReport,
   REVIEW_DISALLOWED_TOOLS,
   REVIEW_THREAD_TITLE_PREFIX,
   type ReviewReport,
@@ -93,8 +98,25 @@ import {
   safeProjectFolder,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
-import { retryReviewAllowed, reviewDecision, startFailureAttention } from "./pipeline.js";
-import { continuePrompt, firstPrompt, reviewPrompt, setupPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
+import {
+  fixRunLine,
+  nextRound,
+  parseAutoRounds,
+  REVIEW_APPROVED_LINE,
+  retryReviewAllowed,
+  reviewDecision,
+  roundsExhaustedLine,
+  startFailureAttention,
+} from "./pipeline.js";
+import {
+  continuePrompt,
+  firstPrompt,
+  reviewFixPrompt,
+  reviewPrompt,
+  setupPrompt,
+  testFailurePrompt,
+  testPrompt,
+} from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
@@ -105,8 +127,10 @@ import { slugify } from "./slug.js";
  * action or a pipeline step: a move into In Progress (after its server-side undo window), a move
  * into Test (e2e) (a `test` run, same window), a card entering Review (a `review` run on its own
  * fresh thread, same window, while "Run the pipeline automatically" is on and the card has run
- * before), the owner's Resume (Retry review in Review), the owner's own chat reply, or a queue
- * promotion of a run requested in THIS process. A test outcome never starts one. Boot interrupts
+ * before), the owner's Resume (Retry review in Review), the owner's own chat reply, a queue
+ * promotion of a run requested in THIS process, or (while the pipeline is on) a review verdict or a
+ * failed suite: approve starts the test run, changes and a failure a `fix` run, each behind the
+ * same undo window and bounded by `board.autoRounds` (`rounds-exhausted`: nothing starts). Boot interrupts
  * every unfinished run (`recoverCardRuns`) and this engine starts with no live run, so nothing
  * a previous process requested can ever start.
  *
@@ -227,6 +251,19 @@ export interface LiveReview {
   worktreeChanged: boolean;
 }
 
+/** What a pipeline `fix` run is prompted with: the review's findings, or the failed suite's report. */
+export type FixSource =
+  | { readonly cause: "review"; readonly report: ReviewReport }
+  | { readonly cause: "test"; readonly report: TestReport };
+
+/**
+ * The pipeline step a run's end decided (inside its end transaction), started after `settle`
+ * under the same project lock: the review approved (a test run), or a fix run (a round counted).
+ */
+type PipelineStep =
+  | { readonly kind: "test" }
+  | { readonly kind: "fix"; readonly source: FixSource; readonly round: number; readonly limit: number };
+
 /** Under the data dir: one folder per test run with its kept report and screenshots. */
 export const TEST_REPORTS_DIR = "test-reports";
 /**
@@ -258,6 +295,8 @@ export interface LiveRun {
    * self-move's tail included), then its fresh review thread.
    */
   review: LiveReview | null;
+  /** A pipeline `fix` run's prompt source; null for every other kind. */
+  fix: FixSource | null;
   reserved: boolean;
   readonly startsAtMs: number | null;
   readonly requestedAt: string;
@@ -416,12 +455,21 @@ export interface KanbanEngineShape {
     readonly agentRunDepth: number;
     /** "Run the pipeline automatically". */
     readonly autoPipeline: boolean;
+    /** "Automatic rounds per card". */
+    readonly autoRounds: number;
   };
   /** Out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX` fails `CardInvalid("agent-run-depth")`. */
   readonly setAgentSettings: (p: {
     readonly agentsManageCards?: boolean;
     readonly agentRunDepth?: number;
+  }) => Effect.Effect<void, CardInvalid>;
+  /**
+   * "Run the pipeline automatically" and "Automatic rounds per card". `autoRounds` out of
+   * `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX` fails `CardInvalid("auto-rounds")` and writes nothing.
+   */
+  readonly setPipelineSettings: (p: {
     readonly autoPipeline?: boolean;
+    readonly autoRounds?: number;
   }) => Effect.Effect<void, CardInvalid>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
@@ -527,6 +575,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       yield* Settings.get(BOARD_AUTO_PIPELINE_KEY).pipe(withDb),
       opts.pipelineDefault ?? AUTO_PIPELINE_DEFAULT,
     );
+    let autoRounds = parseAutoRounds(yield* Settings.get(BOARD_AUTO_ROUNDS_KEY).pipe(withDb));
 
     const runs = new Map<string, LiveRun>();
     /** A live review run's own thread → that run (set once its start made the thread). */
@@ -1019,16 +1068,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (Option.isNone(card)) return "gone" as const;
           if (run.kind === "review" && run.review === null) return yield* Effect.fail(GENERIC_START_FAILURE);
           const lastStarted = yield* CardRuns.latestStarted(run.cardId).pipe(withDb);
-          // Resume of a card whose suite failed: the failure report is the prompt.
+          // Resume of an In progress card whose suite failed, or whose rounds ran out after a
+          // failed suite (decision 5): the latest test run's stored report is the prompt.
           const failedReport =
-            run.kind === "resume" && run.clearedAttention?.attention === "tests-failed"
+            run.kind === "resume" &&
+            (run.clearedAttention?.attention === "tests-failed" || run.clearedAttention?.attention === "rounds-exhausted")
               ? yield* CardRuns.latestTestReport(run.cardId).pipe(withDb)
               : Option.none();
           // Never told the task (no started run, or only a reply on a never-told thread): the
-          // task itself, not an "edited" notice. A review gets the card and the diff to read.
+          // task itself, not an "edited" notice. A review gets the card and the diff to read; a
+          // pipeline fix the review's findings or the failed suite's report.
           const text =
             run.kind === "review" && run.review !== null
               ? reviewPrompt(card.value, run.review.baseSha)
+              : run.kind === "fix" && run.fix !== null
+              ? run.fix.cause === "review"
+                ? reviewFixPrompt(run.fix.report)
+                : testFailurePrompt(run.fix.report)
               : run.kind === "test"
               ? testPrompt(card.value)
               : run.kind === "setup"
@@ -1156,7 +1212,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Effect.suspend(() => {
                 if (runs.get(run.id) !== run || run.phase !== "suite") return Effect.void;
                 handedOver = true;
-                return settle(run, testEndWrite(run, outcome, false), testEndWrite(run, outcome, true));
+                let step: PipelineStep | null = null;
+                const write = testEndWrite(run, outcome, false, (s) => {
+                  step = s;
+                });
+                // Pipeline: the fix the failure asked for starts once the run is forgotten, under
+                // this same lock, so no owner move can slip in between.
+                return settle(run, write, testEndWrite(run, outcome, true)).pipe(
+                  Effect.andThen(Effect.suspend(() => startStep(run, step as PipelineStep | null))),
+                );
               }),
             );
             yield* changed(run.projectId);
@@ -1193,13 +1257,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `failed` with the reason, the card stays in Test with `test-error`. The report is stored with
      * the run. The card is touched only while it is still in Test (a background retry never moves
      * a card the owner moved since).
+     *
+     * Pipeline (on, and not a background retry): a failure counts a round and asks for a fix run
+     * (`onStep`, once the transaction committed; the caller starts it after `settle`), or, with no
+     * round left, leaves the card in In progress with `rounds-exhausted` and no run (decision 5).
      */
-    const testEndWrite = (run: LiveRun, outcome: SuiteOutcome, retry: boolean) =>
+    const testEndWrite = (
+      run: LiveRun,
+      outcome: SuiteOutcome,
+      retry: boolean,
+      onStep: (step: PipelineStep) => void = () => undefined,
+    ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        const decided: { step: PipelineStep | null } = { step: null };
         const stored = yield* sql
           .withTransaction(
             Effect.gen(function* () {
+              decided.step = null;
               const endedAt = now();
               const error = outcome.kind === "passed" ? null : outcome.kind === "failed" ? TESTS_FAILED_COPY : outcome.message;
               const ok = yield* CardRuns.setState(run.id, "running", outcome.kind === "passed" ? "completed" : "failed", {
@@ -1219,7 +1294,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
                 } else if (outcome.kind === "failed") {
                   yield* placeCard(card, "in_progress", 0);
-                  yield* Cards.setAttention(card.id, "tests-failed", TESTS_FAILED_COPY);
+                  // Pipeline (not a background retry, which never starts a run): a fix run starts
+                  // with the report while a round is left; else `rounds-exhausted` and no run.
+                  const next = autoPipeline && !retry ? nextRound(card.autoRounds, autoRounds) : null;
+                  if (next === null) {
+                    yield* Cards.setAttention(card.id, "tests-failed", TESTS_FAILED_COPY);
+                  } else if (next.kind === "exhausted") {
+                    yield* Cards.setAttention(card.id, "rounds-exhausted", ROUNDS_EXHAUSTED_COPY);
+                    yield* CardActivity.add(card.id, roundsExhaustedLine(autoRounds));
+                    yield* logRun(run.id, "rounds-exhausted");
+                  } else {
+                    if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+                    yield* Cards.setAutoRounds(card.id, next.round);
+                    decided.step = {
+                      kind: "fix",
+                      source: { cause: "test", report: outcome.report },
+                      round: next.round,
+                      limit: autoRounds,
+                    };
+                  }
                 } else {
                   yield* Cards.setAttention(card.id, "test-error", outcome.message);
                 }
@@ -1229,6 +1322,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }),
           )
           .pipe(Effect.orDie);
+        if (decided.step !== null) onStep(decided.step);
         // Final review A-M2: a report this run will never store (the run had already ended, or the
         // outcome is an error) leaves no folder behind.
         if (!stored && reportsRoot !== null) yield* deleteKeptReports(reportsRoot, [run.id]);
@@ -1623,6 +1717,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           phase,
           test: null,
           review: null,
+          fix: null,
           reserved: opts.reserved,
           startsAtMs: opts.startsAtMs,
           requestedAt,
@@ -1717,6 +1812,90 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return { runId: run.id, queued: !admitted, undoMs: 0 };
       });
 
+    /**
+     * Pipeline: a `fix` run on the card's implement thread, prompted with `source` (called under
+     * the project lock, the card already in In progress). The same undo window and slot rules as a
+     * move into In progress. `card` is the card as the step found it: a card coming from Review is
+     * put back there by Undo; one already in In progress stays, and Undo puts back the attention
+     * `card` carries (the test failure, so Resume still sends the report).
+     */
+    const requestFix = (
+      card: CardRow,
+      source: FixSource,
+      caller: TurnCaller,
+      starterAccountId: string | undefined,
+    ): Effect.Effect<StartInfo> =>
+      Effect.gen(function* () {
+        const reserved = slotFree();
+        const back = card.column !== "in_progress";
+        const run = yield* insertLive(card, "fix", "window", {
+          caller,
+          starterAccountId,
+          reserved,
+          fromColumn: back ? card.column : null,
+          fromRank: back ? card.rank : null,
+          startsAtMs: Date.now() + START_UNDO_MS,
+        });
+        run.fix = source;
+        yield* forkUndo(run);
+        yield* logRun(run.id, "pending");
+        return { runId: run.id, queued: !reserved, undoMs: START_UNDO_MS };
+      });
+
+    /**
+     * Pipeline: starts the step `ended`'s end decided, under the project lock, after `settle` (so
+     * `ended` is forgotten): only while the card is still where that end left it, with no live run.
+     * Approved: Review → Test (e2e) with its test run. Changes: the round is counted, the card goes
+     * to In progress with a fix run. Tests failed (the card already in In progress, its round
+     * counted): a fix run. A step that fails leaves the card for the owner (a test failure gets its
+     * `tests-failed` back).
+     */
+    const startStep = (ended: LiveRun, step: PipelineStep | null): Effect.Effect<void> =>
+      step === null
+        ? Effect.void
+        : Effect.gen(function* () {
+            const current = yield* Cards.get(ended.cardId).pipe(withDb);
+            if (Option.isNone(current) || liveRunOf(ended.cardId) !== undefined) return;
+            const card = current.value;
+            if (step.kind === "test") {
+              if (card.column !== "review") return;
+              yield* requestTest(card, 0, ended.caller, ended.starterAccountId);
+              yield* logRun(ended.id, "pipeline:test");
+              yield* CardActivity.addAfter(card.id, REVIEW_APPROVED_LINE).pipe(withDb);
+              return;
+            }
+            if (step.source.cause === "review") {
+              if (card.column !== "review") return;
+              yield* Cards.setAutoRounds(card.id, step.round).pipe(withDb);
+              yield* placeCard(card, "in_progress", 0).pipe(withDb);
+              yield* requestFix(card, step.source, ended.caller, ended.starterAccountId);
+            } else {
+              if (card.column !== "in_progress") return;
+              // Undo of this fix puts the failure back (Resume then sends the report).
+              yield* requestFix(
+                { ...card, attention: "tests-failed", lastError: TESTS_FAILED_COPY },
+                step.source,
+                ended.caller,
+                ended.starterAccountId,
+              );
+            }
+            yield* logRun(ended.id, `pipeline:fix:${step.source.cause}`);
+            yield* CardActivity.addAfter(card.id, fixRunLine(step.source.cause, step.round, step.limit)).pipe(withDb);
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : log(`card run ${ended.id} pipeline step not started`).pipe(
+                    Effect.andThen(
+                      step.kind === "fix" && step.source.cause === "test" && liveRunOf(ended.cardId) === undefined
+                        ? Cards.setAttention(ended.cardId, "tests-failed", TESTS_FAILED_COPY).pipe(withDb)
+                        : Effect.void,
+                    ),
+                    Effect.catchCause(() => Effect.void),
+                  ),
+            ),
+          );
+
     /** A test intent still waiting (its window, or queued for the suite runner): nothing runs yet. */
     const waitingTestOf: KanbanEngineShape["waitingTestOf"] = (cardId) => {
       const live = liveRunOf(cardId);
@@ -1750,6 +1929,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         let movedFrom: BoardColumn | undefined;
         /** Set when this move stopped the card's running turn or suite (a "Stopped" line for a remote move). */
         let stoppedTurn = false;
+        let resetRounds = false;
         const outcome = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
@@ -1757,6 +1937,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const live = liveRunOf(card.id);
             const from = card.column;
             movedFrom = from;
+            // Pipeline: the owner's move to another column hands the card a fresh set of rounds
+            // (written once the move succeeded, still under the lock).
+            resetRounds = agent === undefined && toColumn !== from && card.autoRounds !== 0;
             const freed = live !== undefined;
             // An agent's move (Review Focus 3, 4): checked before anything changes.
             let agentStart: { readonly depth: number; readonly label: string } | undefined;
@@ -1913,7 +2096,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // Progress (or Review) this changes the queue order.
             yield* placeCard(card, toColumn, toIndex).pipe(withDb);
             return { start: null, freed: false };
-          }),
+          }).pipe(Effect.tap(() => (resetRounds ? Cards.setAutoRounds(cardId, 0).pipe(withDb) : Effect.void))),
         );
         if (actor !== undefined && stoppedTurn) {
           yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.STOPPED_LINE, actor), actor).pipe(withDb);
@@ -1999,10 +2182,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const resume: KanbanEngineShape["resume"] = (cardId, caller, starterAccountId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
+        /** Pipeline: Resume and Retry review give the card a fresh set of rounds once they start. */
+        let resetRounds = false;
         const start = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
             const card = yield* getCard(cardId);
+            resetRounds = card.autoRounds !== 0;
             if (card.column !== "in_progress" && card.column !== "test" && card.column !== "review") {
               return yield* Effect.fail(new CardBusy({ reason: "not-in-progress" }));
             }
@@ -2069,14 +2255,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               yield* logRun(run.id, "queued");
             }
             return { runId: run.id, queued: !admitted, undoMs: 0 };
-          }),
+          }).pipe(Effect.tap(() => (resetRounds ? Cards.setAutoRounds(cardId, 0).pipe(withDb) : Effect.void))),
         );
         yield* changed(first.projectId);
         if (start.queued) yield* promote;
         return start;
       });
 
-    const setUpE2e: KanbanEngineShape["setUpE2e"] = (cardId, caller, starterAccountId) =>
+    const setUpE2e:KanbanEngineShape["setUpE2e"] = (cardId, caller, starterAccountId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const start = yield* withProject(
@@ -2173,10 +2359,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* Settings.set(BOARD_AGENTS_MANAGE_CARDS_KEY, String(p.agentsManageCards)).pipe(withDb);
           agentsManageCards = p.agentsManageCards;
         }
-        // Turning it off cancels nothing already requested; only new requests are affected.
+      });
+
+    const setPipelineSettings: KanbanEngineShape["setPipelineSettings"] = (p) =>
+      Effect.gen(function* () {
+        const rounds = p.autoRounds;
+        if (rounds !== undefined && (!Number.isInteger(rounds) || rounds < AUTO_ROUNDS_MIN || rounds > AUTO_ROUNDS_MAX)) {
+          return yield* Effect.fail(new CardInvalid({ reason: "auto-rounds" }));
+        }
+        // Turning it off cancels nothing already requested; a verdict or a suite outcome that lands
+        // while it is off starts nothing (the card stays where it is, as before the pipeline).
         if (p.autoPipeline !== undefined) {
           yield* Settings.set(BOARD_AUTO_PIPELINE_KEY, String(p.autoPipeline)).pipe(withDb);
           autoPipeline = p.autoPipeline;
+        }
+        // A lower limit applies from the next automatic return; rounds already counted stay.
+        if (rounds !== undefined) {
+          yield* Settings.set(BOARD_AUTO_ROUNDS_KEY, String(rounds)).pipe(withDb);
+          autoRounds = rounds;
         }
       });
 
@@ -2236,6 +2436,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.gen(function* () {
             const card = yield* Cards.get(found.value.id).pipe(withDb);
             if (Option.isNone(card)) return;
+            // Decision 9: the owner's reply on the card gives it a fresh set of rounds.
+            if (card.value.autoRounds !== 0) yield* Cards.setAutoRounds(card.value.id, 0).pipe(withDb);
             const live = liveRunOf(card.value.id);
             const inReview = card.value.column === "review";
             if (!inReview && !(card.value.column === "in_progress" && live === undefined)) return;
@@ -2281,10 +2483,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * card is still in In Progress with no newer live run, so it never moves a card the owner
      * has moved since.
      */
-    const endWrite = (run: LiveRun, activity: TurnEnded, retry: boolean) =>
+    const endWrite = (
+      run: LiveRun,
+      activity: TurnEnded,
+      retry: boolean,
+      onStep: (step: PipelineStep) => void = () => undefined,
+    ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* sql.withTransaction(endSteps(run, activity, retry)).pipe(Effect.orDie);
+        const step = yield* sql.withTransaction(endSteps(run, activity, retry)).pipe(Effect.orDie);
+        // Committed: the caller starts it after `settle`.
+        if (step !== null) onStep(step);
       }).pipe(withDb);
 
     /**
@@ -2361,12 +2570,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         });
         if (decision.kind === "approve" || decision.kind === "changes") {
           const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
-          if (!ok) return;
+          if (!ok) return null;
           if (mayTouchCard && current.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
           yield* logRun(run.id, `completed:${decision.kind}`);
+          // Pipeline off (or a background retry, which never starts a run): the verdict is
+          // recorded and the card stays in Review.
+          if (!mayTouchCard || retry || !autoPipeline) return null;
+          if (decision.kind === "approve") return approveStep;
+          const next = nextRound(current.value.autoRounds, autoRounds);
+          if (next.kind === "fix") {
+            const step: PipelineStep = {
+              kind: "fix",
+              source: { cause: "review", report: decision.report },
+              round: next.round,
+              limit: autoRounds,
+            };
+            return step;
+          }
+          // No round left: the card stays in Review for the owner, nothing starts.
+          yield* Cards.setAttention(run.cardId, "rounds-exhausted", ROUNDS_EXHAUSTED_COPY);
+          yield* CardActivity.add(run.cardId, roundsExhaustedLine(autoRounds));
+          yield* logRun(run.id, "rounds-exhausted");
+          return null;
         } else if (decision.kind === "error") {
           const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: decision.message, endedAt });
-          if (!ok) return;
+          if (!ok) return null;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "review-error", decision.message);
           yield* logRun(run.id, "failed:review-error");
         } else {
@@ -2374,24 +2602,33 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             error: USER_INTERRUPT_REASON,
             endedAt,
           });
-          if (!ok) return;
+          if (!ok) return null;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "interrupted", null);
           yield* logRun(run.id, "interrupted");
         }
+        return null;
       });
+    const approveStep: PipelineStep = { kind: "test" };
 
+    /**
+     * A run's end steps; a review's end returns the pipeline step it decided (null for every
+     * other run, and whenever nothing starts).
+     */
     const endSteps = (run: LiveRun, activity: TurnEnded, retry: boolean) =>
       Effect.gen(function* () {
         const endedAt = now();
         const current = yield* Cards.get(run.cardId);
-        if (run.kind === "setup") return yield* setupEndSteps(run, activity, retry, current, endedAt);
+        if (run.kind === "setup") {
+          yield* setupEndSteps(run, activity, retry, current, endedAt);
+          return null;
+        }
         if (run.kind === "review") return yield* reviewEndSteps(run, activity, retry, current, endedAt);
         const mayTouchCard =
           Option.isSome(current) &&
           (!retry || (current.value.column === "in_progress" && liveRunOf(run.cardId) === undefined));
         if (activity.outcome === "completed") {
           const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
-          if (!ok) return;
+          if (!ok) return null;
           const card = mayTouchCard ? current : Option.none();
           if (Option.isSome(card)) {
             yield* placeCard(card.value, "review", 0);
@@ -2405,7 +2642,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               ? ACCOUNT_LOGIN_LAST_ERROR
               : (activity.message ?? GENERIC_START_FAILURE);
           const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt });
-          if (!ok) return;
+          if (!ok) return null;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "failed", message);
           yield* logRun(run.id, "failed");
         } else {
@@ -2413,10 +2650,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             error: USER_INTERRUPT_REASON,
             endedAt,
           });
-          if (!ok) return;
+          if (!ok) return null;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "interrupted", null);
           yield* logRun(run.id, "interrupted");
         }
+        return null;
       });
 
     /**
@@ -2489,7 +2727,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const run = runs.get(turnIndex.get(activity.turnId) ?? "");
             if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
             if (run.kind === "test") return yield* testTurnEnded(run, activity);
-            yield* settle(run, endWrite(run, activity, false), endWrite(run, activity, true));
+            let step: PipelineStep | null = null;
+            const write = endWrite(run, activity, false, (s) => {
+              step = s;
+            });
+            yield* settle(run, write, endWrite(run, activity, true));
+            // Pipeline: a review's verdict moves the card on (the run is forgotten, so its slot is
+            // free), under this same lock, so no owner move can slip in between.
+            yield* startStep(run, step as PipelineStep | null);
             // Pipeline: a completed implement-thread run placed the card in Review: its review is
             // requested now (the run is forgotten, so its slot is free). A DB failure here leaves
             // the card parked in Review, as before the pipeline.
@@ -2684,7 +2929,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       waitingTestOf,
       cancelWaitingTest,
       setMaxRunning,
-      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline }),
+      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline, autoRounds }),
       agentStarts: (projectIds) =>
         Stream.unwrap(
           Effect.gen(function* () {
@@ -2708,6 +2953,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
       isReviewThread: (threadId) => reviewThreads.has(threadId),
       setAgentSettings,
+      setPipelineSettings,
       stats: () => {
         let pending = 0;
         let queued = 0;

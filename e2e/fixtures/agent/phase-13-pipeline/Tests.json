@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "text", "text": "Fixed." },
+    { "type": "barrier", "name": "tests-fix-hold", "count": 99, "timeoutMs": 3000 }
+  ]
+}

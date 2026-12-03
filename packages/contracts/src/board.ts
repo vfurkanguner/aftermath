@@ -219,6 +219,17 @@ export const REVIEW_THREAD_TITLE_PREFIX = "Review: ";
 export const BOARD_AUTO_PIPELINE_KEY = "board.autoPipeline";
 export const AUTO_PIPELINE_DEFAULT = true;
 export const AUTO_PIPELINE_COPY = "Run the pipeline automatically";
+/**
+ * Automatic rounds (`board.autoRounds`, across every project): how many automatic returns to In
+ * progress (review changes, tests failed) a card gets before it waits for the owner.
+ */
+export const BOARD_AUTO_ROUNDS_KEY = "board.autoRounds";
+export const AUTO_ROUNDS_DEFAULT = 3;
+export const AUTO_ROUNDS_MIN = 1;
+export const AUTO_ROUNDS_MAX = 10;
+export const AUTO_ROUNDS_COPY = "Automatic rounds per card";
+/** A card whose next automatic round would pass `board.autoRounds`: its `rounds-exhausted` line. */
+export const ROUNDS_EXHAUSTED_COPY = "Automatic rounds used up; waiting for the owner.";
 /** Resume on a Review card whose review errored, was interrupted or ran out of rounds. */
 export const RETRY_REVIEW_COPY = "Retry review";
 /** A review turn that ended without calling `board_submit_review`: the card's `review-error`. */
@@ -499,6 +510,8 @@ export const CardDetail = Schema.Struct({
   activity: Schema.Array(CardActivity),
   /** The card's newest review run (pipeline), else null. */
   review: Schema.NullOr(CardReview),
+  /** Automatic returns to In progress since the owner last acted on the card (pipeline). */
+  autoRounds: NonNegativeInt,
 });
 export type CardDetail = typeof CardDetail.Type;
 
@@ -545,6 +558,8 @@ export const BoardSettings = Schema.Struct({
   agentRunDepth: Schema.Int,
   /** "Run the pipeline automatically": off → a card entering Review starts no review run. */
   autoPipeline: Schema.Boolean,
+  /** "Automatic rounds per card" (`AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`). */
+  autoRounds: Schema.Int,
 });
 export type BoardSettings = typeof BoardSettings.Type;
 
@@ -583,6 +598,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "test-report",
     /** `SetBoardSettings`: an agent-started run depth out of range. */
     "agent-run-depth",
+    /** `SetBoardSettings`: automatic rounds out of `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`. */
+    "auto-rounds",
     /** `SetBoardPresets`: a preset longer than `PRESET_MAX_CHARS`. */
     "preset",
   ]),
@@ -822,7 +839,8 @@ export const BoardRpcs = RpcGroup.make(
   /**
    * Writes the given fields. Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails
    * `CardInvalid("max-running")`; `agentRunDepth` out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX`
-   * fails `CardInvalid("agent-run-depth")`.
+   * fails `CardInvalid("agent-run-depth")`; `autoRounds` out of `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`
+   * fails `CardInvalid("auto-rounds")`.
    */
   Rpc.make("SetBoardSettings", {
     payload: {
@@ -830,6 +848,7 @@ export const BoardRpcs = RpcGroup.make(
       agentsManageCards: Schema.optionalKey(Schema.Boolean),
       agentRunDepth: Schema.optionalKey(Schema.Int),
       autoPipeline: Schema.optionalKey(Schema.Boolean),
+      autoRounds: Schema.optionalKey(Schema.Int),
     },
     success: BoardSettings,
     error: Schema.Union([CardInvalid, DbError]),

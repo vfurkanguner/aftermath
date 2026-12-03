@@ -100,6 +100,8 @@ export type PipelineDetail = Awaited<ReturnType<typeof detailOf>> & {
   review: ReviewView | null;
   activity: { at: string; text: string }[];
   card: { column: string; queuePosition: number | null };
+  /** Automatic returns to In progress since the owner last acted (Task 5). */
+  autoRounds: number;
 };
 export const pipelineDetail = async (e: P13Env, cardId: string): Promise<PipelineDetail> =>
   (await detailOf(e, cardId)) as PipelineDetail;

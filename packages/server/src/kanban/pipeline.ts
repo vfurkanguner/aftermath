@@ -1,8 +1,39 @@
-import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport } from "@aftermath/contracts";
+import {
+  AUTO_ROUNDS_DEFAULT,
+  AUTO_ROUNDS_MAX,
+  AUTO_ROUNDS_MIN,
+  REVIEW_CHANGED_WORKTREE_COPY,
+  REVIEW_NO_VERDICT_COPY,
+  ROUNDS_EXHAUSTED_COPY,
+  type ReviewReport,
+} from "@aftermath/contracts";
+import { Option } from "effect";
 
 /*
  * Kanban agent pipeline: the pure decisions the engine takes at a pipeline run's end. No I/O.
  */
+
+/** `board.autoRounds` as stored: an integer in `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`, else the default. */
+export const parseAutoRounds = (raw: Option.Option<string>): number => {
+  if (Option.isNone(raw)) return AUTO_ROUNDS_DEFAULT;
+  const text = raw.value.trim();
+  if (!/^\d+$/.test(text)) return AUTO_ROUNDS_DEFAULT;
+  const n = Number.parseInt(text, 10);
+  return n >= AUTO_ROUNDS_MIN && n <= AUTO_ROUNDS_MAX ? n : AUTO_ROUNDS_DEFAULT;
+};
+
+export type NextRound = { readonly kind: "fix"; readonly round: number } | { readonly kind: "exhausted" };
+
+/** An automatic return to In progress: round `used + 1` while it fits `limit`, else exhausted. */
+export const nextRound = (used: number, limit: number): NextRound =>
+  used + 1 <= limit ? { kind: "fix", round: used + 1 } : { kind: "exhausted" };
+
+/** Card activity of the automatic moves (exact copy). */
+export const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";
+export const fixRunLine = (cause: "review" | "test", round: number, limit: number): string =>
+  `${cause === "review" ? "Review requested changes" : "Tests failed"} → fix run ${round}/${limit}`;
+/** The line is the same whatever the limit (the limit shows in the fix lines before it). */
+export const roundsExhaustedLine = (_limit: number): string => ROUNDS_EXHAUSTED_COPY;
 
 /** A review run that failed with no message of its own. */
 export const REVIEW_FAILED_COPY = "The review run failed.";

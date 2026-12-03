@@ -550,6 +550,7 @@ export const boardServiceLayer = (
               endedAt: run.endedAt,
             }),
           }),
+          autoRounds: card.autoRounds,
         };
         return result;
       });

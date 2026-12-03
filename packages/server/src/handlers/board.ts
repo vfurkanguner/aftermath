@@ -169,13 +169,16 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("RemoveOrphanWorktree"),
         ),
       GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), ...engine.agentSettings() })),
-      SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline }) =>
+      SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline, autoRounds }) =>
         Effect.gen(function* () {
           if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
           yield* engine.setAgentSettings({
             ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
             ...(agentRunDepth === undefined ? {} : { agentRunDepth }),
+          });
+          yield* engine.setPipelineSettings({
             ...(autoPipeline === undefined ? {} : { autoPipeline }),
+            ...(autoRounds === undefined ? {} : { autoRounds }),
           });
           return { maxRunning: engine.maxRunning(), ...engine.agentSettings() };
         }).pipe(dbBoundary("SetBoardSettings")),

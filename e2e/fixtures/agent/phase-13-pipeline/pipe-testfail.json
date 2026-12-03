@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "tests/card.e2e.ts" },
+      "output": "Wrote tests/card.e2e.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "tests/card.e2e.ts",
+          "text": "import { test } from \"@e2e-dev/web\";\nimport { expect } from \"e2e\";\n\ntest(\"the card says goodbye\", async ({ app, screen }) => {\n  await app.open(\"/\");\n  await expect(screen.getByRole(\"heading\")).toHaveText(\"Goodbye fixture\", { timeout: 1000 });\n});\n"
+        }
+      ]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}
