@@ -1076,6 +1076,103 @@ test("send-busy-rpc", async () => {
   await screenshot(page, "send-busy-rpc", "stopped");
 });
 
+/** The thread rows' ids, top to bottom. */
+const sidebarOrder = (page: Page) =>
+  page.getByTestId("thread-row").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-thread-id")));
+const rowOf = (page: Page, id: string) => page.locator(`[data-testid="thread-row"][data-thread-id="${id}"]`);
+/** Opens the row's "…" menu (hover reveals it) and picks `item`. */
+async function threadMenu(page: Page, id: string, item: "pin" | "rename" | "delete"): Promise<void> {
+  await rowOf(page, id).hover();
+  await page.locator(`[data-testid="thread-menu"][data-thread-id="${id}"]`).click();
+  await page.getByTestId(`thread-menu-${item}`).click();
+}
+
+test("pin-thread", async () => {
+  const { page, launched } = await chatWithProject();
+  await send(page, "echo older");
+  await completed(page);
+  const older = await threadId(page);
+  await page.getByTestId("new-chat").click();
+  await expect(page.getByTestId("draft-thread")).toBeVisible();
+  await send(page, "echo newer");
+  await expect(page.getByTestId("thread-row")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  const newer = await threadId(page);
+  expect(await sidebarOrder(page)).toEqual([newer, older]);
+
+  await threadMenu(page, older, "pin");
+  await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([older, newer]);
+  await expect(rowOf(page, older)).toHaveAttribute("data-pinned", "true");
+  await expect(page.getByTestId("thread-pinned-icon")).toHaveCount(1);
+  const pinDb = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
+  const pinnedAt = pinDb.prepare("SELECT pinned_at AS p, updated_at AS u FROM threads WHERE id = ?").get(older) as {
+    p: string | null;
+    u: string;
+  };
+  pinDb.close();
+  expect(pinnedAt.p).not.toBeNull();
+  await screenshot(page, "pin-thread", "pinned");
+
+  // A pin survives a reload; the row's right-click opens the same menu, which unpins.
+  await page.reload();
+  await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([older, newer]);
+  await rowOf(page, older).click({ button: "right" });
+  await expect(page.getByTestId("thread-menu-pin")).toHaveText("Unpin");
+  await page.getByTestId("thread-menu-pin").click();
+  await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([newer, older]);
+  await expect(page.getByTestId("thread-pinned-icon")).toHaveCount(0);
+  await screenshot(page, "pin-thread", "unpinned");
+  evidence("pin-thread", { pinnedFirst: true, pinStored: true, survivesReload: true, unpinnedBack: true, updatedAtKept: pinnedAt.u });
+});
+
+test("delete-thread", async () => {
+  const { page, launched } = await chatWithProject();
+  await send(page, "echo keep");
+  await completed(page);
+  const kept = await threadId(page);
+  await page.getByTestId("new-chat").click();
+  await expect(page.getByTestId("draft-thread")).toBeVisible();
+  await send(page, "queue-slow doomed");
+  await expect(page.getByTestId("thread-row")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  const doomed = await threadId(page);
+
+  // While its turn runs, the delete is refused in the dialog and nothing goes.
+  await threadMenu(page, doomed, "delete");
+  await expect(page.getByTestId("thread-delete-dialog")).toBeVisible();
+  await page.getByTestId("thread-delete-dialog-confirm").click();
+  await expect(page.getByTestId("thread-delete-refused")).toContainText("A turn is running", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "delete-thread", "refused-running");
+  await page.getByTestId("thread-delete-dialog-cancel").click();
+  await completed(page);
+
+  // Cancel keeps it; confirm deletes it, its open tab closes and its rows are gone.
+  await threadMenu(page, doomed, "delete");
+  await page.getByTestId("thread-delete-dialog-cancel").click();
+  await expect(rowOf(page, doomed)).toHaveCount(1);
+  await threadMenu(page, doomed, "delete");
+  await screenshot(page, "delete-thread", "confirm");
+  await page.getByTestId("thread-delete-dialog-confirm").click();
+  await expect(rowOf(page, doomed)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("thread-delete-dialog")).toHaveCount(0);
+  await expect(page.locator(`[data-panel-kind="thread"][data-thread-id="${doomed}"]`)).toHaveCount(0);
+  expect(await sidebarOrder(page)).toEqual([kept]);
+  const db = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
+  const left = (sql: string) => (db.prepare(sql).get(doomed) as { n: number }).n;
+  const counts = {
+    threads: left("SELECT COUNT(*) AS n FROM threads WHERE id = ?"),
+    messages: left("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?"),
+    search: left("SELECT COUNT(*) AS n FROM search_entries WHERE thread_id = ?"),
+  };
+  db.close();
+  expect(counts).toEqual({ threads: 0, messages: 0, search: 0 });
+  await screenshot(page, "delete-thread", "deleted");
+
+  // The kept chat is untouched and still opens.
+  await rowOf(page, kept).click();
+  await expect(assistant(page)).toHaveText("You said: echo keep", { timeout: UI_TIMEOUT_MS });
+  evidence("delete-thread", { refusedWhileRunning: true, cancelKeeps: true, deleted: counts, keptOpens: true });
+});
+
 test("rename-thread", async () => {
   const { page } = await chatWithProject();
   await send(page, "echo hi");

@@ -400,6 +400,84 @@ test("accounts-composer-lock", async () => {
   evidence(t, { pickerListed: [DEFAULT_ACCOUNT_NAME, "B"], defaultedTo: DEFAULT_ACCOUNT_NAME, chosen: "B", echoedConfigDirIsB: true, pickerKeptOnThread: true, newDraftDefault: "B", existingThreadKept: true });
 });
 
+/*
+ * Switching a chat's account from its composer (owner request 2026-12-03): the next turn runs on
+ * the new account's config dir, and the session transcript is copied there so it resumes.
+ */
+test("accounts-switch-thread", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "accounts-switch-thread";
+  const { page, dataDir, projectId } = await setup();
+  const b = await createAccount(page, "B", { shareSetup: false });
+  const c = await createAccount(page, "C", { shareSetup: false });
+  const thread = await createThread(page, projectId, "Switch probe", { accountId: b.id });
+  expect((await echoTurn(page, dataDir, thread.id)).configDir).toBe(b.configDir);
+  const [stored] = dbAll<{ sessionId: string | null }>(dataDir, "SELECT agent_session_id AS sessionId FROM threads WHERE id = ?", thread.id);
+  // A transcript where the CLI keeps it: `<config dir>/projects/<encoded cwd>/<session id>.jsonl`.
+  const sessionId = stored?.sessionId ?? null;
+  if (sessionId !== null) {
+    mkdirSync(join(b.configDir!, "projects", "-e2e-switch"), { recursive: true });
+    writeFileSync(join(b.configDir!, "projects", "-e2e-switch", `${sessionId}.jsonl`), "{\"probe\":true}\n");
+  }
+
+  await openThread(page, "Switch probe");
+  const panel = page.locator('[data-panel-kind="thread"]');
+  const picker = panel.getByTestId("account-picker");
+  await expect(picker).toContainText("B", { timeout: UI_MS });
+  await picker.click();
+  await shot(page, t, "picker-open");
+  await page.getByRole("option").filter({ hasText: /^C$/ }).click();
+  await expect(picker).toContainText("C", { timeout: UI_MS });
+  await expect.poll(() => threadRow(dataDir, thread.id).accountId, { timeout: UI_MS }).toBe(c.id);
+  const copied = sessionId === null ? null : existsSync(join(c.configDir!, "projects", "-e2e-switch", `${sessionId}.jsonl`));
+  if (sessionId !== null) expect(copied).toBe(true);
+  await shot(page, t, "switched");
+
+  // The next turn runs on C's config dir.
+  expect((await echoTurn(page, dataDir, thread.id)).configDir).toBe(c.configDir);
+  // An unknown account is refused and nothing moves.
+  const refused = await rawRpc(page, "SetThreadAccount", { threadId: thread.id, accountId: "acc-missing" });
+  expect(refused.ok).toBe(false);
+  expect(threadRow(dataDir, thread.id).accountId).toBe(c.id);
+  evidence(t, { startedOn: "B", switchedTo: "C", storedAccountIsC: true, nextTurnConfigDirIsC: true, sessionId: sessionId !== null, transcriptCopied: copied, unknownRefused: true });
+});
+
+/* Settings shows who an account is logged in as, from `auth status --json` (stand-in: `.fake-identity`). */
+test("accounts-identity", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "accounts-identity";
+  const { page } = await setup();
+  const b = await createAccount(page, "B", { shareSetup: false });
+  writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "0\n");
+  writeFileSync(
+    join(b.configDir!, ".fake-identity"),
+    JSON.stringify({ loggedIn: true, email: "b@example.test", orgName: "Example Org", subscriptionType: "max", authMethod: "claude.ai" }),
+  );
+  const settings = await openSettings(page);
+  await expect(settings.getByTestId("account-add")).toContainText("Add another account");
+  await settings.getByTestId(`account-check-${b.id}`).click();
+  await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
+  await expect(settings.getByTestId(`account-email-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });
+  await expect(settings.getByTestId(`account-identity-${b.id}`)).toContainText("Example Org · Max plan · Claude account");
+  await shot(page, t, "identity");
+
+  // The composer's picker names the login too.
+  await page.getByTestId("new-chat").first().click();
+  const picker = page.locator('[data-panel-kind="draft"]').getByTestId("account-picker");
+  await picker.click();
+  await expect(page.getByRole("option").filter({ hasText: "b@example.test" })).toHaveCount(1);
+  await shot(page, t, "picker-email");
+  await page.keyboard.press("Escape");
+
+  // Logged out: no identity is shown.
+  writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "1\n");
+  const again = await openSettings(page);
+  await again.getByTestId(`account-check-${b.id}`).click();
+  await expect(again.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT["needs-login"], { timeout: UI_MS });
+  await expect(again.getByTestId(`account-identity-${b.id}`)).toHaveCount(0);
+  evidence(t, { email: "b@example.test", details: "Example Org · Max plan · Claude account", pickerShowsEmail: true, hiddenWhenLoggedOut: true });
+});
+
 test("accounts-login-required-no-fallback", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-login-required-no-fallback";
