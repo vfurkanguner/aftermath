@@ -1,5 +1,6 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { languageNames, useEngineLocales } from "@/voice/dictation-locales";
 import { parseWords, sameKey, setDictationPrefs, useDictationPrefs } from "@/voice/dictation-prefs";
 import { COMMAND_PHRASES, type CommandId } from "@/voice/commands";
 import {
@@ -35,48 +36,6 @@ const NOTE =
   "Talk instead of typing: dictated text goes into the composer for you to check, never straight to the agent. Voice commands have their own key. Recognition runs on this Mac; no audio leaves it.";
 /** Radix's Select takes no empty value: the system's language is this. */
 const SYSTEM = "system";
-/** Shown when the recogniser has not said which languages it has (not started yet, or unavailable). */
-const COMMON_LOCALES = ["en-US", "en-GB", "tr-TR", "de-DE", "fr-FR", "es-ES", "it-IT", "pt-BR", "ja-JP", "zh-CN"];
-
-const languageName = (tag: string): string => {
-  try {
-    // "standard": "English (United States)", not "American English", so every region reads alike.
-    const name = new Intl.DisplayNames(["en"], { type: "language", languageDisplay: "standard" }).of(tag);
-    return name === undefined || name === tag ? tag : `${name} (${tag})`;
-  } catch {
-    return tag;
-  }
-};
-
-/** The recogniser's languages and which are installed; asked once, with no microphone prompt. */
-const useEngineLocales = (): { locales: readonly string[]; installed: ReadonlySet<string>; note: string | null } => {
-  const [state, setState] = useState<{ locales: readonly string[]; installed: ReadonlySet<string>; note: string | null }>({
-    locales: COMMON_LOCALES,
-    installed: new Set(),
-    note: null,
-  });
-  useEffect(() => {
-    const api = window.aftermathShell?.dictation;
-    if (api === undefined) {
-      setState((s) => ({ ...s, note: "Dictation works in the Aftermath desktop app." }));
-      return;
-    }
-    let live = true;
-    void api
-      .prepare({ microphone: false })
-      .then((r) => {
-        if (!live) return;
-        if (r.ok && r.locales.length > 0) setState({ locales: r.locales, installed: new Set(r.installed), note: null });
-        else if (!r.ok && r.reason === "unsupported-os") setState((s) => ({ ...s, note: "Dictation needs macOS 26 or later." }));
-        else if (!r.ok) setState((s) => ({ ...s, note: "On-device speech recognition isn't available right now." }));
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, []);
-  return state;
-};
 
 /** Records the next key combination pressed on it; Esc gives up. */
 function HotkeyRecorder({
@@ -151,6 +110,7 @@ export function DictationSection() {
   const [wordsText, setWordsText] = useState(prefs.words.join("\n"));
   useEffect(() => setWordsText(prefs.words.join("\n")), [prefs.words]);
   const locales = prefs.locale === "" || engine.locales.includes(prefs.locale) ? engine.locales : [prefs.locale, ...engine.locales];
+  const names = languageNames(locales);
   return (
     <Section testId="settings-dictation" title="Dictation" note={engine.note ?? NOTE}>
       <Row label="Dictation key" hint="Hold to talk, release to insert. Tap to start, press again to stop. Esc cancels.">
@@ -227,8 +187,8 @@ export function DictationSection() {
           <SelectContent>
             <SelectItem value={SYSTEM}>System language</SelectItem>
             {locales.map((tag) => (
-              <SelectItem key={tag} value={tag}>
-                {languageName(tag)}
+              <SelectItem key={tag} value={tag} data-testid={`dictation-locale-${tag}`}>
+                <span lang={tag}>{names.get(tag) ?? tag}</span>
                 {engine.installed.has(tag) ? " · installed" : ""}
               </SelectItem>
             ))}

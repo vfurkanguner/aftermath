@@ -2,7 +2,6 @@ import "./composer.css";
 import type { Account, AgentInfo, PermissionMode, QueuedMessage } from "@aftermath/contracts";
 import {
   CheckIcon,
-  ChevronDownIcon,
   GitBranchIcon,
   ListPlusIcon,
   MessageSquareTextIcon,
@@ -325,7 +324,6 @@ const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : 
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
-const HIDE_LABEL = "Hide composer";
 const SHOW_LABEL = "Show composer";
 const SHOW_KEPT_HINT = "Show composer: your unsent message is kept";
 
@@ -469,8 +467,8 @@ export function Composer({
   const hidden = fold?.hidden === true;
   const foldRef = useRef(fold);
   foldRef.current = fold;
-  /** Where focus goes once the fold flips: the input after unfolding, the button after folding. */
-  const focusAfterFold = useRef<"input" | "button" | null>(null);
+  /** Focus for the input once an unfold shows it (folding is the header's toggle, which keeps focus). */
+  const focusAfterFold = useRef<"input" | null>(null);
   const showButton = useRef<HTMLButtonElement>(null);
   const [showTipOpen, setShowTipOpen] = useState(false);
   /** Unfolds a folded composer (focusing its input if asked); refs only, safe from any closure. */
@@ -726,17 +724,10 @@ export function Composer({
     input.setSelectionRange(at, at);
     caret.current = { start: at, end: at };
   });
-  // Focus follows a fold: into the input once shown, onto the floating button once folded (the
-  // fold button itself is gone, and focus must not fall to the page).
+  // Focus follows an unfold into the input, once it is shown.
   useLayoutEffect(() => {
-    const next = focusAfterFold.current;
-    if (next === null) return;
-    if (next === "input" && !hidden) inputEl()?.focus();
-    else if (next === "button" && hidden) {
-      showButton.current?.setAttribute(QUIET_FOCUS_ATTR, "");
-      showButton.current?.focus();
-    }
-    else return;
+    if (focusAfterFold.current !== "input" || hidden) return;
+    inputEl()?.focus();
     focusAfterFold.current = null;
   }, [hidden]);
   // Every "focus the composer" (⌘T on this draft, the Spotlight, a focus request) unfolds it.
@@ -903,8 +894,12 @@ export function Composer({
     return registerPanelVoice(panelId, () => voice.current);
   }, [panelId]);
   // A dictation (or its error) aimed at this composer unfolds it, once as it starts: the live
-  // strip and the error sit inside the folded part. The fold button is off while it listens.
+  // strip and the error sit inside the folded part. Folded while it listens (the header's toggle),
+  // the microphone would listen with nothing on screen: the composer stays open until it ends.
   const dictatingHere = useSyncExternalStore(subscribeDictation, () => dictatingInto(panelId));
+  useEffect(() => {
+    if (hidden && dictatingHere) reveal(false);
+  }, [hidden, dictatingHere]);
   useEffect(() => {
     if (panelId === null) return;
     let shown = false;
@@ -1242,29 +1237,7 @@ export function Composer({
                 {MODE_LABEL[values.mode]}
               </Button>
             </PromptInputTools>
-            {fold !== undefined ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    data-testid="composer-hide"
-                    aria-label={HIDE_LABEL}
-                    // Folded mid-dictation, the microphone would listen with nothing on screen.
-                    disabled={dictatingHere}
-                    className="shrink-0 text-text-muted hover:text-text"
-                    onClick={() => {
-                      focusAfterFold.current = "button";
-                      fold.set(true);
-                    }}
-                  >
-                    <ChevronDownIcon className="size-4" aria-hidden="true" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="top">{HIDE_LABEL}</TooltipContent>
-              </Tooltip>
-            ) : null}
+            {/* Folding is the chat header's toggle (`ChatHeader`'s ComposerToggle), not a control here. */}
             {/* Outside the tools row, which clips on a narrow panel: the mic stays reachable. */}
             <DictationButton panelId={panelId} disabled={starting} />
             {running ? (

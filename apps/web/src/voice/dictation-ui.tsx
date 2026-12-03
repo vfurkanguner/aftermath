@@ -1,9 +1,20 @@
-import { MicIcon, SquareIcon, XIcon } from "lucide-react";
+import { useState } from "react";
+import { ChevronDownIcon, MicIcon, SquareIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { dictationAvailable, dismissDictationError, toggleDictation, useDictation } from "./dictation";
-import { useDictationPrefs } from "./dictation-prefs";
+import { languageName, languageNames, useEngineLocales } from "./dictation-locales";
+import { setDictationPrefs, useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
 
 const PHASE_LABEL = {
@@ -20,37 +31,123 @@ const useHotkeyLabel = (): string | null => {
   return parsed === null ? null : formatHotkey(parsed);
 };
 
-/** The composer's mic button: starts a dictation into this composer, or stops the one running. */
+/** Language names without their region ("Turkish"); one formatter, as the mic re-renders often. */
+let englishNames: Intl.DisplayNames | null = null;
+
+/** The language a dictation starts in, by name ("Turkish"): the chosen one, else the system's. */
+const useLanguageLabel = (): string => {
+  const { locale } = useDictationPrefs();
+  const tag = locale === "" ? navigator.language : locale;
+  try {
+    englishNames ??= new Intl.DisplayNames(["en"], { type: "language", languageDisplay: "standard" });
+    return englishNames.of(tag.split("-")[0] ?? tag) ?? tag;
+  } catch {
+    return tag;
+  }
+};
+
+/** Radix's radio group takes no empty value: the system's language is this. */
+const SYSTEM_LANGUAGE = "system";
+
+/**
+ * The chevron beside the mic: the language the next dictation listens for (Settings › Dictation's
+ * choice, the same preference). The recogniser's list is asked only when the menu opens.
+ */
+function DictationLanguageMenu({ disabled }: { disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { locale } = useDictationPrefs();
+  const engine = useEngineLocales(open);
+  const systemName = languageName(navigator.language);
+  // A saved choice the recogniser no longer lists stays visible (and checked) rather than vanishing.
+  const locales = locale === "" || engine.locales.includes(locale) ? engine.locales : [locale, ...engine.locales];
+  const names = languageNames(locales);
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              data-testid="dictation-language"
+              aria-label="Dictation language"
+              disabled={disabled}
+              className="-ml-1 w-4 shrink-0 text-text-muted hover:text-text"
+            >
+              <ChevronDownIcon className="size-3" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top">Dictation language</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent side="top" align="end" className="max-h-80 w-80 overflow-y-auto" data-testid="dictation-language-menu">
+        <DropdownMenuLabel>Dictation language</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={locale === "" ? SYSTEM_LANGUAGE : locale}
+          onValueChange={(v) => setDictationPrefs({ locale: v === SYSTEM_LANGUAGE ? "" : v })}
+        >
+          <DropdownMenuRadioItem value={SYSTEM_LANGUAGE} data-testid="dictation-language-system">
+            <span className="truncate">System language · {systemName}</span>
+          </DropdownMenuRadioItem>
+          <DropdownMenuSeparator />
+          {locales.map((tag) => (
+            <DropdownMenuRadioItem key={tag} value={tag} data-testid={`dictation-language-${tag}`}>
+              <span className="truncate" lang={tag}>
+                {names.get(tag) ?? tag}
+              </span>
+              {engine.installed.has(tag) ? <span className="ml-auto pl-2 text-[11px] text-text-muted">installed</span> : null}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * The composer's mic button: starts a dictation into this composer, or stops the one running. The
+ * chevron beside it picks the language.
+ */
 export function DictationButton({ panelId, disabled }: { panelId: string | null; disabled?: boolean }) {
   const view = useDictation();
   const key = useHotkeyLabel();
+  const language = useLanguageLabel();
   const mine = view.phase !== "idle" && view.purpose === "dictate" && view.panelId === panelId;
   const busyElsewhere = view.phase !== "idle" && !mine;
   const label = mine ? "Stop dictation" : "Dictate";
   // No recogniser here (a browser, a host's window): no button.
   if (!dictationAvailable()) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          data-testid="dictation-button"
-          data-state={mine ? view.phase : "idle"}
-          aria-label={label}
-          aria-pressed={mine}
-          disabled={disabled === true || panelId === null || busyElsewhere || view.phase === "finishing"}
-          className={cn("shrink-0", mine && "text-danger")}
-          onClick={() => panelId !== null && toggleDictation(panelId)}
-        >
-          {mine ? <SquareIcon className="size-3.5 fill-current" /> : <MicIcon className="size-4" />}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="top">
-        {mine ? "Stop and insert the text" : key === null ? "Dictate" : `Dictate (hold ${key}, or tap to start and stop)`}
-      </TooltipContent>
-    </Tooltip>
+    <div className="flex shrink-0 items-center">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            data-testid="dictation-button"
+            data-state={mine ? view.phase : "idle"}
+            aria-label={label}
+            aria-pressed={mine}
+            disabled={disabled === true || panelId === null || busyElsewhere || view.phase === "finishing"}
+            className={cn("shrink-0", mine && "text-danger")}
+            onClick={() => panelId !== null && toggleDictation(panelId)}
+          >
+            {mine ? <SquareIcon className="size-3.5 fill-current" /> : <MicIcon className="size-4" />}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          {mine
+            ? "Stop and insert the text"
+            : key === null
+              ? `Dictate in ${language}`
+              : `Dictate in ${language} (hold ${key}, or tap to start and stop)`}
+        </TooltipContent>
+      </Tooltip>
+      {/* A running dictation keeps its language: the choice is for the next one. */}
+      <DictationLanguageMenu disabled={mine} />
+    </div>
   );
 }
 

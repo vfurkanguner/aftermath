@@ -16,6 +16,9 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *  - dictation-escape-cancels: Esc drops a running dictation; nothing is inserted.
  *  - dictation-settings-language-words: Settings › Dictation lists the recogniser's languages and
  *    the words to expect; both reach the recogniser with the next dictation.
+ *  - dictation-language-menu: the chevron beside the mic picks the language; the next dictation
+ *    starts in it.
+ *  - composer-toggle-in-header: the chat header's toggle folds the composer and brings it back.
  *  - voice-command-send-undo: "gönder" on the command key waits with an Undo (Undo keeps the
  *    message), and a second "send" sends it once the window passes.
  *  - voice-command-not-a-command: an utterance that is no command goes into the composer as text.
@@ -167,11 +170,11 @@ test("dictation-settings-language-words", async () => {
   await expect(section).toBeVisible({ timeout: UI_MS });
   await expect(section.getByTestId("dictation-hotkey")).toHaveText("⌥Space");
   await section.getByTestId("dictation-locale").click();
-  // The recogniser's own list (the stand-in's), installed ones marked. Matched by tag: the
-  // language names are ICU's and may change wording between Chromium versions.
-  await expect(page.getByRole("option", { name: /\(en-US\) · installed$/ })).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByRole("option", { name: /\(tr-TR\)$/ })).toBeVisible();
-  await page.getByRole("option", { name: /\(tr-TR\)$/ }).click();
+  // The recogniser's own list (the stand-in's), each language in itself, installed ones marked.
+  // Matched by tag: the names are ICU's and may change wording between Chromium versions.
+  await expect(page.getByTestId("dictation-locale-en-US")).toContainText("· installed", { timeout: UI_MS });
+  await expect(page.getByTestId("dictation-locale-tr-TR")).toHaveText("Türkçe");
+  await page.getByTestId("dictation-locale-tr-TR").click();
   const words = section.getByTestId("dictation-words");
   await words.fill("Aftermath\nSpeechAnalyzer");
   await words.blur();
@@ -187,6 +190,46 @@ test("dictation-settings-language-words", async () => {
   const start = commands(speechLog).find((c) => c.type === "start");
   expect(start?.locale).toBe("tr-TR");
   expect(start?.words).toEqual(["Aftermath", "SpeechAnalyzer"]);
+});
+
+test("dictation-language-menu", async () => {
+  const { page, draft, speechLog } = await withDraft();
+  // The chevron beside the mic lists the recogniser's languages (the stand-in's) and picks one.
+  await draft.getByTestId("dictation-language").click();
+  const menu = page.getByTestId("dictation-language-menu");
+  await expect(menu).toBeVisible({ timeout: UI_MS });
+  await expect(menu.getByTestId("dictation-language-system")).toHaveAttribute("data-state", "checked");
+  await screenshot(page, "dictation-language-menu", "menu-open");
+  await menu.getByTestId("dictation-language-tr-TR").click();
+  await expect(menu).toBeHidden({ timeout: UI_MS });
+  await screenshot(page, "dictation-language-menu", "picked");
+  // The same preference as Settings › Dictation: the next dictation listens in Turkish.
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello", { timeout: UI_MS });
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("composer-input")).toHaveValue(DICTATED, { timeout: UI_MS });
+  expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("tr-TR");
+  // Reopened, the choice is checked.
+  await draft.getByTestId("dictation-language").click();
+  await expect(page.getByTestId("dictation-language-tr-TR")).toHaveAttribute("data-state", "checked");
+  await page.keyboard.press("Escape");
+});
+
+test("composer-toggle-in-header", async () => {
+  const { page, draft } = await withDraft();
+  const toggle = draft.getByTestId("composer-toggle");
+  await expect(toggle).toHaveAttribute("aria-label", "Hide composer");
+  // The header with its toggle, and the composer's footer with the mic and its language chevron.
+  await screenshot(page, "composer-toggle-in-header", "open");
+  await toggle.click();
+  await expect(draft.getByTestId("composer")).toBeHidden({ timeout: UI_MS });
+  await expect(draft.getByTestId("composer-show")).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await screenshot(page, "composer-toggle-in-header", "folded");
+  // The same toggle brings it back.
+  await toggle.click();
+  await expect(draft.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await expect(draft.getByTestId("composer-show")).toBeHidden();
 });
 
 test("voice-command-send-undo", async () => {

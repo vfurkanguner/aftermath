@@ -1,5 +1,7 @@
 import type { AgentInfo, PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
+import { PanelBottomCloseIcon, PanelBottomOpenIcon } from "lucide-react";
 import { memo, useEffect, useState } from "react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/data/accounts";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
@@ -149,6 +151,35 @@ const AccountChip = memo(function AccountChip({ accountId }: { accountId: string
 });
 
 /**
+ * Folds this tab's composer into its floating button, or brings it back: a view toggle like the
+ * review's, so it sits with the chat's other view controls rather than among the composer's own.
+ */
+function ComposerToggle({ hidden, onHidden }: { hidden: boolean; onHidden: (hidden: boolean) => void }) {
+  const label = hidden ? "Show composer" : "Hide composer";
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid="composer-toggle"
+          aria-label={label}
+          aria-pressed={hidden}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          onClick={() => onHidden(!hidden)}
+        >
+          {hidden ? (
+            <PanelBottomOpenIcon className="size-4" aria-hidden="true" />
+          ) : (
+            <PanelBottomCloseIcon className="size-4" aria-hidden="true" />
+          )}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
  * The thin per-chat top bar, one line of muted meta: project, branch, diff counts, agent · model,
  * account. Memoised: its props are the
  * thread's and project's stable records, so a workspace emit that changes neither skips it.
@@ -162,6 +193,8 @@ export const ChatHeader = memo(function ChatHeader({
   modelId,
   review,
   usage,
+  composerHidden = false,
+  onComposerHidden,
 }: {
   projectId: string;
   threadId: string | null;
@@ -173,6 +206,10 @@ export const ChatHeader = memo(function ChatHeader({
   review: ReviewToggle | null;
   /** The thread's usage totals; absent on a draft or a thread without usage. */
   usage: UsageTotals | undefined;
+  /** This tab's composer is folded. */
+  composerHidden?: boolean;
+  /** Folds or unfolds the composer (a stable callback: the header is memoised); absent, no toggle. */
+  onComposerHidden?: (hidden: boolean) => void;
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const meta = useThreadMeta(threadId);
@@ -263,6 +300,7 @@ export const ChatHeader = memo(function ChatHeader({
         </span>
       ) : null}
       {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
+      {onComposerHidden !== undefined ? <ComposerToggle hidden={composerHidden} onHidden={onComposerHidden} /> : null}
     </header>
   );
 });
