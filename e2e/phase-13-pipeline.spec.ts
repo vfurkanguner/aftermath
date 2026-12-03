@@ -717,6 +717,8 @@ test("pipeline-drawer-review-section", async () => {
   await expect(section.getByTestId("drawer-review-finding-loc")).toHaveText("src/app.ts:1");
   await expect(section.getByTestId("drawer-review-finding-text")).toContainText("FINDING-ALPHA");
   await expect(section).toContainText(ROUNDS_EXHAUSTED_COPY);
+  // Said once, in the Review section only (not again in the runs list).
+  await expect(drawer.getByText(ROUNDS_EXHAUSTED_COPY)).toHaveCount(1);
   await screenshot(e.page, "pipeline-drawer-review-section", "changes");
   const threadId = (await pipelineDetail(e, c.id)).review!.threadId!;
   await section.getByTestId("drawer-review-open-thread").click();

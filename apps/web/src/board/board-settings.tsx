@@ -383,7 +383,7 @@ const PIPELINE_COPY = {
     "After an agent finishes, a review run reads the work. An approve moves the card into Test (e2e); requested changes or failing tests send it back to the agent, up to the automatic rounds.",
   roundsHint: "Automatic returns to In progress per card, until you act on it.",
   presetsTitle: "Presets",
-  presetsHint: "Added to the system prompt of every run of that kind, in every project.",
+  presetsHint: "Added to the system prompt of every run of that kind in this project.",
   loadFailed: "Could not load the pipeline settings.",
   fewer: "Fewer automatic rounds",
   more: "More automatic rounds",
@@ -459,6 +459,8 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
         setError(r.error);
         return;
       }
+      // Saved: a retry after a failed presets patch does not send these again.
+      setLoaded({ ...loaded, settings: r.settings });
     }
     const presetPatch: { implement?: string; review?: string; test?: string } = {};
     for (const kind of PRESET_KINDS) {

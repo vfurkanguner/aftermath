@@ -12,6 +12,8 @@ import {
   type CardWorktree,
   type PermissionMode,
   RETRY_REVIEW_COPY,
+  REVIEW_NO_VERDICT_COPY,
+  ROUNDS_EXHAUSTED_COPY,
   mediaKindOf,
 } from "@aftermath/contracts";
 import { ImagePlus, X } from "lucide-react";
@@ -313,6 +315,17 @@ function ActivitySection({ activity }: { activity: readonly CardActivity[] }) {
     </section>
   );
 }
+
+/**
+ * The Review section already shows a review's own error and the used-up rounds line; the runs
+ * list does not say them again.
+ */
+const runsError = (detail: CardDetail): string | null =>
+  detail.lastError === null ||
+  detail.lastError === ROUNDS_EXHAUSTED_COPY ||
+  (detail.review !== null && detail.lastError === (detail.review.error ?? REVIEW_NO_VERDICT_COPY) && detail.review.report === null)
+    ? null
+    : detail.lastError;
 
 function RunsSection({ runs, lastError }: { runs: readonly CardRunSummary[]; lastError: string | null }) {
   // Relative times as of the latest read: every snapshot change re-reads the card.
@@ -947,7 +960,7 @@ export function CardDrawer({
           <CardTests card={live} report={detail.testReport} lastError={detail.lastError} onError={setActionError} />
         ) : null}
 
-        {detail !== null ? <RunsSection runs={detail.runs} lastError={detail.lastError} /> : null}
+        {detail !== null ? <RunsSection runs={detail.runs} lastError={runsError(detail)} /> : null}
 
         {detail !== null ? <ActivitySection activity={detail.activity} /> : null}
 
