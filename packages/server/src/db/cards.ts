@@ -38,6 +38,11 @@ export const CardRow = Schema.Struct({
   createdByRunId: Schema.NullOr(Schema.String),
   createdByThreadId: Schema.NullOr(Schema.String),
   createdByAgent: Schema.NullOr(AgentId),
+  /**
+   * Pipeline (0023): automatic returns to In progress (a review's `changes`, a failed test) since
+   * the owner last moved, resumed, retried or replied; bounded by `board.autoRounds`.
+   */
+  autoRounds: Schema.Int,
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -65,7 +70,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode, account_id AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_by_run_id AS createdByRunId, created_by_thread_id AS createdByThreadId, created_by_agent AS createdByAgent,
-  created_at AS createdAt, updated_at AS updatedAt`;
+  auto_rounds AS autoRounds, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -231,6 +236,10 @@ export const setAttention = (id: string, attention: CardAttention | null, lastEr
     (sql, now) =>
       sql`UPDATE cards SET attention = ${attention}, last_error = ${lastError}, updated_at = ${now} WHERE id = ${id}`,
   );
+
+/** Sets the card's automatic round count (`auto_rounds`, never negative). */
+export const setAutoRounds = (id: string, n: number) =>
+  write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);
 
 /** The card's runs and image links cascade; its thread and worktree row survive (SET NULL). */
 export const remove = (id: string) => write((sql) => sql`DELETE FROM cards WHERE id = ${id}`);

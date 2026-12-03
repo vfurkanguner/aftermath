@@ -52,6 +52,9 @@ const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   failed: "failed",
   "tests-failed": "failed",
   "test-error": "failed",
+  reviewing: "running",
+  "review-error": "failed",
+  "rounds-exhausted": "needs-you",
 };
 const TESTING = "Testing…";
 /** A starting "Set up e2e for this project" run (an agent turn, not a test). */
@@ -64,6 +67,9 @@ const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   failed: "Failed",
   "tests-failed": "Tests failed",
   "test-error": "Test error",
+  reviewing: "Reviewing",
+  "review-error": "Review error",
+  "rounds-exhausted": "Rounds used up",
 };
 
 /** The card's run state (a lamp and muted text), its mode tag and its image count: text only, nothing interactive. */

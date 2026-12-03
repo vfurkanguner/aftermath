@@ -33,6 +33,10 @@ const toRow = (stored: typeof StoredRow.Type): WorktreeRow => ({ ...stored, base
 const COLUMNS = `id, project_id AS projectId, card_id AS cardId, thread_id AS threadId, path, branch,
   base_ref AS baseRef, base_sha AS baseSha, base_dirty AS baseDirty, state,
   created_at AS createdAt, removed_at AS removedAt, origin`;
+/** `COLUMNS` qualified by the alias `w`, for a join whose other table shares column names. */
+const W_COLUMNS = `w.id, w.project_id AS projectId, w.card_id AS cardId, w.thread_id AS threadId, w.path, w.branch,
+  w.base_ref AS baseRef, w.base_sha AS baseSha, w.base_dirty AS baseDirty, w.state,
+  w.created_at AS createdAt, w.removed_at AS removedAt, w.origin`;
 
 /**
  * A worktree nobody owns any more (ruling 11.6.20): a card's whose card was deleted, or a chat's
@@ -53,8 +57,28 @@ const lookup = (column: "id" | "thread_id" | "card_id") => {
   return (value: string) => find(value).pipe(Effect.map(Option.map(toRow)));
 };
 const byId = lookup("id");
-const byThreadId = lookup("thread_id");
 const byCardId = lookup("card_id");
+
+/**
+ * The worktree bound to the thread, or else (pipeline, 0023) the card's worktree when the thread
+ * is a review run's own (`card_runs.thread_id`): a review runs in its card's worktree.
+ */
+const byThreadRows = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: StoredRow,
+  execute: (threadId) =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql.unsafe(
+        `SELECT ${COLUMNS} FROM worktrees WHERE thread_id = ?1
+         UNION ALL
+         SELECT ${W_COLUMNS} FROM worktrees w
+           JOIN card_runs r ON r.card_id = w.card_id WHERE r.thread_id = ?1 AND r.kind = 'review'
+         LIMIT 1`,
+        [threadId],
+      ),
+    ),
+});
+const byThreadId = (threadId: string) => byThreadRows(threadId).pipe(Effect.map(Option.map(toRow)));
 
 export const insert = (w: {
   readonly id: string;

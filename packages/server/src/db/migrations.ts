@@ -467,6 +467,81 @@ const threadPinsMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "pinned_at")) yield* sql`ALTER TABLE threads ADD COLUMN pinned_at TEXT`;
 });
 
+/**
+ * 0024 (kanban agent pipeline; numbered 0023 on its branch, after main took 0023 for sidebar pins): review and fix runs, rounds and the new attention flags.
+ * - `card_runs.thread_id`: a review run's own fresh thread (the card keeps its implement thread in
+ *   `cards.thread_id`); indexed so a review thread resolves to its card's worktree.
+ * - `card_runs.review_report`: the JSON of contracts' `ReviewReport` (`board_submit_review`).
+ * - `cards.auto_rounds`: automatic returns to In progress since the owner last moved the card.
+ * - `cards.attention` gains `review-error` and `rounds-exhausted`: SQLite cannot change a CHECK in
+ *   place, so `cards` is rebuilt with 0013's pattern, also saving `card_activity` (final review
+ *   B-M5). The `card_runs` columns are added first, so its temp copy and restore line up.
+ * Idempotent: every step is guarded, so a database a test moved back keeps what it has and the
+ * re-run adds only what is missing.
+ */
+const kanbanPipeline = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const runColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!runColumns.some((c) => c.name === "thread_id")) yield* sql`ALTER TABLE card_runs ADD COLUMN thread_id TEXT`;
+  if (!runColumns.some((c) => c.name === "review_report")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN review_report TEXT`;
+  }
+  yield* sql`CREATE INDEX IF NOT EXISTS card_runs_by_thread ON card_runs(thread_id) WHERE thread_id IS NOT NULL`;
+
+  const cardsSql = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'`;
+  const cardColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  const current =
+    (cardsSql[0]?.sql ?? "").includes("'rounds-exhausted'") && cardColumns.some((c) => c.name === "auto_rounds");
+  if (current) return;
+  const hasAutoRounds = cardColumns.some((c) => c.name === "auto_rounds");
+  yield* sql`CREATE TABLE cards_next (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    column_id TEXT NOT NULL CHECK (column_id IN ('backlog','todo','in_progress','review','test','done')),
+    rank TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    content_rev INTEGER NOT NULL DEFAULT 0,
+    agent TEXT NOT NULL,
+    model TEXT NOT NULL,
+    permission_mode TEXT NOT NULL,
+    thread_id TEXT UNIQUE REFERENCES threads(id) ON DELETE SET NULL,
+    slug TEXT,
+    attention TEXT CHECK (attention IN ('interrupted','failed','tests-failed','test-error','review-error','rounds-exhausted')),
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    account_id TEXT NOT NULL DEFAULT 'claude-default',
+    created_by_run_id TEXT,
+    created_by_thread_id TEXT,
+    created_by_agent TEXT,
+    auto_rounds INTEGER NOT NULL DEFAULT 0 CHECK (auto_rounds >= 0),
+    UNIQUE (project_id, column_id, rank),
+    UNIQUE (project_id, slug)
+  )`;
+  const copied = `id, project_id, column_id, rank, title, description, content_rev, agent, model, permission_mode,
+    thread_id, slug, attention, last_error, created_at, updated_at, account_id,
+    created_by_run_id, created_by_thread_id, created_by_agent`;
+  const withRounds = hasAutoRounds ? `${copied}, auto_rounds` : copied;
+  yield* sql.unsafe(`INSERT INTO cards_next (${withRounds}) SELECT ${withRounds} FROM cards`);
+  yield* sql`CREATE TEMP TABLE m23_card_runs AS SELECT * FROM card_runs`;
+  yield* sql`CREATE TEMP TABLE m23_card_attachments AS SELECT * FROM card_attachments`;
+  yield* sql`CREATE TEMP TABLE m23_card_activity AS SELECT * FROM card_activity`;
+  yield* sql`CREATE TEMP TABLE m23_worktree_cards AS SELECT id, card_id FROM worktrees WHERE card_id IS NOT NULL`;
+  yield* sql`DROP TABLE cards`;
+  yield* sql`ALTER TABLE cards_next RENAME TO cards`;
+  yield* sql`INSERT INTO card_runs SELECT * FROM m23_card_runs`;
+  yield* sql`INSERT INTO card_attachments SELECT * FROM m23_card_attachments`;
+  yield* sql`INSERT INTO card_activity SELECT * FROM m23_card_activity`;
+  yield* sql`UPDATE worktrees SET card_id = (SELECT card_id FROM m23_worktree_cards m WHERE m.id = worktrees.id)
+    WHERE id IN (SELECT id FROM m23_worktree_cards)`;
+  yield* sql`DROP TABLE m23_card_runs`;
+  yield* sql`DROP TABLE m23_card_attachments`;
+  yield* sql`DROP TABLE m23_card_activity`;
+  yield* sql`DROP TABLE m23_worktree_cards`;
+  for (const statement of CARD_SEARCH_TRIGGERS) yield* sql.unsafe(statement);
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -491,4 +566,5 @@ export const migrations = {
   "0021_message_queue": messageQueueMigration,
   "0022_project_allowed_paths": projectAllowedPathsMigration,
   "0023_thread_pins": threadPinsMigration,
+  "0024_kanban_pipeline": kanbanPipeline,
 };

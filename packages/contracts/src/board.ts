@@ -30,8 +30,18 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * A card's stored attention flag. `interrupted` / `failed`: boot recovery and a failed run.
  * `tests-failed`: the project's e2e suite failed on the card (it is back in In progress with the
  * report). `test-error`: the suite could not run (no config, timeout, the app did not start).
+ * `review-error` (pipeline, 0023): a review run ended without a verdict, failed, or changed the
+ * worktree; the card stays in Review. `rounds-exhausted`: the automatic rounds (`board.autoRounds`)
+ * are used up, so the card waits for the owner where it is.
  */
-export const CARD_ATTENTIONS = ["interrupted", "failed", "tests-failed", "test-error"] as const;
+export const CARD_ATTENTIONS = [
+  "interrupted",
+  "failed",
+  "tests-failed",
+  "test-error",
+  "review-error",
+  "rounds-exhausted",
+] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
 
@@ -162,6 +172,31 @@ export const TestReport = Schema.Struct({
 });
 export type TestReport = typeof TestReport.Type;
 
+/** A review finding's severity, most severe first. */
+export const REVIEW_SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
+export type ReviewSeverity = (typeof REVIEW_SEVERITIES)[number];
+/** The most findings one review report keeps. */
+export const REVIEW_FINDINGS_MAX = 50;
+/** The longest summary or finding text, in characters. */
+export const REVIEW_TEXT_MAX = 4_000;
+
+/** One finding of an agent review. `file`/`line` point at the code; `text` is agent output: render as text only. */
+export const ReviewFinding = Schema.Struct({
+  file: Schema.optionalKey(Schema.String),
+  line: Schema.optionalKey(PositiveInt),
+  severity: Schema.Literals(REVIEW_SEVERITIES),
+  text: Schema.String,
+});
+export type ReviewFinding = typeof ReviewFinding.Type;
+
+/** A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`). */
+export const ReviewReport = Schema.Struct({
+  verdict: Schema.Literals(["approve", "changes"]),
+  summary: Schema.String,
+  findings: Schema.Array(ReviewFinding),
+});
+export type ReviewReport = typeof ReviewReport.Type;
+
 /**
  * A project's test settings as stored (empty = not set) plus what Aftermath found: `detected`,
  * the e2e config file at the project root (`e2e.config.ts`, …) or null, and `defaultCommand`, the
@@ -234,6 +269,10 @@ export const CardBadge = Schema.Literals([
   "failed",
   "tests-failed",
   "test-error",
+  /** Pipeline: a review run is live on the card. */
+  "reviewing",
+  "review-error",
+  "rounds-exhausted",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -260,8 +299,20 @@ export type WorktreeState = typeof WorktreeState.Type;
  * one agent slot), then Aftermath runs the project's e2e suite (no slot; one per project).
  * `setup`: "Set up e2e for this project" on a Test card with no e2e setup: one agent turn (one
  * slot) asking the card's agent to run `SET_UP_E2E_COMMAND`; the card stays in Test.
+ * `review` (pipeline): a read-only agent review on its own fresh thread (`card_runs.thread_id`),
+ * ending with `board_submit_review`. `fix`: like `continue` on the implement thread, prompted with
+ * the review findings or the test failure report.
  */
-export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply", "test", "setup"]);
+export const CardRunKind = Schema.Literals([
+  "first",
+  "continue",
+  "resume",
+  "reply",
+  "test",
+  "setup",
+  "review",
+  "fix",
+]);
 export type CardRunKind = typeof CardRunKind.Type;
 
 export const BoardCard = Schema.Struct({

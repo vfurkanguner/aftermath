@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState, TestReport } from "@aftermath/contracts";
+import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState, ReviewReport, TestReport } from "@aftermath/contracts";
 
 /** A run as stored. The snapshots are what the run sent; `fromColumn`/`fromRank` is where Undo returns the card. */
 export const CardRunRow = Schema.Struct({
@@ -22,6 +22,11 @@ export const CardRunRow = Schema.Struct({
   endedAt: Schema.NullOr(Schema.String),
   /** 0015: 0 for an owner-started run; an agent-started run is its parent's depth + 1. */
   depth: Schema.Int,
+  /**
+   * 0023: the run's own thread, set for a review run (a fresh thread, never the card's implement
+   * thread in `cards.thread_id`); null for every other kind.
+   */
+  threadId: Schema.NullOr(Schema.String),
 });
 export type CardRunRow = typeof CardRunRow.Type;
 
@@ -38,7 +43,7 @@ const COLUMNS = `r.id AS id, r.card_id AS cardId, r.seq AS seq, r.kind AS kind, 
   r.from_column AS fromColumn, r.from_rank AS fromRank, r.title_snapshot AS titleSnapshot,
   r.description_snapshot AS descriptionSnapshot, r.content_rev AS contentRev, r.turn_id AS turnId,
   r.error AS error, r.requested_at AS requestedAt, r.starts_at AS startsAt,
-  r.started_at AS startedAt, r.ended_at AS endedAt, r.depth AS depth`;
+  r.started_at AS startedAt, r.ended_at AS endedAt, r.depth AS depth, r.thread_id AS threadId`;
 
 /** The states `card_runs_live` covers. The literal list must match that index's predicate. */
 const LIVE_STATES = "('pending','queued','running')";
@@ -62,7 +67,8 @@ const latestStartedOf = SqlSchema.findOneOption({
   Result: CardRunRow,
   execute: (cardId) =>
     query(
-      `SELECT ${COLUMNS} FROM card_runs r WHERE r.card_id = ? AND r.started_at IS NOT NULL ORDER BY r.seq DESC LIMIT 1`,
+      `SELECT ${COLUMNS} FROM card_runs r WHERE r.card_id = ? AND r.started_at IS NOT NULL AND r.kind <> 'review'
+       ORDER BY r.seq DESC LIMIT 1`,
       [cardId],
     ),
 });
@@ -130,6 +136,8 @@ export interface RunFields {
   readonly titleSnapshot?: string;
   readonly descriptionSnapshot?: string;
   readonly contentRev?: number;
+  /** A review run's own thread (`thread_id`), written when the run starts. */
+  readonly threadId?: string | null;
 }
 const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
   ["turnId", "turn_id"],
@@ -140,6 +148,7 @@ const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
   ["titleSnapshot", "title_snapshot"],
   ["descriptionSnapshot", "description_snapshot"],
   ["contentRev", "content_rev"],
+  ["threadId", "thread_id"],
 ];
 
 /**
@@ -176,7 +185,10 @@ export const setState = (
 /** The card's newest run. */
 export const latest = (cardId: string) => latestOf(cardId).pipe(Effect.orDie);
 
-/** The card's newest run that actually started (has `started_at`). */
+/**
+ * The card's newest run that actually started (has `started_at`), review runs aside: a review ran
+ * on its own thread and never told the implement thread anything.
+ */
 export const latestStarted = (cardId: string) => latestStartedOf(cardId).pipe(Effect.orDie);
 
 /** Newest first. */
@@ -305,3 +317,39 @@ const byTurnOf = SqlSchema.findOneOption({
 
 /** The run whose turn this is (a card run's, or a tracked owner reply's); none for any other turn. */
 export const byTurn = (turnId: string) => byTurnOf(turnId).pipe(Effect.orDie);
+
+const decodeReview = Schema.decodeUnknownOption(Schema.fromJsonString(ReviewReport));
+
+/** Stores a review run's verdict (`board_submit_review`) as JSON on its row. */
+export const setReviewReport = (id: string, report: ReviewReport) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE card_runs SET review_report = ${JSON.stringify(report)} WHERE id = ${id}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+const latestReviewOf = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: Schema.Struct({ ...CardRunRow.fields, reviewReport: Schema.NullOr(Schema.String) }),
+  execute: (cardId) =>
+    query(
+      `SELECT ${COLUMNS}, r.review_report AS reviewReport FROM card_runs r
+       WHERE r.card_id = ? AND r.kind = 'review' ORDER BY r.seq DESC LIMIT 1`,
+      [cardId],
+    ),
+});
+
+/**
+ * The card's newest review run and its report, or none when the card never had a review. The
+ * report is none while the review has not submitted one, or when it does not decode (written by a
+ * newer build).
+ */
+export const latestReview = (cardId: string) =>
+  latestReviewOf(cardId).pipe(
+    Effect.map(
+      Option.map(({ reviewReport, ...run }) => ({
+        run: run satisfies CardRunRow,
+        report: reviewReport === null ? Option.none<ReviewReport>() : decodeReview(reviewReport),
+      })),
+    ),
+    Effect.orDie,
+  );
