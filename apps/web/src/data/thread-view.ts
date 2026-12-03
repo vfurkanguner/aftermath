@@ -23,6 +23,8 @@ export type PartView =
       reason: "ask-mode" | "outside-cwd" | "device-install";
       path: string | null;
       allowAlways: boolean | "folder";
+      /** The folder "Always allow this folder" would remember; null when none is offered. */
+      folder: string | null;
       decision: Decision | null;
       /** The remote account that answered (remote-access Task 11); null for this Mac. */
       decidedBy: Actor | null;
@@ -271,6 +273,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           reason: body.reason,
           path: body.path,
           allowAlways: body.allowAlways,
+          folder: body.folder ?? null,
           decision: null,
           decidedBy: null,
         });

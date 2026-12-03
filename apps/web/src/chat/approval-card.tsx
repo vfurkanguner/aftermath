@@ -1,5 +1,6 @@
 import { actorLine } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
+import { reasonLine } from "./approval-copy";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { toolSummary } from "./tool-summary";
@@ -13,14 +14,6 @@ const DECISION_LABEL: Record<Decision, string> = {
   deny: "Denied",
   cancelled: "Cancelled",
 };
-
-const reasonLine = (part: ApprovalPart): string | null =>
-  part.reason === "outside-cwd"
-    ? `Writes outside the project: ${part.path ?? "unknown path"}`
-    : part.reason === "device-install"
-      ? // Task 5b fix round 2: a sandboxed chat's install; the app then runs on this Mac, outside the sandbox.
-        `Installs this build on the device (it runs outside the sandbox): ${part.path ?? "unknown path"}`
-      : null;
 
 export function ApprovalCard({
   threadId,
@@ -38,7 +31,7 @@ export function ApprovalCard({
     part.decision ?? (turnState === "running" ? null : "cancelled");
   const outsideCwd = part.reason === "outside-cwd";
   const reason = reasonLine(part);
-  const decide = (decision: "approve" | "approve-always" | "deny") =>
+  const decide = (decision: "approve" | "approve-always" | "approve-folder" | "deny") =>
     void respond(threadId, part.requestId, decision);
   return (
     <div
@@ -55,7 +48,18 @@ export function ApprovalCard({
           <Button data-testid="approval-approve" size="sm" onClick={() => decide("approve")}>
             Approve
           </Button>
-          {part.allowAlways && !outsideCwd ? (
+          {part.allowAlways === "folder" && part.folder !== null ? (
+            <Button
+              data-testid="approval-allow-folder"
+              size="sm"
+              variant="secondary"
+              title={part.folder}
+              onClick={() => decide("approve-folder")}
+            >
+              Always allow this folder
+            </Button>
+          ) : null}
+          {part.allowAlways === true && !outsideCwd ? (
             <Button
               data-testid="approval-approve-always"
               size="sm"
