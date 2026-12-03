@@ -2,6 +2,7 @@ import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contra
 import { type ReactNode, useMemo, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
+import { cn } from "@/lib/utils";
 import {
   Conversation,
   ConversationContent,
@@ -20,6 +21,8 @@ export function ChatArea({
   onThreadCreated,
   visible,
   review,
+  composerHidden = false,
+  onComposerHidden,
 }: {
   /** A chat panel's params: a draft or a thread. */
   params: Extract<DockPanelParams, { kind: "draft" | "thread" }>;
@@ -29,6 +32,10 @@ export function ChatArea({
   visible: boolean;
   /** The review pane's state and toggle, for the header's diff stat; null on a draft. */
   review: ReviewToggle | null;
+  /** This tab's composer is folded into its floating button. */
+  composerHidden?: boolean;
+  /** Folds or unfolds this tab's composer; absent, the composer cannot be folded. */
+  onComposerHidden?: (hidden: boolean) => void;
 }) {
   const agents = useAgents();
   const [draft, setDraft] = useState<DraftValues | null>(null);
@@ -91,10 +98,12 @@ export function ChatArea({
           visible={visible}
           agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
           empty={thread?.lastSeq === 0 ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
+          composerHidden={composerHidden}
         />
       )}
       <Composer
         agents={agents}
+        fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
         above={
           threadId === null ? null : (
             <PendingApprovals
@@ -144,7 +153,20 @@ export function ChatArea({
  * A thread opened with its history already in hand (a kept view) starts at the bottom at once: a
  * smooth start would animate through every turn above it.
  */
-function ThreadConversation({ threadId, visible, agentLabel, empty }: { threadId: string; visible: boolean; agentLabel: string; empty: ReactNode }) {
+function ThreadConversation({
+  threadId,
+  visible,
+  agentLabel,
+  empty,
+  composerHidden,
+}: {
+  threadId: string;
+  visible: boolean;
+  agentLabel: string;
+  empty: ReactNode;
+  /** The composer is folded: its floating button sits over the log's end, which makes room for it. */
+  composerHidden: boolean;
+}) {
   const stick = useStickToBottom({ initial: "instant", resize: "smooth" });
   // The instance's state lives here, and its near-bottom flag is not in the log's context: each
   // flip re-renders this component. The rail and the list are memoised elements, so a flip reaches
@@ -156,12 +178,16 @@ function ThreadConversation({ threadId, visible, agentLabel, empty }: { threadId
         // The list only ever scrolls vertically: `use-stick-to-bottom` sets `overflow: auto` inline,
         // so one over-wide line would otherwise let a trackpad swipe shift the whole chat sideways.
         scrollClassName={`${TURN_SCROLL_CLASS} !overflow-x-hidden`}
-        className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
+        className={cn(
+          "mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3",
+          // The floating button (44 px, 12 px above the column) never covers the last line.
+          composerHidden && "pb-20",
+        )}
       >
         <TurnList threadId={threadId} agentLabel={agentLabel} visible={visible} empty={empty} />
       </ConversationContent>
     ),
-    [threadId, agentLabel, visible, empty],
+    [threadId, agentLabel, visible, empty, composerHidden],
   );
   return (
     <div className="relative flex w-full min-h-0 flex-1 flex-col">

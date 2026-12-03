@@ -60,6 +60,9 @@ const use = <T>(pick: (s: StoreState) => T): T =>
   useSyncExternalStore(subscribe, () => pick(state));
 
 export const useWorkspace = (): Workspace | null => use((s) => s.workspace);
+/** The first project's id (the fallback of every "new chat" with no project in focus). */
+export const useFirstProjectId = (): string | undefined =>
+  use((s) => s.workspace?.projects[0]?.project.id);
 
 /** Same keys, and every value `===`: the record did not change for a reader. */
 const fieldsEqual = <T extends object>(a: T, b: T): boolean => {

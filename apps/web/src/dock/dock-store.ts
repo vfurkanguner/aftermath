@@ -387,8 +387,13 @@ export const claimThread = (threadId: string, panelId: string): void => {
   claimedThreads.set(threadId, panelId);
 };
 
-const addChatPanel = (api: DockviewApi, params: DockPanelParams, split?: DockSplit): string =>
-  addDockPanel(api, PANEL_COMPONENT, TAB_COMPONENT, params, split);
+/** `groupId` places the panel in that group; without it, beside or within the active group. */
+const addChatPanel = (
+  api: DockviewApi,
+  params: DockPanelParams,
+  split?: DockSplit,
+  groupId?: string,
+): string => addDockPanel(api, PANEL_COMPONENT, TAB_COMPONENT, params, split, undefined, undefined, groupId);
 
 const addDockPanel = (
   api: DockviewApi,
@@ -398,6 +403,7 @@ const addDockPanel = (
   split?: DockSplit | "within",
   id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`,
   title?: string,
+  referenceGroup?: string,
 ): string => {
   const base = {
     id,
@@ -407,7 +413,7 @@ const addDockPanel = (
     ...(title === undefined ? {} : { title }),
     minimumWidth: PANEL_MIN_WIDTH_PX,
   };
-  const group = api.activeGroup;
+  const group = referenceGroup ?? api.activeGroup;
   if (group === undefined) {
     api.addPanel<DockPanelParams>(base);
   } else {
@@ -429,12 +435,56 @@ export const hasFocusRequest = (panelId: string): boolean => pendingFocus.has(pa
 /** Called by a mounted panel once the request is done with: true once per request. */
 export const takeFocusRequest = (panelId: string): boolean => pendingFocus.delete(panelId);
 
-/** Focuses the composer inside `root` (a mounted chat panel); false when it is not there yet. */
-export const focusComposerIn = (root: HTMLElement): boolean => {
+/**
+ * Asked of a composer folded into its floating button: unfold and take focus. The composer
+ * listens for it on its input (`Composer`), so every caller that focuses a composer reaches a
+ * hidden one too.
+ */
+export const REVEAL_COMPOSER_EVENT = "am:reveal-composer";
+/**
+ * Set on the folded composer's floating button just before the app itself focuses it: its
+ * tooltip stays closed until the pointer arrives or focus leaves (a Tab to it still shows it).
+ */
+export const QUIET_FOCUS_ATTR = "data-quiet-focus";
+
+/**
+ * Focuses the composer inside `root` (a mounted chat panel); false when it is not there yet. A
+ * hidden composer is unfolded first and focuses itself once shown; with `reveal: false` (focus
+ * merely handed back, e.g. the side panel closing) it stays folded and its floating button takes
+ * the focus instead.
+ */
+export const focusComposerIn = (root: HTMLElement, opts?: { reveal?: boolean }): boolean => {
   const input = root.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR);
   if (input === null) return false;
+  // Covered (the review pane over a narrow chat makes its column inert): nothing in it can take
+  // focus, so the caller's fallback must run instead of focus silently dropping to the page.
+  if (input.closest("[inert]") !== null) return false;
+  if (input.closest('[data-composer-hidden="true"]') !== null) {
+    if (opts?.reveal === false) {
+      const show = root.querySelector<HTMLElement>('[data-testid="composer-show"]');
+      if (show === null) return false;
+      show.setAttribute(QUIET_FOCUS_ATTR, "");
+      show.focus();
+      return true;
+    }
+    input.dispatchEvent(new CustomEvent(REVEAL_COMPOSER_EVENT, { bubbles: true }));
+    return true;
+  }
   input.focus();
   return true;
+};
+
+/**
+ * A chat panel's composer folded into its floating button (`true`) or shown. Kept in the panel's
+ * params, so each tab keeps its own choice across a restart; a no-op on anything but a chat.
+ */
+export const setComposerHidden = (panelId: string, hidden: boolean): void => {
+  const panel = dockApi?.getPanel(panelId);
+  const p = panelParams(panel);
+  if (panel === undefined || (p?.kind !== "draft" && p?.kind !== "thread")) return;
+  if ((p.composerHidden === true) === hidden) return;
+  // dockview merges params and deletes a key passed as `undefined`: shown removes the key.
+  panel.api.updateParameters({ ...p, composerHidden: hidden ? true : undefined });
 };
 
 export const openThread = (
@@ -519,7 +569,10 @@ export const openDraft = (
       const root = document.querySelector<HTMLElement>(
         `[data-testid="chat-panel"][data-panel-id="${CSS.escape(untouched.id)}"]`,
       );
-      if (root === null || !focusComposerIn(root)) requestFocus(untouched.id);
+      // A request is read only on mount: a mounted panel that cannot take focus now (covered,
+      // inert) gets none, or it would steal focus whenever the panel next remounts.
+      if (root === null) requestFocus(untouched.id);
+      else focusComposerIn(root);
     }
     return untouched.id;
   }
@@ -544,6 +597,53 @@ export const setDraftWorktree = (panelId: string, worktree: boolean): void => {
   if (panel === undefined || p?.kind !== "draft") return;
   // dockview merges params and deletes a key passed as `undefined`: off removes the key.
   panel.api.updateParameters({ ...p, worktree: worktree ? true : undefined });
+};
+
+/**
+ * A group's "+" (after its tabs, as in a browser): a new chat in that group, on the project of
+ * the group's shown panel, else the dock's active one, else `fallbackProjectId`; with no project
+ * at all, what the sidebar's New chat does. Unlike ⌘T it stays in its group: only an untouched
+ * draft of this group is reused (never one elsewhere, never one with text in it).
+ */
+export const newChatInGroup = (groupId: string, fallbackProjectId?: string): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const group = api.getGroup(groupId);
+  if (group === undefined) return;
+  const shown = group.activePanel;
+  const projectId = projectIdOf(panelParams(shown)) ?? activeProjectId() ?? fallbackProjectId;
+  if (projectId === undefined) {
+    // After the folder picker, the draft still opens in this group (if it is still there).
+    void addProject().then((id) => {
+      if (id === null) return;
+      const current = dockApi;
+      const target = current?.getGroup(groupId);
+      // The group (or the dock) went away meanwhile: a plain new chat, wherever the dock is.
+      if (current === null || current === undefined || target === undefined) {
+        openDraft(id, { focusComposer: true });
+        return;
+      }
+      requestFocus(addChatPanel(current, { kind: "draft", projectId: id }, undefined, target.id));
+    });
+    return;
+  }
+  const untouched = group.panels.find((p) => panelParams(p)?.kind === "draft" && emptyDrafts.has(p.id));
+  if (untouched !== undefined) {
+    const p = panelParams(untouched);
+    if (p?.kind === "draft" && (p.projectId !== projectId || p.worktree === true)) {
+      untouched.api.updateParameters({ ...p, projectId, worktree: undefined });
+    }
+    untouched.api.setActive();
+    const root = document.querySelector<HTMLElement>(
+      `[data-testid="chat-panel"][data-panel-id="${CSS.escape(untouched.id)}"]`,
+    );
+    // As in `openDraft`: a focus request only for a panel not mounted yet.
+    if (root === null) requestFocus(untouched.id);
+    else focusComposerIn(root);
+    return;
+  }
+  // Into this group by reference, whether or not it is the active one (or shows a panel).
+  requestFocus(addChatPanel(api, { kind: "draft", projectId }, undefined, group.id));
 };
 
 /** Adds a project through the folder picker and opens a draft on it (nothing on cancel). */

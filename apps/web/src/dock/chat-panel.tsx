@@ -4,7 +4,14 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ChatArea } from "@/chat/chat-area";
 import type { ReviewToggle } from "@/chat/chat-header";
 import { loadedReviewPane, loadReviewPane } from "@/review/load";
-import { claimThread, convertDraft, focusComposerIn, hasFocusRequest, takeFocusRequest } from "./dock-store";
+import {
+  claimThread,
+  convertDraft,
+  focusComposerIn,
+  hasFocusRequest,
+  setComposerHidden,
+  takeFocusRequest,
+} from "./dock-store";
 
 /**
  * The review pane's component: at once when its chunk is loaded (prefetched once a stat shows),
@@ -114,6 +121,11 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
     [params?.kind, reviewOpen, onToggle],
   );
 
+  // Per tab, in the params like the review's state: the composer folded into its floating button.
+  const composerHidden =
+    (params?.kind === "draft" || params?.kind === "thread") && params.composerHidden === true;
+  const onComposerHidden = useCallback((hidden: boolean) => setComposerHidden(panelId, hidden), [panelId]);
+
   const { Pane: ReviewPane, failed: reviewLoadFailed, retry: retryReviewLoad } = useReviewPane(reviewOpen);
   // Below 720 px the review covers the conversation: nothing under it takes focus.
   const narrow = useNarrowerThan(rootRef, REVIEW_SIDE_MIN_PX, reviewOpen);
@@ -159,6 +171,8 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
           onThreadCreated={onThreadCreated}
           visible={visible}
           review={review}
+          composerHidden={composerHidden}
+          onComposerHidden={onComposerHidden}
         />
       </div>
       {reviewOpen && threadId !== undefined ? (

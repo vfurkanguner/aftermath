@@ -126,7 +126,8 @@ export function SidePanel() {
               `[data-testid="chat-panel"][data-panel-id="${CSS.escape(id)}"]`,
             );
       // Not on a chat (Settings, Usage, Board): the toggle keeps focus from dropping to the body.
-      if (panel === null || !focusComposerIn(panel)) {
+      // Focus is handed back only: a folded composer stays folded (its floating button takes it).
+      if (panel === null || !focusComposerIn(panel, { reveal: false })) {
         document.querySelector<HTMLElement>('[data-testid="toggle-side-panel"]')?.focus();
       }
     }

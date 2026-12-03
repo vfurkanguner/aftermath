@@ -32,7 +32,7 @@ import {
   setDockApi,
   terminalShortcut,
 } from "./dock-store";
-import { GroupActions } from "./group-actions";
+import { GroupActions, GroupNewChat } from "./group-actions";
 import { type RestoreResult, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
@@ -193,6 +193,7 @@ export function DockArea() {
         tabComponents={TAB_COMPONENTS}
         defaultTabComponent={ChatTab}
         watermarkComponent={EmptyThread}
+        leftHeaderActionsComponent={GroupNewChat}
         rightHeaderActionsComponent={GroupActions}
         onReady={onReady}
       />

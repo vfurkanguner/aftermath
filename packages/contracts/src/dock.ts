@@ -25,17 +25,21 @@ export const DockPanelParams = Schema.Union([
   /**
    * `worktree` (phase 10 T12): the draft's "Worktree" toggle, so its first send makes a worktree
    * chat. Optional: an older layout decodes unchanged, and an older build ignores the key.
+   * `composerHidden` (here and on a thread): the chat's composer is folded into its floating
+   * button, per tab. Optional and absent while shown, for the same reasons.
    */
   Schema.Struct({
     kind: Schema.Literal("draft"),
     projectId: Schema.String,
     worktree: Schema.optionalKey(Schema.Boolean),
+    composerHidden: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("thread"),
     projectId: Schema.String,
     threadId: Schema.String,
     reviewOpen: Schema.optionalKey(Schema.Boolean),
+    composerHidden: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("terminal"),

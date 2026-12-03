@@ -30,3 +30,16 @@
       box-shadow var(--motion-fast) var(--motion-easing);
   }
 }
+
+/* The folded composer's floating button: it rises into place, once per fold. */
+@media (prefers-reduced-motion: no-preference) {
+  .am-composer-fab {
+    animation: am-composer-fab-in var(--motion-fast) var(--motion-easing);
+  }
+}
+@keyframes am-composer-fab-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+}

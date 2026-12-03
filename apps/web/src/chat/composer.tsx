@@ -1,6 +1,14 @@
 import "./composer.css";
 import type { Account, AgentInfo, PermissionMode, QueuedMessage } from "@aftermath/contracts";
-import { CheckIcon, GitBranchIcon, ListPlusIcon, PaperclipIcon, UserRoundIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  GitBranchIcon,
+  ListPlusIcon,
+  MessageSquareTextIcon,
+  PaperclipIcon,
+  UserRoundIcon,
+} from "lucide-react";
 import {
   useEffect,
   useId,
@@ -34,7 +42,14 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
-import { draftKey, openSettings, setDraftEmpty, setDraftWorktree } from "@/dock/dock-store";
+import {
+  QUIET_FOCUS_ATTR,
+  REVEAL_COMPOSER_EVENT,
+  draftKey,
+  openSettings,
+  setDraftEmpty,
+  setDraftWorktree,
+} from "@/dock/dock-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { cn } from "@/lib/utils";
 import {
@@ -303,6 +318,19 @@ const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : 
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
+const HIDE_LABEL = "Hide composer";
+const SHOW_LABEL = "Show composer";
+const SHOW_KEPT_HINT = "Show composer: your unsent message is kept";
+
+/**
+ * A composer that can fold into a floating button, per chat tab (its panel's params). Folded, it
+ * stays mounted under `display: none`, so its unsent text and attachments are kept.
+ */
+export interface ComposerFold {
+  readonly hidden: boolean;
+  readonly set: (hidden: boolean) => void;
+}
+
 const MENTION_MENU_LABEL = "Attachments";
 /** The keyCode of a key an IME took (`KeyboardEvent.keyCode` is deprecated, but the only signal WebKit gives). */
 const IME_KEY_CODE = 229;
@@ -408,12 +436,34 @@ export function Composer({
   agents,
   target,
   above,
+  fold,
 }: {
   agents: AgentInfo[];
   target: ComposerTarget;
   /** Shown right above the input, below the queue, in the composer's column (the thread's pending approvals). */
   above?: ReactNode;
+  /** Folding into a floating button; absent, the composer is always shown. */
+  fold?: ComposerFold;
 }) {
+  const hidden = fold?.hidden === true;
+  const foldRef = useRef(fold);
+  foldRef.current = fold;
+  /** Where focus goes once the fold flips: the input after unfolding, the button after folding. */
+  const focusAfterFold = useRef<"input" | "button" | null>(null);
+  const showButton = useRef<HTMLButtonElement>(null);
+  const [showTipOpen, setShowTipOpen] = useState(false);
+  /** Unfolds a folded composer (focusing its input if asked); refs only, safe from any closure. */
+  const reveal = (focus: boolean): void => {
+    const f = foldRef.current;
+    if (f === undefined || !f.hidden) {
+      if (focus) inputEl()?.focus();
+      return;
+    }
+    focusAfterFold.current = focus ? "input" : null;
+    // The button unmounts without a close from Radix: the next fold must not open its tooltip.
+    setShowTipOpen(false);
+    f.set(false);
+  };
   // A first message that failed to send after its thread was created comes back here.
   const [initial] = useState(() => {
     const threadId = target.kind === "thread" ? target.threadId : null;
@@ -456,8 +506,11 @@ export function Composer({
   const addFiles = (files: File[]): void => {
     if (startingRef.current) return;
     const added = tray.add(files);
+    if (added.length === 0) return;
+    // A file dropped on a folded chat unfolds its composer: the tray is where it shows.
+    reveal(false);
     // Each attachment's tag goes in at the caret, so the owner can go on writing about it.
-    if (added.length > 0) insertAtCaret(`${added.map((i) => i.tag).join(" ")} `, true);
+    insertAtCaret(`${added.map((i) => i.tag).join(" ")} `, true);
   };
   /** A chip's removal takes its tag out of the text; deleting the tag text keeps the file. */
   const removeAttachment = (item: TrayItem): void => {
@@ -606,7 +659,8 @@ export function Composer({
     composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
   useLayoutEffect(() => {
     const at = pendingCaret.current;
-    if (at === null) return;
+    // A folded input cannot take focus: the caret waits until it is shown again.
+    if (at === null || hidden) return;
     pendingCaret.current = null;
     const input = inputEl();
     if (input === null) return;
@@ -614,6 +668,27 @@ export function Composer({
     input.setSelectionRange(at, at);
     caret.current = { start: at, end: at };
   });
+  // Focus follows a fold: into the input once shown, onto the floating button once folded (the
+  // fold button itself is gone, and focus must not fall to the page).
+  useLayoutEffect(() => {
+    const next = focusAfterFold.current;
+    if (next === null) return;
+    if (next === "input" && !hidden) inputEl()?.focus();
+    else if (next === "button" && hidden) {
+      showButton.current?.setAttribute(QUIET_FOCUS_ATTR, "");
+      showButton.current?.focus();
+    }
+    else return;
+    focusAfterFold.current = null;
+  }, [hidden]);
+  // Every "focus the composer" (⌘T on this draft, the Spotlight, a focus request) unfolds it.
+  useEffect(() => {
+    const el = composerRef.current;
+    if (el === null) return;
+    const onReveal = (): void => reveal(true);
+    el.addEventListener(REVEAL_COMPOSER_EVENT, onReveal);
+    return () => el.removeEventListener(REVEAL_COMPOSER_EVENT, onReveal);
+  }, []);
   // Registered under the dock panel this composer sits in, for the Spotlight's file hits.
   useEffect(() => {
     const panel = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR) ?? null;
@@ -623,7 +698,10 @@ export function Composer({
     if (panelId === undefined) return;
     setPanelId(panelId);
     // Uses only refs and the state setter, so the first render's copy stays right.
-    const insert = (snippet: string): void => insertAtCaret(snippet);
+    const insert = (snippet: string): void => {
+      reveal(false);
+      insertAtCaret(snippet);
+    };
     inserters.set(panelId, insert);
     // The first composer to mount after a hand-over takes it if it is the one, else drops it.
     const queued = pendingInsert;
@@ -640,6 +718,8 @@ export function Composer({
   // Not while its first message is on its way: the text and tray are cleared before the send.
   const draftUntouched =
     target.kind === "draft" && !starting && text.trim() === "" && tray.items.length === 0;
+  /** Unsent text or attachments wait in the composer: the folded button marks it. */
+  const draftKept = text.trim() !== "" || tray.items.length > 0;
   useEffect(() => {
     if (panelId !== null) setDraftEmpty(panelId, draftUntouched);
   }, [panelId, draftUntouched]);
@@ -751,6 +831,8 @@ export function Composer({
     }
     // Its attachments join the draft's with new numbers; its text's tags follow them.
     const back = renameTags(taken.text, tray.adopt(taken.attachments));
+    // The queue shows while folded: an edited message must come back into a visible input.
+    reveal(false);
     setText((t) => {
       const joined = t.trim() === "" ? back : `${t}\n${back}`;
       pendingCaret.current = joined.length;
@@ -764,7 +846,50 @@ export function Composer({
   };
 
   return (
-    <div className="w-full max-w-[768px] px-6 pb-6 @max-[480px]/panel:px-3 @max-[480px]/panel:pb-3">
+    <div
+      className={cn(
+        "relative w-full max-w-[768px] px-6 @max-[480px]/panel:px-3",
+        // Folded, only the queue and pending approvals (if any) stay in the column.
+        hidden ? "pb-3" : "pb-6 @max-[480px]/panel:pb-3",
+      )}
+    >
+      {hidden ? (
+        // Floats over the conversation's bottom right, just above what stays of the column.
+        <div className="absolute right-6 bottom-[calc(100%+12px)] z-20 @max-[480px]/panel:right-3">
+          <Tooltip
+            open={showTipOpen}
+            onOpenChange={(open) => {
+              // Focus the app moved here itself (a fold, the side panel closing) shows no tooltip.
+              if (open && showButton.current?.hasAttribute(QUIET_FOCUS_ATTR) === true) return;
+              setShowTipOpen(open);
+            }}
+          >
+            <TooltipTrigger asChild>
+              <button
+                ref={showButton}
+                type="button"
+                data-testid="composer-show"
+                aria-label={draftKept ? SHOW_KEPT_HINT : SHOW_LABEL}
+                className="am-composer-fab relative flex size-11 items-center justify-center rounded-full border border-border bg-surface text-text shadow-lg transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text-muted"
+                // The pointer arriving, or focus leaving, ends the quiet focus (runs before Radix's own).
+                onPointerMove={(e) => e.currentTarget.removeAttribute(QUIET_FOCUS_ATTR)}
+                onBlur={(e) => e.currentTarget.removeAttribute(QUIET_FOCUS_ATTR)}
+                onClick={() => reveal(true)}
+              >
+                <MessageSquareTextIcon className="size-[18px]" aria-hidden="true" />
+                {draftKept ? (
+                  <span
+                    data-testid="composer-show-kept"
+                    aria-hidden="true"
+                    className="absolute top-2 right-2 size-2 rounded-full bg-link ring-2 ring-surface"
+                  />
+                ) : null}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="left">{draftKept ? SHOW_KEPT_HINT : SHOW_LABEL}</TooltipContent>
+          </Tooltip>
+        </div>
+      ) : null}
       {target.kind === "thread" ? (
         <QueuedMessages
           threadId={target.threadId}
@@ -785,7 +910,8 @@ export function Composer({
       <div
         ref={composerRef}
         data-testid="composer"
-        className="relative"
+        data-composer-hidden={hidden ? "true" : undefined}
+        className={cn("relative", hidden && "hidden")}
         onDragOver={(e) => e.preventDefault()}
       >
         <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
@@ -1003,6 +1129,27 @@ export function Composer({
                 {MODE_LABEL[values.mode]}
               </Button>
             </PromptInputTools>
+            {fold !== undefined ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    data-testid="composer-hide"
+                    aria-label={HIDE_LABEL}
+                    className="shrink-0 text-text-muted hover:text-text"
+                    onClick={() => {
+                      focusAfterFold.current = "button";
+                      fold.set(true);
+                    }}
+                  >
+                    <ChevronDownIcon className="size-4" aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top">{HIDE_LABEL}</TooltipContent>
+              </Tooltip>
+            ) : null}
             {running ? (
               // While a turn runs, sending queues (Enter too) and Stop still ends the turn.
               <>
