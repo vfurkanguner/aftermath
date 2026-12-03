@@ -53,7 +53,15 @@ export const useExpandedChoice = (parentId: string): boolean | undefined =>
     () => undefined,
   );
 
-export const setExpandedChoice = (parentId: string, open: boolean): void => {
+/** Every choice made, for a tree that needs all its parents' state at once (keyboard order). */
+export const useExpandedChoices = (): Readonly<Record<string, boolean>> =>
+  useSyncExternalStore(
+    subscribe,
+    () => choices,
+    () => choices,
+  );
+
+export const setExpandedChoice =(parentId: string, open: boolean): void => {
   if (choices[parentId] === open) return;
   choices = { ...choices, [parentId]: open };
   writeStored(JSON.stringify(choices));

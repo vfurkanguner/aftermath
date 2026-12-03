@@ -13,16 +13,37 @@
 // - deleting the parent chat stops the child's run;
 // - a review thread is shown, even for a moment, or hangs under the wrong parent.
 //
-// State is checked at the database and RPC level only. Evidence holds ids, columns and states.
-import { expect, test } from "@playwright/test";
+// The Task 4 tests check state at the database and RPC level only. Evidence holds ids, columns
+// and states.
+//
+// Task 6 renders that tree in the sidebar (the `subchat-row-*`, `-tree-*`, `-child-menu`... tests
+// below). How it can fail:
+// - the child row sits at the top level, or under the wrong parent, or with no status;
+// - a hidden thread (Done, an owner's card) still has a row, or a moved-back one does not return;
+// - the caret or count stays when the last child leaves;
+// - the arrow keys do not move between parent and child, or a fold is not remembered;
+// - pinning the parent separates it from its children, or a child shows as pinned;
+// - a child row offers Pin, Rename, or a Delete the server refuses (card In progress);
+// - deleting the parent strands its card chat (no way back to it from the card).
+import { expect, type Locator, test } from "@playwright/test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cardDetail, rpcCard, rpcMove } from "./helpers/board";
+import { card, cardDetail, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { createThread, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
-import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, type P13Env, setupP13, sleep, TEST_RUN_MS } from "./helpers/phase13";
+import {
+  disposeP13,
+  e2eLaunchEnv,
+  newP13Tracker,
+  p13,
+  type P13Env,
+  setupP13,
+  sleep,
+  TEST_RUN_MS,
+  UI_MS,
+} from "./helpers/phase13";
 import { setBoardSettings } from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -226,4 +247,219 @@ test("subchat-review-thread-hidden", async () => {
   expect(cardParent).toBe(chat.id);
   expect(row.parent_thread_id).toBe(cardParent);
   evidence("subchat-review-thread-hidden", { childId, hidden: true, parentIsCardParent: true });
+});
+
+// ---------------------------------------------------------------- Task 6: the sidebar tree
+
+const rowSel = (threadId: string) => `[data-testid="thread-row"][data-thread-id="${threadId}"]`;
+const rowOf = (e: P13Env, threadId: string): Locator => e.page.locator(rowSel(threadId));
+const caretOf = (e: P13Env, threadId: string): Locator =>
+  e.page.locator(`[data-testid="thread-caret"][data-thread-id="${threadId}"]`);
+const countOf = (e: P13Env, threadId: string): Locator =>
+  e.page.locator(`[data-testid="thread-child-count"][data-thread-id="${threadId}"]`);
+const menuOf = (e: P13Env, threadId: string): Locator =>
+  e.page.locator(`[data-testid="thread-menu"][data-thread-id="${threadId}"]`);
+/** The sidebar tree that holds `threadId`'s row. */
+const treeWith = (e: P13Env, threadId: string): Locator =>
+  e.page.getByTestId("thread-tree").filter({ has: e.page.locator(rowSel(threadId)) });
+const treeOrder = (tree: Locator): Promise<(string | null)[]> =>
+  tree.locator('[data-testid="thread-row"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-thread-id")));
+
+const openRowMenu = async (e: P13Env, threadId: string): Promise<void> => {
+  await rowOf(e, threadId).hover();
+  await menuOf(e, threadId).click();
+};
+
+/** Opens the parent's children with its caret, unless they are open already. */
+const expandParent = async (e: P13Env, parentId: string): Promise<void> => {
+  if ((await rowOf(e, parentId).getAttribute("aria-expanded")) === "false") await caretOf(e, parentId).click();
+  await expect(rowOf(e, parentId)).toHaveAttribute("aria-expanded", "true");
+};
+
+/** The child's chat, opened from its card's drawer on the project's board. */
+const openFromCard = async (e: P13Env, childThread: string): Promise<Locator> => {
+  await e.page.locator(`[data-testid="project-board"][data-project-id="${e.projectId}"]`).click();
+  await card(e.page, CHILD_TITLE).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawer.getByTestId("drawer-open-thread").click();
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${childThread}"]`);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  return panel;
+};
+
+test("subchat-row-under-parent", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { chat, childId, childThread } = await makeChild(e);
+  const child = treeWith(e, chat.id).locator(rowSel(childThread));
+  await expect(child).toHaveCount(1, { timeout: TURN_MS });
+  await expect(child).toHaveAttribute("aria-level", "2");
+  await expect(child).toHaveAttribute("role", "treeitem");
+  await expect(child).toHaveAttribute("data-parent-id", chat.id);
+  await expect(child).toHaveAttribute("data-child-status", "running", { timeout: TURN_MS });
+  await expect(rowOf(e, chat.id)).toHaveAttribute("aria-level", "1");
+  await expect(countOf(e, chat.id)).toHaveText("1");
+  await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "true");
+  await expect(child).toBeVisible();
+  await screenshot(e.page, "subchat-row-under-parent", "tree");
+  evidence("subchat-row-under-parent", { childId, level: 2, status: "running", count: 1, expanded: true });
+});
+
+test("subchat-row-leaves-and-returns", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { chat, childId, childThread } = await makeChild(e);
+  await expect(rowOf(e, childThread)).toHaveCount(1, { timeout: TURN_MS });
+  await rpcMove(e.page, childId, "done", 0, true);
+  await expect(rowOf(e, childThread)).toHaveCount(0, { timeout: TURN_MS });
+  await expect(caretOf(e, chat.id)).toHaveCount(0);
+  await expect(countOf(e, chat.id)).toHaveCount(0);
+  await expect(rowOf(e, chat.id)).not.toHaveAttribute("aria-expanded");
+  await rpcMove(e.page, childId, "review", 0);
+  await expect(rowOf(e, childThread)).toHaveCount(1, { timeout: TURN_MS });
+  await expect(rowOf(e, childThread)).toHaveAttribute("data-child-status", "in-review", { timeout: TURN_MS });
+  await expect(rowOf(e, childThread)).toHaveAttribute("data-parent-id", chat.id);
+  await expect(countOf(e, chat.id)).toHaveText("1");
+  evidence("subchat-row-leaves-and-returns", { childId, doneRows: 0, reviewStatus: "in-review" });
+});
+
+test("subchat-owner-card-not-in-sidebar", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const c = await rpcCard(e.page, e.projectId, "echo owner card");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOf(e, c.id);
+  expect(await rowOf(e, threadId).count()).toBe(0);
+  await waitTurnEnd(e.dataDir, threadId, undefined, TURN_MS);
+  for (let i = 0; i < 8; i++) {
+    expect(await rowOf(e, threadId).count()).toBe(0);
+    await sleep(250);
+  }
+  evidence("subchat-owner-card-not-in-sidebar", { cardId: c.id, rows: 0 });
+});
+
+test("subchat-open-hidden-from-card", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { childId, childThread } = await makeChild(e);
+  await rpcMove(e.page, childId, "done", 0, true);
+  await expect(rowOf(e, childThread)).toHaveCount(0, { timeout: TURN_MS });
+  await openFromCard(e, childThread);
+  await expect(rowOf(e, childThread)).toHaveCount(0);
+  await screenshot(e.page, "subchat-open-hidden-from-card", "opened");
+  evidence("subchat-open-hidden-from-card", { childId, opened: true, sidebarRows: 0 });
+});
+
+test("subchat-open-panel-survives-done", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { childId, childThread } = await makeChild(e);
+  await rowOf(e, childThread).click({ timeout: UI_MS });
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${childThread}"]`);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await rpcMove(e.page, childId, "done", 0, true);
+  await expect(rowOf(e, childThread)).toHaveCount(0, { timeout: TURN_MS });
+  await sleep(500);
+  await expect(panel.getByTestId("composer-input")).toBeVisible();
+  evidence("subchat-open-panel-survives-done", { childId, panelKept: true });
+});
+
+test("subchat-tree-keys", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { chat, childThread } = await makeChild(e);
+  const parent = rowOf(e, chat.id);
+  const child = rowOf(e, childThread);
+  await expect(child).toBeVisible({ timeout: TURN_MS });
+  // One tab stop per tree (roving tabindex).
+  await expect(treeWith(e, chat.id).locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
+  await parent.focus();
+  await e.page.keyboard.press("ArrowRight");
+  await e.page.keyboard.press("ArrowDown");
+  await expect(child).toBeFocused();
+  await expect(child).toHaveAttribute("tabindex", "0");
+  await e.page.keyboard.press("ArrowLeft");
+  await expect(parent).toBeFocused();
+  await e.page.keyboard.press("ArrowLeft");
+  await expect(parent).toHaveAttribute("aria-expanded", "false");
+  await expect(child).toBeHidden();
+  // The fold is the owner's choice now: it outlasts a reload, though the child still runs.
+  await e.page.reload();
+  await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "false", { timeout: UI_MS });
+  evidence("subchat-tree-keys", { rightDownFocusesChild: true, leftCollapses: true, survivesReload: true });
+});
+
+test("subchat-pinned-parent", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { chat, childThread } = await makeChild(e);
+  const other = await createThread(e.page, e.projectId, "other chat");
+  const tree = treeWith(e, chat.id);
+  await expect(tree.locator(rowSel(other.id))).toHaveCount(1, { timeout: UI_MS });
+  await openRowMenu(e, chat.id);
+  await e.page.getByTestId("thread-menu-pin").click();
+  await expect.poll(() => treeOrder(tree), { timeout: UI_MS }).toEqual([chat.id, childThread, other.id]);
+  await expect(tree.locator('[data-testid="thread-row"][data-pinned="true"]').first()).toHaveAttribute(
+    "data-thread-id",
+    chat.id,
+  );
+  await expect(rowOf(e, childThread)).toHaveAttribute("aria-level", "2");
+  const pinned = await rawRpc(e.page, "SetThreadPinned", { threadId: childThread, pinned: true });
+  expect(pinned.ok, "SetThreadPinned").toBe(true);
+  await sleep(500);
+  await expect(rowOf(e, childThread)).toHaveAttribute("data-pinned", "false");
+  expect(readDb<{ p: string | null }>(e, "SELECT pinned_at AS p FROM threads WHERE id = ?", childThread)[0]?.p).toBeNull();
+  expect(await treeOrder(tree)).toEqual([chat.id, childThread, other.id]);
+  await screenshot(e.page, "subchat-pinned-parent", "pinned");
+  evidence("subchat-pinned-parent", { parentFirst: true, childUnder: true, childPinned: false });
+});
+
+test("subchat-child-menu", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { chat, childId, childThread } = await makeChild(e);
+  const child = rowOf(e, childThread);
+  await expect(child).toBeVisible({ timeout: TURN_MS });
+  // In progress: the server would refuse a delete, so there is no menu at all.
+  await child.click({ button: "right" });
+  await sleep(300);
+  await expect(menuOf(e, childThread)).toHaveCount(0);
+  await expect(e.page.getByTestId("thread-menu-delete")).toHaveCount(0);
+  await expect(e.page.locator('[role="menu"]')).toHaveCount(0);
+  // Back to To do (its turn interrupted): Delete, and only Delete.
+  await rpcMove(e.page, childId, "todo", 0, true);
+  await waitTurnEnd(e.dataDir, childThread, undefined, TURN_MS);
+  await expect(menuOf(e, childThread)).toHaveCount(1, { timeout: TURN_MS });
+  await expect(child).toHaveAttribute("data-status", "idle", { timeout: TURN_MS });
+  await expandParent(e, chat.id);
+  await child.click({ button: "right" });
+  await expect(e.page.getByTestId("thread-menu-delete")).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("thread-menu-pin")).toHaveCount(0);
+  await expect(e.page.getByTestId("thread-menu-rename")).toHaveCount(0);
+  await screenshot(e.page, "subchat-child-menu", "menu");
+  await e.page.getByTestId("thread-menu-delete").click();
+  await expect(e.page.getByTestId("thread-delete-dialog")).toBeVisible({ timeout: UI_MS });
+  await e.page.getByTestId("thread-delete-dialog-confirm").click();
+  await expect(child).toHaveCount(0, { timeout: TURN_MS });
+  const after = (await cardDetail(e.page, childId)).card;
+  expect(after.column).toBe("todo");
+  expect(after.threadId).toBeNull();
+  evidence("subchat-child-menu", { childId, activeMenu: false, todoItems: ["delete"], deleted: true, cardKept: true });
+});
+
+test("subchat-delete-parent-ui", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setup();
+  const { chat, childId, childThread } = await makeChild(e);
+  await expect(rowOf(e, childThread)).toHaveCount(1, { timeout: TURN_MS });
+  await openRowMenu(e, chat.id);
+  await e.page.getByTestId("thread-menu-delete").click();
+  const dialog = e.page.getByTestId("thread-delete-dialog");
+  await expect(dialog).toContainText("Its card chats leave the sidebar; open them from their cards.", { timeout: UI_MS });
+  await e.page.getByTestId("thread-delete-dialog-confirm").click();
+  await expect(rowOf(e, chat.id)).toHaveCount(0, { timeout: TURN_MS });
+  await expect(rowOf(e, childThread)).toHaveCount(0, { timeout: TURN_MS });
+  await openFromCard(e, childThread);
+  evidence("subchat-delete-parent-ui", { childId, rowsGone: true, openedFromCard: true });
 });

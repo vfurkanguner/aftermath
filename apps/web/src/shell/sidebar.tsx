@@ -16,7 +16,15 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
-import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { deleteThread, rename, setPinned, useSidebarError, useWorkspace } from "@/data/store";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
@@ -46,7 +54,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { RunLamp, threadLampState } from "@/components/run-lamp";
+import { RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
+import {
+  buildSidebarTree,
+  CHILD_LAMP,
+  CHILD_STATUS_LABEL,
+  childDeletable,
+  childStatus,
+  defaultExpanded,
+  type SidebarNode,
+  type TreeKey,
+  treeKeyAction,
+  type VisibleItem,
+} from "./sidebar-tree";
+import { setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { useToasts } from "@/board/toast-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
@@ -107,48 +128,113 @@ const DELETE_REFUSED: Record<"busy" | "card", string> = {
 };
 
 /** The delete confirmation's text: what goes with the chat, and what stays. */
-const deleteText = (thread: Thread): string =>
+const deleteText = (thread: Thread, hasChildren: boolean): string =>
   `Its messages, attachments and usage history are deleted with it${
     thread.queue === undefined ? "" : `, and its ${thread.queue.length} queued message(s) are never sent`
   }. This cannot be undone.${
     thread.worktree === undefined ? "" : ` Its worktree (${thread.worktree.branch}) stays on disk.`
-  }`;
+  }${hasChildren ? " Its card chats leave the sidebar; open them from their cards." : ""}`;
+
+/**
+ * A sidebar chat's delete confirmation, shared by root and child rows. A refusal (a running turn,
+ * an active card) shows in the dialog; it clears each time the dialog opens again.
+ */
+function DeleteThreadDialog({
+  thread,
+  open,
+  onClose,
+  hasChildren = false,
+}: {
+  thread: Thread;
+  open: boolean;
+  onClose: () => void;
+  hasChildren?: boolean;
+}) {
+  const [deleting, setDeleting] = useState(false);
+  const [refused, setRefused] = useState<"busy" | "card" | null>(null);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open) setRefused(null);
+  }
+  const confirmDelete = async () => {
+    setDeleting(true);
+    const result = await deleteThread(thread.id).finally(() => setDeleting(false));
+    if (result === "ok") {
+      onClose();
+      // Its terminals (column tabs, dock panels and PTYs the server still holds) end with it.
+      await closeChatTerminals(thread.id).catch(() => undefined);
+      closeThreadPanels(thread.id);
+    } else if (result === "error") {
+      onClose();
+    } else {
+      setRefused(result);
+    }
+  };
+  return (
+    <ConfirmDialog
+      open={open}
+      title={`Delete “${thread.card?.title ?? thread.title}”?`}
+      description={deleteText(thread, hasChildren)}
+      confirmLabel="Delete chat"
+      danger
+      busy={deleting}
+      testId="thread-delete-dialog"
+      onConfirm={() => void confirmDelete()}
+      onCancel={onClose}
+    >
+      {refused === null ? null : (
+        <div data-testid="thread-delete-refused" className="text-sm text-danger">
+          {DELETE_REFUSED[refused]}
+        </div>
+      )}
+    </ConfirmDialog>
+  );
+}
+
+/** What the tree hands each of its rows: the roving tab stop and the arrow keys. */
+interface TreeItemProps {
+  readonly tabIndex: 0 | -1;
+  readonly onKeyDown: (e: KeyboardEvent<HTMLElement>) => void;
+  readonly onFocus: () => void;
+}
+
+/** A root row's children, when it has any. */
+interface ParentProps {
+  readonly childCount: number;
+  readonly expanded: boolean;
+  /** The `role="group"` element holding the children. */
+  readonly groupId: string;
+  /** Shown beside the count while collapsed: a child that runs or waits for approval. */
+  readonly collapsedLamp: RunLampState | null;
+}
+
+/** The focus ring shared by tree rows: inset, so the list's clipping edge never cuts it. */
+const ROW_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset";
 
 function ThreadRow({
   thread,
   active,
   open,
+  tree,
+  parent,
 }: {
   thread: Thread;
   /** The thread of the single active panel. */
   active: boolean;
   /** Open in some panel. */
   open: boolean;
+  tree: TreeItemProps;
+  parent?: ParentProps;
 }) {
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [refused, setRefused] = useState<"busy" | "card" | null>(null);
   /** Set by the menu's Rename: the menu must not take focus back from the input it opens. */
   const renaming = useRef(false);
   const pending = useRef(false);
   const pinned = thread.pinnedAt !== undefined;
-  const confirmDelete = async () => {
-    setDeleting(true);
-    const result = await deleteThread(thread.id).finally(() => setDeleting(false));
-    if (result === "ok") {
-      setConfirming(false);
-      // Its terminals (column tabs, dock panels and PTYs the server still holds) end with it.
-      await closeChatTerminals(thread.id).catch(() => undefined);
-      closeThreadPanels(thread.id);
-    } else if (result === "error") {
-      setConfirming(false);
-    } else {
-      setRefused(result);
-    }
-  };
   const stop = () => {
     setEditing(false);
     setInvalid(false);
@@ -195,12 +281,23 @@ function ThreadRow({
       data-pinned={pinned ? "true" : "false"}
       aria-current={active ? "true" : undefined}
       data-open={open ? "true" : "false"}
+      role="treeitem"
+      aria-level={1}
+      aria-expanded={parent === undefined ? undefined : parent.expanded}
+      // The children's group is a sibling in the DOM (a button cannot hold it): owned here.
+      aria-owns={parent?.groupId}
+      tabIndex={tree.tabIndex}
+      onKeyDown={tree.onKeyDown}
+      onFocus={tree.onFocus}
       onClick={(e) =>
         openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
         "flex h-9 w-full items-center gap-2 truncate rounded-md pr-8 pl-2 text-left text-sm text-text hover:bg-surface",
+        ROW_FOCUS,
+        // Room for the caret on the left and the count before the menu slot.
+        parent !== undefined && "pr-14 pl-6",
         active ? "bg-surface" : open && "bg-surface/50",
         menuOpen && "bg-surface",
       )}
@@ -223,6 +320,45 @@ function ThreadRow({
       ) : null}
       <span className="truncate">{thread.title}</span>
     </button>
+      {parent === undefined ? null : (
+        <>
+          {/* Out of the tab order: the arrow keys open and close from the row itself. */}
+          <button
+            type="button"
+            data-testid="thread-caret"
+            data-thread-id={thread.id}
+            tabIndex={-1}
+            aria-label={parent.expanded ? "Hide card chats" : "Show card chats"}
+            aria-controls={parent.groupId}
+            onClick={() => setExpandedChoice(thread.id, !parent.expanded)}
+            className="absolute top-1/2 left-0.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:text-text"
+          >
+            <ChevronRightIcon
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 transition-transform duration-(--motion-fast) ease-(--motion-easing)",
+                parent.expanded && "rotate-90",
+              )}
+            />
+          </button>
+          {/* Left of the pin and menu slot, so pinning or hovering never moves it. */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 right-8 flex -translate-y-1/2 items-center gap-1.5 text-[11px] text-text-muted tabular-nums"
+          >
+            {parent.collapsedLamp === null ? null : (
+              <RunLamp
+                state={parent.collapsedLamp}
+                data-child-running="true"
+                data-testid="thread-child-running"
+              />
+            )}
+            <span data-testid="thread-child-count" data-thread-id={thread.id}>
+              {parent.childCount}
+            </span>
+          </span>
+        </>
+      )}
       {/* A pinned chat shows its pin at rest; hovering the row (or the open menu) swaps in the menu. */}
       {pinned ? (
         <PinIcon
@@ -278,33 +414,228 @@ function ThreadRow({
           <DropdownMenuItem
             data-testid="thread-menu-delete"
             variant="destructive"
-            onSelect={() => {
-              setRefused(null);
-              setConfirming(true);
-            }}
+            onSelect={() => setConfirming(true)}
           >
             <Trash2Icon />
             Delete
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <ConfirmDialog
+      <DeleteThreadDialog
+        thread={thread}
         open={confirming}
-        title={`Delete “${thread.title}”?`}
-        description={deleteText(thread)}
-        confirmLabel="Delete chat"
-        danger
-        busy={deleting}
-        testId="thread-delete-dialog"
-        onConfirm={() => void confirmDelete()}
-        onCancel={() => setConfirming(false)}
-      >
-        {refused === null ? null : (
-          <div data-testid="thread-delete-refused" className="text-sm text-danger">
-            {DELETE_REFUSED[refused]}
-          </div>
+        onClose={() => setConfirming(false)}
+        hasChildren={parent !== undefined}
+      />
+    </div>
+  );
+}
+
+/**
+ * A card's chat under the chat that made it: indented, smaller and muted, led by the card's
+ * status dot. No Pin and no Rename; Delete only while the board would accept it (Backlog, To do,
+ * Done), so the menu never offers what the server refuses with `ThreadOnActiveCard`.
+ */
+function ChildRow({
+  thread,
+  active,
+  open,
+  tree,
+}: {
+  thread: Thread;
+  active: boolean;
+  open: boolean;
+  tree: TreeItemProps;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const status = childStatus(thread);
+  const deletable = childDeletable(thread);
+  const title = thread.card?.title ?? thread.title;
+  return (
+    <div className="group/thread relative mt-0.5 ml-7 w-[calc(100%-1.75rem)]">
+      <button
+        type="button"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (deletable) setMenuOpen(true);
+        }}
+        data-testid="thread-row"
+        data-thread-id={thread.id}
+        data-parent-id={thread.parentThreadId ?? undefined}
+        data-child-status={status}
+        data-status={thread.status}
+        data-pinned="false"
+        aria-current={active ? "true" : undefined}
+        data-open={open ? "true" : "false"}
+        role="treeitem"
+        aria-level={2}
+        title={CHILD_STATUS_LABEL[status]}
+        tabIndex={tree.tabIndex}
+        onKeyDown={tree.onKeyDown}
+        onFocus={tree.onFocus}
+        onClick={(e) =>
+          openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
+        }
+        className={cn(
+          "flex h-8 w-full items-center gap-2 truncate rounded-md pl-2 text-left text-[13px] text-text-muted hover:bg-surface hover:text-text",
+          ROW_FOCUS,
+          deletable ? "pr-8" : "pr-2",
+          active ? "bg-surface text-text" : open && "bg-surface/50",
+          menuOpen && "bg-surface text-text",
         )}
-      </ConfirmDialog>
+      >
+        {/* A fixed slot: a waiting child draws no dot, and its title still lines up. */}
+        <span className="flex w-1.5 shrink-0 justify-center">
+          <RunLamp state={CHILD_LAMP[status]} label={CHILD_STATUS_LABEL[status]} />
+        </span>
+        <span className="truncate">{title}</span>
+      </button>
+      {deletable ? (
+        <>
+          {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
+          <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                data-testid="thread-menu"
+                data-thread-id={thread.id}
+                variant="ghost"
+                size="icon"
+                aria-label={`Chat options for ${title}`}
+                className={cn(
+                  "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
+                  menuOpen && "opacity-100",
+                )}
+              >
+                <EllipsisIcon className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="right">
+              <DropdownMenuItem
+                data-testid="thread-menu-delete"
+                variant="destructive"
+                onSelect={() => setConfirming(true)}
+              >
+                <Trash2Icon />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DeleteThreadDialog thread={thread} open={confirming} onClose={() => setConfirming(false)} />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+const TREE_KEYS: ReadonlySet<string> = new Set<TreeKey>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
+
+/**
+ * One project's chats as a WAI-ARIA tree: roots in the workspace's order (pinned first), each
+ * card chat under the chat that made it. One row is the tab stop (the last focused, else the
+ * active chat, else the first); the arrow keys move and fold as `treeKeyAction` says. A parent
+ * follows the owner's last choice, else opens while a child runs or waits for approval.
+ */
+function ThreadTree({
+  label,
+  threads,
+  activeThreadId,
+  openThreadIds,
+}: {
+  label: string;
+  threads: ReadonlyArray<Thread>;
+  activeThreadId: string | null | undefined;
+  openThreadIds: ReadonlySet<string>;
+}) {
+  const nodes = useMemo(() => buildSidebarTree(threads), [threads]);
+  const choices = useExpandedChoices();
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const expandedOf = (node: SidebarNode): boolean =>
+    node.children.length > 0 && (choices[node.thread.id] ?? defaultExpanded(node.children));
+  const items: VisibleItem[] = [];
+  for (const node of nodes) {
+    const expanded = expandedOf(node);
+    items.push({ id: node.thread.id, parentId: null, expandable: node.children.length > 0, expanded });
+    if (expanded) {
+      for (const child of node.children) {
+        items.push({ id: child.id, parentId: node.thread.id, expandable: false, expanded: false });
+      }
+    }
+  }
+  const shown = (id: string | null | undefined): id is string =>
+    id != null && items.some((item) => item.id === id);
+  const tabStop = shown(focusId) ? focusId : shown(activeThreadId) ? activeThreadId : items[0]?.id;
+  const treeItem = (id: string): TreeItemProps => ({
+    tabIndex: id === tabStop ? 0 : -1,
+    onFocus: () => setFocusId(id),
+    onKeyDown: (e) => {
+      if (!TREE_KEYS.has(e.key) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      const action = treeKeyAction(items, id, e.key as TreeKey);
+      if (action === null) return;
+      if ("toggle" in action) {
+        setExpandedChoice(action.toggle, action.expanded);
+        return;
+      }
+      setFocusId(action.focus);
+      ref.current
+        ?.querySelector<HTMLElement>(`[role="treeitem"][data-thread-id="${CSS.escape(action.focus)}"]`)
+        ?.focus();
+    },
+  });
+  return (
+    <div ref={ref} role="tree" aria-label={label} data-testid="thread-tree" className="flex flex-col gap-0.5">
+      {nodes.map((node) => {
+        const { thread, children } = node;
+        const expanded = expandedOf(node);
+        const groupId = `thread-children-${thread.id}`;
+        const statuses = children.map(childStatus);
+        const collapsedLamp: RunLampState | null = expanded
+          ? null
+          : statuses.includes("needs-approval")
+            ? "needs-you"
+            : statuses.some((s) => CHILD_LAMP[s] === "running")
+              ? "running"
+              : null;
+        return (
+          <div key={thread.id} className="flex flex-col">
+            <ThreadRow
+              thread={thread}
+              active={activeThreadId === thread.id}
+              open={openThreadIds.has(thread.id)}
+              tree={treeItem(thread.id)}
+              {...(children.length === 0
+                ? {}
+                : { parent: { childCount: children.length, expanded, groupId, collapsedLamp } })}
+            />
+            {children.length === 0 ? null : (
+              // Folded like the project list: a grid-rows transition (instant under reduced motion).
+              <div
+                id={groupId}
+                role="group"
+                inert={!expanded}
+                className={cn(
+                  "grid transition-[grid-template-rows] duration-(--motion-base) ease-(--motion-easing)",
+                  expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+                )}
+              >
+                <div className="flex min-h-0 flex-col overflow-hidden">
+                  {children.map((child) => (
+                    <ChildRow
+                      key={child.id}
+                      thread={child}
+                      active={activeThreadId === child.id}
+                      open={openThreadIds.has(child.id)}
+                      tree={treeItem(child.id)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -538,15 +869,13 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
                     )}
                   >
-                    <div className="flex min-h-0 flex-col gap-0.5 overflow-hidden pb-1">
-                      {threads.map((t) => (
-                        <ThreadRow
-                          key={t.id}
-                          thread={t}
-                          active={dock.activeThreadId === t.id}
-                          open={dock.openThreadIds.has(t.id)}
-                        />
-                      ))}
+                    <div className="flex min-h-0 flex-col overflow-hidden pb-1">
+                      <ThreadTree
+                        label={project.name}
+                        threads={threads}
+                        activeThreadId={dock.activeThreadId}
+                        openThreadIds={dock.openThreadIds}
+                      />
                     </div>
                   </div>
                 </div>
