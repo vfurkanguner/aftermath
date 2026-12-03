@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "/tmp/aftermath-e2e-{{promptLast}}.txt", "content": "temp\n" },
+      "output": "Wrote /tmp/aftermath-e2e-{{promptLast}}.txt",
+      "apply": [{ "op": "write", "path": "/tmp/aftermath-e2e-{{promptLast}}.txt", "text": "temp\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": { "file_path": "../../../src/app.ts" },
+      "output": "export const a = 1;",
+      "blockedPath": "../../../src/app.ts"
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}

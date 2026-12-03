@@ -256,6 +256,34 @@ const fillToolInput = (text: string, prompt: string, saved: ReadonlyMap<string, 
       return typeof value === "string" || typeof value === "number" ? String(value) : "";
     });
 
+/** Every string inside a JSON value, filled with `fillToolInput`. */
+const fillJson = (value: unknown, prompt: string, saved: ReadonlyMap<string, unknown>): unknown => {
+  if (typeof value === "string") return fillToolInput(value, prompt, saved);
+  if (Array.isArray(value)) return value.map((v) => fillJson(v, prompt, saved));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillJson(v, prompt, saved)]));
+  }
+  return value;
+};
+
+/** A `tool` step with its placeholders filled: `input`, `output`, `blockedPath` and the `apply` paths. */
+const fillToolStep = (step: StepTool, prompt: string, saved: ReadonlyMap<string, unknown>): StepTool => {
+  const fill = (text: string) => fillToolInput(text, prompt, saved);
+  return {
+    ...step,
+    input: fillJson(step.input, prompt, saved) as StepTool["input"],
+    output: fill(step.output),
+    ...(step.blockedPath === undefined ? {} : { blockedPath: fill(step.blockedPath) }),
+    ...(step.apply === undefined
+      ? {}
+      : {
+          apply: step.apply.map((op): FileOp =>
+            op.op === "rename" ? { ...op, from: fill(op.from), to: fill(op.to) } : { ...op, path: fill(op.path) },
+          ),
+        }),
+  };
+};
+
 /** `imageTo`: a relative path inside the turn's cwd (never above it). */
 const writeImage = (cwd: string, rel: string, base64: string): Effect.Effect<void> =>
   Effect.promise(async () => {
@@ -545,14 +573,20 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         );
       case "tool": {
         const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const tool = fillToolStep(step, vars.prompt ?? "", saved);
         const call: AgentEvent = {
           type: "tool-call",
           toolCallId,
-          name: step.name,
-          input: step.input,
+          name: tool.name,
+          input: tool.input,
         };
         const result = ctx
-          .approve({ toolCallId, toolName: step.name, input: step.input })
+          .approve({
+            toolCallId,
+            toolName: tool.name,
+            input: tool.input,
+            ...(tool.blockedPath === undefined ? {} : { blockedPath: tool.blockedPath }),
+          })
           .pipe(
             Effect.flatMap((decision) =>
               decision !== "allow"
@@ -563,20 +597,20 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
                     isError: true,
                   })
                 : Effect.map(
-                    step.apply === undefined ? Effect.succeed(null) : applyOps(ctx, step, step.apply),
+                    tool.apply === undefined ? Effect.succeed(null) : applyOps(ctx, tool, tool.apply),
                     (failure): AgentEvent =>
                       failure !== null
                         ? { type: "turn-failed", message: failure }
                         : {
                             type: "tool-result",
                             toolCallId,
-                            output: step.output,
-                            isError: step.isError ?? false,
+                            output: tool.output,
+                            isError: tool.isError ?? false,
                           },
                   ),
             ),
           );
-        if (step.raceApproval !== true) return Stream.concat(Stream.make(call), Stream.fromEffect(result));
+        if (tool.raceApproval !== true) return Stream.concat(Stream.make(call), Stream.fromEffect(result));
         // The ask starts (and runs until it suspends) before the call is handed to the engine.
         return Stream.unwrap(
           Effect.map(Effect.forkChild(result, { startImmediately: true }), (asked) =>
