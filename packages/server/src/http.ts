@@ -91,6 +91,8 @@ export interface StartServerOptions {
   readonly testSearchDelayMs?: number | undefined;
   /** E2E only: replaces the test run timeout (see `ServerConfig.testSuiteTimeoutMs`). */
   readonly testSuiteTimeoutMs?: number | undefined;
+  /** E2E only: "Run the pipeline automatically"'s default (see `ServerConfig.testPipelineDefault`). */
+  readonly testPipelineDefault?: boolean | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -410,7 +412,11 @@ export const startServer = (
       // The agent card tools (`aftermath-board`) register with the chat service over both.
       agentToolsLayer.pipe(
         Layer.provideMerge(boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs })),
-        Layer.provideMerge(kanbanEngineLayer({ suiteTimeoutMs: opts.testSuiteTimeoutMs, dataDir: opts.dataDir })),
+        Layer.provideMerge(kanbanEngineLayer({
+          suiteTimeoutMs: opts.testSuiteTimeoutMs,
+          dataDir: opts.dataDir,
+          pipelineDefault: opts.testPipelineDefault,
+        })),
         Layer.provideMerge(testReportCapsLayer(join(opts.dataDir, TEST_REPORTS_DIR), join(opts.dataDir, REMOTE_TEST_REPORT_COPY_DIR))),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),

@@ -1,0 +1,15 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "changes",
+        "summary": "One thing to fix.",
+        "findings": "[{\"file\":\"src/app.ts\",\"line\":1,\"severity\":\"major\",\"text\":\"FINDING-ALPHA: a is never read\"}]"
+      }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}

@@ -9,6 +9,13 @@ import {
   AGENT_RUN_DEPTH_MIN,
   AGENTS_MANAGE_CARDS_DEFAULT,
   AGENT_DONE_REFUSED_COPY,
+  AUTO_PIPELINE_DEFAULT,
+  BOARD_AUTO_PIPELINE_KEY,
+  REVIEW_DISALLOWED_TOOLS,
+  REVIEW_THREAD_TITLE_PREFIX,
+  type ReviewReport,
+  TITLE_MAX,
+  type TurnToolResult,
   ASK_OWNER_TO_CONTINUE_COPY,
   type AgentStart,
   UNDONE_BY_OWNER_COPY,
@@ -84,16 +91,20 @@ import {
   safeProjectFolder,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
-import { continuePrompt, firstPrompt, setupPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
+import { reviewDecision, type WorktreeFingerprint } from "./pipeline.js";
+import { continuePrompt, firstPrompt, reviewPrompt, setupPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
+import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
- * move into In Progress (after its server-side undo window), a move into Test (e2e) (a `test`
- * run, same window), the owner's Resume, the owner's own chat reply, or a queue promotion of a
- * run requested in THIS process. A test outcome never starts one. Boot interrupts
+ * action or a pipeline step: a move into In Progress (after its server-side undo window), a move
+ * into Test (e2e) (a `test` run, same window), a card entering Review (a `review` run on its own
+ * fresh thread, same window, while "Run the pipeline automatically" is on and the card has run
+ * before), the owner's Resume (Retry review in Review), the owner's own chat reply, or a queue
+ * promotion of a run requested in THIS process. A test outcome never starts one. Boot interrupts
  * every unfinished run (`recoverCardRuns`) and this engine starts with no live run, so nothing
  * a previous process requested can ever start.
  *
@@ -194,6 +205,22 @@ export interface KanbanEngineOptions {
   readonly suiteTimeoutMs?: number | undefined;
   /** The data dir: kept test reports (`test-reports/<runId>`) and the suite pid record. */
   readonly dataDir?: string | undefined;
+  /**
+   * "Run the pipeline automatically" while the setting is unset (E2E only:
+   * `ServerConfig.testPipelineDefault`); absent: `AUTO_PIPELINE_DEFAULT`.
+   */
+  readonly pipelineDefault?: boolean | undefined;
+}
+
+/** A review run's own state (pipeline), set when its start made its thread. */
+export interface LiveReview {
+  /** The commit the card's branch was made from: the review diffs against it. */
+  readonly baseSha: string;
+  readonly worktreePath: string;
+  /** The verdict its turn submitted (`board_submit_review`); null until then. */
+  report: ReviewReport | null;
+  /** Task 4: the worktree as the review found it; null until recorded. */
+  guard: WorktreeFingerprint | null;
 }
 
 /** Under the data dir: one folder per test run with its kept report and screenshots. */
@@ -221,6 +248,12 @@ export interface LiveRun {
   phase: "window" | "queued" | "starting" | "running" | "suite";
   /** A `test` run past its claim: what its suite runs. */
   test: TestSetup | null;
+  /**
+   * A `review` run past the making of its thread; null before (and for every other kind). Its
+   * `threadId` is the card's own thread until then (so it waits for the implementer's turn, a
+   * self-move's tail included), then its fresh review thread.
+   */
+  review: LiveReview | null;
   reserved: boolean;
   readonly startsAtMs: number | null;
   readonly requestedAt: string;
@@ -369,11 +402,17 @@ export interface KanbanEngineShape {
   /** Review M1: true once an agent move from inside `turnId` ended that turn's own run. */
   readonly selfMoveEnded: (turnId: string) => boolean;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
-  readonly agentSettings: () => { readonly agentsManageCards: boolean; readonly agentRunDepth: number };
+  readonly agentSettings: () => {
+    readonly agentsManageCards: boolean;
+    readonly agentRunDepth: number;
+    /** "Run the pipeline automatically". */
+    readonly autoPipeline: boolean;
+  };
   /** Out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX` fails `CardInvalid("agent-run-depth")`. */
   readonly setAgentSettings: (p: {
     readonly agentsManageCards?: boolean;
     readonly agentRunDepth?: number;
+    readonly autoPipeline?: boolean;
   }) => Effect.Effect<void, CardInvalid>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
@@ -475,8 +514,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       yield* Settings.get(BOARD_AGENTS_MANAGE_CARDS_KEY).pipe(withDb),
       AGENTS_MANAGE_CARDS_DEFAULT,
     );
+    let autoPipeline = parseFlag(
+      yield* Settings.get(BOARD_AUTO_PIPELINE_KEY).pipe(withDb),
+      opts.pipelineDefault ?? AUTO_PIPELINE_DEFAULT,
+    );
 
     const runs = new Map<string, LiveRun>();
+    /** A live review run's own thread → that run (set once its start made the thread). */
+    const reviewThreads = new Map<string, string>();
     const turnIndex = new Map<string, string>();
     /**
      * A card run's turn → its run's depth, kept until the turn ends (also after an agent move
@@ -600,6 +645,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         agentWindows.delete(run.id);
         if (runs.get(run.id) === run) runs.delete(run.id);
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
+        if (run.threadId !== null && reviewThreads.get(run.threadId) === run.id) reviewThreads.delete(run.threadId);
         if (run.phase !== "suite") releaseTest(run);
         return window === undefined
           ? Effect.void
@@ -943,6 +989,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           const card = yield* Cards.get(run.cardId).pipe(withDb);
           if (Option.isNone(card)) return "gone" as const;
+          if (run.kind === "review" && run.review === null) return yield* Effect.fail(GENERIC_START_FAILURE);
           const lastStarted = yield* CardRuns.latestStarted(run.cardId).pipe(withDb);
           // Resume of a card whose suite failed: the failure report is the prompt.
           const failedReport =
@@ -950,9 +997,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               ? yield* CardRuns.latestTestReport(run.cardId).pipe(withDb)
               : Option.none();
           // Never told the task (no started run, or only a reply on a never-told thread): the
-          // task itself, not an "edited" notice.
+          // task itself, not an "edited" notice. A review gets the card and the diff to read.
           const text =
-            run.kind === "test"
+            run.kind === "review" && run.review !== null
+              ? reviewPrompt(card.value, run.review.baseSha)
+              : run.kind === "test"
               ? testPrompt(card.value)
               : run.kind === "setup"
                 ? setupPrompt(card.value)
@@ -963,7 +1012,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     : continuePrompt(card.value, lastStarted.value);
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
           const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
-          const images = (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
+          // A review's thread is not the implementer's: the card's unsent images stay unsent.
+          const images =
+            run.kind === "review" ? [] : (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
           // The claim: only a run still pending or queued becomes running. The snapshots are
           // what this run actually sends, so the next continue compares against them.
           const claimed = yield* CardRuns.setState(run.id, ["pending", "queued"], "running", {
@@ -1235,6 +1286,58 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           run.test = yield* testSetup(run, worktree.path);
           if (run.test === null) return yield* Effect.fail(SET_UP_E2E_COPY);
         }
+        if (run.kind === "review" && run.review !== null && run.threadId !== null) {
+          // Requeued after its thread was made: the same thread, never a second one.
+          const outcome = yield* send(run, run.threadId);
+          yield* changed(run.projectId);
+          if (outcome === "requeue") yield* promote;
+          return;
+        }
+        if (run.kind === "review") {
+          // A fresh thread (never a self-review), on the card's agent, model, mode and account.
+          const thread = yield* chat
+            .createThreadInternal({
+              projectId: card.value.projectId,
+              agent: card.value.agent,
+              model: card.value.model,
+              permissionMode: card.value.permissionMode,
+              title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
+              accountId: card.value.accountId,
+            })
+            .pipe(
+              Effect.mapError((e) =>
+                e._tag === "AccountNotFound" || e._tag === "AccountInvalid" ? ACCOUNT_UNAVAILABLE : MODEL_UNAVAILABLE,
+              ),
+            );
+          // Recorded on the run before its turn: `Worktrees.byThread` then finds the card's
+          // worktree for the review thread (its turn's cwd).
+          const bound = yield* withProject(
+            run.projectId,
+            Effect.gen(function* () {
+              if (!stillStarting(run)) return false;
+              const recorded =
+                (yield* CardRuns.setState(run.id, "pending", "pending", { threadId: thread.id })) ||
+                (yield* CardRuns.setState(run.id, "queued", "queued", { threadId: thread.id }));
+              if (!recorded) return false;
+              run.threadId = thread.id;
+              run.review = { baseSha: worktree.baseSha, worktreePath: worktree.path, report: null, guard: null };
+              reviewThreads.set(thread.id, run.id);
+              return true;
+            }).pipe(withDb),
+          );
+          yield* hub.workspaceChanged;
+          if (!bound) return;
+          yield* CardActivity.add(run.cardId, CardActivity.REVIEW_STARTED_LINE).pipe(
+            withDb,
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review line not recorded`),
+            ),
+          );
+          const outcome = yield* send(run, thread.id);
+          yield* changed(run.projectId);
+          if (outcome === "requeue") yield* promote;
+          return;
+        }
         let threadId = card.value.threadId;
         if (threadId === null) {
           const thread = yield* chat
@@ -1317,10 +1420,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             tests.set(row.projectId, list);
             continue;
           }
-          // An e2e set-up run waits in Test (its card never leaves it); every other agent run in
-          // In Progress. Both go through the agent queue (a set-up is no test: one-per-project
-          // does not apply).
-          if (row.column !== (run.kind === "setup" ? "test" : "in_progress")) continue;
+          // An e2e set-up run waits in Test (its card never leaves it), a review in Review; every
+          // other agent run in In Progress. All go through the agent queue (a set-up is no test:
+          // one-per-project does not apply).
+          if (row.column !== (run.kind === "setup" ? "test" : run.kind === "review" ? "review" : "in_progress")) continue;
           const list = queues.get(row.projectId) ?? [];
           list.push(run);
           queues.set(row.projectId, list);
@@ -1486,6 +1589,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           kind,
           phase,
           test: null,
+          review: null,
           reserved: opts.reserved,
           startsAtMs: opts.startsAtMs,
           requestedAt,
@@ -1528,6 +1632,56 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* forkUndo(run);
         yield* logRun(run.id, "pending");
         return { runId: run.id, queued: false, undoMs: START_UNDO_MS };
+      });
+
+    /**
+     * Pipeline: a card in Review gets a `review` run (called under the project lock, the card
+     * already placed). Null, and nothing starts, while "Run the pipeline automatically" is off or
+     * the card never ran (no thread: nothing to review, Review Focus 3), or a run is live. With
+     * `window`, the same undo window as a move into In progress; Undo only cancels the review (the
+     * card stays in Review). Without (Retry review), admitted at once like `resume`. Its
+     * `threadId` is the card's own thread until its start makes the review thread, so it waits for
+     * the implementer's turn (a self-move's tail included).
+     */
+    const requestReview = (
+      card: CardRow,
+      p: {
+        readonly window: boolean;
+        readonly caller: TurnCaller;
+        readonly starterAccountId: string | undefined;
+        readonly agent?: { readonly depth: number; readonly label: string } | undefined;
+      },
+    ): Effect.Effect<StartInfo | null> =>
+      Effect.gen(function* () {
+        if (!autoPipeline || card.threadId === null || liveRunOf(card.id) !== undefined) return null;
+        const common = {
+          caller: p.caller,
+          starterAccountId: p.starterAccountId,
+          fromColumn: null,
+          fromRank: null,
+          ...(p.agent === undefined ? {} : { agent: p.agent }),
+        };
+        if (p.window) {
+          const reserved = slotFree();
+          const run = yield* insertLive(card, "review", "window", {
+            ...common,
+            reserved,
+            startsAtMs: Date.now() + START_UNDO_MS,
+          });
+          yield* forkUndo(run);
+          yield* logRun(run.id, "pending");
+          return { runId: run.id, queued: !reserved, undoMs: START_UNDO_MS };
+        }
+        const run = yield* insertLive(card, "review", "queued", { ...common, reserved: false, startsAtMs: null });
+        const admitted = slotFree(run) && threadIdle(run.threadId);
+        if (admitted) {
+          run.phase = "starting";
+          yield* logRun(run.id, "starting");
+          yield* forkStart(run);
+        } else {
+          yield* logRun(run.id, "queued");
+        }
+        return { runId: run.id, queued: !admitted, undoMs: 0 };
       });
 
     /** A test intent still waiting (its window, or queued for the suite runner): nothing runs yet. */
@@ -1615,9 +1769,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 agentStart = { depth, label: agent.label };
               }
             }
-            // Out of a column a run belongs to (In progress, or Test (e2e)): its live run ends. A
-            // move on into the other run column then starts that column's own run below.
-            if ((from === "in_progress" || from === "test") && toColumn !== from) {
+            // Pipeline: a move into Review requests its review (an agent's own move included,
+            // decision 8). An agent's review start is labelled like its other starts; the depth
+            // limit is not applied (moving one's own card to Review stays allowed).
+            const reviewAgent =
+              agent === undefined ? undefined : { depth: (turnDepth.get(agent.callerTurnId) ?? 0) + 1, label: agent.label };
+            // Read again once placed: the review run records the card as it is now.
+            const intoReview = () =>
+              getCard(cardId).pipe(
+                Effect.flatMap((placed) =>
+                  requestReview(placed, {
+                    window: true,
+                    caller: startCaller,
+                    starterAccountId: startAccountId,
+                    agent: reviewAgent,
+                  }),
+                ),
+              );
+            // Out of a column a run belongs to (In progress, Review, or Test (e2e)): its live run
+            // ends. A move on into another run column then starts that column's own run below.
+            if ((from === "in_progress" || from === "review" || from === "test") && toColumn !== from) {
               if (live !== undefined) {
                 if (agent !== undefined && live.turnId !== null && live.turnId === agent.callerTurnId) {
                   // The agent moves its own card from inside its run's turn: the run is done (a test
@@ -1656,9 +1827,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* forget(live);
                   if (cancelled) yield* logRun(live.id, "cancelled");
                 }
-              } else if (confirmInterrupt && card.threadId !== null && hub.status(card.threadId) !== "idle") {
+              } else if (
+                from !== "review" &&
+                confirmInterrupt &&
+                card.threadId !== null &&
+                hub.status(card.threadId) !== "idle"
+              ) {
                 // The badge said running / needs approval because of the owner's own turn (no
-                // run): the confirmed "Stop the agent?" stops that turn too.
+                // run): the confirmed "Stop the agent?" stops that turn too. (Out of Review nothing
+                // is stopped that was not a review run: as before the pipeline.)
                 stoppedTurn = yield* chat.interruptTurn(card.threadId, actor);
                 yield* log(`card ${card.id} owner turn stopped`);
               }
@@ -1666,6 +1843,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* placeCard(card, toColumn, toIndex).pipe(withDb);
                 if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
                 unsaved.delete(card.id);
+                if (toColumn === "review") return { start: yield* intoReview(), freed };
                 return { start: null, freed };
               }
               card = yield* getCard(cardId);
@@ -1692,8 +1870,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               yield* logRun(run.id, "pending");
               return { start: { runId: run.id, queued: !reserved, undoMs: START_UNDO_MS }, freed };
             }
+            // Into Review from a column without a run (To do, Done): placed, then its review (a
+            // card that never ran gets none and parks there).
+            if (toColumn === "review" && from !== "review") {
+              yield* placeCard(card, toColumn, toIndex).pipe(withDb);
+              return { start: yield* intoReview(), freed: false };
+            }
             // Within a column, or between two columns that are not In Progress. Within In
-            // Progress this changes the queue order.
+            // Progress (or Review) this changes the queue order.
             yield* placeCard(card, toColumn, toIndex).pipe(withDb);
             return { start: null, freed: false };
           }),
@@ -1786,7 +1970,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           first.projectId,
           Effect.gen(function* () {
             const card = yield* getCard(cardId);
-            if (card.column !== "in_progress" && card.column !== "test") {
+            if (card.column !== "in_progress" && card.column !== "test" && card.column !== "review") {
               return yield* Effect.fail(new CardBusy({ reason: "not-in-progress" }));
             }
             const live = liveRunOf(card.id);
@@ -1796,6 +1980,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   reason: live.phase === "running" || live.phase === "suite" ? "running" : live.phase === "queued" ? "queued" : "starting",
                 }),
               );
+            }
+            if (card.column === "review") {
+              // Pipeline "Retry review": only after a review that errored, was stopped, or ran out
+              // of rounds. No undo window (the owner pressed a button); a new review thread.
+              if (card.attention !== "review-error" && card.attention !== "interrupted" && card.attention !== "rounds-exhausted") {
+                return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
+              }
+              const review = yield* requestReview(card, { window: false, caller, starterAccountId });
+              if (review === null) return yield* Effect.fail(new CardBusy({ reason: "not-in-progress" }));
+              return review;
             }
             // A Test card with no live run may always run its tests again (after "Set up e2e for
             // this project", say, it has no attention and nothing else would start them).
@@ -1942,6 +2136,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* Settings.set(BOARD_AGENTS_MANAGE_CARDS_KEY, String(p.agentsManageCards)).pipe(withDb);
           agentsManageCards = p.agentsManageCards;
         }
+        // Turning it off cancels nothing already requested; only new requests are affected.
+        if (p.autoPipeline !== undefined) {
+          yield* Settings.set(BOARD_AUTO_PIPELINE_KEY, String(p.autoPipeline)).pipe(withDb);
+          autoPipeline = p.autoPipeline;
+        }
       });
 
     const setMaxRunning: KanbanEngineShape["setMaxRunning"] = (n) =>
@@ -1966,6 +2165,30 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * starting, that run is requeued and runs right after the owner's turn; the owner's turn is
      * not tracked as a run then (the card already has one).
      */
+    /**
+     * The owner's reply on a card in Review ends its live run (a review), under the project lock,
+     * by the move-out rules: a running turn is stopped (its slot held until the turn really ends),
+     * a waiting or starting one cancelled. The reply itself is the owner's confirmation.
+     */
+    const endReviewForOwner = (live: LiveRun) =>
+      Effect.gen(function* () {
+        if (live.phase === "running") {
+          const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
+          if (live.turnId !== null) stopping.set(live.turnId, live.projectId);
+          yield* forget(live);
+          if (stopped) yield* logRun(live.id, "stopped");
+          if (live.threadId !== null) yield* chat.interruptTurn(live.threadId);
+          return;
+        }
+        const fiber = live.phase === "window" ? undoFibers.get(live.id) : undefined;
+        if (fiber !== undefined) yield* Fiber.interrupt(fiber);
+        const cancelled = yield* CardRuns.setState(live.id, ["pending", "queued"], "cancelled", { endedAt: now() }).pipe(
+          withDb,
+        );
+        yield* forget(live);
+        if (cancelled) yield* logRun(live.id, "cancelled");
+      });
+
     const ownerTurnStarted = (threadId: string, turnId: string) =>
       Effect.gen(function* () {
         const found = yield* Cards.byThread(threadId).pipe(withDb);
@@ -1979,6 +2202,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const live = liveRunOf(card.value.id);
             const inReview = card.value.column === "review";
             if (!inReview && !(card.value.column === "in_progress" && live === undefined)) return;
+            // Decision 9: the owner's reply wins over the card's review, waiting or running.
+            if (inReview && live !== undefined) yield* endReviewForOwner(live);
             // The reply carries no card text: its snapshot is what the agent was last told, so
             // the next continue still sends any edit made since (never-told: everything).
             const last = yield* CardRuns.latestStarted(card.value.id).pipe(withDb);
@@ -2068,11 +2293,63 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
       });
 
+    /**
+     * A `review` turn's end (pipeline), decided by `reviewDecision`. A verdict: `completed`, the
+     * card stays in Review with no attention (Task 5 adds the moves). An error (failed, no verdict):
+     * `failed` with the message, `review-error`. Stopped: `interrupted`. The card is touched only
+     * while it is still in Review (and, for a background retry, has no newer live run).
+     */
+    const reviewEndSteps = (
+      run: LiveRun,
+      activity: TurnEnded,
+      retry: boolean,
+      current: Option.Option<CardRow>,
+      endedAt: string,
+    ) =>
+      Effect.gen(function* () {
+        const mayTouchCard =
+          Option.isSome(current) &&
+          current.value.column === "review" &&
+          (!retry || liveRunOf(run.cardId) === undefined);
+        const decision = reviewDecision({
+          outcome: activity.outcome,
+          failedMessage:
+            activity.outcome !== "failed"
+              ? null
+              : activity.reason === "account-login-required"
+                ? ACCOUNT_LOGIN_LAST_ERROR
+                : (activity.message ?? null),
+          report: run.review?.report ?? null,
+          // Task 4 compares the worktree with the review's fingerprint.
+          worktreeChanged: false,
+        });
+        if (decision.kind === "approve" || decision.kind === "changes") {
+          const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
+          if (!ok) return;
+          if (mayTouchCard && current.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
+          yield* logRun(run.id, `completed:${decision.kind}`);
+        } else if (decision.kind === "error") {
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: decision.message, endedAt });
+          if (!ok) return;
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "review-error", decision.message);
+          yield* logRun(run.id, "failed:review-error");
+        } else {
+          const ok = yield* CardRuns.setState(run.id, "running", "interrupted", {
+            error: USER_INTERRUPT_REASON,
+            endedAt,
+          });
+          if (!ok) return;
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "interrupted", null);
+          yield* logRun(run.id, "interrupted");
+        }
+      });
+
     const endSteps = (run: LiveRun, activity: TurnEnded, retry: boolean) =>
       Effect.gen(function* () {
         const endedAt = now();
         const current = yield* Cards.get(run.cardId);
         if (run.kind === "setup") return yield* setupEndSteps(run, activity, retry, current, endedAt);
+        if (run.kind === "review") return yield* reviewEndSteps(run, activity, retry, current, endedAt);
         const mayTouchCard =
           Option.isSome(current) &&
           (!retry || (current.value.column === "in_progress" && liveRunOf(run.cardId) === undefined));
@@ -2164,6 +2441,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
             if (run.kind === "test") return yield* testTurnEnded(run, activity);
             yield* settle(run, endWrite(run, activity, false), endWrite(run, activity, true));
+            // Pipeline: a completed implement-thread run placed the card in Review: its review is
+            // requested now (the run is forgotten, so its slot is free). A DB failure here leaves
+            // the card parked in Review, as before the pipeline.
+            if (activity.outcome === "completed" && run.kind !== "review" && run.kind !== "setup") {
+              yield* Effect.gen(function* () {
+                const card = yield* Cards.get(run.cardId).pipe(withDb);
+                if (Option.isNone(card) || card.value.column !== "review") return;
+                yield* requestReview(card.value, {
+                  window: true,
+                  caller: run.caller,
+                  starterAccountId: run.starterAccountId,
+                });
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review not requested`),
+                ),
+              );
+            }
           }),
         );
         yield* changed(projectId);
@@ -2203,14 +2498,68 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     };
     chat.addTurnPrompt(({ threadId, turnId, projectId }) =>
       Effect.gen(function* () {
-        const run = runOnThread(threadId, turnId);
+        const found = runOnThread(threadId, turnId);
+        // A review run counts only on its own review thread. Before its start makes that thread
+        // it sits on the card's thread (waiting for it): a turn there (the owner's) is never a
+        // review's, so it never gets the review's restrictions.
+        const run = found?.kind === "review" && reviewThreads.get(threadId) !== found.id ? undefined : found;
         const cardThread = run !== undefined || Option.isSome(yield* Cards.byThread(threadId).pipe(withDb));
         const kind = presetKindFor(run?.kind ?? null, cardThread);
         if (kind === null) return {};
         const stored = yield* readPresets(projectId).pipe(withDb);
-        return { systemPromptAppend: resolvePreset(kind, stored[kind]) };
+        const systemPromptAppend = resolvePreset(kind, stored[kind]);
+        return run?.kind === "review" ? { systemPromptAppend, disallowedTools: REVIEW_DISALLOWED_TOOLS } : { systemPromptAppend };
       }),
     );
+
+    /**
+     * Pipeline: `board_submit_review` for the turn of a live review run's own thread (whatever
+     * "Let agents manage cards" says). The run is the one the server was built for; the verdict is
+     * accepted once, from that run's own turn while it runs, and stored on its row.
+     */
+    const submitReview =
+      (run: LiveRun, turnId: string) =>
+      (report: ReviewReport): Effect.Effect<TurnToolResult> =>
+        withProject(
+          run.projectId,
+          Effect.gen(function* () {
+            const refusal = submitRefusal({
+              live: runs.get(run.id) === run && run.phase === "running",
+              sameTurn: run.turnId === turnId,
+              submitted: (run.review?.report ?? null) !== null,
+            });
+            if (refusal !== null) return { text: refusal, isError: true };
+            const review = run.review;
+            // The row must be this review run (setReviewReport itself does not check the kind).
+            const row = yield* CardRuns.get(run.id).pipe(withDb);
+            if (review === null || Option.isNone(row) || row.value.kind !== "review" || row.value.state !== "running") {
+              return { text: NOT_LIVE_COPY, isError: true };
+            }
+            yield* CardRuns.setReviewReport(run.id, report).pipe(withDb);
+            review.report = report;
+            yield* logRun(run.id, `review submitted:${report.verdict}`);
+            yield* CardActivity.add(run.cardId, CardActivity.reviewSubmittedLine(report.verdict)).pipe(
+              withDb,
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review line not recorded`),
+              ),
+            );
+            return { text: REVIEW_RECORDED_COPY, isError: false };
+          }),
+        ).pipe(
+          Effect.tap(() => changed(run.projectId)),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : log(`card run ${run.id} review not recorded (database)`).pipe(
+                  Effect.as({ text: REVIEW_NOT_RECORDED_COPY, isError: true }),
+                ),
+          ),
+        );
+    chat.addTurnTools(({ threadId, turnId }) => {
+      const run = runs.get(reviewThreads.get(threadId) ?? "");
+      return run === undefined || run.kind !== "review" ? [] : [reviewToolServer(submitReview(run, turnId))];
+    });
 
     /**
      * An account's status changed (a login fixed, say): runs waiting on it may start now, and
@@ -2286,7 +2635,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       waitingTestOf,
       cancelWaitingTest,
       setMaxRunning,
-      agentSettings: () => ({ agentsManageCards, agentRunDepth }),
+      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline }),
       agentStarts: (projectIds) =>
         Stream.unwrap(
           Effect.gen(function* () {

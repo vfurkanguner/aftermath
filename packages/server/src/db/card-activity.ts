@@ -30,6 +30,11 @@ export const WORKTREE_RECREATED_LINE = "Worktree recreated";
 /** The lines of a card image added or removed. */
 export const IMAGE_ADDED_LINE = "Image added";
 export const IMAGE_REMOVED_LINE = "Image removed";
+/** Kanban agent pipeline: a review run started on the card. */
+export const REVIEW_STARTED_LINE = "Review started";
+/** The reviewer's `board_submit_review` verdict. */
+export const reviewSubmittedLine = (verdict: "approve" | "changes"): string =>
+  verdict === "approve" ? "Review approved" : "Review asked for changes";
 
 /** A row as read: `actor` is the stored JSON, or null. */
 const ActivityRow = Schema.Struct({

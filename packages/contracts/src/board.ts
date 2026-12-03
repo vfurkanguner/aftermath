@@ -205,6 +205,25 @@ export const ReviewFinding = Schema.Struct({
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
+/**
+ * The review run's verdict tool: an in-process server only a review run's own turn gets
+ * (`mcp__aftermath-review__board_submit_review`), independent of "Let agents manage cards".
+ */
+export const REVIEW_SERVER_NAME = "aftermath-review";
+export const REVIEW_TOOL_NAME = "board_submit_review";
+/** A review run may only read: these tools are disallowed on its turn (Bash stays). */
+export const REVIEW_DISALLOWED_TOOLS: ReadonlyArray<string> = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+/** A review run's fresh thread is titled this plus the card's title. */
+export const REVIEW_THREAD_TITLE_PREFIX = "Review: ";
+/** "Run the pipeline automatically" (`board.autoPipeline`, across every project), default on. */
+export const BOARD_AUTO_PIPELINE_KEY = "board.autoPipeline";
+export const AUTO_PIPELINE_DEFAULT = true;
+export const AUTO_PIPELINE_COPY = "Run the pipeline automatically";
+/** Resume on a Review card whose review errored, was interrupted or ran out of rounds. */
+export const RETRY_REVIEW_COPY = "Retry review";
+/** A review turn that ended without calling `board_submit_review`: the card's `review-error`. */
+export const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
+
 /** A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`). */
 export const ReviewReport = Schema.Struct({
   verdict: Schema.Literals(["approve", "changes"]),
@@ -449,6 +468,20 @@ export const CardActivity = Schema.Struct({
 });
 export type CardActivity = typeof CardActivity.Type;
 
+/**
+ * A card's newest review run: its state, its own thread (the "Review: <title>" chat; null until it
+ * started), the verdict it submitted (null: none yet, or none at all), its error and when it ended.
+ */
+export const CardReview = Schema.Struct({
+  runId: Schema.String,
+  state: CardRunState,
+  threadId: Schema.NullOr(Schema.String),
+  report: Schema.NullOr(ReviewReport),
+  error: Schema.NullOr(Schema.String),
+  endedAt: Schema.NullOr(Schema.String),
+});
+export type CardReview = typeof CardReview.Type;
+
 export const CardDetail = Schema.Struct({
   card: BoardCard,
   description: Schema.String,
@@ -462,6 +495,8 @@ export const CardDetail = Schema.Struct({
   testReport: Schema.NullOr(TestReport),
   /** What agents did to the card with the board tools, oldest first (at most `CARD_ACTIVITY_SHOWN`). */
   activity: Schema.Array(CardActivity),
+  /** The card's newest review run (pipeline), else null. */
+  review: Schema.NullOr(CardReview),
 });
 export type CardDetail = typeof CardDetail.Type;
 
@@ -506,6 +541,8 @@ export const BoardSettings = Schema.Struct({
   agentsManageCards: Schema.Boolean,
   /** "Agent-started run depth": an agent move that would start a deeper run is refused. */
   agentRunDepth: Schema.Int,
+  /** "Run the pipeline automatically": off → a card entering Review starts no review run. */
+  autoPipeline: Schema.Boolean,
 });
 export type BoardSettings = typeof BoardSettings.Type;
 
@@ -790,6 +827,7 @@ export const BoardRpcs = RpcGroup.make(
       maxRunning: Schema.optionalKey(Schema.Int),
       agentsManageCards: Schema.optionalKey(Schema.Boolean),
       agentRunDepth: Schema.optionalKey(Schema.Int),
+      autoPipeline: Schema.optionalKey(Schema.Boolean),
     },
     success: BoardSettings,
     error: Schema.Union([CardInvalid, DbError]),

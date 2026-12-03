@@ -63,6 +63,24 @@ export const testPrompt = (card: Pick<CardRow, "title" | "description">): string
 export const setupPrompt = (card: Pick<CardRow, "title" | "description">): string =>
   `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${SETUP_INSTRUCTIONS}`;
 
+/** The reviewer's fixed instructions around the card's base commit (pipeline review run). */
+const reviewInstructions = (baseSha: string): string =>
+  [
+    "This card is in Review. Review the change made in this worktree for the card above.",
+    `Run \`git diff ${baseSha}\` (every committed and uncommitted change since the card's branch was made) and \`git status\` in this worktree, and read the full diff before deciding.`,
+    "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
+    `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,
+    "End by calling board_submit_review exactly once.",
+  ].join("\n");
+
+/**
+ * A review run's turn (pipeline): the card itself, then how to review it against `baseSha`, the
+ * commit the card's branch was made from. Starts with the card's title; ends with the
+ * `board_submit_review` instruction.
+ */
+export const reviewPrompt = (card: Pick<CardRow, "title" | "description">, baseSha: string): string =>
+  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha)}`;
+
 /** Resume of a `tests-failed` card: the report of the suite run that failed. */
 export const testFailurePrompt = (report: TestReport): string => {
   const lines = [

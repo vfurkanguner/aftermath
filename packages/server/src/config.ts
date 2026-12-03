@@ -112,6 +112,12 @@ export interface ServerConfig {
    */
   readonly testSuiteTimeoutMs: number | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_PIPELINE_DEFAULT=off`): "Run the pipeline automatically" defaults to
+   * off while unset, so board specs written before the pipeline keep their behaviour. Anything
+   * else leaves the shipped default. Always `undefined` when packaged.
+   */
+  readonly testPipelineDefault: boolean | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
    * service lists, boots and streams instead of the default one, so fixtures never sit among the
    * owner's simulators (ruling D-R1). Always `undefined` when packaged.
@@ -221,6 +227,7 @@ export const readConfig = (
       testAccountCli: undefined,
       testSearchDelayMs: undefined,
       testSuiteTimeoutMs: undefined,
+      testPipelineDefault: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
       testXcrun: undefined,
@@ -261,6 +268,7 @@ export const readConfig = (
     testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
+    testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),

@@ -99,6 +99,7 @@ export const boot = (
       removeHoldMs: config.removeHoldMs,
       testSearchDelayMs: config.testSearchDelayMs,
       testSuiteTimeoutMs: config.testSuiteTimeoutMs,
+      testPipelineDefault: config.testPipelineDefault,
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,

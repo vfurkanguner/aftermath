@@ -262,6 +262,10 @@ export const boardServiceLayer = (
         if (live.phase === "window") return live.reserved || live.kind === "test" ? "starting" : "queued";
         if (live.phase === "queued") return "queued";
         if (live.phase === "starting" || live.turnId === null) return "starting";
+        // Pipeline: a running review is on its own thread, not the card's.
+        if (live.kind === "review" && live.phase === "running" && live.threadId !== null) {
+          return hub.status(live.threadId) === "awaiting-approval" ? "needs-approval" : "reviewing";
+        }
       }
       // A turn in flight (a card run, or the owner chatting in the card's thread).
       if (card.threadId !== null) {
@@ -329,12 +333,12 @@ export const boardServiceLayer = (
       };
     };
 
-    /** 1-based positions of the queued cards of a project, in In Progress order. */
+    /** 1-based positions of the queued cards of a project, in In Progress order, then Review's (queued reviews). */
     const queuePositions = (cards: ReadonlyArray<CardRow>) => {
       const positions = new Map<string, number>();
       let n = 0;
       for (const card of cards) {
-        if (card.column !== "in_progress") continue;
+        if (card.column !== "in_progress" && card.column !== "review") continue;
         if (badgeOf(card, engine.liveRunOf(card.id)) !== "queued") continue;
         n += 1;
         positions.set(card.id, n);
@@ -535,6 +539,17 @@ export const boardServiceLayer = (
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
           testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
           activity: yield* CardActivity.list(cardId, CARD_ACTIVITY_SHOWN).pipe(withDb),
+          review: Option.match(yield* CardRuns.latestReview(cardId).pipe(withDb), {
+            onNone: () => null,
+            onSome: ({ run, report }) => ({
+              runId: run.id,
+              state: run.state,
+              threadId: run.threadId,
+              report: Option.getOrNull(report),
+              error: run.error,
+              endedAt: run.endedAt,
+            }),
+          }),
         };
         return result;
       });

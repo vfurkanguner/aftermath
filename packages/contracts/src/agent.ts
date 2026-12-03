@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import type { Effect, Stream } from "effect";
 import type { AccountContext } from "./accounts.js";
-import { AGENT_BOARD_SERVER_NAME } from "./board.js";
+import { AGENT_BOARD_SERVER_NAME, REVIEW_SERVER_NAME, REVIEW_TOOL_NAME } from "./board.js";
 import { type AgentInfo, TURN_FAILURE_REASONS } from "./domain.js";
 import type { AgentEvent } from "./events.js";
 import type { MediaKind, MediaMime } from "./media.js";
@@ -25,6 +25,8 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "Agent",
   // Phase 13 (agent card tools): the board's read-only listing; its create/move/update ask in ask mode.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_list_cards`,
+  // Kanban agent pipeline: a review run's verdict only records it; a review never stops to ask.
+  `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
 ];
 
 /**

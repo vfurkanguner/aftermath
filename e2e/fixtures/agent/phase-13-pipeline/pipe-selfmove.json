@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "review" } },
+    { "type": "text", "text": "Moved this card to Review." }
+  ]
+}

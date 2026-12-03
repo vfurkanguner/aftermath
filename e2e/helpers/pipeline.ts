@@ -77,3 +77,43 @@ export async function threadOfCard(e: P13Env, cardId: string, ms = PIPELINE_TURN
     .toBe(true);
   return threadId!;
 }
+
+/** The pipeline's launch env: its fixtures, and "Run the pipeline automatically" on by default. */
+export const PIPELINE_ENV: Record<string, string> = {
+  AFTERMATH_TEST_SCRIPTED_AGENT: PIPELINE_FIXTURES_DIR,
+  AFTERMATH_TEST_PIPELINE_DEFAULT: "on",
+};
+
+/** A finding of a review verdict, as `GetCard` returns it. */
+export type ReviewFindingView = { file?: string; line?: number; severity: string; text: string };
+/** `CardDetail.review`. */
+export type ReviewView = {
+  runId: string;
+  state: string;
+  threadId: string | null;
+  report: { verdict: "approve" | "changes"; summary: string; findings: ReviewFindingView[] } | null;
+  error: string | null;
+  endedAt: string | null;
+};
+/** `GetCard` with the pipeline's fields typed. */
+export type PipelineDetail = Awaited<ReturnType<typeof detailOf>> & {
+  review: ReviewView | null;
+  activity: { at: string; text: string }[];
+  card: { column: string; queuePosition: number | null };
+};
+export const pipelineDetail = async (e: P13Env, cardId: string): Promise<PipelineDetail> =>
+  (await detailOf(e, cardId)) as PipelineDetail;
+
+/** Waits until the card's runs (newest first, `kind:state`) are exactly `want`. */
+export async function waitRuns(e: P13Env, cardId: string, want: string[], ms = PIPELINE_TURN_MS * 2): Promise<void> {
+  await expect
+    .poll(async () => (await detailOf(e, cardId)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: ms, ...POLL })
+    .toEqual(want);
+}
+
+/** `SetBoardSettings`; throws on any failure. */
+export async function setBoardSettings(page: Page, patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const exit = await rawRpc(page, "SetBoardSettings", patch);
+  if (!exit.ok) throw new Error(`SetBoardSettings failed: ${exit.tag}`);
+  return exit.value as Record<string, unknown>;
+}

@@ -11,15 +11,50 @@
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the agent is the
 // scripted one, whose `echo-options` fixture replies with the options the real Claude adapter
 // handed `query()`. Evidence holds ids, states and flags only, never a preset's text.
+//
+// The review run (Task 3), how it can fail:
+// - a completed In progress run parks in Review and no review starts, or the review runs on the
+//   implementer's own thread (a self-review);
+// - the reviewer's prompt has no diff to read, or its turn can still edit files;
+// - a review that never calls `board_submit_review` passes silently instead of `review-error`;
+// - the owner's move during the review's undo window does not cancel it;
+// - the switch off still starts reviews; a never-run card moved to Review starts one;
+// - a review takes a slot past `maxRunning`, or an agent's own move to Review starts none.
 import { expect, test } from "@playwright/test";
-import { rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
 import { createThread, sendRpc, waitTurnEnd } from "./helpers/phase9";
-import { disposeP13, newP13Tracker, p13, setupP13, setWindowSize, WINDOW_WIDE } from "./helpers/phase13";
-import { echoOf, getPresets, PIPELINE_FIXTURES_DIR, PIPELINE_TURN_MS, setPresets, threadOfCard } from "./helpers/pipeline";
+import { disposeP13, newP13Tracker, p13, setupP13, setWindowSize, sleep, START_UNDO_MS, UI_MS, WINDOW_WIDE } from "./helpers/phase13";
+import {
+  echoOf,
+  getPresets,
+  PIPELINE_ENV,
+  PIPELINE_FIXTURES_DIR,
+  PIPELINE_TURN_MS,
+  pipelineDetail,
+  prompts,
+  runsOf,
+  setBoardSettings,
+  setPresets,
+  threadOfCard,
+  waitRuns,
+} from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
 const PRESET_MAX_CHARS = 8_000;
+const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
+const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
+const REVIEW_DISALLOWED_SORTED = ["Edit", "MultiEdit", "NotebookEdit", "Write"];
+const VERDICT_INSTRUCTION = "End by calling board_submit_review exactly once.";
+/** Two runs (an implement run, then its review), each behind an undo window. */
+const PIPELINE_MS = PIPELINE_TURN_MS * 3;
+
+/** The title of a thread of the project, read from the workspace. */
+const threadTitle = async (page: Parameters<typeof workspace>[0], projectId: string, threadId: string) =>
+  (threadsOf(await workspace(page), projectId).find((t) => t.id === threadId) as { title?: string } | undefined)?.title;
+const titlesOf = async (page: Parameters<typeof workspace>[0], projectId: string) =>
+  threadsOf(await workspace(page), projectId).map((t) => (t as { title?: string }).title ?? "");
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -85,4 +120,185 @@ test("pipeline-preset-reaches-run", async () => {
     resetGetsDefault: true,
     plainChatAppend: plain.systemAppend,
   });
+});
+
+test("pipeline-review-starts-on-completion", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["review:completed", "first:completed"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.card.badge).toBeNull();
+  expect(d.review?.report?.verdict).toBe("approve");
+  expect(d.review?.report?.findings).toEqual([]);
+  const reviewThread = d.review!.threadId!;
+  expect(reviewThread).not.toBeNull();
+  expect(reviewThread).not.toBe(d.card.threadId);
+  expect(await threadTitle(e.page, e.projectId, reviewThread)).toBe("Review: pipe-approve one");
+  const first = prompts(e, reviewThread)[0] ?? "";
+  expect(first.startsWith("pipe-approve one")).toBe(true);
+  expect(first).toContain(`git diff ${d.worktree!.baseSha}`);
+  expect(first.endsWith(VERDICT_INSTRUCTION)).toBe(true);
+  const lines = d.activity.map((a) => a.text);
+  expect(lines).toContain("Review started");
+  expect(lines).toContain("Review approved");
+  await screenshot(e.page, "pipeline-review-starts-on-completion", "board");
+  evidence("pipeline-review-starts-on-completion", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    verdict: d.review?.report?.verdict ?? null,
+    ownThread: reviewThread !== d.card.threadId,
+  });
+});
+
+test("pipeline-review-missing-verdict", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-silent one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await expect(card(e.page, "pipe-silent one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe(REVIEW_NO_VERDICT_COPY);
+  expect(d.review?.state).toBe("failed");
+  expect(d.review?.report).toBeNull();
+  expect(d.review?.error).toBe(REVIEW_NO_VERDICT_COPY);
+  evidence("pipeline-review-missing-verdict", { cardId: c.id, badge: "review-error", runs: await runsOf(e, c.id) });
+});
+
+test("pipeline-review-owner-override", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve two");
+  await dragCard(e.page, "pipe-approve two", "in_progress", 0);
+  // Completed: in Review, its review in its undo window.
+  await waitRuns(e, c.id, ["review:pending", "first:completed"]);
+  await rpcMove(e.page, c.id, "todo", 0);
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, c.id)).toEqual(["review:cancelled", "first:completed"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("todo");
+  expect(await titlesOf(e.page, e.projectId)).not.toContain("Review: pipe-approve two");
+  evidence("pipeline-review-owner-override", { cardId: c.id, runs: await runsOf(e, c.id), reviewThread: false });
+});
+
+test("pipeline-review-reads-only", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "echo-options review");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The echo submits no verdict: the review fails, after its turn echoed its options.
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  const d = await pipelineDetail(e, c.id);
+  const reviewEcho = echoOf(e, d.review!.threadId!);
+  expect([...(reviewEcho.disallowedTools ?? [])].sort()).toEqual(REVIEW_DISALLOWED_SORTED);
+  const presets = await getPresets(e.page, e.projectId);
+  expect(reviewEcho.systemAppend).toBe(presets.defaults.review);
+  // The implementer's own turn on the card's thread is never restricted.
+  const implementEcho = echoOf(e, d.card.threadId!);
+  expect(implementEcho.disallowedTools).toBeNull();
+  expect(implementEcho.systemAppend).toBe(presets.defaults.implement);
+  evidence("pipeline-review-reads-only", {
+    cardId: c.id,
+    reviewDisallowed: [...(reviewEcho.disallowedTools ?? [])].sort(),
+    reviewPreset: "default",
+    implementDisallowed: implementEcho.disallowedTools,
+  });
+});
+
+test("pipeline-switch-off", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const settings = await setBoardSettings(e.page, { autoPipeline: false });
+  expect(settings.autoPipeline).toBe(false);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve three");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("review");
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, c.id)).toEqual(["first:completed"]);
+  expect((await pipelineDetail(e, c.id)).review).toBeNull();
+  evidence("pipeline-switch-off", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
+test("pipeline-review-needs-a-run", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve four");
+  await rpcMove(e.page, c.id, "review", 0);
+  await sleep(PAST_WINDOW_MS);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.runs).toEqual([]);
+  expect(d.worktree).toBeNull();
+  expect(d.card.badge).toBeNull();
+  expect(d.review).toBeNull();
+  evidence("pipeline-review-needs-a-run", { cardId: c.id, runs: 0, worktree: null, badge: null });
+});
+
+test("pipeline-review-queues", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { maxRunning: 1 });
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve five");
+  const hang = await rpcCard(e.page, e.projectId, "hang slot");
+  // The approve card takes the one slot; the hang card queues behind it, and takes the slot as
+  // soon as the approve card's run ends, so the review that run requests waits.
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await rpcMove(e.page, hang.id, "in_progress", 1);
+  await waitRuns(e, hang.id, ["first:running"]);
+  await expect
+    .poll(
+      async () => {
+        const d = await pipelineDetail(e, c.id);
+        return [d.card.column, d.card.badge, d.card.queuePosition, d.runs[0]?.kind ?? null];
+      },
+      { timeout: PIPELINE_TURN_MS * 2, intervals: [250] },
+    )
+    .toEqual(["review", "queued", 1, "review"]);
+  await sleep(PAST_WINDOW_MS);
+  expect((await runsOf(e, c.id))[0]).toBe("review:queued");
+  const stopped = await rawRpc(e.page, "StopCard", { cardId: hang.id });
+  expect(stopped.ok).toBe(true);
+  await waitRuns(e, c.id, ["review:completed", "first:completed"]);
+  evidence("pipeline-review-queues", { cardId: c.id, queuedBehindSlot: true, runs: await runsOf(e, c.id) });
+});
+
+test("pipeline-self-move-starts-review", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { agentsManageCards: true });
+  const c = await rpcCard(e.page, e.projectId, "pipe-selfmove one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Its review runs the same fixture: the move is refused there (no card of its own) and no
+  // verdict comes, so the review ends as an error.
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await expect(card(e.page, "pipe-selfmove one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.review?.threadId).not.toBe(d.card.threadId);
+  evidence("pipeline-self-move-starts-review", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
+test("pipeline-retry-review", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-silent retry");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  const before = (await pipelineDetail(e, c.id)).review!.threadId!;
+  const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
+  expect(resumed.ok).toBe(true);
+  const start = (resumed.ok ? resumed.value : null) as { start: { undoMs: number } | null } | null;
+  expect(start?.start?.undoMs).toBe(0);
+  await waitRuns(e, c.id, ["review:failed", "review:failed", "first:completed"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.review!.threadId).not.toBe(before);
+  expect(d.review!.threadId).not.toBe(d.card.threadId);
+  expect(d.card.badge).toBe("review-error");
+  evidence("pipeline-retry-review", { cardId: c.id, runs: await runsOf(e, c.id), newThread: true, undoMs: 0 });
 });

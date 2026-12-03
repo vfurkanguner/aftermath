@@ -209,6 +209,9 @@ export async function launchApp(
         ...(process.env as Record<string, string>),
         ...E2E_HIDDEN_ENV,
         ...location,
+        // Kanban agent pipeline: off unless a spec asks for it (`"on"`), so board specs written
+        // before it keep today's behaviour (a completed run parks in Review).
+        AFTERMATH_TEST_PIPELINE_DEFAULT: "off",
         ...env,
         ...(packaged ? {} : E2E_HIDDEN_ENV),
       },
