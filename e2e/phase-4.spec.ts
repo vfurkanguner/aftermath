@@ -715,6 +715,41 @@ test("untouched-new-chat-is-reused", async () => {
   await expect(drafts).not.toHaveAttribute("data-panel-id", firstDraft!);
 });
 
+test("composer-prompt-history", async () => {
+  // ↑/↓ recall the prompts sent before, newest first, and ↓ past the newest brings the draft back.
+  const { page } = await chatWithProject();
+  const { threadId } = await echoThread(page, "echo first");
+  const panel = panelOf(page, threadId);
+  await sendIn(panel, "echo second");
+  await expect(assistantIn(panel)).toHaveText("You said: echo second", { timeout: UI_TIMEOUT_MS });
+  await completedIn(panel);
+  const input = inputIn(panel);
+  await input.click();
+  await input.fill("half typed");
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("echo second");
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("echo first");
+  // Past the oldest there is nothing more: the text stays.
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("echo first");
+  await input.press("ArrowDown");
+  await expect(input).toHaveValue("echo second");
+  await input.press("ArrowDown");
+  await expect(input).toHaveValue("half typed");
+  // With the caret below the first line, ↑ moves the caret, never the history.
+  await input.fill("line one\nline two");
+  await input.press("End");
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("line one\nline two");
+  // The history outlives the chat: a new draft recalls it too.
+  await page.getByTestId("new-chat").click();
+  const draftInput = inputIn(draftPanels(page));
+  await expect(draftInput).toBeFocused();
+  await draftInput.press("ArrowUp");
+  await expect(draftInput).toHaveValue("echo second");
+});
+
 test("file-drop-goes-to-chat-under-pointer", async () => {
   // Two chats side by side: a drag that enters A and is dropped over B attaches to B only.
   const { page } = await chatWithProject();

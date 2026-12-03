@@ -73,6 +73,7 @@ import { useAttachmentTray, type RestoredAttachments, type TrayItem } from "./at
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
+import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
 import { TagHighlight } from "./tag-highlight";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
@@ -655,6 +656,37 @@ export function Composer({
     e.stopPropagation();
     return true;
   };
+  /**
+   * ↑/↓ through the prompts sent before (`prompt-history`): a walk sets the unsent text aside and
+   * ↓ past the newest prompt brings it back. Typing ends the walk; the edited text is then the
+   * draft a new walk sets aside.
+   */
+  const historyWalk = useRef<HistoryWalk | null>(null);
+  const onHistoryKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.nativeEvent.isComposing || e.keyCode === IME_KEY_CODE) return;
+    const input = e.currentTarget;
+    // Any change since the last step (typed, a dropped file's tag, a Spotlight insert, a queued
+    // message taken back) ends the walk: the text as it is now is the draft a new walk keeps.
+    if (historyWalk.current !== null && input.value !== shownText(historyWalk.current)) historyWalk.current = null;
+    const direction = e.key === "ArrowUp" ? "older" : "newer";
+    if (!walksHistory(direction, input.value, input.selectionStart, input.selectionEnd, historyWalk.current)) return;
+    const next = stepHistory(direction, input.value, historyWalk.current);
+    if (next === null) return;
+    e.preventDefault();
+    historyWalk.current = next.index === -1 ? null : next;
+    const shown = shownText(next);
+    setMention(null);
+    if (shown === input.value) {
+      // Same text: no re-render would apply a pending caret (and a stale one would fire later).
+      input.setSelectionRange(shown.length, shown.length);
+      caret.current = { start: shown.length, end: shown.length };
+      return;
+    }
+    setText(shown);
+    pendingCaret.current = shown.length;
+  };
   const inputEl = (): HTMLTextAreaElement | null =>
     composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
   useLayoutEffect(() => {
@@ -758,6 +790,9 @@ export function Composer({
     const sent = compacted.text;
     const attachmentIds = tray.readyIds;
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
+    // Remembered as typed for ↑ (attachments are not): a message of tags alone is not worth recalling.
+    if (!onlyTags(body)) recordPrompt(body);
+    historyWalk.current = null;
     setText("");
     setMention(null);
     // On a failed send the held items return to the tray, the refused one marked.
@@ -952,6 +987,7 @@ export function Composer({
               onChange={(e) => {
                 const input = e.currentTarget;
                 trackMention(input.value, input.selectionStart, input.value.length === text.length + 1);
+                historyWalk.current = null;
                 setText(input.value);
               }}
               onSelect={(e) => {
@@ -964,9 +1000,10 @@ export function Composer({
               }}
               onBlur={() => setMention(null)}
               onPaste={onPaste}
-              // The @ menu takes its keys first; Enter while a turn runs queues (submit), never blocks.
+              // The @ menu takes its keys first, then ↑/↓ may walk the prompt history; Enter while a
+              // turn runs queues (submit), never blocks.
               onKeyDown={(e) => {
-                onMentionKey(e);
+                if (!onMentionKey(e)) onHistoryKey(e);
               }}
             />
           </PromptInputBody>
