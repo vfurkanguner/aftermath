@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BOARD_PRESET_KEY_PREFIX, PRESET_MAX_CHARS, REVIEW_DISALLOWED_TOOLS, type CardRunKind } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
-import type { SqlClient } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import * as Settings from "../db/settings.js";
@@ -73,6 +73,24 @@ test("presets round-trip per project; empty deletes; too long is refused", async
   // Nothing of a refused patch is written.
   expect(result.afterRefusal.implement).toBe("IMPL");
   expect(result.atMax.test.length).toBe(PRESET_MAX_CHARS);
+});
+
+test("writePresets is one transaction: a row that fails to write rolls back the others", async () => {
+  const result = await boot(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Fails the second row (`review`) of the write, after `implement` was written.
+      yield* sql.unsafe(
+        `CREATE TRIGGER fail_review_preset BEFORE INSERT ON settings WHEN NEW.key = '${BOARD_PRESET_KEY_PREFIX.review}.p1'
+         BEGIN SELECT RAISE(ABORT, 'boom'); END`,
+      );
+      const exit = yield* Effect.exit(writePresets("p1", { implement: "IMPL", review: "REV" }));
+      const after = yield* readPresets("p1");
+      return { failed: exit._tag === "Failure", after };
+    }),
+  );
+  expect(result.failed).toBe(true);
+  expect(result.after).toEqual({ implement: "", review: "", test: "" });
 });
 
 test("a review turn keeps its restrictions when the preset read fails", async () => {

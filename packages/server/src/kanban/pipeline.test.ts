@@ -1,10 +1,12 @@
-import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport } from "@aftermath/contracts";
+import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport, TESTS_FAILED_COPY } from "@aftermath/contracts";
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
 import {
+  boardSettingsInvalid,
   fixRunLine,
   nextRound,
   parseAutoRounds,
+  PIPELINE_STEP_FAILED_COPY,
   pipelineStart,
   REVIEW_APPROVED_LINE,
   REVIEW_FAILED_COPY,
@@ -12,6 +14,7 @@ import {
   reviewDecision,
   roundsExhaustedLine,
   startFailureAttention,
+  stepFailureAttention,
 } from "./pipeline.js";
 import { reviewFixPrompt, reviewPrompt } from "./prompt.js";
 
@@ -105,11 +108,33 @@ test("parseAutoRounds: the stored limit in 1..10, else the default", () => {
   expect(parseAutoRounds(Option.some("10"))).toBe(10);
 });
 
+test("boardSettingsInvalid: every field checked before any write; the first bad one names the reason", () => {
+  expect(boardSettingsInvalid({})).toBeNull();
+  expect(boardSettingsInvalid({ maxRunning: 2, agentRunDepth: 1, autoRounds: 3 })).toBeNull();
+  expect(boardSettingsInvalid({ maxRunning: 0 })).toBe("max-running");
+  expect(boardSettingsInvalid({ maxRunning: 1.5 })).toBe("max-running");
+  expect(boardSettingsInvalid({ agentRunDepth: 0 })).toBe("agent-run-depth");
+  // A valid maxRunning/agentRunDepth beside a bad autoRounds: the request is refused as a whole.
+  expect(boardSettingsInvalid({ maxRunning: 2, agentRunDepth: 1, autoRounds: 0 })).toBe("auto-rounds");
+  expect(boardSettingsInvalid({ autoRounds: 999 })).toBe("auto-rounds");
+});
+
+test("stepFailureAttention: a pipeline step that failed after the card moved never leaves it idle", () => {
+  // A test failure's fix: the failure comes back (Resume sends the report).
+  expect(stepFailureAttention("test", "in_progress")).toEqual({ attention: "tests-failed", message: TESTS_FAILED_COPY });
+  // Changes requested: still in Review (Retry review), or moved to In progress (Resume).
+  expect(stepFailureAttention("review", "review")).toEqual({ attention: "review-error", message: PIPELINE_STEP_FAILED_COPY });
+  expect(stepFailureAttention("review", "in_progress")).toEqual({ attention: "failed", message: PIPELINE_STEP_FAILED_COPY });
+  // Approved: still in Review, or moved to Test (e2e) with no test run.
+  expect(stepFailureAttention(null, "review")).toEqual({ attention: "review-error", message: PIPELINE_STEP_FAILED_COPY });
+  expect(stepFailureAttention(null, "test")).toEqual({ attention: "test-error", message: PIPELINE_STEP_FAILED_COPY });
+});
+
 test("activity lines of the automatic moves", () => {
   expect(REVIEW_APPROVED_LINE).toBe("Review approved → Test (e2e)");
   expect(fixRunLine("review", 1, 3)).toBe("Review requested changes → fix run 1/3");
   expect(fixRunLine("test", 2, 3)).toBe("Tests failed → fix run 2/3");
-  expect(roundsExhaustedLine(3)).toBe("Automatic rounds used up; waiting for the owner.");
+  expect(roundsExhaustedLine()).toBe("Automatic rounds used up; waiting for the owner.");
 });
 
 test("reviewFixPrompt: the summary, each finding fenced with its place and severity, the closing ask", () => {

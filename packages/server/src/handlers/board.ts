@@ -1,4 +1,4 @@
-import { type Actor, actorActivityLine, BoardRpcs, NotFound, OwnerOnlySetting } from "@aftermath/contracts";
+import { type Actor, actorActivityLine, BoardRpcs, CardInvalid, NotFound, OwnerOnlySetting } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
@@ -8,6 +8,7 @@ import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { callerOf, KanbanEngine } from "../kanban/engine.js";
+import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { attributed } from "../remote/attribution.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
@@ -171,6 +172,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), ...engine.agentSettings() })),
       SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline, autoRounds }) =>
         Effect.gen(function* () {
+          // Every field is checked before any is written: one bad field writes nothing.
+          const invalid = boardSettingsInvalid({ maxRunning, agentRunDepth, autoRounds });
+          if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
           if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
           yield* engine.setAgentSettings({
             ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
@@ -207,11 +211,15 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         ).pipe(
           Effect.andThen(requireProject(projectId)),
           Effect.andThen(
-            writePresets(projectId, {
-              ...(implement === undefined ? {} : { implement }),
-              ...(review === undefined ? {} : { review }),
-              ...(test === undefined ? {} : { test }),
-            }).pipe(Effect.provideContext(db)),
+            // A remote owner's change gets its line, as `SetTestSettings` does.
+            remote(
+              writePresets(projectId, {
+                ...(implement === undefined ? {} : { implement }),
+                ...(review === undefined ? {} : { review }),
+                ...(test === undefined ? {} : { test }),
+              }).pipe(Effect.provideContext(db)),
+              (actor) => RemoteActivity.addAfter({ projectId, line: RemoteActivity.PRESETS_LINE, actor }),
+            ),
           ),
           Effect.andThen(presetsOf(projectId)),
           dbBoundary("SetBoardPresets"),

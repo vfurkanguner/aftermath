@@ -1,11 +1,16 @@
 import {
+  AGENT_RUN_DEPTH_MAX,
+  AGENT_RUN_DEPTH_MIN,
   AUTO_ROUNDS_DEFAULT,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
+  MAX_RUNNING_MAX,
+  MAX_RUNNING_MIN,
   REVIEW_CHANGED_WORKTREE_COPY,
   REVIEW_NO_VERDICT_COPY,
   ROUNDS_EXHAUSTED_COPY,
   type ReviewReport,
+  TESTS_FAILED_COPY,
 } from "@aftermath/contracts";
 import { Option } from "effect";
 
@@ -32,6 +37,24 @@ export const parseAutoRounds = (raw: Option.Option<string>): number => {
   return n >= AUTO_ROUNDS_MIN && n <= AUTO_ROUNDS_MAX ? n : AUTO_ROUNDS_DEFAULT;
 };
 
+const inRange = (n: number | undefined, min: number, max: number): boolean =>
+  n === undefined || (Number.isInteger(n) && n >= min && n <= max);
+
+/**
+ * `SetBoardSettings`' numeric fields, all checked before anything is written: the `CardInvalid`
+ * reason of the first one out of range, or null when every given field is valid.
+ */
+export const boardSettingsInvalid = (p: {
+  readonly maxRunning?: number | undefined;
+  readonly agentRunDepth?: number | undefined;
+  readonly autoRounds?: number | undefined;
+}): "max-running" | "agent-run-depth" | "auto-rounds" | null => {
+  if (!inRange(p.maxRunning, MAX_RUNNING_MIN, MAX_RUNNING_MAX)) return "max-running";
+  if (!inRange(p.agentRunDepth, AGENT_RUN_DEPTH_MIN, AGENT_RUN_DEPTH_MAX)) return "agent-run-depth";
+  if (!inRange(p.autoRounds, AUTO_ROUNDS_MIN, AUTO_ROUNDS_MAX)) return "auto-rounds";
+  return null;
+};
+
 export type NextRound = { readonly kind: "fix"; readonly round: number } | { readonly kind: "exhausted" };
 
 /** An automatic return to In progress: round `used + 1` while it fits `limit`, else exhausted. */
@@ -43,7 +66,7 @@ export const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";
 export const fixRunLine = (cause: "review" | "test", round: number, limit: number): string =>
   `${cause === "review" ? "Review requested changes" : "Tests failed"} → fix run ${round}/${limit}`;
 /** The line is the same whatever the limit (the limit shows in the fix lines before it). */
-export const roundsExhaustedLine = (_limit: number): string => ROUNDS_EXHAUSTED_COPY;
+export const roundsExhaustedLine = (): string => ROUNDS_EXHAUSTED_COPY;
 
 /** A review run that failed with no message of its own. */
 export const REVIEW_FAILED_COPY = "The review run failed.";
@@ -57,6 +80,24 @@ export const startFailureAttention = (
   column: string | null,
 ): "review-error" | "test-error" | "failed" | null =>
   kind === "review" ? (column === "review" ? "review-error" : null) : kind === "test" || kind === "setup" ? "test-error" : "failed";
+
+/** A pipeline step that failed to start after the card may have moved (the card's `last_error`). */
+export const PIPELINE_STEP_FAILED_COPY = "The next pipeline step could not start.";
+
+/**
+ * The attention a pipeline step that failed to start leaves on its card (no run live), by the
+ * fix's cause (`null` for an approve's test step) and where the card now is: a test failure's fix
+ * puts `tests-failed` back; otherwise `review-error` while still in Review (Retry review),
+ * `test-error` in Test (e2e), else `failed` (Resume). Never an idle card with no way on.
+ */
+export const stepFailureAttention = (
+  cause: "review" | "test" | null,
+  column: string,
+): { readonly attention: "tests-failed" | "review-error" | "test-error" | "failed"; readonly message: string } => {
+  if (cause === "test") return { attention: "tests-failed", message: TESTS_FAILED_COPY };
+  const attention = column === "review" ? "review-error" : column === "test" ? "test-error" : "failed";
+  return { attention, message: PIPELINE_STEP_FAILED_COPY };
+};
 
 /**
  * Whether "Retry review" (Resume on a card in Review with no live run) may start a review: after a

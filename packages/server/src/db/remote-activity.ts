@@ -6,7 +6,7 @@ import { pruneActivity } from "../remote/audit.js";
 
 /*
  * A remote account's actions that have no card line (0020, remote-access Task 11): a card deleted,
- * an orphan worktree removed, a project's test settings, a thread's title, mode or sandbox, a
+ * an orphan worktree removed, a project's test settings or column presets, a thread's title, mode or sandbox, a
  * worktree chat's worktree removed or made again. The line is `{line} by {name} (remote)`, the name
  * as this host stored it. Written after the action committed: a record, never a reason for it to
  * fail (a failed write is logged).
@@ -16,6 +16,7 @@ import { pruneActivity } from "../remote/audit.js";
 export const DELETED_LINE = "Deleted";
 export const ORPHAN_REMOVED_LINE = "Orphan worktree removed";
 export const TEST_SETTINGS_LINE = "Test settings changed";
+export const PRESETS_LINE = "Column presets changed";
 export const renamedLine = (title: string): string => `Renamed to “${title}”`;
 export const modeLine = (mode: string): string => `Permission mode set to ${mode}`;
 export const sandboxLine = (sandbox: string): string => `Sandbox set to ${sandbox}`;

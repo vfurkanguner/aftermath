@@ -8,6 +8,7 @@ import {
   type PresetKind,
 } from "@aftermath/contracts";
 import { Cause, Effect, Option } from "effect";
+import { SqlClient } from "effect/sql";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "./e2e-config.js";
 
@@ -106,7 +107,14 @@ export const writePresets = (projectId: string, patch: Partial<Record<PresetKind
     if (entries.some(([, value]) => charCount(value) > PRESET_MAX_CHARS)) {
       return yield* Effect.fail(new CardInvalid({ reason: "preset" }));
     }
-    for (const [kind, value] of entries) {
-      yield* value === "" ? Settings.remove(keyOf(kind, projectId)) : Settings.set(keyOf(kind, projectId), value);
-    }
+    // One transaction: a row that fails to write leaves none of the patch written.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.forEach(
+        entries,
+        ([kind, value]) =>
+          value === "" ? Settings.remove(keyOf(kind, projectId)) : Settings.set(keyOf(kind, projectId), value),
+        { discard: true },
+      ),
+    ).pipe(Effect.orDie);
   });

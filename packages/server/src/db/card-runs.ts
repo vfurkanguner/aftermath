@@ -259,6 +259,19 @@ export const testRunIdsPastNewest = (cardId: string, keep: number) =>
     return rows.map((r) => r.id);
   }).pipe(Effect.orDie);
 
+/**
+ * Every thread a review run was bound to (live or ended): its own review thread. A review row
+ * still naming its card's thread (cancelled before its thread was made) is not one.
+ */
+export const reviewThreadIds = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly threadId: string }>`
+      SELECT DISTINCT r.thread_id AS threadId FROM card_runs r JOIN cards c ON c.id = r.card_id
+      WHERE r.kind = 'review' AND r.thread_id IS NOT NULL AND (c.thread_id IS NULL OR r.thread_id <> c.thread_id)`;
+    return rows.map((r) => r.threadId);
+  }).pipe(Effect.orDie);
+
 /** The ids of the card's test runs (their kept reports live under the data dir). */
 export const testRunIds = (cardId: string) =>
   Effect.gen(function* () {

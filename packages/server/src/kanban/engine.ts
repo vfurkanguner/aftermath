@@ -110,6 +110,7 @@ import {
   reviewDecision,
   roundsExhaustedLine,
   startFailureAttention,
+  stepFailureAttention,
 } from "./pipeline.js";
 import {
   continuePrompt,
@@ -466,8 +467,9 @@ export interface KanbanEngineShape {
   /** Review M1: true once an agent move from inside `turnId` ended that turn's own run. */
   readonly selfMoveEnded: (turnId: string) => boolean;
   /**
-   * Pipeline: the thread is a review run's own thread, from the moment its start made it until
-   * the run ends (a review turn gets no board tools: the reviewer only reads).
+   * Pipeline: the thread is a review run's own thread, from the moment its start made it, and for
+   * good after the run ends (a review thread never gets board tools: the reviewer only reads, and
+   * an owner chat there later gets none either).
    */
   readonly isReviewThread: (threadId: string) => boolean;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
@@ -601,6 +603,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const runs = new Map<string, LiveRun>();
     /** A live review run's own thread → that run (set once its start made the thread). */
     const reviewThreads = new Map<string, string>();
+    /**
+     * Every thread any review run was ever bound to (`card_runs.thread_id`, read at boot, then each
+     * new binding): an owner chat in an ended review thread still gets no board tools.
+     */
+    const pastReviewThreads = new Set<string>(yield* CardRuns.reviewThreadIds().pipe(withDb));
     const turnIndex = new Map<string, string>();
     /**
      * A card run's turn → its run's depth, kept until the turn ends (also after an agent move
@@ -1070,6 +1077,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const review = run.review;
         if (review === null) return;
         review.guard = yield* worktreeFingerprint(review.worktreePath).pipe(
+          // Its own reason tag in the log; the card still shows the generic start failure.
+          Effect.tapError(() => logRun(run.id, "start-failed:worktree-guard")),
           Effect.mapError(() => GENERIC_START_FAILURE),
         );
       });
@@ -1326,7 +1335,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     yield* Cards.setAttention(card.id, "tests-failed", TESTS_FAILED_COPY);
                   } else if (next.kind === "exhausted") {
                     yield* Cards.setAttention(card.id, "rounds-exhausted", ROUNDS_EXHAUSTED_COPY);
-                    yield* CardActivity.add(card.id, roundsExhaustedLine(autoRounds));
+                    yield* CardActivity.add(card.id, roundsExhaustedLine());
                     yield* logRun(run.id, "rounds-exhausted");
                   } else {
                     if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
@@ -1482,6 +1491,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               run.threadId = thread.id;
               run.review = { baseSha: worktree.baseSha, worktreePath: worktree.path, report: null, guard: null, worktreeChanged: false };
               reviewThreads.set(thread.id, run.id);
+              pastReviewThreads.add(thread.id);
               return true;
             }).pipe(withDb),
           );
@@ -1914,8 +1924,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `ended` is forgotten): only while the card is still where that end left it, with no live run.
      * Approved: Review → Test (e2e) with its test run. Changes: the round is counted, the card goes
      * to In progress with a fix run. Tests failed (the card already in In progress, its round
-     * counted): a fix run. A step that fails leaves the card for the owner (a test failure gets its
-     * `tests-failed` back).
+     * counted): a fix run. A step that fails with no run live leaves the card for the owner with an
+     * attention by where it now is (`stepFailureAttention`: a test failure gets its `tests-failed`
+     * back), never idle with no Resume.
      */
     const startStep = (ended: LiveRun, step: PipelineStep | null): Effect.Effect<void> =>
       step === null
@@ -1956,10 +1967,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Cause.hasInterruptsOnly(cause)
                 ? Effect.failCause(cause)
                 : log(`card run ${ended.id} pipeline step not started`).pipe(
+                    // The card may already have moved (Review → In progress / Test): with no run
+                    // live it gets an attention by where it is now, never idle with no way on.
                     Effect.andThen(
-                      step.kind === "fix" && step.source.cause === "test" && liveRunOf(ended.cardId) === undefined
-                        ? Cards.setAttention(ended.cardId, "tests-failed", TESTS_FAILED_COPY).pipe(withDb)
-                        : Effect.void,
+                      liveRunOf(ended.cardId) !== undefined
+                        ? Effect.void
+                        : Cards.get(ended.cardId).pipe(
+                            withDb,
+                            Effect.flatMap((latest) => {
+                              if (Option.isNone(latest)) return Effect.void;
+                              const { attention, message } = stepFailureAttention(
+                                step.kind === "fix" ? step.source.cause : null,
+                                latest.value.column,
+                              );
+                              return Cards.setAttention(ended.cardId, attention, message).pipe(withDb);
+                            }),
+                          ),
                     ),
                     Effect.catchCause(() => Effect.void),
                   ),
@@ -2337,7 +2360,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return start;
       });
 
-    const setUpE2e:KanbanEngineShape["setUpE2e"] = (cardId, caller, starterAccountId) =>
+    const setUpE2e: KanbanEngineShape["setUpE2e"] = (cardId, caller, starterAccountId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const start = yield* withProject(
@@ -2664,7 +2687,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           // No round left: the card stays in Review for the owner, nothing starts.
           yield* Cards.setAttention(run.cardId, "rounds-exhausted", ROUNDS_EXHAUSTED_COPY);
-          yield* CardActivity.add(run.cardId, roundsExhaustedLine(autoRounds));
+          yield* CardActivity.add(run.cardId, roundsExhaustedLine());
           yield* logRun(run.id, "rounds-exhausted");
           return null;
         } else if (decision.kind === "error") {
@@ -2754,7 +2777,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // The project comes from memory first (a stopping turn, or a live run on this thread,
         // registered or still in `send`), so no DB read is needed to find it. The review's
         // worktree guard below may run up to two git calls (each capped at 10 s) before the
-        // slot is released; nothing else does I/O here.
+        // slot is released; nothing else does I/O before the lock.
         // The lock is taken BEFORE the turn lookup: `send` registers a turn under the same lock,
         // so a turn that ends fast is never mistaken for an untracked one.
         const tracked =
@@ -3046,7 +3069,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }),
         ),
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
-      isReviewThread: (threadId) => reviewThreads.has(threadId),
+      isReviewThread: (threadId) => reviewThreads.has(threadId) || pastReviewThreads.has(threadId),
       setAgentSettings,
       setPipelineSettings,
       stats: () => {

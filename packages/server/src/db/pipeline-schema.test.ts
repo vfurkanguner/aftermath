@@ -11,6 +11,7 @@ import * as Cards from "./cards.js";
 import { dbLayer } from "./client.js";
 import { migrations } from "./migrations.js";
 import * as Projects from "./projects.js";
+import * as Threads from "./threads.js";
 import * as Worktrees from "./worktrees.js";
 
 /** Kanban agent pipeline (Task 1): migration 0024 and its accessors. */
@@ -194,6 +195,29 @@ test("latestStarted skips review runs", async () => {
   );
   expect(Option.getOrThrow(latest).seq).toBe(1);
   expect(Option.getOrThrow(latest).kind).toBe("first");
+});
+
+test("reviewThreadIds: review runs bound to their own thread, never the card's thread", async () => {
+  const dir = freshDir();
+  const ids = await boot(
+    dir,
+    Effect.gen(function* () {
+      const { projectId, cardId } = yield* seedCard(dir);
+      const base = { projectId, agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" } as const;
+      yield* Threads.insert({ ...base, id: "T-impl", title: "impl" });
+      yield* Cards.setThread(cardId, "T-impl");
+      yield* insertRun("run-first", cardId, "first");
+      yield* CardRuns.setState("run-first", "pending", "running", { threadId: "T-impl" });
+      // A review that started (bound to its own thread), then ended.
+      yield* insertRun("run-review", cardId, "review");
+      yield* CardRuns.setState("run-review", "pending", "completed", { threadId: "T-review" });
+      // A review cancelled before its thread was made: its row still names the card's thread.
+      yield* insertRun("run-review-2", cardId, "review");
+      yield* CardRuns.setState("run-review-2", "pending", "cancelled", { threadId: "T-impl" });
+      return yield* CardRuns.reviewThreadIds();
+    }),
+  );
+  expect(ids).toEqual(["T-review"]);
 });
 
 const COUNTS_SQL = `SELECT
