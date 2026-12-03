@@ -8,7 +8,8 @@ import Speech
 // The desktop main spawns one long-lived process on the first dictation and keeps it (the model
 // stays loaded between sessions); one session runs at a time. It is a separate mode of this binary
 // so it ships, signs and resolves exactly like the device stream. Recognition is Apple's
-// SpeechAnalyzer + SpeechTranscriber (macOS 26): on device, no audio leaves the Mac. The helper
+// SpeechAnalyzer (macOS 26) with SpeechTranscriber, or DictationTranscriber for the languages
+// SpeechTranscriber lacks (Turkish): on device, no audio leaves the Mac. The helper
 // never opens the microphone; the renderer captures it and sends the samples here.
 //
 // Wire: newline-delimited JSON, both ways (unlike the stream's binary framing: audio is small).
@@ -22,7 +23,7 @@ import Speech
 //   {type:"cancel", id}                 drop the session: `done` with cancelled true
 // Out:
 //   {type:"ready", available, locales?, installed?, reason?}
-//                                       once, first. locales: BCP-47 ids the transcriber supports;
+//                                       once, first. locales: BCP-47 ids either transcriber supports;
 //                                       installed: those whose model is on this Mac already.
 //                                       reason: "macos" (needs macOS 26) | "unavailable" (no
 //                                       on-device transcriber on this Mac)
@@ -180,6 +181,79 @@ private final class OneShotFeed: @unchecked Sendable {
     }
 }
 
+/// The recogniser for one language. SpeechTranscriber (the newer model) speaks only a handful of
+/// languages; DictationTranscriber runs the system dictation's on-device models, which cover many
+/// more (Turkish among them). The first that supports the language is used.
+@available(macOS 26.0, *)
+enum Transcriber: Sendable {
+    case speech(SpeechTranscriber)
+    case dictation(DictationTranscriber)
+
+    var module: any SpeechModule {
+        switch self {
+        case let .speech(transcriber): transcriber
+        case let .dictation(transcriber): transcriber
+        }
+    }
+
+    var kind: String {
+        switch self {
+        case .speech: "speech"
+        case .dictation: "dictation"
+        }
+    }
+
+    /// A live recogniser for `wanted` (volatile results on), and the locale it resolved to; nil
+    /// when neither transcriber supports the language.
+    static func make(for wanted: Locale) async -> (Transcriber, Locale)? {
+        if SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) {
+            let transcriber = SpeechTranscriber(
+                locale: locale,
+                transcriptionOptions: [],
+                reportingOptions: [.volatileResults, .fastResults],
+                attributeOptions: []
+            )
+            return (.speech(transcriber), locale)
+        }
+        if let locale = await DictationTranscriber.supportedLocale(equivalentTo: wanted) {
+            let transcriber = DictationTranscriber(
+                locale: locale,
+                contentHints: [],
+                // Dictation's models leave punctuation out unless asked; SpeechTranscriber adds it.
+                transcriptionOptions: [.punctuation],
+                reportingOptions: [.volatileResults],
+                attributeOptions: []
+            )
+            return (.dictation(transcriber), locale)
+        }
+        return nil
+    }
+
+    /// Every language either transcriber supports, and those whose model is on this Mac, as BCP-47.
+    /// Installed means installed for the transcriber `make` picks: a language SpeechTranscriber
+    /// speaks counts only with its model, whatever dictation model the system has for it.
+    static func locales() async -> (supported: [String], installed: [String]) {
+        let ids = { (locales: [Locale]) in Set(locales.map { $0.identifier(.bcp47) }) }
+        let dictationSupported = ids(await DictationTranscriber.supportedLocales)
+        let dictationInstalled = ids(await DictationTranscriber.installedLocales)
+        let speechAvailable = SpeechTranscriber.isAvailable
+        let speechSupported = speechAvailable ? ids(await SpeechTranscriber.supportedLocales) : []
+        let speechInstalled = speechAvailable ? ids(await SpeechTranscriber.installedLocales) : []
+        let installed = speechInstalled.union(dictationInstalled.subtracting(speechSupported))
+        return (speechSupported.union(dictationSupported).sorted(), installed.sorted())
+    }
+
+    /// Calls `took` with each result's text and whether it is final, until the results end.
+    func forEachResult(_ took: @Sendable (String, Bool) async -> Void) async throws {
+        switch self {
+        case let .speech(transcriber):
+            for try await result in transcriber.results { await took(String(result.text.characters), result.isFinal) }
+        case let .dictation(transcriber):
+            for try await result in transcriber.results { await took(String(result.text.characters), result.isFinal) }
+        }
+    }
+}
+
 /// One dictation: from `start` to its `done`.
 @available(macOS 26.0, *)
 actor DictationSession {
@@ -206,17 +280,13 @@ actor DictationSession {
         SpeechOut.send(["type": "state", "id": id, "state": "preparing"])
         do {
             let wanted = requested.isEmpty ? Locale.current : Locale(identifier: requested)
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else {
+            guard let (transcriber, locale) = await Transcriber.make(for: wanted) else {
                 throw SpeechFailure(reason: "unsupported-locale", detail: wanted.identifier)
             }
-            let transcriber = SpeechTranscriber(
-                locale: locale,
-                transcriptionOptions: [],
-                reportingOptions: [.volatileResults, .fastResults],
-                attributeOptions: []
-            )
+            log("speech: \(locale.identifier(.bcp47)) with the \(transcriber.kind) transcriber")
+            let module = transcriber.module
             do {
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
                     SpeechOut.send(["type": "state", "id": id, "state": "downloading"])
                     try await request.downloadAndInstall()
                 }
@@ -224,10 +294,10 @@ actor DictationSession {
                 throw SpeechFailure(reason: "assets", detail: String(describing: error))
             }
             if cancelled || finished { return }
-            let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) ?? PCMConverter.wireFormat
+            let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) ?? PCMConverter.wireFormat
             let converter = try PCMConverter(to: format)
             let analyzer = SpeechAnalyzer(
-                modules: [transcriber],
+                modules: [module],
                 options: .init(priority: .userInitiated, modelRetention: .lingering)
             )
             // Held from here, so a failure or a cancel below releases it (`teardown`).
@@ -242,9 +312,7 @@ actor DictationSession {
             try await analyzer.start(inputSequence: stream)
             results = Task { [weak self] in
                 do {
-                    for try await result in transcriber.results {
-                        await self?.took(String(result.text.characters), final: result.isFinal)
-                    }
+                    try await transcriber.forEachResult { [weak self] text, final in await self?.took(text, final: final) }
                 } catch {
                     // The recogniser broke mid-dictation: say so and end it with what it had.
                     await self?.failed(SpeechFailure(reason: "analyzer", detail: String(describing: error)))
@@ -428,10 +496,9 @@ func runSpeech() -> Never {
     let (commands, deliver) = AsyncStream.makeStream(of: SpeechCommand.self)
     // One consumer, so commands are handled in the order they were read; `ready` goes first.
     Task {
-        if SpeechTranscriber.isAvailable {
-            let supported = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
-            let installed = await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) }
-            SpeechOut.send(["type": "ready", "available": true, "locales": supported.sorted(), "installed": installed.sorted()])
+        let (supported, installed) = await Transcriber.locales()
+        if !supported.isEmpty {
+            SpeechOut.send(["type": "ready", "available": true, "locales": supported, "installed": installed])
         } else {
             SpeechOut.send(["type": "ready", "available": false, "reason": "unavailable"])
         }
@@ -448,6 +515,12 @@ func runSpeech() -> Never {
     dispatchMain()
 }
 
+/// The settled text of a file transcription, gathered from the results task.
+private actor FinalText {
+    private(set) var text = ""
+    func add(_ piece: String) { text = joinTranscript(text, piece) }
+}
+
 /// `--speech-file <path> [--locale <id>]`: transcribes an audio file and prints the text (a manual
 /// check of the recogniser on this Mac; the app never uses it).
 func runSpeechFile(path: String, locale requested: String) -> Never {
@@ -458,27 +531,26 @@ func runSpeechFile(path: String, locale requested: String) -> Never {
     Task {
         do {
             let wanted = requested.isEmpty ? Locale.current : Locale(identifier: requested)
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else {
+            guard let (transcriber, locale) = await Transcriber.make(for: wanted) else {
                 log("speech: unsupported locale \(wanted.identifier)")
                 exit(ExitCode.failed)
             }
-            let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber.module]) {
                 log("speech: installing the \(locale.identifier) model…")
                 try await request.downloadAndInstall()
             }
-            let collector = Task { () -> String in
-                var text = ""
-                for try await result in transcriber.results where result.isFinal {
-                    text = joinTranscript(text, String(result.text.characters))
+            let collected = FinalText()
+            let collector = Task {
+                try await transcriber.forEachResult { text, final in
+                    if final { await collected.add(text) }
                 }
-                return text
             }
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            let analyzer = SpeechAnalyzer(modules: [transcriber.module])
             try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
-            let text = try await collector.value
-            print("[\(locale.identifier)] \(text)")
+            try await collector.value
+            let text = await collected.text
+            print("[\(locale.identifier(.bcp47)) · \(transcriber.kind)] \(text)")
             exit(ExitCode.ok)
         } catch {
             log("speech: \(error)")
