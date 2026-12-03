@@ -349,8 +349,8 @@ export interface ClaudeAdapterOptions {
    * resume classification) is the adapter's own. Only `replaySdkFrames` sets it.
    */
   readonly query?: QueryFn;
-  /** Called once per spawned `claude` child, right after the spawn. */
-  readonly onChildSpawned?: (pid: number) => void;
+  /** Called once per spawned `claude` child, right after the spawn, with the turn's thread. */
+  readonly onChildSpawned?: (pid: number, threadId: string) => void;
   /** Called when that child has exited. */
   readonly onChildExited?: (pid: number) => void;
   /**
@@ -433,7 +433,7 @@ const sharedMcpFor = (opts: ClaudeAdapterOptions, account: AccountContext): Effe
   );
 };
 
-const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
+const makeTurnProcess = (opts: ClaudeAdapterOptions, threadId: string): TurnProcess => {
   let stderrTail = "";
   let stderrClosed: Promise<void> = Promise.resolve();
   let refused = false;
@@ -470,7 +470,7 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
     const pid = child.pid;
     if (pid !== undefined) {
       try {
-        opts.onChildSpawned?.(pid);
+        opts.onChildSpawned?.(pid, threadId);
       } catch {
         // A failing record never fails the turn.
       }
@@ -563,7 +563,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         return new AgentError({ message, ...(resumeNotFound ? { resumeNotFound: true } : {}) });
       };
       const abort = new AbortController();
-      const child = makeTurnProcess(opts);
+      const child = makeTurnProcess(opts, ctx.threadId);
       const executable = claudeExecutablePath();
       const options: Options = {
         cwd: ctx.cwd,

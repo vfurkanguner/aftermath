@@ -1,3 +1,4 @@
+import { type ProcRow, processTable } from "../kanban/suite-pids.js";
 import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
 
 /*
@@ -17,6 +18,15 @@ import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
  * SIGKILLed (the utility process died with it), on `child.kill()` (SIGTERM, then a graceful exit)
  * or on `app.quit()`. What ends a `claude` child then is its stdin EOF (it exits within a second of
  * its server dying) and, for anything left, the next boot's sweep.
+ *
+ * Per thread (card sub-chats): each live child carries the thread its turn runs for (null for the
+ * account CLI's children). `sweepThread` ends one thread's `claude` child and everything below it
+ * (its Bash tool children and background tasks), found by walking `ppid` chains down from the
+ * recorded pid in one `ps` snapshot. Nothing outside that tree is touched: not the owner's
+ * terminals in the same worktree, not another thread's turn. The children are not detached (they
+ * share the server's process group), so a group kill would hit the server: the walk is per pid.
+ * Known limit: a descendant that the `claude` child orphaned before it exited is reparented to
+ * launchd and cannot be found by `ppid`; the sweep covers what is still in the tree at hide time.
  */
 
 export const AGENT_PIDS_FILE = "agent-pids";
@@ -30,8 +40,8 @@ const SIGKILL = "SIGKILL";
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 
-/** Every agent child this server spawned that has not exited yet. */
-const live = new Set<number>();
+/** Every agent child this server spawned that has not exited yet, with its thread (if any). */
+const live = new Map<number, string | null>();
 let record: PidRecordStore | undefined;
 
 /**
@@ -40,8 +50,8 @@ let record: PidRecordStore | undefined;
  * reused number.
  */
 export const agentChildHooks = {
-  onChildSpawned: (pid: number): void => {
-    live.add(pid);
+  onChildSpawned: (pid: number, threadId?: string): void => {
+    live.set(pid, threadId ?? null);
     void record?.add(pid);
   },
   onChildExited: (pid: number): void => {
@@ -60,7 +70,7 @@ const isAlive = (pid: number): boolean => {
 };
 
 const signalAll = (signal: typeof SIGTERM | typeof SIGKILL): void => {
-  for (const pid of live) {
+  for (const pid of live.keys()) {
     try {
       process.kill(pid, signal);
     } catch {
@@ -89,11 +99,99 @@ const killChildrenAndExit = async (): Promise<void> => {
   const deadline = Date.now() + AGENT_KILL_GRACE_MS;
   while (live.size > 0 && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, KILL_POLL_MS));
-    for (const pid of live) if (!isAlive(pid)) live.delete(pid);
+    for (const pid of live.keys()) if (!isAlive(pid)) live.delete(pid);
   }
   signalAll(SIGKILL);
   await record?.flush();
   process.exit(EXIT_OK);
+};
+
+/** The live agent children recorded for `threadId`. */
+export const agentPidsOf = (threadId: string): ReadonlyArray<number> =>
+  [...live].filter(([, thread]) => thread === threadId).map(([pid]) => pid);
+
+const LAUNCHD_PID = 1;
+
+const sendSignal = (pid: number, signal: typeof SIGTERM | typeof SIGKILL): void => {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // Gone already.
+  }
+};
+
+/**
+ * Every process below `roots` in `table` (`ppid` chains), with its start time. Never launchd, never
+ * this server, never a root itself.
+ */
+const descendantsOf = (table: ReadonlyMap<number, ProcRow>, roots: ReadonlyArray<number>): Map<number, number> => {
+  const childrenOf = new Map<number, number[]>();
+  for (const [pid, row] of table) {
+    const siblings = childrenOf.get(row.ppid);
+    if (siblings === undefined) childrenOf.set(row.ppid, [pid]);
+    else siblings.push(pid);
+  }
+  const rootSet = new Set(roots);
+  const found = new Map<number, number>();
+  const queue = [...roots];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const pid of childrenOf.get(next) ?? []) {
+      const row = table.get(pid);
+      if (row === undefined || pid <= LAUNCHD_PID || pid === process.pid || rootSet.has(pid) || found.has(pid)) {
+        continue;
+      }
+      found.set(pid, row.startedAt);
+      queue.push(pid);
+    }
+  }
+  return found;
+};
+
+/**
+ * Ends one thread's agent children and everything they spawned: SIGTERM to the recorded `claude`
+ * children of `threadId` and their descendants (one `ps` walk), then, after `graceMs`, SIGKILL to
+ * what is left. Returns how many processes it signalled; 0, without running `ps`, when the thread
+ * has no live child.
+ *
+ * Identity (pid reuse): a root is signalled only while it is still in `live` for this thread (our
+ * unreaped child, so never a reused number). A descendant is SIGKILLed only when a fresh `ps` still
+ * shows it with the start time the first walk saw; children it spawned during the grace are found
+ * by walking that fresh table down from the verified processes.
+ */
+export const sweepThread = async (threadId: string, graceMs: number = AGENT_KILL_GRACE_MS): Promise<number> => {
+  const ownRoots = (): number[] => agentPidsOf(threadId).slice();
+  const roots = ownRoots();
+  if (roots.length === 0) return 0;
+  const table = await processTable();
+  const below = table === null ? new Map<number, number>() : descendantsOf(table, roots);
+  const signalled = new Set<number>();
+  for (const pid of [...ownRoots(), ...below.keys()]) {
+    sendSignal(pid, SIGTERM);
+    signalled.add(pid);
+  }
+
+  let pending = [...signalled];
+  const deadline = Date.now() + graceMs;
+  while (pending.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, KILL_POLL_MS));
+    pending = pending.filter(isAlive);
+  }
+
+  let killed = 0;
+  if (pending.length > 0) {
+    const fresh = await processTable();
+    const rootsLeft = ownRoots();
+    const verified =
+      fresh === null ? [] : [...below].filter(([pid, startedAt]) => fresh.get(pid)?.startedAt === startedAt).map(([pid]) => pid);
+    const spawnedSince = fresh === null ? [] : [...descendantsOf(fresh, [...rootsLeft, ...verified]).keys()];
+    for (const pid of new Set([...rootsLeft, ...verified, ...spawnedSince])) {
+      sendSignal(pid, SIGKILL);
+      signalled.add(pid);
+      killed += 1;
+    }
+  }
+  log(`thread sweep ${threadId}: signalled ${signalled.size} process(es), ${killed} after the grace`);
+  return signalled.size;
 };
 
 /** How long a swept orphaned `claude` gets between SIGTERM and SIGKILL. */
@@ -114,7 +212,7 @@ export const openAgentPids = async (dataDir: string): Promise<void> => {
   // is SIGKILLed.
   const { store, swept } = await openPidRecord(dataDir, log, AGENT_PIDS_FILE, { termGraceMs: SWEEP_TERM_GRACE_MS });
   record = store;
-  for (const pid of live) void store.add(pid);
+  for (const pid of live.keys()) void store.add(pid);
   if (swept > 0) log(`agent sweep killed ${swept} recorded leftover(s)`);
   const port = (process as NodeJS.Process & { parentPort?: Partial<ClosablePort> }).parentPort;
   if (typeof port?.once === "function") {

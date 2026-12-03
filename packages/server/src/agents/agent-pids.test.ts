@@ -1,0 +1,114 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { afterEach, expect, test } from "vite-plus/test";
+import { processTable } from "../kanban/suite-pids.js";
+import { agentChildHooks, agentPidsOf, sweepThread } from "./agent-pids.js";
+
+/** Card sub-chats (Task 3): agent pids per thread and the thread sweep. Real child processes. */
+
+const children: ChildProcess[] = [];
+const extraPids: number[] = [];
+
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A shell with a `sleep` grandchild, recorded for `threadId` the way the adapter records it. */
+const spawnRecorded = (threadId: string): ChildProcess & { pid: number } => {
+  const child = spawn("/bin/sh", ["-c", "sleep 60 & wait"], { stdio: "ignore" });
+  if (child.pid === undefined) throw new Error("spawn failed");
+  const pid = child.pid;
+  children.push(child);
+  agentChildHooks.onChildSpawned(pid, threadId);
+  child.once("exit", () => agentChildHooks.onChildExited(pid));
+  return child as ChildProcess & { pid: number };
+};
+
+/** The `sleep` grandchild of `pid`, once the shell has started it. */
+const grandchildOf = async (pid: number): Promise<number> => {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const table = await processTable();
+    for (const [candidate, row] of table ?? []) if (row.ppid === pid) return candidate;
+    await sleep(50);
+  }
+  throw new Error("no grandchild");
+};
+
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    if (child.pid !== undefined) agentChildHooks.onChildExited(child.pid);
+    child.kill("SIGKILL");
+  }
+  for (const pid of extraPids.splice(0)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
+});
+
+test("sweep-kills-claude-and-descendants", async () => {
+  const child = spawnRecorded("t1");
+  const grandchild = await grandchildOf(child.pid);
+  extraPids.push(grandchild);
+  expect(agentPidsOf("t1")).toContain(child.pid);
+
+  const signalled = await sweepThread("t1", 300);
+
+  expect(signalled).toBeGreaterThanOrEqual(2);
+  expect(isAlive(child.pid)).toBe(false);
+  expect(isAlive(grandchild)).toBe(false);
+});
+
+test("sweep-leaves-other-threads", async () => {
+  const first = spawnRecorded("t1");
+  const other = spawnRecorded("t2");
+  const otherGrandchild = await grandchildOf(other.pid);
+  extraPids.push(otherGrandchild);
+  await grandchildOf(first.pid);
+
+  await sweepThread("t1", 300);
+
+  expect(isAlive(other.pid)).toBe(true);
+  expect(isAlive(otherGrandchild)).toBe(true);
+  expect(agentPidsOf("t2")).toContain(other.pid);
+  expect(agentPidsOf("t1")).not.toContain(other.pid);
+});
+
+test("sweep-kills-what-ignores-sigterm", async () => {
+  // SIGTERM ignored by the shell and (inherited) by its `sleep`: only the SIGKILL after the grace ends them.
+  const child = spawn("/bin/sh", ["-c", "trap '' TERM; sleep 60 & wait"], { stdio: "ignore" });
+  if (child.pid === undefined) throw new Error("spawn failed");
+  const pid = child.pid;
+  children.push(child);
+  agentChildHooks.onChildSpawned(pid, "t3");
+  child.once("exit", () => agentChildHooks.onChildExited(pid));
+  const grandchild = await grandchildOf(pid);
+  extraPids.push(grandchild);
+
+  expect(await sweepThread("t3", 200)).toBeGreaterThanOrEqual(2);
+  await sleep(100);
+
+  expect(isAlive(pid)).toBe(false);
+  expect(isAlive(grandchild)).toBe(false);
+  expect(agentPidsOf("t3")).toEqual([]);
+});
+
+test("sweep-without-pids-is-zero", async () => {
+  expect(await sweepThread("none")).toBe(0);
+});
+
+test("a pid spawned without a thread is in no thread", () => {
+  const child = spawn("/bin/sh", ["-c", "sleep 60"], { stdio: "ignore" });
+  children.push(child);
+  const pid = child.pid ?? -1;
+  agentChildHooks.onChildSpawned(pid);
+  expect(agentPidsOf("t1")).not.toContain(pid);
+});
