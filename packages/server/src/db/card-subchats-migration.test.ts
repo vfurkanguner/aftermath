@@ -326,12 +326,17 @@ test("threads-setHidden unpins what it hides; showing does not pin it back", asy
       yield* Threads.setHidden(["c1"], false);
       const shownPin = yield* sqlRun(`SELECT pinned_at AS p FROM threads WHERE id = 'c1'`);
       const otherPin = yield* sqlRun(`SELECT pinned_at AS p FROM threads WHERE id = 'c2'`);
-      return { hiddenPin, shownPin, otherPin };
+      // Deleting a parent hides its sub-chats: they are unpinned too (`c3` is `chat`'s child).
+      yield* sqlRun(`UPDATE threads SET pinned_at = ? WHERE id = 'c3'`, [at()]);
+      yield* Threads.remove("chat");
+      const orphanPin = yield* sqlRun(`SELECT pinned_at AS p, hidden_at IS NOT NULL AS h FROM threads WHERE id = 'c3'`);
+      return { hiddenPin, shownPin, otherPin, orphanPin };
     }),
   );
   expect(out.hiddenPin).toEqual([{ p: null }]);
   expect(out.shownPin).toEqual([{ p: null }]);
   expect((out.otherPin[0] as { p: string | null }).p).not.toBeNull();
+  expect(out.orphanPin).toEqual([{ p: null, h: 1 }]);
 });
 
 test("threads-insert takes a parent and a hidden flag", async () => {

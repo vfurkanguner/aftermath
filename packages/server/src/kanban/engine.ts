@@ -1968,14 +1968,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 ? Effect.failCause(cause)
                 : log(`card run ${ended.id} pipeline step not started`).pipe(
                     // The card may already have moved (Review → In progress / Test): with no run
-                    // live it gets an attention by where it is now, never idle with no way on.
+                    // live it gets an attention by where it is now, never idle with no way on. Both
+                    // callers hold the project lock; the live-run check still sits right before the
+                    // write (after the read), so a run started meanwhile is never flagged.
                     Effect.andThen(
                       liveRunOf(ended.cardId) !== undefined
                         ? Effect.void
                         : Cards.get(ended.cardId).pipe(
                             withDb,
                             Effect.flatMap((latest) => {
-                              if (Option.isNone(latest)) return Effect.void;
+                              if (Option.isNone(latest) || liveRunOf(ended.cardId) !== undefined) return Effect.void;
                               const { attention, message } = stepFailureAttention(
                                 step.kind === "fix" ? step.source.cause : null,
                                 latest.value.column,

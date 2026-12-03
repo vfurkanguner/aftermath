@@ -66,7 +66,7 @@ import {
 import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { loginPathReady } from "../login-path.js";
-import { realpathCached, sandboxPolicyFor, tempWriteRoots } from "../sandbox/policy.js";
+import { realpathCached, sandboxPolicyFor, tempWriteRoots, withoutProjectClaudeConfig } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
@@ -1024,7 +1024,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         configRoots = toolRoots;
         deniedDirs = [join(project.path, AFTERMATH_DIR)];
         // Auto-mode approvals: a non-owner's turn never gets writable or remembered folders.
-        writableRoots = nonOwnerTurn ? [] : [...tempWriteRoots(), ...settings.get().sandbox.extraWritePaths];
+        // An extra path into project Claude config (saved before that was refused) is skipped.
+        writableRoots = nonOwnerTurn
+          ? []
+          : [...tempWriteRoots(), ...withoutProjectClaudeConfig(settings.get().sandbox.extraWritePaths)];
         forbiddenRoots = [...accounts.configDirs(), opts.dataDir];
         // Fills the hook's in-memory copy (`AllowedPaths.cachedPaths`), which every hook call reads
         // afresh: `add`/`remove` drop it at once, and a missing copy counts as no folder (every

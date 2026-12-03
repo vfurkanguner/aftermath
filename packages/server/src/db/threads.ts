@@ -326,7 +326,9 @@ export const remove = (id: string) =>
   update((sql) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        yield* sql`UPDATE threads SET hidden_at = ${Date.now()} WHERE parent_thread_id = ${id} AND hidden_at IS NULL`;
+        // Hidden and unpinned, as `setHidden` does (a sub-chat shown again never comes back pinned).
+        yield* sql`UPDATE threads SET hidden_at = COALESCE(hidden_at, ${Date.now()}), pinned_at = NULL
+          WHERE parent_thread_id = ${id}`;
         yield* sql`UPDATE attachments SET thread_id = NULL, turn_id = NULL
           WHERE thread_id = ${id} AND id IN (SELECT attachment_id FROM card_attachments)`;
         yield* sql`DELETE FROM threads WHERE id = ${id}`;

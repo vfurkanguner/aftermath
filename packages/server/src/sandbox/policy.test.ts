@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { validateExtraWritePath } from "./policy.js";
+import { sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -40,6 +40,28 @@ test.each([
   ["<repo>/.MCP.json (case variant)", () => p("repo/.MCP.json")],
 ])("refuses %s as claude-dir", (_name, path) => {
   expect(validateExtraWritePath(path(), home, [])).toBe("claude-dir");
+});
+
+const policyFor = (extraWritePaths: ReadonlyArray<string>) =>
+  sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths },
+    home,
+    accountConfigDirs: [],
+    dataDir: p("data"),
+    projectRoots: [p("repo")],
+  });
+
+test("turn time: an entry saved before the check that points into .claude is refused (R9-3)", () => {
+  const extra = [p("repo/src"), p("repo/.CLAUDE/agents")];
+  const result = policyFor(extra);
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.issue).toMatchObject({ list: "allowWrite", issue: "claude-dir" });
+  // The same entry is skipped for the Auto-mode approval gate's writable roots.
+  expect(withoutProjectClaudeConfig(extra)).toEqual([p("repo/src")]);
+  expect(withoutProjectClaudeConfig([p("repo/.mcp.json")])).toEqual([]);
 });
 
 test("a folder merely named like .claude is ok", () => {

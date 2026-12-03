@@ -352,6 +352,14 @@ const inProjectClaudeConfig = (path: string): boolean =>
     .some((segment) => PROJECT_CLAUDE_NAMES.has(segment));
 
 /**
+ * The owner's extra write paths without any that is, or lies inside, a `.claude` directory or a
+ * `.mcp.json` (an entry saved before `validateExtraWritePath` refused them): the Auto-mode
+ * approval gate's writable roots skip such an entry, so a write there still asks.
+ */
+export const withoutProjectClaudeConfig = (paths: ReadonlyArray<string>): string[] =>
+  paths.filter((path) => !withRealpaths([path]).some(inProjectClaudeConfig));
+
+/**
  * One owner extra write path, refused in this order: a bad shape (`empty`, `not-normalised` for
  * surrounding whitespace or `.`/`..` segments, `relative`); `/` or a top-level dir; the home dir
  * or an ancestor of it; an R9-7 location (`protected`) or R9-7c PATH dir (`on-path`) it is,
@@ -452,6 +460,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
 
   const tempSet = new Set<string>(tempRoots);
+  const ownerEntries = new Set<string>(input.prefs.extraWritePaths);
   // Resolved once per policy (still every turn, R9-3), only when a temp root is checked.
   let realHomeChecks: { realHomes: string[]; realGuarded: string[] } | undefined;
   const realHomeChecksOnce = () => {
@@ -488,6 +497,8 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       const waived = binDirs.filter((dir) => !(atOrAbove(dir, path) && fold(dir) !== fold(path)));
       return writeRootIssue(path, homes, roots, guarded, waived);
     }
+    // An owner entry saved before `validateExtraWritePath` refused project Claude config.
+    if (ownerEntries.has(path) && withRealpaths([path]).some(inProjectClaudeConfig)) return "claude-dir";
     return writeRootIssue(path, homes, roots, guarded, binDirs);
   };
   for (const [index, path] of allowWrite.entries()) {
