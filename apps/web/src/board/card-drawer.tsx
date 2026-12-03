@@ -15,16 +15,7 @@ import {
   mediaKindOf,
 } from "@aftermath/contracts";
 import { ImagePlus, X } from "lucide-react";
-import {
-  type ChangeEvent,
-  type KeyboardEvent,
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ChangeEvent, type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IMAGE_ACCEPT, uploadAttachment } from "@/chat/attachments";
 import { DiffCounts, MODE_LABEL } from "@/chat/chat-header";
 import { RichMarkdown } from "@/markdown/rich-markdown";
@@ -96,7 +87,11 @@ const COPY = {
 } as const;
 
 const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
-const basename = (path: string): string => path.split(/[\\/]/).filter((p) => p !== "").pop() ?? path;
+const basename = (path: string): string =>
+  path
+    .split(/[\\/]/)
+    .filter((p) => p !== "")
+    .pop() ?? path;
 
 const RELATIVE_UNITS: readonly [number, string][] = [
   [86_400_000, "d"],
@@ -238,7 +233,14 @@ function WorktreeSection({
       {worktree.state === "missing" ? (
         <div data-testid="drawer-worktree-missing" className="flex items-center gap-2 text-[12px] text-text-muted">
           <span>{COPY.missing}</span>
-          <Button type="button" size="xs" variant="outline" data-testid="drawer-recreate" disabled={busy} onClick={recreate}>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="drawer-recreate"
+            disabled={busy}
+            onClick={recreate}
+          >
             Recreate worktree
           </Button>
         </div>
@@ -258,7 +260,14 @@ function WorktreeSection({
         <div data-testid="drawer-removal-failed" className="flex flex-col gap-1.5 text-[12px] text-text-muted">
           <span>{COPY.removalFailed}</span>
           <span>
-            <Button type="button" size="xs" variant="outline" data-testid="drawer-recreate" disabled={busy} onClick={recreate}>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="drawer-recreate"
+              disabled={busy}
+              onClick={recreate}
+            >
               Recreate worktree
             </Button>
           </span>
@@ -314,7 +323,6 @@ function ActivitySection({ activity }: { activity: readonly CardActivity[] }) {
     </section>
   );
 }
-
 
 function RunsSection({ runs, lastError }: { runs: readonly CardRunSummary[]; lastError: string | null }) {
   // Relative times as of the latest read: every snapshot change re-reads the card.
@@ -474,15 +482,7 @@ type RemoveStep = "closed" | "confirm" | "dirty";
  * save through `UpdateCard`, debounced and flushed on blur and on close. Escape closes it; focus
  * stays inside it while it is open and goes back to the card when it closes.
  */
-export function CardDrawer({
-  projectId,
-  cardId,
-  onClose,
-}: {
-  projectId: string;
-  cardId: string;
-  onClose: () => void;
-}) {
+export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; cardId: string; onClose: () => void }) {
   const card = useBoardCard(projectId, cardId);
   const agents = useAgents();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -625,12 +625,7 @@ export function CardDrawer({
   }, [flush, onClose]);
 
   const update = useCallback(
-    async (patch: {
-      agent?: AgentInfo["id"];
-      model?: string;
-      permissionMode?: PermissionMode;
-      accountId?: string;
-    }) => {
+    async (patch: { agent?: AgentInfo["id"]; model?: string; permissionMode?: PermissionMode; accountId?: string }) => {
       setActionError(null);
       const r = await call((c) => c.UpdateCard({ cardId, ...patch }));
       if (r.ok) takeDetail(r.value);
@@ -716,7 +711,8 @@ export function CardDrawer({
         if (!alive.current) return;
         if (fresh.ok) takeDetail(fresh.value);
         const stopped = fresh.ok && fresh.value.worktree?.state === "removal-failed";
-        const removingNow = typeof r.error === "object" && r.error !== null && "reason" in r.error && r.error.reason === "removing";
+        const removingNow =
+          typeof r.error === "object" && r.error !== null && "reason" in r.error && r.error.reason === "removing";
         setActionError(stopped ? COPY.removalStopped : removingNow ? COPY.alreadyRemoving : actionErrorCopy(r.error));
         return;
       }
@@ -787,12 +783,17 @@ export function CardDrawer({
   // e2e set-up. Nowhere else.
   const canResume =
     live?.column === "in_progress" &&
-    (badge === "interrupted" || badge === "failed" || badge === "tests-failed" || badge === "test-error" || badge === "rounds-exhausted");
+    (badge === "interrupted" ||
+      badge === "failed" ||
+      badge === "tests-failed" ||
+      badge === "test-error" ||
+      badge === "rounds-exhausted");
   // Review: the review run is started again (the server's Resume on a Review card).
   const canRetryReview =
     live?.column === "review" && (badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted");
   const canRunTests =
-    live?.column === "test" && (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
+    live?.column === "test" &&
+    (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
   const canStop = badge === "running" || badge === "needs-approval" || badge === "reviewing";
   const retryRemoval = worktree?.state === "removal-failed";
   const canRemoveWorktree = (live?.column === "done" && worktree?.state === "active") || retryRemoval;

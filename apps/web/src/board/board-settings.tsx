@@ -847,7 +847,11 @@ export function AllowedFoldersButton({ projectId }: { projectId: string }) {
       <button
         type="button"
         data-testid="board-allowed-folders-open"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setRows(null);
+          setError(null);
+          setOpen(true);
+        }}
         className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
       >
         {FOLDERS_COPY.open}
@@ -862,7 +866,8 @@ export function AllowedFoldersButton({ projectId }: { projectId: string }) {
             <p role="alert" className="text-[12px] text-danger">
               {error}
             </p>
-          ) : rows === null ? null : rows.length === 0 ? (
+          ) : null}
+          {rows === null ? null : rows.length === 0 ? (
             <p data-testid="board-allowed-folders-empty" className="text-[13px] text-text-muted">
               {FOLDERS_COPY.empty}
             </p>
