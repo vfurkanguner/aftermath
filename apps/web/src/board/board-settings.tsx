@@ -2,6 +2,7 @@ import {
   AGENT_RUN_DEPTH_COPY,
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
+  type AllowedFolder,
   type BoardSettings as BoardSettingsData,
   LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
@@ -74,6 +75,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
     </div>
     <TestSettingsButton projectId={projectId} />
     <AgentSettingsButton />
+    <AllowedFoldersButton projectId={projectId} />
     </>
   );
 }
@@ -559,6 +561,100 @@ export function OrphanWorktrees({ projectId }: { projectId: string }) {
         onConfirm={() => void run(true)}
         onCancel={() => setRemove(null)}
       />
+    </>
+  );
+}
+
+const FOLDERS_COPY = {
+  open: "Folders",
+  title: "Allowed folders",
+  intro: "Agents in this project write here without asking. Card worktrees and .aftermath/ always ask.",
+  empty: 'No folders yet. Choose "Always allow this folder" on an approval to add one.',
+  remove: "Remove",
+  loadFailed: "Could not load the allowed folders.",
+} as const;
+
+/** The board settings' "Folders" list (`board-allowed-folders`): the folders remembered for the project, each removable. */
+export function AllowedFoldersButton({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<readonly AllowedFolder[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async (): Promise<void> => {
+    const r = await call((c) => c.ListAllowedFolders({ projectId }));
+    if (r.ok) {
+      setRows(r.value);
+      setError(null);
+      return;
+    }
+    setError(FOLDERS_COPY.loadFailed);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (open) void load();
+  }, [open, load]);
+
+  const remove = async (path: string): Promise<void> => {
+    setBusy(true);
+    const r = await call((c) => c.RemoveAllowedFolder({ projectId, path }));
+    setBusy(false);
+    if (!r.ok) setError(actionErrorCopy(r.error));
+    else await load();
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="board-allowed-folders-open"
+        onClick={() => setOpen(true)}
+        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
+      >
+        {FOLDERS_COPY.open}
+      </button>
+      <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
+        <DialogContent data-testid="board-allowed-folders" className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{FOLDERS_COPY.title}</DialogTitle>
+            <DialogDescription>{FOLDERS_COPY.intro}</DialogDescription>
+          </DialogHeader>
+          {error !== null ? (
+            <p role="alert" className="text-[12px] text-danger">
+              {error}
+            </p>
+          ) : rows === null ? null : rows.length === 0 ? (
+            <p data-testid="board-allowed-folders-empty" className="text-[13px] text-text-muted">
+              {FOLDERS_COPY.empty}
+            </p>
+          ) : (
+            <ul className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+              {rows.map((f) => (
+                <li
+                  key={f.path}
+                  data-testid="board-allowed-folder"
+                  data-path={f.path}
+                  className="flex items-center gap-3 rounded-md border border-border px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1 truncate font-mono text-[12px] text-text" title={f.path}>
+                    {f.path}
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="board-allowed-folder-remove"
+                    disabled={busy}
+                    onClick={() => void remove(f.path)}
+                  >
+                    {FOLDERS_COPY.remove}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

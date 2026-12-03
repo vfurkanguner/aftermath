@@ -252,6 +252,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveWorktree: project("card"),
   RecreateWorktree: project("card"),
   ListOrphanWorktrees: project("project"),
+  ListAllowedFolders: OWNER_REMOTE,
+  RemoveAllowedFolder: OWNER_REMOTE,
   RemoveOrphanWorktree: project("worktree"),
   RemoveThreadWorktree: project("thread"),
   RecreateThreadWorktree: project("thread"),
