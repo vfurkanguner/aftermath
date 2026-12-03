@@ -5,6 +5,7 @@ import {
   CheckIcon,
   FilePenLineIcon,
   FilePlus2Icon,
+  FolderCheckIcon,
   FileTextIcon,
   GlobeIcon,
   NotebookPenIcon,
@@ -21,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
+import { folderLine, reasonLine } from "./approval-copy";
 import { toolSummary } from "./tool-summary";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -28,6 +30,7 @@ type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 const DECISION_LABEL: Record<Decision, string> = {
   approve: "Approved",
   "approve-always": "Approved for this thread",
+  "approve-folder": "Approved for this folder",
   deny: "Denied",
   cancelled: "Cancelled",
 };
@@ -36,12 +39,14 @@ const DECISION_LABEL: Record<Decision, string> = {
 const DECISION_ICON: Record<Decision, LucideIcon> = {
   approve: CheckIcon,
   "approve-always": ShieldCheckIcon,
+  "approve-folder": FolderCheckIcon,
   deny: XIcon,
   cancelled: BanIcon,
 };
 const DECISION_TONE: Record<Decision, string> = {
   approve: "text-ok",
   "approve-always": "text-ok",
+  "approve-folder": "text-ok",
   deny: "text-danger",
   cancelled: "text-text-muted",
 };
@@ -66,14 +71,6 @@ const toolIcon = (part: ApprovalPart): LucideIcon =>
   part.reason === "device-install"
     ? SmartphoneIcon
     : (TOOL_ICON[part.toolName] ?? (part.toolName.startsWith("mcp__") ? PlugIcon : WrenchIcon));
-
-const reasonLine = (part: ApprovalPart): string | null =>
-  part.reason === "outside-cwd"
-    ? `Writes outside the project: ${part.path ?? "unknown path"}`
-    : part.reason === "device-install"
-      ? // Task 5b fix round 2: a sandboxed chat's install; the app then runs on this Mac, outside the sandbox.
-        `Installs this build on the device (it runs outside the sandbox): ${part.path ?? "unknown path"}`
-      : null;
 
 /**
  * One permission request. Pending, it is a row of the tray docked on the composer
@@ -104,9 +101,12 @@ export function ApprovalCard({
   if (decision !== null) {
     return <DecidedLine part={part} agentLabel={agentLabel} summary={summary} reason={reason} decision={decision} />;
   }
-  const decide = (decision: "approve" | "approve-always" | "deny") =>
+  const decide = (decision: "approve" | "approve-always" | "approve-folder" | "deny") =>
     void respond(threadId, part.requestId, decision);
   const Tool = toolIcon(part);
+  // "Always allow this folder" (an outside-cwd ask the server offers to remember): the folder it
+  // grants, maybe a whole repo, writes included, is spelled out under the request.
+  const folder = part.allowAlways === "folder" ? part.folder : null;
   return (
     <div
       data-testid="approval-card"
@@ -131,6 +131,11 @@ export function ApprovalCard({
               {reason}
             </div>
           )}
+          {folder === null ? null : (
+            <div data-testid="approval-folder" className="break-all text-[12px] leading-5 text-text-muted">
+              {folderLine(folder)}
+            </div>
+          )}
         </div>
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -138,7 +143,21 @@ export function ApprovalCard({
           <XIcon aria-hidden="true" />
           Deny
         </Button>
-        {part.allowAlways && part.reason !== "outside-cwd" ? (
+        {folder === null ? null : (
+          <Button
+            data-testid="approval-allow-folder"
+            size="sm"
+            variant="ghost"
+            className="text-text-muted"
+            title={folder}
+            aria-label="Always allow this folder"
+            onClick={() => decide("approve-folder")}
+          >
+            <FolderCheckIcon aria-hidden="true" />
+            Allow folder
+          </Button>
+        )}
+        {part.allowAlways === true && part.reason !== "outside-cwd" ? (
           <Button
             data-testid="approval-approve-always"
             size="sm"

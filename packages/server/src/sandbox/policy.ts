@@ -117,6 +117,9 @@ const realpathOrSelf = (path: string, hops = 0): string => {
   return path;
 };
 
+/** The OS temp dirs a sandboxed Bash may write, resolved (auto-mode approvals: the gate's writable roots). */
+export const tempWriteRoots = (): ReadonlyArray<string> => TEMP_WRITE_DIRS.map((p) => realpathOrSelf(p));
+
 /**
  * The cwd's realpath, cached (only a resolved path is cached, never a miss). For the thread's
  * cwd only: nothing else may go through this cache (R9-3 re-resolves every other entry).

@@ -417,6 +417,10 @@ export const OrphanWorktree = Schema.Struct({
 });
 export type OrphanWorktree = typeof OrphanWorktree.Type;
 
+/** A folder the owner chose "Always allow this folder" for. */
+export const AllowedFolder = Schema.Struct({ path: Schema.String, createdAt: Schema.String });
+export type AllowedFolder = typeof AllowedFolder.Type;
+
 export const BoardSettings = Schema.Struct({
   maxRunning: Schema.Int,
   /** "Let agents manage cards": off → no turn gets the `aftermath-board` server. */
@@ -647,6 +651,17 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String },
     success: Schema.Array(OrphanWorktree),
     error: Schema.Union([NotFound, DbError]),
+  }),
+  /** The project's remembered folders ("Always allow this folder"), oldest first. */
+  Rpc.make("ListAllowedFolders", {
+    payload: { projectId: Schema.String },
+    success: Schema.Array(AllowedFolder),
+    error: DbError,
+  }),
+  /** Forgets one remembered folder; the next write there asks again at once. */
+  Rpc.make("RemoveAllowedFolder", {
+    payload: { projectId: Schema.String, path: Schema.String },
+    error: DbError,
   }),
   /**
    * The same guarded removal as `RemoveWorktree`, for an orphaned worktree: `force` only after

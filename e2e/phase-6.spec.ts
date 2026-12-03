@@ -1375,6 +1375,132 @@ test("gate-media-terminal-in-worktree", async () => {
   });
 });
 
+/** A thread's stored `approval-request` events, oldest first. */
+const approvalRequests = async (page: Page, threadId: string) =>
+  (await threadEvents(page, threadId)).filter((e) => e.body.type === "approval-request").map((e) => e.body);
+
+/** How many of a thread's turns have ended (completed, failed or interrupted). */
+const endedTurns = async (page: Page, threadId: string) =>
+  (await threadEvents(page, threadId)).filter((e) => ["turn-completed", "turn-failed", "turn-interrupted"].includes(String(e.body.type))).length;
+
+/** A slug-safe token unique to this run. */
+const runToken = () => `t${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+
+test("auto-worktree-temp-and-read", async () => {
+  test.setTimeout(TEST_MS);
+  const { page, projectId } = await setup();
+  const token = runToken();
+  const title = `auto-paths ${token}`;
+  // The fixture writes here (the OS temp dir: a writable root) and reads the main checkout's
+  // `src/app.ts` from the card's worktree (a read the agent flagged as outside: `blockedPath`).
+  const tempFile = `/tmp/aftermath-e2e-${token}.txt`;
+  try {
+    await rpcCard(page, projectId, title);
+    await expect(card(page, title)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+    const id = await idOf(page, title);
+    await dragCard(page, title, "in_progress", 0);
+    // Auto (the default): neither asks, so the card runs straight to Review.
+    await waitColumn(page, title, "review", WITHIN_START_MS + RUN_DONE_MS);
+    const threadId = (await cardDetail(page, id)).card.threadId!;
+    const asks = await approvalRequests(page, threadId);
+    expect(asks).toHaveLength(0);
+    expect(existsSync(tempFile)).toBe(true);
+    await screenshot(page, "auto-worktree-temp-and-read", "review");
+    evidence("auto-worktree-temp-and-read", { mode: "auto", approvalRequests: asks.length, tempWritten: true, column: "review" });
+  } finally {
+    rmSync(tempFile, { force: true });
+  }
+});
+
+test("auto-allow-folder", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, repo: r, projectId } = await setup();
+  const root = realPath(r);
+  // 1. A card writing into the main checkout (`../../../main-a.txt` from its worktree) asks,
+  //    offering the repository itself as the folder to remember.
+  await rpcCard(page, projectId, "write-main a");
+  await expect(card(page, "write-main a")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await idOf(page, "write-main a");
+  await dragCard(page, "write-main a", "in_progress", 0);
+  await waitBadge(page, "write-main a", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
+  const threadId = (await cardDetail(page, id)).card.threadId!;
+  const chat = panelOf(page, threadId);
+  const lastCard = () => chat.getByTestId("approval-card").last();
+  await expect(lastCard().getByTestId("approval-allow-folder")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const first = (await approvalRequests(page, threadId)).at(-1)!;
+  expect(first.reason).toBe("outside-cwd");
+  expect(String(first.path)).toBe(join(root, "main-a.txt"));
+  await expect(lastCard().getByTestId("approval-allow-folder")).toHaveAttribute("title", root);
+  await screenshot(page, "auto-allow-folder", "asks");
+
+  // 2. "Always allow this folder" remembers the repository for the project.
+  await lastCard().getByTestId("approval-allow-folder").click();
+  await expect(lastCard().getByTestId("approval-decision")).toHaveText("Approved for this folder", { timeout: UI_TIMEOUT_MS });
+  await waitColumn(page, "write-main a", "review");
+  await expect.poll(() => endedTurns(page, threadId), { timeout: UI_TIMEOUT_MS }).toBe(1);
+  const listed = await rawRpc(page, "ListAllowedFolders", { projectId });
+  expect(listed.ok).toBe(true);
+  expect((listed.ok ? (listed.value as { path: string }[]) : []).map((f) => f.path)).toEqual([root]);
+
+  // 3. Another write there, same card: no new ask.
+  await tabOf(page, threadId).click();
+  await expect(chat).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await chat.getByTestId("composer-input").fill("write-main b");
+  await chat.getByTestId("composer-send").click();
+  await expect.poll(() => endedTurns(page, threadId), { timeout: RUN_DONE_MS }).toBe(2);
+  expect(await approvalRequests(page, threadId)).toHaveLength(1);
+  await screenshot(page, "auto-allow-folder", "remembered");
+
+  // 4. `.aftermath/` inside the remembered folder still asks, with no folder to offer; denied.
+  await chat.getByTestId("composer-input").fill("write-outside");
+  await chat.getByTestId("composer-send").click();
+  await expect.poll(async () => (await approvalRequests(page, threadId)).length, { timeout: UI_TIMEOUT_MS }).toBe(2);
+  const guarded = (await approvalRequests(page, threadId)).at(-1)!;
+  expect(guarded.reason).toBe("outside-cwd");
+  expect(String(guarded.path)).toBe(join(root, ".aftermath/worktrees/outside.txt"));
+  await expect(lastCard().getByTestId("approval-deny")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(lastCard().getByTestId("approval-allow-folder")).toHaveCount(0);
+  await screenshot(page, "auto-allow-folder", "guarded-asks");
+  await lastCard().getByTestId("approval-deny").click();
+  await expect(lastCard().getByTestId("approval-decision")).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => endedTurns(page, threadId), { timeout: RUN_DONE_MS }).toBe(3);
+
+  // 5. Board settings list the folder; removing it empties the list.
+  await boardTabs(page).first().click();
+  await expect(readyBoard(page, projectId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await page.getByTestId("board-allowed-folders-open").click();
+  const dialog = page.getByTestId("board-allowed-folders");
+  await expect(dialog.getByTestId("board-allowed-folder")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(dialog.getByTestId("board-allowed-folder")).toHaveAttribute("data-path", root);
+  await screenshot(page, "auto-allow-folder", "settings-listed");
+  await dialog.getByTestId("board-allowed-folder-remove").click();
+  await expect(dialog.getByTestId("board-allowed-folders-empty")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "auto-allow-folder", "settings-empty");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+
+  // 6. Forgotten at once: the next write there asks again.
+  await tabOf(page, threadId).click();
+  await expect(chat).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await chat.getByTestId("composer-input").fill("write-main c");
+  await chat.getByTestId("composer-send").click();
+  await expect.poll(async () => (await approvalRequests(page, threadId)).length, { timeout: UI_TIMEOUT_MS }).toBe(3);
+  const again = (await approvalRequests(page, threadId)).at(-1)!;
+  expect(again.reason).toBe("outside-cwd");
+  expect(String(again.path)).toBe(join(root, "main-c.txt"));
+  await expect(lastCard().getByTestId("approval-allow-folder")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "auto-allow-folder", "asks-again");
+  await lastCard().getByTestId("approval-deny").click();
+  await expect.poll(() => endedTurns(page, threadId), { timeout: RUN_DONE_MS }).toBe(4);
+  evidence("auto-allow-folder", {
+    firstAsk: { reason: first.reason, folderOffered: true },
+    rememberedAfterApprove: 1,
+    secondWriteAsked: false,
+    guardedAsk: { reason: guarded.reason, folderOffered: false, decision: "deny" },
+    afterRemove: { listEmpty: true, writeAskedAgain: true },
+  });
+});
+
 test("permission-mode-per-card", async () => {
   test.setTimeout(TEST_MS);
   const { page, projectId } = await setup();

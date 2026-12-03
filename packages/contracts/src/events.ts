@@ -63,9 +63,15 @@ export const ApprovalRequest = Schema.Struct({
   input: Schema.Json,
   reason: ApprovalReason,
   path: Schema.NullOr(Schema.String),
-  allowAlways: Schema.Boolean,
+  /**
+   * `true`: "always allow this tool" (ask-mode). `"folder"` (auto-mode approvals): an outside-cwd
+   * ask that offers "Always allow this folder" (`folder`). `false`: nothing can be remembered.
+   */
+  allowAlways: Schema.Union([Schema.Boolean, Schema.Literal("folder")]),
+  /** The folder "Always allow this folder" would remember; present only with `allowAlways: "folder"`. */
+  folder: Schema.optionalKey(Schema.String),
 });
-export const ApprovalResolution = Schema.Literals(["approve", "approve-always", "deny", "cancelled"]);
+export const ApprovalResolution = Schema.Literals(["approve", "approve-always", "approve-folder", "deny", "cancelled"]);
 export type ApprovalResolution = typeof ApprovalResolution.Type;
 export const ApprovalResolved = Schema.Struct({
   type: Schema.Literal("approval-resolved"),

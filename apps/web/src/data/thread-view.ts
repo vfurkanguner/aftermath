@@ -1,7 +1,7 @@
 import type { Actor, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
-export type Decision = "approve" | "approve-always" | "deny" | "cancelled";
+export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
 
 export type PartView =
   | { kind: "text"; partId: string; text: string }
@@ -22,7 +22,9 @@ export type PartView =
       input: unknown;
       reason: "ask-mode" | "outside-cwd" | "device-install";
       path: string | null;
-      allowAlways: boolean;
+      allowAlways: boolean | "folder";
+      /** The folder "Always allow this folder" would remember; null when none is offered. */
+      folder: string | null;
       decision: Decision | null;
       /** The remote account that answered (remote-access Task 11); null for this Mac. */
       decidedBy: Actor | null;
@@ -271,6 +273,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           reason: body.reason,
           path: body.path,
           allowAlways: body.allowAlways,
+          folder: body.folder ?? null,
           decision: null,
           decidedBy: null,
         });

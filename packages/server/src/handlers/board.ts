@@ -1,6 +1,7 @@
 import { type Actor, actorActivityLine, BoardRpcs, OwnerOnlySetting } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import * as AllowedPaths from "../db/allowed-paths.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
@@ -138,6 +139,10 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         ),
       ListOrphanWorktrees: ({ projectId }) =>
         board.listOrphans(projectId).pipe(dbBoundary("ListOrphanWorktrees")),
+      ListAllowedFolders: ({ projectId }) =>
+        AllowedPaths.list(projectId).pipe(Effect.provideContext(db), dbBoundary("ListAllowedFolders")),
+      RemoveAllowedFolder: ({ projectId, path }) =>
+        AllowedPaths.remove(projectId, path).pipe(Effect.provideContext(db), dbBoundary("RemoveAllowedFolder")),
       RemoveOrphanWorktree: (payload) =>
         RemoteActivity.worktreeProject(payload.worktreeId).pipe(
           Effect.provideContext(db),

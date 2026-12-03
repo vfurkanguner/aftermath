@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "../../../main-{{promptLast}}.txt", "content": "x" },
+      "output": "Wrote ../../../main-{{promptLast}}.txt"
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}

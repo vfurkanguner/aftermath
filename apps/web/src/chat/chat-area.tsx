@@ -151,7 +151,9 @@ function ThreadConversation({ threadId, visible, agentLabel, empty }: { threadId
   const content = useMemo(
     () => (
       <ConversationContent
-        scrollClassName={TURN_SCROLL_CLASS}
+        // The list only ever scrolls vertically: `use-stick-to-bottom` sets `overflow: auto` inline,
+        // so one over-wide line would otherwise let a trackpad swipe shift the whole chat sideways.
+        scrollClassName={`${TURN_SCROLL_CLASS} !overflow-x-hidden`}
         className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
       >
         <TurnList threadId={threadId} agentLabel={agentLabel} visible={visible} empty={empty} />

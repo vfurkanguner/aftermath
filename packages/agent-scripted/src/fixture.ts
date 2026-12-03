@@ -57,11 +57,20 @@ const ToolStep = Schema.Struct({
    */
   raceApproval: Schema.optionalKey(Schema.Boolean),
   /**
+   * Strings in `input`, `output`, `blockedPath` and the `apply` paths may hold the `turnTool`
+   * placeholders `{{promptLast}}` and `{{promptWord.<n>}}`, filled before the call.
+   *
    * File ops run in order after the gate ALLOWS this step, before its tool-result. The gate
    * judges the step by its own tool name, so name write steps `Write`/`Edit`: a step named
    * with a read-only tool (e.g. `Read`) is auto-allowed and may still write inside the cwd.
    */
   apply: Schema.optionalKey(Schema.Array(FileOp)),
+  /**
+   * The agent's own "outside the allowed dirs" flag, sent to the gate as `ToolAsk.blockedPath`
+   * (the Claude SDK's `canUseTool` option: a sandboxed Read or Bash that left the cwd).
+   * Auto-mode approvals: a read with one goes through in Auto.
+   */
+  blockedPath: Schema.optionalKey(Schema.String),
 });
 const FailStep = Schema.Struct({
   type: Schema.Literal("fail"),

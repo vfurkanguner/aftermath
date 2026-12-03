@@ -7,3 +7,26 @@
 [data-testid="composer"] select[aria-hidden="true"][tabindex="-1"] {
   visibility: hidden;
 }
+
+/*
+ * Composer frame: the form owns the focus lift. Unlayered on purpose, so it beats the
+ * InputGroup utilities (the grey 3px ring) without !important.
+ */
+.am-composer-frame [data-slot="input-group"] {
+  box-shadow: none;
+}
+.am-composer-frame:focus-within {
+  border-color: var(--composer-focus-border);
+  box-shadow: 0 6px 24px -6px var(--composer-focus-glow);
+}
+.am-composer-frame:has([data-slot][aria-invalid="true"]) {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 20%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .am-composer-frame {
+    transition:
+      border-color var(--motion-fast) var(--motion-easing),
+      box-shadow var(--motion-fast) var(--motion-easing);
+  }
+}

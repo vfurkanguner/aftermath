@@ -1,0 +1,482 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEVICE_INSTALL_TOOL, type PermissionMode } from "@aftermath/contracts";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { physicalPath } from "../fs/physical-path.js";
+import { type Decision, type DecideInput, decide } from "./approval-gate.js";
+
+/**
+ * Auto-mode approvals (Task 3): `decide()` over every path class, tool kind, mode and sandbox
+ * state. Real directories under one temp root `R`; the real `os.tmpdir()` is never a writable root.
+ */
+
+let R = "";
+const p = (rel: string): string => join(R, rel);
+
+beforeAll(() => {
+  // Physical, as production stores remembered folders (a stored folder whose physical path differs
+  // from its spelling is ignored).
+  R = physicalPath(mkdtempSync(join(tmpdir(), "gate-")));
+  mkdirSync(p("proj/.git"), { recursive: true });
+  mkdirSync(p("proj/.claude/hooks"), { recursive: true });
+  mkdirSync(p("proj/src"), { recursive: true });
+  writeFileSync(p("proj/src/a.ts"), "");
+  mkdirSync(p("proj/.aftermath/worktrees/a"), { recursive: true });
+  mkdirSync(p("proj/.aftermath/worktrees/b"), { recursive: true });
+  for (const dir of ["tmpx", "extra", "rem", "else"]) mkdirSync(p(dir), { recursive: true });
+  // Another project B, its card worktree `b1`; and one more B under a temp (writable) root.
+  mkdirSync(p("other/.git"), { recursive: true });
+  mkdirSync(p("other/.aftermath/worktrees/b1"), { recursive: true });
+  mkdirSync(p("tmpx/projB/.aftermath/worktrees/b1"), { recursive: true });
+  symlinkSync(p("proj/.aftermath"), p("tmpx/to-aft"));
+  // A remembered folder swapped for a symlink to another directory after it was stored.
+  symlinkSync(p("else"), p("swapped"));
+});
+
+afterAll(() => {
+  if (R !== "") rmSync(R, { recursive: true, force: true });
+});
+
+type Thread = "root" | "wt";
+type Expect = "allow" | "deny" | "ask-mode" | "ask-mode-x" | "outside" | "outside-x" | "device-install";
+
+interface Row {
+  readonly name: string;
+  readonly thread: Thread;
+  readonly sandboxed?: boolean;
+  readonly forceAsk?: boolean;
+  readonly tool: string;
+  /** The write target (relative to the thread's cwd, or `R/...`); null: no `file_path`. */
+  readonly target?: string | null;
+  readonly blockedPath?: string;
+  /** The target goes in `notebook_path` (NotebookEdit) instead of `file_path`. */
+  readonly notebook?: boolean;
+  /** Which of `target` / `blockedPath` the ask shows; default `blockedPath ?? target`. */
+  readonly askedOf?: "target" | "blockedPath";
+  readonly writable?: ReadonlyArray<string>;
+  readonly remembered?: ReadonlyArray<string>;
+  readonly configRoots?: ReadonlyArray<string>;
+  readonly auto: Expect;
+  readonly ask: Expect;
+}
+
+/** `R/x` → the fixture's absolute path (`R/.` → `R` itself); anything else stays relative to the thread's cwd. */
+const abs = (s: string): string => (s.startsWith("R/") ? p(s.slice(2)) : s);
+
+const rows: ReadonlyArray<Row> = [
+  { name: "write-inside", thread: "root", tool: "Write", target: "src/a.ts", auto: "allow", ask: "ask-mode" },
+  { name: "write-temp", thread: "root", tool: "Write", target: "R/tmpx/f", auto: "allow", ask: "outside" },
+  { name: "write-extra", thread: "root", tool: "Write", target: "R/extra/f", auto: "allow", ask: "outside" },
+  { name: "write-remembered", thread: "root", tool: "Write", target: "R/rem/f", auto: "allow", ask: "ask-mode" },
+  { name: "write-aftermath", thread: "root", tool: "Write", target: ".aftermath/x", auto: "outside-x", ask: "outside-x" },
+  {
+    name: "write-sibling-worktree",
+    thread: "wt",
+    tool: "Write",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "write-own-worktree", thread: "wt", tool: "Write", target: "x.ts", auto: "allow", ask: "ask-mode" },
+  { name: "write-main-repo", thread: "wt", tool: "Write", target: "R/proj/x.txt", auto: "outside", ask: "outside" },
+  {
+    name: "project-under-writable-asks",
+    thread: "wt",
+    writable: ["R"],
+    tool: "Write",
+    target: "R/proj/x.txt",
+    auto: "outside",
+    ask: "outside",
+  },
+  {
+    name: "main-repo-remembered",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/x.txt",
+    auto: "allow",
+    ask: "ask-mode",
+  },
+  {
+    name: "guarded-beats-remembered",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  // A remembered folder never covers its own Claude config (hooks run unsandboxed next turn).
+  {
+    name: "remembered-claude-settings-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-claude-hook-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.claude/hooks/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-mcp-json-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.mcp.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-claude-case-variant-asks",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Edit",
+    target: "R/proj/.Claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  // No exemption covers Claude config anywhere beneath it (fix 2): an ancestor remembered folder of
+  // the project root, a nested repo under a remembered folder, a writable root.
+  {
+    name: "ancestor-remembered-project-claude-asks",
+    thread: "wt",
+    remembered: ["R/."],
+    tool: "Write",
+    target: "R/proj/.claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "ancestor-remembered-project-mcp-json-asks",
+    thread: "wt",
+    remembered: ["R/."],
+    tool: "Write",
+    target: "R/proj/.mcp.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "ancestor-remembered-project-file-allowed",
+    thread: "wt",
+    remembered: ["R/."],
+    tool: "Write",
+    target: "R/proj/x.txt",
+    auto: "allow",
+    ask: "ask-mode",
+  },
+  {
+    name: "remembered-nested-repo-claude-hook-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/rem/nested/.claude/hooks/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-nested-mcp-json-case-variant-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/rem/nested/.MCP.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "writable-claude-settings-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/x/.claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "writable-mcp-json-asks",
+    thread: "root",
+    tool: "Edit",
+    target: "R/extra/.mcp.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "bash-unsandboxed-writable-claude-asks",
+    thread: "root",
+    tool: "Bash",
+    blockedPath: "R/tmpx/x/.claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  // Another project's `.aftermath/` (its card worktrees, board state) is guarded too: no remembered
+  // folder or writable root covers it, and no folder is offered.
+  {
+    name: "remembered-other-project-worktree-asks",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Write",
+    target: "R/other/.aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-other-project-aftermath-case-variant-asks",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Edit",
+    target: "R/other/.Aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "bash-unsandboxed-remembered-other-project-worktree-asks",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Bash",
+    blockedPath: "R/other/.aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "writable-other-project-worktree-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/projB/.aftermath/worktrees/b1/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-other-project-file-allowed",
+    thread: "root",
+    remembered: ["R/other"],
+    tool: "Write",
+    target: "R/other/x.txt",
+    auto: "allow",
+    ask: "ask-mode",
+  },
+  {
+    // Stored `R/swapped`, now a symlink to `R/else`: ignored (fail closed), so `R/else` asks.
+    name: "remembered-swapped-for-symlink-asks",
+    thread: "root",
+    remembered: ["R/swapped"],
+    tool: "Write",
+    target: "R/else/f",
+    auto: "outside",
+    ask: "outside",
+  },
+  {
+    name: "bash-unsandboxed-remembered-swapped-asks",
+    thread: "root",
+    remembered: ["R/swapped"],
+    tool: "Bash",
+    blockedPath: "R/else/f",
+    auto: "outside",
+    ask: "outside",
+  },
+  {
+    name: "symlink-temp-into-aftermath-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/to-aft/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "write-elsewhere", thread: "root", tool: "Write", target: "R/else/f", auto: "outside", ask: "outside" },
+  { name: "write-unknown", thread: "root", tool: "Write", target: null, auto: "outside-x", ask: "outside-x" },
+  {
+    // Most restrictive wins: the SDK's writable blockedPath never hides a guarded file_path.
+    name: "write-guarded-target-writable-blocked",
+    thread: "wt",
+    tool: "Write",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    blockedPath: "R/tmpx/f",
+    askedOf: "target",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "write-writable-target-guarded-blocked",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/f",
+    blockedPath: ".aftermath/x",
+    askedOf: "blockedPath",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "edit-inside", thread: "root", tool: "Edit", target: "src/a.ts", auto: "allow", ask: "ask-mode" },
+  { name: "edit-temp", thread: "root", tool: "Edit", target: "R/tmpx/f", auto: "allow", ask: "outside" },
+  {
+    name: "edit-sibling-worktree",
+    thread: "wt",
+    tool: "Edit",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "notebook-edit-temp",
+    thread: "root",
+    tool: "NotebookEdit",
+    notebook: true,
+    target: "R/tmpx/n.ipynb",
+    auto: "allow",
+    ask: "outside",
+  },
+  {
+    name: "notebook-edit-sibling-worktree",
+    thread: "wt",
+    tool: "NotebookEdit",
+    notebook: true,
+    target: "R/proj/.aftermath/worktrees/b/n.ipynb",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "notebook-edit-elsewhere",
+    thread: "root",
+    tool: "NotebookEdit",
+    notebook: true,
+    target: "R/else/n.ipynb",
+    auto: "outside",
+    ask: "outside",
+  },
+  {
+    name: "bash-relative-blocked-elsewhere",
+    thread: "root",
+    tool: "Bash",
+    blockedPath: "../else/f",
+    auto: "outside",
+    ask: "outside",
+  },
+  { name: "bash-relative-blocked-temp", thread: "root", tool: "Bash", blockedPath: "../tmpx/f", auto: "allow", ask: "outside" },
+  { name: "read-blocked-elsewhere", thread: "root", tool: "Read", blockedPath: "R/else/f", auto: "allow", ask: "outside" },
+  { name: "read-blocked-aftermath", thread: "root", tool: "Read", blockedPath: ".aftermath/x", auto: "allow", ask: "outside-x" },
+  { name: "read-blocked-remembered", thread: "root", tool: "Read", blockedPath: "R/rem/f", auto: "allow", ask: "allow" },
+  { name: "read-no-blocked", thread: "root", tool: "Read", target: "R/else/f", auto: "allow", ask: "allow" },
+  {
+    name: "bash-sandboxed-blocked",
+    thread: "root",
+    sandboxed: true,
+    tool: "Bash",
+    blockedPath: "R/else/f",
+    auto: "allow",
+    ask: "outside",
+  },
+  { name: "bash-unsandboxed-temp", thread: "root", tool: "Bash", blockedPath: "R/tmpx/f", auto: "allow", ask: "outside" },
+  { name: "bash-unsandboxed-remembered", thread: "root", tool: "Bash", blockedPath: "R/rem/f", auto: "allow", ask: "ask-mode" },
+  { name: "bash-unsandboxed-elsewhere", thread: "root", tool: "Bash", blockedPath: "R/else/f", auto: "outside", ask: "outside" },
+  {
+    name: "bash-unsandboxed-aftermath",
+    thread: "root",
+    tool: "Bash",
+    blockedPath: ".aftermath/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "bash-no-blocked", thread: "root", tool: "Bash", auto: "allow", ask: "ask-mode" },
+  {
+    name: "nonowner-write-temp",
+    thread: "root",
+    forceAsk: true,
+    configRoots: ["R/proj"],
+    tool: "Write",
+    target: "R/tmpx/f",
+    auto: "deny",
+    ask: "deny",
+  },
+  { name: "nonowner-write-remembered", thread: "root", forceAsk: true, tool: "Write", target: "R/rem/f", auto: "deny", ask: "deny" },
+  {
+    name: "nonowner-read-blocked",
+    thread: "root",
+    forceAsk: true,
+    tool: "Read",
+    blockedPath: "R/else/f",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "device-install-sandboxed",
+    thread: "root",
+    sandboxed: true,
+    tool: DEVICE_INSTALL_TOOL,
+    auto: "device-install",
+    ask: "device-install",
+  },
+];
+
+const cwdOf = (thread: Thread): string => (thread === "root" ? p("proj") : p("proj/.aftermath/worktrees/a"));
+
+const inputOf = (row: Row): DecideInput => {
+  const cwd = cwdOf(row.thread);
+  const aftermath = p("proj/.aftermath");
+  const target = row.target === undefined || row.target === null ? undefined : abs(row.target);
+  return {
+    mode: "auto",
+    toolName: row.tool,
+    input:
+      target === undefined
+        ? row.tool === "Bash"
+          ? { command: "true" }
+          : {}
+        : row.notebook === true
+          ? { notebook_path: target }
+          : { file_path: target },
+    cwd,
+    excluded: row.thread === "root" ? [aftermath] : [],
+    deniedDirs: [aftermath],
+    alwaysAllowed: [],
+    blockedPath: row.blockedPath === undefined ? undefined : abs(row.blockedPath),
+    sandboxed: row.sandboxed === true,
+    forceAsk: row.forceAsk === true,
+    configRoots: row.configRoots?.map(abs),
+    writableRoots: row.writable?.map(abs) ?? [p("tmpx"), p("extra")],
+    rememberedFolders: row.remembered?.map(abs) ?? [p("rem")],
+    projectRoot: row.thread === "wt" ? p("proj") : undefined,
+  };
+};
+
+/** The path an ask shows: the asked path, physical, relative to the thread's cwd when relative. */
+const askedPath = (row: Row): string => {
+  const raw =
+    row.askedOf === "target" ? row.target : row.askedOf === "blockedPath" ? row.blockedPath : (row.blockedPath ?? row.target);
+  if (raw === undefined || raw === null) return "(unknown path)";
+  const a = abs(raw);
+  return physicalPath(a.startsWith("/") ? a : join(cwdOf(row.thread), a));
+};
+
+const expected = (row: Row, e: Expect): Decision => {
+  switch (e) {
+    case "allow":
+      return { kind: "allow" };
+    case "deny":
+      return { kind: "deny" };
+    case "ask-mode":
+      return { kind: "ask", reason: "ask-mode", allowAlways: true };
+    case "ask-mode-x":
+      return { kind: "ask", reason: "ask-mode", allowAlways: false };
+    case "outside":
+      return { kind: "ask", reason: "outside-cwd", path: askedPath(row), allowAlways: "folder" };
+    case "outside-x":
+      return { kind: "ask", reason: "outside-cwd", path: askedPath(row), allowAlways: false };
+    case "device-install":
+      return { kind: "ask", reason: "device-install", path: "(unknown path)", allowAlways: false };
+  }
+};
+
+describe("decide: path classes", () => {
+  const modes: ReadonlyArray<readonly [PermissionMode, "auto" | "ask"]> = [
+    ["auto", "auto"],
+    ["ask", "ask"],
+  ];
+  for (const [mode, key] of modes) {
+    test.each(rows.map((row) => [row.name, row] as const))(`${mode}: %s`, (_name, row) => {
+      expect(decide({ ...inputOf(row), mode })).toEqual(expected(row, row[key]));
+    });
+  }
+});

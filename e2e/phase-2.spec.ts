@@ -179,16 +179,20 @@ async function nextTurnWorks(page: Page, text: string, userMessages: number): Pr
 }
 
 /**
- * Sends an outside-cwd write fixture in Auto mode and checks the card: Approve · Deny
- * only, with exactly `expectedPath`. Denies it and returns what the UI showed.
+ * Sends an outside-cwd write fixture in Ask mode and checks the card: Approve · Deny, never
+ * "Approve always for this thread", with exactly `expectedPath`, and "Always allow this folder"
+ * only when the target resolves (`folderOffered`). Ask mode, because every e2e repo lives under
+ * the OS temp dir, which Auto lets a write into without asking (auto-mode approvals); in Ask an
+ * outside write asks wherever it lands. Denies it and returns what the UI showed.
  */
 async function outsideGuard(
   page: Page,
   name: string,
   fixture: string,
   expectedPath: string,
+  folderOffered = true,
 ): Promise<Record<string, unknown>> {
-  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+  await askMode(page);
   await send(page, fixture);
   const card = page.getByTestId("approval-card");
   await expect(card).toBeVisible({ timeout: UI_TIMEOUT_MS });
@@ -196,11 +200,13 @@ async function outsideGuard(
   await expect(reasonLine).toHaveText(`${OUTSIDE_PREFIX}${expectedPath}`);
   await expect(page.getByTestId("approval-approve")).toHaveCount(1);
   await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
+  await expect(page.getByTestId("approval-allow-folder")).toHaveCount(folderOffered ? 1 : 0);
   const observed = {
     mode: (await page.getByTestId("permission-toggle").textContent())?.trim(),
     reason: (await reasonLine.textContent())?.trim(),
     approveOffered: (await page.getByTestId("approval-approve").count()) === 1,
     approveAlwaysOffered: (await page.getByTestId("approval-approve-always").count()) > 0,
+    allowFolderOffered: (await page.getByTestId("approval-allow-folder").count()) > 0,
   };
   await screenshot(page, name, "card");
   await page.getByTestId("approval-deny").click();
@@ -367,6 +373,37 @@ test("tool-and-reasoning", async () => {
   await screenshot(page, "tool-and-reasoning", "tool-expanded");
 });
 
+test("chat-no-horizontal-scroll", async () => {
+  const { page } = await chatWithProject();
+  await send(page, "commands");
+  await completed(page);
+  // An over-wide line in the transcript must never let a sideways swipe shift the whole chat.
+  await page.evaluate(() => {
+    const wide = document.createElement("div");
+    wide.dataset.testid = "probe-wide";
+    wide.style.width = "4000px";
+    wide.style.height = "8px";
+    document.querySelector(".turn-scroll [data-testid='tool-row']")!.closest("[data-testid='command-group']")!.appendChild(wide);
+  });
+  const log = page.locator('[role="log"]').first();
+  const box = (await log.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(600, 0);
+  await page.waitForTimeout(300);
+  const lefts = await page.evaluate(() => {
+    const out: number[] = [];
+    let el: HTMLElement | null = document.querySelector(".turn-scroll");
+    while (el !== null && el !== document.body) {
+      out.push(el.scrollLeft);
+      el = el.parentElement;
+    }
+    return out;
+  });
+  expect(lefts.every((l) => l === 0), `scrollLeft along the chain: ${lefts.join(",")}`).toBe(true);
+  expect(await page.locator(".turn-scroll").evaluate((el) => getComputedStyle(el).overflowX)).toBe("hidden");
+  expect(await log.evaluate((el) => getComputedStyle(el).overflowX)).toBe("hidden");
+});
+
 test("command-group-and-copy", async () => {
   const { launched, page } = await chatWithProject();
   await send(page, "commands");
@@ -438,6 +475,20 @@ test("auto-mode-no-prompt", async () => {
   await expect(row).toContainText("Edited src/app.ts");
   await expect(row).toHaveAttribute("data-state", "done");
   await screenshot(page, "auto-mode-no-prompt", "done");
+});
+
+test("auto-temp-write-no-prompt", async () => {
+  const { page } = await chatWithProject();
+  // Auto-mode approvals: the OS temp dirs are writable roots, so Auto writes there unasked.
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+  await send(page, "write-absolute");
+  await expect(assistant(page)).toContainText("Finished.", { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await expect(page.getByTestId("approval-card")).toHaveCount(0);
+  const row = page.getByTestId("tool-row");
+  await expect(row).toHaveAttribute("data-state", "done");
+  await screenshot(page, "auto-temp-write-no-prompt", "done");
+  evidence("auto-temp-write-no-prompt", { fixturePath: ABSOLUTE_OUTSIDE, approvalCards: 0, toolState: "done" });
 });
 
 test("ask-mode-approve", async () => {
@@ -532,7 +583,8 @@ test("outside-cwd-dotdot-after-missing", async () => {
   mkdirSync(join(path, "sub/deep"), { recursive: true });
   symlinkSync("sub/deep", join(path, "L"));
   symlinkSync(join(dirname(path), "n1-outside.txt"), join(path, "sub/dang"));
-  const observed = await outsideGuard(page, "outside-cwd-dotdot-after-missing", "write-n1", N1_TARGET);
+  // The path cannot be resolved: no folder to remember.
+  const observed = await outsideGuard(page, "outside-cwd-dotdot-after-missing", "write-n1", N1_TARGET, false);
   evidence("outside-cwd-dotdot-after-missing", {
     fixturePath: N1_TARGET,
     links: ["L -> sub/deep", "sub/dang -> <repo>/../n1-outside.txt"],

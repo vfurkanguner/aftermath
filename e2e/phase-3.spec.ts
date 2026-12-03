@@ -394,10 +394,166 @@ test("paste-image", async () => {
   await screenshot(page, "paste-image", "sent");
 });
 
+const THEME_IDS = ["graphite", "midnight", "ember", "forest"] as const;
+const setTheme = (page: Page, id: string): Promise<void> =>
+  page.evaluate((themeId) => {
+    document.documentElement.dataset.theme = themeId;
+  }, id);
+/** Resolve any CSS colour string (including `color(srgb ...)` from `color-mix`) to RGB via a 1x1 canvas. */
+const resolveRgb = (page: Page, colors: string[]): Promise<Array<[number, number, number]>> =>
+  page.evaluate((list) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    ctx.canvas.width = 1;
+    ctx.canvas.height = 1;
+    return list.map((color) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = "#000";
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r, g, b] as [number, number, number];
+    });
+  }, colors);
+function contrast(a: [number, number, number], b: [number, number, number]): number {
+  const lum = ([r, g, b]: [number, number, number]): number => {
+    const [R, G, B] = [r, g, b].map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * R! + 0.7152 * G! + 0.0722 * B!;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+}
+
+test("composer-focus-ring", async () => {
+  const { page } = await chatWithProject();
+  const form = page.getByTestId("composer").locator("form");
+  const group = form.locator('[data-slot="input-group"]');
+  const borderTopColorOf = (): Promise<string> => form.evaluate((el) => getComputedStyle(el).borderTopColor);
+  const rootVar = (name: string): Promise<string> =>
+    page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+  const shadowOf = (loc: Locator): Promise<string> => loc.evaluate((el) => getComputedStyle(el).boxShadow);
+  for (const id of THEME_IDS) {
+    await setTheme(page, id);
+    await page.getByTestId("composer-input").blur();
+    // Resting: hairline border, no ring, no shadow.
+    expect(await form.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
+    await expect.poll(() => shadowOf(form)).toBe("none");
+    expect(await shadowOf(group)).toBe("none");
+    await expect
+      .poll(async () => {
+        const [rest, themeBorder] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--border")]);
+        return JSON.stringify(rest) === JSON.stringify(themeBorder);
+      })
+      .toBe(true);
+    await screenshot(page, "composer-focus-ring", `${id}-resting`);
+    await page.getByTestId("composer-input").focus();
+    // Focused: the shared InputGroup ring is gone, the frame lifts, the border passes 3:1 on --bg.
+    expect(await shadowOf(group)).toBe("none");
+    await expect.poll(() => shadowOf(form)).not.toBe("none");
+    await expect
+      .poll(async () => {
+        const [border, bg] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--bg")]);
+        return contrast(border!, bg!);
+      })
+      .toBeGreaterThanOrEqual(3);
+    await screenshot(page, "composer-focus-ring", `${id}-focused`);
+  }
+  const transition = (): Promise<{ duration: string; property: string }> =>
+    form.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { duration: cs.transitionDuration, property: cs.transitionProperty };
+    });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect((await transition()).duration).toBe("0s");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const motion = await transition();
+  expect(motion.duration).not.toBe("0s");
+  expect(motion.property).toContain("border-color");
+  expect(motion.property).toContain("box-shadow");
+  await setTheme(page, "graphite");
+});
+
 const tagsOf = (scope: Locator): Promise<string[]> =>
   scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
 const chipTags = (page: Page): Promise<(string | null)[]> =>
   chips(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-tag")));
+
+/**
+ * The composer's tag highlight, probed against the textarea itself: for each visible tint, the
+ * textarea caret offsets hit-tested at its first glyph's left edge and its last glyph's right edge.
+ * The mirror is `pointer-events: none` and under the textarea, so the hit test lands on the
+ * textarea; a tint that sits exactly under its tag reads back the tag's own start and end.
+ */
+type MarkProbe = { offset: number; end: number; atStart: number | null; atEnd: number | null };
+const probeMarks = (page: Page): Promise<MarkProbe[]> =>
+  page.evaluate(() => {
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!;
+    const r = input.getBoundingClientRect();
+    const clip = {
+      left: r.left + input.clientLeft,
+      top: r.top + input.clientTop,
+      right: r.left + input.clientLeft + input.clientWidth,
+      bottom: r.top + input.clientTop + input.clientHeight,
+    };
+    const inside = (b: DOMRect) =>
+      b.left >= clip.left - 0.5 && b.right <= clip.right + 0.5 && b.top >= clip.top - 0.5 && b.bottom <= clip.bottom + 0.5;
+    const caretAt = (x: number, y: number): number | null => {
+      const pos = document.caretPositionFromPoint(x, y);
+      return pos !== null && pos.offsetNode === input ? pos.offset : null;
+    };
+    const out: Array<{ offset: number; end: number; atStart: number | null; atEnd: number | null }> = [];
+    for (const mark of document.querySelectorAll<HTMLElement>('[data-testid="composer-tag-mark"]')) {
+      const node = mark.firstChild;
+      if (node === null) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rects = [...range.getClientRects()].filter((b) => b.width > 0);
+      const first = rects[0];
+      const last = rects.at(-1);
+      if (first === undefined || last === undefined || !rects.every(inside)) continue;
+      const offset = Number(mark.dataset.offset);
+      out.push({
+        offset,
+        end: offset + (node.textContent ?? "").length,
+        atStart: caretAt(first.left + 1, first.top + first.height / 2),
+        atEnd: caretAt(last.right - 1, last.top + last.height / 2),
+      });
+    }
+    return out;
+  });
+/** The probes whose tint does not sit exactly under its tag (empty when every one is aligned). */
+const misaligned = (probes: MarkProbe[]): MarkProbe[] =>
+  probes.filter((p) => p.atStart !== p.offset || p.atEnd !== p.end);
+/** Where the mirror's box or text metrics differ from the textarea's (empty when they match). */
+const boxesMatch = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    const input = document.querySelector<HTMLElement>('[data-testid="composer-input"]')!;
+    const mirror = document.querySelector<HTMLElement>('[data-testid="composer-tag-highlight"]')!;
+    const a = input.getBoundingClientRect();
+    const b = mirror.getBoundingClientRect();
+    const diffs: string[] = [];
+    for (const side of ["top", "right", "bottom", "left"] as const) {
+      if (Math.abs(a[side] - b[side]) > 0.5) diffs.push(`${side}: ${a[side]} vs ${b[side]}`);
+    }
+    const ca = getComputedStyle(input);
+    const cb = getComputedStyle(mirror);
+    const props = [
+      "fontFamily",
+      "fontSize",
+      "lineHeight",
+      "letterSpacing",
+      "paddingLeft",
+      "paddingTop",
+      "whiteSpace",
+      "overflowWrap",
+      "scrollbarGutter",
+    ] as const;
+    for (const p of props) if (ca[p] !== cb[p]) diffs.push(`${p}: ${ca[p]} vs ${cb[p]}`);
+    return diffs;
+  });
+const highlightMarks = (page: Page): Locator => page.getByTestId("composer-tag-mark");
 
 test("attachment-tags", async () => {
   const { page } = await chatWithProject();
@@ -414,14 +570,112 @@ test("attachment-tags", async () => {
   expect(await chipTags(page)).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
   expect(await tagsOf(page.getByTestId("attachment-tray"))).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
   await screenshot(page, "attachment-tags", "tagged");
+  const kindsOf = (scope: Locator) =>
+    scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind")));
+  expect(await kindsOf(page.getByTestId("attachment-tray"))).toEqual(["image", "image", "file"]);
+  // The input tints each tag behind its text, exactly under it, in its chip's colour.
+  const highlight = page.getByTestId("composer-tag-highlight");
+  await expect(highlight).toHaveAttribute("aria-hidden", "true");
+  await expect(highlightMarks(page)).toHaveCount(3);
+  expect(
+    await highlightMarks(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind"))),
+  ).toEqual(["image", "image", "file"]);
+  await expect.poll(() => boxesMatch(page)).toEqual([]);
+  const tagged = await probeMarks(page);
+  expect(tagged).toHaveLength(3);
+  expect(misaligned(tagged)).toEqual([]);
+  for (const kind of ["image", "file"] as const) {
+    const bgOf = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const [markBg, chipBg] = await resolveRgb(page, [
+      await bgOf(page.locator(`[data-testid="composer-tag-mark"][data-tag-kind="${kind}"]`).first()),
+      await bgOf(page.getByTestId("attachment-tray").locator(`[data-tag-kind="${kind}"]`).first()),
+    ]);
+    expect(markBg, `${kind} tint matches its chip`).toEqual(chipBg);
+  }
+  // Each theme's tag colours stay readable and the two kinds stay apart.
+  const tray = page.getByTestId("attachment-tray");
+  const paint = (tag: Locator) =>
+    tag.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return [cs.color, cs.backgroundColor];
+    });
+  for (const id of THEME_IDS) {
+    await setTheme(page, id);
+    const [imgFg, imgBg] = await resolveRgb(page, await paint(tray.locator('[data-tag-kind="image"]').first()));
+    const [fileFg, fileBg] = await resolveRgb(page, await paint(tray.locator('[data-tag-kind="file"]').first()));
+    expect(contrast(imgFg!, imgBg!), `${id} image tag`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(fileFg!, fileBg!), `${id} file tag`).toBeGreaterThanOrEqual(4.5);
+    expect(imgBg, `${id} tag backgrounds differ`).not.toEqual(fileBg);
+  }
+  await setTheme(page, "graphite");
 
   // Removing a chip takes its tag out of the text; its number is never handed out again.
   await chips(page).first().getByTestId("attachment-remove").click();
   await expect(input).toHaveValue("echo look at [Image #2] [File #3] ");
+  await expect(highlightMarks(page)).toHaveCount(2);
+  await expect.poll(async () => misaligned(await probeMarks(page))).toEqual([]);
+  expect(await probeMarks(page)).toHaveLength(2);
   await attach(page, [{ path: media("red.png"), mime: "image/png" }]);
   await expect(input).toHaveValue("echo look at [Image #2] [File #3] [Image #4] ");
   await expect(readyChips(page)).toHaveCount(3, { timeout: UI_TIMEOUT_MS });
   expect(await chipTags(page)).toEqual(["[Image #2]", "[File #3]", "[Image #4]"]);
+
+  // A draft taller than the input: the tints scroll with the text, down to the last empty line.
+  // About 15 lines at the full 718px width, well past `max-h-48` (8 lines); `[Image #4]` sits in
+  // the last few lines so it is in view once scrolled to the bottom, at full width and at 320px.
+  const lorem = Array.from({ length: 80 }, () => "lorem ipsum ");
+  lorem[10] += "[Image #2]\n";
+  lorem[40] += "[File #3]\n";
+  lorem[76] += "[Image #4]\n";
+  await input.fill(`${lorem.join("")}\n\n`);
+  await expect(highlightMarks(page)).toHaveCount(3);
+  await input.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const scrollTops = () =>
+    page.evaluate(() => [
+      document.querySelector('[data-testid="composer-input"]')!.scrollTop,
+      document.querySelector('[data-testid="composer-tag-highlight"]')!.scrollTop,
+    ]);
+  await expect
+    .poll(async () => {
+      const [inputTop, mirrorTop] = await scrollTops();
+      return inputTop! > 0 && inputTop === mirrorTop;
+    })
+    .toBe(true);
+  await expect.poll(() => boxesMatch(page)).toEqual([]);
+  const scrolled = await probeMarks(page);
+  expect(scrolled.length).toBeGreaterThan(0);
+  expect(misaligned(scrolled)).toEqual([]);
+  await screenshot(page, "attachment-tags", "scrolled");
+
+  // A narrow panel rewraps the text; the tints rewrap with it (a tag may break at its space).
+  const composer = page.getByTestId("composer");
+  await composer.evaluate((el) => {
+    el.style.width = "320px";
+  });
+  // Rewrapping keeps the old scrollTop; back to the bottom so `[Image #4]` is in view.
+  await input.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect
+    .poll(async () => {
+      const [inputTop, mirrorTop] = await scrollTops();
+      return inputTop! > 0 && inputTop === mirrorTop;
+    })
+    .toBe(true);
+  await expect.poll(() => boxesMatch(page)).toEqual([]);
+  await expect
+    .poll(async () => {
+      const probes = await probeMarks(page);
+      return probes.length > 0 && misaligned(probes).length === 0;
+    })
+    .toBe(true);
+  expect(misaligned(await probeMarks(page))).toEqual([]);
+  await screenshot(page, "attachment-tags", "narrow");
+  await composer.evaluate((el) => {
+    el.style.removeProperty("width");
+  });
 
   // Deleting a tag's text keeps the attachment.
   await input.fill("echo compare [Image #4] with [Image #2]");
@@ -439,6 +693,7 @@ test("attachment-tags", async () => {
   // Each thumbnail shows its tag, then the text's two tags render as chips.
   expect(await tagsOf(message)).toEqual(["[Image #1]", "[File #2]", "[Image #3]", "[Image #3]", "[Image #1]"]);
   expect(await tagsOf(message.getByTestId("message-user-text"))).toEqual(["[Image #3]", "[Image #1]"]);
+  expect(await kindsOf(message)).toEqual(["image", "file", "image", "image", "image"]);
   await screenshot(page, "attachment-tags", "sent");
 
   // The next message numbers from #1 again.
@@ -482,6 +737,9 @@ test("attachment-mention-menu", async () => {
   await expect(options.first()).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveAttribute("aria-activedescendant", (await options.first().getAttribute("id"))!);
   await screenshot(page, "attachment-mention-menu", "open");
+  expect(
+    await menu.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind"))),
+  ).toEqual(["image", "image"]);
   await page.keyboard.press("ArrowDown");
   await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
   // Enter picks the row; it never sends the message.

@@ -57,6 +57,7 @@ import { useAttachmentTray, type RestoredAttachments, type TrayItem } from "./at
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
+import { TagHighlight } from "./tag-highlight";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
 
@@ -764,7 +765,7 @@ export function Composer({
         <PromptInput
           maxFiles={0}
           onSubmit={() => void submit()}
-          className="rounded-2xl border border-border bg-surface shadow-none [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
+          className="am-composer-frame rounded-2xl border border-border bg-surface [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
           {tray.items.length > 0 || tray.trayError !== null ? (
             <PromptInputHeader className="p-0">
@@ -772,8 +773,11 @@ export function Composer({
             </PromptInputHeader>
           ) : null}
           <PromptInputBody>
+            <TagHighlight text={text} tags={tray.items.map((i) => i.tag)} getInput={inputEl} />
             <PromptInputTextarea
               data-testid="composer-input"
+              // Above the tag highlight; a stable gutter so the mirror wraps at the same width.
+              className="relative z-[1] [scrollbar-gutter:stable]"
               placeholder={PLACEHOLDER}
               value={text}
               // While the `@` menu is open the input points at it and at its active row. No

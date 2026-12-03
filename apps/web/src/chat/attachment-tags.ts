@@ -12,6 +12,11 @@ export type TagLabel = "Image" | "File";
 
 export const tagLabelOf = (kind: "image" | "video" | null): TagLabel => (kind === "image" ? "Image" : "File");
 
+/** What a tag chip is coloured by: an image tag or any other file's. */
+export type TagKind = "image" | "file";
+
+export const tagKindOf = (tag: string): TagKind => (tag.startsWith("[Image ") ? "image" : "file");
+
 export const formatTag = (label: TagLabel, n: number): string => `[${label} #${n}]`;
 
 /** Every tag in a text; `g` so it is only ever used through `matchAll`/`replace`, never `test`. */
@@ -82,6 +87,17 @@ export const splitTags = (text: string, tags: ReadonlyArray<string>): TextSegmen
     from = m.index + m[0].length;
   }
   if (from < text.length) out.push({ text: text.slice(from), tag: false });
+  return out;
+};
+
+/**
+ * The draft cut for the composer's tag highlight, which mirrors the textarea's text behind it. A
+ * textarea gives a final newline an empty last line; a block element collapses it, so a space
+ * stands in for it and the mirror's height and max scroll match the textarea's.
+ */
+export const mirrorSegments = (text: string, tags: ReadonlyArray<string>): TextSegment[] => {
+  const out = splitTags(text, tags);
+  if (text.endsWith("\n")) out.push({ text: " ", tag: false });
   return out;
 };
 

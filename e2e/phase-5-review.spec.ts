@@ -865,10 +865,10 @@ test("diff-outside-ignored-nested", async () => {
   const { page, panel } = await openThread(r);
   await panel.getByTestId("composer-input").fill("diff-outside");
   await panel.getByTestId("composer-send").click();
-  await expect(page.getByTestId("approval-card")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await page.getByTestId("approval-approve").click();
   await expect(panel.getByTestId("message-assistant").last()).toContainText("Done.", { timeout: TURN_DONE_TIMEOUT_MS });
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: TURN_DONE_TIMEOUT_MS });
+  // `../outside-5e2a.txt` lands under the OS temp dir (every e2e repo does), which Auto writes unasked.
+  await expect(page.getByTestId("approval-card")).toHaveCount(0);
   const outsideExists = existsSync(join(dirname(r), OUTSIDE_FILE));
   expect(outsideExists).toBe(true);
   expect(existsSync(join(r, "debug.log"))).toBe(true);

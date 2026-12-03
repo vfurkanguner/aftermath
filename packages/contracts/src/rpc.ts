@@ -50,9 +50,10 @@ export { OwnerOnlySetting } from "./errors.js";
 /**
  * The decisions the owner can send; `cancelled` is server-only.
  * `approve-always` on a request whose `allowAlways` is false (e.g. an
- * outside-cwd write) is treated as a single `approve`: nothing is remembered.
+ * outside-cwd write) is treated as a single `approve`: nothing is remembered. `approve-folder`
+ * (auto-mode approvals) remembers the request's `folder` when its `allowAlways` is `"folder"`.
  */
-export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "deny"]);
+export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "approve-folder", "deny"]);
 export type ApprovalDecision = typeof ApprovalDecision.Type;
 
 export const ChatRpcs = RpcGroup.make(

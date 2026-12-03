@@ -441,6 +441,21 @@ const messageQueueMigration = Effect.gen(function* () {
   )`;
 });
 
+/**
+ * Auto-mode approvals: the folders a project's owner chose "Always allow this folder" for. An
+ * owner's write (or unsandboxed Bash) inside one goes through as if inside the cwd; `.aftermath/`
+ * and other cards' worktrees still ask. Gone with the project.
+ */
+const projectAllowedPathsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS project_allowed_paths (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, path)
+  )`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -463,4 +478,5 @@ export const migrations = {
   "0019_actor": actorMigration,
   "0020_remote_activity": remoteActivityMigration,
   "0021_message_queue": messageQueueMigration,
+  "0022_project_allowed_paths": projectAllowedPathsMigration,
 };
