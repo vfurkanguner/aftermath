@@ -447,7 +447,7 @@ test("thread-total-in-top-bar", async () => {
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
   await screenshot(page, "thread-total-in-top-bar", "two-turns");
 
-  await page.getByTestId("project-row").first().click();
+  await page.getByTestId("project-new-chat").first().click();
   const draft = draftPanels(page).first();
   await expect(draft).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(draft.getByTestId("chat-usage")).toHaveCount(0);

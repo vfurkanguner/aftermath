@@ -517,7 +517,7 @@ test("perf-usage-does-not-slow-chat", { tag: PERF_TAG }, async () => {
   const live = await launch(dataDir);
   const lp = live.page;
   while ((await lp.getByTestId("dock-tab").count()) > 0) await press(lp, "Meta+KeyW");
-  await lp.locator(`[data-testid="project-row"][data-project-id="${projectId}"]`).click();
+  await lp.locator(`[data-testid="project-new-chat"][data-project-id="${projectId}"]`).click();
   const draft = lp.locator('[data-testid="chat-panel"][data-panel-kind="draft"]').first();
   await expect(draft).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const draftId = (await draft.getAttribute("data-panel-id"))!;

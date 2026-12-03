@@ -1,6 +1,7 @@
 import {
   ChartColumnIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   FolderIcon,
   GitBranchIcon,
   LayoutDashboardIcon,
@@ -10,7 +11,7 @@ import {
   SquarePenIcon,
 } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { rename, useSidebarError, useWorkspace } from "@/data/store";
 import {
   activeProjectId,
@@ -50,6 +51,40 @@ const STATUS_DOT: Record<AppInfoState["status"], string> = {
   connecting: "bg-text-muted",
   disconnected: "bg-danger",
 };
+
+/** Collapsed projects in the sidebar's list, kept across restarts (every project starts open). */
+const COLLAPSED_KEY = "aftermath.sidebar.collapsedProjects";
+const readCollapsed = (): ReadonlySet<string> => {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    const ids: unknown = raw === null ? [] : JSON.parse(raw);
+    return new Set(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+};
+let collapsed = readCollapsed();
+const collapsedListeners = new Set<() => void>();
+const toggleCollapsed = (projectId: string): void => {
+  const next = new Set(collapsed);
+  if (next.has(projectId)) next.delete(projectId);
+  else next.add(projectId);
+  collapsed = next;
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+  } catch {
+    // Storage full or unavailable: the state still holds for this session.
+  }
+  for (const l of collapsedListeners) l();
+};
+const useCollapsedProjects = (): ReadonlySet<string> =>
+  useSyncExternalStore(
+    useCallback((l: () => void) => {
+      collapsedListeners.add(l);
+      return () => collapsedListeners.delete(l);
+    }, []),
+    () => collapsed,
+  );
 
 function statusText({ status, info }: AppInfoState): string {
   if (status === "connected" && info) return `Connected · v${info.version}`;
@@ -177,6 +212,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
   const projects = workspace?.projects ?? [];
+  const collapsedProjects = useCollapsedProjects();
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
   const newChat = (worktree: boolean) => {
     const projectId = activeProjectId() ?? projects[0]?.project.id;
@@ -295,48 +331,92 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : (
           <ThreadListScroller>
-            {projects.map(({ project, threads }) => (
-              <div key={project.id} className="flex flex-col gap-0.5">
-                {/* Each project opens its own board from its row (the old global Board button is gone). */}
-                <div className="group/project relative flex items-center rounded-md hover:bg-surface">
-                  <button
-                    type="button"
-                    data-testid="project-row"
-                    data-project-id={project.id}
-                    title={project.path}
-                    onClick={() => openDraft(project.id)}
-                    className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 pr-8 text-left text-sm font-medium text-text"
+            {projects.map(({ project, threads }) => {
+              const open = !collapsedProjects.has(project.id);
+              const listId = `project-threads-${project.id}`;
+              return (
+                <div key={project.id} data-testid="project-group" data-project-id={project.id} className="flex flex-col">
+                  {/* The row folds its chats away; + starts a new chat in it, the board opens on hover. */}
+                  <div className="group/project relative flex items-center rounded-md hover:bg-surface">
+                    <button
+                      type="button"
+                      data-testid="project-row"
+                      data-project-id={project.id}
+                      data-open={open ? "true" : "false"}
+                      aria-expanded={open}
+                      aria-controls={listId}
+                      title={project.path}
+                      onClick={() => toggleCollapsed(project.id)}
+                      className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-md pr-16 pl-1 text-left text-sm font-medium text-text"
+                    >
+                      <ChevronRightIcon
+                        aria-hidden="true"
+                        className={cn(
+                          "size-3.5 shrink-0 text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)",
+                          open && "rotate-90",
+                        )}
+                      />
+                      <FolderIcon className="size-4 shrink-0 text-text-muted" />
+                      <span className="truncate">{project.name}</span>
+                    </button>
+                    <div className="absolute right-1 flex items-center gap-0.5">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            data-testid="project-board"
+                            data-project-id={project.id}
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Open board for ${project.name}`}
+                            onClick={() => openBoard(project.id)}
+                            className="size-6 text-text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100"
+                          >
+                            <LayoutDashboardIcon className="size-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="right">Board</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            data-testid="project-new-chat"
+                            data-project-id={project.id}
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`New chat in ${project.name}`}
+                            onClick={() => openDraft(project.id, { focusComposer: true })}
+                            className="size-6 text-text-muted hover:text-text"
+                          >
+                            <PlusIcon className="size-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="right">New chat</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  {/* Folded with a grid-rows transition, so the list's height animates without measuring. */}
+                  <div
+                    id={listId}
+                    inert={!open}
+                    className={cn(
+                      "grid transition-[grid-template-rows] duration-(--motion-base) ease-(--motion-easing)",
+                      open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+                    )}
                   >
-                    <FolderIcon className="size-4 shrink-0 text-text-muted" />
-                    <span className="truncate">{project.name}</span>
-                  </button>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        data-testid="project-board"
-                        data-project-id={project.id}
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Open board for ${project.name}`}
-                        onClick={() => openBoard(project.id)}
-                        className="absolute right-1 size-6 text-text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100"
-                      >
-                        <LayoutDashboardIcon className="size-4" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent side="right">Board</TooltipContent>
-                  </Tooltip>
+                    <div className="flex min-h-0 flex-col gap-0.5 overflow-hidden pb-1">
+                      {threads.map((t) => (
+                        <ThreadRow
+                          key={t.id}
+                          thread={t}
+                          active={dock.activeThreadId === t.id}
+                          open={dock.openThreadIds.has(t.id)}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 </div>
-                {threads.map((t) => (
-                  <ThreadRow
-                    key={t.id}
-                    thread={t}
-                    active={dock.activeThreadId === t.id}
-                    open={dock.openThreadIds.has(t.id)}
-                  />
-                ))}
-              </div>
-            ))}
+              );
+            })}
           </ThreadListScroller>
         )}
       </div>

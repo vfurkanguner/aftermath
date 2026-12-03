@@ -150,9 +150,12 @@ const newTabEffect: CommandEffect = {
 
 const closeTabEffect: CommandEffect = {
   prepare: async ({ page }) => {
-    const before = await page.getByTestId("dock-tab").count();
+    // A draft tab to close, active: ⌘T opens one, or brings back the untouched draft already open
+    // (a new chat is never stacked on an untouched one).
     await page.keyboard.press("Meta+KeyT");
-    await expect(page.getByTestId("dock-tab")).toHaveCount(before + 1, { timeout: UI_MS });
+    await expect(page.locator('[data-testid="dock-tab"][data-active="true"]')).not.toHaveAttribute("data-thread-id", /.+/, {
+      timeout: UI_MS,
+    });
   },
   before: async ({ page }) => page.getByTestId("dock-tab").count(),
   check: async ({ page }, before) => expect(page.getByTestId("dock-tab")).toHaveCount(before - 1, { timeout: UI_MS }),

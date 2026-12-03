@@ -208,6 +208,9 @@ const Part = memo(function Part({
     case "tool":
       return <ToolRow part={part} />;
     case "approval":
+      // An unanswered request in a running turn is pinned above the composer (`PendingApprovals`);
+      // the turn keeps only the answered (or cancelled) card, in its place in the history.
+      if (part.decision === null && turnOpen) return null;
       return <ApprovalCard threadId={threadId} part={part} agentLabel={agentLabel} turnState={turnState} />;
     case "notice":
       return (

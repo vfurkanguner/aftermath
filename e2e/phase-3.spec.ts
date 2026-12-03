@@ -1018,6 +1018,108 @@ test("media-zoom", async () => {
   await screenshot(page, "media-zoom", "closed");
 });
 
+test("media-zoom-gallery", async () => {
+  const { page } = await mediaPathsRendered();
+  const thumbs = page.locator('[data-testid="agent-media"][data-kind="image"]');
+  const total = await thumbs.count();
+  expect(total, "the fixture renders several images").toBeGreaterThan(1);
+  await thumbs.first().click();
+  const zoom = page.getByTestId("media-zoom");
+  const img = zoom.locator("img");
+  await expect(zoom).toHaveAttribute("data-index", "0");
+  await expect(zoom.getByTestId("media-zoom-counter")).toHaveText(`1 / ${total}`);
+  await expect(zoom.getByTestId("media-zoom-prev")).toHaveCount(0);
+  const first = await img.getAttribute("src");
+  // Keyboard: → steps on, ← steps back.
+  await page.keyboard.press("ArrowRight");
+  await expect(zoom).toHaveAttribute("data-index", "1");
+  await expect(img).not.toHaveAttribute("src", first!);
+  await expect(img).toHaveAttribute("src", (await thumbs.nth(1).getAttribute("src"))!);
+  await expect(zoom).toHaveCSS("opacity", "1"); // the open animation has settled
+  await screenshot(page, "media-zoom-gallery", "second");
+  await page.keyboard.press("ArrowLeft");
+  await expect(zoom).toHaveAttribute("data-index", "0");
+  await expect(img).toHaveAttribute("src", first!);
+  // Mouse: the side buttons do the same.
+  await zoom.getByTestId("media-zoom-next").click();
+  await expect(zoom).toHaveAttribute("data-index", "1");
+  await zoom.getByTestId("media-zoom-prev").click();
+  await expect(zoom).toHaveAttribute("data-index", "0");
+  // The last image has no next.
+  for (let i = 1; i < total; i++) await page.keyboard.press("ArrowRight");
+  await expect(zoom).toHaveAttribute("data-index", String(total - 1));
+  await expect(zoom.getByTestId("media-zoom-next")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(zoom).toHaveCount(0);
+});
+
+test("media-zoom-scale", async () => {
+  const { page } = await mediaPathsRendered();
+  const thumbs = page.locator('[data-testid="agent-media"][data-kind="image"]');
+  await thumbs.first().click();
+  const zoom = page.getByTestId("media-zoom");
+  const stage = zoom.getByTestId("media-zoom-stage");
+  const level = zoom.getByTestId("media-zoom-level");
+  const scaleOf = async () => Number(await zoom.getAttribute("data-scale"));
+  await expect(zoom).toHaveAttribute("data-scale", "1.00");
+  await expect(level).toHaveText("100%");
+  await expect(zoom.getByTestId("media-zoom-out")).toHaveAttribute("aria-disabled", "true");
+  // The very first wheel after opening zooms (the stage mounts in a portal after the first render).
+  const firstBox = (await stage.boundingBox())!;
+  await page.mouse.move(firstBox.x + firstBox.width / 2, firstBox.y + firstBox.height / 2);
+  await page.mouse.wheel(0, -200);
+  await expect.poll(scaleOf).toBeGreaterThan(1);
+  await page.keyboard.press("0");
+  await expect(zoom).toHaveAttribute("data-scale", "1.00");
+  // Keyboard: + zooms in a step, - back, 0 resets.
+  await page.keyboard.press("+");
+  await expect(zoom).toHaveAttribute("data-scale", "1.50");
+  await expect(level).toHaveText("150%");
+  await page.keyboard.press("-");
+  await expect(zoom).toHaveAttribute("data-scale", "1.00");
+  // Buttons.
+  await zoom.getByTestId("media-zoom-in").click();
+  await zoom.getByTestId("media-zoom-in").click();
+  await expect(zoom).toHaveAttribute("data-scale", "2.25");
+  // Zooming out to 1x with the button keeps the keys working (focus stays in the viewer).
+  await zoom.getByTestId("media-zoom-out").click();
+  await zoom.getByTestId("media-zoom-out").click();
+  await expect(zoom).toHaveAttribute("data-scale", "1.00");
+  await page.keyboard.press("+");
+  await expect(zoom).toHaveAttribute("data-scale", "1.50");
+  await page.keyboard.press("0");
+  await zoom.getByTestId("media-zoom-in").click();
+  await zoom.getByTestId("media-zoom-in").click();
+  await level.click();
+  await expect(zoom).toHaveAttribute("data-scale", "1.00");
+  // Wheel toward the pointer zooms in; the page behind does not scroll.
+  const box = (await stage.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
+  await page.mouse.wheel(0, -300);
+  await expect.poll(scaleOf).toBeGreaterThan(1.5);
+  await expect(zoom).toBeVisible();
+  // Drag pans while zoomed: the image's transform moves.
+  const img = stage.locator("img");
+  const before = await img.evaluate((el) => (el as HTMLElement).style.transform);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => img.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(before);
+  await expect(zoom).toHaveCSS("opacity", "1");
+  await screenshot(page, "media-zoom-scale", "zoomed");
+  // Double click on a zoomed image resets; on an unzoomed one zooms in.
+  await stage.dblclick();
+  await expect(zoom).toHaveAttribute("data-scale", "1.00");
+  await stage.dblclick();
+  await expect(zoom).toHaveAttribute("data-scale", "2.50");
+  // A step to another image starts unzoomed.
+  await page.keyboard.press("ArrowRight");
+  await expect(zoom).toHaveAttribute("data-index", "1");
+  await expect(zoom).toHaveAttribute("data-scale", "1.00");
+  await page.keyboard.press("Escape");
+  await expect(zoom).toHaveCount(0);
+});
+
 test("files-route-security", async () => {
   const { page, repo: cwd } = await mediaPathsRendered();
   const clip = join(cwd, "shots/clip.webm");

@@ -10,6 +10,7 @@ import {
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
+import { PendingApprovals } from "./pending-approvals";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
 
@@ -94,6 +95,15 @@ export function ChatArea({
       )}
       <Composer
         agents={agents}
+        above={
+          threadId === null ? null : (
+            <PendingApprovals
+              threadId={threadId}
+              agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
+              live={visible}
+            />
+          )
+        }
         target={
           threadId === null
             ? {

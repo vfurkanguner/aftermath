@@ -751,7 +751,7 @@ test("perf-worktree-chat", { tag: PERF_TAG }, async () => {
   const repo = makeLargeRepo(LARGE_REPO_FILES);
   tr.cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
-  const row = launched.page.locator(`[data-testid="project-row"][data-project-id="${projectId}"]`);
+  const row = launched.page.locator(`[data-testid="project-new-chat"][data-project-id="${projectId}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
   // Send in a worktree draft → the new thread's `turn-started` persisted; median of 3 rounds.
   const samples: number[] = [];

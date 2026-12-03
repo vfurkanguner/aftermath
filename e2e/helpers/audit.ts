@@ -104,7 +104,7 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   const { page, seed } = ctx;
   const board = readyBoard(page, seed.boardProjectId);
   if ((await board.count()) > 0 && (await board.isVisible())) return board;
-  await page.locator(`[data-testid="project-row"][data-project-id="${seed.boardProjectId}"]`).click();
+  await page.locator(`[data-testid="project-new-chat"][data-project-id="${seed.boardProjectId}"]`).click();
   await page.keyboard.press("Meta+KeyB");
   await expect(board).toBeVisible({ timeout: UI_MS });
   return board;

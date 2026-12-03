@@ -333,6 +333,7 @@ export const setDockApi = (api: DockviewApi | null): void => {
         dropClosedDraft(panel);
         forgetClaimsOf(panel.id);
         pendingFocus.delete(panel.id);
+        emptyDrafts.delete(panel.id);
         refresh();
         queueMicrotask(() => {
           if (dockApi === api) dropEmptyGroups(api);
@@ -430,7 +431,28 @@ export const openThread = (
 };
 
 /**
- * Opens (or, without a split, reuses the active) draft of `projectId`. Returns the draft panel's
+ * Draft panels whose composer holds nothing (no text, no attachment), as each composer reports
+ * it (`setDraftEmpty`). An untouched new chat is never stacked on: the next "new chat" goes back
+ * to it instead of opening another.
+ */
+const emptyDrafts = new Set<string>();
+export const setDraftEmpty = (panelId: string, empty: boolean): void => {
+  if (empty) emptyDrafts.add(panelId);
+  else emptyDrafts.delete(panelId);
+};
+
+/** The open draft panel nobody has written in yet, if any (the active one first). */
+const untouchedDraft = (api: DockviewApi): IDockviewPanel | undefined => {
+  const isUntouched = (p: IDockviewPanel | undefined): p is IDockviewPanel =>
+    p !== undefined && panelParams(p)?.kind === "draft" && emptyDrafts.has(p.id);
+  if (isUntouched(api.activePanel)) return api.activePanel;
+  return api.panels.find(isUntouched);
+};
+
+/**
+ * Opens (or, without a split, reuses the active) draft of `projectId`. Without a split, an
+ * untouched draft (no text, no attachment) anywhere in the dock is reused rather than stacked on:
+ * it moves to `projectId` (and the requested "Worktree" toggle) and comes to the front. Returns the draft panel's
  * id, so a caller can hand its composer text (`insertIntoComposer`); `null` before the dock exists.
  * `worktree` (phase 10 T12) opens the draft with its "Worktree" toggle on; an active draft of the
  * project whose toggle differs is never flipped: a new draft opens beside it.
@@ -460,6 +482,24 @@ export const openDraft = (
       }
       return active.id;
     }
+  }
+  // An explicit split asks for a second pane beside: only a plain new chat is never stacked.
+  const untouched = opts?.split === undefined ? untouchedDraft(api) : undefined;
+  if (untouched !== undefined) {
+    const p = panelParams(untouched);
+    if (p?.kind === "draft" && (p.projectId !== projectId || (p.worktree === true) !== worktree)) {
+      // dockview merges params and deletes a key passed as `undefined`: off removes the key.
+      untouched.api.updateParameters({ ...p, projectId, worktree: worktree ? true : undefined });
+    }
+    untouched.api.setActive();
+    if (opts?.focusComposer) {
+      // Mounted already (the usual case): focus it now; a hidden tab takes the request on mount.
+      const root = document.querySelector<HTMLElement>(
+        `[data-testid="chat-panel"][data-panel-id="${CSS.escape(untouched.id)}"]`,
+      );
+      if (root === null || !focusComposerIn(root)) requestFocus(untouched.id);
+    }
+    return untouched.id;
   }
   // The key only when on, so a plain draft's params (and a saved layout) are unchanged.
   const id = addChatPanel(

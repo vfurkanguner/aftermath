@@ -652,7 +652,7 @@ test("sidebar-opens-and-focuses", async () => {
   steps.afterClickA = await counts(page);
   await screenshot(page, "sidebar-opens-and-focuses", "a-focused");
 
-  const projectRow = page.getByTestId("project-row");
+  const projectRow = page.getByTestId("project-new-chat");
   await projectRow.click();
   await expect(page.getByTestId("dock-tab")).toHaveCount(3);
   await expect(activeTab(page)).not.toHaveAttribute("data-thread-id", /.+/);
@@ -663,6 +663,108 @@ test("sidebar-opens-and-focuses", async () => {
   steps.afterProjectRowAgain = await counts(page);
   await screenshot(page, "sidebar-opens-and-focuses", "project-row-draft");
   evidence("sidebar-opens-and-focuses", steps);
+});
+
+test("sidebar-project-accordion-and-new-chat", async () => {
+  const { page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  const row = page.getByTestId("project-row");
+  // Open by default: the project's chats are listed under it.
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(rowOf(page, a)).toBeVisible();
+  await screenshot(page, "sidebar-project-accordion-and-new-chat", "open");
+  // The row folds the chats away, and unfolds them again.
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await expect(rowOf(page, a)).toBeHidden();
+  expect(await tabCount(page), "folding opens nothing").toBe(1);
+  await screenshot(page, "sidebar-project-accordion-and-new-chat", "folded");
+  await row.click();
+  await expect(rowOf(page, a)).toBeVisible();
+  // + beside the project opens a new chat in it, its composer focused.
+  await page.getByTestId("project-new-chat").click();
+  await expect(page.getByTestId("dock-tab")).toHaveCount(2);
+  await expect(activeTab(page)).not.toHaveAttribute("data-thread-id", /.+/);
+  await expect(page.locator('[data-testid="chat-panel"][data-panel-kind="draft"] [data-testid="composer-input"]')).toBeFocused();
+});
+
+test("untouched-new-chat-is-reused", async () => {
+  const { page } = await chatWithProject();
+  await echoThread(page, "echo a");
+  await page.getByTestId("new-chat").click();
+  const drafts = page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]');
+  await expect(drafts).toHaveCount(1);
+  const firstDraft = await drafts.getAttribute("data-panel-id");
+  // Nothing written in it: another new chat (sidebar, project +, split) brings the same one back.
+  await page.getByTestId("new-chat").click();
+  await page.getByTestId("project-new-chat").click();
+  await expect(page.getByTestId("dock-tab")).toHaveCount(2);
+  await expect(drafts).toHaveAttribute("data-panel-id", firstDraft!);
+  // The reused draft takes focus, as a new one would.
+  await expect(drafts.getByTestId("composer-input")).toBeFocused();
+  // From the thread's tab too: the untouched draft comes to the front instead of a new one.
+  await page.getByTestId("dock-tab").first().click();
+  await page.getByTestId("new-chat").click();
+  await expect(page.getByTestId("dock-tab")).toHaveCount(2);
+  await expect(drafts).toHaveAttribute("data-panel-id", firstDraft!);
+  // Once something is typed it is kept: from the thread's tab, a new chat opens a fresh draft.
+  await drafts.getByTestId("composer-input").fill("half a thought");
+  await page.getByTestId("dock-tab").first().click();
+  await page.getByTestId("new-chat").click();
+  await expect(page.getByTestId("dock-tab")).toHaveCount(3);
+  await expect(drafts).not.toHaveAttribute("data-panel-id", firstDraft!);
+});
+
+test("file-drop-goes-to-chat-under-pointer", async () => {
+  // Two chats side by side: a drag that enters A and is dropped over B attaches to B only.
+  const { page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  await page.getByTestId("new-chat").click();
+  const b = (await echoThread(page, "echo b")).threadId;
+  await closeTab(page, b);
+  await rowOf(page, b).click({ modifiers: ["Meta"] });
+  await expect(page.getByTestId("dock-group")).toHaveCount(2);
+  const panelA = panelOf(page, a);
+  const panelB = panelOf(page, b);
+  const center = async (l: Locator) => {
+    const box = (await l.boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const atA = await center(panelA.getByTestId("composer"));
+  const atB = await center(panelB.getByTestId("composer"));
+  const panelBoxB = (await panelB.boundingBox())!;
+  const b64 = readFileSync(media("photo.jpg")).toString("base64");
+  /** A drag event at a point, carrying the photo, on whatever element is on top there. */
+  const fire = (type: string, at: { x: number; y: number }) =>
+    page.evaluate(
+      ({ type, at, b64 }) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "photo.jpg", { type: "image/jpeg" }));
+        const el = document.elementFromPoint(at.x, at.y)!;
+        el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+      },
+      { type, at, b64 },
+    );
+  await fire("dragenter", atA);
+  const overlay = page.getByTestId("chat-drop-overlay");
+  const target = page.getByTestId("chat-drop-target");
+  await expect(overlay).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(overlay).toHaveCount(1);
+  // Over A first: the drop target sits on A's panel.
+  await fire("dragover", atA);
+  await expect.poll(async () => (await target.boundingBox())?.x ?? 0).toBeLessThan(panelBoxB.x);
+  // Over B, the drop target moves onto B's panel.
+  await fire("dragover", atB);
+  await expect.poll(async () => (await target.boundingBox())?.x ?? 0).toBeGreaterThan(panelBoxB.x);
+  await expect(overlay).toHaveCSS("opacity", "1");
+  await screenshot(page, "file-drop-goes-to-chat-under-pointer", "over-b");
+  await fire("drop", atB);
+  await expect(overlay).toHaveCount(0);
+  const ready = '[data-testid="attachment-chip"][data-state="ready"]';
+  await expect(panelB.locator(ready)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(panelA.getByTestId("attachment-chip")).toHaveCount(0);
+  await expect(panelB.getByTestId("composer-input")).toHaveValue("[Image #1] ");
+  await expect(panelA.getByTestId("composer-input")).toHaveValue("");
 });
 
 test("cmd-click-opens-split", async () => {
@@ -1061,10 +1163,12 @@ test("shortcuts-while-typing", async () => {
   await note("repeat-cmd-w");
 
   // Control: the same synthetic path does reach the shortcut listener when nothing blocks it.
+  // The ⌘T draft above is still untouched, so the new chat brings it to the front, not a third tab.
   await input.evaluate((el) =>
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", metaKey: true, bubbles: true, cancelable: true })),
   );
-  await expect(page.getByTestId("dock-tab")).toHaveCount(afterBack.tabs + 1);
+  await expect(activeTab(page)).not.toHaveAttribute("data-thread-id", /.+/);
+  expect(await tabCount(page)).toBe(afterBack.tabs);
   await note("synthetic-control-cmd-t");
   evidence("shortcuts-while-typing", steps);
 });

@@ -508,7 +508,7 @@ test("link-owner-does-everything", async () => {
   await expectOnline(r, remote);
 
   // Chat with an approval, in alpha: the scripted reply streams into B's window.
-  await remote.getByTestId("project-row").filter({ hasText: r.alpha.name }).click();
+  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
   await remote.getByTestId("permission-toggle").click();
   await expect(remote.getByTestId("permission-toggle")).toHaveText("Ask");
   await send(remote, "edit-inside");
@@ -626,7 +626,7 @@ test("link-layout-on-client", async () => {
   const { remote } = await connect(r);
   await expectOnline(r, remote);
   // A change to the remote window's dock: alpha's board opens as a tab (a host-side panel no window holds).
-  await remote.getByTestId("project-row").filter({ hasText: r.alpha.name }).click();
+  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
   await openBoardViaKey(remote, r.alpha.id);
   await expect(boardTabs(remote)).toHaveCount(1);
   const remoteId = `${REMOTE_LAYOUT_PREFIX}${r.host.hostId}`;
@@ -1143,7 +1143,7 @@ const dbMaxSeq = (dataDir: string, threadId: string): number => sqlite<{ n: numb
 
 /** A host window: alpha opened, the long scripted run sent; its thread id once it streams. */
 const startLongRun = async (r: Rig, remote: Page): Promise<string> => {
-  await remote.getByTestId("project-row").filter({ hasText: r.alpha.name }).click();
+  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
   await send(remote, STREAM_FIXTURE);
   await expect(remote.getByText(STREAM_START).first()).toBeVisible({ timeout: UI_MS });
   const threadId = await remote.getByTestId("chat-panel").first().getAttribute("data-thread-id");

@@ -53,13 +53,12 @@ function decideOneCard(arg: GuardArg): GuardResult {
     const deny = card.querySelector<HTMLElement>('[data-testid="approval-deny"]');
     if (approve === null || deny === null || handled.has(card)) continue;
     handled.add(card);
-    const parts = Array.from(card.children);
-    const title = (parts[0]?.textContent ?? "").trim();
-    const summary = (parts[1]?.textContent ?? "").trim();
+    const tool = card.querySelector('[data-testid="approval-title"]')?.getAttribute("data-tool") ?? "";
+    const summary = (card.querySelector('[data-testid="approval-summary"]')?.textContent ?? "").trim();
     const whole = card.textContent ?? "";
     const ok =
       arg.mayApprove &&
-      title.endsWith("wants to run `Bash`") &&
+      tool === "Bash" &&
       summary === arg.expectedSummary &&
       (arg.allowOutside || !whole.includes(arg.outside));
     (ok ? approve : deny).click();

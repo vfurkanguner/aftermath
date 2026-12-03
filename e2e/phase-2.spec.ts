@@ -578,7 +578,8 @@ test("approve-always-does-not-cover-outside", async () => {
   await screenshot(page, "approve-always-does-not-cover-outside", "write-remembered");
   // 3. An outside Write of the same, remembered tool still asks: Approve · Deny only.
   await send(page, "write-outside");
-  const card = lastTurn(page).getByTestId("approval-card");
+  // Pending, it is pinned above the composer, not inline in its turn.
+  const card = page.getByTestId("pending-approvals").getByTestId("approval-card");
   await expect(card).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(card.getByText(OUTSIDE_PREFIX.trim())).toHaveText(
     `${OUTSIDE_PREFIX}${join(realPath(dirname(path)), "outside.txt")}`,
@@ -617,7 +618,7 @@ test("mode-switch-mid-thread", async () => {
   await expect(page.getByTestId("permission-toggle")).toHaveText("Ask");
   await screenshot(page, "mode-switch-mid-thread", "switched-to-ask");
   await send(page, "edit-inside");
-  await expect(lastTurn(page).getByTestId("approval-card")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("pending-approvals").getByTestId("approval-card")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "mode-switch-mid-thread", "turn-2-card");
   await page.getByTestId("approval-approve").click();
   await completed(page);
@@ -818,8 +819,12 @@ test("queue-remove-and-edit", async () => {
   await send(page, "echo drop");
   await expect(page.getByTestId("attachment-chip")).toHaveCount(0);
   await expect(page.getByTestId("queued-message-text")).toHaveText(["echo keep", "echo drop"]);
-  // One-line rows: the attachment shows as a count.
-  await expect(queuedRows(page).nth(1).getByTestId("queued-message-attachments")).toHaveText("1");
+  // One-line rows: the image attachment shows as its thumbnail, loaded through its grant.
+  const thumb = queuedRows(page).nth(1).getByTestId("queued-message-thumb");
+  await expect(thumb).toHaveCount(1);
+  await expect(thumb).toHaveAttribute("data-kind", "image");
+  await expect(thumb).toHaveJSProperty("tagName", "IMG", { timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => thumb.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: UI_TIMEOUT_MS }).toBeGreaterThan(0);
   await expect(queuedRows(page).nth(0).getByTestId("queued-message-attachments")).toHaveCount(0);
   const id = await threadId(page);
   expect(storedQueue(launched.dataDir, id)).toEqual([
@@ -940,7 +945,7 @@ test("queue-edit-with-attachments", async () => {
   await expect(page.getByTestId("attachment-chip")).toHaveAttribute("data-state", "ready", { timeout: UI_TIMEOUT_MS });
   await send(page, "echo with picture");
   await expect(page.getByTestId("attachment-chip")).toHaveCount(0);
-  await expect(queuedRows(page).first().getByTestId("queued-message-attachments")).toHaveText("1");
+  await expect(queuedRows(page).first().getByTestId("queued-message-thumb")).toHaveCount(1);
   const id = await threadId(page);
   expect(storedQueue(launched.dataDir, id)).toEqual([{ text: "echo with picture", attachments: 1 }]);
   await screenshot(page, "queue-edit-with-attachments", "queued");
@@ -1676,13 +1681,15 @@ test("approval-guard-denies-bash-with-outside-reason", async () => {
   await expect(real.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const captured = await real.evaluate((el) => ({
     html: el.outerHTML,
-    children: Array.from(el.children).map((c) => (c.textContent ?? "").trim()),
-    buttonsWrapped: el.querySelector('[data-testid="approval-approve"]')?.parentElement !== el,
+    children: [
+      el.querySelector('[data-testid="approval-title"]')?.getAttribute("data-tool") ?? "",
+      (el.querySelector('[data-testid="approval-summary"]')?.textContent ?? "").trim(),
+    ],
+    hasReason: el.querySelector('[data-testid="approval-reason"]') !== null,
   }));
-  expect(captured.children).toHaveLength(3);
-  expect(captured.children[0]).toMatch(/wants to run `Bash`$/);
+  expect(captured.children[0]).toBe("Bash");
   expect(captured.children[1]).toBe(`Run \`${GUARD_COMMAND}\``);
-  expect(captured.buttonsWrapped).toBe(true);
+  expect(captured.hasReason).toBe(false);
   await real.getByTestId("approval-deny").click();
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
 
@@ -1695,11 +1702,11 @@ test("approval-guard-denies-bash-with-outside-reason", async () => {
         const card = tpl.content.firstElementChild as HTMLElement;
         card.setAttribute("data-injected", "true");
         if (reasonText !== null) {
-          // Same element and class as the card's reason line, right after the summary.
+          // A reason line like the card's own, right after the summary.
           const reason = document.createElement("div");
-          reason.className = "text-text-muted";
+          reason.setAttribute("data-testid", "approval-reason");
           reason.textContent = reasonText;
-          card.children[1]!.after(reason);
+          card.querySelector('[data-testid="approval-summary"]')!.after(reason);
           card.querySelector('[data-testid="approval-approve-always"]')?.remove();
         }
         for (const id of ["approval-approve", "approval-approve-always", "approval-deny"]) {
@@ -1757,11 +1764,12 @@ test("approval-guard-allow-outside-exact-once", async () => {
         tpl.innerHTML = html.trim();
         const card = tpl.content.firstElementChild as HTMLElement;
         card.setAttribute("data-injected", "true");
-        if (summary !== null) card.children[1]!.textContent = summary;
+        const summaryLine = card.querySelector('[data-testid="approval-summary"]')!;
+        if (summary !== null) summaryLine.textContent = summary;
         const reason = document.createElement("div");
-        reason.className = "text-text-muted";
+        reason.setAttribute("data-testid", "approval-reason");
         reason.textContent = reasonText;
-        card.children[1]!.after(reason);
+        summaryLine.after(reason);
         card.querySelector('[data-testid="approval-approve-always"]')?.remove();
         for (const id of ["approval-approve", "approval-deny"]) {
           card.querySelector(`[data-testid="${id}"]`)?.addEventListener("click", () => card.setAttribute("data-clicked", id));

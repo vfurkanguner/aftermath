@@ -2072,7 +2072,7 @@ async function sendInDraft(draft: Locator, text: string): Promise<void> {
   await draft.getByTestId("composer-send").click();
 }
 
-const projectRow = (page: Page, projectId: string): Locator => page.locator(`[data-testid="project-row"][data-project-id="${projectId}"]`);
+const projectRow = (page: Page, projectId: string): Locator => page.locator(`[data-testid="project-new-chat"][data-project-id="${projectId}"]`);
 
 /** `aftermath/*` branches of a repo, or [] when git cannot read it. */
 function safeBranches(repo: string): string[] {

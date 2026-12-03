@@ -1,7 +1,16 @@
 import "./composer.css";
 import type { Account, AgentInfo, PermissionMode, QueuedMessage } from "@aftermath/contracts";
 import { CheckIcon, GitBranchIcon, ListPlusIcon, PaperclipIcon, UserRoundIcon } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   PromptInput,
   PromptInputBody,
@@ -25,7 +34,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
-import { draftKey, openSettings, setDraftWorktree } from "@/dock/dock-store";
+import { draftKey, openSettings, setDraftEmpty, setDraftWorktree } from "@/dock/dock-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { cn } from "@/lib/utils";
 import {
@@ -360,7 +369,16 @@ export const insertIntoComposer = (panelId: string, text: string): void => {
  * it, which discards both. The one remount, a draft turning into its thread, hands a failed
  * first send over through the store (`takeUnsent`, `takeUnsentAttachments`).
  */
-export function Composer({ agents, target }: { agents: AgentInfo[]; target: ComposerTarget }) {
+export function Composer({
+  agents,
+  target,
+  above,
+}: {
+  agents: AgentInfo[];
+  target: ComposerTarget;
+  /** Shown right above the input, below the queue, in the composer's column (the thread's pending approvals). */
+  above?: ReactNode;
+}) {
   // A first message that failed to send after its thread was created comes back here.
   const [initial] = useState(() => {
     const threadId = target.kind === "thread" ? target.threadId : null;
@@ -579,6 +597,16 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     };
   }, []);
 
+  // An untouched draft (nothing typed, nothing attached) is reused by the next "new chat"
+  // instead of stacking another on it (`openDraft`). Not cleared on unmount: a draft behind
+  // another tab of its group unmounts but is still there; a closed one is no longer in the dock.
+  // Not while its first message is on its way: the text and tray are cleared before the send.
+  const draftUntouched =
+    target.kind === "draft" && !starting && text.trim() === "" && tray.items.length === 0;
+  useEffect(() => {
+    if (panelId !== null) setDraftEmpty(panelId, draftUntouched);
+  }, [panelId, draftUntouched]);
+
   // Captured before PromptInput's own form-level drop listener, which must never see a file.
   const composerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -715,6 +743,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
           }}
         />
       ) : null}
+      {/* Last before the input: the pending approvals' tray docks on the composer's top edge. */}
+      {above}
       <div
         ref={composerRef}
         data-testid="composer"

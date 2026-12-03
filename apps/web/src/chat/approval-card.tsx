@@ -1,7 +1,26 @@
 import { actorLine } from "@aftermath/contracts";
+import {
+  BanIcon,
+  BotIcon,
+  CheckIcon,
+  FilePenLineIcon,
+  FilePlus2Icon,
+  FileTextIcon,
+  GlobeIcon,
+  NotebookPenIcon,
+  PlugIcon,
+  SearchIcon,
+  ShieldCheckIcon,
+  SmartphoneIcon,
+  SquareTerminalIcon,
+  WrenchIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
+import { cn } from "@/lib/utils";
 import { toolSummary } from "./tool-summary";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -13,6 +32,41 @@ const DECISION_LABEL: Record<Decision, string> = {
   cancelled: "Cancelled",
 };
 
+/** The decided record's mark and its tone: what happened, at a glance. */
+const DECISION_ICON: Record<Decision, LucideIcon> = {
+  approve: CheckIcon,
+  "approve-always": ShieldCheckIcon,
+  deny: XIcon,
+  cancelled: BanIcon,
+};
+const DECISION_TONE: Record<Decision, string> = {
+  approve: "text-ok",
+  "approve-always": "text-ok",
+  deny: "text-danger",
+  cancelled: "text-text-muted",
+};
+
+const TOOL_ICON: Readonly<Record<string, LucideIcon>> = {
+  Bash: SquareTerminalIcon,
+  Edit: FilePenLineIcon,
+  MultiEdit: FilePenLineIcon,
+  Write: FilePlus2Icon,
+  Read: FileTextIcon,
+  NotebookEdit: NotebookPenIcon,
+  Glob: SearchIcon,
+  Grep: SearchIcon,
+  WebSearch: SearchIcon,
+  WebFetch: GlobeIcon,
+  Task: BotIcon,
+  Agent: BotIcon,
+};
+
+/** The tool's own icon: what kind of action is asked for, before any text is read. */
+const toolIcon = (part: ApprovalPart): LucideIcon =>
+  part.reason === "device-install"
+    ? SmartphoneIcon
+    : (TOOL_ICON[part.toolName] ?? (part.toolName.startsWith("mcp__") ? PlugIcon : WrenchIcon));
+
 const reasonLine = (part: ApprovalPart): string | null =>
   part.reason === "outside-cwd"
     ? `Writes outside the project: ${part.path ?? "unknown path"}`
@@ -21,55 +75,120 @@ const reasonLine = (part: ApprovalPart): string | null =>
         `Installs this build on the device (it runs outside the sandbox): ${part.path ?? "unknown path"}`
       : null;
 
+/**
+ * One permission request. Pending, it is a row of the tray docked on the composer
+ * (`PendingApprovals` draws the tray): the tool's icon, who asks for what, the call itself, and the
+ * answers on the same row. Decided, it shrinks to a single quiet line in its turn. Tests read the
+ * parts by test id (`approval-title` with `data-tool`, `approval-summary`, `approval-reason`,
+ * `approval-decision`), never by position.
+ */
 export function ApprovalCard({
   threadId,
   part,
   agentLabel,
   turnState,
+  pinned = false,
 }: {
   threadId: string;
   part: ApprovalPart;
   agentLabel: string;
   turnState: TurnState;
+  /** A row of the tray above the composer (`PendingApprovals`), not a record inline in its turn. */
+  pinned?: boolean;
 }) {
   // A request still pending in a turn that ended can never be answered.
   const decision: Decision | null =
     part.decision ?? (turnState === "running" ? null : "cancelled");
-  const outsideCwd = part.reason === "outside-cwd";
   const reason = reasonLine(part);
+  const summary = toolSummary(part.toolName, part.input, false);
+  if (decision !== null) {
+    return <DecidedLine part={part} agentLabel={agentLabel} summary={summary} reason={reason} decision={decision} />;
+  }
   const decide = (decision: "approve" | "approve-always" | "deny") =>
     void respond(threadId, part.requestId, decision);
+  const Tool = toolIcon(part);
   return (
     <div
       data-testid="approval-card"
-      className="mb-4 flex flex-col gap-2 rounded-xl border border-border bg-surface p-4 text-sm"
+      data-pinned={pinned ? "" : undefined}
+      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 text-sm"
     >
-      <div data-testid="approval-title" className="font-medium text-text">
-        {agentLabel} wants to run `{part.toolName}`
-      </div>
-      <div className="break-all text-text-muted">{toolSummary(part.toolName, part.input, false)}</div>
-      {reason === null ? null : <div className="text-text-muted">{reason}</div>}
-      {decision === null ? (
-        <div className="flex flex-wrap gap-2 pt-1">
-          <Button data-testid="approval-approve" size="sm" onClick={() => decide("approve")}>
-            Approve
-          </Button>
-          {part.allowAlways && !outsideCwd ? (
-            <Button
-              data-testid="approval-approve-always"
-              size="sm"
-              variant="secondary"
-              onClick={() => decide("approve-always")}
-            >
-              Approve always for this thread
-            </Button>
-          ) : null}
-          <Button data-testid="approval-deny" size="sm" variant="outline" onClick={() => decide("deny")}>
-            Deny
-          </Button>
+      <div className="flex min-w-[14rem] flex-1 items-start gap-2.5">
+        <Tool aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div data-testid="approval-title" data-tool={part.toolName} className="text-[12px] leading-5 text-text-muted">
+            {agentLabel} wants to run <span className="text-text">{part.toolName}</span>
+          </div>
+          <div
+            data-testid="approval-summary"
+            title={summary}
+            className="line-clamp-2 break-all font-mono text-[12px] leading-5 text-text"
+          >
+            {summary}
+          </div>
+          {reason === null ? null : (
+            <div data-testid="approval-reason" className="break-all text-[12px] leading-5 text-warn">
+              {reason}
+            </div>
+          )}
         </div>
-      ) : (
-        <div data-testid="approval-decision" className="pt-1 text-text-muted">
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <Button data-testid="approval-deny" size="sm" variant="ghost" className="text-text-muted" onClick={() => decide("deny")}>
+          <XIcon aria-hidden="true" />
+          Deny
+        </Button>
+        {part.allowAlways && part.reason !== "outside-cwd" ? (
+          <Button
+            data-testid="approval-approve-always"
+            size="sm"
+            variant="ghost"
+            className="text-text-muted"
+            title="Always allow this tool in this thread"
+            onClick={() => decide("approve-always")}
+          >
+            <ShieldCheckIcon aria-hidden="true" />
+            Always
+          </Button>
+        ) : null}
+        <Button data-testid="approval-approve" size="sm" onClick={() => decide("approve")}>
+          <CheckIcon aria-hidden="true" />
+          Approve
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * An answered (or cancelled) request in its turn: one muted line, the answer's mark first. The
+ * title stays for screen readers only. `approval-decision`'s text is the label (and actor) only.
+ */
+function DecidedLine({
+  part,
+  agentLabel,
+  summary,
+  reason,
+  decision,
+}: {
+  part: ApprovalPart;
+  agentLabel: string;
+  summary: string;
+  reason: string | null;
+  decision: Decision;
+}) {
+  const Mark = DECISION_ICON[decision];
+  return (
+    <div data-testid="approval-card" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
+      <Mark aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", DECISION_TONE[decision])} />
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+        <span data-testid="approval-title" data-tool={part.toolName} className="sr-only">
+          {agentLabel} wants to run {part.toolName}
+        </span>
+        <span data-testid="approval-summary" title={summary} className="min-w-0 truncate font-mono text-text">
+          {summary}
+        </span>
+        <span data-testid="approval-decision">
           {DECISION_LABEL[decision]}
           {/* Attribution (remote-access Task 11): an answer another Mac gave. */}
           {part.decidedBy === null ? null : (
@@ -78,8 +197,13 @@ export function ApprovalCard({
               <span data-testid="approval-actor">{actorLine(part.decidedBy)}</span>
             </>
           )}
-        </div>
-      )}
+        </span>
+        {reason === null ? null : (
+          <span data-testid="approval-reason" className="basis-full break-all">
+            {reason}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

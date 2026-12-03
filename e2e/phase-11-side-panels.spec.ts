@@ -521,7 +521,7 @@ test("side-storage-corrupt", async () => {
 
 // ------------------------------------------------------------------ Task 2: the column's tabs
 
-const projectRowOf = (e: P10Env) => e.page.locator(`[data-testid="project-row"][data-project-id="${e.projectId}"]`);
+const projectRowOf = (e: P10Env) => e.page.locator(`[data-testid="project-new-chat"][data-project-id="${e.projectId}"]`);
 const kindCard = (e: P10Env, kind: string) => e.page.locator(`[data-testid="side-kind-card"][data-kind="${kind}"]`);
 
 /** Two scripted chats A and B, each open as a dock tab (B active), with a wide window. */
