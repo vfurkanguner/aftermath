@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DB_FILE } from "@aftermath/contracts";
+import { DB_FILE, Thread, Workspace } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer, Option, Schema } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "./client.js";
@@ -93,7 +93,16 @@ const seed = (dataDir: string, opts: { readonly pins?: boolean } = {}) =>
        VALUES ('wt-o1', 'p', NULL, 'o1', ?, 'aftermath/o1', 'abc', 0, 'active', ?, 'card')`,
       [join(dataDir, "wt-o1"), at()],
     );
+    // The race's trace: k1's review cancelled before its thread was recorded.
+    yield* sqlRun(
+      `INSERT INTO card_runs (id, card_id, seq, kind, state, title_snapshot, description_snapshot, content_rev,
+         requested_at, thread_id)
+       VALUES ('run-x1', 'k1', 2, 'review', 'cancelled', 't', '', 0, ?, NULL)`,
+      [at()],
+    );
     yield* thread("s1", "Review: Fix the login");
+    // Empty and titled like k2's review, but k2 has no cancelled review: somebody's own chat.
+    yield* thread("s2", "Review: k2");
     // A thread titled like a review but with a message is somebody's chat: left alone.
     yield* thread("talk", "Review: Fix the login");
     yield* sqlRun(`INSERT INTO messages (thread_id, seq, turn_id, type, body, at) VALUES ('talk', 1, 't', 'user-message', '{}', ?)`, [
@@ -120,9 +129,39 @@ test("migration-backfill-parents", async () => {
     { id: "o1", parentThreadId: null, hidden: 1 },
     { id: "r1", parentThreadId: "chat", hidden: 1 },
     { id: "s1", parentThreadId: null, hidden: 1 },
+    { id: "s2", parentThreadId: null, hidden: 0 },
     { id: "talk", parentThreadId: null, hidden: 0 },
   ]);
   expect(out.violations).toEqual([]);
+});
+
+test("thread-decodes-without-tree-keys (an older host's payload)", () => {
+  const older = {
+    id: "t",
+    projectId: "p",
+    title: "t",
+    agent: "claude",
+    model: "m",
+    permissionMode: "auto",
+    status: "idle",
+    accountId: "claude-default",
+    sandbox: "on",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+  const decoded = Schema.decodeUnknownSync(Thread)(older);
+  expect(decoded.parentThreadId).toBeNull();
+  expect(decoded.hidden).toBe(false);
+  expect(decoded.card).toBeUndefined();
+  const workspace = Schema.decodeUnknownSync(Workspace)({
+    projects: [{ project: { id: "p", name: "p", path: "/p", createdAt: "2026-01-01T00:00:00Z" }, threads: [older] }],
+  });
+  expect(workspace.projects[0]?.threads[0]).toMatchObject({ parentThreadId: null, hidden: false });
+  // A current payload keeps its values.
+  expect(Schema.decodeUnknownSync(Thread)({ ...older, parentThreadId: "x", hidden: true })).toMatchObject({
+    parentThreadId: "x",
+    hidden: true,
+  });
 });
 
 test("migration-backfill-missing-creator", async () => {

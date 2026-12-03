@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { UsageTotals } from "./usage-totals.js";
 
 /** A non-negative integer (sequence numbers, cursors, byte sizes and offsets). */
@@ -154,12 +154,14 @@ export const Thread = Schema.Struct({
    * The root chat this thread hangs under in the sidebar (a card's chat, or a card's review chat,
    * made from that chat or one of its sub-chats); null for a root. A parent is always a root.
    */
-  parentThreadId: Schema.NullOr(Schema.String),
+  // Decoding defaults: a newer remote client reads an older host (no version check between paired
+  // installs) whose threads lack the key; it decodes as a shown root. Required once decoded.
+  parentThreadId: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   /**
    * Left out of the sidebar (a review chat, a done card's chat, a card chat no chat made, or one
    * whose parent was deleted). Still in the workspace and still reachable from its card.
    */
-  hidden: Schema.Boolean,
+  hidden: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   /**
    * The card whose main thread this is (`cards.thread_id`); absent for any other thread, review
    * chats included. Plain strings: `board.ts` imports this module.

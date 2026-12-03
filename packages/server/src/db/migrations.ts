@@ -582,12 +582,17 @@ const cardSubchatsMigration = Effect.gen(function* () {
     WHERE r.thread_id IS NOT NULL AND EXISTS (SELECT 1 FROM threads t WHERE t.id = r.thread_id)`;
   const orphans = yield* sql<{ readonly id: string }>`SELECT thread_id AS id FROM worktrees
     WHERE origin = 'card' AND card_id IS NULL AND thread_id IS NOT NULL`;
+  // The cheap title test first; the card must also have a cancelled review run that never got a
+  // thread (the race's trace), so an owner's own empty "Review: …" chat is left alone.
   const strays = yield* sql<{ readonly id: string }>`SELECT t.id AS id FROM threads t
-    WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.thread_id = t.id)
+    WHERE t.title LIKE ${`${REVIEW_THREAD_TITLE_PREFIX}%`}
+      AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.thread_id = t.id)
       AND NOT EXISTS (SELECT 1 FROM card_runs r WHERE r.thread_id = t.id)
       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id)
       AND EXISTS (SELECT 1 FROM cards c WHERE c.project_id = t.project_id
-        AND t.title = substr(${REVIEW_THREAD_TITLE_PREFIX} || c.title, 1, ${TITLE_MAX}))`;
+        AND t.title = substr(${REVIEW_THREAD_TITLE_PREFIX} || c.title, 1, ${TITLE_MAX})
+        AND EXISTS (SELECT 1 FROM card_runs r WHERE r.card_id = c.id AND r.kind = 'review'
+          AND r.state = 'cancelled' AND r.thread_id IS NULL))`;
 
   const plan = planBackfill({
     cardThreads,
