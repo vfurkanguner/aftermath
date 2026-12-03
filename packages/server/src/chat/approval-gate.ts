@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   type Actor,
@@ -214,7 +214,8 @@ const outsidePath = (
 /**
  * Auto-mode approvals: where an owner's turn asks to read, write or run, most → least restrictive.
  * - `unknown`: no path, or it cannot be resolved. Asks, never rememberable.
- * - `guarded`: inside `.aftermath/` (another card's worktree, board state). Asks, never rememberable.
+ * - `guarded`: inside `.aftermath/` (another card's worktree, board state), or Claude config under a
+ *   remembered folder or writable root. Asks, never rememberable.
  * - `outside` / `project` (the main checkout, for a card thread): asks with "Always allow this folder".
  * - `writable`: the temp dirs and `extraWritePaths`: through in Auto, asks (rememberable) in Ask.
  * - `remembered` / `inside`: through to the mode rules.
@@ -247,6 +248,21 @@ const realOrSpelled = (dir: string): string => {
   }
 };
 
+/** `PROJECT_CLAUDE_DENIED`'s names (`.claude`, `.mcp.json`), case-folded. */
+const CLAUDE_CONFIG_NAMES: ReadonlySet<string> = new Set(PROJECT_CLAUDE_DENIED.map((name) => name.toLowerCase()));
+
+/**
+ * No exemption ever covers Claude config beneath it: the part of `real` below `root` (a remembered
+ * folder or a writable root that holds it) runs through a `.claude` or `.mcp.json` segment, at any
+ * depth (the project's own config under an ancestor folder, a nested repo's). Its hooks and MCP
+ * servers run unsandboxed on a later turn, as the sandbox's `PROJECT_CLAUDE_DENIED` rule says.
+ * Case-folded, as `rememberableFolder`, so a case variant asks too.
+ */
+const holdsClaudeConfig = (root: string, real: string): boolean =>
+  relative(root, real)
+    .split(sep)
+    .some((segment) => CLAUDE_CONFIG_NAMES.has(segment.toLowerCase()));
+
 /** A stored remembered folder that still resolves to exactly itself (no symlink swapped in, not gone). */
 const isStillPhysical = (dir: string): boolean => {
   try {
@@ -261,8 +277,9 @@ const isStillPhysical = (dir: string): boolean => {
  * show. Both spellings (kernel and lexical, `targetCandidates`) are classified and the most
  * restrictive wins. Per spelling, the first match of: guarded (inside an `excluded` or `deniedDirs`
  * dir, case-folded, unless the cwd itself lies in that dir and the spelling in the cwd:
- * `writesDeniedDir`'s own-cwd rule), inside the cwd, remembered (guarded instead for its own
- * `.claude/` or `.mcp.json`; a stored folder no longer physical is ignored), project, writable, outside.
+ * `writesDeniedDir`'s own-cwd rule), inside the cwd, remembered (a stored folder no longer physical
+ * is ignored), project, writable, outside. A remembered or writable match whose path below that root
+ * holds Claude config (`holdsClaudeConfig`) is guarded instead.
  * Never throws: a path that cannot be resolved is `unknown`.
  */
 export const classifyTarget = (scope: PathScope, target: unknown): { readonly cls: PathClass; readonly path: string } => {
@@ -286,16 +303,12 @@ export const classifyTarget = (scope: PathScope, target: unknown): { readonly cl
       );
       if (isGuarded) return "guarded";
       if (isInsideDir(realCwd, real)) return "inside";
-      if (remembered.some((dir) => isInsideDir(dir, real))) {
-        // A remembered folder never covers its own Claude config (`PROJECT_CLAUDE_DENIED`, as the
-        // sandbox denies it under every project root): its hooks run unsandboxed on a later turn.
-        // Case-folded, so a case variant asks too.
-        const config = remembered.some((dir) => PROJECT_CLAUDE_DENIED.some((rel) => isInsideExcluded(join(dir, rel), real)));
-        return config ? "guarded" : "remembered";
-      }
+      const rememberedBy = remembered.filter((dir) => isInsideDir(dir, real));
+      if (rememberedBy.length > 0) return rememberedBy.some((dir) => holdsClaudeConfig(dir, real)) ? "guarded" : "remembered";
       // Case-folded, as a guard: over-matching the project only asks more.
       if (project !== undefined && isInsideExcluded(project, real)) return "project";
-      if (writable.some((dir) => isInsideDir(dir, real))) return "writable";
+      const writableBy = writable.filter((dir) => isInsideDir(dir, real));
+      if (writableBy.length > 0) return writableBy.some((dir) => holdsClaudeConfig(dir, real)) ? "guarded" : "writable";
       return "outside";
     };
     let best: { readonly cls: PathClass; readonly path: string } | undefined;

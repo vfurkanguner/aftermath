@@ -57,7 +57,7 @@ interface Row {
   readonly ask: Expect;
 }
 
-/** `R/x` → the fixture's absolute path; anything else stays relative to the thread's cwd. */
+/** `R/x` → the fixture's absolute path (`R/.` → `R` itself); anything else stays relative to the thread's cwd. */
 const abs = (s: string): string => (s.startsWith("R/") ? p(s.slice(2)) : s);
 
 const rows: ReadonlyArray<Row> = [
@@ -137,6 +137,75 @@ const rows: ReadonlyArray<Row> = [
     remembered: ["R/proj"],
     tool: "Edit",
     target: "R/proj/.Claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  // No exemption covers Claude config anywhere beneath it (fix 2): an ancestor remembered folder of
+  // the project root, a nested repo under a remembered folder, a writable root.
+  {
+    name: "ancestor-remembered-project-claude-asks",
+    thread: "wt",
+    remembered: ["R/."],
+    tool: "Write",
+    target: "R/proj/.claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "ancestor-remembered-project-mcp-json-asks",
+    thread: "wt",
+    remembered: ["R/."],
+    tool: "Write",
+    target: "R/proj/.mcp.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "ancestor-remembered-project-file-allowed",
+    thread: "wt",
+    remembered: ["R/."],
+    tool: "Write",
+    target: "R/proj/x.txt",
+    auto: "allow",
+    ask: "ask-mode",
+  },
+  {
+    name: "remembered-nested-repo-claude-hook-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/rem/nested/.claude/hooks/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "remembered-nested-mcp-json-case-variant-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/rem/nested/.MCP.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "writable-claude-settings-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/x/.claude/settings.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "writable-mcp-json-asks",
+    thread: "root",
+    tool: "Edit",
+    target: "R/extra/.mcp.json",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "bash-unsandboxed-writable-claude-asks",
+    thread: "root",
+    tool: "Bash",
+    blockedPath: "R/tmpx/x/.claude/settings.json",
     auto: "outside-x",
     ask: "outside-x",
   },
