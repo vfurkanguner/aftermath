@@ -315,6 +315,25 @@ test("threads-setHidden returns only changed rows", async () => {
   expect(out.c1).toBe(false);
 });
 
+test("threads-setHidden unpins what it hides; showing does not pin it back", async () => {
+  const dir = await migrated();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      yield* sqlRun(`UPDATE threads SET pinned_at = ? WHERE id IN ('c1', 'c2')`, [at()]);
+      yield* Threads.setHidden(["c1"], true);
+      const hiddenPin = yield* sqlRun(`SELECT pinned_at AS p FROM threads WHERE id = 'c1'`);
+      yield* Threads.setHidden(["c1"], false);
+      const shownPin = yield* sqlRun(`SELECT pinned_at AS p FROM threads WHERE id = 'c1'`);
+      const otherPin = yield* sqlRun(`SELECT pinned_at AS p FROM threads WHERE id = 'c2'`);
+      return { hiddenPin, shownPin, otherPin };
+    }),
+  );
+  expect(out.hiddenPin).toEqual([{ p: null }]);
+  expect(out.shownPin).toEqual([{ p: null }]);
+  expect((out.otherPin[0] as { p: string | null }).p).not.toBeNull();
+});
+
 test("threads-insert takes a parent and a hidden flag", async () => {
   const dir = await migrated();
   const out = await boot(

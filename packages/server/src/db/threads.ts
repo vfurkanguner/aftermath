@@ -337,6 +337,7 @@ export const remove = (id: string) =>
 /**
  * Hides or shows the threads; returns only the rows whose state changed (with their parent, so
  * the caller knows which roots to refresh). Does not bump `updated_at`.
+ * Hiding also unpins (`pinned_at` cleared), so a thread shown again never comes back pinned.
  */
 export const setHidden = (
   ids: ReadonlyArray<string>,
@@ -349,7 +350,7 @@ export const setHidden = (
   if (ids.length === 0) return Effect.succeed([]);
   const marks = ids.map(() => "?").join(", ");
   const text = hidden
-    ? `UPDATE threads SET hidden_at = ? WHERE id IN (${marks}) AND hidden_at IS NULL
+    ? `UPDATE threads SET hidden_at = ?, pinned_at = NULL WHERE id IN (${marks}) AND hidden_at IS NULL
        RETURNING id, parent_thread_id AS parentThreadId`
     : `UPDATE threads SET hidden_at = NULL WHERE id IN (${marks}) AND hidden_at IS NOT NULL
        RETURNING id, parent_thread_id AS parentThreadId`;

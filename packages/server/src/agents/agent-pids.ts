@@ -172,9 +172,12 @@ export const sweepThread = async (threadId: string, graceMs: number = AGENT_KILL
   };
   const table = await processTable();
   if (table === null) log(`thread sweep ${threadId}: ps failed, descendants unknown`);
-  const below = table === null ? new Map<number, number>() : descendantsOf(table, roots);
+  // The walk starts from the roots still live once the table is read: a root that exited
+  // meanwhile (its pid free for reuse) never seeds it.
+  const liveRoots = rootsStillLive();
+  const below = table === null ? new Map<number, number>() : descendantsOf(table, liveRoots);
   const signalled = new Set<number>();
-  for (const pid of [...rootsStillLive(), ...below.keys()]) {
+  for (const pid of [...liveRoots, ...below.keys()]) {
     sendSignal(pid, SIGTERM);
     signalled.add(pid);
   }
