@@ -610,17 +610,16 @@ function ThreadTree({
                 : { parent: { childCount: children.length, expanded, groupId, collapsedLamp } })}
             />
             {children.length === 0 ? null : (
-              // Folded like the project list: a grid-rows transition (instant under reduced motion).
+              // The app's collapsible pattern (`.am-collapse`): grows open (instant under reduced
+              // motion), closes at once. Closed is `hidden`: out of layout, focus and the a11y tree.
               <div
                 id={groupId}
                 role="group"
-                inert={!expanded}
-                className={cn(
-                  "grid transition-[grid-template-rows] duration-(--motion-base) ease-(--motion-easing)",
-                  expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
-                )}
+                hidden={!expanded}
+                data-state={expanded ? "open" : "closed"}
+                className="am-collapse"
               >
-                <div className="flex min-h-0 flex-col overflow-hidden">
+                <div className="am-collapse-inner flex flex-col">
                   {children.map((child) => (
                     <ChildRow
                       key={child.id}
