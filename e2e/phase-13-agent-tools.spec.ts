@@ -747,6 +747,35 @@ test("agent-depth-limit", async () => {
   });
 });
 
+// Final whole-branch review 1: a pipeline step (the review after a completed run, the test run an
+// approve requests) keeps the depth of the run whose end started it. Before, it started at 0, so
+// an agent chain at the limit restarted through Review and never ended.
+test("agent-depth-pipeline-carries", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13(tr, launchEnv({ AFTERMATH_TEST_PIPELINE_DEFAULT: "on" }));
+  await setWindowSize(e, WINDOW_WIDE);
+  // The owner's card (depth 0) creates "depthchild one" in In progress: its run is depth 1.
+  const parent = await rpcCard(e.page, e.projectId, "depthparent card");
+  await rpcMove(e.page, parent.id, "in_progress", 0);
+  await expect.poll(() => cardByTitle(e, "depthchild one") !== undefined, { timeout: TURN_MS, ...POLL }).toBe(true);
+  const child = cardByTitle(e, "depthchild one")!;
+  // The child completes, is reviewed (approve), and moves on to Test (e2e), whose run cannot
+  // start in this repo (no e2e setup). Every run of the chain keeps depth 1.
+  await expect
+    .poll(() => runRows(e, child.id).map((r) => `${r.kind}:${r.state}:${r.depth}`), { timeout: CHAIN_MS, ...POLL })
+    .toEqual(["first:completed:1", "review:completed:1", "test:failed:1"]);
+  // The owner's card: its own review stays at depth 0 (its reviewer has no board tools, so it
+  // cannot make cards: no verdict either).
+  await expect
+    .poll(() => runRows(e, parent.id).map((r) => `${r.kind}:${r.depth}`), { timeout: CHAIN_MS, ...POLL })
+    .toEqual(["first:0", "review:0"]);
+  expect(readDb<{ n: number }>(e, `SELECT COUNT(*) AS n FROM cards WHERE project_id = ? AND title = 'depthchild one'`, e.projectId)[0]!.n).toBe(1);
+  evidence("agent-depth-pipeline-carries", {
+    child: ["first:completed:1", "review:completed:1", "test:failed:1"],
+    parent: ["first:0", "review:0"],
+  });
+});
+
 test("agent-cannot-move-to-done", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   // Final review C1: a card reaches Done only through a passing suite or the owner. Refused: an

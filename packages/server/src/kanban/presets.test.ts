@@ -1,13 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BOARD_PRESET_KEY_PREFIX, PRESET_MAX_CHARS, type CardRunKind } from "@aftermath/contracts";
+import { BOARD_PRESET_KEY_PREFIX, PRESET_MAX_CHARS, REVIEW_DISALLOWED_TOOLS, type CardRunKind } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import * as Settings from "../db/settings.js";
-import { DEFAULT_PRESETS, presetKindFor, readPresets, resolvePreset, writePresets } from "./presets.js";
+import { DEFAULT_PRESETS, presetKindFor, presetTurnOptions, readPresets, resolvePreset, writePresets } from "./presets.js";
 
 /** Kanban agent pipeline (Task 2): column presets. */
 
@@ -73,4 +73,19 @@ test("presets round-trip per project; empty deletes; too long is refused", async
   // Nothing of a refused patch is written.
   expect(result.afterRefusal.implement).toBe("IMPL");
   expect(result.atMax.test.length).toBe(PRESET_MAX_CHARS);
+});
+
+test("a review turn keeps its restrictions when the preset read fails", async () => {
+  const failed = Effect.fail(new Error("database locked"));
+  const review = await Effect.runPromise(presetTurnOptions("review", true, failed));
+  expect(review.disallowedTools).toEqual(REVIEW_DISALLOWED_TOOLS);
+  expect(review.systemPromptAppend).toBe(DEFAULT_PRESETS.review);
+  const stored = Effect.succeed({ implement: "IMPL", review: "REV", test: "" });
+  const ok = await Effect.runPromise(presetTurnOptions("review", true, stored));
+  expect(ok).toEqual({ systemPromptAppend: "REV", disallowedTools: REVIEW_DISALLOWED_TOOLS });
+  // Any other turn: the preset only, and a failed read stays a failure (the caller logs it).
+  expect(await Effect.runPromise(presetTurnOptions("implement", false, stored))).toEqual({ systemPromptAppend: "IMPL" });
+  expect(await Effect.runPromise(presetTurnOptions("test", false, stored))).toEqual({ systemPromptAppend: DEFAULT_PRESETS.test });
+  const other = await Effect.runPromise(Effect.result(presetTurnOptions("implement", false, failed)));
+  expect(other._tag).toBe("Failure");
 });

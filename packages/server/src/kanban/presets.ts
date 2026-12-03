@@ -3,10 +3,11 @@ import {
   CardInvalid,
   PRESET_KINDS,
   PRESET_MAX_CHARS,
+  REVIEW_DISALLOWED_TOOLS,
   type CardRunKind,
   type PresetKind,
 } from "@aftermath/contracts";
-import { Effect, Option } from "effect";
+import { Cause, Effect, Option } from "effect";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "./e2e-config.js";
 
@@ -57,6 +58,25 @@ export const resolvePreset = (kind: PresetKind, stored: string): string => {
   const text = stored.trim();
   return text === "" ? DEFAULT_PRESETS[kind] : text;
 };
+
+/**
+ * A tracked turn's preset options: the `kind` preset from `stored`, and for a review turn
+ * (`review`) its disallowed write tools. A review's restrictions never hang on the read: when it
+ * fails the review turn still gets them, with the shipped default preset. Any other turn's failed
+ * read stays a failure (the chat service logs it and sends no preset).
+ */
+export const presetTurnOptions = <E, R>(
+  kind: PresetKind,
+  review: boolean,
+  stored: Effect.Effect<Record<PresetKind, string>, E, R>,
+): Effect.Effect<{ readonly systemPromptAppend: string; readonly disallowedTools?: ReadonlyArray<string> }, E, R> =>
+  review
+    ? stored.pipe(
+        Effect.map((s) => s.review),
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(""))),
+        Effect.map((text) => ({ systemPromptAppend: resolvePreset("review", text), disallowedTools: REVIEW_DISALLOWED_TOOLS })),
+      )
+    : stored.pipe(Effect.map((s) => ({ systemPromptAppend: resolvePreset(kind, s[kind]) })));
 
 const keyOf = (kind: PresetKind, projectId: string) => projectKey(BOARD_PRESET_KEY_PREFIX[kind], projectId);
 

@@ -16,7 +16,6 @@ import {
   BOARD_AUTO_ROUNDS_KEY,
   ROUNDS_EXHAUSTED_COPY,
   type TestReport,
-  REVIEW_DISALLOWED_TOOLS,
   REVIEW_THREAD_TITLE_PREFIX,
   type ReviewReport,
   TITLE_MAX,
@@ -87,7 +86,7 @@ import {
   worktreeStatus,
 } from "../git/worktree.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
-import { presetKindFor, readPresets, resolvePreset } from "./presets.js";
+import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
   defaultSuiteCommand,
@@ -102,6 +101,7 @@ import {
   fixRunLine,
   nextRound,
   parseAutoRounds,
+  pipelineStart,
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
   reviewDecision,
@@ -312,7 +312,10 @@ export interface LiveRun {
   readonly accountId: string;
   /** The card's attention the drop cleared; Undo puts it back. */
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
-  /** 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1. */
+  /**
+   * 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1; a
+   * pipeline step (review, fix, the approve's test run) at the depth of the run whose end started it.
+   */
   readonly depth: number;
   /**
    * Who started it (Task 5b fix round 3, R2-3): the move, resume or button's caller, or the
@@ -1689,6 +1692,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         snapshot?: Snapshot;
         /** An agent's board-tool move: the run's depth and the agent's label. Default: the owner's (0). */
         agent?: { readonly depth: number; readonly label: string };
+        /**
+         * A pipeline step's run (`pipelineStart`): the ended run's depth, with no agent label.
+         * Ignored when `agent` is given.
+         */
+        inherited?: { readonly depth: number };
         /** Who started it (Task 5b fix round 3). */
         caller: TurnCaller;
         /** Remote final wave M1: the remote account that started it (absent: this Mac). */
@@ -1697,6 +1705,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     ) =>
       Effect.gen(function* () {
         const requestedAt = now();
+        const depth = opts.agent?.depth ?? opts.inherited?.depth ?? 0;
         const snapshot = opts.snapshot ?? {
           title: card.title,
           description: card.description,
@@ -1714,7 +1723,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           contentRev: snapshot.contentRev,
           requestedAt,
           startsAt: opts.startsAtMs === null ? null : new Date(opts.startsAtMs).toISOString(),
-          depth: opts.agent?.depth ?? 0,
+          depth,
         }).pipe(withDb);
         if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
         unsaved.delete(card.id);
@@ -1734,7 +1743,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           turnId: null,
           accountId: card.accountId,
           clearedAttention: card.attention === null ? null : { attention: card.attention, lastError: card.lastError },
-          depth: opts.agent?.depth ?? 0,
+          depth,
           byAgent: opts.agent?.label ?? null,
           caller: opts.caller,
           starterAccountId: opts.starterAccountId,
@@ -1754,6 +1763,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       caller: TurnCaller,
       starterAccountId: string | undefined,
       agent?: { readonly depth: number; readonly label: string },
+      inherited?: { readonly depth: number },
     ) =>
       Effect.gen(function* () {
         yield* placeCard(card, "test", toIndex).pipe(withDb);
@@ -1765,6 +1775,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           fromRank: card.rank,
           startsAtMs: Date.now() + START_UNDO_MS,
           ...(agent === undefined ? {} : { agent }),
+          ...(inherited === undefined ? {} : { inherited }),
         });
         yield* forkUndo(run);
         yield* logRun(run.id, "pending");
@@ -1787,6 +1798,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         readonly caller: TurnCaller;
         readonly starterAccountId: string | undefined;
         readonly agent?: { readonly depth: number; readonly label: string } | undefined;
+        /** After a completed run: that run's depth (`pipelineStart`). */
+        readonly inherited?: { readonly depth: number } | undefined;
       },
     ): Effect.Effect<StartInfo | null> =>
       Effect.gen(function* () {
@@ -1797,6 +1810,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           fromColumn: null,
           fromRank: null,
           ...(p.agent === undefined ? {} : { agent: p.agent }),
+          ...(p.inherited === undefined ? {} : { inherited: p.inherited }),
         };
         if (p.window) {
           const reserved = slotFree();
@@ -1833,6 +1847,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       source: FixSource,
       caller: TurnCaller,
       starterAccountId: string | undefined,
+      inherited: { readonly depth: number },
     ): Effect.Effect<StartInfo> =>
       Effect.gen(function* () {
         const reserved = slotFree();
@@ -1844,6 +1859,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           fromColumn: back ? card.column : null,
           fromRank: back ? card.rank : null,
           startsAtMs: Date.now() + START_UNDO_MS,
+          inherited,
         });
         run.fix = source;
         yield* forkUndo(run);
@@ -1866,9 +1882,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const current = yield* Cards.get(ended.cardId).pipe(withDb);
             if (Option.isNone(current) || liveRunOf(ended.cardId) !== undefined) return;
             const card = current.value;
+            // The step's run keeps the ended run's depth (an agent's chain never restarts at 0).
+            const inherited = pipelineStart(ended);
             if (step.kind === "test") {
               if (card.column !== "review") return;
-              yield* requestTest(card, 0, ended.caller, ended.starterAccountId);
+              yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
               yield* logRun(ended.id, "pipeline:test");
               yield* CardActivity.addAfter(card.id, REVIEW_APPROVED_LINE).pipe(withDb);
               return;
@@ -1877,7 +1895,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (card.column !== "review") return;
               yield* Cards.setAutoRounds(card.id, step.round).pipe(withDb);
               yield* placeCard(card, "in_progress", 0).pipe(withDb);
-              yield* requestFix(card, step.source, ended.caller, ended.starterAccountId);
+              yield* requestFix(card, step.source, ended.caller, ended.starterAccountId, inherited);
             } else {
               if (card.column !== "in_progress") return;
               // Undo of this fix puts the failure back (Resume then sends the report).
@@ -1886,6 +1904,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 step.source,
                 ended.caller,
                 ended.starterAccountId,
+                inherited,
               );
             }
             yield* logRun(ended.id, `pipeline:fix:${step.source.cause}`);
@@ -2757,6 +2776,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   window: true,
                   caller: run.caller,
                   starterAccountId: run.starterAccountId,
+                  inherited: pipelineStart(run),
                 });
               }).pipe(
                 Effect.catchCause((cause) =>
@@ -2808,12 +2828,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // it sits on the card's thread (waiting for it): a turn there (the owner's) is never a
         // review's, so it never gets the review's restrictions.
         const run = found?.kind === "review" && reviewThreads.get(threadId) !== found.id ? undefined : found;
+        // A review turn's restrictions come before any read that can fail (fail closed): a
+        // failed preset read still hands it its disallowed tools.
+        if (run?.kind === "review") return yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb));
         const cardThread = run !== undefined || Option.isSome(yield* Cards.byThread(threadId).pipe(withDb));
         const kind = presetKindFor(run?.kind ?? null, cardThread);
         if (kind === null) return {};
-        const stored = yield* readPresets(projectId).pipe(withDb);
-        const systemPromptAppend = resolvePreset(kind, stored[kind]);
-        return run?.kind === "review" ? { systemPromptAppend, disallowedTools: REVIEW_DISALLOWED_TOOLS } : { systemPromptAppend };
+        return yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb));
       }),
     );
 

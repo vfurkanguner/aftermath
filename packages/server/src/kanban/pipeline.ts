@@ -13,6 +13,16 @@ import { Option } from "effect";
  * Kanban agent pipeline: the pure decisions the engine takes at a pipeline run's end. No I/O.
  */
 
+/**
+ * How a pipeline step's run starts (the review after a completed run, a fix, the test run an
+ * approve requests): at the depth of the run whose end started it, so an agent turn inside the
+ * step still counts `board.agentRunDepth` from the chain's real origin. The step is the
+ * pipeline's own, never an agent's: it carries no agent label (its `byAgent` stays null).
+ */
+export const pipelineStart = (ended: { readonly depth: number; readonly byAgent: string | null }): { readonly depth: number } => ({
+  depth: ended.depth,
+});
+
 /** `board.autoRounds` as stored: an integer in `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`, else the default. */
 export const parseAutoRounds = (raw: Option.Option<string>): number => {
   if (Option.isNone(raw)) return AUTO_ROUNDS_DEFAULT;

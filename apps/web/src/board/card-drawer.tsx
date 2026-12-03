@@ -12,8 +12,6 @@ import {
   type CardWorktree,
   type PermissionMode,
   RETRY_REVIEW_COPY,
-  REVIEW_NO_VERDICT_COPY,
-  ROUNDS_EXHAUSTED_COPY,
   mediaKindOf,
 } from "@aftermath/contracts";
 import { ImagePlus, X } from "lucide-react";
@@ -53,6 +51,7 @@ import { cn } from "@/lib/utils";
 import { CardReview } from "./card-review";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
+import { activityShown, runsError } from "./drawer-errors";
 
 /** Title and description edits are saved this long after the last keystroke (and on blur and close). */
 const SAVE_DEBOUNCE_MS = 400;
@@ -316,16 +315,6 @@ function ActivitySection({ activity }: { activity: readonly CardActivity[] }) {
   );
 }
 
-/**
- * The Review section already shows a review's own error and the used-up rounds line; the runs
- * list does not say them again.
- */
-const runsError = (detail: CardDetail): string | null =>
-  detail.lastError === null ||
-  detail.lastError === ROUNDS_EXHAUSTED_COPY ||
-  (detail.review !== null && detail.lastError === (detail.review.error ?? REVIEW_NO_VERDICT_COPY) && detail.review.report === null)
-    ? null
-    : detail.lastError;
 
 function RunsSection({ runs, lastError }: { runs: readonly CardRunSummary[]; lastError: string | null }) {
   // Relative times as of the latest read: every snapshot change re-reads the card.
@@ -962,14 +951,7 @@ export function CardDrawer({
 
         {detail !== null ? <RunsSection runs={detail.runs} lastError={runsError(detail)} /> : null}
 
-        {detail !== null ? <ActivitySection
-            activity={
-              // The Review section says "rounds used up" while the card is in that state: not again here.
-              live?.badge === "rounds-exhausted"
-                ? detail.activity.filter((line) => line.text !== ROUNDS_EXHAUSTED_COPY)
-                : detail.activity
-            }
-          /> : null}
+        {detail !== null ? <ActivitySection activity={activityShown(detail, live?.badge)} /> : null}
 
         {removeNote !== null ? (
           <p data-testid="drawer-remove-note" className="text-[12px] text-text-muted">
