@@ -531,3 +531,23 @@ export async function keyboardMove(page: Page, title: string, keys: readonly str
     await page.waitForTimeout(KEY_GAP_MS);
   }
 }
+
+/**
+ * Opens a card's chat the way an owner-made card thread is reached now (its sidebar row is hidden):
+ * the project's board, the card, the drawer's "Open thread". Returns the chat panel of `threadId`.
+ * With `projectId` the board is opened from the project's sidebar row; without it, with `⌘B`.
+ */
+export async function openCardThread(page: Page, cardTitle: string, threadId: string, projectId?: string): Promise<Locator> {
+  if (projectId === undefined) await openBoardViaKey(page);
+  else {
+    await page.locator(`[data-testid="project-board"][data-project-id="${projectId}"]`).click();
+    await expect(readyBoard(page, projectId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  }
+  await handleOf(page, cardTitle).click();
+  const drawer = page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await drawer.getByTestId("drawer-open-thread").click();
+  const panel = page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
+  await expect(panel).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  return panel;
+}
