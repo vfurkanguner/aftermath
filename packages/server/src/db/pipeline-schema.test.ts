@@ -284,7 +284,7 @@ test("0024 is idempotent", async () => {
       return yield* counts;
     }),
   );
-  await boot(dir, sqlRun("DELETE FROM effect_sql_migrations WHERE migration_id = 23"));
+  await boot(dir, sqlRun("DELETE FROM effect_sql_migrations WHERE migration_id = 24"));
   const out = await boot(
     dir,
     Effect.gen(function* () {
