@@ -42,6 +42,7 @@ interface Entry {
   /** Holders of the server stream: it runs while this is above 0. */
   live: number;
   dispose: (() => void) | null;
+  /** The thread's listeners (`listenersOf`): the same set for every entry the thread ever gets. */
   readonly listeners: Set<() => void>;
   /**
    * When this window first held the thread's view (ms), kept across evictions (`firstHeld`): an
@@ -72,6 +73,25 @@ export const onThreadFold = (listener: FoldListener): (() => void) => {
 const entries = new Map<string, Entry>();
 /** Thread ids of entries with neither retainers nor a stream, least recent first (an LRU). */
 const idle = new Set<string>();
+
+/**
+ * Each thread's store subscribers, kept apart from its entry: an entry can be evicted while a
+ * hidden panel stays subscribed (a tab past the hidden and idle budgets), and the entry it gets
+ * when shown again must notify that same subscriber, or the replay never reaches the screen.
+ * A thread's set lives while it has a subscriber or an entry.
+ */
+const threadListeners = new Map<string, Set<() => void>>();
+const listenersOf = (threadId: string): Set<() => void> => {
+  let set = threadListeners.get(threadId);
+  if (set === undefined) {
+    set = new Set();
+    threadListeners.set(threadId, set);
+  }
+  return set;
+};
+const forgetListenersIfUnused = (threadId: string): void => {
+  if (threadListeners.get(threadId)?.size === 0 && !entries.has(threadId)) threadListeners.delete(threadId);
+};
 
 // Frame-batched notify: one notify per frame for every changed view, or after
 // `NOTIFY_MAX_DELAY_MS` when no frame comes; whichever fires first cancels the other.
@@ -116,7 +136,7 @@ const entryFor = (threadId: string): Entry => {
       retainers: 0,
       live: 0,
       dispose: null,
-      listeners: new Set(),
+      listeners: listenersOf(threadId),
       heldSince,
     };
     entries.set(threadId, entry);
@@ -182,6 +202,7 @@ const settle = (entry: Entry): void => {
       bytes -= viewBytes(evicted.view);
       dirty.delete(evicted);
     }
+    forgetListenersIfUnused(threadId);
   }
 };
 
@@ -369,12 +390,15 @@ export function useThread(threadId: string, live = true): { view: ThreadView; dr
   useEffect(() => {
     held.current?.setLive(live);
   }, [threadId, live]);
+  // Subscribed to the thread, not to one entry: a dropped tab's entry may be evicted and a new one
+  // created when it is shown again (see `threadListeners`).
   const subscribe = useCallback(
     (cb: () => void) => {
-      const entry = entryFor(threadId);
-      entry.listeners.add(cb);
+      const listeners = listenersOf(threadId);
+      listeners.add(cb);
       return () => {
-        entry.listeners.delete(cb);
+        listeners.delete(cb);
+        forgetListenersIfUnused(threadId);
       };
     },
     [threadId],

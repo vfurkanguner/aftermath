@@ -114,6 +114,7 @@ const lastReplyOf = (panel: Locator, n: number): Locator =>
 /** Seeds a `turns`-turn thread into a fresh data dir, relaunches, and opens it in an empty dock. */
 async function openSeeded(
   turns: number,
+  overrides: { replyChars?: number; deltaChars?: number } = {},
 ): Promise<{ page: Page; panel: Locator; threadId: string }> {
   const { root, dataDir } = makeTempRoot();
   tempRoots.push(root);
@@ -129,6 +130,7 @@ async function openSeeded(
     projectId: onlyProjectId(dataDir),
     ...LONG_THREAD_SEED,
     turns,
+    ...overrides,
   });
 
   const launched = await launchPerf({ dataDir });
@@ -415,6 +417,26 @@ test("short-thread-not-virtualized", async () => {
     replies: await panel.getByTestId("message-assistant").count(),
     virtualItems: await panel.locator("[data-virtual-turns] [data-index]").count(),
   });
+});
+
+/**
+ * A thread whose view is past the hidden-tab budget lets go of it when hidden, and past the idle
+ * cache too, so its entry is evicted. Shown again, the replay lands in a fresh entry: the list
+ * must be subscribed to that one, not the evicted one, or the chat stays blank until reopened.
+ */
+/** 500 replies of 9,000 chars: about 9 MB as UTF-16, past `HIDDEN_VIEWS_MAX_BYTES` (8 MB). */
+const OVER_BUDGET = { replyChars: 9_000, deltaChars: 3_000 } as const;
+test("dropped-tab-replays-on-show", async () => {
+  test.setTimeout(SEEDED_TEST_TIMEOUT_MS);
+  const turns = LONG_THREAD_SEED.turns;
+  const { page, panel, threadId } = await openSeeded(turns, OVER_BUDGET);
+  await press(page, "Meta+KeyT");
+  await expect(panelOf(page, threadId)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  await tabOf(page, threadId).click();
+  await expect(panel).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(lastReplyOf(panel, turns)).toBeInViewport({ timeout: OPEN_TIMEOUT_MS });
+  expect((await mounted(panel)).items).toBeGreaterThan(0);
+  await screenshot(page, "dropped-tab-replays-on-show", "back");
 });
 
 test("scroll-kept-across-tab-switch", async () => {
