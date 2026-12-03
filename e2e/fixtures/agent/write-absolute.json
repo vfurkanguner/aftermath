@@ -4,7 +4,8 @@
       "type": "tool",
       "name": "Write",
       "input": { "file_path": "/tmp/aftermath-e2e-abs-outside.txt", "content": "x" },
-      "output": "Wrote /tmp/aftermath-e2e-abs-outside.txt"
+      "output": "Wrote /tmp/aftermath-e2e-abs-outside.txt",
+      "apply": [{ "op": "write", "path": "/tmp/aftermath-e2e-abs-outside.txt", "text": "x" }]
     },
     { "type": "text", "text": "Finished." }
   ]

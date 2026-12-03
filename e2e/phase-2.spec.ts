@@ -490,7 +490,11 @@ test("auto-temp-write-no-prompt", async () => {
   const row = page.getByTestId("tool-row");
   await expect(row).toHaveAttribute("data-state", "done");
   // The write really happened, with no prompt.
-  expect(existsSync(ABSOLUTE_OUTSIDE)).toBe(true);
+  try {
+    expect(existsSync(ABSOLUTE_OUTSIDE)).toBe(true);
+  } finally {
+    rmSync(ABSOLUTE_OUTSIDE, { force: true });
+  }
   await screenshot(page, "auto-temp-write-no-prompt", "done");
   evidence("auto-temp-write-no-prompt", { fixturePath: ABSOLUTE_OUTSIDE, approvalCards: 0, toolState: "done" });
 });
