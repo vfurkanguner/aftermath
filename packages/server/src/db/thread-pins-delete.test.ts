@@ -9,7 +9,7 @@ import { dbLayer } from "./client.js";
 import * as Projects from "./projects.js";
 import * as Threads from "./threads.js";
 
-/** Sidebar pins (migration 0024) and deleting a thread. */
+/** Sidebar pins (migration 0023) and deleting a thread. */
 
 const dirs: string[] = [];
 afterEach(() => {

@@ -457,10 +457,9 @@ const projectAllowedPathsMigration = Effect.gen(function* () {
 });
 
 /**
- * 0024 (sidebar pins): `threads.pinned_at`, when the owner pinned the chat to the top of its
- * project (NULL: not pinned). Idempotent. Numbered 0024 on purpose: 0023 is the kanban agent
- * pipeline's (in flight on its own branch); the migrator runs only ids above the newest applied,
- * so a database that already ran that 0023 still gets this one, and a gap here is harmless.
+ * 0023 (sidebar pins): `threads.pinned_at`, when the owner pinned the chat to the top of its
+ * project (NULL: not pinned). Idempotent. The kanban agent pipeline's schema (in flight on its own
+ * branch, numbered 0023 there) moves to 0024 when it lands on main.
  */
 const threadPinsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -491,5 +490,5 @@ export const migrations = {
   "0020_remote_activity": remoteActivityMigration,
   "0021_message_queue": messageQueueMigration,
   "0022_project_allowed_paths": projectAllowedPathsMigration,
-  "0024_thread_pins": threadPinsMigration,
+  "0023_thread_pins": threadPinsMigration,
 };
