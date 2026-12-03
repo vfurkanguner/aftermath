@@ -369,6 +369,27 @@ const lease = (threadId: string, onDropped: (dropped: boolean) => void): Lease =
 };
 
 /**
+ * The thread's folded view as it is now, without a hold of its own: for a component that sits
+ * beside the panel's turn list (whose `useThread` lease keeps the view and its stream), so a
+ * hidden panel's view is held, counted against the hidden-tab budget, and let go once, not once
+ * per reader. An unheld thread reads as empty.
+ */
+export function useThreadSnapshot(threadId: string): ThreadView {
+  const subscribe = useCallback(
+    (cb: () => void) => {
+      const listeners = listenersOf(threadId);
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+        forgetListenersIfUnused(threadId);
+      };
+    },
+    [threadId],
+  );
+  return useSyncExternalStore(subscribe, () => entries.get(threadId)?.view ?? emptyThreadView);
+}
+
+/**
  * The folded view of a thread, retained while the component is mounted. Its server stream
  * runs while `live`; once `live` turns false it is released after `STREAM_RELEASE_DELAY_MS`.
  * A hidden (not live) holder may be told to let go of the view (`dropped`, under

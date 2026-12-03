@@ -100,7 +100,6 @@ export function ChatArea({
             <PendingApprovals
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
-              live={visible}
             />
           )
         }

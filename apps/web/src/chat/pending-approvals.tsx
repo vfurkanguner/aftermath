@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { PartView } from "@/data/thread-view";
-import { useThread } from "@/data/use-thread";
+import { useThreadSnapshot } from "@/data/use-thread";
 import { ApprovalCard } from "./approval-card";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -12,10 +12,11 @@ type ApprovalPart = Extract<PartView, { kind: "approval" }>;
  * can never be answered and reads "Cancelled" in its turn); once decided, the card leaves this
  * stack and shows its decision in the turn instead (see `Part` in turn.tsx).
  *
- * `live` mirrors the turn list's: a hidden panel's lease lets go of the stream like the list does.
+ * It reads the view the panel's turn list holds (`useThreadSnapshot`), never a hold of its own:
+ * a second lease would count a hidden chat twice against the hidden-tab budget.
  */
-export function PendingApprovals({ threadId, agentLabel, live }: { threadId: string; agentLabel: string; live: boolean }) {
-  const { view } = useThread(threadId, live);
+export function PendingApprovals({ threadId, agentLabel }: { threadId: string; agentLabel: string }) {
+  const view = useThreadSnapshot(threadId);
   const pending = useMemo(() => {
     const out: ApprovalPart[] = [];
     for (const turn of view.turns) {
