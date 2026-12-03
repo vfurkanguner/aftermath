@@ -458,8 +458,7 @@ const projectAllowedPathsMigration = Effect.gen(function* () {
 
 /**
  * 0023 (sidebar pins): `threads.pinned_at`, when the owner pinned the chat to the top of its
- * project (NULL: not pinned). Idempotent. The kanban agent pipeline's schema (in flight on its own
- * branch, numbered 0023 there) moves to 0024 when it lands on main.
+ * project (NULL: not pinned). Idempotent.
  */
 const threadPinsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
