@@ -209,6 +209,8 @@ export const accountServiceLayer = (
       const mcpShares = new Map<string, AccountMcpShare>();
       /** Each account's login as its last check read it (`auth status`): memory only, never stored. */
       const identities = new Map<string, AccountIdentity>();
+      /** Bumped when an account's login or logout terminal opens: older reads are stale. */
+      const identityEpochs = new Map<string, number>();
 
       const isLive = (row: AccountRow | undefined): row is AccountRow => row !== undefined && row.removedAt === null;
 
@@ -564,16 +566,22 @@ export const accountServiceLayer = (
             return toAccount(row);
           }
           // Outside the write lock: the check may take up to its timeout.
+          const epoch = identityEpochs.get(id) ?? 0;
           const { ok, identity } = yield* Effect.promise(() => runAuthStatus(command));
           // A background read that failed changes nothing: the status stays the last real check's.
           if (identityOnly && !ok) return yield* get(id);
           const known = identities.get(id) ?? null;
-          if (identity === null) identities.delete(id);
-          else identities.set(id, identity);
+          // A login or logout terminal opened meanwhile (or the account went): this read may be
+          // of the old login, so it leaves the identity to the check that follows.
+          const current = (identityEpochs.get(id) ?? 0) === epoch && isLive(rows.get(id));
+          if (current) {
+            if (identity === null) identities.delete(id);
+            else identities.set(id, identity);
+          }
           const before = rows.get(id);
           if (!identityOnly) yield* writeStatus(id, ok ? "ok" : "needs-login", undefined);
           // `writeStatus` publishes only a status change; a new identity alone needs its own frame.
-          if (rows.get(id) === before && JSON.stringify(known) !== JSON.stringify(identity)) {
+          if (current && rows.get(id) === before && JSON.stringify(known) !== JSON.stringify(identity)) {
             yield* PubSub.publish(hub, liveList());
           }
           return yield* get(id);
@@ -592,7 +600,9 @@ export const accountServiceLayer = (
 
       const terminalCommand: AccountServiceShape["terminalCommand"] = (id, action) =>
         Effect.map(liveRowOf(id), (row) => {
-          // A login or logout terminal may change who it is: the shown identity waits for a check.
+          // A login or logout terminal may change who it is: the shown identity waits for a check,
+          // and a check already running when it opened no longer writes one.
+          identityEpochs.set(row.id, (identityEpochs.get(row.id) ?? 0) + 1);
           if (identities.delete(row.id)) Effect.runFork(Effect.suspend(() => PubSub.publish(hub, liveList())));
           const account = { id: row.id, kind: row.kind, configDir: row.configDir };
           return { account, command: authCommand(account, action, registry.get(row.kind).accountRecipe, config) };

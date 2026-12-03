@@ -612,6 +612,9 @@ test("accounts-login-terminal", async () => {
   expect(keys).not.toContain("ANTHROPIC_API_KEY");
   expect(keys).toContain("CLAUDE_CONFIG_DIR");
   await shot(page, t, "terminal");
+  // The terminal's exit checks the account itself (no status file yet: exit 1). Let that land
+  // first, so it cannot overwrite the checks below.
+  await expect.poll(async () => (await accountById(page, b.id)).status, { timeout: UI_MS }).toBe("needs-login");
 
   writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "0\n");
   const settingsAgain = await openSettings(page);
