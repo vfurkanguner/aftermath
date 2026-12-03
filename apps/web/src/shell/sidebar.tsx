@@ -346,7 +346,7 @@ function ThreadRow({
               )}
             />
           </button>
-          <span id={`${parent.groupId}-summary`} className="sr-only">
+          <span id={`${parent.groupId}-summary`} hidden>
             {parent.summary}
           </span>
           {/* Left of the pin and menu slot, so pinning or hovering never moves it. */}

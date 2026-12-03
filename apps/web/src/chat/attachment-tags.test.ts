@@ -183,6 +183,7 @@ describe("tagKindOf", () => {
     expect(tagKindOf(formatTag(tagLabelOf("image"), 3))).toBe("image");
     expect(tagKindOf(formatTag(tagLabelOf("video"), 3))).toBe("file");
     expect(tagKindOf("Image #1")).toBe("file");
+    expect(tagKindOf("x [Image #1]")).toBe("file");
   });
 });
 

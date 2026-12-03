@@ -154,5 +154,6 @@ describe("childSummary", () => {
     expect(childSummary(["waiting"])).toBe("1 card chat");
     expect(childSummary(["running", "testing", "waiting"])).toBe("3 card chats, 2 running");
     expect(childSummary(["needs-approval", "running"])).toBe("2 card chats, 1 running, 1 needs you");
+    expect(childSummary(["needs-approval", "needs-approval"])).toBe("2 card chats, 2 need you");
   });
 });

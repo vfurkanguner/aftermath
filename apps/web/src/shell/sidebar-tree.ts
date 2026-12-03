@@ -153,6 +153,6 @@ export function childSummary(statuses: readonly ChildStatus[]): string {
   const waiting = statuses.filter((s) => s === "needs-approval").length;
   const parts = [`${statuses.length} card ${statuses.length === 1 ? "chat" : "chats"}`];
   if (running > 0) parts.push(`${running} running`);
-  if (waiting > 0) parts.push(`${waiting} needs you`);
+  if (waiting > 0) parts.push(`${waiting} ${waiting === 1 ? "needs" : "need"} you`);
   return parts.join(", ");
 }
