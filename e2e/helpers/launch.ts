@@ -212,6 +212,9 @@ export async function launchApp(
         // Kanban agent pipeline: off unless a spec asks for it (`"on"`), so board specs written
         // before it keep today's behaviour (a completed run parks in Review).
         AFTERMATH_TEST_PIPELINE_DEFAULT: "off",
+        // New owner chats: sandboxed unless a spec asks otherwise, as before Settings › Sandbox's
+        // "new chats" switch (shipped default off). A spec testing that default passes `""`.
+        AFTERMATH_TEST_NEW_CHAT_SANDBOX: "on",
         ...env,
         ...(packaged ? {} : E2E_HIDDEN_ENV),
       },

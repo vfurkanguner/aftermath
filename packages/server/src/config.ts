@@ -118,6 +118,12 @@ export interface ServerConfig {
    */
   readonly testPipelineDefault: boolean | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_NEW_CHAT_SANDBOX=on`): new owner chats start sandboxed while the
+   * owner has not chosen in Settings › Sandbox, so specs written before the setting keep their
+   * behaviour. Anything else leaves the shipped default (off). Always `undefined` when packaged.
+   */
+  readonly testNewChatSandbox: "on" | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
    * service lists, boots and streams instead of the default one, so fixtures never sit among the
    * owner's simulators (ruling D-R1). Always `undefined` when packaged.
@@ -228,6 +234,7 @@ export const readConfig = (
       testSearchDelayMs: undefined,
       testSuiteTimeoutMs: undefined,
       testPipelineDefault: undefined,
+      testNewChatSandbox: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
       testXcrun: undefined,
@@ -269,6 +276,7 @@ export const readConfig = (
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
+    testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),

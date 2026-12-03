@@ -174,16 +174,19 @@ export const insert = (t: {
   readonly parentThreadId?: string | null | undefined;
   /** Out of the sidebar from its insert (a review chat, say); default false. */
   readonly hidden?: boolean | undefined;
+  /** The thread's sandbox from its first turn; default "on" (card and review chats). */
+  readonly sandbox?: SandboxMode | undefined;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
     const parent = t.parentThreadId ?? null;
     const hiddenAt = t.hidden === true ? Date.now() : null;
+    const sandbox: SandboxMode = t.sandbox ?? "on";
     const write = sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
-        parent_thread_id, hidden_at)
+        parent_thread_id, hidden_at, sandbox)
       VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
-        ${parent}, ${hiddenAt})`;
+        ${parent}, ${hiddenAt}, ${sandbox})`;
     const worktreeId = t.bindWorktreeId;
     if (worktreeId === undefined) {
       yield* write;

@@ -1,4 +1,5 @@
 import {
+  newChatSandbox,
   SANDBOX_EXTRA_PATHS_MAX,
   type SandboxPrefs,
   type SettingsInvalidReason,
@@ -7,10 +8,14 @@ import { XIcon } from "lucide-react";
 import { useState } from "react";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
-import { ActionButton, Section } from "./controls";
+import { ActionButton, Row, Section, Switch } from "./controls";
 
 const EXPLANATION =
-  "Shell commands can write only inside the chat's folder, temp folders and package caches.";
+  "Sandboxed, shell commands can write only inside the chat's folder, temp folders and package caches.";
+const NEW_CHATS_LABEL = "Sandbox new chats";
+const NEW_CHATS_ON_HINT = "New chats start sandboxed. Each chat's header menu can still turn it off.";
+const NEW_CHATS_OFF_HINT =
+  "New chats start unsandboxed: their shell commands can write anywhere on your Mac. Each chat's header menu can turn it on. Card chats stay sandboxed.";
 /** The built-in write roots, shown read-only (the server composes the real paths per turn). */
 const FIXED_PATHS: ReadonlyArray<string> = [
   "The chat's folder (a card chat: its worktree and the repository's git folder)",
@@ -66,10 +71,20 @@ export function SandboxSection({
   const [busy, setBusy] = useState(false);
   const paths = sandbox.extraWritePaths;
 
+  const newChats = newChatSandbox(sandbox);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  // The section is replaced whole on the server: every save sends the other field as it stands.
+  const setNewChats = (on: boolean): void => {
+    setSwitchError(null);
+    void call((c) => c.UpdateSettings({ sandbox: { ...sandbox, newChats: on ? "on" : "off" } })).then((r) => {
+      if (!r.ok) setSwitchError(SAVE_FAILED);
+    });
+  };
+
   const save = async (next: ReadonlyArray<string>, attempted: string): Promise<void> => {
     setBusy(true);
     setError(null);
-    const r = await call((c) => c.UpdateSettings({ sandbox: { extraWritePaths: next } }));
+    const r = await call((c) => c.UpdateSettings({ sandbox: { ...sandbox, extraWritePaths: next } }));
     setBusy(false);
     if (r.ok) return;
     if (tagOf(r.error) === "SettingsInvalid") {
@@ -88,6 +103,19 @@ export function SandboxSection({
 
   return (
     <Section testId="settings-sandbox" title="Sandbox" note={EXPLANATION}>
+      <Row label={NEW_CHATS_LABEL} hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}>
+        <Switch
+          testId="sandbox-new-chats"
+          label={NEW_CHATS_LABEL}
+          checked={newChats === "on"}
+          onChange={setNewChats}
+        />
+      </Row>
+      {switchError === null ? null : (
+        <div data-testid="settings-error" role="alert" className="px-4 py-2 text-xs text-danger">
+          {switchError}
+        </div>
+      )}
       <ul data-testid="sandbox-fixed-list" className="flex flex-col gap-1 px-4 py-2.5">
         {FIXED_PATHS.map((p) => (
           <li key={p} className="text-xs text-text-muted">

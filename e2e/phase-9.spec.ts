@@ -956,6 +956,29 @@ test("sandbox-toggle-off-warns", async () => {
   evidence(t, { cancelChangedNothing: true, offOptions: { enabled: false }, runningTurnKeptSandbox: true, survivedRelaunch: true, backOnEnabled: true });
 });
 
+test("sandbox-new-chats-setting", async () => {
+  const t = "sandbox-new-chats-setting";
+  // The shipped default, not the specs' "on" (`launch.ts`): new owner chats start unsandboxed.
+  const { page, dataDir, projectId } = await setup({ AFTERMATH_TEST_NEW_CHAT_SANDBOX: "" });
+  const first = await createThread(page, projectId, "Default chat");
+  expect(threadRow(dataDir, first.id).sandbox).toBe("off");
+  const settings = await openSettings(page);
+  const toggle = settings.getByTestId("sandbox-new-chats");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.scrollIntoViewIfNeeded();
+  await shot(page, t, "default-off");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await shot(page, t, "on");
+  const second = await createThread(page, projectId, "Sandboxed chat");
+  expect(threadRow(dataDir, second.id).sandbox).toBe("on");
+  // A sandbox update without the field (the folder list's, an older client) keeps the choice.
+  await rpcValue(page, "UpdateSettings", { sandbox: { extraWritePaths: [] } });
+  expect((await appSettings(page)).sandbox).toMatchObject({ newChats: "on" });
+  // The chat made before the switch keeps its own sandbox.
+  expect(threadRow(dataDir, first.id).sandbox).toBe("off");
+});
+
 test("sandbox-extra-paths-validation", async () => {
   test.setTimeout(TEST_MS);
   const t = "sandbox-extra-paths-validation";

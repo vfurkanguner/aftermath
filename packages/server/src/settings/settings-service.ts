@@ -8,6 +8,7 @@ import {
   NotifySettings,
   SANDBOX_DEFAULTS,
   SANDBOX_SETTINGS_KEY,
+  type SandboxMode,
   type SandboxPathIssue,
   SandboxPrefs,
   SettingsInvalid,
@@ -86,7 +87,16 @@ export const firstInvalidPath = (
   return undefined;
 };
 
-export const settingsServiceLayer = (validatePath: ValidatePath) =>
+export const settingsServiceLayer = (
+  validatePath: ValidatePath,
+  opts: {
+    /**
+     * E2E only (`ServerConfig.testNewChatSandbox`): the new-chat sandbox while the owner has not
+     * chosen one, in place of `NEW_CHAT_SANDBOX_DEFAULT`.
+     */
+    readonly newChatSandboxDefault?: SandboxMode | undefined;
+  } = {},
+) =>
   Layer.effect(
     SettingsService,
     Effect.gen(function* () {
@@ -106,7 +116,13 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
 
       const initial: AppSettings = {
         notify: yield* load(NOTIFY_SETTINGS_KEY, decodeNotify, NOTIFY_DEFAULTS),
-        sandbox: yield* load(SANDBOX_SETTINGS_KEY, decodeSandbox, SANDBOX_DEFAULTS),
+        sandbox: yield* load(SANDBOX_SETTINGS_KEY, decodeSandbox, SANDBOX_DEFAULTS).pipe(
+          Effect.map((s) =>
+            s.newChats === undefined && opts.newChatSandboxDefault !== undefined
+              ? { ...s, newChats: opts.newChatSandboxDefault }
+              : s,
+          ),
+        ),
         device: yield* load(DEVICE_SETTINGS_KEY, decodeDevice, DEVICE_DEFAULTS),
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
@@ -156,7 +172,13 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
             const current = SubscriptionRef.getUnsafe(ref);
             const next: AppSettings = {
               notify: patch.notify ?? current.notify,
-              sandbox: patch.sandbox ?? current.sandbox,
+              // A sandbox patch without `newChats` (a client from before it) keeps the current choice.
+              sandbox:
+                patch.sandbox === undefined
+                  ? current.sandbox
+                  : patch.sandbox.newChats === undefined && current.sandbox.newChats !== undefined
+                    ? { ...patch.sandbox, newChats: current.sandbox.newChats }
+                    : patch.sandbox,
               device: patch.device ?? current.device,
               // Every accepted path was just validated; untouched paths keep their last check.
               ...(patch.sandbox !== undefined

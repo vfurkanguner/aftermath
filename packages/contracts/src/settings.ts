@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
+import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
 import { DbError } from "./errors.js";
 import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
 
@@ -29,12 +30,23 @@ export const NOTIFY_DEFAULTS: NotifySettings = {
 export const SANDBOX_EXTRA_PATHS_MAX = 32;
 export const SANDBOX_PATH_MAX = 1024;
 
+/**
+ * The sandbox a chat the owner opens starts with (its header menu changes it per chat after). Off
+ * by default: the owner turns it on in Settings › Sandbox. Card and review chats keep "on".
+ */
+export const NEW_CHAT_SANDBOX_DEFAULT: SandboxMode = "off";
+
 export const SandboxPrefs = Schema.Struct({
   extraWritePaths: Schema.Array(Schema.String).check(Schema.isMaxLength(SANDBOX_EXTRA_PATHS_MAX)),
+  /** Absent in settings stored before it existed: `NEW_CHAT_SANDBOX_DEFAULT`. */
+  newChats: Schema.optionalKey(Schema.Literals(SANDBOX_MODES)),
 });
 export type SandboxPrefs = typeof SandboxPrefs.Type;
 
 export const SANDBOX_DEFAULTS: SandboxPrefs = { extraWritePaths: [] };
+
+/** The sandbox a new owner chat starts with under `prefs`. */
+export const newChatSandbox = (prefs: SandboxPrefs): SandboxMode => prefs.newChats ?? NEW_CHAT_SANDBOX_DEFAULT;
 
 /**
  * Plan 2026-11-30-device-panel: "Let Claude use the device" (default on). Off, no turn gets the

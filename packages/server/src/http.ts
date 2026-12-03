@@ -93,6 +93,8 @@ export interface StartServerOptions {
   readonly testSuiteTimeoutMs?: number | undefined;
   /** E2E only: "Run the pipeline automatically"'s default (see `ServerConfig.testPipelineDefault`). */
   readonly testPipelineDefault?: boolean | undefined;
+  /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
+  readonly testNewChatSandbox?: "on" | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -346,8 +348,9 @@ export const startServer = (
     const settings = Layer.unwrap(
       Effect.gen(function* () {
         const service = yield* AccountService;
-        return settingsServiceLayer((path) =>
-          validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
+        return settingsServiceLayer(
+          (path) => validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
+          { newChatSandboxDefault: opts.testNewChatSandbox },
         );
       }),
     );

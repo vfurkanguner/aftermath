@@ -31,6 +31,7 @@ import {
   type QueuedMessage,
   type QueuePauseReason,
   type RateLimitSignal,
+  newChatSandbox,
   type SandboxMode,
   type SandboxPolicy,
   type Thread,
@@ -503,6 +504,11 @@ export interface ChatServiceShape {
     readonly parentThreadId?: string | null | undefined;
     /** Out of the sidebar from its insert (a review chat); default false. */
     readonly hidden?: boolean | undefined;
+    /**
+     * A chat the owner opened (a worktree chat): it starts with Settings › Sandbox's choice, as
+     * `createThread`'s do. Default false: card and review chats start sandboxed (unattended).
+     */
+    readonly ownerChat?: boolean | undefined;
   }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
 }
 
@@ -1425,6 +1431,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         readonly accountId?: string | undefined;
       },
       title: string,
+      /** The thread's starting sandbox; absent, the insert's default ("on"). */
+      sandbox?: SandboxMode,
     ) =>
       Effect.gen(function* () {
         const project = yield* Projects.get(p.projectId).pipe(withDb);
@@ -1447,18 +1455,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           ...(p.bindWorktreeId === undefined ? {} : { bindWorktreeId: p.bindWorktreeId }),
           parentThreadId: p.parentThreadId ?? null,
           hidden: p.hidden ?? false,
+          ...(sandbox === undefined ? {} : { sandbox }),
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
       });
 
+    // A chat the owner opens starts with Settings › Sandbox's choice; card and review chats keep
+    // the insert's "on": they run unattended.
+    const ownerChatSandbox = (): SandboxMode => newChatSandbox(settings.get().sandbox);
     const createThread: ChatServiceShape["createThread"] = (p) =>
-      Effect.flatMap(validTitle(p.title), (title) => insertThread(p, title));
+      Effect.flatMap(validTitle(p.title), (title) => insertThread(p, title, ownerChatSandbox()));
 
     /** A card title is already 1..TITLE_MAX; this only guards the cap and an empty title. */
     const CARD_THREAD_FALLBACK_TITLE = "Card";
     const createThreadInternal: ChatServiceShape["createThreadInternal"] = (p) =>
-      insertThread(p, p.title.trim().slice(0, TITLE_MAX) || CARD_THREAD_FALLBACK_TITLE);
+      insertThread(
+        p,
+        p.title.trim().slice(0, TITLE_MAX) || CARD_THREAD_FALLBACK_TITLE,
+        p.ownerChat === true ? ownerChatSandbox() : undefined,
+      );
 
     const renameThread = (threadId: string, rawTitle: string) =>
       Effect.gen(function* () {

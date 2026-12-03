@@ -227,6 +227,8 @@ export const worktreeChatServiceLayer = Layer.effect(
                 title,
                 accountId,
                 bindWorktreeId: w.id,
+                // The owner opened it: Settings › Sandbox's choice, like any chat they open.
+                ownerChat: true,
               })
               .pipe(Effect.onError(() => rollback(root, w)));
           }),

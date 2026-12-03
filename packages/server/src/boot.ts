@@ -100,6 +100,7 @@ export const boot = (
       testSearchDelayMs: config.testSearchDelayMs,
       testSuiteTimeoutMs: config.testSuiteTimeoutMs,
       testPipelineDefault: config.testPipelineDefault,
+      testNewChatSandbox: config.testNewChatSandbox,
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,
