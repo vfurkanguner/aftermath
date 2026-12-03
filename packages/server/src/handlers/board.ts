@@ -1,8 +1,10 @@
-import { type Actor, actorActivityLine, BoardRpcs, OwnerOnlySetting } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { type Actor, actorActivityLine, BoardRpcs, NotFound, OwnerOnlySetting } from "@aftermath/contracts";
+import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as CardActivity from "../db/card-activity.js";
+import * as Projects from "../db/projects.js";
+import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { callerOf, KanbanEngine } from "../kanban/engine.js";
@@ -33,6 +35,17 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       // Remote final wave M1: the run records who started it (its asks are that person's to answer).
       accountId: actor?.accountId,
     }));
+    const requireProject = (projectId: string) =>
+      Projects.get(projectId).pipe(
+        Effect.provideContext(db),
+        Effect.flatMap((p) => (Option.isNone(p) ? Effect.fail(new NotFound({ what: "project", id: projectId })) : Effect.void)),
+      );
+    /** A project's presets as stored, with the shipped defaults. */
+    const presetsOf = (projectId: string) =>
+      requireProject(projectId).pipe(
+        Effect.andThen(readPresets(projectId).pipe(Effect.provideContext(db))),
+        Effect.map((stored) => ({ ...stored, defaults: { ...DEFAULT_PRESETS } })),
+      );
     const cardLine = (cardId: string, line: string) => (actor: Actor) => CardActivity.addAfter(cardId, actorActivityLine(line, actor), actor);
     const threadLine = (threadId: string, line: string) => (actor: Actor) =>
       Effect.flatMap(RemoteActivity.threadSubject(threadId), (thread) =>
@@ -181,6 +194,23 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             ),
           ),
           dbBoundary("SetTestSettings"),
+        ),
+      GetBoardPresets: ({ projectId }) => presetsOf(projectId).pipe(dbBoundary("GetBoardPresets")),
+      // Presets steer the owner's own runs: a remote non-owner is refused before anything is written.
+      SetBoardPresets: ({ projectId, implement, review, test }) =>
+        Effect.flatMap(isRemoteNonOwner, (nonOwner) =>
+          nonOwner ? Effect.fail(new OwnerOnlySetting({ projectId })) : Effect.void,
+        ).pipe(
+          Effect.andThen(requireProject(projectId)),
+          Effect.andThen(
+            writePresets(projectId, {
+              ...(implement === undefined ? {} : { implement }),
+              ...(review === undefined ? {} : { review }),
+              ...(test === undefined ? {} : { test }),
+            }).pipe(Effect.provideContext(db)),
+          ),
+          Effect.andThen(presetsOf(projectId)),
+          dbBoundary("SetBoardPresets"),
         ),
     };
   }),

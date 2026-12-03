@@ -268,6 +268,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetUpE2e: project("card"),
   OpenTestReport: project("card"),
   SetTestSettings: project("project"),
+  GetBoardPresets: project("project"),
+  // The handler refuses a remote non-owner (`OwnerOnlySetting`): presets steer the owner's runs.
+  SetBoardPresets: project("project"),
   // Claude accounts: the host's
   WatchAccounts: HOST_ONLY,
   CreateAccount: HOST_ONLY,

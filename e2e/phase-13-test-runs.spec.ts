@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { card, cardDetail, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
+import { card, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { addProject, serverPid } from "./helpers/project";
 import { createThread, echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -55,12 +55,14 @@ import {
   TEST_RUN_MS,
   testingToast,
   type P13Env,
-  type TestReportView,
   UI_MS,
   waitColumn,
   WINDOW_WIDE,
   setWindowSize,
   e2eLaunchEnv,
+  detailOf,
+  prompts,
+  runsOf,
 } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -76,19 +78,6 @@ const POLL = { intervals: [250] };
 const CRASH_SETTLE_MS = 2_000;
 /** How long the suite command's short-lived children live (review N1). */
 const CHILD_LIFE_S = 4;
-
-type Detail = Awaited<ReturnType<typeof cardDetail>> & {
-  testReport: TestReportView | null;
-  card: { waitingFor: string | null; threadId: string | null; badge: string | null };
-};
-const detailOf = async (e: P13Env, id: string): Promise<Detail> => (await cardDetail(e.page, id)) as Detail;
-const runsOf = async (e: P13Env, id: string): Promise<string[]> => (await detailOf(e, id)).runs.map((r) => `${r.kind}:${r.state}`);
-
-/** The user messages of a thread, oldest first (the prompts the board sent). */
-const prompts = (e: P13Env, threadId: string): string[] =>
-  storedEvents(e.dataDir, threadId)
-    .filter((ev) => ev.type === "user-message")
-    .map((ev) => String(ev.body.text ?? ""));
 
 /** Waits until the suite's dev server listens on `port`; returns its pids and the e2e processes seen so far. */
 async function suiteRunning(port: number, probeDir: string): Promise<{ server: number[]; e2e: number[] }> {

@@ -258,7 +258,9 @@ export const Fixture = Schema.Struct({
    * `null` without an `mcpServers` option, else `{ names, digest }`, the sorted server names and
    * the SHA-256 hex of the option's canonical JSON, keys sorted recursively, never a value, R24;
    * in-process SDK servers are left out of it), and `sdkMcp` (phase 13: `null`, or each in-process
-   * server's name with its tool names).
+   * server's name with its tool names), plus `systemAppend` and `disallowedTools` (kanban agent
+   * pipeline: the `systemPrompt` option's `append` and the `disallowedTools` option, each `null`
+   * when absent).
    * Wins over `steps`.
    */
   echoOptions: Schema.optionalKey(Schema.Boolean),

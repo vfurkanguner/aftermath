@@ -1,0 +1,76 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BOARD_PRESET_KEY_PREFIX, PRESET_MAX_CHARS, type CardRunKind } from "@aftermath/contracts";
+import { Effect, Option } from "effect";
+import type { SqlClient } from "effect/sql";
+import { afterEach, expect, test } from "vite-plus/test";
+import { dbLayer } from "../db/client.js";
+import * as Settings from "../db/settings.js";
+import { DEFAULT_PRESETS, presetKindFor, readPresets, resolvePreset, writePresets } from "./presets.js";
+
+/** Kanban agent pipeline (Task 2): column presets. */
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const boot = <A, E>(body: Effect.Effect<A, E, SqlClient.SqlClient>): Promise<A> => {
+  const dir = mkdtempSync(join(tmpdir(), "presets-"));
+  dirs.push(dir);
+  return Effect.runPromise(body.pipe(Effect.provide(dbLayer(dir)), Effect.scoped));
+};
+
+test("presetKindFor maps each run kind", () => {
+  const implement: CardRunKind[] = ["first", "continue", "fix", "resume", "reply"];
+  for (const kind of implement) expect(presetKindFor(kind, true)).toBe("implement");
+  expect(presetKindFor("review", false)).toBe("review");
+  expect(presetKindFor("test", true)).toBe("test");
+  expect(presetKindFor("setup", true)).toBeNull();
+  expect(presetKindFor(null, true)).toBe("implement");
+  expect(presetKindFor(null, false)).toBeNull();
+});
+
+test("resolvePreset falls back to the default when empty", () => {
+  expect(resolvePreset("review", "  ")).toBe(DEFAULT_PRESETS.review);
+  expect(resolvePreset("review", "")).toBe(DEFAULT_PRESETS.review);
+  expect(resolvePreset("review", "X")).toBe("X");
+});
+
+test("shipped defaults carry the spec's content", () => {
+  expect(DEFAULT_PRESETS.review).toContain("board_submit_review");
+  expect(DEFAULT_PRESETS.review).toContain("file:line");
+  expect(DEFAULT_PRESETS.review).toContain("CLAUDE.md");
+  expect(DEFAULT_PRESETS.implement).toContain("commit");
+  expect(DEFAULT_PRESETS.test).toContain("acceptance");
+  expect(DEFAULT_PRESETS.test.includes("\n")).toBe(false);
+});
+
+test("presets round-trip per project; empty deletes; too long is refused", async () => {
+  const result = await boot(
+    Effect.gen(function* () {
+      const empty = yield* readPresets("p1");
+      yield* writePresets("p1", { implement: "  IMPL  ", review: "REV" });
+      const written = yield* readPresets("p1");
+      const other = yield* readPresets("p2");
+      yield* writePresets("p1", { review: "   " });
+      const cleared = yield* readPresets("p1");
+      const reviewKey = yield* Settings.get(`${BOARD_PRESET_KEY_PREFIX.review}.p1`);
+      const tooLong = yield* writePresets("p1", { test: "x".repeat(PRESET_MAX_CHARS + 1), implement: "NEW" }).pipe(Effect.flip);
+      const afterRefusal = yield* readPresets("p1");
+      yield* writePresets("p1", { test: "x".repeat(PRESET_MAX_CHARS) });
+      const atMax = yield* readPresets("p1");
+      return { empty, written, other, cleared, reviewKey, tooLong, afterRefusal, atMax };
+    }),
+  );
+  expect(result.empty).toEqual({ implement: "", review: "", test: "" });
+  expect(result.written).toEqual({ implement: "IMPL", review: "REV", test: "" });
+  expect(result.other).toEqual({ implement: "", review: "", test: "" });
+  expect(result.cleared).toEqual({ implement: "IMPL", review: "", test: "" });
+  expect(Option.isNone(result.reviewKey)).toBe(true);
+  expect(result.tooLong._tag).toBe("CardInvalid");
+  expect(result.tooLong.reason).toBe("preset");
+  // Nothing of a refused patch is written.
+  expect(result.afterRefusal.implement).toBe("IMPL");
+  expect(result.atMax.test.length).toBe(PRESET_MAX_CHARS);
+});

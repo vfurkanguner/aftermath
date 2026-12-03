@@ -15,3 +15,10 @@ export const set = (key: string, value: string) =>
     yield* sql`INSERT INTO settings (key, value) VALUES (${key}, ${value})
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
   }).pipe(Effect.asVoid, Effect.orDie);
+
+/** Deletes the key's row (a missing key is fine). */
+export const remove = (key: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM settings WHERE key = ${key}`;
+  }).pipe(Effect.asVoid, Effect.orDie);

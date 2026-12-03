@@ -16,6 +16,10 @@ export interface EchoOptionsView {
   readonly mcpServers: Readonly<Record<string, unknown>> | undefined;
   /** Phase 13: the option's in-process (SDK) servers and their tool names; null without any. */
   readonly sdkMcp: Readonly<Record<string, ReadonlyArray<string>>> | null;
+  /** Kanban agent pipeline: the `systemPrompt` option's `append` (a column preset); null without one. */
+  readonly systemPromptAppend: string | null;
+  /** Kanban agent pipeline: the `disallowedTools` option; null without one. */
+  readonly disallowedTools: ReadonlyArray<string> | null;
 }
 
 /** The prefix of an echo turn's one reply. */
@@ -171,6 +175,10 @@ export const echoOptionsText = (options: EchoOptionsView): string => {
     sdkMcp: options.sdkMcp,
     // Final review I2: the turn's agent env reached the child env (a non-secret flag).
     e2eTelemetryDisabled: env.E2E_TELEMETRY_DISABLED ?? null,
+    // Kanban agent pipeline: the column preset (owner-written prompt text, e2e fixtures only) and
+    // the turn's disallowed tools.
+    systemAppend: options.systemPromptAppend,
+    disallowedTools: options.disallowedTools,
   })}`;
 };
 

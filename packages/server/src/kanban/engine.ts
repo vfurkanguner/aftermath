@@ -73,6 +73,7 @@ import {
   worktreeStatus,
 } from "../git/worktree.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
+import { presetKindFor, readPresets, resolvePreset } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
   defaultSuiteCommand,
@@ -2186,6 +2187,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       );
 
     yield* Effect.forkScoped(Stream.runForEach(chat.activity, onActivity));
+
+    /**
+     * Kanban agent pipeline: the column preset every turn's system prompt gets. The live run on
+     * the turn's thread decides (a `test` run: Test; `setup`: none; any other: Implement); a run
+     * still starting has no turn id yet, so it counts until it has one. With no run there, the
+     * card's own thread (an owner's chat turn on it) gets Implement, and any other thread none.
+     */
+    const runOnThread = (threadId: string, turnId: string) => {
+      for (const run of runs.values()) {
+        if (run.threadId !== threadId || (run.phase !== "starting" && run.phase !== "running")) continue;
+        if (run.turnId === null || run.turnId === turnId) return run;
+      }
+      return undefined;
+    };
+    chat.addTurnPrompt(({ threadId, turnId, projectId }) =>
+      Effect.gen(function* () {
+        const run = runOnThread(threadId, turnId);
+        const cardThread = run !== undefined || Option.isSome(yield* Cards.byThread(threadId).pipe(withDb));
+        const kind = presetKindFor(run?.kind ?? null, cardThread);
+        if (kind === null) return {};
+        const stored = yield* readPresets(projectId).pipe(withDb);
+        return { systemPromptAppend: resolvePreset(kind, stored[kind]) };
+      }),
+    );
+
     /**
      * An account's status changed (a login fixed, say): runs waiting on it may start now, and
      * every board's "waiting for login" hints are re-read. A failed step is logged and skipped;

@@ -122,6 +122,22 @@ export const BOARD_APP_URL_KEY_PREFIX = "board.appUrl";
 export const BOARD_E2E_FOLDER_KEY_PREFIX = "board.e2eFolder";
 /** A test settings field's longest value. */
 export const TEST_SETTING_MAX = 2_000;
+/**
+ * Kanban agent pipeline: per-column prompt presets, appended to a run's system prompt. One
+ * settings row each, keyed by project (`<prefix>.<projectId>`); empty (no row) means the shipped
+ * default. Implement: every turn on a card's main thread; Review: review runs; Test: the agent
+ * half of a test run; a `setup` run gets none.
+ */
+export const PRESET_KINDS = ["implement", "review", "test"] as const;
+export type PresetKind = (typeof PRESET_KINDS)[number];
+export const BOARD_PRESET_KEY_PREFIX: Readonly<Record<PresetKind, string>> = {
+  implement: "board.preset.implement",
+  review: "board.preset.review",
+  test: "board.preset.test",
+};
+/** A preset's longest value, in characters (after trimming). */
+export const PRESET_MAX_CHARS = 8_000;
+export const RESET_TO_DEFAULT_COPY = "Reset to default";
 /** Every e2e process Aftermath starts (the suite, the turn's `e2e mcp`) gets this, always. */
 export const E2E_TELEMETRY_ENV = { E2E_TELEMETRY_DISABLED: "1" } as const;
 /** The name of the turn MCP server a test-writing turn gets (`e2e mcp`). */
@@ -212,6 +228,18 @@ export const TestSettings = Schema.Struct({
   defaultCommand: Schema.String,
 });
 export type TestSettings = typeof TestSettings.Type;
+
+/**
+ * A project's column presets as stored (empty = the shipped default is used) plus the shipped
+ * defaults, so a "Reset to default" can show what an empty preset means.
+ */
+export const BoardPresets = Schema.Struct({
+  implement: Schema.String,
+  review: Schema.String,
+  test: Schema.String,
+  defaults: Schema.Struct({ implement: Schema.String, review: Schema.String, test: Schema.String }),
+});
+export type BoardPresets = typeof BoardPresets.Type;
 
 export const CARD_TITLE_MAX = TITLE_MAX;
 export const CARD_DESCRIPTION_MAX_BYTES = 65_536;
@@ -516,6 +544,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "test-report",
     /** `SetBoardSettings`: an agent-started run depth out of range. */
     "agent-run-depth",
+    /** `SetBoardPresets`: a preset longer than `PRESET_MAX_CHARS`. */
+    "preset",
   ]),
 }) {}
 
@@ -809,6 +839,27 @@ export const BoardRpcs = RpcGroup.make(
     },
     success: TestSettings,
     /** `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner's `e2eCommand`, `appStartCommand` or `projectFolder`. */
+    error: Schema.Union([NotFound, CardInvalid, OwnerOnlySetting, DbError]),
+  }),
+  /** A project's column presets as stored (empty: the default), with the shipped defaults. */
+  Rpc.make("GetBoardPresets", {
+    payload: { projectId: Schema.String },
+    success: BoardPresets,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Writes the given presets (trimmed; empty restores the default). Longer than
+   * `PRESET_MAX_CHARS` fails `CardInvalid("preset")` and writes nothing. A remote non-owner is
+   * refused (`OwnerOnlySetting`): presets steer the owner's own runs.
+   */
+  Rpc.make("SetBoardPresets", {
+    payload: {
+      projectId: Schema.String,
+      implement: Schema.optionalKey(Schema.String),
+      review: Schema.optionalKey(Schema.String),
+      test: Schema.optionalKey(Schema.String),
+    },
+    success: BoardPresets,
     error: Schema.Union([NotFound, CardInvalid, OwnerOnlySetting, DbError]),
   }),
 );

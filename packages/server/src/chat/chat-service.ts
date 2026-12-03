@@ -331,6 +331,19 @@ export type TurnToolsProvider = (turn: {
   readonly starterAccountId: string | undefined;
 }) => ReadonlyArray<TurnToolServer>;
 
+/** Kanban agent pipeline: what a turn adds to its agent's options (see `addTurnPrompt`). */
+export type TurnPromptOptions = {
+  readonly systemPromptAppend?: string;
+  readonly disallowedTools?: ReadonlyArray<string>;
+};
+
+/** See `ChatServiceShape.addTurnPrompt`. A provider that fails gives the turn nothing. */
+export type TurnPromptProvider = (turn: {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly projectId: string;
+}) => Effect.Effect<TurnPromptOptions>;
+
 export interface ChatServiceShape {
   readonly getAgents: () => ReadonlyArray<AgentInfo>;
   readonly watchWorkspace: () => Stream.Stream<Workspace>;
@@ -443,6 +456,13 @@ export interface ChatServiceShape {
    */
   readonly addTurnTools: (provider: TurnToolsProvider) => void;
   /**
+   * Internal (kanban agent pipeline: column presets): a provider of what every turn adds to its
+   * agent's system prompt and which tools it may not use, asked when its adapter starts (each
+   * attempt). With several, the appends are joined by a blank line and the lists concatenated,
+   * in the order the providers were added; one that fails gives nothing (logged by turn id).
+   */
+  readonly addTurnPrompt: (provider: TurnPromptProvider) => void;
+  /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
    * A test run's suite runs under its test-writing turn's policy, built and checked moments before.
@@ -536,6 +556,24 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       }
       return servers.length === 0 ? {} : { turnToolServers: servers };
     };
+    const turnPromptProviders: TurnPromptProvider[] = [];
+    /** The turn's system-prompt append and disallowed tools as `TurnContext` fields (none: no field). */
+    const turnPromptFor = (turn: Parameters<TurnPromptProvider>[0]) =>
+      Effect.gen(function* () {
+        const appends: string[] = [];
+        const disallowed: string[] = [];
+        for (const provider of turnPromptProviders) {
+          const got = yield* Effect.suspend(() => provider(turn)).pipe(
+            Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),
+          );
+          if (got.systemPromptAppend !== undefined && got.systemPromptAppend !== "") appends.push(got.systemPromptAppend);
+          if (got.disallowedTools !== undefined) disallowed.push(...got.disallowedTools);
+        }
+        return {
+          ...(appends.length === 0 ? {} : { systemPromptAppend: appends.join("\n\n") }),
+          ...(disallowed.length === 0 ? {} : { disallowedTools: disallowed }),
+        } satisfies TurnPromptOptions;
+      });
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
     const activityHub = yield* PubSub.unbounded<ThreadActivity>();
     yield* Effect.addFinalizer(() => PubSub.shutdown(activityHub));
@@ -1034,6 +1072,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             });
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
+            // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
+            const turnPrompt = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1066,6 +1106,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               agentEnv: E2E_TELEMETRY_ENV,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
               ...turnTools,
+              ...turnPrompt,
             };
 
             const write = (event: AgentEvent) =>
@@ -1547,6 +1588,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       activity: Stream.fromPubSub(activityHub),
       addTurnTools: (provider) => {
         turnToolsProviders.push(provider);
+      },
+      addTurnPrompt: (provider) => {
+        turnPromptProviders.push(provider);
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);

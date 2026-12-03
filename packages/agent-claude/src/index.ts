@@ -570,8 +570,15 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         resume: ctx.resumeSessionId ?? undefined,
         ...(ctx.model === DEFAULT_MODEL_ID ? {} : { model: ctx.model }),
         settingSources: ["user", "project", "local"],
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        // Kanban agent pipeline: a card column's preset is appended to Claude Code's own prompt.
+        systemPrompt: {
+          type: "preset",
+          preset: "claude_code",
+          ...(ctx.systemPromptAppend === undefined ? {} : { append: ctx.systemPromptAppend }),
+        },
         tools: { type: "preset", preset: "claude_code" },
+        // A review run's write tools are removed from the model's context.
+        ...(ctx.disallowedTools?.length ? { disallowedTools: [...ctx.disallowedTools] } : {}),
         permissionMode: "default",
         canUseTool: makeCanUseTool(ctx),
         hooks: {
@@ -754,6 +761,10 @@ export interface ReplayedOptions {
   readonly mcpServers: Options["mcpServers"] | undefined;
   /** The option's in-process (SDK) servers by name, with their tool names; null without any. */
   readonly sdkMcp: Readonly<Record<string, ReadonlyArray<string>>> | null;
+  /** The `systemPrompt` option's `append` (a card column's preset); null without one. */
+  readonly systemPromptAppend: string | null;
+  /** The `disallowedTools` option; null without one. */
+  readonly disallowedTools: string[] | null;
 }
 
 export interface ReplayOptions {
@@ -788,8 +799,15 @@ const replayedOptions = (options: Options | undefined): ReplayedOptions => {
     settingSources: options?.settingSources,
     mcpServers: plain,
     sdkMcp,
+    systemPromptAppend: systemPromptAppendOf(options?.systemPrompt),
+    disallowedTools: options?.disallowedTools === undefined ? null : [...options.disallowedTools],
   };
 };
+
+const systemPromptAppendOf = (prompt: Options["systemPrompt"]): string | null =>
+  typeof prompt === "object" && prompt !== null && !Array.isArray(prompt) && prompt.type === "preset"
+    ? (prompt.append ?? null)
+    : null;
 
 /** Yields between replayed frames, so a Stop can land mid-turn as it would on a live stream. */
 const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));

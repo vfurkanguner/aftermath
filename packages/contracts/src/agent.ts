@@ -131,6 +131,13 @@ export interface TurnContext {
    * already know the calling thread and turn: no tool argument names the caller.
    */
   readonly turnToolServers?: ReadonlyArray<TurnToolServer>;
+  /**
+   * Kanban agent pipeline: text appended to the agent's own system prompt for this turn (a card
+   * column's preset); absent on a turn that gets none. The user message is unchanged.
+   */
+  readonly systemPromptAppend?: string;
+  /** Kanban agent pipeline: tools this turn may not use (a review run's write tools); absent: none. */
+  readonly disallowedTools?: ReadonlyArray<string>;
 }
 
 /**

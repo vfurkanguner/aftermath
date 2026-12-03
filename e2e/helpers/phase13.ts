@@ -17,7 +17,8 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { card, git, launchBoard, makeBoardRepo, openBoardViaKey, readyBoard, workspace } from "./board";
+import { card, cardDetail, git, launchBoard, makeBoardRepo, openBoardViaKey, readyBoard, workspace } from "./board";
+import { storedEvents } from "./phase9";
 import { type Launched, makeTempRoot, removeTempRoot } from "./launch";
 import { addProject } from "./project";
 import { createReporter } from "./report";
@@ -491,3 +492,20 @@ export function schemaFacts(dataDir: string): SchemaFacts {
     db.close();
   }
 }
+
+// ---------------------------------------------------------------- card detail (shared by specs)
+
+export type P13Detail = Awaited<ReturnType<typeof cardDetail>> & {
+  testReport: TestReportView | null;
+  card: { waitingFor: string | null; threadId: string | null; badge: string | null };
+};
+/** `GetCard`, with the phase-13 fields typed. */
+export const detailOf = async (e: P13Env, id: string): Promise<P13Detail> => (await cardDetail(e.page, id)) as P13Detail;
+/** A card's runs, oldest first, as `kind:state`. */
+export const runsOf = async (e: P13Env, id: string): Promise<string[]> => (await detailOf(e, id)).runs.map((r) => `${r.kind}:${r.state}`);
+
+/** The user messages of a thread, oldest first (the prompts the board sent). */
+export const prompts = (e: P13Env, threadId: string): string[] =>
+  storedEvents(e.dataDir, threadId)
+    .filter((ev) => ev.type === "user-message")
+    .map((ev) => String(ev.body.text ?? ""));
