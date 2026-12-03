@@ -20,6 +20,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -67,7 +68,7 @@ import {
   treeKeyAction,
   type VisibleItem,
 } from "./sidebar-tree";
-import { setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
+import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { useToasts } from "@/board/toast-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
@@ -678,6 +679,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const { leftOpen } = useSideLayout();
   const projects = workspace?.projects ?? [];
   const collapsedProjects = useCollapsedProjects();
+  // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
+  // whenever its thread list changes; never before the first load (an empty list is not "none").
+  useEffect(() => {
+    if (workspace === null) return;
+    pruneExpandedChoices(new Set(workspace.projects.flatMap(({ threads }) => threads.map((thread) => thread.id))));
+  }, [workspace]);
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
   const newChat = (worktree: boolean) => {
     const projectId = activeProjectId() ?? projects[0]?.project.id;

@@ -101,6 +101,28 @@ test("sweep-kills-what-ignores-sigterm", async () => {
   expect(agentPidsOf("t3")).toEqual([]);
 });
 
+test("sweep-spares-a-root-recorded-after-it-started", async () => {
+  // The swept root ignores SIGTERM, so the sweep reaches its SIGKILL phase; during the grace the
+  // owner's next turn records a new root for the same thread. Only the snapshot is the sweep's.
+  const old = spawn("/bin/sh", ["-c", "trap '' TERM; sleep 60 & wait"], { stdio: "ignore" });
+  if (old.pid === undefined) throw new Error("spawn failed");
+  const oldPid = old.pid;
+  children.push(old);
+  agentChildHooks.onChildSpawned(oldPid, "t5");
+  old.once("exit", () => agentChildHooks.onChildExited(oldPid));
+  extraPids.push(await grandchildOf(oldPid));
+
+  const sweep = sweepThread("t5", 600);
+  await sleep(200);
+  const fresh = spawnRecorded("t5");
+  await sweep;
+  await sleep(100);
+
+  expect(isAlive(oldPid)).toBe(false);
+  expect(isAlive(fresh.pid)).toBe(true);
+  expect(agentPidsOf("t5")).toEqual([fresh.pid]);
+});
+
 test("sweep-without-pids-is-zero", async () => {
   expect(await sweepThread("none")).toBe(0);
 });

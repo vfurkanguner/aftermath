@@ -61,9 +61,23 @@ export const useExpandedChoices = (): Readonly<Record<string, boolean>> =>
     () => choices,
   );
 
-export const setExpandedChoice =(parentId: string, open: boolean): void => {
-  if (choices[parentId] === open) return;
-  choices = { ...choices, [parentId]: open };
+const commit = (next: Readonly<Record<string, boolean>>): void => {
+  choices = next;
   writeStored(JSON.stringify(choices));
   for (const listener of listeners) listener();
+};
+
+export const setExpandedChoice = (parentId: string, open: boolean): void => {
+  if (choices[parentId] === open) return;
+  commit({ ...choices, [parentId]: open });
+};
+
+/**
+ * Drops the choices of parents that are not in `threadIds` (the workspace's every thread): a
+ * deleted chat's choice would otherwise stay in storage for good. Writes only when one is dropped.
+ */
+export const pruneExpandedChoices = (threadIds: ReadonlySet<string>): void => {
+  const kept = Object.entries(choices).filter(([id]) => threadIds.has(id));
+  if (kept.length === Object.keys(choices).length) return;
+  commit(Object.fromEntries(kept));
 };

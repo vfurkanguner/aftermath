@@ -153,19 +153,28 @@ const descendantsOf = (table: ReadonlyMap<number, ProcRow>, roots: ReadonlyArray
  * what is left. Returns how many processes it signalled; 0, without running `ps`, when the thread
  * has no live child.
  *
+ * Scope: only the roots live for `threadId` when the sweep starts, and what is below them. A root
+ * recorded later (a new turn in the same chat during the grace) is never signalled.
+ *
  * Identity (pid reuse): a root is signalled only while it is still in `live` for this thread (our
  * unreaped child, so never a reused number). A descendant is SIGKILLed only when a fresh `ps` still
  * shows it with the start time the first walk saw; children it spawned during the grace are found
  * by walking that fresh table down from the verified processes.
  */
 export const sweepThread = async (threadId: string, graceMs: number = AGENT_KILL_GRACE_MS): Promise<number> => {
-  const ownRoots = (): number[] => agentPidsOf(threadId).slice();
-  const roots = ownRoots();
+  // The roots are the snapshot taken here: a turn recorded for this thread after the sweep began
+  // (the owner wrote in the chat during the grace) is never ours to touch.
+  const roots = agentPidsOf(threadId).slice();
   if (roots.length === 0) return 0;
+  const rootsStillLive = (): number[] => {
+    const now = new Set(agentPidsOf(threadId));
+    return roots.filter((pid) => now.has(pid));
+  };
   const table = await processTable();
+  if (table === null) log(`thread sweep ${threadId}: ps failed, descendants unknown`);
   const below = table === null ? new Map<number, number>() : descendantsOf(table, roots);
   const signalled = new Set<number>();
-  for (const pid of [...ownRoots(), ...below.keys()]) {
+  for (const pid of [...rootsStillLive(), ...below.keys()]) {
     sendSignal(pid, SIGTERM);
     signalled.add(pid);
   }
@@ -180,7 +189,8 @@ export const sweepThread = async (threadId: string, graceMs: number = AGENT_KILL
   let killed = 0;
   if (pending.length > 0) {
     const fresh = await processTable();
-    const rootsLeft = ownRoots();
+    if (fresh === null) log(`thread sweep ${threadId}: ps failed after the grace, descendants unknown`);
+    const rootsLeft = rootsStillLive();
     const verified =
       fresh === null ? [] : [...below].filter(([pid, startedAt]) => fresh.get(pid)?.startedAt === startedAt).map(([pid]) => pid);
     const spawnedSince = fresh === null ? [] : [...descendantsOf(fresh, [...rootsLeft, ...verified]).keys()];
