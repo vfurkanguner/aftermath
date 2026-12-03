@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
+import * as CardRuns from "./card-runs.js";
 import * as Cards from "./cards.js";
 import { dbLayer } from "./client.js";
 import * as Projects from "./projects.js";
@@ -118,4 +119,45 @@ test("delete removes the thread and its events, and gives a card's images back t
   expect(result.messages).toBe(0);
   expect(result.card).toEqual({ threadId: null });
   expect(result.unsent).toEqual(["img-card"]);
+});
+
+test("a review run's thread is its card's chat: active while the card is in Review", async () => {
+  const dir = freshDir();
+  const result = await run(
+    dir,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = yield* seed(dir);
+      yield* Cards.insert({
+        id: "card-r",
+        projectId,
+        column: "review",
+        rank: "a0",
+        title: "t",
+        description: "",
+        agent: "claude",
+        model: "m",
+        permissionMode: "auto",
+        accountId: "claude-default",
+      });
+      yield* CardRuns.insert({
+        id: "run-r",
+        cardId: "card-r",
+        kind: "review",
+        state: "pending",
+        fromColumn: null,
+        fromRank: null,
+        titleSnapshot: "t",
+        descriptionSnapshot: "",
+        contentRev: 0,
+      });
+      yield* sql`UPDATE card_runs SET thread_id = 'b' WHERE id = 'run-r'`;
+      const inReview = yield* Threads.activeCardOf("b");
+      const isCard = yield* Threads.isCardThread("b");
+      yield* sql`UPDATE cards SET column_id = 'done' WHERE id = 'card-r'`;
+      const inDone = yield* Threads.activeCardOf("b");
+      return { inReview: Option.getOrNull(inReview), isCard, inDone: Option.getOrNull(inDone), other: yield* Threads.isCardThread("c") };
+    }),
+  );
+  expect(result).toEqual({ inReview: "card-r", isCard: true, inDone: null, other: false });
 });

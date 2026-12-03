@@ -234,12 +234,12 @@ export const setPinned = (id: string, pinned: boolean) =>
 export const setAccount = (id: string, accountId: string) =>
   update((sql) => sql`UPDATE threads SET account_id = ${accountId} WHERE id = ${id}`);
 
-/**
- * Whether the thread is any card's chat. (When the kanban agent pipeline lands, its review runs'
- * threads — `card_runs.thread_id` — count too.)
- */
+/** Whether the thread is any card's chat (its implement thread, or a review run's). */
 export const isCardThread = (id: string) =>
-  query(`SELECT 1 AS hit FROM cards WHERE thread_id = ? LIMIT 1`, [id]).pipe(
+  query(
+    `SELECT 1 AS hit FROM cards WHERE thread_id = ? UNION SELECT 1 FROM card_runs WHERE thread_id = ? LIMIT 1`,
+    [id, id],
+  ).pipe(
     Effect.map((rows) => rows.length > 0),
     Effect.orDie,
   );
@@ -248,12 +248,17 @@ export const isCardThread = (id: string) =>
 const ACTIVE_CARD_COLUMNS = "('in_progress','review','test')";
 
 /**
- * The card the thread is the chat of while that card is In progress, Review or Test; none
- * otherwise. (When the kanban agent pipeline lands, its review runs' threads — `card_runs.thread_id`
- * — belong here too.)
+ * The card the thread is the chat of (its implement thread, or a review run's) while that card is
+ * In progress, Review or Test; none otherwise.
  */
 export const activeCardOf = (id: string) =>
-  query(`SELECT id FROM cards WHERE thread_id = ? AND column_id IN ${ACTIVE_CARD_COLUMNS} LIMIT 1`, [id]).pipe(
+  query(
+    `SELECT id FROM cards WHERE thread_id = ? AND column_id IN ${ACTIVE_CARD_COLUMNS}
+     UNION SELECT c.id FROM card_runs r JOIN cards c ON c.id = r.card_id
+       WHERE r.thread_id = ? AND c.column_id IN ${ACTIVE_CARD_COLUMNS}
+     LIMIT 1`,
+    [id, id],
+  ).pipe(
     Effect.map((rows) => {
       const first = rows[0] as { readonly id?: unknown } | undefined;
       return typeof first?.id === "string" ? Option.some(first.id) : Option.none<string>();

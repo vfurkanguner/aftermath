@@ -30,7 +30,7 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * A card's stored attention flag. `interrupted` / `failed`: boot recovery and a failed run.
  * `tests-failed`: the project's e2e suite failed on the card (it is back in In progress with the
  * report). `test-error`: the suite could not run (no config, timeout, the app did not start).
- * `review-error` (pipeline, 0023): a review run ended without a verdict, failed, or changed the
+ * `review-error` (pipeline, 0024): a review run ended without a verdict, failed, or changed the
  * worktree; the card stays in Review. `rounds-exhausted`: the automatic rounds (`board.autoRounds`)
  * are used up, so the card waits for the owner where it is.
  */
