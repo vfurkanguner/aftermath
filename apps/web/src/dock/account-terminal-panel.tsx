@@ -2,6 +2,7 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { IDockviewPanelProps } from "dockview-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setExited } from "@/terminal/terminal-client";
+import { call } from "@/data/connection";
 import { TerminalLimitRelief } from "@/side/side-terminal-relief";
 import { type TerminalExit, XtermView } from "@/terminal/xterm-view";
 import {
@@ -105,8 +106,11 @@ export function AccountTerminalPanel(props: IDockviewPanelProps<DockPanelParams>
     (e: TerminalExit) => {
       setExit(e);
       setExited(panelId, true);
+      // A login or logout just ended: check the account as Check would, so Settings and the
+      // composer show its new status and who it is now (opening this terminal cleared that).
+      if (accountId !== undefined) void call((c) => c.CheckAccountLogin({ accountId }));
     },
-    [panelId],
+    [panelId, accountId],
   );
   const onGone = useCallback(() => {
     setExit((prev) => (prev === null ? "gone" : prev));
