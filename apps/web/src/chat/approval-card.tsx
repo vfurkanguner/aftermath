@@ -9,6 +9,7 @@ type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 const DECISION_LABEL: Record<Decision, string> = {
   approve: "Approved",
   "approve-always": "Approved for this thread",
+  "approve-folder": "Approved for this folder",
   deny: "Denied",
   cancelled: "Cancelled",
 };

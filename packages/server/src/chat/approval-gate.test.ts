@@ -1,0 +1,223 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEVICE_INSTALL_TOOL, type PermissionMode } from "@aftermath/contracts";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { physicalPath } from "../fs/physical-path.js";
+import { type Decision, type DecideInput, decide } from "./approval-gate.js";
+
+/**
+ * Auto-mode approvals (Task 3): `decide()` over every path class, tool kind, mode and sandbox
+ * state. Real directories under one temp root `R`; the real `os.tmpdir()` is never a writable root.
+ */
+
+let R = "";
+const p = (rel: string): string => join(R, rel);
+
+beforeAll(() => {
+  R = mkdtempSync(join(tmpdir(), "gate-"));
+  mkdirSync(p("proj/.git"), { recursive: true });
+  mkdirSync(p("proj/src"), { recursive: true });
+  writeFileSync(p("proj/src/a.ts"), "");
+  mkdirSync(p("proj/.aftermath/worktrees/a"), { recursive: true });
+  mkdirSync(p("proj/.aftermath/worktrees/b"), { recursive: true });
+  for (const dir of ["tmpx", "extra", "rem", "else"]) mkdirSync(p(dir), { recursive: true });
+  symlinkSync(p("proj/.aftermath"), p("tmpx/to-aft"));
+});
+
+afterAll(() => {
+  if (R !== "") rmSync(R, { recursive: true, force: true });
+});
+
+type Thread = "root" | "wt";
+type Expect = "allow" | "deny" | "ask-mode" | "ask-mode-x" | "outside" | "outside-x" | "device-install";
+
+interface Row {
+  readonly name: string;
+  readonly thread: Thread;
+  readonly sandboxed?: boolean;
+  readonly forceAsk?: boolean;
+  readonly tool: string;
+  /** The write target (relative to the thread's cwd, or `R/...`); null: no `file_path`. */
+  readonly target?: string | null;
+  readonly blockedPath?: string;
+  readonly writable?: ReadonlyArray<string>;
+  readonly remembered?: ReadonlyArray<string>;
+  readonly configRoots?: ReadonlyArray<string>;
+  readonly auto: Expect;
+  readonly ask: Expect;
+}
+
+/** `R/x` → the fixture's absolute path; anything else stays relative to the thread's cwd. */
+const abs = (s: string): string => (s.startsWith("R/") ? p(s.slice(2)) : s);
+
+const rows: ReadonlyArray<Row> = [
+  { name: "write-inside", thread: "root", tool: "Write", target: "src/a.ts", auto: "allow", ask: "ask-mode" },
+  { name: "write-temp", thread: "root", tool: "Write", target: "R/tmpx/f", auto: "allow", ask: "outside" },
+  { name: "write-extra", thread: "root", tool: "Write", target: "R/extra/f", auto: "allow", ask: "outside" },
+  { name: "write-remembered", thread: "root", tool: "Write", target: "R/rem/f", auto: "allow", ask: "ask-mode" },
+  { name: "write-aftermath", thread: "root", tool: "Write", target: ".aftermath/x", auto: "outside-x", ask: "outside-x" },
+  {
+    name: "write-sibling-worktree",
+    thread: "wt",
+    tool: "Write",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "write-own-worktree", thread: "wt", tool: "Write", target: "x.ts", auto: "allow", ask: "ask-mode" },
+  { name: "write-main-repo", thread: "wt", tool: "Write", target: "R/proj/x.txt", auto: "outside", ask: "outside" },
+  {
+    name: "project-under-writable-asks",
+    thread: "wt",
+    writable: ["R"],
+    tool: "Write",
+    target: "R/proj/x.txt",
+    auto: "outside",
+    ask: "outside",
+  },
+  {
+    name: "main-repo-remembered",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/x.txt",
+    auto: "allow",
+    ask: "ask-mode",
+  },
+  {
+    name: "guarded-beats-remembered",
+    thread: "wt",
+    remembered: ["R/proj"],
+    tool: "Write",
+    target: "R/proj/.aftermath/worktrees/b/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "symlink-temp-into-aftermath-asks",
+    thread: "root",
+    tool: "Write",
+    target: "R/tmpx/to-aft/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "write-elsewhere", thread: "root", tool: "Write", target: "R/else/f", auto: "outside", ask: "outside" },
+  { name: "write-unknown", thread: "root", tool: "Write", target: null, auto: "outside-x", ask: "outside-x" },
+  { name: "read-blocked-elsewhere", thread: "root", tool: "Read", blockedPath: "R/else/f", auto: "allow", ask: "outside" },
+  { name: "read-blocked-aftermath", thread: "root", tool: "Read", blockedPath: ".aftermath/x", auto: "allow", ask: "outside-x" },
+  { name: "read-blocked-remembered", thread: "root", tool: "Read", blockedPath: "R/rem/f", auto: "allow", ask: "allow" },
+  { name: "read-no-blocked", thread: "root", tool: "Read", target: "R/else/f", auto: "allow", ask: "allow" },
+  {
+    name: "bash-sandboxed-blocked",
+    thread: "root",
+    sandboxed: true,
+    tool: "Bash",
+    blockedPath: "R/else/f",
+    auto: "allow",
+    ask: "outside",
+  },
+  { name: "bash-unsandboxed-temp", thread: "root", tool: "Bash", blockedPath: "R/tmpx/f", auto: "allow", ask: "outside" },
+  { name: "bash-unsandboxed-remembered", thread: "root", tool: "Bash", blockedPath: "R/rem/f", auto: "allow", ask: "ask-mode" },
+  { name: "bash-unsandboxed-elsewhere", thread: "root", tool: "Bash", blockedPath: "R/else/f", auto: "outside", ask: "outside" },
+  {
+    name: "bash-unsandboxed-aftermath",
+    thread: "root",
+    tool: "Bash",
+    blockedPath: ".aftermath/x",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  { name: "bash-no-blocked", thread: "root", tool: "Bash", auto: "allow", ask: "ask-mode" },
+  {
+    name: "nonowner-write-temp",
+    thread: "root",
+    forceAsk: true,
+    configRoots: ["R/proj"],
+    tool: "Write",
+    target: "R/tmpx/f",
+    auto: "deny",
+    ask: "deny",
+  },
+  { name: "nonowner-write-remembered", thread: "root", forceAsk: true, tool: "Write", target: "R/rem/f", auto: "deny", ask: "deny" },
+  {
+    name: "nonowner-read-blocked",
+    thread: "root",
+    forceAsk: true,
+    tool: "Read",
+    blockedPath: "R/else/f",
+    auto: "outside-x",
+    ask: "outside-x",
+  },
+  {
+    name: "device-install-sandboxed",
+    thread: "root",
+    sandboxed: true,
+    tool: DEVICE_INSTALL_TOOL,
+    auto: "device-install",
+    ask: "device-install",
+  },
+];
+
+const cwdOf = (thread: Thread): string => (thread === "root" ? p("proj") : p("proj/.aftermath/worktrees/a"));
+
+const inputOf = (row: Row): DecideInput => {
+  const cwd = cwdOf(row.thread);
+  const aftermath = p("proj/.aftermath");
+  const target = row.target === undefined || row.target === null ? undefined : abs(row.target);
+  return {
+    mode: "auto",
+    toolName: row.tool,
+    input: target === undefined ? (row.tool === "Bash" ? { command: "true" } : {}) : { file_path: target },
+    cwd,
+    excluded: row.thread === "root" ? [aftermath] : [],
+    deniedDirs: [aftermath],
+    alwaysAllowed: [],
+    blockedPath: row.blockedPath === undefined ? undefined : abs(row.blockedPath),
+    sandboxed: row.sandboxed === true,
+    forceAsk: row.forceAsk === true,
+    configRoots: row.configRoots?.map(abs),
+    writableRoots: row.writable?.map(abs) ?? [p("tmpx"), p("extra")],
+    rememberedFolders: row.remembered?.map(abs) ?? [p("rem")],
+    projectRoot: row.thread === "wt" ? p("proj") : undefined,
+  };
+};
+
+/** The path an ask shows: the asked path, physical, relative to the thread's cwd when relative. */
+const askedPath = (row: Row): string => {
+  const raw = row.blockedPath ?? row.target;
+  if (raw === undefined || raw === null) return "(unknown path)";
+  const a = abs(raw);
+  return physicalPath(a.startsWith("/") ? a : join(cwdOf(row.thread), a));
+};
+
+const expected = (row: Row, e: Expect): Decision => {
+  switch (e) {
+    case "allow":
+      return { kind: "allow" };
+    case "deny":
+      return { kind: "deny" };
+    case "ask-mode":
+      return { kind: "ask", reason: "ask-mode", allowAlways: true };
+    case "ask-mode-x":
+      return { kind: "ask", reason: "ask-mode", allowAlways: false };
+    case "outside":
+      return { kind: "ask", reason: "outside-cwd", path: askedPath(row), allowAlways: "folder" };
+    case "outside-x":
+      return { kind: "ask", reason: "outside-cwd", path: askedPath(row), allowAlways: false };
+    case "device-install":
+      return { kind: "ask", reason: "device-install", path: "(unknown path)", allowAlways: false };
+  }
+};
+
+describe("decide: path classes", () => {
+  const modes: ReadonlyArray<readonly [PermissionMode, "auto" | "ask"]> = [
+    ["auto", "auto"],
+    ["ask", "ask"],
+  ];
+  for (const [mode, key] of modes) {
+    test.each(rows.map((row) => [row.name, row] as const))(`${mode}: %s`, (_name, row) => {
+      expect(decide({ ...inputOf(row), mode })).toEqual(expected(row, row[key]));
+    });
+  }
+});

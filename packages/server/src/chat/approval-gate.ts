@@ -34,9 +34,20 @@ export type Decision =
   | { readonly kind: "deny" }
   /** `allowAlways` false only on a non-owner's turn (fix round 3): its answers are never remembered. */
   | { readonly kind: "ask"; readonly reason: "ask-mode"; readonly allowAlways: boolean }
+  /**
+   * Auto-mode approvals: `"folder"` offers "Always allow this folder" (an owner's turn asking for a
+   * path outside every allowed root); `false` for `.aftermath/`, other cards' worktrees, an unknown
+   * path, and every non-owner ask.
+   */
   | {
       readonly kind: "ask";
-      readonly reason: "outside-cwd" | "device-install";
+      readonly reason: "outside-cwd";
+      readonly path: string;
+      readonly allowAlways: false | "folder";
+    }
+  | {
+      readonly kind: "ask";
+      readonly reason: "device-install";
       readonly path: string;
       readonly allowAlways: false;
     };
@@ -70,8 +81,22 @@ export interface DecideInput {
    * Device final wave I3: folders a `forceAsk` turn may never write into, as its Bash sandbox
    * denies them: the project's `.aftermath/` (card worktrees, suite output). A target inside the
    * turn's own cwd stays allowed when the cwd itself lies inside one (a card thread's worktree).
+   * Auto-mode approvals: read on the owner's turns too, as the `guarded` path class (always asks,
+   * never rememberable), with the same own-cwd rule.
    */
   readonly deniedDirs?: ReadonlyArray<string> | undefined;
+  /**
+   * Auto-mode approvals: the OS temp dirs and the sandbox's `extraWritePaths`. An owner's write
+   * there goes through in Auto; in Ask it asks with "Always allow this folder". Absent: none.
+   */
+  readonly writableRoots?: ReadonlyArray<string> | undefined;
+  /** Auto-mode approvals: the project's remembered folders, treated as inside the cwd. Absent: none. */
+  readonly rememberedFolders?: ReadonlyArray<string> | undefined;
+  /**
+   * Auto-mode approvals: the project's root, for a card thread (its cwd is a worktree). A path in it
+   * is never `writable` (an e2e repo lives under the temp dir); only a remembered folder covers it.
+   */
+  readonly projectRoot?: string | undefined;
   /**
    * Remote final wave I4: the names of Aftermath's own MCP servers on a `forceAsk` turn (its
    * in-process tool servers and its per-turn servers). Any other `mcp__*` tool (a user's, a
@@ -171,8 +196,95 @@ const outsidePath = (
 };
 
 /**
- * Rule 1 alone: a write tool whose target resolves outside `cwd` or inside one of `excluded`
- * (symlinks resolved). The same rule as `decide`, so the scripted agent agrees with the gate.
+ * Auto-mode approvals: where an owner's turn asks to read, write or run, most → least restrictive.
+ * - `unknown`: no path, or it cannot be resolved. Asks, never rememberable.
+ * - `guarded`: inside `.aftermath/` (another card's worktree, board state). Asks, never rememberable.
+ * - `outside` / `project` (the main checkout, for a card thread): asks with "Always allow this folder".
+ * - `writable`: the temp dirs and `extraWritePaths`: through in Auto, asks (rememberable) in Ask.
+ * - `remembered` / `inside`: through to the mode rules.
+ */
+export type PathClass = "unknown" | "guarded" | "outside" | "project" | "writable" | "remembered" | "inside";
+
+const CLASS_ORDER: ReadonlyArray<PathClass> = ["unknown", "guarded", "outside", "project", "writable", "remembered", "inside"];
+
+/** What `classifyTarget` measures a path against; every list holds directories. */
+export interface PathScope {
+  readonly cwd: string;
+  /** `DecideInput.excluded`. */
+  readonly excluded: ReadonlyArray<string>;
+  /** `DecideInput.deniedDirs`. */
+  readonly deniedDirs: ReadonlyArray<string>;
+  /** `DecideInput.writableRoots`. */
+  readonly writableRoots: ReadonlyArray<string>;
+  /** `DecideInput.rememberedFolders`. */
+  readonly rememberedFolders: ReadonlyArray<string>;
+  /** `DecideInput.projectRoot`. */
+  readonly projectRoot?: string;
+}
+
+/** A directory's physical path, or its spelled one when it cannot be resolved (not made yet). */
+const realOrSpelled = (dir: string): string => {
+  try {
+    return physicalPath(dir);
+  } catch {
+    return dir;
+  }
+};
+
+/**
+ * The class of `target` (a path, relative to `scope.cwd` when relative) and the physical path to
+ * show. Both spellings (kernel and lexical, `targetCandidates`) are classified and the most
+ * restrictive wins. Per spelling, the first match of: guarded (inside an `excluded` or `deniedDirs`
+ * dir, case-folded, unless the cwd itself lies in that dir and the spelling in the cwd:
+ * `writesDeniedDir`'s own-cwd rule), inside the cwd, remembered, project, writable, outside.
+ * Never throws: a path that cannot be resolved is `unknown`.
+ */
+export const classifyTarget = (scope: PathScope, target: unknown): { readonly cls: PathClass; readonly path: string } => {
+  if (typeof target !== "string" || target === "") return { cls: "unknown", path: UNKNOWN_PATH };
+  try {
+    const realCwd = physicalPath(scope.cwd);
+    const guarded = [...scope.excluded, ...scope.deniedDirs].map(realOrSpelled);
+    const remembered = scope.rememberedFolders.map(realOrSpelled);
+    const writable = scope.writableRoots.map(realOrSpelled);
+    const project = scope.projectRoot === undefined ? undefined : realOrSpelled(scope.projectRoot);
+    const classOf = (real: string): PathClass => {
+      const isGuarded = guarded.some(
+        (dir) => isInsideExcluded(dir, real) && !(isInsideExcluded(dir, realCwd) && isInsideExcluded(realCwd, real)),
+      );
+      if (isGuarded) return "guarded";
+      if (isInsideDir(realCwd, real)) return "inside";
+      if (remembered.some((dir) => isInsideDir(dir, real))) return "remembered";
+      // Case-folded, as a guard: over-matching the project only asks more.
+      if (project !== undefined && isInsideExcluded(project, real)) return "project";
+      if (writable.some((dir) => isInsideDir(dir, real))) return "writable";
+      return "outside";
+    };
+    let best: { readonly cls: PathClass; readonly path: string } | undefined;
+    for (const real of targetCandidates(scope.cwd, target)) {
+      const cls = classOf(real);
+      if (best === undefined || CLASS_ORDER.indexOf(cls) < CLASS_ORDER.indexOf(best.cls)) best = { cls, path: real };
+    }
+    return best ?? { cls: "unknown", path: target };
+  } catch {
+    // Anything we cannot resolve is unknown: the owner decides.
+    return { cls: "unknown", path: target };
+  }
+};
+
+/** The scope a `DecideInput` names (absent lists are empty). */
+const scopeOf = (d: DecideInput): PathScope => ({
+  cwd: d.cwd,
+  excluded: d.excluded,
+  deniedDirs: d.deniedDirs ?? [],
+  writableRoots: d.writableRoots ?? [],
+  rememberedFolders: d.rememberedFolders ?? [],
+  ...(d.projectRoot === undefined ? {} : { projectRoot: d.projectRoot }),
+});
+
+/**
+ * The adapters' PreToolUse hook rule: a write tool whose target is not `inside`, `remembered` or
+ * `writable` (`classifyTarget`, symlinks resolved), so the hook routes it to the gate. The same
+ * classifier as `decide`, so the scripted agent agrees with the gate. `scope` defaults to empty lists.
  */
 export const isOutsideCwd = (
   cwd: string,
@@ -180,13 +292,52 @@ export const isOutsideCwd = (
   input: unknown,
   excluded: ReadonlyArray<string> = [],
   sandboxed = false,
+  scope: Partial<Omit<PathScope, "cwd" | "excluded">> = {},
 ): boolean => {
   // Task 5b fix round 2: forces the CLI's `canUseTool` (the gate) for a sandboxed install, past any allow rule.
   if (sandboxed && toolName === DEVICE_INSTALL_TOOL) return true;
+  if (!WRITE_TOOLS.includes(toolName)) return false;
   try {
-    return Option.isSome(outsidePath(cwd, toolName, input, undefined, excluded));
+    const { cls } = classifyTarget(
+      {
+        cwd,
+        excluded,
+        deniedDirs: scope.deniedDirs ?? [],
+        writableRoots: scope.writableRoots ?? [],
+        rememberedFolders: scope.rememberedFolders ?? [],
+        ...(scope.projectRoot === undefined ? {} : { projectRoot: scope.projectRoot }),
+      },
+      writeTarget(input),
+    );
+    return cls !== "inside" && cls !== "remembered" && cls !== "writable";
   } catch {
     return true;
+  }
+};
+
+/**
+ * Auto-mode approvals, rule 3 on an owner's turn: the ask a path calls for, or undefined to go on
+ * to the mode rules. Reads go through in Auto; a sandboxed Bash in Auto too (its sandbox limits
+ * what it writes); anything else with a path is classified (`classifyTarget`).
+ */
+const ownerPathAsk = (d: DecideInput): Decision | undefined => {
+  const auto = d.mode === "auto";
+  if (d.blockedPath !== undefined && READ_ONLY_TOOLS.includes(d.toolName) && auto) return undefined;
+  if (d.blockedPath !== undefined && d.toolName === "Bash" && d.sandboxed === true && auto) return undefined;
+  if (d.blockedPath === undefined && !WRITE_TOOLS.includes(d.toolName)) return undefined;
+  const { cls, path } = classifyTarget(scopeOf(d), d.blockedPath ?? writeTarget(d.input));
+  switch (cls) {
+    case "unknown":
+    case "guarded":
+      return { kind: "ask", reason: "outside-cwd", path, allowAlways: false };
+    case "project":
+    case "outside":
+      return { kind: "ask", reason: "outside-cwd", path, allowAlways: "folder" };
+    case "writable":
+      return auto ? undefined : { kind: "ask", reason: "outside-cwd", path, allowAlways: "folder" };
+    case "remembered":
+    case "inside":
+      return undefined;
   }
 };
 
@@ -334,11 +485,17 @@ export const decide = (d: DecideInput): Decision => {
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
     return { kind: "ask", reason: "device-install", path: installPath(d.input), allowAlways: false };
   }
-  // A non-owner's turn: the deny rules first. The owner's turns (`forceAsk` false) still ask as before.
-  if (d.forceAsk === true && forceAskDenies(d)) return { kind: "deny" };
-  const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
-  if (Option.isSome(outside)) {
-    return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
+  if (d.forceAsk === true) {
+    // A non-owner's turn: the deny rules first, then today's outside-cwd rule, unchanged (none of
+    // the owner's path classes apply: auto-mode approvals, decision 1).
+    if (forceAskDenies(d)) return { kind: "deny" };
+    const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
+    if (Option.isSome(outside)) {
+      return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
+    }
+  } else {
+    const ask = ownerPathAsk(d);
+    if (ask !== undefined) return ask;
   }
   if (d.forceAsk === true && !READ_ONLY_TOOLS.includes(d.toolName)) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   if (d.mode === "auto") return { kind: "allow" };
@@ -461,7 +618,8 @@ export const approvalGateLayer = Layer.effect(
               threadId,
               turnId,
               toolName: ask.toolName,
-              allowAlways: decision.allowAlways,
+              // "Always allow this tool" only: a `"folder"` ask never adds its tool to the always-list.
+              allowAlways: decision.allowAlways === true,
               // Round 4 (R3-1): keyed on the tool, not the reason: an unsandboxed ask-mode install
               // asks with reason `ask-mode` and is still the owner's alone. Final wave I1: and every
               // ask of a turn that is not a remote non-owner's.
@@ -545,8 +703,9 @@ export const approvalGateLayer = Layer.effect(
             // (R3-1): so is a remote non-owner's: only this Mac or the owner's own Mac may make a
             // tool skip asking on this thread from now on.
             const remember = decision === "approve-always" && request.allowAlways && (actor === undefined || actorIsOwner === true);
+            // `approve-folder` remembers nothing yet (the project's folders land with Task 4): a single approve.
             const recorded: ApprovalResolution =
-              decision === "approve-always" && !remember ? "approve" : decision;
+              (decision === "approve-always" && !remember) || decision === "approve-folder" ? "approve" : decision;
             // Every write happens before the approval takes effect: if one fails, the
             // request stays pending and can be answered again (addAlwaysAllowed is idempotent).
             if (remember) {

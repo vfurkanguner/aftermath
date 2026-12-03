@@ -27,6 +27,13 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_list_cards`,
 ];
 
+/**
+ * What an approval asks the owner to allow (auto-mode approvals): `Bash` runs a command, a
+ * `READ_ONLY_TOOLS` tool reads, anything else writes. The approval card's copy reads it.
+ */
+export const approvalAccess = (toolName: string): "read" | "write" | "run" =>
+  toolName === "Bash" ? "run" : READ_ONLY_TOOLS.includes(toolName) ? "read" : "write";
+
 export interface TurnAttachment {
   readonly id: string;
   readonly name: string;
