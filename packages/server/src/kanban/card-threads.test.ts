@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Scope } from "effect";
+import { Effect, type Scope, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import type { ChatServiceShape } from "../chat/chat-service.js";
@@ -65,6 +65,7 @@ const withSync = <A>(
     sync: ReturnType<typeof makeCardThreadSync>,
     fakes: Fakes,
     settle: Effect.Effect<void>,
+    withProject: <X, E, R>(projectId: string, effect: Effect.Effect<X, E, R>) => Effect.Effect<X, E, R>,
   ) => Effect.Effect<A, unknown, SqlClient.SqlClient>,
 ): Promise<A> => {
   const dir = mkdtempSync(join(tmpdir(), "card-threads-"));
@@ -89,7 +90,10 @@ const withSync = <A>(
         fakes.workspaceChanges += 1;
       }),
     } as unknown as ThreadHub["Service"];
+    const lock = yield* Semaphore.make(1);
+    const withProject = <X, E, R>(_projectId: string, effect: Effect.Effect<X, E, R>) => Semaphore.withPermit(lock, effect);
     const sync = makeCardThreadSync({
+      withProject,
       chat,
       hub,
       db,
@@ -101,7 +105,7 @@ const withSync = <A>(
     });
     // Cleanups are forked: give them a few turns of the scheduler.
     const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    return yield* body(sync, fakes, settle);
+    return yield* body(sync, fakes, settle, withProject);
   });
   return Effect.runPromise(program.pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie));
 };
@@ -216,7 +220,7 @@ test("sync-without-changes-is-quiet", () =>
   ));
 
 test("hide-card-hides-and-cleans-every-thread", () =>
-  withSync((sync, fakes, settle) =>
+  withSync((sync, fakes, settle, withProject) =>
     Effect.gen(function* () {
       yield* thread("chat");
       yield* thread("c1", { parent: "chat" });
@@ -225,7 +229,16 @@ test("hide-card-hides-and-cleans-every-thread", () =>
       yield* reviewRun("run1", "k1", "r1");
       fakes.busy.add("c1");
       const before = yield* updatedOf("chat");
-      yield* sync.hideCard("k1");
+      // As `board-service.remove`: under the project lock, hidden before the row goes.
+      yield* withProject(
+        "p",
+        Effect.gen(function* () {
+          yield* sync.hideCard("k1");
+          expect(yield* hiddenOf("c1")).toBe(true);
+          expect(yield* hiddenOf("r1")).toBe(true);
+          yield* sqlRun(`DELETE FROM cards WHERE id = 'k1'`);
+        }),
+      );
       yield* settle;
       expect(yield* hiddenOf("c1")).toBe(true);
       expect(fakes.interrupted).toEqual(["c1"]);
@@ -238,9 +251,69 @@ test("hide-card-hides-and-cleans-every-thread", () =>
 test("cleanup-of-an-idle-thread-only-sweeps", () =>
   withSync((sync, fakes, settle) =>
     Effect.gen(function* () {
-      yield* sync.cleanup("t-idle");
+      // Its card is gone (deleted): the cleanup goes ahead.
+      yield* sync.cleanup("k-gone", "t-idle");
       yield* settle;
       expect(fakes.interrupted).toEqual([]);
       expect(fakes.swept).toEqual(["t-idle"]);
+    }),
+  ));
+
+test("done-card-cleans-owner-card-thread", () =>
+  withSync((sync, fakes, settle) =>
+    Effect.gen(function* () {
+      // An owner's card: its thread has no parent and was hidden from its creation, so reaching
+      // Done changes no visibility; its agent still stops.
+      yield* thread("owned", { hidden: true });
+      yield* thread("r-owned", { hidden: true });
+      yield* card("k0", "done", "owned", null);
+      yield* reviewRun("run0", "k0", "r-owned");
+      fakes.busy.add("owned");
+      yield* sync.sync("p");
+      yield* settle;
+      expect(fakes.swept).toEqual([]);
+      yield* sync.doneCard("k0");
+      yield* settle;
+      expect(fakes.interrupted).toEqual(["owned"]);
+      expect([...fakes.swept].sort()).toEqual(["owned", "r-owned"]);
+    }),
+  ));
+
+test("cleanup-skips-a-card-that-left-done", () =>
+  withSync((sync, fakes, settle) =>
+    Effect.gen(function* () {
+      yield* thread("chat");
+      yield* thread("c1", { parent: "chat" });
+      // Back in In progress, a new run on its thread: the late cleanup must not touch it.
+      yield* card("k1", "in_progress", "c1", "chat");
+      fakes.busy.add("c1");
+      yield* sync.cleanup("k1", "c1");
+      yield* sync.doneCard("k1");
+      yield* settle;
+      expect(fakes.interrupted).toEqual([]);
+      expect(fakes.swept).toEqual([]);
+    }),
+  ));
+
+test("delete-cleanup-waits-for-the-delete", () =>
+  withSync((sync, fakes, settle, withProject) =>
+    Effect.gen(function* () {
+      yield* thread("chat");
+      yield* thread("c1", { parent: "chat" });
+      yield* card("k1", "review", "c1", "chat");
+      fakes.busy.add("c1");
+      // As `board-service.remove`: hide under the project lock, then the row goes.
+      yield* withProject(
+        "p",
+        Effect.gen(function* () {
+          yield* sync.hideCard("k1");
+          yield* settle;
+          expect(fakes.swept).toEqual([]);
+          yield* sqlRun(`DELETE FROM cards WHERE id = 'k1'`);
+        }),
+      );
+      yield* settle;
+      expect(fakes.interrupted).toEqual(["c1"]);
+      expect(fakes.swept).toEqual(["c1"]);
     }),
   ));

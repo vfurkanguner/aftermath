@@ -1,7 +1,8 @@
-import { Cause, type Context, Effect, type Scope } from "effect";
+import { Cause, type Context, Effect, Option, type Scope } from "effect";
 import type { SqlClient } from "effect/sql";
 import type { ChatServiceShape } from "../chat/chat-service.js";
 import type { ThreadHub } from "../chat/hub.js";
+import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import { desiredHidden, parentFor, visibilityChanges } from "../db/thread-tree.js";
@@ -10,8 +11,10 @@ import * as Threads from "../db/threads.js";
 /*
  * Card sub-chats: keeps card threads and review threads in the thread tree. A card thread hangs
  * under the chat that made its card and leaves the sidebar in Done; review threads never show.
- * Only a hide caused by Done or by a card delete stops the thread's turn and sweeps its processes;
- * a hide for a missing parent (an owner's card, a deleted parent chat) never stops a run.
+ * Only a card reaching Done or being deleted stops its threads' turns and sweeps their processes,
+ * whatever their visibility (an owner's card's thread is hidden from its creation, yet its agent
+ * still stops at Done). A hide for a missing parent (an owner's card, a deleted parent chat)
+ * never stops a run.
  */
 
 /** `engine.ts`'s `ALL_PROJECTS` (a signal for every board); not imported, to keep the modules acyclic. */
@@ -28,8 +31,14 @@ export interface CardThreadSync {
   readonly sync: (projectId: string) => Effect.Effect<void>;
   /** A deleted card: hides its thread and review threads, and cleans each of them up. */
   readonly hideCard: (cardId: string) => Effect.Effect<void>;
-  /** Forked in the engine's scope: interrupts a live turn on the thread, then sweeps its processes. */
-  readonly cleanup: (threadId: string) => Effect.Effect<void>;
+  /** A card that just reached Done: cleans up its thread and review threads, whatever their visibility. */
+  readonly doneCard: (cardId: string) => Effect.Effect<void>;
+  /**
+   * Forked in the engine's scope, never awaited: under the card's project lock, re-checks that the
+   * card is still in Done or gone (else nothing: it left Done meanwhile, maybe for a new run), then
+   * interrupts a live turn on the thread; then sweeps the thread's processes.
+   */
+  readonly cleanup: (cardId: string, threadId: string) => Effect.Effect<void>;
 }
 
 export const makeCardThreadSync = (deps: {
@@ -38,9 +47,13 @@ export const makeCardThreadSync = (deps: {
   readonly db: Context.Context<SqlClient.SqlClient>;
   readonly sweep: (threadId: string) => Promise<number>;
   readonly scope: Scope.Scope;
+  /** The engine's project lock (every card mutation of that project). */
+  readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }): CardThreadSync => {
-  const { chat, hub, db, sweep, scope } = deps;
+  const { chat, hub, db, sweep, scope, withProject } = deps;
   const withDb = Effect.provideContext(db);
+  /** Threads with a cleanup under way: a second request for one is dropped. */
+  const cleaning = new Set<string>();
 
   const parentForCard: CardThreadSync["parentForCard"] = (card) =>
     Effect.gen(function* () {
@@ -49,20 +62,45 @@ export const makeCardThreadSync = (deps: {
       return { parentThreadId, hidden: desiredHidden({ kind: "card", column: card.column, parentThreadId }) };
     }).pipe(withDb);
 
-  const cleanup: CardThreadSync["cleanup"] = (threadId) =>
+  /**
+   * True when the card is still in Done or gone; then, under the same lock, a live turn is
+   * interrupted (a run can only start on the thread under that lock, so none slips in between).
+   */
+  const interruptIfDone = (cardId: string, threadId: string) =>
     Effect.gen(function* () {
-      if (hub.status(threadId) !== "idle") {
-        const interrupted = yield* chat.interruptTurn(threadId);
-        yield* log(`card thread ${threadId} hidden: turn interrupt ${interrupted ? "sent" : "not needed"}`);
-      }
-      yield* Effect.promise(() => sweep(threadId));
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card thread ${threadId} cleanup failed`),
-      ),
-      Effect.forkIn(scope),
-      Effect.asVoid,
-    );
+      const first = yield* Cards.get(cardId);
+      const check = Effect.gen(function* () {
+        const card = yield* Cards.get(cardId);
+        if (Option.isSome(card) && card.value.column !== "done") return false;
+        if (hub.status(threadId) !== "idle") {
+          const interrupted = yield* chat.interruptTurn(threadId);
+          yield* log(`card ${cardId} thread ${threadId} cleanup: turn interrupt ${interrupted ? "sent" : "not needed"}`);
+        }
+        return true;
+      });
+      // A card being deleted holds its lock until its row is gone: the check waits for that.
+      return Option.isNone(first) ? yield* check : yield* withProject(first.value.projectId, check);
+    }).pipe(withDb);
+
+  const cleanup: CardThreadSync["cleanup"] = (cardId, threadId) =>
+    Effect.suspend(() => {
+      if (cleaning.has(threadId)) return Effect.void;
+      cleaning.add(threadId);
+      return Effect.gen(function* () {
+        if (!(yield* interruptIfDone(cardId, threadId))) {
+          yield* log(`card ${cardId} thread ${threadId} cleanup skipped: the card left Done`);
+          return;
+        }
+        yield* Effect.promise(() => sweep(threadId));
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card thread ${threadId} cleanup failed`),
+        ),
+        Effect.ensuring(Effect.sync(() => cleaning.delete(threadId))),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+    });
 
   /** Bumps each changed row's parent (a sub-chat leaving or joining is activity under it). */
   const touchParents = (rows: ReadonlyArray<{ readonly id: string }>) =>
@@ -79,21 +117,28 @@ export const makeCardThreadSync = (deps: {
       if (changed.length > 0) {
         yield* log(`card threads of project ${projectId}: ${hidden.length} hidden, ${shown.length} shown`);
       }
-      return { changed: changed.length > 0, toClean };
+      const cardOf = new Map(states.map((s) => [s.threadId, s.cardId] as const));
+      return {
+        changed: changed.length > 0,
+        toClean: toClean.flatMap((threadId) => {
+          const cardId = cardOf.get(threadId);
+          return cardId === undefined ? [] : [{ cardId, threadId }];
+        }),
+      };
     });
 
   const sync: CardThreadSync["sync"] = (projectId) =>
     Effect.gen(function* () {
       const projectIds = projectId === ALL_PROJECTS ? (yield* Projects.list()).map((p) => p.id) : [projectId];
       let changed = false;
-      const toClean: string[] = [];
+      const toClean: { readonly cardId: string; readonly threadId: string }[] = [];
       for (const id of projectIds) {
         const result = yield* syncProject(id);
         changed = changed || result.changed;
         toClean.push(...result.toClean);
       }
       if (changed) yield* hub.workspaceChanged;
-      yield* Effect.forEach(toClean, cleanup, { discard: true });
+      yield* Effect.forEach(toClean, (t) => cleanup(t.cardId, t.threadId), { discard: true });
     }).pipe(withDb);
 
   const hideCard: CardThreadSync["hideCard"] = (cardId) =>
@@ -105,8 +150,14 @@ export const makeCardThreadSync = (deps: {
         yield* log(`card ${cardId} deleted: ${hidden.length} thread(s) hidden`);
         yield* hub.workspaceChanged;
       }
-      yield* Effect.forEach(ids, cleanup, { discard: true });
+      yield* Effect.forEach(ids, (threadId) => cleanup(cardId, threadId), { discard: true });
     }).pipe(withDb);
 
-  return { parentForCard, sync, hideCard, cleanup };
+  const doneCard: CardThreadSync["doneCard"] = (cardId) =>
+    Effect.gen(function* () {
+      const ids = yield* Threads.cardThreadIds(cardId);
+      yield* Effect.forEach(ids, (threadId) => cleanup(cardId, threadId), { discard: true });
+    }).pipe(withDb);
+
+  return { parentForCard, sync, hideCard, doneCard, cleanup };
 };

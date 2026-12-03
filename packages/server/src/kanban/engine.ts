@@ -633,8 +633,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const starts = yield* FiberSet.make();
     const signals = yield* PubSub.unbounded<string>();
     yield* Effect.addFinalizer(() => PubSub.shutdown(signals));
-    /** Card sub-chats: parents for new card and review threads, and their sidebar visibility. */
-    const cardThreads = makeCardThreadSync({ chat, hub, db, sweep: (threadId) => sweepThread(threadId), scope });
 
     const lockOf = (locks: Map<string, Semaphore.Semaphore>, key: string) => {
       let lock = locks.get(key);
@@ -648,6 +646,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Semaphore.withPermit(lockOf(projectLocks, projectId), effect);
     const withGit = <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) =>
       Semaphore.withPermit(lockOf(gitLocks, projectId), effect);
+    /** Card sub-chats: parents for new card and review threads, and their sidebar visibility. */
+    const cardThreads = makeCardThreadSync({ chat, hub, db, sweep: (threadId) => sweepThread(threadId), scope, withProject });
 
     const threadIdle = (threadId: string | null) => threadId === null || hub.status(threadId) === "idle";
     /**
@@ -1293,11 +1293,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const decided: { step: PipelineStep | null } = { step: null };
+        const decided: { step: PipelineStep | null; done: boolean } = { step: null, done: false };
         const stored = yield* sql
           .withTransaction(
             Effect.gen(function* () {
               decided.step = null;
+              decided.done = false;
               const endedAt = now();
               const error = outcome.kind === "passed" ? null : outcome.kind === "failed" ? TESTS_FAILED_COPY : outcome.message;
               const ok = yield* CardRuns.setState(run.id, "running", outcome.kind === "passed" ? "completed" : "failed", {
@@ -1314,6 +1315,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (card !== null) {
                 if (outcome.kind === "passed") {
                   yield* placeCard(card, "done", 0);
+                  decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
                 } else if (outcome.kind === "failed") {
                   yield* placeCard(card, "in_progress", 0);
@@ -1346,6 +1348,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           )
           .pipe(Effect.orDie);
         if (decided.step !== null) onStep(decided.step);
+        // Card sub-chats: its agents end with the work (forked; re-checked under the lock).
+        if (decided.done) yield* cardThreads.doneCard(run.cardId);
         // Final review A-M2: a report this run will never store (the run had already ended, or the
         // outcome is an error) leaves no folder behind.
         if (!stored && reportsRoot !== null) yield* deleteKeptReports(reportsRoot, [run.id]);
@@ -2169,6 +2173,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         if (actor !== undefined && movedFrom !== undefined && movedFrom !== toColumn) {
           yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.movedLine(toColumn), actor), actor).pipe(withDb);
+        }
+        // Card sub-chats: a card moved into Done ends its threads' turns and processes (forked;
+        // re-checked under the lock, so a card that left Done meanwhile is left alone).
+        if (toColumn === "done" && movedFrom !== undefined && movedFrom !== "done") {
+          yield* cardThreads.doneCard(cardId);
         }
         yield* changed(first.projectId);
         if (agent !== undefined && outcome.start !== null) {
