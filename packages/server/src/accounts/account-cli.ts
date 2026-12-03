@@ -102,6 +102,8 @@ export const authCommand = (
 
 /** `auth status`'s JSON output (the CLI's default today, asked for explicitly). */
 const JSON_FLAG = "--json";
+/** How long after `auth status` exits its stdout may still take to close. */
+const STDOUT_GRACE_MS = 1_000;
 /** `auth status` prints a small JSON object; more than this is not it and is not parsed. */
 const AUTH_STATUS_MAX_BYTES = 64 * 1024;
 
@@ -170,11 +172,23 @@ export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
         if (outBytes <= AUTH_STATUS_MAX_BYTES) out.push(chunk);
       });
       child.once("error", () => done({ ok: false, identity: null }));
-      child.once("close", (code) => {
-        if (pid !== undefined) agentChildHooks.onChildExited(pid);
+      const finish = (code: number | null): void => {
         const ok = code === EXIT_OK;
         const identity = ok && outBytes <= AUTH_STATUS_MAX_BYTES ? parseAuthIdentity(Buffer.concat(out).toString("utf8")) : null;
         done({ ok, identity });
+      };
+      // `close` waits for stdout to end, which a descendant still holding the pipe could delay
+      // forever: past a short grace after `exit`, settle with what was read and let the pipe go.
+      child.once("exit", (code) => {
+        if (pid !== undefined) agentChildHooks.onChildExited(pid);
+        const grace = setTimeout(() => {
+          child.stdout?.destroy();
+          finish(code);
+        }, STDOUT_GRACE_MS);
+        child.once("close", () => {
+          clearTimeout(grace);
+          finish(code);
+        });
       });
     } catch {
       done({ ok: false, identity: null });

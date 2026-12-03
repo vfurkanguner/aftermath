@@ -87,7 +87,7 @@ export interface AccountServiceShape {
   readonly remove: (id: string) => Effect.Effect<void, AccountNotFound | AccountInvalid>;
   readonly relink: (id: string, entry: SharedSetupEntry) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
   /** Runs the agent's `auth status` (exit code only); under a test switch only the stand-in runs. */
-  readonly checkLogin: (id: string) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
+  readonly checkLogin: (id: string, identityOnly?: boolean) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
   /** No write and no `changes` frame when nothing changes (a turn may report `ok` each time). */
   readonly markStatus: (id: string, status: AccountStatus, credentialWarning?: boolean) => Effect.Effect<void>;
   /** The live list on subscribe, then after every write. */
@@ -554,7 +554,7 @@ export const accountServiceLayer = (
       const markStatus: AccountServiceShape["markStatus"] = (id, status, credentialWarning) =>
         writeStatus(id, status, credentialWarning);
 
-      const checkLogin: AccountServiceShape["checkLogin"] = (id) =>
+      const checkLogin: AccountServiceShape["checkLogin"] = (id, identityOnly = false) =>
         Effect.gen(function* () {
           const row = yield* liveRowOf(id);
           const account = { id: row.id, kind: row.kind, configDir: row.configDir };
@@ -565,11 +565,13 @@ export const accountServiceLayer = (
           }
           // Outside the write lock: the check may take up to its timeout.
           const { ok, identity } = yield* Effect.promise(() => runAuthStatus(command));
+          // A background read that failed changes nothing: the status stays the last real check's.
+          if (identityOnly && !ok) return yield* get(id);
           const known = identities.get(id) ?? null;
           if (identity === null) identities.delete(id);
           else identities.set(id, identity);
           const before = rows.get(id);
-          yield* writeStatus(id, ok ? "ok" : "needs-login", undefined);
+          if (!identityOnly) yield* writeStatus(id, ok ? "ok" : "needs-login", undefined);
           // `writeStatus` publishes only a status change; a new identity alone needs its own frame.
           if (rows.get(id) === before && JSON.stringify(known) !== JSON.stringify(identity)) {
             yield* PubSub.publish(hub, liveList());
@@ -590,6 +592,8 @@ export const accountServiceLayer = (
 
       const terminalCommand: AccountServiceShape["terminalCommand"] = (id, action) =>
         Effect.map(liveRowOf(id), (row) => {
+          // A login or logout terminal may change who it is: the shown identity waits for a check.
+          if (identities.delete(row.id)) Effect.runFork(Effect.suspend(() => PubSub.publish(hub, liveList())));
           const account = { id: row.id, kind: row.kind, configDir: row.configDir };
           return { account, command: authCommand(account, action, registry.get(row.kind).accountRecipe, config) };
         });

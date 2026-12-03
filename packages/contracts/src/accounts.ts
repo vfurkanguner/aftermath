@@ -201,9 +201,13 @@ export const AccountRpcs = RpcGroup.make(
     success: Account,
     error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
   }),
-  /** Runs the agent's `auth status` and keeps only its exit code. */
+  /**
+   * Runs the agent's `auth status`: its exit code sets the status, its JSON the identity.
+   * `identityOnly`: a background read (Settings opening) that fills in the identity but never
+   * changes the status, so a slow or flaky check cannot mark a working account as needing login.
+   */
   Rpc.make("CheckAccountLogin", {
-    payload: { accountId: Schema.String },
+    payload: { accountId: Schema.String, identityOnly: Schema.optionalKey(Schema.Boolean) },
     success: Account,
     error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
   }),

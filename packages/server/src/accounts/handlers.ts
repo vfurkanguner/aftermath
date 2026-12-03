@@ -22,7 +22,7 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
       RemoveAccount: ({ accountId }) => accounts.remove(accountId).pipe(dbBoundary("RemoveAccount")),
       RelinkAccountSetup: ({ accountId, entry }) =>
         accounts.relink(accountId, entry).pipe(dbBoundary("RelinkAccountSetup")),
-      CheckAccountLogin: ({ accountId }) => accounts.checkLogin(accountId).pipe(dbBoundary("CheckAccountLogin")),
+      CheckAccountLogin: ({ accountId, identityOnly }) => accounts.checkLogin(accountId, identityOnly === true).pipe(dbBoundary("CheckAccountLogin")),
       OpenAccountTerminal: ({ accountId, action, cols, rows }) =>
         Effect.gen(function* () {
           const { account, command } = yield* accounts.terminalCommand(accountId, action);

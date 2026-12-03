@@ -158,7 +158,8 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
   useEffect(() => {
     if (autoChecked.current || account.status !== "ok" || account.identity !== null) return;
     autoChecked.current = true;
-    void run("check", () => call((c) => c.CheckAccountLogin({ accountId: account.id })));
+    // Identity only: a failed background read never marks the account as needing a login.
+    void run("check", () => call((c) => c.CheckAccountLogin({ accountId: account.id, identityOnly: true })));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mounted row
   }, [account.status, account.identity, account.id]);
 

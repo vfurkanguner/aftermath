@@ -1443,7 +1443,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           return Effect.void;
         });
         yield* Effect.gen(function* () {
-          // Re-read under the hold: a turn that ended just before may have stored a new session.
+          // Re-read under the hold: a turn that ended just before may have stored a new session,
+          // and the target may have been removed meanwhile (AccountInvalid, nothing moved).
+          yield* accountFor(thread.agent, next);
           const current = yield* getThread(threadId);
           const sessionId = current.agentSessionId;
           if (sessionId !== null) {
