@@ -1,1 +1,6 @@
-{ "steps": [{ "type": "text", "text": "Fixed." }] }
+{
+  "steps": [
+    { "type": "text", "text": "Fixed." },
+    { "type": "barrier", "name": "review-fix-hold", "count": 99, "timeoutMs": 5000 }
+  ]
+}

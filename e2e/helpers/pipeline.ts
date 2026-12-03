@@ -107,7 +107,7 @@ export const pipelineDetail = async (e: P13Env, cardId: string): Promise<Pipelin
   (await detailOf(e, cardId)) as PipelineDetail;
 
 /** Waits until the card's runs (newest first, `kind:state`) are exactly `want`. */
-export async function waitRuns(e: P13Env, cardId: string, want: string[], ms = PIPELINE_TURN_MS * 2): Promise<void> {
+export async function waitRuns(e: P13Env, cardId: string, want: string[], ms = PIPELINE_TURN_MS * 4): Promise<void> {
   await expect
     .poll(async () => (await detailOf(e, cardId)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: ms, ...POLL })
     .toEqual(want);

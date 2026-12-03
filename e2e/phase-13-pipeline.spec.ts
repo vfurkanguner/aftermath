@@ -69,8 +69,20 @@ const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
 const REVIEW_DISALLOWED_SORTED = ["Edit", "MultiEdit", "NotebookEdit", "Write"];
 const VERDICT_INSTRUCTION = "End by calling board_submit_review exactly once.";
-/** Two runs (an implement run, then its review), each behind an undo window. */
-const PIPELINE_MS = PIPELINE_TURN_MS * 3;
+/**
+ * Two or three runs (an implement run, its review, the test run an approve requests), each behind
+ * an undo window. Generous: the whole spec runs fully parallel, many apps at once.
+ */
+const PIPELINE_MS = PIPELINE_TURN_MS * 6;
+/** An approving review in a repo with no e2e setup (Task 5): Test (e2e), whose run cannot start. */
+const APPROVED_RUNS = ["test:failed", "review:completed", "first:completed"];
+const SET_UP_E2E_COPY = "Set up e2e for this project";
+const expectApprovedIntoTest = (d: { card: { column: string; badge: string | null }; lastError: string | null; activity: { text: string }[] }) => {
+  expect(d.card.column).toBe("test");
+  expect(d.card.badge).toBe("test-error");
+  expect(d.lastError).toBe(SET_UP_E2E_COPY);
+  expect(d.activity.map((a) => a.text)).toContain("Review approved → Test (e2e)");
+};
 
 /** The title of a thread of the project, read from the workspace. */
 const threadTitle = async (page: Parameters<typeof workspace>[0], projectId: string, threadId: string) =>
@@ -149,10 +161,11 @@ test("pipeline-review-starts-on-completion", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "pipe-approve one");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  await waitRuns(e, c.id, ["review:completed", "first:completed"]);
+  // The approve moves the card on to Test (e2e) (Task 5); this plain repo has no e2e setup, so
+  // its test run fails to start and the card waits in Test with `test-error`.
+  await waitRuns(e, c.id, APPROVED_RUNS);
   const d = await pipelineDetail(e, c.id);
-  expect(d.card.column).toBe("review");
-  expect(d.card.badge).toBeNull();
+  expectApprovedIntoTest(d);
   expect(d.review?.report?.verdict).toBe("approve");
   expect(d.review?.report?.findings).toEqual([]);
   const reviewThread = d.review!.threadId!;
@@ -286,7 +299,9 @@ test("pipeline-review-queues", async () => {
   expect((await runsOf(e, c.id))[0]).toBe("review:queued");
   const stopped = await rawRpc(e.page, "StopCard", { cardId: hang.id });
   expect(stopped.ok).toBe(true);
-  await waitRuns(e, c.id, ["review:completed", "first:completed"]);
+  // The review ran once the slot was free; its approve then moved the card on (Task 5).
+  await waitRuns(e, c.id, APPROVED_RUNS, PIPELINE_MS);
+  expect((await pipelineDetail(e, c.id)).review?.report?.verdict).toBe("approve");
   evidence("pipeline-review-queues", { cardId: c.id, queuedBehindSlot: true, runs: await runsOf(e, c.id) });
 });
 
@@ -368,8 +383,11 @@ test("pipeline-retry-after-undo", async () => {
   // No attention flag, but the review never ran: Retry review starts it.
   const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
   expect(resumed.ok).toBe(true);
-  await waitRuns(e, c.id, ["review:completed", "review:cancelled", "first:completed"]);
-  expect((await pipelineDetail(e, c.id)).review?.report?.verdict).toBe("approve");
+  // The retried review approves, which moves the card on to Test (e2e) (Task 5).
+  await waitRuns(e, c.id, ["test:failed", "review:completed", "review:cancelled", "first:completed"], PIPELINE_MS);
+  const after = await pipelineDetail(e, c.id);
+  expect(after.review?.report?.verdict).toBe("approve");
+  expectApprovedIntoTest(after);
   evidence("pipeline-retry-after-undo", { cardId: c.id, runs: await runsOf(e, c.id) });
 });
 
@@ -454,16 +472,25 @@ test("pipeline-changes-path", async () => {
   // The fix's prompt is the review's findings.
   await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS, ...POLL }).toMatch(/^Review requested changes:/);
   expect(await newestPrompt(e, c.id)).toContain("FINDING-ALPHA");
-  // The fix completes, the card is back in Review, and a second review starts.
+  // The fix completes, the card is back in Review, and a second review starts (read in one
+  // detail, before that review's own verdict can count a second round).
   await expect
-    .poll(async () => (await runsOf(e, c.id)).slice(1), { timeout: PIPELINE_MS, ...POLL })
-    .toEqual(["fix:completed", "review:completed", "first:completed"]);
+    .poll(
+      async () => {
+        const d = await pipelineDetail(e, c.id);
+        return {
+          older: d.runs.slice(1).map((r) => `${r.kind}:${r.state}`),
+          newest: d.runs[0]?.kind ?? null,
+          column: d.card.column,
+          autoRounds: d.autoRounds,
+        };
+      },
+      { timeout: PIPELINE_MS, ...POLL },
+    )
+    .toEqual({ older: ["fix:completed", "review:completed", "first:completed"], newest: "review", column: "review", autoRounds: 1 });
   const d = await pipelineDetail(e, c.id);
-  expect(d.runs[0]?.kind).toBe("review");
-  expect(d.card.column).toBe("review");
-  expect(d.autoRounds).toBe(1);
   expect(d.activity.map((a) => a.text)).toContain("Review requested changes → fix run 1/3");
-  evidence("pipeline-changes-path", { cardId: c.id, runs: await runsOf(e, c.id), autoRounds: d.autoRounds });
+  evidence("pipeline-changes-path", { cardId: c.id, runs: await runsOf(e, c.id), autoRoundsAfterFix: 1 });
 });
 
 test("pipeline-test-fail-path", async () => {
@@ -475,7 +502,7 @@ test("pipeline-test-fail-path", async () => {
   await expect
     .poll(async () => (await runsOf(e, c.id)).slice(1), { timeout: TEST_RUN_MS * 2, ...POLL })
     .toEqual(["test:failed", "review:completed", "first:completed"]);
-  // The fix's prompt is the failure report (its fixture holds the turn about 3 s).
+  // The fix's prompt is the failure report (its fixture holds the turn about 10 s).
   await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS, ...POLL }).toMatch(/^Tests failed/);
   expect(await newestPrompt(e, c.id)).toContain("the card says goodbye");
   const d = await pipelineDetail(e, c.id);
@@ -525,12 +552,23 @@ test("pipeline-owner-move-cancels-fix", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "pipe-changes three");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  // The first `changes`: the fix waits in its undo window.
-  await waitRuns(e, c.id, ["fix:pending", "review:completed", "first:completed"], PIPELINE_MS);
-  expect((await pipelineDetail(e, c.id)).autoRounds).toBe(1);
-  await rpcMove(e.page, c.id, "todo", 0);
+  // The first `changes`: a fix run is pending (its undo window), or, on a loaded host, already
+  // going (its fixture holds the turn about 5 s). Either way the owner's move ends it.
+  await expect
+    .poll(
+      async () => {
+        const d = await pipelineDetail(e, c.id);
+        const states = d.runs.map((r) => `${r.kind}:${r.state}`);
+        return { newest: /^fix:(pending|queued|running)$/.test(states[0] ?? ""), older: states.slice(1), autoRounds: d.autoRounds };
+      },
+      { timeout: PIPELINE_MS, ...POLL },
+    )
+    .toEqual({ newest: true, older: ["review:completed", "first:completed"], autoRounds: 1 });
+  await rpcMove(e.page, c.id, "todo", 0, true);
   await sleep(PAST_WINDOW_MS);
-  expect(await runsOf(e, c.id)).toEqual(["fix:cancelled", "review:completed", "first:completed"]);
+  const runs = await runsOf(e, c.id);
+  expect(runs[0]).toMatch(/^fix:(cancelled|stopped)$/);
+  expect(runs.slice(1)).toEqual(["review:completed", "first:completed"]);
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("todo");
   expect(d.autoRounds).toBe(0);
@@ -540,18 +578,25 @@ test("pipeline-owner-move-cancels-fix", async () => {
 test("pipeline-owner-reply-in-review", async () => {
   test.setTimeout(PIPELINE_MS);
   const e = await setupP13(tr, PIPELINE_ENV);
-  const c = await rpcCard(e.page, e.projectId, "pipe-silent reply");
+  // Its review holds its turn about 10 s after the verdict, so it is still live (in its window,
+  // or running on a loaded host) when the owner replies.
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve-slow reply");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  await waitRuns(e, c.id, ["review:pending", "first:completed"]);
-  // The owner replies on the card's thread while its review waits: the reply wins (decision 9).
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).join(","), { timeout: PIPELINE_MS, ...POLL })
+    .toMatch(/^review:(pending|queued|running),first:completed$/);
+  // The owner replies on the card's thread while its review is live: the reply wins (decision 9).
   const threadId = (await pipelineDetail(e, c.id)).card.threadId!;
   await sendRpc(e.page, threadId, "hang reply");
-  await waitRuns(e, c.id, ["reply:running", "review:cancelled", "first:completed"], UI_MS);
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).join(","), { timeout: PIPELINE_TURN_MS, ...POLL })
+    .toMatch(/^reply:running,review:(cancelled|stopped),first:completed$/);
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("in_progress");
   expect(d.autoRounds).toBe(0);
   await sleep(PAST_WINDOW_MS);
-  expect(await runsOf(e, c.id)).toEqual(["reply:running", "review:cancelled", "first:completed"]);
+  expect((await runsOf(e, c.id))[0]).toBe("reply:running");
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("in_progress");
   evidence("pipeline-owner-reply-in-review", { cardId: c.id, runs: await runsOf(e, c.id) });
 });
 

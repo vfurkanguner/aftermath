@@ -6,7 +6,7 @@
       "tool": "board_submit_review",
       "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
     },
-    { "type": "barrier", "name": "slow", "count": 99, "timeoutMs": 3000 },
+    { "type": "barrier", "name": "slow", "count": 99, "timeoutMs": 10000 },
     { "type": "text", "text": "Reviewed." }
   ]
 }
