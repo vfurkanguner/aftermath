@@ -444,6 +444,29 @@ export const rename = async (threadId: string, title: string): Promise<RenameRes
   return "error";
 };
 
+/** Pins the thread to the top of its project in the sidebar, or unpins it. */
+export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {
+  set({ error: null });
+  const r = await call((c) => c.SetThreadPinned({ threadId, pinned }));
+  if (!r.ok) fail(pinned ? "Could not pin the chat" : "Could not unpin the chat", r.error);
+};
+
+/**
+ * Deletes the thread. Resolves `ok` once the server removed it; `busy` while a turn runs (stop it
+ * first), `card` while it is the chat of a card the board still runs, `error` otherwise (shown).
+ */
+export type DeleteThreadResult = "ok" | "busy" | "card" | "error";
+export const deleteThread = async (threadId: string): Promise<DeleteThreadResult> => {
+  set({ error: null });
+  const r = await call((c) => c.DeleteThread({ threadId }));
+  if (r.ok) return "ok";
+  const tag = tagOf(r.error);
+  if (tag === "ThreadBusy") return "busy";
+  if (tag === "ThreadOnActiveCard") return "card";
+  fail("Could not delete the chat", r.error);
+  return "error";
+};
+
 /**
  * Sets the thread's sandbox. Resolves true only when the server stored it; the UI reads the
  * stored value back from the workspace stream, never from this call's intent.

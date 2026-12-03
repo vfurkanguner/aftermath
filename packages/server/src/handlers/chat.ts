@@ -92,6 +92,11 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ),
       RenameThread: ({ threadId, title }) =>
         remote(chat.renameThread(threadId, title), threadLine((t) => RemoteActivity.renamedLine(t.title))).pipe(dbBoundary("RenameThread")),
+      // The sidebar's pin and delete are the owner's: a remote non-owner may do neither.
+      SetThreadPinned: ({ threadId, pinned }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setPinned(threadId, pinned)), dbBoundary("SetThreadPinned")),
+      DeleteThread: ({ threadId }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.deleteThread(threadId)), dbBoundary("DeleteThread")),
       // Owner ruling 2026-12-01 (Task 5b fix round 3): a remote non-owner never puts a thread in a
       // mode that skips asking, and never turns its sandbox off.
       SetPermissionMode: ({ threadId, mode }) =>

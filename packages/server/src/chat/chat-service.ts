@@ -16,6 +16,7 @@ import {
   NotGitRepo,
   type OwnerOnlySetting,
   ThreadBusy,
+  ThreadOnActiveCard,
   TITLE_MAX,
   type AgentEvent,
   type AgentId,
@@ -284,6 +285,7 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean, 
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
+  ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -345,6 +347,13 @@ export interface ChatServiceShape {
     threadId: string,
     title: string,
   ) => Effect.Effect<Thread, NotFound | InvalidTitle>;
+  /** Pins the thread to the top of its project's list, or unpins it. */
+  readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
+  /**
+   * Deletes an idle thread (`ThreadBusy` while a turn runs) that is no active card's chat
+   * (`ThreadOnActiveCard`). A send that starts while it is being deleted fails `ThreadBusy`.
+   */
+  readonly deleteThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy | ThreadOnActiveCard>;
   readonly setPermissionMode: (
     threadId: string,
     mode: PermissionMode,
@@ -501,6 +510,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
+    /** Threads `deleteThread` is removing: a send claiming one fails `ThreadBusy`, as a running one. */
+    const deleting = new Set<string>();
     const turnToolsProviders: TurnToolsProvider[] = [];
     /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
     const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
@@ -1235,7 +1246,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
+          if (turns.has(threadId) || deleting.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
           turns.set(threadId, turn);
           return Effect.void;
         });
@@ -1396,6 +1407,35 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    const setPinned = (threadId: string, pinned: boolean) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        yield* Threads.setPinned(threadId, pinned).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
+    const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
+        if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
+        // Check-and-claim in one synchronous step, as a send claims its turn: neither can slip past.
+        yield* Effect.suspend(() => {
+          if (turns.has(threadId) || deleting.has(threadId) || hub.status(threadId) !== "idle") {
+            return Effect.fail(new ThreadBusy({ threadId }));
+          }
+          deleting.add(threadId);
+          return Effect.void;
+        });
+        yield* Threads.remove(threadId).pipe(
+          withDb,
+          Effect.ensuring(Effect.sync(() => deleting.delete(threadId))),
+        );
+        turnSandboxes.delete(threadId);
+        yield* hub.workspaceChanged;
+      });
+
     const setPermissionMode = (threadId: string, mode: PermissionMode) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
@@ -1442,6 +1482,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       addProject,
       createThread,
       renameThread,
+      setPinned,
+      deleteThread,
       setPermissionMode,
       setSandbox,
       sendMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>

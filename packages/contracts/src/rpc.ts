@@ -31,6 +31,15 @@ export class InvalidTitle extends Schema.TaggedError<InvalidTitle>()("InvalidTit
 export class ThreadBusy extends Schema.TaggedError<ThreadBusy>()("ThreadBusy", {
   threadId: Schema.String,
 }) {}
+/**
+ * `DeleteThread` refused: the thread is the chat of a card that is In progress, Review or Test (the
+ * board still runs on it). A card in Backlog, To do or Done lets its chat go; it gets a fresh one
+ * when it runs again.
+ */
+export class ThreadOnActiveCard extends Schema.TaggedError<ThreadOnActiveCard>()("ThreadOnActiveCard", {
+  threadId: Schema.String,
+  cardId: Schema.String,
+}) {}
 export class ApprovalNotPending extends Schema.TaggedError<ApprovalNotPending>()(
   "ApprovalNotPending",
   { requestId: Schema.String },
@@ -94,6 +103,26 @@ export const ChatRpcs = RpcGroup.make(
     payload: { threadId: Schema.String, title: Schema.String },
     success: Thread,
     error: Schema.Union([NotFound, InvalidTitle, DbError]),
+  }),
+  /**
+   * Pins the thread to the top of its project in the sidebar, or unpins it. Pinning an already
+   * pinned thread keeps its first pin time. Does not bump `updatedAt`. A remote non-owner may not
+   * (`OwnerOnlySetting`).
+   */
+  Rpc.make("SetThreadPinned", {
+    payload: { threadId: Schema.String, pinned: Schema.Boolean },
+    success: Thread,
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+  }),
+  /**
+   * Deletes the thread with its events, attachments, queue, usage and bookmarks. Refused while a
+   * turn runs (`ThreadBusy`: stop it first) or while it is an active card's chat
+   * (`ThreadOnActiveCard`). Its worktree, if any, is kept on disk: a worktree chat's becomes an
+   * orphan the board lists for removal. A remote non-owner may not (`OwnerOnlySetting`).
+   */
+  Rpc.make("DeleteThread", {
+    payload: { threadId: Schema.String },
+    error: Schema.Union([NotFound, ThreadBusy, ThreadOnActiveCard, OwnerOnlySetting, DbError]),
   }),
   /** Takes effect on the next tool decision, including in a running turn. */
   Rpc.make("SetPermissionMode", {

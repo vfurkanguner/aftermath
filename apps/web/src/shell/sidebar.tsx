@@ -2,20 +2,27 @@ import {
   ChartColumnIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  EllipsisIcon,
   FolderIcon,
   GitBranchIcon,
   LayoutDashboardIcon,
+  PencilIcon,
+  PinIcon,
+  PinOffIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
   SquarePenIcon,
+  Trash2Icon,
 } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
-import { rename, useSidebarError, useWorkspace } from "@/data/store";
+import { deleteThread, rename, setPinned, useSidebarError, useWorkspace } from "@/data/store";
+import { ConfirmDialog } from "@/board/confirm-dialog";
 import {
   activeProjectId,
   addProjectAndOpen,
+  closeThreadPanels,
   openBoard,
   openDraft,
   openSettings,
@@ -33,6 +40,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -92,6 +100,17 @@ function statusText({ status, info }: AppInfoState): string {
   return "Disconnected";
 }
 
+const DELETE_REFUSED: Record<"busy" | "card", string> = {
+  busy: "A turn is running in this chat. Stop it first, then delete the chat.",
+  card: "This is the chat of a card that is In progress, Review or Test. Move the card to Done (or back to To do) first.",
+};
+
+/** The delete confirmation's text: what goes with the chat, and what stays. */
+const deleteText = (thread: Thread): string =>
+  `Its messages, attachments and usage history are deleted with it. This cannot be undone.${
+    thread.worktree === undefined ? "" : ` Its worktree (${thread.worktree.branch}) stays on disk.`
+  }`;
+
 function ThreadRow({
   thread,
   active,
@@ -105,7 +124,26 @@ function ThreadRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [refused, setRefused] = useState<"busy" | "card" | null>(null);
+  /** Set by the menu's Rename: the menu must not take focus back from the input it opens. */
+  const renaming = useRef(false);
   const pending = useRef(false);
+  const pinned = thread.pinnedAt !== undefined;
+  const confirmDelete = async () => {
+    setDeleting(true);
+    const result = await deleteThread(thread.id).finally(() => setDeleting(false));
+    if (result === "ok") {
+      setConfirming(false);
+      closeThreadPanels(thread.id);
+    } else if (result === "error") {
+      setConfirming(false);
+    } else {
+      setRefused(result);
+    }
+  };
   const stop = () => {
     setEditing(false);
     setInvalid(false);
@@ -137,11 +175,19 @@ function ThreadRow({
     );
   }
   return (
+    <div
+      className="group/thread relative ml-3 w-[calc(100%-0.75rem)]"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuOpen(true);
+      }}
+    >
     <button
       type="button"
       data-testid="thread-row"
       data-thread-id={thread.id}
       data-status={thread.status}
+      data-pinned={pinned ? "true" : "false"}
       aria-current={active ? "true" : undefined}
       data-open={open ? "true" : "false"}
       onClick={(e) =>
@@ -149,8 +195,9 @@ function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        "ml-3 flex h-9 w-[calc(100%-0.75rem)] items-center gap-2 truncate rounded-md px-2 text-left text-sm text-text hover:bg-surface",
+        "flex h-9 w-full items-center gap-2 truncate rounded-md pr-8 pl-2 text-left text-sm text-text hover:bg-surface",
         active ? "bg-surface" : open && "bg-surface/50",
+        menuOpen && "bg-surface",
       )}
     >
       <RunLamp state={threadLampState(thread.status)} />
@@ -171,6 +218,89 @@ function ThreadRow({
       ) : null}
       <span className="truncate">{thread.title}</span>
     </button>
+      {/* A pinned chat shows its pin at rest; hovering the row (or the open menu) swaps in the menu. */}
+      {pinned ? (
+        <PinIcon
+          data-testid="thread-pinned-icon"
+          aria-label="Pinned"
+          className={cn(
+            "pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 text-text-muted group-hover/thread:opacity-0 group-focus-within/thread:opacity-0",
+            menuOpen && "opacity-0",
+          )}
+        />
+      ) : null}
+      {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
+      <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            data-testid="thread-menu"
+            data-thread-id={thread.id}
+            variant="ghost"
+            size="icon"
+            aria-label={`Chat options for ${thread.title}`}
+            className={cn(
+              "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
+              menuOpen && "opacity-100",
+            )}
+          >
+            <EllipsisIcon className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          side="right"
+          onCloseAutoFocus={(e) => {
+            if (!renaming.current) return;
+            renaming.current = false;
+            e.preventDefault();
+          }}
+        >
+          <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned)}>
+            {pinned ? <PinOffIcon /> : <PinIcon />}
+            {pinned ? "Unpin" : "Pin"}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            data-testid="thread-menu-rename"
+            onSelect={() => {
+              renaming.current = true;
+              setEditing(true);
+            }}
+          >
+            <PencilIcon />
+            Rename
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            data-testid="thread-menu-delete"
+            variant="destructive"
+            onSelect={() => {
+              setRefused(null);
+              setConfirming(true);
+            }}
+          >
+            <Trash2Icon />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ConfirmDialog
+        open={confirming}
+        title={`Delete “${thread.title}”?`}
+        description={deleteText(thread)}
+        confirmLabel="Delete chat"
+        danger
+        busy={deleting}
+        testId="thread-delete-dialog"
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setConfirming(false)}
+      >
+        {refused === null ? null : (
+          <div data-testid="thread-delete-refused" className="text-sm text-danger">
+            {DELETE_REFUSED[refused]}
+          </div>
+        )}
+      </ConfirmDialog>
+    </div>
   );
 }
 

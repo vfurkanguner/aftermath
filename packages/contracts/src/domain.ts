@@ -148,10 +148,15 @@ export const Thread = Schema.Struct({
   queue: Schema.optionalKey(Schema.Array(QueuedMessage)),
   /** Set while the queue waits for the owner's Send now; absent while it sends on its own. */
   queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
+  /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
+  pinnedAt: Schema.optionalKey(Schema.String),
 });
 export type Thread = typeof Thread.Type;
 
-/** Projects ordered by `createdAt` ascending, threads by `updatedAt` descending. */
+/**
+ * Projects ordered by `createdAt` ascending; threads pinned ones first, each part by `updatedAt`
+ * descending.
+ */
 export const Workspace = Schema.Struct({
   projects: Schema.Array(
     Schema.Struct({

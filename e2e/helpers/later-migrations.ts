@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0024_thread_pins: `threads.pinned_at` (0023 is the kanban agent pipeline's, not on main yet);
  * - 0022_project_allowed_paths: `project_allowed_paths`;
  * - 0021_message_queue: `queued_messages`, `queue_pauses`;
  * - 0020_remote_activity: `remote_activity`;
@@ -20,8 +21,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0022_project_allowed_paths`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 22;
+/** The newest migration this helper undoes (`0024_thread_pins`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 24;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -44,6 +45,10 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  if (hasColumn(db, "threads", "pinned_at")) {
+    db.exec('ALTER TABLE threads DROP COLUMN "pinned_at"');
+    dropped.push("threads.pinned_at");
+  }
   for (const table of ["project_allowed_paths", "queued_messages", "queue_pauses"]) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
     db.exec(`DROP TABLE "${table}"`);

@@ -197,6 +197,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   AddProject: OWNER_REMOTE,
   CreateThread: project("project"),
   RenameThread: project("thread"),
+  // A grantee reaches the thread; the handler then refuses a non-owner (`OwnerOnlySetting`).
+  SetThreadPinned: project("thread"),
+  DeleteThread: project("thread"),
   SetPermissionMode: project("thread"),
   SetThreadSandbox: project("thread"),
   SendMessage: project("thread-attachments"),

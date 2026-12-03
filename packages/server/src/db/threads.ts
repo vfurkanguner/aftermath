@@ -24,7 +24,7 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.agent AS agent, threads.model AS model, threads.permission_mode AS permissionMode,
   threads.agent_session_id AS agentSessionId, threads.always_allowed_tools AS alwaysAllowedTools,
   threads.account_id AS accountId, threads.sandbox AS sandbox,
-  threads.created_at AS createdAt, threads.updated_at AS updatedAt,
+  threads.created_at AS createdAt, threads.updated_at AS updatedAt, threads.pinned_at AS pinnedAt,
   (SELECT COALESCE(MAX(m.seq), 0) FROM messages m WHERE m.thread_id = threads.id) AS lastSeq,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
@@ -38,10 +38,11 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
 const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
   LEFT JOIN worktrees wt ON wt.thread_id = threads.id`;
 
-const { usage: _usage, worktree: _worktree, ...rowFields } = ThreadRow.fields;
+const { usage: _usage, worktree: _worktree, pinnedAt: _pinnedAt, ...rowFields } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
 const StoredRow = Schema.Struct({
   ...rowFields,
+  pinnedAt: Schema.NullOr(Schema.String),
   usageTurns: UsageCount,
   usageInputTokens: UsageCount,
   usageOutputTokens: UsageCount,
@@ -69,8 +70,10 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     worktreeCardId,
     worktreeOrigin,
     worktreeBaseDirty,
-    ...rest
+    pinnedAt,
+    ...fields
   } = stored;
+  const rest: ThreadRow = pinnedAt === null ? fields : { ...fields, pinnedAt };
   const row: ThreadRow =
     worktreeBranch === null
       ? rest
@@ -111,7 +114,9 @@ const byProject = SqlSchema.findAll({
   Result: StoredRow,
   execute: (projectId) =>
     query(
-      `SELECT ${COLUMNS} FROM ${FROM} WHERE threads.project_id = ? ORDER BY threads.updated_at DESC, threads.rowid DESC`,
+      // Pinned chats first (the sidebar's top), each part by activity.
+      `SELECT ${COLUMNS} FROM ${FROM} WHERE threads.project_id = ?
+        ORDER BY threads.pinned_at IS NULL, threads.updated_at DESC, threads.rowid DESC`,
       [projectId],
     ),
 });
@@ -209,3 +214,49 @@ export const addAlwaysAllowed = (id: string, toolName: string) =>
 
 export const touch = (id: string) =>
   update((sql, now) => sql`UPDATE threads SET updated_at = ${now} WHERE id = ${id}`);
+
+/**
+ * Pins (keeping an existing pin's time) or unpins. Does not bump `updated_at`: pinning moves the
+ * chat by its pin, not as activity.
+ */
+export const setPinned = (id: string, pinned: boolean) =>
+  update((sql, now) =>
+    pinned
+      ? sql`UPDATE threads SET pinned_at = COALESCE(pinned_at, ${now}) WHERE id = ${id}`
+      : sql`UPDATE threads SET pinned_at = NULL WHERE id = ${id}`,
+  );
+
+/** The board columns whose card still runs on its chat (`DeleteThread` refuses those). */
+const ACTIVE_CARD_COLUMNS = "('in_progress','review','test')";
+
+/**
+ * The card the thread is the chat of while that card is In progress, Review or Test; none
+ * otherwise. (When the kanban agent pipeline lands, its review runs' threads — `card_runs.thread_id`
+ * — belong here too.)
+ */
+export const activeCardOf = (id: string) =>
+  query(`SELECT id FROM cards WHERE thread_id = ? AND column_id IN ${ACTIVE_CARD_COLUMNS} LIMIT 1`, [id]).pipe(
+    Effect.map((rows) => {
+      const first = rows[0] as { readonly id?: unknown } | undefined;
+      return typeof first?.id === "string" ? Option.some(first.id) : Option.none<string>();
+    }),
+    Effect.orDie,
+  );
+
+/**
+ * Deletes the thread. Its events, attachment rows, queue, usage, bookmarks and search entries go
+ * with it (foreign keys and triggers); a card or worktree that named it keeps its row with the link
+ * cleared. A card's images sent in it go back to pending first (in the same transaction), so the
+ * card keeps them and sends them to its next chat. Attachment files left on disk are swept at the
+ * next boot.
+ */
+export const remove = (id: string) =>
+  update((sql) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE attachments SET thread_id = NULL, turn_id = NULL
+          WHERE thread_id = ${id} AND id IN (SELECT attachment_id FROM card_attachments)`;
+        yield* sql`DELETE FROM threads WHERE id = ${id}`;
+      }),
+    ),
+  );

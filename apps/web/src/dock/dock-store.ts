@@ -360,6 +360,20 @@ const findThreadPanel = (api: DockviewApi, threadId: string): IDockviewPanel | u
 export const threadPanelOpen = (threadId: string): boolean =>
   dockApi !== null && findThreadPanel(dockApi, threadId) !== undefined;
 
+/** Closes every panel showing `threadId` and its dock terminals: the thread was deleted. */
+export const closeThreadPanels = (threadId: string): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const claimant = claimedThreads.get(threadId);
+  claimedThreads.delete(threadId);
+  const shown = api.panels.filter((panel) => {
+    const p = panelParams(panel);
+    return panel.id === claimant || (p?.kind === "thread" && p.threadId === threadId);
+  });
+  for (const panel of shown) panel.api.close();
+  closeDockTerminalsOf(threadId);
+};
+
 /** A draft panel's first send created `threadId`: opening that thread now focuses this panel. */
 export const claimThread = (threadId: string, panelId: string): void => {
   claimedThreads.set(threadId, panelId);
