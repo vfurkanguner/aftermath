@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, type Dirent } from "node:fs";
-import { appendFile, lstat, mkdir, readdir, readFile, readlink, realpath, writeFile } from "node:fs/promises";
+import { constants as fsConstants, existsSync, type Dirent } from "node:fs";
+import { appendFile, lstat, mkdir, open, readdir, readFile, readlink, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import {
@@ -1548,20 +1548,20 @@ export const worktreeChangeTouches = (
     const env = baseEnv();
     let found = false;
     const scan = (args: ReadonlyArray<string>) => {
-      let rest = "";
+      const split = nulSplitter();
+      const matchesRecord = (r: Buffer) => matches(r.toString("utf8"));
       return runGit(dir, args, env, {
         readOnly: true,
         notEngine: true,
         onStdout: (chunk) => {
           if (found) return;
-          const records = (rest + chunk.toString("utf8")).split("\0");
-          rest = records.pop() ?? "";
-          if (records.some(matches)) found = true;
+          if (split.push(chunk).some(matchesRecord)) found = true;
         },
       }).pipe(
         Effect.andThen(
           Effect.sync(() => {
-            if (!found && rest !== "" && matches(rest)) found = true;
+            const last = split.end();
+            if (!found && last !== null && matchesRecord(last)) found = true;
           }),
         ),
         Effect.catch(toWorktreeError),
@@ -1589,10 +1589,6 @@ export interface ChangedFile {
   readonly untracked: boolean;
 }
 
-/** C0 constraint: files over this size, or binary, are hashed by their size only. */
-export const CONTENT_HASH_MAX_BYTES = 1024 * 1024;
-/** git looks this far into a file for a NUL byte to call it binary. */
-const BINARY_SNIFF_BYTES = 8000;
 /** `git diff HEAD --binary` streams the whole change, so it gets more than one git call's time. */
 const TREE_DIFF_TIMEOUT_MS = 60_000;
 
@@ -1610,54 +1606,98 @@ const checkedWorktree = (path: string): Effect.Effect<{ readonly dir: string; re
     return { dir, env: baseEnv() };
   });
 
-/** Runs a read-only git call whose stdout is NUL-separated records, and collects them. */
+/**
+ * Splits NUL-separated stdout into whole records. Records stay bytes until they are complete: a
+ * chunk can end inside a multi-byte UTF-8 character, which decoding per chunk would garble.
+ */
+const nulSplitter = () => {
+  let rest: Buffer = Buffer.alloc(0);
+  return {
+    push: (chunk: Buffer): Buffer[] => {
+      const buf = rest.length === 0 ? chunk : Buffer.concat([rest, chunk]);
+      const out: Buffer[] = [];
+      let start = 0;
+      for (let i = buf.indexOf(0, start); i !== -1; i = buf.indexOf(0, start)) {
+        out.push(buf.subarray(start, i));
+        start = i + 1;
+      }
+      rest = Buffer.from(buf.subarray(start));
+      return out;
+    },
+    /** The record after the last NUL, if any. */
+    end: (): Buffer | null => (rest.length === 0 ? null : rest),
+  };
+};
+
+/**
+ * Runs a read-only git call whose stdout is NUL-separated records, and collects them. A record
+ * that is not valid UTF-8 (a path no JS string can name) fails closed.
+ */
 const gitRecords = (
   dir: string,
   args: ReadonlyArray<string>,
   env: Env,
 ): Effect.Effect<ReadonlyArray<string>, WorktreeError> =>
   Effect.suspend(() => {
-    const records: string[] = [];
-    let rest = "";
+    const records: Buffer[] = [];
+    const split = nulSplitter();
     return runGit(dir, args, env, {
       readOnly: true,
       notEngine: true,
       onStdout: (chunk) => {
-        const parts = (rest + chunk.toString("utf8")).split("\0");
-        rest = parts.pop() ?? "";
-        records.push(...parts);
+        records.push(...split.push(chunk));
       },
     }).pipe(
-      Effect.map(() => (rest === "" ? records : [...records, rest])),
       Effect.catch(toWorktreeError),
+      Effect.flatMap(() => {
+        const last = split.end();
+        const all = last === null ? records : [...records, last];
+        const decoded = all.map((r) => r.toString("utf8"));
+        return decoded.every((s, i) => Buffer.from(s, "utf8").equals(all[i]!))
+          ? Effect.succeed(decoded)
+          : fail("unsafe-input", "non-utf8-path");
+      }),
     );
   });
 
 /**
- * The content hash of `rel` in the worktree `dir`, never following a link out of it: `null`
- * when nothing is there, a symlink hashes its target text, a directory (a gitlink) a marker,
- * and a file over `CONTENT_HASH_MAX_BYTES` or binary its size.
+ * The content hash of `rel` in the worktree `dir`: `null` when nothing is there, a symlink its
+ * link text (never followed), a regular file all of its bytes (streamed, any size). Anything it
+ * cannot hash fails closed (`unsafe-input`), so a change there is never invisible: an unreadable
+ * file, a directory (an untracked nested repo, which `ls-files` lists as `dir/`, or a gitlink),
+ * a special file, or a path leading out of the worktree.
  */
-const hashWorktreeFile = (dir: string, rel: string): Effect.Effect<string | null> =>
-  Effect.promise(async () => {
-    if (rel === "" || isAbsolute(rel) || rel.split("/").includes("..")) return sha256Hex("\0unsafe-path");
+const hashWorktreeFile = (dir: string, rel: string): Effect.Effect<string | null, WorktreeError> =>
+  Effect.promise(async (): Promise<{ readonly sha256: string | null } | { readonly unhashable: string }> => {
+    if (rel === "" || isAbsolute(rel) || rel.split("/").includes("..")) return { unhashable: "unsafe-path" };
+    if (rel.endsWith("/")) return { unhashable: "nested-repo" };
     const abs = join(dir, rel);
     try {
       const parent = await realpath(dirname(abs));
       const root = await realpath(dir);
-      if (parent !== root && !parent.startsWith(root + sep)) return sha256Hex("\0outside");
+      if (parent !== root && !parent.startsWith(root + sep)) return { unhashable: "outside" };
       const stat = await lstat(abs);
-      if (stat.isSymbolicLink()) return sha256Hex(`\0symlink\0${await readlink(abs)}`);
-      if (!stat.isFile()) return sha256Hex("\0not-a-file");
-      if (stat.size > CONTENT_HASH_MAX_BYTES) return sha256Hex(`\0size\0${stat.size}`);
-      const bytes = await readFile(abs);
-      if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return sha256Hex(`\0size\0${bytes.length}`);
-      return sha256Hex(bytes);
+      if (stat.isSymbolicLink()) return { sha256: sha256Hex(`\0symlink\0${await readlink(abs)}`) };
+      if (!stat.isFile()) return { unhashable: "not-a-file" };
+      // O_NOFOLLOW: a file swapped for a link after the lstat is refused, not followed.
+      const handle = await open(abs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      try {
+        if (!(await handle.stat()).isFile()) return { unhashable: "not-a-file" };
+        const hash = createHash("sha256");
+        for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk as Buffer);
+        return { sha256: hash.digest("hex") };
+      } finally {
+        await handle.close();
+      }
     } catch (error) {
       const code = errnoCode(error);
-      return code === "ENOENT" || code === "ENOTDIR" ? null : sha256Hex("\0unreadable");
+      return code === "ENOENT" || code === "ENOTDIR" ? { sha256: null } : { unhashable: "unreadable" };
     }
-  });
+  }).pipe(
+    Effect.flatMap((r) =>
+      "sha256" in r ? Effect.succeed(r.sha256) : fail("unsafe-input", `unhashable-file:${r.unhashable}`),
+    ),
+  );
 
 /**
  * C0 §4: every path the card changed against its branch point (`branchPoint` of `baseSha`) —
@@ -1695,7 +1735,8 @@ export const changedFiles = (
  * run and saved with an approval. It covers `HEAD`, `git status --porcelain=v1 -z` (untracked
  * files one by one), the bytes of every tracked change (`git diff HEAD --binary`, so editing
  * an already-modified file shows) and every untracked file's content hash, in path order.
- * The status and the diff are hashed as they stream, so their size is no limit.
+ * The status, the diff and each file are hashed as they stream, so their size is no limit. An
+ * untracked path it cannot hash (unreadable, a nested repo) fails it: the caller fails closed.
  */
 export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerprint, WorktreeError> =>
   Effect.gen(function* () {

@@ -2882,8 +2882,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         // The project comes from memory first (a stopping turn, or a live run on this thread,
         // registered or still in `send`), so no DB read is needed to find it. The review's
-        // worktree guard below may run up to two git calls (each capped at 10 s) before the
-        // slot is released; nothing else does I/O before the lock.
+        // worktree guard below (`worktreeFingerprint`) runs before the slot is released: four
+        // git calls (`rev-parse`, `status` and `ls-files`, each capped at 10 s, and
+        // `diff HEAD --binary`, capped at 60 s) plus a streamed read of every untracked file,
+        // so it scales with the change. Nothing else does I/O before the lock.
         // The lock is taken BEFORE the turn lookup: `send` registers a turn under the same lock,
         // so a turn that ends fast is never mistaken for an untracked one.
         const tracked =
