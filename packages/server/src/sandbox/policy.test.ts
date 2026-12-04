@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -121,11 +121,41 @@ test("allowRead re-opens the turn account's shell snapshot and session env, and 
   expect(result.policy.allowRead).toEqual([
     join(own, "shell-snapshots"),
     join(own, "session-env"),
+    // Oversized tool output (`projects/<slug>/<session>/tool-results`), skills and plugins.
+    join(own, "projects"),
+    join(own, "skills"),
+    join(own, "plugins"),
     p("data/attachments"),
   ]);
+  // The account's own config files (credentials, settings) are not re-opened.
+  for (const file of [".credentials.json", ".claude.json", "settings.json"]) {
+    expect(result.policy.allowRead.some((path) => join(own, file).startsWith(path))).toBe(false);
+  }
   // The dirs themselves stay denied, and nothing of another account is re-opened.
   expect(result.policy.denyRead).toEqual(expect.arrayContaining([own, other, p("data")]));
   expect(result.policy.allowRead.some((path) => path.startsWith(other))).toBe(false);
+});
+
+test("denyRead holds the credential locations of the OS account's home too, when HOME differs", () => {
+  // `home` is a scratch dir under the temp root; the OS account's real home is another.
+  const accountHome = userInfo().homedir;
+  expect(accountHome).not.toBe(home);
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [],
+    dataDir: p("data"),
+    turnConfigDir: null,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  for (const h of [home, accountHome]) {
+    expect(result.policy.denyRead).toEqual(expect.arrayContaining(READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))));
+  }
 });
 
 test("a folder merely named like .claude is ok", () => {

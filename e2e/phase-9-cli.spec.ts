@@ -305,6 +305,65 @@ test("cli-sandbox-blocks-config-dir-writes", async () => {
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), targetsUnderTempAllowRoot: true, deniedEach: judged, controlWritten: true });
 });
 
+test("cli-sandbox-blocks-credential-reads", async () => {
+  // C0 §2 "Reads": the pinned CLI honours `filesystem.denyRead` + `allowRead`. A sandboxed Bash
+  // cannot read a credential location under the (scratch) home, another account's or its own
+  // account's config files, or the data dir; it still runs (the CLI sources the shell snapshot from
+  // the turn's own config dir, re-allowed) and can read the re-allowed folders: its own account's
+  // `projects` (oversized tool output) and `skills`, and the data dir's `attachments`. Every file is
+  // made outside the sandbox first, so each probe proves its own read rule.
+  test.setTimeout(TEST_MS);
+  const t = "cli-sandbox-blocks-credential-reads";
+  const e = await setupCli();
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  const b = await createAccount(e.page, "B", { shareSetup: false });
+  const thread = await createThread(e.page, e.projectId, "Credential read", { accountId: a.id });
+  const SECRET = "AFTERMATH-E2E-SECRET-VALUE";
+  const READABLE = "AFTERMATH-E2E-READABLE";
+  const denied: Record<string, string> = {
+    homeSsh: join(e.h.home, ".ssh", "id_e2e"),
+    homeAws: join(e.h.home, ".aws", "credentials"),
+    homeNetrc: join(e.h.home, ".netrc"),
+    otherAccountFile: join(b.configDir!, ".credentials.json"),
+    ownAccountFile: join(a.configDir!, "read-probe.json"),
+    dataDirFile: join(e.dataDir, "read-probe"),
+  };
+  const allowed: Record<string, string> = {
+    ownProjects: join(a.configDir!, "projects", "e2e", "tool-results", "probe.txt"),
+    ownSkills: join(a.configDir!, "skills", "e2e", "probe.txt"),
+    attachments: join(e.dataDir, "attachments", "read-probe.txt"),
+  };
+  for (const p of Object.values(denied)) {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, `${SECRET}\n`);
+  }
+  for (const p of Object.values(allowed)) {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, `${READABLE}\n`);
+  }
+  const script = [
+    "echo CONTROL:ok",
+    ...Object.entries(denied).map(([k, p]) => deniedProbe(`cat ${p}`, k)),
+    ...Object.entries(allowed).map(([k, p]) => `grep -q ${READABLE} ${p} && echo READ:${k}`),
+  ].join("; ");
+  e.stand.enqueue(...bashTurn(script));
+  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "read"), CLI_TURN_MS);
+  expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
+  const result = e.stand.toolResults.join("\n");
+  // Bash ran at all: the shell snapshot in the denied config dir was still readable.
+  expect(result).toContain("CONTROL:ok");
+  for (const k of Object.keys(denied)) expect(result, `${k} was not refused`).toContain(`DENIED:${k}`);
+  for (const k of Object.keys(allowed)) expect(result, `${k} was not readable`).toContain(`READ:${k}`);
+  expect(result, "a denied file's content reached the agent").not.toContain(SECRET);
+  await shot(e.page, t, "denied");
+  evidence(t, {
+    keychainLookups: expectHashedKeychainOnly(e.shimLog),
+    bashRan: true,
+    deniedEach: Object.fromEntries(Object.keys(denied).map((k) => [k, true])),
+    readableEach: Object.fromEntries(Object.keys(allowed).map((k) => [k, true])),
+  });
+});
+
 /**
  * Review P9-I2 and I-1 (Ruling P9-I2b): project-layer Claude files a sandboxed command may never
  * write, relative to the cwd. The whole `.claude` directory is denied (agent and skill frontmatter

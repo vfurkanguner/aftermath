@@ -318,12 +318,16 @@ export const READ_DENIED_HOME_PATHS = [
 ] as const;
 
 /**
- * The folders of the turn's own account config dir (`CLAUDE_CONFIG_DIR`) that the CLI makes every
- * Bash command run inside the sandbox: the shell snapshot (aliases, functions, options) and the
- * session env file. They sit inside a `denyRead` account config dir, so they are re-allowed
- * (`allowRead`): with them unreadable every sandboxed Bash command would fail.
+ * The folders of the turn's own account config dir (`CLAUDE_CONFIG_DIR`) a sandboxed Bash must
+ * still read. They sit inside a `denyRead` account config dir, so they are re-allowed
+ * (`allowRead`). None holds a credential (those are the config dir's own files, which stay denied):
+ * - `shell-snapshots`, `session-env`: the CLI runs them in every Bash command; unreadable, every
+ *   sandboxed Bash command would fail;
+ * - `projects`: the CLI saves a tool output too large to show under
+ *   `projects/<slug>/<session>/tool-results` and tells the agent to read it from there;
+ * - `skills`, `plugins`: the account's installed skills and plugins, whose scripts the agent runs.
  */
-export const TURN_CONFIG_READ_DIRS = ["shell-snapshots", "session-env"] as const;
+export const TURN_CONFIG_READ_DIRS = ["shell-snapshots", "session-env", "projects", "skills", "plugins"] as const;
 
 /** R9-7: the system-wide persistence locations, likewise. */
 export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
