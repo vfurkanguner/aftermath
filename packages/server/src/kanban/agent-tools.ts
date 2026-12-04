@@ -263,7 +263,8 @@ export const agentToolsLayer = Layer.effectDiscard(
             // Round 4 (R3-2): a remote non-owner's turn makes it asking, whatever the thread's mode.
             agent: caller.thread.agent,
             model: caller.thread.model,
-            permissionMode: turn.caller === "remote-non-owner" ? "ask" : caller.thread.permissionMode,
+            // A thread in Plan makes an Ask card: a card run is unattended, nobody would approve its plan.
+            permissionMode: turn.caller === "remote-non-owner" || caller.thread.permissionMode === "plan" ? "ask" : caller.thread.permissionMode,
             accountId: caller.thread.accountId,
             createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
           })

@@ -4,6 +4,7 @@ import {
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
   QUESTION_TOOL,
+  PLAN_TOOL,
   READ_ONLY_TOOLS,
   foreignMcpCall,
   type AccountContext,
@@ -293,10 +294,19 @@ const makeCanUseTool =
     }
     // A question the owner answered: the answers join the tool's input, which is how the SDK's
     // AskUserQuestion reads them. One allowed without answers runs as asked.
+    // The owner's words back to the agent (a plan sent back to be changed).
+    if (typeof decision === "object" && "denyMessage" in decision) return { behavior: "deny", message: decision.denyMessage };
     if (typeof decision === "object") return { behavior: "allow", updatedInput: { ...input, answers: decision.answers } };
     if (decision === "allow") return { behavior: "allow", updatedInput: input };
-    return { behavior: "deny", message: name === QUESTION_TOOL ? QUESTION_SKIPPED_MESSAGE : DENY_MESSAGE };
+    return {
+      behavior: "deny",
+      message: name === QUESTION_TOOL ? QUESTION_SKIPPED_MESSAGE : name === PLAN_TOOL ? PLAN_NOT_APPROVED_MESSAGE : DENY_MESSAGE,
+    };
   };
+
+/** A plan the owner did not approve, with no word on what to change. */
+const PLAN_NOT_APPROVED_MESSAGE =
+  "The user did not approve the plan. Stay in plan mode and ask what they would like changed.";
 
 /** A question the owner skipped (or one nobody could answer: the turn ended first). */
 const QUESTION_SKIPPED_MESSAGE =
@@ -587,7 +597,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         tools: { type: "preset", preset: "claude_code" },
         // A review run's write tools are removed from the model's context.
         ...(ctx.disallowedTools?.length ? { disallowedTools: [...ctx.disallowedTools] } : {}),
-        permissionMode: "default",
+        // Plan mode: the CLI keeps the agent to reading and planning until `ExitPlanMode` is approved.
+        permissionMode: ctx.planMode === true ? "plan" : "default",
         canUseTool: makeCanUseTool(ctx),
         hooks: {
           PreToolUse: [

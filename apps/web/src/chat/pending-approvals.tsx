@@ -1,4 +1,4 @@
-import { QUESTION_TOOL } from "@aftermath/contracts";
+import { PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { useEffect, useMemo } from "react";
 import type { PartView } from "@/data/thread-view";
 import { useThreadSnapshot } from "@/data/use-thread";
@@ -28,10 +28,10 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
     }
     return out;
   }, [view.turns]);
-  // Voice "approve" / "deny" answer the oldest of these: permission requests only. A question
-  // (Claude's AskUserQuestion) is answered in its card, never by a spoken "approve".
+  // Voice "approve" / "deny" answer the oldest of these: permission requests only. A question or a
+  // plan (AskUserQuestion, ExitPlanMode) is answered in its card, never by a spoken "approve".
   const requestIds = pending
-    .filter((p) => p.toolName !== QUESTION_TOOL)
+    .filter((p) => p.toolName !== QUESTION_TOOL && p.toolName !== PLAN_TOOL)
     .map((p) => p.requestId)
     .join("\n");
   useEffect(() => {
@@ -39,7 +39,8 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
     return () => setPendingApprovals(threadId, []);
   }, [threadId, requestIds]);
   if (pending.length === 0) return null;
-  const onlyQuestions = pending.every((p) => p.toolName === QUESTION_TOOL);
+  // Questions and plans are a conversation, not a warning.
+  const onlyQuestions = pending.every((p) => p.toolName === QUESTION_TOOL || p.toolName === PLAN_TOOL);
   return (
     // A tray docked on the composer: inset from its edges, rounded on top only, open at the bottom
     // so the composer's own top border is the seam. Warm-tinted so it never reads as a second input.

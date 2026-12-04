@@ -1,0 +1,14 @@
+{
+  "steps": [
+    { "type": "text", "text": "I read the code; here is how I would do it." },
+    {
+      "type": "tool",
+      "name": "ExitPlanMode",
+      "input": {
+        "plan": "## Add CSV export\n\n1. **Data**: filter tasks by due date in `exportTasks(range)`.\n2. **CSV**: columns `id, title, done, due`; escape quotes; UTF-8 BOM.\n3. **UI**: an *Export…* menu item with a date range.\n4. **Tests**: range edges, escaping, one e2e."
+      },
+      "output": "User has approved your plan. You can now start coding."
+    },
+    { "type": "text", "text": "Starting with the data layer." }
+  ]
+}

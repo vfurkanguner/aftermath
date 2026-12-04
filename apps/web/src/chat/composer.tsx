@@ -2,6 +2,7 @@ import "./composer.css";
 import { accountLabel, type Account, type AgentInfo, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
 import {
   CheckIcon,
+  ClipboardListIcon,
   GitBranchIcon,
   ListPlusIcon,
   MessageSquareTextIcon,
@@ -332,11 +333,13 @@ const NO_QUEUE: ReadonlyArray<QueuedMessage> = [];
 /** How long a queued message that left the queue may take to show as the thread's user message. */
 const QUEUED_SEND_LANDS_MS = 10_000;
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
-const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
+/** The toggle's round: Auto → Ask → Plan → Auto. */
+const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : m === "ask" ? "plan" : "auto");
 /** What each permission mode means, on hover. */
 const MODE_HINT: Readonly<Record<PermissionMode, string>> = {
-  auto: "Auto: Claude uses tools without asking (click to ask first)",
-  ask: "Ask: Claude asks before it uses a tool (click for Auto)",
+  auto: "Auto: Claude uses tools without asking (click for Ask)",
+  ask: "Ask: Claude asks before it uses a tool (click for Plan)",
+  plan: "Plan: Claude reads and plans, changing nothing, until you approve its plan (click for Auto)",
 };
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
@@ -1299,6 +1302,8 @@ export function Composer({
                 {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
                 {values.mode === "auto" ? (
                   <ShieldCheckIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                ) : values.mode === "plan" ? (
+                  <ClipboardListIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
                 ) : (
                   <HandIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
                 )}

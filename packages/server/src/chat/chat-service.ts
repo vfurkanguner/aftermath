@@ -73,7 +73,7 @@ import { realpathCached, sandboxPolicyFor, tempWriteRoots, withoutProjectClaudeC
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
-import { ApprovalGate, forceAskDenies, isOutsideCwd, type TurnGate } from "./approval-gate.js";
+import { ApprovalGate, forceAskDenies, isOutsideCwd, type PlanAnswer, type TurnGate } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
   DELTA_COALESCE_MS,
@@ -448,6 +448,8 @@ export interface ChatServiceShape {
     actorIsOwner?: boolean,
     /** A question's answers (`AskUserQuestion`). */
     answers?: QuestionAnswers,
+    /** A plan's answer (`ExitPlanMode`): the mode to go on in, or the feedback. */
+    plan?: PlanAnswer,
   ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
   readonly subscribeThread: (
     threadId: string,
@@ -1109,6 +1111,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               turnId,
               cwd,
               model: thread.model,
+              // The mode the turn starts in; an approved plan moves the thread on from it mid-turn.
+              ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
               resumeSessionId,
               usageBaseline,
               input,
@@ -1644,8 +1648,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
       interruptTurn,
-      respondToApproval: (threadId, requestId, decision, actor, actorIsOwner, answers) =>
-        gate.respond(threadId, requestId, decision, actor, actorIsOwner, answers),
+      respondToApproval: (threadId, requestId, decision, actor, actorIsOwner, answers, plan) =>
+        gate.respond(threadId, requestId, decision, actor, actorIsOwner, answers, plan),
       subscribeThread,
     });
   }),

@@ -15,6 +15,8 @@ export type NotificationTextKind =
   | "approval"
   /** Claude asks the owner a question (`AskUserQuestion`); notified under the approval switch. */
   | "question"
+  /** Claude's plan is ready for review (`ExitPlanMode`); notified under the approval switch. */
+  | "plan"
   | "turn-finished"
   | "moved-to-review"
   | "turn-failed"
@@ -28,6 +30,7 @@ export type NotificationTextKind =
 export const TITLES: Readonly<Record<NotificationTextKind, string>> = {
   approval: "Claude needs your approval",
   question: "Claude has a question",
+  plan: "Claude's plan is ready",
   "turn-finished": "Claude finished",
   "moved-to-review": "Ready for code review",
   "turn-failed": "Claude stopped with an error",

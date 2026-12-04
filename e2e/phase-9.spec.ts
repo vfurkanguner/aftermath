@@ -1535,6 +1535,69 @@ test("question-card-answers", async () => {
   evidence(t, { answers, notified: n.title, skipped: true, survivesReload: true });
 });
 
+/**
+ * Plan mode: a thread in Plan hands its plan over (ExitPlanMode) in a card; "Start with Auto" moves
+ * the thread to Auto and lets the agent go on; "Revise" sends the owner's words back and the thread
+ * stays in Plan.
+ */
+test("plan-card-approve-and-revise", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "plan-card-approve-and-revise";
+  const { page, launched, projectId, dataDir, project } = await setup();
+  const thread = await createThread(page, projectId, "Plan chat", { permissionMode: "plan" });
+  await openThread(page, "Plan chat");
+  const panel = panelOf(page, thread.id);
+  await expect(panel.getByTestId("permission-toggle")).toHaveText("Plan");
+  const from = await logLength(launched);
+  await setWindowState(launched.app, { focused: false, visible: false });
+  const turnId = await sendRpc(page, thread.id, "plan-mode");
+  const n = await waitForNotification(launched.app, (x) => x.title === "Claude's plan is ready", { from });
+  expect(n.body).toBe(`Plan chat · ${project}`);
+  await setWindowState(launched.app, { focused: true, visible: true });
+  const card = panel.getByTestId("plan-card");
+  await expect(card).toBeVisible({ timeout: UI_MS });
+  await expect(card.getByTestId("approval-title")).toHaveText("Claude's plan is ready");
+  await expect(card.getByTestId("plan-text").getByRole("heading", { name: "Add CSV export" })).toBeVisible();
+  await expect(panel.getByTestId("turn-awaiting-approval")).toHaveText("Waiting for you to review the plan");
+  await shot(page, t, "plan");
+  await card.getByTestId("plan-approve-auto").click();
+  await waitTurnEnd(dataDir, thread.id, turnId);
+  const events = storedEvents(dataDir, thread.id).filter((e) => e.turnId === turnId);
+  expect(events.find((e) => e.type === "approval-resolved")?.body).toMatchObject({ decision: "approve", mode: "auto" });
+  expect((events.find((e) => e.type === "tool-result")?.body as { isError: boolean }).isError).toBe(false);
+  // The thread went on in Auto.
+  await expect(panel.getByTestId("permission-toggle")).toHaveText("Auto", { timeout: UI_MS });
+  const decided = panel.locator('[data-testid="approval-card"][data-plan]');
+  await expect(decided.getByTestId("approval-decision")).toHaveText("Plan approved · started with Auto");
+  await decided.getByTestId("plan-toggle").click();
+  await expect(decided.getByRole("heading", { name: "Add CSV export" })).toBeVisible();
+  await shot(page, t, "approved");
+
+  // Revise: the owner's words go back to the agent; the thread stays in Plan.
+  const second = await createThread(page, projectId, "Revise chat", { permissionMode: "plan" });
+  await openThread(page, "Revise chat");
+  const panel2 = panelOf(page, second.id);
+  const turn2 = await sendRpc(page, second.id, "plan-mode");
+  const card2 = panel2.getByTestId("plan-card");
+  await expect(card2).toBeVisible({ timeout: UI_MS });
+  await card2.getByTestId("plan-revise").click();
+  await expect(card2.getByTestId("plan-feedback-send")).toBeDisabled();
+  await card2.getByTestId("plan-feedback-input").fill("Add JSON too");
+  await shot(page, t, "revise");
+  await card2.getByTestId("plan-feedback-send").click();
+  await waitTurnEnd(dataDir, second.id, turn2);
+  const revised = storedEvents(dataDir, second.id).filter((e) => e.turnId === turn2);
+  expect(revised.find((e) => e.type === "approval-resolved")?.body).toMatchObject({ decision: "deny", feedback: "Add JSON too" });
+  const result = revised.find((e) => e.type === "tool-result")?.body as { output: string; isError: boolean };
+  expect(result.isError).toBe(true);
+  expect(result.output).toContain("Add JSON too");
+  await expect(panel2.getByTestId("permission-toggle")).toHaveText("Plan");
+  const sentBack = panel2.locator('[data-testid="approval-card"][data-plan]');
+  await expect(sentBack.getByTestId("approval-decision")).toHaveText("Plan sent back");
+  await expect(sentBack.getByTestId("plan-feedback")).toHaveText("“Add JSON too”");
+  evidence(t, { approvedMode: "auto", feedbackReached: true, notified: n.title });
+});
+
 test("notify-approval-by-toolcall", async () => {
   // T6 carry (I3): approvals are keyed by tool call. Two consecutive approvals on one thread:
   // answering the first closes only its notification, never the second's, and no resolved

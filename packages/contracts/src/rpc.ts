@@ -218,6 +218,10 @@ export const ChatRpcs = RpcGroup.make(
       decision: ApprovalDecision,
       /** A question's answers (`approve` on an `AskUserQuestion` request); ignored on any other request. */
       answers: Schema.optionalKey(QuestionAnswers),
+      /** A plan's approval (`ExitPlanMode`): the mode to go on in (`auto` or `ask`). */
+      mode: Schema.optionalKey(PermissionMode),
+      /** A plan sent back (`deny` on `ExitPlanMode`): what to change, handed to Claude. */
+      feedback: Schema.optionalKey(Schema.String),
     },
     error: Schema.Union([ApprovalNotPending, ApprovalOwnerOnly, DbError]),
   }),

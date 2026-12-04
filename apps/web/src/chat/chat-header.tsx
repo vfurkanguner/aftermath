@@ -10,7 +10,7 @@ import { SandboxChip, SandboxControl } from "./sandbox-toggle";
 import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
-export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask" };
+export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask", plan: "Plan" };
 
 const FOLDER_MISSING = "Folder missing";
 const DIRTY_BASE = "Started from the last commit";

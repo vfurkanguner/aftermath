@@ -591,7 +591,15 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           .pipe(
             Effect.flatMap((decision) =>
               // A question answered in the card: its answers are the tool's result, as Claude reads them.
-              typeof decision === "object"
+              // A denial with the owner's words (a plan sent back): the words are the error the agent reads.
+              typeof decision === "object" && "denyMessage" in decision
+                ? Effect.succeed<AgentEvent>({
+                    type: "tool-result",
+                    toolCallId,
+                    output: decision.denyMessage,
+                    isError: true,
+                  })
+                : typeof decision === "object"
                 ? Effect.succeed<AgentEvent>({
                     type: "tool-result",
                     toolCallId,

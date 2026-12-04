@@ -9,7 +9,11 @@ export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 export const AgentId = Schema.Literals(["claude"]);
 export type AgentId = typeof AgentId.Type;
 
-export const PermissionMode = Schema.Literals(["auto", "ask"]);
+/**
+ * `plan`: Claude reads and plans, changing nothing, until the owner approves its plan
+ * (`ExitPlanMode`); the approval moves the thread to the mode the owner picks.
+ */
+export const PermissionMode = Schema.Literals(["auto", "ask", "plan"]);
 export type PermissionMode = typeof PermissionMode.Type;
 export const DEFAULT_PERMISSION_MODE: PermissionMode = "auto";
 
