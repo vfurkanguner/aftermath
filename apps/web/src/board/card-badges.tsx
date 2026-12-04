@@ -1,12 +1,10 @@
 import { type BoardCard, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
 import { memo, useCallback, useState } from "react";
-import { RunLamp, type RunLampState } from "@/components/run-lamp";
+import { RunLamp } from "@/components/run-lamp";
 import { resumeCard } from "@/data/board";
 import { cn } from "@/lib/utils";
+import { BADGE_LAMP, badgeText, failedTone, RESUME, RUN_TESTS_AGAIN } from "./badge-view";
 import { passedMeta } from "./card-tests";
-
-
-const RUN_TESTS_AGAIN = "Run tests again";
 
 /**
  * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In
@@ -27,7 +25,7 @@ export function CardResume({ cardId, test = false }: { cardId: string; test?: bo
       onClick={onClick}
       className="h-6 min-w-6 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50"
     >
-      {test ? RUN_TESTS_AGAIN : "Resume"}
+      {test ? RUN_TESTS_AGAIN : RESUME}
     </button>
   );
 }
@@ -39,39 +37,6 @@ const WAITING_FOR_LOGIN = "Waiting for account login";
 const STATE_CLASS = "inline-flex h-5 items-center gap-1.5 text-[11px] leading-none text-text-muted";
 /** The mode tag: quiet mono text. */
 const MODE_CLASS = "inline-flex h-5 items-center font-mono text-[11px] leading-none text-text-muted";
-
-type Badge = NonNullable<BoardCard["badge"]>;
-
-/** Each badge's lamp (the run-state signature) and its text. */
-const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
-  starting: "queued",
-  queued: "queued",
-  running: "running",
-  "needs-approval": "needs-you",
-  interrupted: "needs-you",
-  failed: "failed",
-  "tests-failed": "failed",
-  "test-error": "failed",
-  reviewing: "running",
-  "review-error": "failed",
-  "rounds-exhausted": "needs-you",
-};
-const TESTING = "Testing…";
-const REVIEWING_STARTING = "Reviewing…";
-/** A starting "Set up e2e for this project" run (an agent turn, not a test). */
-const SETTING_UP = "Setting up e2e…";
-const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
-  starting: "Starting…",
-  running: "Running",
-  "needs-approval": "Needs approval",
-  interrupted: "Interrupted",
-  failed: "Failed",
-  "tests-failed": "Tests failed",
-  "test-error": "Test error",
-  reviewing: "Reviewing",
-  "review-error": "Review error",
-  "rounds-exhausted": "Rounds used up",
-};
 
 /** The card's run state (a lamp and muted text), its mode tag and its image count: text only, nothing interactive. */
 export const CardBadges = memo(function CardBadges({
@@ -99,23 +64,12 @@ export const CardBadges = memo(function CardBadges({
   testing?: boolean;
 }) {
   if (badge === null && permissionMode === "auto" && imageCount === 0 && testsPassed === null) return null;
-  const failedTone = badge === "failed" || badge === "tests-failed" || badge === "test-error" || badge === "review-error";
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
       {badge !== null ? (
-        <span data-testid="card-badge" data-kind={badge} className={cn(STATE_CLASS, failedTone && "text-danger")}>
+        <span data-testid="card-badge" data-kind={badge} className={cn(STATE_CLASS, failedTone(badge) && "text-danger")}>
           <RunLamp state={BADGE_LAMP[badge]} aria-hidden="true" />
-          {badge === "queued"
-            ? queuePosition === null
-              ? "Queued"
-              : `Queued #${queuePosition}`
-            : badge === "starting" && liveKind === "setup"
-              ? SETTING_UP
-              : badge === "starting" && liveKind === "review"
-                ? REVIEWING_STARTING
-                : badge === "starting" && testing
-                  ? TESTING
-                  : BADGE_TEXT[badge]}
+          {badgeText({ badge, queuePosition, liveKind, testing })}
         </span>
       ) : null}
       {badge === "queued" && waitingFor === "account-login" ? (

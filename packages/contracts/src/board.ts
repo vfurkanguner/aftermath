@@ -2,6 +2,12 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
 import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
+
+/**
+ * A card's mode: Auto or Ask only. Card runs are unattended, so plan mode (which waits for the
+ * owner to approve a plan) has no place on a card; a thread in Plan makes Ask cards.
+ */
+export const CardPermissionMode = PermissionMode.pipe(Schema.check(Schema.makeFilter((m) => m !== "plan" || "plan mode is not for cards")));
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { Actor } from "./events.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
@@ -379,7 +385,7 @@ export const BoardCard = Schema.Struct({
   title: Schema.String,
   agent: AgentId,
   model: Schema.String,
-  permissionMode: PermissionMode,
+  permissionMode: CardPermissionMode,
   /** The account the card's runs use (phase 9); locked once the card has a thread. */
   accountId: Schema.String,
   threadId: Schema.NullOr(Schema.String),
@@ -691,7 +697,7 @@ export const BoardRpcs = RpcGroup.make(
       description: Schema.optionalKey(Schema.String),
       agent: Schema.optionalKey(AgentId),
       model: Schema.optionalKey(Schema.String),
-      permissionMode: Schema.optionalKey(PermissionMode),
+      permissionMode: Schema.optionalKey(CardPermissionMode),
       /** Default: the settings' default account of the card's agent. */
       accountId: Schema.optionalKey(Schema.String),
     },
@@ -713,7 +719,7 @@ export const BoardRpcs = RpcGroup.make(
       cardId: Schema.String,
       title: Schema.optionalKey(Schema.String),
       description: Schema.optionalKey(Schema.String),
-      permissionMode: Schema.optionalKey(PermissionMode),
+      permissionMode: Schema.optionalKey(CardPermissionMode),
       agent: Schema.optionalKey(AgentId),
       model: Schema.optionalKey(Schema.String),
       accountId: Schema.optionalKey(Schema.String),

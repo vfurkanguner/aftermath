@@ -1,4 +1,4 @@
-import { actorLine, QUESTION_TOOL } from "@aftermath/contracts";
+import { actorLine, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import {
   BanIcon,
   BotIcon,
@@ -23,6 +23,7 @@ import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { folderLine, reasonLine } from "./approval-copy";
+import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
 import { toolSummary } from "./tool-summary";
 
@@ -98,6 +99,14 @@ export function ApprovalCard({
   const decision: Decision | null =
     part.decision ?? (turnState === "running" ? null : "cancelled");
   // Claude's questions have their own card: options to pick, not a call to allow.
+  // Claude's plan (plan mode) has its own card too: read, then start in a mode or send it back.
+  if (part.toolName === PLAN_TOOL) {
+    return decision === null ? (
+      <PlanCard threadId={threadId} part={part} agentLabel={agentLabel} />
+    ) : (
+      <PlanDecided part={part} decision={decision} />
+    );
+  }
   if (part.toolName === QUESTION_TOOL) {
     return decision === null ? (
       <QuestionCard threadId={threadId} part={part} agentLabel={agentLabel} />

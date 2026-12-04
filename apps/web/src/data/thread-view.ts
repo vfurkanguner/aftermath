@@ -35,6 +35,10 @@ export type PartView =
       decidedBy: Actor | null;
       /** A question's answers (`AskUserQuestion`), once answered; null otherwise. */
       answers: Readonly<Record<string, string>> | null;
+      /** An approved plan (`ExitPlanMode`): the mode the thread went on in; null otherwise. */
+      planMode: "auto" | "ask" | "plan" | null;
+      /** A plan sent back: what the owner asked to change; null otherwise. */
+      feedback: string | null;
     };
 
 export interface TurnView {
@@ -291,6 +295,8 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           decision: null,
           decidedBy: null,
           answers: null,
+          planMode: null,
+          feedback: null,
         });
         break;
       case "approval-resolved":
@@ -302,6 +308,8 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
             p.decision = body.decision;
             p.decidedBy = e.actor ?? null;
             p.answers = body.answers ?? null;
+            p.planMode = body.mode ?? null;
+            p.feedback = body.feedback ?? null;
           },
         );
         break;

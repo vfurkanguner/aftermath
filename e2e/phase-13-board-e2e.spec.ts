@@ -415,9 +415,21 @@ test("board-test-column-agent-paths", async () => {
   await e.page.getByTestId("confirm-dialog-confirm").click();
   await waitColumn(e.page, "hang alpha", "test");
   await expect(startToast(e.page, "hang alpha")).toContainText(testingToast("hang alpha"), { timeout: UI_MS });
+  await screenshot(e.page, "board-test-column-agent-paths", "alpha-toast-pending");
   const intoTest = await runsOf(e, alpha.id);
   expect(intoTest.slice(0, 2)).toEqual(["test:pending", "first:stopped"]);
   await expect(running).toHaveText("Running 0 of 1", { timeout: UI_MS });
+  // The owner's own start: past the window the draining bar and the seconds go; the toast
+  // lingers with Undo, which the server now refuses: the verb stands alone, "Already started".
+  const alphaToast = startToast(e.page, "hang alpha");
+  await expect(alphaToast.getByTestId("start-toast-bar")).toHaveCount(0, { timeout: START_UNDO_MS + UI_MS });
+  await expect(alphaToast.getByTestId("start-toast-undo")).toHaveText("Undo");
+  await screenshot(e.page, "board-test-column-agent-paths", "alpha-toast-window-closed");
+  await alphaToast.getByTestId("start-toast-undo").click();
+  const lateToast = e.page.locator('[data-testid="start-toast"][data-phase="expired"]');
+  await expect(lateToast.getByTestId("start-toast-text")).toHaveText("Already started", { timeout: UI_MS });
+  await expect(lateToast.getByTestId("start-toast-undo")).toHaveCount(0);
+  await screenshot(e.page, "board-test-column-agent-paths", "alpha-toast-expired");
   // Past the window the test runs: no e2e setup here, so `test-error` before any agent turn.
   await sleep(PAST_WINDOW_MS);
   await expect(card(e.page, "hang alpha")).toHaveAttribute("data-badge", "test-error", { timeout: UI_MS });

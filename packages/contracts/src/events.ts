@@ -92,6 +92,8 @@ export const QuestionAnswers = Schema.Record(Schema.String, Schema.String);
 export type QuestionAnswers = typeof QuestionAnswers.Type;
 /** The tool Claude asks the owner questions with: the gate always asks, and the answer carries `answers`. */
 export const QUESTION_TOOL = "AskUserQuestion";
+/** The tool Claude hands its plan over with (plan mode): the gate always asks; the answer picks the mode to go on in. */
+export const PLAN_TOOL = "ExitPlanMode";
 
 export const ApprovalResolved = Schema.Struct({
   type: Schema.Literal("approval-resolved"),
@@ -99,6 +101,10 @@ export const ApprovalResolved = Schema.Struct({
   decision: ApprovalResolution,
   /** A question's answers (`QUESTION_TOOL`); absent on every other resolution and on a skipped question. */
   answers: Schema.optionalKey(QuestionAnswers),
+  /** An approved plan (`PLAN_TOOL`): the mode the thread went on in. */
+  mode: Schema.optionalKey(PermissionMode),
+  /** A plan sent back (`PLAN_TOOL`, `deny`): what the owner asked to change. */
+  feedback: Schema.optionalKey(Schema.String),
 });
 
 /**

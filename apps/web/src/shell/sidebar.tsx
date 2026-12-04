@@ -1,5 +1,6 @@
 import {
   ChartColumnIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   EllipsisIcon,
@@ -59,11 +60,10 @@ import { cn } from "@/lib/utils";
 import { RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
 import {
   buildSidebarTree,
-  CHILD_LAMP,
-  CHILD_STATUS_LABEL,
   childDeletable,
-  childStatus,
+  childState,
   childSummary,
+  collapsedLampOf,
   defaultExpanded,
   type SidebarNode,
   type TreeKey,
@@ -366,7 +366,7 @@ function ThreadRow({
             {parent.collapsedLamp === null ? null : (
               <RunLamp
                 state={parent.collapsedLamp}
-                data-child-running="true"
+                data-child-running={parent.collapsedLamp === "running" ? "true" : undefined}
                 data-testid="thread-child-running"
               />
             )}
@@ -449,8 +449,9 @@ function ThreadRow({
 }
 
 /**
- * A card's chat under the chat that made it: indented, smaller and muted, led by the card's
- * status dot. No Pin and no Rename; Delete only while the board would accept it (Backlog, To do,
+ * A card's chat under the chat that made it: indented, smaller and muted. It tells the board
+ * card's story: the board's lamp on the left, the title, and the board's words on the right
+ * (`Reviewing`, `Test error`, `Queued #2`; the column, quietly, with no badge). No Pin and no Rename; Delete only while the board would accept it (Backlog, To do,
  * Done), so the menu never offers what the server refuses with `ThreadOnActiveCard`.
  */
 function ChildRow({
@@ -470,7 +471,7 @@ function ChildRow({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const status = childStatus(thread);
+  const state = childState(thread);
   const deletable = childDeletable(thread);
   const title = thread.card?.title ?? thread.title;
   return (
@@ -484,7 +485,8 @@ function ChildRow({
         data-testid="thread-row"
         data-thread-id={thread.id}
         data-parent-id={thread.parentThreadId ?? undefined}
-        data-child-status={status}
+        data-child-status={state.key}
+        data-badge={state.badge ?? undefined}
         data-status={thread.status}
         data-pinned="false"
         aria-current={active ? "true" : undefined}
@@ -494,7 +496,7 @@ function ChildRow({
         aria-posinset={posInSet}
         aria-setsize={setSize}
         aria-describedby={thread.subagents !== undefined ? `thread-subagents-${thread.id}-summary` : undefined}
-        title={CHILD_STATUS_LABEL[status]}
+        title={state.tooltip}
         tabIndex={tree.tabIndex}
         onKeyDown={tree.onKeyDown}
         onFocus={tree.onFocus}
@@ -502,18 +504,38 @@ function ChildRow({
           openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
         }
         className={cn(
-          "flex h-7 w-full items-center gap-2 truncate rounded-[7px] pl-2 text-left text-[13px] text-text-muted hover:bg-surface hover:text-text",
+          "flex h-7 w-full items-center gap-2 rounded-[7px] pl-2 text-left text-[13px] text-text-muted hover:bg-surface hover:text-text",
           ROW_FOCUS,
-          deletable ? "pr-8" : "pr-2",
+          // The status word holds the menu's place at rest; the menu takes it on hover.
+          deletable && state.text === "" ? "pr-8" : "pr-2",
           active ? "bg-selection text-text hover:bg-selection" : open && "bg-surface/50",
           menuOpen && !active && "bg-surface text-text",
         )}
       >
-        {/* A fixed slot: a waiting child draws no dot, and its title still lines up. */}
+        {/* A fixed slot: a quiet child draws no dot, and its title still lines up. */}
         <span className="flex w-1.5 shrink-0 justify-center">
-          <RunLamp state={CHILD_LAMP[status]} label={CHILD_STATUS_LABEL[status]} />
+          {state.done ? (
+            <CheckIcon aria-hidden="true" data-testid="thread-child-done" className="size-2.5 shrink-0 text-text-muted" />
+          ) : (
+            <RunLamp state={state.lamp} aria-hidden="true" />
+          )}
         </span>
-        <span className="truncate">{title}</span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {state.text === "" ? null : (
+          <span
+            data-testid="thread-child-status"
+            className={cn(
+              "min-w-6 shrink-0 text-right text-[11px] whitespace-nowrap tabular-nums",
+              state.failed ? "text-danger" : "text-text-muted",
+              // The menu button takes this place on hover (or while it is open or focused).
+              deletable &&
+                "group-hover/thread:invisible group-has-[[data-testid=thread-menu]:focus-visible]/thread:invisible",
+              deletable && menuOpen && "invisible",
+            )}
+          >
+            {state.text}
+          </span>
+        )}
       </button>
       {deletable ? (
         <>
@@ -614,14 +636,8 @@ function ThreadTree({
         const { thread, children } = node;
         const expanded = expandedOf(node);
         const groupId = `thread-children-${thread.id}`;
-        const statuses = children.map(childStatus);
-        const collapsedLamp: RunLampState | null = expanded
-          ? null
-          : statuses.includes("needs-approval")
-            ? "needs-you"
-            : statuses.some((s) => CHILD_LAMP[s] === "running")
-              ? "running"
-              : null;
+        const states = children.map(childState);
+        const collapsedLamp: RunLampState | null = expanded ? null : collapsedLampOf(states);
         return (
           <div key={thread.id} className="flex flex-col">
             <ThreadRow
@@ -637,7 +653,7 @@ function ThreadTree({
                       expanded,
                       groupId,
                       collapsedLamp,
-                      summary: childSummary(statuses),
+                      summary: childSummary(states),
                     },
                   })}
             />

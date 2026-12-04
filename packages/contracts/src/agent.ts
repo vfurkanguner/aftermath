@@ -55,7 +55,12 @@ export interface TurnInput {
  * The gate's answer to an ask: allowed, denied, or (an `AskUserQuestion`) allowed with the owner's
  * answers, which the adapter hands the agent as the tool's input.
  */
-export type ApproveOutcome = "allow" | "deny" | { readonly answers: QuestionAnswers };
+export type ApproveOutcome =
+  | "allow"
+  | "deny"
+  | { readonly answers: QuestionAnswers }
+  /** Denied, with the owner's words for the agent (a plan sent back to be changed). */
+  | { readonly denyMessage: string };
 
 export interface ToolAsk {
   readonly toolCallId: string;
@@ -90,6 +95,8 @@ export interface TurnContext {
   readonly turnId: string;
   readonly cwd: string;
   readonly model: string; // "default" → omit the SDK option
+  /** The thread is in plan mode: the agent plans (no changes) until its plan is approved. */
+  readonly planMode?: boolean;
   readonly resumeSessionId: string | null;
   /** The last snapshot stored for this thread whose `sessionId` equals `resumeSessionId`, or null. */
   readonly usageBaseline: UsageSnapshot | null;

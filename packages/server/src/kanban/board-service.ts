@@ -41,6 +41,7 @@ import {
   type TurnFailureReason,
   WorktreeError,
   type WorktreeState,
+  type Workspace,
 } from "@aftermath/contracts";
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
@@ -76,6 +77,13 @@ import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { deleteCardBranch, removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard } from "./engine.js";
+import {
+  applyCardStates,
+  type CardChatState,
+  type CardState,
+  cardStatesKey,
+  projectsWithCardChats,
+} from "./card-states.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 
 /*
@@ -102,6 +110,14 @@ export interface BoardServiceShape {
    * here, and its turns then get no `aftermath-board` server.
    */
   readonly hasBoard: (projectId: string) => boolean;
+  /**
+   * The workspace stream with each card chat's `card` carrying its board badge, queue position
+   * and live run kind (as `BoardCard` has them) and its column, title and attention read from the
+   * same row, so the sidebar row says what the board card says, all of it from one snapshot.
+   * Re-emits when the board changes even though no thread did (a move, a review starting on its
+   * hidden thread, a queue moving); only when a card chat's state actually changed.
+   */
+  readonly withCardStates: <E>(workspace: Stream.Stream<Workspace, E>) => Stream.Stream<Workspace, E>;
   readonly snapshot: (projectId: string) => Effect.Effect<Board, NotFound>;
   readonly watch: (projectId: string) => Stream.Stream<Board, NotFound>;
   readonly cardView: (cardId: string) => Effect.Effect<BoardCard, CardNotFound>;
@@ -294,6 +310,12 @@ export const boardServiceLayer = (
       return worktree.state === "removed" ? "removed" : "active";
     };
 
+    /** A card's badge, queue position and live run kind: `BoardCard`'s and the sidebar row's. */
+    const cardState = (card: CardRow, live: LiveRun | undefined, queuePosition: number | null): CardState => {
+      const badge = badgeOf(card, live);
+      return { badge, queuePosition: badge === "queued" ? queuePosition : null, liveKind: live?.kind ?? null };
+    };
+
     const toBoardCard = (
       card: CardRow,
       worktree: WorktreeRow | undefined,
@@ -304,7 +326,8 @@ export const boardServiceLayer = (
       testsPassed: ReadonlyMap<string, BoardCard["testsPassed"]>,
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
-      const badge = badgeOf(card, live);
+      const state = cardState(card, live, queuePosition);
+      const badge = state.badge;
       const inWindow = live !== undefined && live.phase === "window" && live.startsAtMs !== null;
       return {
         id: card.id,
@@ -322,12 +345,12 @@ export const boardServiceLayer = (
         badge,
         failureReason: badge === "failed" ? (failureReasons.get(card.id) ?? null) : null,
         waitingFor: badge === "queued" ? engine.waitingForOf(card.id) : null,
-        queuePosition: badge === "queued" ? queuePosition : null,
+        queuePosition: state.queuePosition,
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
         testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
-        liveKind: live?.kind ?? null,
+        liveKind: state.liveKind,
         createdBy: card.createdByAgent === null ? null : agentLabel(card.createdByAgent),
         updatedAt: card.updatedAt,
       };
@@ -453,6 +476,66 @@ export const boardServiceLayer = (
           ).pipe(
             Stream.filter(Option.isSome),
             Stream.map((b) => b.value),
+          );
+        }),
+      );
+
+    /** Each card chat of the workspace with its card's state; one cards query per project that has one. */
+    const decorate = (workspace: Workspace) =>
+      Effect.gen(function* () {
+        const states = new Map<string, CardChatState>();
+        for (const projectId of projectsWithCardChats(workspace)) {
+          const cards = yield* Cards.listByProject(projectId).pipe(withDb);
+          const positions = queuePositions(cards);
+          for (const card of cards) {
+            // The column, title and attention from this same row: the thread snapshot's may be stale.
+            states.set(card.id, {
+              ...cardState(card, engine.liveRunOf(card.id), positions.get(card.id) ?? null),
+              column: card.column,
+              title: card.title,
+              attention: card.attention,
+            });
+          }
+        }
+        return applyCardStates(workspace, (_projectId, cardId) => states.get(cardId));
+      });
+
+    const withCardStates: BoardServiceShape["withCardStates"] = <E>(source: Stream.Stream<Workspace, E>) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const signals = yield* engine.subscribe;
+          let latest: Workspace | undefined;
+          let lastKey = "";
+          type Tick = { readonly workspace: Workspace } | { readonly board: true };
+          const ticks: Stream.Stream<Tick, E> = Stream.merge(
+            source.pipe(Stream.map((workspace): Tick => ({ workspace }))),
+            // A burst of board changes is one re-check.
+            Stream.fromSubscription(signals).pipe(
+              Stream.debounce(Duration.millis(BOARD_EMIT_COALESCE_MS)),
+              Stream.map((): Tick => ({ board: true })),
+            ),
+            // The workspace stream ends this one: board signals alone never do.
+            { haltStrategy: "left" },
+          );
+          return ticks.pipe(
+            Stream.mapEffect((tick) =>
+              Effect.gen(function* () {
+                if ("workspace" in tick) latest = tick.workspace;
+                else if (latest === undefined) return Option.none<Workspace>();
+                const base = latest as Workspace;
+                // A failed read leaves the rows as the workspace had them (no badge), never the stream down.
+                const decorated = yield* decorate(base).pipe(
+                  Effect.catchCause(() => log("card states not read (database)").pipe(Effect.as(base))),
+                );
+                const key = cardStatesKey(decorated);
+                // A thread change always goes out (as before); a board change only when it shows.
+                if ("board" in tick && key === lastKey) return Option.none<Workspace>();
+                lastKey = key;
+                return Option.some(decorated);
+              }),
+            ),
+            Stream.filter(Option.isSome),
+            Stream.map((o) => o.value),
           );
         }),
       );
@@ -1182,6 +1265,7 @@ export const boardServiceLayer = (
 
     return BoardService.of({
       hasBoard: () => true,
+      withCardStates,
       snapshot,
       watch,
       cardView,

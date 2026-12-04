@@ -4,6 +4,7 @@ import {
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
   QUESTION_TOOL,
+  PLAN_TOOL,
   READ_ONLY_TOOLS,
   foreignMcpCall,
   type AccountContext,
@@ -295,14 +296,23 @@ const makeCanUseTool =
     }
     // A question the owner answered: the answers join the tool's input, which is how the SDK's
     // AskUserQuestion reads them. One allowed without answers runs as asked.
+    // The owner's words back to the agent (a plan sent back to be changed).
+    if (typeof decision === "object" && "denyMessage" in decision) return { behavior: "deny", message: decision.denyMessage };
     if (typeof decision === "object") return { behavior: "allow", updatedInput: { ...input, answers: decision.answers } };
     if (decision === "allow") return { behavior: "allow", updatedInput: input };
-    return { behavior: "deny", message: name === QUESTION_TOOL ? QUESTION_SKIPPED_MESSAGE : DENY_MESSAGE };
+    return {
+      behavior: "deny",
+      message: name === QUESTION_TOOL ? QUESTION_SKIPPED_MESSAGE : name === PLAN_TOOL ? PLAN_NOT_APPROVED_MESSAGE : DENY_MESSAGE,
+    };
   };
 
 /** A background subagent's ask while no turn runs (nobody is there to answer it). */
 const BETWEEN_TURNS_DENY_MESSAGE =
   "Nobody can approve this right now: the chat's turn has ended. Finish without it, and say in your report what you needed.";
+
+/** A plan the owner did not approve, with no word on what to change. */
+const PLAN_NOT_APPROVED_MESSAGE =
+  "The user did not approve the plan. Stay in plan mode and ask what they would like changed.";
 
 /** A question the owner skipped (or one nobody could answer: the turn ended first). */
 const QUESTION_SKIPPED_MESSAGE =
@@ -994,6 +1004,17 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Attach: the callbacks now answer for this turn.
       cancelIdle(s);
       s.ctx = ctx;
+      // The mode is the turn's own (plan or not), set on the open child: switching it between
+      // turns must not end the background subagents a new child would.
+      if (reusable) {
+        try {
+          void s.query.setPermissionMode?.(ctx.planMode === true ? "plan" : "default")?.catch(() => {
+            // A child that cannot switch keeps its mode; the gate still asks per tool.
+          });
+        } catch {
+          // As above.
+        }
+      }
       let markEnded: () => void = () => {};
       const ended = new Promise<void>((resolve) => {
         markEnded = resolve;
@@ -1171,7 +1192,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       tools: { type: "preset", preset: "claude_code" },
       // A review run's write tools are removed from the model's context.
       ...(ctx.disallowedTools?.length ? { disallowedTools: [...ctx.disallowedTools] } : {}),
-      permissionMode: "default",
+      // Plan mode: the CLI keeps the agent to reading and planning until `ExitPlanMode` is approved.
+      // A later turn of the session sets its own mode (`setPermissionMode`), never a new child.
+      permissionMode: ctx.planMode === true ? "plan" : "default",
       canUseTool: makeCanUseTool(live),
       hooks: {
         PreToolUse: [

@@ -11,7 +11,7 @@ import {
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast-store";
+import { type NoticeTone, pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast-store";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { getBoardHost, registerBoardDiagnostics } from "./board-host";
 import { accountErrorCopy } from "./account-errors";
@@ -631,12 +631,12 @@ export type MoveOutcome =
 const recheckLostMove = (entry: Entry, cardId: string, toColumn: BoardColumn, placement: Placement): void => {
   let settled = false;
   let stop: (() => void) | null = null;
-  const settle = (text: string): void => {
+  const settle = (text: string, tone: NoticeTone = "alert"): void => {
     if (settled) return;
     settled = true;
     clearTimeout(giveUp);
     stop?.();
-    pushNoticeToast(text);
+    pushNoticeToast(text, tone);
     maybeDrop(entry);
   };
   const giveUp = setTimeout(() => {
@@ -665,7 +665,7 @@ const recheckLostMove = (entry: Entry, cardId: string, toColumn: BoardColumn, pl
                 test: card.column === "test",
               });
             }
-            settle(MOVE_LOST_SAVED);
+            settle(MOVE_LOST_SAVED, "done");
           } else {
             if (mine) entry.placements.delete(cardId);
             syncShown(entry);

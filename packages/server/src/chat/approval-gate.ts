@@ -8,6 +8,7 @@ import {
   ApprovalOwnerOnly,
   DEVICE_INSTALL_TOOL,
   QUESTION_TOOL,
+  PLAN_TOOL,
   type ApproveOutcome,
   type QuestionAnswers,
   foreignMcpCall,
@@ -561,6 +562,8 @@ export const decide = (d: DecideInput): Decision => {
   }
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
   if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
+  // So is a plan Claude hands over: only the owner can say "go".
+  if (d.toolName === PLAN_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   if (d.forceAsk === true) {
     // A non-owner's turn: the deny rules first, then today's outside-cwd rule, unchanged (none of
     // the owner's path classes apply: auto-mode approvals, decision 1).
@@ -579,6 +582,16 @@ export const decide = (d: DecideInput): Decision => {
   if (d.alwaysAllowed.includes(d.toolName)) return { kind: "allow" };
   return { kind: "ask", reason: "ask-mode", allowAlways: true };
 };
+
+/** The owner's answer to a plan (`ExitPlanMode`): the mode to go on in, or what to change. */
+export interface PlanAnswer {
+  readonly mode?: PermissionMode;
+  readonly feedback?: string;
+}
+
+/** What Claude reads when the owner sends its plan back. */
+export const planFeedbackMessage = (feedback: string): string =>
+  `The user wants changes to the plan before you start. Stay in plan mode, revise the plan, and present it again. Their feedback: ${feedback}`;
 
 interface Pending {
   readonly threadId: string;
@@ -630,6 +643,8 @@ export class ApprovalGate extends Context.Service<
       actorIsOwner?: boolean,
       /** A question's answers: an `approve` of an `AskUserQuestion` request hands them to the agent. */
       answers?: QuestionAnswers,
+      /** A plan (`ExitPlanMode`): the mode an approval goes on in, or the feedback a denial sends back. */
+      plan?: PlanAnswer,
     ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
     /** Cancels every pending request of the thread (→ deny) and closes it for new ones. */
     readonly cancelAll: (threadId: string) => Effect.Effect<void>;
@@ -797,6 +812,7 @@ export const approvalGateLayer = Layer.effect(
       actor?: Actor,
       actorIsOwner?: boolean,
       answers?: QuestionAnswers,
+      plan?: PlanAnswer,
     ) =>
       hub
         .serialize(threadId, (append) =>
@@ -835,6 +851,16 @@ export const approvalGateLayer = Layer.effect(
             }
             // A question approved with answers: the answers are stored with the resolution (the
             // card shows them after a reload) and handed to the agent as the tool's input.
+            // A plan approved: the thread goes on in the mode the owner picked (Ask unless Auto was
+            // picked; never back to Plan), written before the agent is let go. Only this Mac or the
+            // owner's own may pick Auto (a remote non-owner may only set Ask, as with SetPermissionMode).
+            const isPlan = request.toolName === PLAN_TOOL;
+            const planMode: PermissionMode | undefined = isPlan && decision !== "deny" ? (plan?.mode === "auto" && local ? "auto" : "ask") : undefined;
+            const feedback = isPlan && decision === "deny" ? plan?.feedback?.trim() || undefined : undefined;
+            if (planMode !== undefined) {
+              yield* Threads.setPermissionMode(threadId, planMode).pipe(Effect.provideContext(db));
+              yield* hub.workspaceChanged;
+            }
             const question = request.toolName === QUESTION_TOOL;
             const answered = decision !== "deny" && question && answers !== undefined ? answers : undefined;
             // A question "approved" with no answers (a voice "approve", an older client's button)
@@ -847,13 +873,21 @@ export const approvalGateLayer = Layer.effect(
                 requestId,
                 decision: skipped ? "deny" : recorded,
                 ...(answered === undefined ? {} : { answers: answered }),
+                ...(planMode === undefined ? {} : { mode: planMode }),
+                ...(feedback === undefined ? {} : { feedback }),
               },
               actor,
             );
             pending.delete(requestId);
             yield* Deferred.succeed(
               request.deferred,
-              decision === "deny" || skipped ? "deny" : answered === undefined ? "allow" : { answers: answered },
+              feedback !== undefined
+                ? { denyMessage: planFeedbackMessage(feedback) }
+                : decision === "deny" || skipped
+                  ? "deny"
+                  : answered === undefined
+                    ? "allow"
+                    : { answers: answered },
             );
             yield* settleStatus(threadId);
           }),

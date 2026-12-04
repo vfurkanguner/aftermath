@@ -9,7 +9,11 @@ export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 export const AgentId = Schema.Literals(["claude"]);
 export type AgentId = typeof AgentId.Type;
 
-export const PermissionMode = Schema.Literals(["auto", "ask"]);
+/**
+ * `plan`: Claude reads and plans, changing nothing, until the owner approves its plan
+ * (`ExitPlanMode`); the approval moves the thread to the mode the owner picks.
+ */
+export const PermissionMode = Schema.Literals(["auto", "ask", "plan"]);
 export type PermissionMode = typeof PermissionMode.Type;
 export const DEFAULT_PERMISSION_MODE: PermissionMode = "auto";
 
@@ -188,6 +192,14 @@ export const Thread = Schema.Struct({
       title: Schema.String,
       column: Schema.String,
       attention: Schema.NullOr(Schema.String),
+      /**
+       * The board's own `BoardCard.badge`, `queuePosition` and `liveKind` for this card, filled in
+       * by the board service on the workspace stream (the sidebar row says what the board card
+       * says). Absent where nothing filled them in (a single thread's view, an older host).
+       */
+      badge: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      queuePosition: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      liveKind: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ),
 });

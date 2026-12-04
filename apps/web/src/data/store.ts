@@ -441,9 +441,18 @@ export const respond = async (
   decision: ApprovalDecision,
   /** A question's answers (`AskUserQuestion`), sent with `approve`. */
   answers?: QuestionAnswers,
+  /** A plan (`ExitPlanMode`): the mode an approval goes on in, or what a denial asks to change. */
+  plan?: { readonly mode?: PermissionMode; readonly feedback?: string },
 ): Promise<void> => {
   const r = await call((c) =>
-    c.RespondToApproval(answers === undefined ? { threadId, requestId, decision } : { threadId, requestId, decision, answers }),
+    c.RespondToApproval({
+      threadId,
+      requestId,
+      decision,
+      ...(answers === undefined ? {} : { answers }),
+      ...(plan?.mode === undefined ? {} : { mode: plan.mode }),
+      ...(plan?.feedback === undefined ? {} : { feedback: plan.feedback }),
+    }),
   );
   if (!r.ok && tagOf(r.error) !== "ApprovalNotPending") fail("Could not respond", r.error);
 };

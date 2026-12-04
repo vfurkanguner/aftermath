@@ -67,8 +67,8 @@ export type NotifyInput =
       readonly type: "approval-requested";
       readonly threadId: string;
       readonly toolCallId: string;
-      /** Claude asks the owner a question (`AskUserQuestion`), not for a permission. */
-      readonly question?: boolean;
+      /** Claude asks the owner a question (`AskUserQuestion`) or to review its plan (`ExitPlanMode`), not for a permission. */
+      readonly asks?: "question" | "plan";
       readonly at: number;
     }
   | { readonly type: "approval-resolved"; readonly threadId: string; readonly toolCallId: string }
@@ -471,7 +471,7 @@ export const notifierLayer = (params: NotifierParams) =>
         if (input.type === "turn-ended" && input.outcome === "interrupted") return Effect.void;
         if (!kindEnabled(kind)) return Effect.void;
         const textKind: NotificationTextKind =
-          input.type === "approval-requested" ? (input.question === true ? "question" : "approval") : textKindOf(input);
+          input.type === "approval-requested" ? (input.asks ?? "approval") : textKindOf(input);
         const toolCallId = input.type === "approval-requested" ? input.toolCallId : null;
         const turnId = input.type === "turn-ended" ? input.turnId : undefined;
         return prepare(input.threadId, kind, textKind, toolCallId, turnId).pipe(

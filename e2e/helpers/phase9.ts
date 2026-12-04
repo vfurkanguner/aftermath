@@ -445,7 +445,7 @@ export function createThread(
   page: Page,
   projectId: string,
   title: string,
-  opts: { accountId?: string; permissionMode?: "auto" | "ask" } = {},
+  opts: { accountId?: string; permissionMode?: "auto" | "ask" | "plan" } = {},
 ): Promise<ThreadView> {
   return rpcValue<ThreadView>(page, "CreateThread", {
     projectId,

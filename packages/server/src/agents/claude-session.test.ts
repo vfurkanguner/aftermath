@@ -61,6 +61,8 @@ interface FakeChild {
   readonly closed: () => boolean;
   /** The process exits: its stdout ends. */
   readonly exit: () => void;
+  /** The permission modes the adapter set on the open child (`setPermissionMode`). */
+  readonly modes: string[];
   /** The uuid of the last prompt (the running turn's). */
   readonly lastUuid: () => string;
 }
@@ -85,6 +87,7 @@ const makeFakeCli = (onPrompt: (child: FakeChild, msg: SDKUserMessage, index: nu
       interrupts: 0,
       closed: () => out.ended,
       exit: () => out.end(),
+      modes: [],
       lastUuid: () => child.prompts.at(-1)?.uuid ?? "",
     };
     children.push(child);
@@ -120,6 +123,9 @@ const makeFakeCli = (onPrompt: (child: FakeChild, msg: SDKUserMessage, index: nu
         if (toolUseId !== undefined) child.emit(taskNotification(taskId, toolUseId, "stopped"));
       },
       close: () => out.end(),
+      setPermissionMode: async (mode: string) => {
+        child.modes.push(mode);
+      },
     };
     return q as unknown as Query;
   };
@@ -778,4 +784,22 @@ test("a review's verdict through board_submit_review is accepted after its backg
   expect(run.report).toMatchObject({ verdict: "approve" });
   expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
   await client.close();
+});
+
+test("plan mode switched between turns is set on the open child, never a new one", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall(`tu-${msg.uuid}`, "Background work"));
+    child.emit(taskStarted(`task-${msg.uuid}`, `tu-${msg.uuid}`, "Background work"));
+    child.emit(result([msg.uuid as string], "ok"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  listen(adapter);
+  await collect(adapter.startTurn(ctxFor({ planMode: true })));
+  expect(cli.options[0]?.permissionMode).toBe("plan");
+  // The plan was approved: the next turn runs in the default mode, in the same child, so the
+  // background subagent the first turn started goes on.
+  await collect(adapter.startTurn(ctxFor({ resumeSessionId: SID })));
+  expect(cli.children).toHaveLength(1);
+  expect(cli.children[0]?.modes).toEqual(["default"]);
+  expect(cli.children[0]?.closed()).toBe(false);
 });
