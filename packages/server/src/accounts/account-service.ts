@@ -36,6 +36,7 @@ import * as Settings from "../db/settings.js";
 import { CACHE_WRITE_DIRS, TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 import type { AccountCommand } from "../terminal/terminal-service.js";
 import { authCommand, runAuthStatus } from "./account-cli.js";
+import { loginName } from "./mcp-share.js";
 import { createLinks, linkStates, relink as relinkEntry } from "./setup-links.js";
 
 /*
@@ -571,7 +572,18 @@ export const accountServiceLayer = (
           }
           // Outside the write lock: the check may take up to its timeout.
           const epoch = identityEpochs.get(id) ?? 0;
-          const { ok, identity } = yield* Effect.promise(() => runAuthStatus(command));
+          const status = yield* Effect.promise(() => runAuthStatus(command));
+          const { ok } = status;
+          // `auth status` reports no name: the login's own cached profile does (same email only).
+          const identity =
+            status.identity === null || status.identity.email === null || row.kind !== "claude"
+              ? status.identity
+              : {
+                  ...status.identity,
+                  name: yield* Effect.promise(() =>
+                    loginName(row.configDir ?? homedir(), status.identity!.email!),
+                  ),
+                };
           // A background read that failed changes nothing: the status stays the last real check's.
           if (identityOnly && !ok) return yield* get(id);
           const known = identities.get(id) ?? null;
@@ -633,6 +645,14 @@ export const accountServiceLayer = (
       // Boot: the link states once, so the first reads are complete.
       yield* refreshLinks();
       log(`loaded ${liveList().length} account(s)`);
+      // Who each logged-in account is (memory only, so gone after a restart), read once in the
+      // background: the composer and the chat header name accounts by their login. Identity
+      // only: a failed read never marks an account as needing a login.
+      for (const row of rows.values()) {
+        if (isLive(row) && row.status === "ok") {
+          yield* Effect.forkDetach(checkLogin(row.id, true).pipe(Effect.ignore));
+        }
+      }
 
       return AccountService.of({
         list,

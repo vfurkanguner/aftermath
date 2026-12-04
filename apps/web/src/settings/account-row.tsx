@@ -7,7 +7,7 @@ import type {
   LinkState,
   McpShareReason,
 } from "@aftermath/contracts";
-import { ACCOUNT_KIND_INFO } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, accountLabel } from "@aftermath/contracts";
 import { memo, useEffect, useRef, useState } from "react";
 import { type CallResult, call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
@@ -119,7 +119,7 @@ function AccountIdentityLine({ accountId, identity }: { accountId: string; ident
   );
 }
 
-type Mode = "view" | "rename" | "confirm-remove" | "confirm-login";
+type Mode = "view" | "confirm-remove" | "confirm-login";
 
 /**
  * Logging in again on a logged-in account replaces that account's login (the default account's is
@@ -131,7 +131,7 @@ const RELOGIN_NOTE =
 /** One account: name, kind, status, default, setup links and its actions. */
 export const AccountRow = memo(function AccountRow({ account }: { readonly account: Account }) {
   const [mode, setMode] = useState<Mode>("view");
-  const [draft, setDraft] = useState(account.name);
+  const label = accountLabel(account);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -148,12 +148,6 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
     return r.ok;
   };
 
-  const rename = async (): Promise<void> => {
-    const ok = await run("rename", () =>
-      call((c) => c.RenameAccount({ accountId: account.id, name: draft.trim() })),
-    );
-    if (ok) setMode("view");
-  };
   const remove = async (): Promise<void> => {
     const ok = await run("remove", () => call((c) => c.RemoveAccount({ accountId: account.id })));
     if (!ok) setMode("view");
@@ -183,7 +177,7 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           type="radio"
           name={`account-default-${account.kind}`}
           data-testid={`account-default-${account.id}`}
-          aria-label={`Use ${account.name} as the default ${account.kind} account`}
+          aria-label={`Use ${label} as the default ${account.kind} account`}
           checked={account.isDefault}
           disabled={busy}
           onChange={() =>
@@ -194,21 +188,9 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           className="am-radio"
         />
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {mode === "rename" ? (
-            <input
-              data-testid={`account-name-input-${account.id}`}
-              autoFocus
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setMode("view");
-                if (e.key === "Enter" && !busy) void rename();
-              }}
-              className="h-7 min-w-0 flex-1 rounded-md border border-border bg-bg px-2 text-[13px] text-text outline-none focus:border-ring"
-            />
-          ) : (
-            <span className="truncate text-[13px] font-medium text-text">{account.name}</span>
-          )}
+          <span data-testid={`account-name-${account.id}`} className="truncate text-[13px] font-medium text-text">
+            {label}
+          </span>
           <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">
             {ACCOUNT_KIND_INFO[account.kind].label}
           </span>
@@ -288,7 +270,7 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 px-3 py-2"
         >
           <span className="text-xs text-text">
-            {`Replace the login of "${account.name}"${account.identity?.email ? ` (${account.identity.email})` : ""}?`}
+            {`Replace the login of "${label}"?`}
           </span>
           <span className="text-[11px] text-text-muted">{RELOGIN_NOTE}</span>
           <div className="flex gap-2">
@@ -311,7 +293,7 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           data-testid={`account-remove-confirm-${account.id}`}
           className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 px-3 py-2"
         >
-          <span className="text-xs text-text">{`Remove "${account.name}"?`}</span>
+          <span className="text-xs text-text">{`Remove "${label}"?`}</span>
           <span className="text-[11px] text-text-muted">{REMOVE_NOTE}</span>
           <div className="flex gap-2">
             <ActionButton
@@ -332,26 +314,6 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
         </div>
       ) : (
         <div className="flex flex-wrap gap-1.5">
-          {mode === "rename" ? (
-            <>
-              <ActionButton
-                testId={`account-rename-save-${account.id}`}
-                disabled={busy}
-                onClick={() => void rename()}
-              >
-                Save name
-              </ActionButton>
-              <ActionButton
-                onClick={() => {
-                  setDraft(account.name);
-                  setMode("view");
-                }}
-              >
-                Cancel
-              </ActionButton>
-            </>
-          ) : (
-            <>
               <ActionButton
                 testId={`account-login-${account.id}`}
                 onClick={() => {
@@ -381,16 +343,6 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
               >
                 {pending === "check" ? "Checking…" : "Check"}
               </ActionButton>
-              <ActionButton
-                testId={`account-rename-${account.id}`}
-                onClick={() => {
-                  setDraft(account.name);
-                  setError(null);
-                  setMode("rename");
-                }}
-              >
-                Rename
-              </ActionButton>
               {account.isDefault ? null : (
                 <ActionButton
                   testId={`account-remove-${account.id}`}
@@ -403,8 +355,6 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
                   Remove
                 </ActionButton>
               )}
-            </>
-          )}
         </div>
       )}
       {error === null ? null : (

@@ -1,4 +1,4 @@
-import type { RateLimitStatus } from "@aftermath/contracts";
+import { accountLabel, type RateLimitStatus } from "@aftermath/contracts";
 import { useAccounts } from "@/data/accounts";
 import { formatResetTime, useMinuteNow } from "@/data/usage";
 import { Meter } from "./stat-tile";
@@ -29,6 +29,8 @@ const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
 
 const PCT_MAX = 100;
 const REMOVED_ACCOUNT = "Removed account";
+const labelOf = (account: Parameters<typeof accountLabel>[0] | undefined): string | undefined =>
+  account === undefined ? undefined : accountLabel(account);
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const UNITS: ReadonlyArray<readonly [Intl.RelativeTimeFormatUnit, number]> = [
   ["day", 86_400_000],
@@ -116,7 +118,7 @@ export function RateLimits({
       <div className="text-xs text-text-muted">Plan limits</div>
       {[...groups].map(([accountId, rows]) => (
         <div key={accountId} data-testid={`rate-limits-account-${accountId}`} className="flex flex-col gap-3">
-          <div className="text-[13px] font-medium text-text">{live?.find((a) => a.id === accountId)?.name ?? accountNames.get(accountId) ?? REMOVED_ACCOUNT}</div>
+          <div className="text-[13px] font-medium text-text">{labelOf(live?.find((a) => a.id === accountId)) ?? accountNames.get(accountId) ?? REMOVED_ACCOUNT}</div>
           {rows.map((l) => (
             <RateLimitRow key={`${l.agent}:${l.window}`} limit={l} now={now} />
           ))}

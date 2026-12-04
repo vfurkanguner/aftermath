@@ -1,4 +1,5 @@
 import {
+  accountLabel,
   type AgentInfo,
   type AttachmentRef,
   type BoardCard,
@@ -423,7 +424,7 @@ function AgentFields({
           <SelectContent>
             {ofKind.map((a) => (
               <SelectItem key={a.id} value={a.id}>
-                {a.name}
+                {accountLabel(a)}
               </SelectItem>
             ))}
             {ofKind.some((a) => a.id === card.accountId) ? null : (

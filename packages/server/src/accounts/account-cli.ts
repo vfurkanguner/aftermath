@@ -128,6 +128,8 @@ export const parseAuthIdentity = (stdout: string): AccountIdentity | null => {
   const record = json as Record<string, unknown>;
   if (record.loggedIn !== true) return null;
   return {
+    // `auth status` reports no name; the account service fills it from the login's cached profile.
+    name: null,
     email: field(record, "email"),
     orgName: field(record, "orgName"),
     plan: field(record, "subscriptionType"),

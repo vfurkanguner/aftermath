@@ -113,6 +113,11 @@ export type AccountMcpShare = typeof AccountMcpShare.Type;
  * remote Mac). Each field is `null` when the CLI did not report it (an API-key login has no email).
  */
 export const AccountIdentity = Schema.Struct({
+  /**
+   * The person's name on the login (Claude: the CLI's cached `oauthAccount.fullName`, read only
+   * when that cache names the same email `auth status` reported); `null` when not known.
+   */
+  name: Schema.NullOr(Schema.String),
   email: Schema.NullOr(Schema.String),
   orgName: Schema.NullOr(Schema.String),
   /** The subscription, e.g. `max` or `pro`. */
@@ -121,6 +126,15 @@ export const AccountIdentity = Schema.Struct({
   authMethod: Schema.NullOr(Schema.String),
 });
 export type AccountIdentity = typeof AccountIdentity.Type;
+
+/**
+ * How an account is named in the UI: who is logged in on it (name, else email), else its stored
+ * name. Accounts are added without asking for a name; the login names them.
+ */
+export const accountLabel = (account: {
+  readonly name: string;
+  readonly identity: AccountIdentity | null;
+}): string => account.identity?.name ?? account.identity?.email ?? account.name;
 
 export const Account = Schema.Struct({
   id: Schema.String,

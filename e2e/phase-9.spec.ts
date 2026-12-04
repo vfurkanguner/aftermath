@@ -459,13 +459,23 @@ test("accounts-identity", async () => {
   await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   await expect(settings.getByTestId(`account-email-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });
   await expect(settings.getByTestId(`account-identity-${b.id}`)).toContainText("Example Org · Max plan · Claude account");
+  // No cached profile yet: the row is named by the email.
+  await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("b@example.test");
+  // A cached profile of another login never names this one; this login's own does.
+  writeFileSync(join(b.configDir!, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "other@example.test", fullName: "Not Bea" } }));
+  await settings.getByTestId(`account-check-${b.id}`).click();
+  await expect(settings.getByTestId(`account-check-${b.id}`)).toHaveText("Check", { timeout: UI_MS });
+  await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("b@example.test");
+  writeFileSync(join(b.configDir!, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "B@example.test", fullName: "Bea Example" } }));
+  await settings.getByTestId(`account-check-${b.id}`).click();
+  await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("Bea Example", { timeout: UI_MS });
   await shot(page, t, "identity");
 
   // The composer's picker names the login too.
   await page.getByTestId("new-chat").first().click();
   const picker = page.locator('[data-panel-kind="draft"]').getByTestId("account-picker");
   await picker.click();
-  await expect(page.getByRole("option").filter({ hasText: "b@example.test" })).toHaveCount(1);
+  await expect(page.getByRole("option").filter({ hasText: "Bea Example" }).filter({ hasText: "b@example.test" })).toHaveCount(1);
   await shot(page, t, "picker-email");
   await page.keyboard.press("Escape");
 
@@ -647,16 +657,13 @@ test("accounts-add-opens-login", async () => {
   const t = "accounts-add-opens-login";
   const { page } = await setup();
   const settings = await openSettings(page);
+  // No name and no options: Codex is listed as coming soon, and one click adds a Claude account.
+  await expect(settings.getByTestId("account-upcoming-codex")).toContainText("Coming soon");
   await settings.getByTestId("account-add").click();
-  const create = settings.getByTestId("account-create");
-  await expect(create).toBeDisabled();
-  await settings.getByTestId("account-name-input").fill("Second");
-  await settings.getByTestId("account-share-setup").click();
-  await expect(create).toHaveText("Create and log in");
-  await create.click();
-  await expect.poll(async () => (await accounts(page)).some((a) => a.name === "Second"), { timeout: UI_MS }).toBe(true);
-  const second = (await accounts(page)).find((a) => a.name === "Second")!;
+  await expect.poll(async () => (await accounts(page)).some((a) => a.name === "Claude 2"), { timeout: UI_MS }).toBe(true);
+  const second = (await accounts(page)).find((a) => a.name === "Claude 2")!;
   expect(second.configDir).not.toBeNull();
+  expect(second.shareSetup).toBe(true);
 
   const panel = page.locator('[data-testid="terminal-panel"]').last();
   await expect.poll(async () => (await termLines(panel)).includes("ENVKEYS-END"), { timeout: UI_MS }).toBe(true);

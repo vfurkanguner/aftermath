@@ -1,4 +1,4 @@
-import type { AgentInfo, PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
+import { accountLabel, type AgentInfo, type PermissionMode, type ProjectHead, type UsageTotals } from "@aftermath/contracts";
 import { memo, useEffect, useState } from "react";
 import { useAccounts } from "@/data/accounts";
 import { useDiffSummary } from "@/data/diff";
@@ -135,12 +135,12 @@ const AccountChip = memo(function AccountChip({ accountId }: { accountId: string
       data-account-id={accountId}
       title={
         account?.credentialWarning === true
-          ? `${account.name}: not this account's login`
-          : (account?.name ?? "Removed account")
+          ? `${accountLabel(account)}: not this account's login`
+          : (account === undefined ? "Removed account" : accountLabel(account))
       }
       className="inline-flex min-w-0 max-w-[10rem] shrink items-center gap-1 @max-[420px]/panel:max-w-[5rem]"
     >
-      <span className="truncate">{account?.name ?? "Removed account"}</span>
+      <span className="truncate">{account === undefined ? "Removed account" : accountLabel(account)}</span>
       {account?.credentialWarning === true ? (
         <span data-testid="account-chip-warning" aria-label="Not this account's login" className="size-1.5 shrink-0 rounded-full bg-warn" />
       ) : null}

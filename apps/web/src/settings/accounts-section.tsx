@@ -1,176 +1,113 @@
 import {
   ACCOUNT_KIND_INFO,
-  ACCOUNT_KINDS,
   ACCOUNT_NAME_MAX,
   ACCOUNTS_MAX,
   type Account,
   type AccountKind,
 } from "@aftermath/contracts";
-import { PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { AsteriskIcon, CodeXmlIcon, PlusIcon } from "lucide-react";
+import { useRef, useState } from "react";
 import { call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
-import { cn } from "@/lib/utils";
 import { AccountRow, failureCopy } from "./account-row";
-import { ActionButton, Row, Section, Switch } from "./controls";
+import { ActionButton, Section } from "./controls";
 
 const SECTION_NOTE = "Each account is its own login. A chat starts on the default account; switch a chat's account from its composer.";
-const MCP_NOTE =
-  "MCP servers added with `claude mcp add` at user scope are per account: add them again in each account's terminal, or move them into a plugin or a project .mcp.json.";
 const LOADING_COPY = "Loading accounts…";
-/** What "Share my setup" links, per provider (its recipe's shareable entries). */
-const SHARE_HINT: Readonly<Record<AccountKind, string>> = {
-  claude: "Links CLAUDE.md, settings, agents, commands, skills, hooks and plugins.",
-};
-
-const NAME_HINT = "Name the account to create it.";
+const ADD_HINT = "Opens a login in a new terminal. The account is named after who logs in.";
+const COMING_SOON = "Coming soon";
+/** Providers shown as coming soon under the live ones (not account kinds yet). */
+const UPCOMING_PROVIDERS = [{ id: "codex", label: "Codex" }] as const;
 
 /**
- * The "Add another account" form: the provider (shown once there is more than one), a name, an
- * optional existing config folder and the share switch. Creating opens the new account's login
- * terminal: the login lands in the new account's own config dir, never in an existing account's.
+ * A stored name no live account of `kind` has yet ("Claude 2", "Claude 3", …). It is only the
+ * fallback: the UI names an account after its login (`accountLabel`).
  */
-function AddAccount() {
-  const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<AccountKind>(ACCOUNT_KINDS[0]);
-  const [name, setName] = useState("");
-  const [configDir, setConfigDir] = useState<string | null>(null);
-  const [shareSetup, setShareSetup] = useState(true);
+export const nextAccountName = (accounts: ReadonlyArray<Account>, kind: AccountKind): string => {
+  const taken = new Set(accounts.filter((a) => a.kind === kind).map((a) => a.name.toLowerCase()));
+  const base = ACCOUNT_KIND_INFO[kind].label;
+  for (let n = 2; ; n += 1) {
+    const name = `${base} ${n}`.slice(0, ACCOUNT_NAME_MAX);
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+};
+
+/** The provider's mark beside its "Add another account". */
+function ProviderMark({ kind }: { readonly kind: AccountKind | "codex" }) {
+  return kind === "claude" ? (
+    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[#d97757]/15">
+      <AsteriskIcon className="size-4 text-[#d97757]" />
+    </span>
+  ) : (
+    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-2">
+      <CodeXmlIcon className="size-3.5 text-text-muted" />
+    </span>
+  );
+}
+
+/**
+ * One provider's "Add another account": no name and no options. Creating makes a new account with
+ * its own config dir (the owner's setup shared) and opens its login terminal at once, so the login
+ * always lands in the new account, never in an existing one's.
+ */
+function AddAccount({ kind, accounts }: { readonly kind: AccountKind; readonly accounts: ReadonlyArray<Account> }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const label = ACCOUNT_KIND_INFO[kind].label;
+  // Accounts this button just created: the watched list may not hold them yet, and a quick second
+  // click must not pick the same name again.
+  const created = useRef<Account[]>([]);
 
-  const reset = (): void => {
-    setOpen(false);
-    setKind(ACCOUNT_KINDS[0]);
-    setName("");
-    setConfigDir(null);
-    setShareSetup(true);
-    setError(null);
-  };
-  const create = async (): Promise<void> => {
+  const add = async (): Promise<void> => {
     setBusy(true);
     setError(null);
+    const known = [...accounts, ...created.current.filter((c) => !accounts.some((a) => a.id === c.id))];
     const r = await call((c) =>
-      c.CreateAccount({
-        kind,
-        name: name.trim(),
-        shareSetup,
-        ...(configDir === null ? {} : { configDir }),
-      }),
+      c.CreateAccount({ kind, name: nextAccountName(known, kind), shareSetup: true }),
     );
     setBusy(false);
     if (!r.ok) {
       setError(failureCopy(r.error));
       return;
     }
-    const managed = configDir === null;
-    reset();
-    // A new folder never holds a login: log in now. A picked one may already have one (its row's
-    // Check reads it); logging in there would replace it.
-    if (managed) openAccountTerminal(r.value.id, "login");
-  };
-  const info = ACCOUNT_KIND_INFO[kind];
-  const shareLabel = `Share my ~/${info.homeDir} setup`;
-  const nameMissing = name.trim() === "";
-  const pick = async (): Promise<void> => {
-    const picked = await window.aftermathShell?.pickFolder();
-    if (picked) setConfigDir(picked);
+    created.current = [...created.current, r.value];
+    openAccountTerminal(r.value.id, "login");
   };
 
-  if (!open) {
-    return (
-      <div className="px-4 py-2.5">
-        <ActionButton testId="account-add" onClick={() => setOpen(true)}>
+  return (
+    <div data-testid={`account-add-${kind}`} className="flex flex-col gap-1.5 px-4 py-2.5">
+      <div className="flex items-center gap-2.5">
+        <ProviderMark kind={kind} />
+        <span className="min-w-0 flex-1 truncate text-[13px] text-text">{label}</span>
+        <ActionButton testId="account-add" disabled={busy} onClick={() => void add()}>
           <span className="flex items-center gap-1.5">
             <PlusIcon aria-hidden="true" className="size-3.5" />
-            Add another account
+            {busy ? "Adding…" : "Add another account"}
           </span>
         </ActionButton>
       </div>
-    );
-  }
-  return (
-    <div data-testid="account-add-form" className="flex flex-col gap-2.5 px-4 py-3">
-      {ACCOUNT_KINDS.length > 1 ? (
-        <div role="group" aria-label="Provider" className="flex gap-1.5">
-          {ACCOUNT_KINDS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              data-testid={`account-kind-${k}`}
-              aria-pressed={kind === k}
-              onClick={() => setKind(k)}
-              className={cn(
-                "h-7 shrink-0 rounded-md px-2.5 text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-                kind === k ? "bg-border text-text" : "bg-surface-2 text-text-muted hover:bg-border",
-              )}
-            >
-              {ACCOUNT_KIND_INFO[k].label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      <input
-        data-testid="account-name-input"
-        autoFocus
-        value={name}
-        maxLength={ACCOUNT_NAME_MAX}
-        placeholder="Account name"
-        aria-label="Account name"
-        onChange={(e) => setName(e.target.value)}
-        className="h-8 rounded-md border border-border bg-bg px-2.5 text-[13px] text-text outline-none placeholder:text-text-muted focus:border-ring"
-      />
-      <div className="flex items-center gap-2">
-        <ActionButton testId="account-config-dir-pick" onClick={() => void pick()}>
-          Use an existing config folder…
-        </ActionButton>
-        {configDir === null ? (
-          <span className="text-xs text-text-muted">A new folder is created for you.</span>
-        ) : (
-          <>
-            <span
-              data-testid="account-config-dir"
-              className="min-w-0 flex-1 truncate font-mono text-xs text-text"
-              title={configDir}
-            >
-              {configDir}
-            </span>
-            <ActionButton onClick={() => setConfigDir(null)}>Clear</ActionButton>
-          </>
-        )}
-      </div>
-      <Row label={shareLabel} hint={SHARE_HINT[kind]}>
-        <Switch
-          testId="account-share-setup"
-          label={shareLabel}
-          checked={shareSetup}
-          onChange={setShareSetup}
-        />
-      </Row>
-      {kind === "claude" ? <p className="text-[11px] text-text-muted">{MCP_NOTE}</p> : null}
+      <span className="pl-8.5 text-[11px] text-text-muted">{ADD_HINT}</span>
       {error === null ? null : (
-        <div data-testid="account-create-error" role="alert" className="text-xs text-danger">
+        <div data-testid="account-create-error" role="alert" className="pl-8.5 text-xs text-danger">
           {error}
         </div>
       )}
-      <div className="flex items-center gap-2">
-        <ActionButton
-          testId="account-create"
-          disabled={busy || nameMissing}
-          onClick={() => void create()}
-        >
-          {configDir === null ? "Create and log in" : "Create account"}
-        </ActionButton>
-        <ActionButton testId="account-create-cancel" onClick={reset}>
-          Cancel
-        </ActionButton>
-        {nameMissing ? <span className="text-xs text-text-muted">{NAME_HINT}</span> : null}
-      </div>
     </div>
   );
 }
 
-/** Accounts: one row per account, and the add form (hidden once the limit is reached). */
+/** A provider that is not available yet: its mark, its name and "Coming soon". */
+function UpcomingProvider({ id, label }: { readonly id: "codex"; readonly label: string }) {
+  return (
+    <div data-testid={`account-upcoming-${id}`} className="flex items-center gap-2.5 px-4 py-2.5 opacity-70">
+      <ProviderMark kind={id} />
+      <span className="min-w-0 flex-1 truncate text-[13px] text-text-muted">{label}</span>
+      <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">{COMING_SOON}</span>
+    </div>
+  );
+}
+
+/** Accounts: one row per account, then each provider's add button (hidden at the limit). */
 export function AccountsSection({
   accounts,
 }: {
@@ -185,7 +122,10 @@ export function AccountsSection({
           {accounts.map((a) => (
             <AccountRow key={a.id} account={a} />
           ))}
-          {accounts.length < ACCOUNTS_MAX ? <AddAccount /> : null}
+          {accounts.length < ACCOUNTS_MAX ? <AddAccount kind="claude" accounts={accounts} /> : null}
+          {UPCOMING_PROVIDERS.map((p) => (
+            <UpcomingProvider key={p.id} id={p.id} label={p.label} />
+          ))}
         </>
       )}
     </Section>

@@ -1,4 +1,4 @@
-import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
+import { accountLabel, type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useAccounts } from "@/data/accounts";
 import { useTerminalExited } from "@/terminal/terminal-client";
@@ -15,7 +15,8 @@ export function AccountTerminalTab({ api, params }: IDockviewPanelHeaderProps<Do
   const terminalId = p?.kind === "account-terminal" ? p.terminalId : undefined;
   const given = api.title;
   const verb = given !== undefined && given !== "" && given !== api.id ? given : TITLE_FALLBACK;
-  const name = accounts?.find((a) => a.id === accountId)?.name;
+  const found = accounts?.find((a) => a.id === accountId);
+  const name = found === undefined ? undefined : accountLabel(found);
   const title = name === undefined ? verb : `${verb} · ${name}`;
 
   return (

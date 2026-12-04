@@ -54,8 +54,9 @@ test("parseAuthIdentity reads the login fields of auth status JSON", () => {
     parseAuthIdentity(
       JSON.stringify({ loggedIn: true, email: "me@example.com", orgName: "Org", subscriptionType: "max", authMethod: "claude.ai", orgId: "x" }),
     ),
-  ).toEqual({ email: "me@example.com", orgName: "Org", plan: "max", authMethod: "claude.ai" });
+  ).toEqual({ name: null, email: "me@example.com", orgName: "Org", plan: "max", authMethod: "claude.ai" });
   expect(parseAuthIdentity(JSON.stringify({ loggedIn: true, authMethod: "api_key" }))).toEqual({
+    name: null,
     email: null,
     orgName: null,
     plan: null,

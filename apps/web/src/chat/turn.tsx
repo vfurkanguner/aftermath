@@ -1,6 +1,6 @@
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import { actorLine, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -89,7 +89,8 @@ const ERROR_BUTTON_CLASS =
 function LoginRequired({ threadId, accountId }: { threadId: string; accountId: string | null }) {
   const threadAccount = useThreadMeta(threadId)?.accountId;
   const id = accountId ?? threadAccount ?? null;
-  const name = useAccounts()?.find((a) => a.id === id)?.name ?? "This account";
+  const found = useAccounts()?.find((a) => a.id === id);
+  const name = found === undefined ? "This account" : accountLabel(found);
   return (
     <div data-testid="login-required-card" className="rounded-lg border border-border bg-surface px-3 py-2.5 text-text">
       <div>{`${name} needs login. Log in, then send your message again.`}</div>

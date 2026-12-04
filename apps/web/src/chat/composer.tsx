@@ -1,5 +1,5 @@
 import "./composer.css";
-import type { Account, AgentInfo, PermissionMode, QueuedMessage } from "@aftermath/contracts";
+import { accountLabel, type Account, type AgentInfo, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
 import {
   CheckIcon,
   GitBranchIcon,
@@ -165,7 +165,7 @@ function AccountPicker({
 }) {
   const ofKind = (accounts ?? []).filter((a) => a.kind === agent);
   if (current === undefined && !removed) return null;
-  const label = current?.name ?? REMOVED_ACCOUNT_LABEL;
+  const label = current === undefined ? REMOVED_ACCOUNT_LABEL : accountLabel(current);
   return (
     <Select
       value={current?.id ?? REMOVED_ACCOUNT_VALUE}
@@ -195,10 +195,10 @@ function AccountPicker({
             </SelectItem>
           ) : null}
           {ofKind.map((a) => (
-            <SelectItem key={a.id} value={a.id} textValue={a.name}>
+            <SelectItem key={a.id} value={a.id} textValue={accountLabel(a)}>
               <span className="flex min-w-0 flex-col">
-                <span className="truncate">{a.name}</span>
-                {a.identity?.email ? (
+                <span className="truncate">{accountLabel(a)}</span>
+                {a.identity?.email && a.identity.email !== accountLabel(a) ? (
                   <span data-testid="account-picker-email" className="truncate text-xs text-text-muted">
                     {a.identity.email}
                   </span>

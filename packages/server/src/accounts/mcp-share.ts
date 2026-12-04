@@ -10,6 +10,8 @@ import { makeTimingRing } from "../chat/hub.js";
  * and a read-only, non-blocking `open` whose handle is `fstat`ed and read: it never writes,
  * renames, copies, links, locks, watches or chmods it, and makes no temp file beside it.
  *
+ * - `loginName` (at the end) is the one other read: it keeps only the login's name string, and only
+ *   when its cached email matches the one `auth status` reported.
  * - Only the top-level `mcpServers` object outlives the parse; `oauthAccount`, `projects` (and the
  *   project-scoped servers inside it) and every other key are dropped with the parse at once. One
  *   `JSON.parse`, never a second pass over the rest.
@@ -150,10 +152,10 @@ type ReadResult =
  * file only, within the cap; the cache key comes from this stat), then at most `cap + 1` bytes
  * read. `EACCES`, `EISDIR` and any other error are `unreadable`.
  */
-const readBounded = async (path: string): Promise<ReadResult> => {
+const readBounded = async (path: string, counted = true): Promise<ReadResult> => {
   let handle: Awaited<ReturnType<typeof open>>;
   try {
-    fileReads += 1;
+    if (counted) fileReads += 1;
     handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     return { kind: "fail", key: null, reason: "unreadable" };
@@ -308,6 +310,43 @@ export const ownMcpNames = async (configDir: string): Promise<ReadonlySet<string
     );
     ownCache.set(configDir, { key: parsed.key, names });
     return names;
+  } catch {
+    return null;
+  }
+};
+
+/** A shown name longer than this is not kept (it is a display string, not data). */
+const LOGIN_NAME_MAX = 80;
+const OAUTH_ACCOUNT_KEY = "oauthAccount";
+
+/**
+ * The person's name on a login, from the CLI's cached profile in `<dir>/.claude.json`
+ * (`oauthAccount.fullName`, else `displayName`): kept only when that profile's `emailAddress`
+ * equals `email`, the one `auth status` just reported, so a stale cache never names another
+ * login. Same bounded, read-only open as the MCP read; only that one string outlives the parse.
+ * `null` on any failure. Never rejects.
+ */
+export const loginName = async (dir: string, email: string): Promise<string | null> => {
+  try {
+    const path = join(dir, MCP_SHARE_FILE);
+    if ((await statFile(path)).kind === "fail") return null;
+    // Not an MCP read: kept out of `fileReads` (the MCP read's own diagnostics and budgets).
+    const read = await readBounded(path, false);
+    if (read.kind === "fail") return null;
+    const parsed: unknown = JSON.parse(read.text);
+    if (!isPlainObject(parsed)) return null;
+    const oauth = parsed[OAUTH_ACCOUNT_KEY];
+    if (!isPlainObject(oauth)) return null;
+    const cachedEmail = oauth.emailAddress;
+    if (typeof cachedEmail !== "string" || cachedEmail.toLowerCase() !== email.toLowerCase()) return null;
+    for (const key of ["fullName", "displayName"] as const) {
+      const value = oauth[key];
+      if (typeof value === "string") {
+        const name = value.trim();
+        if (name.length > 0 && name.length <= LOGIN_NAME_MAX) return name;
+      }
+    }
+    return null;
   } catch {
     return null;
   }

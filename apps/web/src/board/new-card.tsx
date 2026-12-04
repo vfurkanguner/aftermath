@@ -1,4 +1,4 @@
-import { CARD_TITLE_MAX } from "@aftermath/contracts";
+import { accountLabel, CARD_TITLE_MAX } from "@aftermath/contracts";
 import { Plus } from "lucide-react";
 import { type KeyboardEvent, useCallback, useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -105,7 +105,7 @@ export function NewCard({
             <SelectContent>
               {accounts.map((a) => (
                 <SelectItem key={a.id} value={a.id}>
-                  {a.name}
+                  {accountLabel(a)}
                 </SelectItem>
               ))}
             </SelectContent>
