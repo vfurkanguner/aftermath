@@ -1471,18 +1471,32 @@ test("question-card-answers", async () => {
   await expect(card).toBeVisible({ timeout: UI_MS });
   await expect(card.getByTestId("approval-title")).toHaveText("Claude has 2 questions");
   await expect(panel.getByTestId("turn-awaiting-approval")).toHaveText("Waiting for your answer");
-  const [library, features] = [card.getByTestId("question").nth(0), card.getByTestId("question").nth(1)];
-  const option = (q: Locator, label: string) => q.locator(`[data-testid="question-option"][data-label="${label}"]`);
+  // One question at a time.
+  const shown = card.getByTestId("question");
+  const option = (label: string) => shown.locator(`[data-testid="question-option"][data-label="${label}"]`);
+  await expect(card.getByTestId("question-progress")).toHaveText("1 / 2");
+  await expect(shown).toHaveCount(1);
+  await expect(shown).toContainText("Which date library should we use?");
+  await expect(card.getByTestId("question-next")).toBeDisabled();
+  await expect(card.getByTestId("question-submit")).toHaveCount(0);
+  await shot(page, t, "step-1");
+  // A single choice moves on by itself.
+  await option("luxon").click();
+  await expect(card.getByTestId("question-progress")).toHaveText("2 / 2", { timeout: UI_MS });
+  await expect(shown).toContainText("Which features should ship first?");
+  // Back keeps the pick (and its preview); Next returns.
+  await card.getByTestId("question-back").click();
+  await expect(option("luxon")).toHaveAttribute("aria-checked", "true");
+  await expect(shown.getByTestId("question-preview")).toContainText("DateTime.now()");
+  await shot(page, t, "step-1-picked");
+  await card.getByTestId("question-next").click();
+  await expect(card.getByTestId("question-progress")).toHaveText("2 / 2");
+  // The last question: Submit waits for an answer.
   await expect(card.getByTestId("question-submit")).toBeDisabled();
-  await option(library, "luxon").click();
-  await expect(option(library, "luxon")).toHaveAttribute("aria-checked", "true");
-  await expect(library.getByTestId("question-preview")).toContainText("DateTime.now()");
-  // Still one question open: nothing to send yet.
-  await expect(card.getByTestId("question-submit")).toBeDisabled();
-  await option(features, "Sync").click();
-  await option(features, "Dark mode").click();
-  await option(features, "Other").click();
-  await features.getByTestId("question-other-input").fill("Offline");
+  await option("Sync").click();
+  await option("Dark mode").click();
+  await option("Other").click();
+  await shown.getByTestId("question-other-input").fill("Offline");
   await shot(page, t, "card");
   await card.getByTestId("question-submit").click();
   await waitTurnEnd(dataDir, thread.id, turnId);

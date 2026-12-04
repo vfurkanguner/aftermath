@@ -3,6 +3,7 @@ import { useEffect, useMemo } from "react";
 import type { PartView } from "@/data/thread-view";
 import { useThreadSnapshot } from "@/data/use-thread";
 import { setPendingApprovals } from "@/voice/voice-targets";
+import { cn } from "@/lib/utils";
 import { ApprovalCard } from "./approval-card";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -38,20 +39,28 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
     return () => setPendingApprovals(threadId, []);
   }, [threadId, requestIds]);
   if (pending.length === 0) return null;
+  const onlyQuestions = pending.every((p) => p.toolName === QUESTION_TOOL);
   return (
     // A tray docked on the composer: inset from its edges, rounded on top only, open at the bottom
     // so the composer's own top border is the seam. Warm-tinted so it never reads as a second input.
     <section
       data-testid="pending-approvals"
       aria-label="Pending approvals"
-      className="mx-3 flex max-h-[50vh] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-warn/20 bg-[color-mix(in_oklab,var(--surface)_96%,var(--warn))]"
+      data-kind={onlyQuestions ? "questions" : "approvals"}
+      // Questions are a conversation, not a warning: a neutral sheet. Permission requests keep the warm tint.
+      className={cn(
+        "mx-3 flex max-h-[60vh] flex-col overflow-hidden rounded-t-2xl border border-b-0",
+        onlyQuestions
+          ? "border-border bg-surface shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.35)]"
+          : "border-warn/20 bg-[color-mix(in_oklab,var(--surface)_96%,var(--warn))]",
+      )}
     >
       {pending.length > 1 ? (
         <div data-testid="pending-approvals-count" className="shrink-0 px-4 pt-2.5 text-[11px] text-text-muted">
           {pending.length} requests waiting
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-col divide-y divide-warn/10 overflow-y-auto">
+      <div className={cn("flex min-h-0 flex-col divide-y overflow-y-auto", onlyQuestions ? "divide-border" : "divide-warn/10")}>
         {pending.map((part) => (
           <ApprovalCard key={part.requestId} threadId={threadId} part={part} agentLabel={agentLabel} turnState="running" pinned />
         ))}
