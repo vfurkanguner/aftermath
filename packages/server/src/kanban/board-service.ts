@@ -85,13 +85,9 @@ import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { deleteCardBranch, removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard } from "./engine.js";
-import {
-  applyCardStates,
-  type CardChatState,
-  type CardState,
-  cardStatesKey,
-  projectsWithCardChats,
-} from "./card-states.js";
+import { type CardChatState, type CardState } from "./card-states.js";
+import { decorateWithCardStates } from "./card-states-stream.js";
+import { currentProjectScope } from "../remote/caller.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 
 /*
@@ -489,64 +485,35 @@ export const boardServiceLayer = (
         }),
       );
 
-    /** Each card chat of the workspace with its card's state; one cards query per project that has one. */
-    const decorate = (workspace: Workspace) =>
-      Effect.gen(function* () {
-        const states = new Map<string, CardChatState>();
-        for (const projectId of projectsWithCardChats(workspace)) {
-          const cards = yield* Cards.listByProject(projectId).pipe(withDb);
-          const positions = queuePositions(cards);
-          for (const card of cards) {
-            // The column, title and attention from this same row: the thread snapshot's may be stale.
-            states.set(card.id, {
-              ...cardState(card, engine.liveRunOf(card.id), positions.get(card.id) ?? null),
-              column: card.column,
-              title: card.title,
-              attention: card.attention,
-            });
-          }
-        }
-        return applyCardStates(workspace, (_projectId, cardId) => states.get(cardId));
-      });
+    /** The card chats' states from their project's rows (`Cards.cardChatRows`): `BoardCard`'s badge and queue position. */
+    const cardChatStates = (cards: ReadonlyArray<CardRow>) => {
+      const positions = queuePositions(cards);
+      const states = new Map<string, CardChatState>();
+      for (const card of cards) {
+        // The column, title and attention from this same row: the thread snapshot's may be stale.
+        states.set(card.id, {
+          ...cardState(card, engine.liveRunOf(card.id), positions.get(card.id) ?? null),
+          column: card.column,
+          title: card.title,
+          attention: card.attention,
+        });
+      }
+      return states;
+    };
 
     const withCardStates: BoardServiceShape["withCardStates"] = <E>(source: Stream.Stream<Workspace, E>) =>
       Stream.unwrap(
-        Effect.gen(function* () {
-          const signals = yield* engine.subscribe;
-          let latest: Workspace | undefined;
-          let lastKey = "";
-          type Tick = { readonly workspace: Workspace } | { readonly board: true };
-          const ticks: Stream.Stream<Tick, E> = Stream.merge(
-            source.pipe(Stream.map((workspace): Tick => ({ workspace }))),
-            // A burst of board changes is one re-check.
-            Stream.fromSubscription(signals).pipe(
-              Stream.debounce(Duration.millis(BOARD_EMIT_COALESCE_MS)),
-              Stream.map((): Tick => ({ board: true })),
-            ),
-            // The workspace stream ends this one: board signals alone never do.
-            { haltStrategy: "left" },
-          );
-          return ticks.pipe(
-            Stream.mapEffect((tick) =>
-              Effect.gen(function* () {
-                if ("workspace" in tick) latest = tick.workspace;
-                else if (latest === undefined) return Option.none<Workspace>();
-                const base = latest as Workspace;
-                // A failed read leaves the rows as the workspace had them (no badge), never the stream down.
-                const decorated = yield* decorate(base).pipe(
-                  Effect.catchCause(() => log("card states not read (database)").pipe(Effect.as(base))),
-                );
-                const key = cardStatesKey(decorated);
-                // A thread change always goes out (as before); a board change only when it shows.
-                if ("board" in tick && key === lastKey) return Option.none<Workspace>();
-                lastKey = key;
-                return Option.some(decorated);
-              }),
-            ),
-            Stream.filter(Option.isSome),
-            Stream.map((o) => o.value),
-          );
-        }),
+        Effect.map(currentProjectScope, (scope) =>
+          decorateWithCardStates(source, {
+            signals: Effect.map(engine.subscribe, Stream.fromSubscription),
+            all: ALL_PROJECTS,
+            read: (projectId, cardIds) => Cards.cardChatRows(projectId, cardIds).pipe(withDb),
+            states: cardChatStates,
+            scope,
+            coalesceMs: BOARD_EMIT_COALESCE_MS,
+            log,
+          }),
+        ),
       );
 
     const cardView: BoardServiceShape["cardView"] = (cardId) =>
