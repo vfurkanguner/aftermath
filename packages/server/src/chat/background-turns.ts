@@ -29,6 +29,16 @@ export interface TurnStarter {
  */
 export const UNPROMPTED_ORIGIN = "agent" as const;
 
+/**
+ * Whether a turn holds until its background subagents end (`TurnContext.holdForBackground`): a
+ * board run's does. Its run is live only while its turn runs, and its turn options (the review
+ * preset, its disallowed tools, its verdict tool, a test run's preset and MCP servers) and its
+ * verdict (accepted from the run's own turn only) are bound to that turn; an unprompted turn after
+ * it would have none of them. So the run's turn takes the subagents' results itself.
+ */
+export const holdsForBackground = (origin: "owner" | "board" | typeof UNPROMPTED_ORIGIN): boolean =>
+  origin === "board";
+
 /** The notice that opens an unprompted turn (no user message stands above its reply). */
 export const UNPROMPTED_TURN_NOTICE = "Background work finished.";
 /**

@@ -77,6 +77,8 @@ test("a background subagent outlives its launch result and the idle thread, and 
         input: { description: "Check the tests" },
       });
       yield* hub.noteSubagent(t, signal("bg2", "running", true));
+      // The agent registers each task before the launch result comes back.
+      yield* hub.noteSubagent(t, signal("bg1", "running", true));
       // Their launch results come back at once.
       yield* hub.noteSubagent(t, { type: "tool-result", toolCallId: "bg1", output: "Async agent launched", isError: false });
       yield* hub.noteSubagent(t, { type: "tool-result", toolCallId: "bg2", output: "Async agent launched", isError: false });
@@ -185,4 +187,35 @@ test("a foreground subagent's line stays while its turn waits for an approval", 
     [{ ...line, state: "done" }],
     [],
   ]);
+});
+
+test("a background launch that failed or never started a task ends its line", async () => {
+  const seen = await run((hub) =>
+    Effect.gen(function* () {
+      const t = "thread-denied";
+      yield* hub.setStatus(t, "running");
+      const launch = (id: string) =>
+        hub.noteSubagent(t, { type: "tool-call", toolCallId: id, name: "Agent", input: { description: id, run_in_background: true } });
+      // Denied at the approval gate (or refused by a hook, or bad input): an error result.
+      yield* launch("denied");
+      yield* hub.noteSubagent(t, { type: "tool-result", toolCallId: "denied", output: "The user denied this action.", isError: true });
+      // A task had started, but the launch still came back as an error.
+      yield* launch("errored");
+      yield* hub.noteSubagent(t, signal("errored", "running", true));
+      yield* hub.noteSubagent(t, { type: "tool-result", toolCallId: "errored", output: "failed", isError: true });
+      // A launch result with no task ever seen: nothing runs.
+      yield* launch("taskless");
+      yield* hub.noteSubagent(t, { type: "tool-result", toolCallId: "taskless", output: "ok", isError: false });
+      const during = hub.subagents(t);
+      yield* hub.setStatus(t, "idle");
+      return { during, after: hub.subagents(t) };
+    }),
+  );
+  expect(seen.during).toEqual([
+    { id: "denied", description: "denied", state: "failed" },
+    { id: "errored", description: "errored", state: "failed" },
+    { id: "taskless", description: "taskless", state: "done" },
+  ]);
+  // None of them spins past the turn.
+  expect(seen.after).toEqual([]);
 });

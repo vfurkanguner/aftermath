@@ -44,7 +44,7 @@ import {
   type TestApi,
 } from "./account-env.js";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapState } from "./map-messages.js";
-import { anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
+import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 
 export {
@@ -378,6 +378,8 @@ export interface ClaudeAdapterOptions {
   readonly onCredentialSource?: (signal: CredentialSource) => void;
   /** Test-only: `SESSION_IDLE_CLOSE_MS` replaced. */
   readonly idleCloseMs?: number;
+  /** Test-only: `HOLD_SETTLE_MS` replaced. */
+  readonly holdSettleMs?: number;
   /**
    * The default account's shared MCP servers for another account's turn (spec §11.9), asked once
    * per attempt before `query()`. Never called when `account.configDir === null` (the default
@@ -596,7 +598,26 @@ interface AttachedTurn {
   /** Resolves once the turn has let go of the session, whatever the cause. */
   readonly ended: Promise<void>;
   readonly markEnded: () => void;
+  /** `TurnContext.holdForBackground`: the turn lasts until its background subagents end. */
+  readonly hold: boolean;
+  /** Set once its own result came while background subagents still ran: it waits for them. */
+  waiting: boolean;
+  /** Set by a Stop: the next result ends it, background subagents or not. */
+  stopping: boolean;
+  /** The result whose terminal ends the turn's stream (none when it let go without one). */
+  endedOn: SDKMessage | undefined;
+  /** The terminal of its own result, held back while it waited; emitted if no later one ends it. */
+  heldTerminal: AgentEvent | undefined;
+  /** While waiting with nothing left running: how long the agent gets to start its answer. */
+  settle: ReturnType<typeof setTimeout> | undefined;
 }
+
+/**
+ * A held turn whose background subagents have all ended waits this long for the agent to start
+ * answering them (the CLI delivers their results as a turn of its own); without a frame by then
+ * it ends on its own result.
+ */
+export const HOLD_SETTLE_MS = 30_000;
 
 /**
  * One thread's long-lived `claude` child (streaming input mode): turns are user messages pushed
@@ -692,6 +713,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
 
   /** The turn lets go of the session; its feed ends (after whatever it already holds). */
   const detach = (s: Session, turn: AttachedTurn): void => {
+    if (turn.settle !== undefined) clearTimeout(turn.settle);
+    turn.settle = undefined;
     if (s.turn !== turn) return;
     s.turn = undefined;
     turn.feed.end();
@@ -712,6 +735,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     s.buffer = [];
     const turn = s.turn;
     s.turn = undefined;
+    if (turn?.settle !== undefined) clearTimeout(turn.settle);
     turn?.feed.end();
     turn?.markEnded();
     for (const signal of endAllRunning(s.state.tasks)) notifySubagent(s.threadId, signal);
@@ -721,6 +745,44 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       s.query.close?.();
     } catch {
       // Already gone.
+    }
+  };
+
+  /** The turn ends on `msg` (a result): its terminal is the one its stream emits. */
+  const endAt = (s: Session, turn: AttachedTurn, msg: SDKMessage): void => {
+    turn.endedOn = msg;
+    detach(s, turn);
+  };
+
+  /**
+   * A frame of the attached turn. A turn that holds for its background subagents (a board run's)
+   * does not end on its own result while one still runs: it waits, and the agent's answers to
+   * their results (turns the CLI starts itself) stream in it, under the same turn and run. It
+   * ends on the first result after which none runs, or a moment after the last one ended if the
+   * agent starts no answer, or at once on a Stop.
+   */
+  const routeToTurn = (s: Session, turn: AttachedTurn, msg: SDKMessage, signal: SubagentSignal | null): void => {
+    turn.feed.push(msg);
+    if (msg.type === "result" && (turn.waiting || answers(s, turn, msg))) {
+      if (turn.hold && !turn.stopping && anyBackgroundRunning(s.state.tasks)) {
+        turn.waiting = true;
+        return;
+      }
+      endAt(s, turn, msg);
+      return;
+    }
+    if (!turn.waiting) return;
+    // The agent is answering: it ends on that answer's result.
+    if (opensUnpromptedTurn(msg) && turn.settle !== undefined) {
+      clearTimeout(turn.settle);
+      turn.settle = undefined;
+    }
+    if (signal !== null && signal.state !== "running" && !anyBackgroundRunning(s.state.tasks) && turn.settle === undefined) {
+      turn.settle = setTimeout(() => {
+        turn.settle = undefined;
+        if (s.turn === turn) detach(s, turn);
+      }, opts.holdSettleMs ?? HOLD_SETTLE_MS);
+      turn.settle.unref?.();
     }
   };
 
@@ -739,8 +801,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     if (signal !== null && background !== undefined) notifySubagent(s.threadId, signal);
     const turn = s.turn;
     if (turn !== undefined) {
-      turn.feed.push(msg);
-      if (answers(s, turn, msg)) detach(s, turn);
+      routeToTurn(s, turn, msg, signal);
       return;
     }
     // Between turns: a subagent's lifecycle changed what keeps the child alive.
@@ -902,7 +963,18 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         markEnded = resolve;
       });
       const uuid = ctx.unprompted === true ? null : randomUUID();
-      const turn: AttachedTurn = { feed: new Channel<SDKMessage>(), uuid, ended, markEnded };
+      const turn: AttachedTurn = {
+        feed: new Channel<SDKMessage>(),
+        uuid,
+        ended,
+        markEnded,
+        hold: ctx.holdForBackground === true,
+        waiting: false,
+        stopping: false,
+        endedOn: undefined,
+        heldTerminal: undefined,
+        settle: undefined,
+      };
       s.turn = turn;
       // Work the agent started on its own before this turn attached: this turn streams it first.
       const pending = s.buffer;
@@ -910,7 +982,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       for (const msg of pending) {
         if (s.turn !== turn) break;
         turn.feed.push(msg);
-        if (answers(s, turn, msg)) detach(s, turn);
+        if (answers(s, turn, msg)) endAt(s, turn, msg);
       }
       // Never after the turn let go (an unprompted turn whose result was already buffered).
       if (uuid !== null && s.turn === turn) s.input.push(promptFor(ctx.input, images, uuid));
@@ -953,9 +1025,20 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           const out = mapSdkMessage(msg, state);
           // A result that answers another message (work the agent did on its own, which this
           // turn took over) ends nothing: its usage is kept, its terminal is not.
-          if (msg.type !== "result" || answers(s, turn, msg)) return Stream.fromIterable(out);
+          if (msg.type !== "result" || msg === turn.endedOn) return Stream.fromIterable(out);
+          // Its own result while it waited for background subagents: the terminal is held back,
+          // and emitted at the end unless a later result (the agent's answer) ends the turn.
+          const terminal = out.find((e) => e.type === "turn-completed" || e.type === "turn-failed");
+          if (terminal !== undefined && answers(s, turn, msg)) turn.heldTerminal = terminal as AgentEvent;
           return Stream.fromIterable(out.filter((e) => e.type !== "turn-completed" && e.type !== "turn-failed"));
         }),
+        // A held turn that let go without a later result (its subagents ended and the agent
+        // started no answer, or a Stop): its own result's terminal ends it.
+        Stream.concat(
+          Stream.suspend(() =>
+            turn.endedOn === undefined && turn.heldTerminal !== undefined ? Stream.make(turn.heldTerminal) : Stream.empty,
+          ),
+        ),
         // The credential signal is reported, never emitted: it is not a thread event.
         Stream.filter((out): out is AgentEvent => {
           if (out.type !== "credential-source") return true;
@@ -1138,6 +1221,17 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       const s = sessions.get(threadId);
       const turn = s?.turn;
       if (s === undefined || turn === undefined) return;
+      // A turn waiting for its background subagents ends now (they go on, and an answer the agent
+      // was giving them is interrupted); one still working ends on the result the interrupt
+      // brings, whatever still runs.
+      turn.stopping = true;
+      if (turn.waiting) {
+        detach(s, turn);
+        s.query.interrupt().catch(() => {
+          // Nothing of this turn is left to stop.
+        });
+        return;
+      }
       // The deadline counts from the request, so a hung interrupt() cannot stall it.
       const deadline = sleep(INTERRUPT_ABORT_AFTER_MS);
       s.query.interrupt().catch(() => {

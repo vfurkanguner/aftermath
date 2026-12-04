@@ -433,9 +433,12 @@ export const threadHubLayer = Layer.effect(
           ]);
         }
         if (event.type === "tool-result") {
-          // A background subagent's result is its launch ("Async agent launched"): it goes on.
+          // A background subagent's result is its launch ("Async agent launched"): it goes on. Not
+          // when the launch failed (denied, refused by a hook, bad input: an error result), or
+          // no task ever started for it: then nothing runs, and nothing else would end the line.
           const found = runs.find((r) => r.run.id === event.toolCallId);
-          if (found === undefined || found.run.state !== "running" || found.background) return Effect.void;
+          if (found === undefined || found.run.state !== "running") return Effect.void;
+          if (found.background && !event.isError && found.taskId !== undefined) return Effect.void;
           return changed(
             runs.map((r) =>
               r === found ? { ...r, run: { ...r.run, state: event.isError ? "failed" : "done" } } : r,

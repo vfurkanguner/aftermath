@@ -152,6 +152,14 @@ export interface TurnContext {
    * `input` is empty. Absent on every turn a message starts.
    */
   readonly unprompted?: boolean;
+  /**
+   * The turn lasts until its background subagents end (a board run's: a review whose verdict
+   * waits on its reviewers, a test run, an implementation the card should not leave early). Its
+   * own result does not end it while one runs; the agent's answers to their results stream in it,
+   * under the same turn and run. Absent: the turn ends on its own result, and their results come
+   * as an unprompted turn.
+   */
+  readonly holdForBackground?: boolean;
 }
 
 /** What an adapter reports between turns (`AgentAdapter.onBackground`). */

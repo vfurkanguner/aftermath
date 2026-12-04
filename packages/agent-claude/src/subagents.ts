@@ -101,6 +101,12 @@ export const anyRunning = (tasks: TaskTracker): boolean => {
   return false;
 };
 
+/** Whether a background subagent of the session is still running. */
+export const anyBackgroundRunning = (tasks: TaskTracker): boolean => {
+  for (const task of tasks.values()) if (task.running && task.background) return true;
+  return false;
+};
+
 /**
  * A turn ended: a foreground subagent cannot outlive it (its tool-result already ended its line),
  * so it no longer keeps the session's process alive, whether or not its end frame came.

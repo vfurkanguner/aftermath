@@ -90,6 +90,7 @@ import {
   UNPROMPTED_LOST_NOTICE,
   UNPROMPTED_ORIGIN,
   UNPROMPTED_TURN_NOTICE,
+  holdsForBackground,
   makeBackgroundTurns,
 } from "./background-turns.js";
 
@@ -1167,6 +1168,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...turnTools,
               ...turnPrompt,
               ...(turn.unprompted ? { unprompted: true } : {}),
+              // A board run's turn takes its background subagents' results itself.
+              ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
             };
 
             const write = (event: AgentEvent) =>

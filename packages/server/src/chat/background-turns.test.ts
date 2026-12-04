@@ -2,7 +2,7 @@ import type { AgentAdapter } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { isOwnerReply } from "../kanban/engine.js";
-import { UNPROMPTED_ORIGIN, makeBackgroundTurns, type TurnStarter } from "./background-turns.js";
+import { UNPROMPTED_ORIGIN, holdsForBackground, makeBackgroundTurns, type TurnStarter } from "./background-turns.js";
 
 /*
  * The engine's side of work an agent does between turns: when an unprompted turn starts and as
@@ -138,4 +138,10 @@ test("an unprompted turn the agent answered keeps the session (more work may fol
   const idle = setup({ pending: false });
   idle.background.afterUnprompted("t1", false, idle.adapter);
   expect(idle.calls.closed).toEqual([]);
+});
+
+test("a board run's turn holds for its background subagents; others take their results unprompted", () => {
+  expect(holdsForBackground("board")).toBe(true);
+  expect(holdsForBackground("owner")).toBe(false);
+  expect(holdsForBackground(UNPROMPTED_ORIGIN)).toBe(false);
 });

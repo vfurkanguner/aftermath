@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentEvent, SubagentSignal, TurnContext } from "@aftermath/contracts";
+import { REVIEW_SERVER_NAME, REVIEW_TOOL_NAME, type AgentEvent, type SubagentSignal, type TurnContext } from "@aftermath/contracts";
 import { makeClaudeAdapter, type ClaudeAdapterOptions } from "@aftermath/agent-claude";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { Effect, Stream } from "effect";
@@ -552,4 +552,121 @@ test("without a listener (a replay), the turn's stream carries the subagent life
     ["tu1", "running", true],
     ["tu1", "done", true],
   ]);
+});
+
+const VERDICT_TOOL = `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`;
+const terminals = (events: ReadonlyArray<AgentEvent>) =>
+  events.filter((e) => e.type === "turn-completed" || e.type === "turn-failed");
+const textsOf = (events: ReadonlyArray<AgentEvent>) =>
+  events.filter((e) => e.type === "text-delta").map((e) => (e as { text: string }).text);
+
+test("a card review's turn holds for its background reviewers: their results and the verdict come in that turn", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    for (const n of [1, 2, 3]) {
+      child.emit(agentCall(`tu${n}`, `Reviewer ${n}`));
+      child.emit(taskStarted(`task${n}`, `tu${n}`, `Reviewer ${n}`));
+      child.emit(toolResult(`tu${n}`, "Async agent launched"));
+    }
+    child.emit(text("Three reviewers are on it."));
+    child.emit(result([msg.uuid as string], "Three reviewers are on it."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query, holdSettleMs: 5_000 });
+  const seen = listen(adapter);
+  // The verdict tool asks the gate as any tool does: the turn that answers is the run's own.
+  const askedUnder: string[] = [];
+  const reviewTurn = ctxFor({
+    holdForBackground: true,
+    approve: (ask) =>
+      Effect.sync(() => {
+        askedUnder.push(`${ask.toolName}@${reviewTurn.turnId}`);
+        return "allow" as const;
+      }),
+  });
+  let ended = false;
+  const turn = collect(adapter.startTurn(reviewTurn)).then((events) => {
+    ended = true;
+    return events;
+  });
+  await flush();
+  // Its own result came, but three reviewers still run: the turn (and with it the run) goes on.
+  expect(ended).toBe(false);
+  const child = cli.children[0] as FakeChild;
+
+  // The first reviewer ends; the agent reads its result (a turn the CLI starts itself).
+  child.emit(taskNotification("task1", "tu1", "completed"));
+  child.emit(text("Reviewer 1: no issues."));
+  child.emit(result(undefined, "Reviewer 1: no issues."));
+  await flush();
+  expect(ended).toBe(false);
+
+  // The other two end; the agent submits the verdict in the same turn.
+  child.emit(taskNotification("task2", "tu2", "completed"));
+  child.emit(taskNotification("task3", "tu3", "completed"));
+  child.emit(assistant([{ type: "tool_use", id: "verdict", name: VERDICT_TOOL, input: { verdict: "approve" } }]));
+  const decision = await cli.options[0]?.canUseTool?.(VERDICT_TOOL, { verdict: "approve" }, {
+    toolUseID: "verdict",
+    signal: new AbortController().signal,
+  } as never);
+  child.emit(toolResult("verdict", "Review recorded."));
+  child.emit(text("Approved."));
+  child.emit(result(undefined, "Approved."));
+  const events = await turn;
+
+  expect(decision).toMatchObject({ behavior: "allow" });
+  expect(askedUnder).toEqual([`${VERDICT_TOOL}@${reviewTurn.turnId}`]);
+  expect(textsOf(events)).toEqual(["Three reviewers are on it.", "Reviewer 1: no issues.", "Approved."]);
+  expect(events.some((e) => e.type === "tool-call" && e.name === VERDICT_TOOL)).toBe(true);
+  // One terminal, at the very end: the engine records one turn for the run.
+  expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
+  expect(events.at(-1)?.type).toBe("turn-completed");
+  expect(ends(seen).map((e) => e[1])).toEqual(["tu1", "tu2", "tu3"]);
+  // Nothing was lost to an unprompted turn, and the child is still the same one.
+  expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+  expect(cli.children).toHaveLength(1);
+});
+
+test("a held turn ends on its own result when its subagents end and the agent starts no answer", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall("tu1", "Test run"));
+    child.emit(taskStarted("task1", "tu1", "Test run"));
+    child.emit(toolResult("tu1", "Async agent launched"));
+    child.emit(result([msg.uuid as string], "Waiting."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query, holdSettleMs: 20 });
+  listen(adapter);
+  const turn = collect(adapter.startTurn(ctxFor({ holdForBackground: true })));
+  await flush();
+  cli.children[0]?.emit(taskNotification("task1", "tu1", "completed"));
+  const events = await turn;
+  expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
+});
+
+test("a Stop ends a held turn at once; its background subagents go on", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall("tu1", "Review"));
+    child.emit(taskStarted("task1", "tu1", "Review"));
+    child.emit(toolResult("tu1", "Async agent launched"));
+    child.emit(result([msg.uuid as string], "Waiting."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const seen = listen(adapter);
+  const turn = collect(adapter.startTurn(ctxFor({ holdForBackground: true })));
+  await flush();
+  await Effect.runPromise(adapter.interrupt(THREAD));
+  const events = await turn;
+  expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
+  expect(cli.children[0]?.closed()).toBe(false);
+  expect(ends(seen)).toEqual([]);
+});
+
+test("without the hold, a turn ends on its own result while its background subagents run", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall("tu1", "Review"));
+    child.emit(taskStarted("task1", "tu1", "Review"));
+    child.emit(result([msg.uuid as string], "Launched."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  listen(adapter);
+  const events = await collect(adapter.startTurn(ctxFor()));
+  expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
 });
