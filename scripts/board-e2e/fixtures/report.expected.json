@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "report-1",
+  "notes": ["Not run: phase-10.spec.ts."],
+  "run": {
+    "durationMs": 42035,
+    "results": [
+      {
+        "titlePath": ["device lane error"],
+        "status": "failed",
+        "attempts": [{ "error": { "message": "Error: global setup refused: package is stale" } }]
+      },
+      {
+        "titlePath": ["start toast shows the verb over the title"],
+        "file": "phase-13-agent-tools.spec.ts",
+        "status": "passed",
+        "attempts": [{}]
+      },
+      {
+        "titlePath": ["start toast undo drains"],
+        "file": "phase-13-agent-tools.spec.ts",
+        "status": "failed",
+        "attempts": [
+          {
+            "error": { "message": "Error: expect(locator).toBeVisible() failed\n\nLocator: getByTestId('start-toast-undo')" },
+            "artifacts": [{ "kind": "screenshot", "path": "0.png" }]
+          }
+        ]
+      },
+      {
+        "titlePath": ["board e2e", "times out"],
+        "file": "phase-13-agent-tools.spec.ts",
+        "status": "timed-out",
+        "attempts": [{ "error": { "message": "Test timeout of 30000ms exceeded." } }]
+      },
+      {
+        "titlePath": ["board e2e", "skipped on this host"],
+        "file": "phase-13-agent-tools.spec.ts",
+        "status": "skipped",
+        "attempts": [{}]
+      },
+      {
+        "titlePath": ["board e2e", "flaky once"],
+        "file": "phase-13-agent-tools.spec.ts",
+        "status": "flaky",
+        "attempts": [{}]
+      },
+      {
+        "titlePath": ["not run: needs the packaged app (node scripts/package.mjs on a clean tree)"],
+        "file": "phase-10.spec.ts",
+        "selected": false,
+        "status": "skipped",
+        "attempts": []
+      }
+    ],
+    "summary": { "selected": 5, "passed": 1, "failed": 3, "flaky": 1 }
+  }
+}

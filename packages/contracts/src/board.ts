@@ -121,6 +121,23 @@ export const BOARD_APP_URL_KEY_PREFIX = "board.appUrl";
  * monorepos).
  */
 export const BOARD_E2E_FOLDER_KEY_PREFIX = "board.e2eFolder";
+/**
+ * "Run the test suite outside the sandbox" (`"1"` on, anything else off; default off). Only the
+ * suite process (the app start command, the e2e command) leaves the card's sandbox; the
+ * test-writing agent turn keeps its own. For projects whose suite cannot run in a seatbelt at all
+ * (Electron: Mach `bootstrap_check_in` is denied there).
+ */
+export const BOARD_SUITE_UNSANDBOXED_KEY_PREFIX = "board.suiteUnsandboxed";
+/**
+ * Test settings only the owner may change (Task 5b fix round 5): what a suite runs, where, and
+ * whether it leaves the sandbox. A remote non-owner sending any of them gets `OwnerOnlySetting`.
+ */
+export const OWNER_ONLY_TEST_SETTINGS = ["e2eCommand", "appStartCommand", "projectFolder", "suiteUnsandboxed"] as const;
+export const touchesOwnerOnlyTestSettings = (payload: Readonly<Record<string, unknown>>): boolean =>
+  OWNER_ONLY_TEST_SETTINGS.some((key) => payload[key] !== undefined);
+export const SUITE_UNSANDBOXED_COPY = "Run the test suite outside the sandbox";
+export const SUITE_UNSANDBOXED_HINT_COPY =
+  "For suites that cannot run sandboxed (Electron apps). The suite then runs the project's own code, as written by the card's agent, with your rights: your files, keys and network. The agent's turn stays sandboxed.";
 /** A test settings field's longest value. */
 export const TEST_SETTING_MAX = 2_000;
 /**
@@ -149,6 +166,20 @@ export const TESTS_PASSED_COPY = "Tests passed";
 export const TESTS_FAILED_COPY = "Tests failed";
 export const WAITING_FOR_TEST_RUN_COPY = "Waiting for another test run";
 export const SET_UP_E2E_COPY = "Set up e2e for this project";
+/** The e2e config files Aftermath looks for at the e2e project root, in lookup order. */
+export const E2E_CONFIG_FILE_NAMES = ["e2e.config.ts", "e2e.config.mts", "e2e.config.js", "e2e.config.mjs"] as const;
+/**
+ * What a project without an e2e setup lacked, for a Test card's `SET_UP_E2E_COPY` error: said
+ * plainly, so the owner knows whether to add a config file or set the E2E command. Read from the
+ * settings as they are now: an E2E command set since the run says so instead.
+ */
+export const setUpE2eMissingCopy = (s: { readonly e2eCommand: string; readonly projectFolder: string }): string => {
+  if (s.e2eCommand.trim() !== "") return "An E2E command is set now in the board's Tests settings; run the tests again to use it.";
+  const where = s.projectFolder.trim() === "" || s.projectFolder.trim() === "." ? "the worktree root" : s.projectFolder.trim();
+  return `No e2e.config.{ts,mts,js,mjs} in ${where}, and no E2E command in the board's Tests settings.`;
+};
+/** The E2E project folder setting is absolute or leaves the worktree (or is a link out of it). */
+export const E2E_FOLDER_OUTSIDE_COPY = "The E2E project folder in the board's Tests settings is outside the card's worktree.";
 /**
  * e2e's own setup, non-interactive (`e2e init --help`, e2e 0.25.0): no model gateway, no agent
  * skill, no MCP registration, no install. The set-up turn asks the card's agent to run it.
@@ -257,6 +288,8 @@ export const TestSettings = Schema.Struct({
   appStartCommand: Schema.String,
   appUrl: Schema.String,
   timeoutMin: PositiveInt,
+  /** `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX`: the suite runs outside the card's sandbox. */
+  suiteUnsandboxed: Schema.Boolean,
   detected: Schema.NullOr(Schema.String),
   defaultCommand: Schema.String,
 });
@@ -899,9 +932,13 @@ export const BoardRpcs = RpcGroup.make(
       appStartCommand: Schema.optionalKey(Schema.String),
       appUrl: Schema.optionalKey(Schema.String),
       timeoutMin: Schema.optionalKey(Schema.Int),
+      suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
     },
     success: TestSettings,
-    /** `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner's `e2eCommand`, `appStartCommand` or `projectFolder`. */
+    /**
+     * `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner's `e2eCommand`,
+     * `appStartCommand`, `projectFolder` or `suiteUnsandboxed`.
+     */
     error: Schema.Union([NotFound, CardInvalid, OwnerOnlySetting, DbError]),
   }),
   /** A project's column presets as stored (empty: the default), with the shipped defaults. */

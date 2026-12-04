@@ -1,4 +1,4 @@
-import { type Actor, actorActivityLine, BoardRpcs, CardInvalid, NotFound, OwnerOnlySetting } from "@aftermath/contracts";
+import { type Actor, actorActivityLine, BoardRpcs, CardInvalid, NotFound, OwnerOnlySetting, touchesOwnerOnlyTestSettings } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
@@ -189,10 +189,11 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
       // Task 5b fix round 5 (owner ruling): what a suite runs (`e2eCommand`, `appStartCommand`) and
       // where (`projectFolder`: its `e2e` binary and MCP server) is the owner's; a remote non-owner
-      // is refused before anything is written. The other fields stay project-scoped.
+      // is refused before anything is written. So is whether the suite leaves the sandbox
+      // (`suiteUnsandboxed`): `OWNER_ONLY_TEST_SETTINGS`. The other fields stay project-scoped.
       SetTestSettings: (payload) =>
         Effect.flatMap(isRemoteNonOwner, (nonOwner) =>
-          nonOwner && (payload.e2eCommand !== undefined || payload.appStartCommand !== undefined || payload.projectFolder !== undefined)
+          nonOwner && touchesOwnerOnlyTestSettings(payload)
             ? Effect.fail(new OwnerOnlySetting({ projectId: payload.projectId }))
             : Effect.void,
         ).pipe(

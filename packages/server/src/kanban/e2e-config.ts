@@ -5,7 +5,9 @@ import {
   BOARD_APP_URL_KEY_PREFIX,
   BOARD_E2E_COMMAND_KEY_PREFIX,
   BOARD_E2E_FOLDER_KEY_PREFIX,
+  BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  E2E_CONFIG_FILE_NAMES,
   E2E_TELEMETRY_ENV,
   TEST_TIMEOUT_MIN_DEFAULT,
   TEST_TIMEOUT_MIN_MAX,
@@ -31,7 +33,7 @@ import * as Settings from "../db/settings.js";
  * path or a command.
  */
 
-export const E2E_CONFIG_FILES = ["e2e.config.ts", "e2e.config.mts", "e2e.config.js", "e2e.config.mjs"] as const;
+export const E2E_CONFIG_FILES = E2E_CONFIG_FILE_NAMES;
 /** The project's installed CLI, relative to its root. */
 export const LOCAL_E2E_BIN = join("node_modules", ".bin", "e2e");
 /** The run subcommand (`e2e run --help`). */
@@ -110,7 +112,25 @@ export interface TestSettingValues {
   readonly appStartCommand: string;
   readonly appUrl: string;
   readonly timeoutMin: number;
+  /** The owner let this project's suite run outside the card's sandbox. */
+  readonly suiteUnsandboxed: boolean;
 }
+
+/** The stored value of an on `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX` (anything else is off). */
+export const SUITE_UNSANDBOXED_ON = "1";
+/** What `setTestSettings` stores for the toggle. */
+export const suiteUnsandboxedValue = (on: boolean): string => (on ? SUITE_UNSANDBOXED_ON : "");
+/** Whether a stored value turns the toggle on: exactly `SUITE_UNSANDBOXED_ON`, nothing else. */
+export const parseSuiteUnsandboxed = (stored: string): boolean => stored.trim() === SUITE_UNSANDBOXED_ON;
+
+/**
+ * Ruling K-R13, and the owner's "Run the test suite outside the sandbox": the suite's sandbox
+ * policy. Off (the default): the test-writing turn's own policy (`turnPolicy`; null = that turn
+ * ran unsandboxed, undefined = unknown, and an unknown policy runs nothing). On: no policy (null)
+ * for the suite only; the turn itself was never affected.
+ */
+export const suiteSandboxPolicy = <P>(unsandboxed: boolean, turnPolicy: () => P | null | undefined): P | null | undefined =>
+  unsandboxed ? null : turnPolicy();
 
 export const projectKey = (prefix: string, projectId: string) => `${prefix}.${projectId}`;
 
@@ -133,6 +153,7 @@ export const readTestSettings = (projectId: string) =>
       appStartCommand: yield* text(BOARD_APP_START_COMMAND_KEY_PREFIX),
       appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
       timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
+      suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
     } satisfies TestSettingValues;
   });
 

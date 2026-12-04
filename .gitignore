@@ -10,3 +10,5 @@ apps/desktop/.stage/
 apps/desktop/release/
 e2e/.packaged/
 e2e/.browsers/
+e2e/.board-e2e/
+.pnpm-store/

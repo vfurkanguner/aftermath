@@ -1,0 +1,144 @@
+// Playwright's JSON report (one per lane of e2e/run.mjs) → the board's `report.json`: the part of
+// e2e's `report-1` document Aftermath reads (packages/server/src/kanban/test-run.ts,
+// `ReportDocument`):
+//
+//   { schemaVersion, run: { durationMs, results: [{ titlePath, file, selected?, status,
+//     attempts: [{ error?: { message }, artifacts?: [{ kind, path }] }] }],
+//     summary: { selected, passed, failed, flaky } } }
+//
+// Statuses the board counts as failing: `failed`, `timed-out`. A screenshot artifact's `path` is
+// relative to `<output>/results/`, where the adapter copies it (the board keeps only files there).
+// Pure: the caller copies the screenshots this returns and writes the files.
+
+export const SCHEMA_VERSION = "report-1";
+/** The board keeps screenshots only from here, relative to `--output`. */
+export const RESULTS_DIR = "results";
+
+const ANSI = /\u001b\[[0-9;]*m/g;
+const plain = (text) => String(text ?? "").replace(ANSI, "");
+
+/** Every spec of a Playwright suite tree, with the describe titles above it (file suites excluded). */
+function* specsOf(suite, titles) {
+  for (const spec of suite.specs ?? []) yield { spec, titles };
+  for (const child of suite.suites ?? []) yield* specsOf(child, [...titles, child.title]);
+}
+
+/** A Playwright test's outcome as a `report-1` status. */
+function statusOf(test) {
+  const last = test.results?.at(-1);
+  switch (test.status) {
+    case "expected":
+      return "passed";
+    case "flaky":
+      return "flaky";
+    case "skipped":
+      return "skipped";
+    default:
+      return last?.status === "timedOut" ? "timed-out" : "failed";
+  }
+}
+
+const IMAGE = /^image\/(png|jpe?g|webp)$/;
+
+/** The failure screenshot of a result: an image attachment on disk, `screenshot` first. */
+function screenshotOf(result) {
+  const images = (result?.attachments ?? []).filter((a) => typeof a.path === "string" && IMAGE.test(a.contentType ?? ""));
+  return (images.find((a) => a.name === "screenshot") ?? images[0])?.path ?? null;
+}
+
+const extensionOf = (path) => {
+  const m = /\.(png|jpe?g|webp)$/i.exec(path);
+  return m === null ? ".png" : `.${m[1].toLowerCase()}`;
+};
+
+/**
+ * @param {Array<{lane: string, report: any}>} lanes Playwright JSON reports, in lane order
+ * @param {object} [extra]
+ * @param {Array<{name: string, reason: string}>} [extra.skipped] specs not run, and why
+ * @param {string[]} [extra.notes] shown in the report
+ * @param {(file: string, title: string) => string|null} [extra.screenshotOf] a failing test's own screenshot
+ *   (absolute path) when Playwright attached none: the suite's specs save theirs themselves
+ * @returns {{ doc: object, copies: Array<{from: string, to: string}> }} `to` relative to `results/`
+ */
+export function toReportDocument(lanes, { skipped = [], notes = [], screenshotOf: ownShot = () => null } = {}) {
+  const results = [];
+  const copies = [];
+  const summary = { selected: 0, passed: 0, failed: 0, flaky: 0 };
+  let durationMs = 0;
+  for (const { lane, report } of lanes) {
+    durationMs += Math.max(0, Number(report?.stats?.duration) || 0);
+    for (const fileSuite of report?.suites ?? []) {
+      for (const { spec, titles } of specsOf(fileSuite, [])) {
+        for (const test of spec.tests ?? []) {
+          const status = statusOf(test);
+          const last = test.results?.at(-1);
+          const attempt = {};
+          if (status === "failed" || status === "timed-out") {
+            const message = plain(last?.error?.message ?? last?.errors?.[0]?.message ?? status);
+            attempt.error = { message };
+            const shot = screenshotOf(last) ?? ownShot(spec.file ?? fileSuite.file ?? fileSuite.title, spec.title);
+            if (shot !== null) {
+              const to = `${copies.length}${extensionOf(shot)}`;
+              copies.push({ from: shot, to });
+              attempt.artifacts = [{ kind: "screenshot", path: to }];
+            }
+          }
+          results.push({
+            titlePath: [...titles, spec.title],
+            file: spec.file ?? fileSuite.file ?? fileSuite.title,
+            status,
+            attempts: [attempt],
+          });
+          if (status === "skipped") continue;
+          summary.selected += 1;
+          if (status === "passed") summary.passed += 1;
+          else if (status === "flaky") summary.flaky += 1;
+          else summary.failed += 1;
+        }
+      }
+    }
+    // Errors outside any test (global setup, a spec that does not load): a failure of the run.
+    for (const error of report?.errors ?? []) {
+      results.push({
+        titlePath: [`${lane} lane error`],
+        status: "failed",
+        attempts: [{ error: { message: plain(error?.message ?? error?.value ?? "error") } }],
+      });
+      summary.selected += 1;
+      summary.failed += 1;
+    }
+  }
+  for (const s of skipped) {
+    results.push({ titlePath: [`not run: ${s.reason}`], file: s.name, selected: false, status: "skipped", attempts: [] });
+  }
+  return {
+    doc: { schemaVersion: SCHEMA_VERSION, notes, run: { durationMs: Math.round(durationMs), results, summary } },
+    copies,
+  };
+}
+
+const escapeHtml = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+/** A static HTML page of the report (no scripts, no links, nothing loaded): the board's "Open report". */
+export function toHtml(doc, { selected = [] } = {}) {
+  const { summary, results, durationMs } = doc.run;
+  const failing = results.filter((r) => r.status === "failed" || r.status === "timed-out");
+  const row = (r) =>
+    `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>` +
+    (r.attempts?.[0]?.error ? `<pre>${escapeHtml(r.attempts[0].error.message)}</pre>` : "") +
+    "</li>";
+  const list = (title, items) => (items.length === 0 ? "" : `<h2>${escapeHtml(title)}</h2><ul>${items.join("")}</ul>`);
+  return [
+    "<!doctype html><html><head><meta charset=\"utf-8\"><title>Aftermath e2e</title>",
+    "<style>body{font:14px system-ui;margin:2em;max-width:60em}pre{white-space:pre-wrap;background:#f4f4f4;padding:.5em}</style>",
+    "</head><body><h1>Aftermath e2e (dev build)</h1>",
+    `<p>${summary.passed} passed · ${summary.failed} failed · ${summary.flaky ?? 0} flaky · ${(durationMs / 1000).toFixed(1)} s</p>`,
+    list("Notes", (doc.notes ?? []).map((n) => `<li>${escapeHtml(n)}</li>`)),
+    list("Specs run", selected.map((s) => `<li>${escapeHtml(s.name)}: ${escapeHtml(s.why.join("; "))}</li>`)),
+    list("Failures", failing.map(row)),
+    list("Passed", results.filter((r) => r.status === "passed" || r.status === "flaky").map(row)),
+    "</body></html>",
+    "",
+  ].join("\n");
+}

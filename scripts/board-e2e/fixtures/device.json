@@ -1,0 +1,6 @@
+{
+  "config": { "rootDir": "/repo/e2e", "version": "1.65.1" },
+  "suites": [],
+  "errors": [{ "message": "Error: global setup refused: \u001b[1mpackage is stale\u001b[22m" }],
+  "stats": { "startTime": "2026-12-04T10:01:00.000Z", "duration": 800, "expected": 0, "skipped": 0, "unexpected": 0, "flaky": 0 }
+}

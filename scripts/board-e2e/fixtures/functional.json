@@ -1,0 +1,150 @@
+{
+  "config": { "rootDir": "/repo/e2e", "version": "1.65.1" },
+  "suites": [
+    {
+      "title": "phase-13-agent-tools.spec.ts",
+      "file": "phase-13-agent-tools.spec.ts",
+      "line": 0,
+      "column": 0,
+      "specs": [
+        {
+          "title": "start toast shows the verb over the title",
+          "ok": true,
+          "tags": [],
+          "id": "a1",
+          "file": "phase-13-agent-tools.spec.ts",
+          "line": 120,
+          "column": 1,
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "status": "expected",
+              "results": [
+                { "workerIndex": 0, "status": "passed", "duration": 2100, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:00.000Z", "attachments": [] }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "start toast undo drains",
+          "ok": false,
+          "tags": [],
+          "id": "a2",
+          "file": "phase-13-agent-tools.spec.ts",
+          "line": 160,
+          "column": 1,
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "status": "unexpected",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "status": "failed",
+                  "duration": 4200,
+                  "error": { "message": "\u001b[31mError: expect(locator).toBeVisible() failed\u001b[39m\n\nLocator: getByTestId('start-toast-undo')", "stack": "..." },
+                  "errors": [{ "message": "Error: expect(locator).toBeVisible() failed" }],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T10:00:01.000Z",
+                  "attachments": [
+                    { "name": "trace", "contentType": "application/zip", "path": "/repo/e2e/test-results/functional/a2/trace.zip" },
+                    { "name": "screenshot", "contentType": "image/png", "path": "/repo/e2e/test-results/functional/a2/test-failed-1.png" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "suites": [
+        {
+          "title": "board e2e",
+          "file": "phase-13-agent-tools.spec.ts",
+          "line": 200,
+          "column": 1,
+          "specs": [
+            {
+              "title": "times out",
+              "ok": false,
+              "tags": [],
+              "id": "a3",
+              "file": "phase-13-agent-tools.spec.ts",
+              "line": 210,
+              "column": 3,
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "status": "unexpected",
+                  "results": [
+                    { "workerIndex": 2, "status": "timedOut", "duration": 30000, "error": { "message": "Test timeout of 30000ms exceeded." }, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:02.000Z", "attachments": [] }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "skipped on this host",
+              "ok": true,
+              "tags": [],
+              "id": "a4",
+              "file": "phase-13-agent-tools.spec.ts",
+              "line": 230,
+              "column": 3,
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [{ "type": "skip" }],
+                  "expectedStatus": "skipped",
+                  "projectId": "",
+                  "projectName": "",
+                  "status": "skipped",
+                  "results": [
+                    { "workerIndex": -1, "status": "skipped", "duration": 0, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:02.000Z", "attachments": [] }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "flaky once",
+              "ok": true,
+              "tags": [],
+              "id": "a5",
+              "file": "phase-13-agent-tools.spec.ts",
+              "line": 240,
+              "column": 3,
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "status": "flaky",
+                  "results": [
+                    { "workerIndex": 3, "status": "failed", "duration": 100, "error": { "message": "first" }, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:03.000Z", "attachments": [] },
+                    { "workerIndex": 3, "status": "passed", "duration": 100, "errors": [], "stdout": [], "stderr": [], "retry": 1, "startTime": "2026-12-04T10:00:04.000Z", "attachments": [] }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": { "startTime": "2026-12-04T10:00:00.000Z", "duration": 41234.5, "expected": 1, "skipped": 1, "unexpected": 2, "flaky": 1 }
+}
