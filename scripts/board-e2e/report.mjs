@@ -160,8 +160,14 @@ export function toHtml(doc, { selected = [] } = {}) {
       (doc.notes ?? []).map((n) => `<li>${escapeHtml(n)}</li>`),
     ),
     list(
-      "Specs run",
-      selected.map((s) => `<li>${escapeHtml(s.name)}: ${escapeHtml(s.why.join("; "))}</li>`),
+      "Tests selected",
+      selected.map((s) =>
+        Array.isArray(s.tests)
+          ? `<li>${escapeHtml(s.name)}<ul>${s.tests
+              .map((t) => `<li>${escapeHtml(t.title)}: ${escapeHtml(t.why.join("; "))}</li>`)
+              .join("")}</ul></li>`
+          : `<li>${escapeHtml(s.name)} (whole spec): ${escapeHtml(s.why.join("; "))}</li>`,
+      ),
     ),
     list("Failures", failing.map(row)),
     list("Passed", results.filter((r) => r.status === "passed" || r.status === "flaky").map(row)),

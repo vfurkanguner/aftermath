@@ -14,7 +14,9 @@ import {
   BOARD_AUTO_PIPELINE_KEY,
   BOARD_AUTO_ROUNDS_KEY,
   ROUNDS_EXHAUSTED_COPY,
+  isE2eSpecPath,
   type TestReport,
+  type TestTurnMode,
   REVIEW_THREAD_TITLE_PREFIX,
   type ReviewReport,
   TITLE_MAX,
@@ -82,6 +84,7 @@ import {
   pickSlug,
   reattach,
   repoFacts,
+  worktreeChangeTouches,
   worktreeFingerprint,
   type WorktreeFingerprint,
   worktreeSlot,
@@ -99,6 +102,8 @@ import {
   readTestSettings,
   safeProjectFolder,
   suiteSandboxPolicy,
+  TEST_TURN_LINES,
+  testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
 import {
@@ -242,6 +247,8 @@ export interface TestSetup {
   readonly timeoutMs: number;
   /** The owner's "Run the test suite outside the sandbox": the suite gets no sandbox policy. */
   readonly unsandboxed: boolean;
+  /** Whether the run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
+  readonly testTurn: TestTurnMode;
 }
 
 export interface KanbanEngineOptions {
@@ -1219,6 +1226,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               : null,
           timeoutMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
           unsandboxed: settings.suiteUnsandboxed,
+          testTurn: settings.testTurn,
         };
       });
 
@@ -1425,6 +1433,41 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
       });
 
+    /**
+     * A test run with no test-writing turn (the project's "Test-writing turn" said so): claimed
+     * as `running` and straight into its suite phase, under the project lock. The run row keeps
+     * the snapshots of the card's last started run (none: never sent), since no agent was told
+     * anything. A run cancelled meanwhile, or whose card is gone, is forgotten instead.
+     */
+    const beginSuiteOnly = (run: LiveRun) =>
+      withProject(
+        run.projectId,
+        Effect.gen(function* () {
+          if (!stillStarting(run)) return;
+          const card = yield* Cards.get(run.cardId).pipe(withDb);
+          if (Option.isNone(card)) {
+            // Deleted meanwhile: as `start` does for a card that is gone.
+            yield* CardRuns.setState(run.id, ["pending", "queued"], "cancelled", { endedAt: now() }).pipe(withDb);
+            yield* forget(run);
+            return;
+          }
+          const last = yield* CardRuns.latestStarted(run.cardId).pipe(withDb);
+          const claimed = yield* CardRuns.setState(run.id, ["pending", "queued"], "running", {
+            startedAt: now(),
+            titleSnapshot: Option.isSome(last) ? last.value.titleSnapshot : card.value.title,
+            descriptionSnapshot: Option.isSome(last) ? last.value.descriptionSnapshot : card.value.description,
+            contentRev: Option.isSome(last) ? last.value.contentRev : NEVER_SENT_REV,
+          }).pipe(withDb);
+          if (!claimed) {
+            yield* forget(run);
+            return;
+          }
+          run.phase = "suite";
+          yield* logRun(run.id, "suite-only");
+          yield* forkSuite(run);
+        }),
+      );
+
     /** A claimed run: worktree, thread, then the turn. Forked; never awaited by an RPC. */
     const start = (run: LiveRun): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -1464,7 +1507,32 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (!stillStarting(run)) return;
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
-          run.test = yield* testSetup(run, worktree.path);
+          const setup = yield* testSetup(run, worktree.path);
+          run.test = setup;
+          // The test-writing turn, or straight to the suite (the project's "Test-writing turn";
+          // `auto`: skipped when the change already touches an e2e spec). A git failure here
+          // only means the turn runs.
+          const touchesSpecs =
+            setup.testTurn === "auto" && setup.unsandboxed
+              ? yield* worktreeChangeTouches(worktree.path, worktree.baseSha, isE2eSpecPath).pipe(
+                  Effect.catch(() => Effect.succeed(null)),
+                )
+              : null;
+          const path = testTurnDecision(setup.testTurn, setup.unsandboxed, touchesSpecs);
+          // The card's activity says which path this run took.
+          yield* CardActivity.add(run.cardId, TEST_TURN_LINES[path.reason]).pipe(
+            withDb,
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} test path line not recorded`),
+            ),
+          );
+          if (path.skip) {
+            yield* beginSuiteOnly(run);
+            yield* changed(run.projectId);
+            // Past `starting` (in its suite, or forgotten): its agent slot is free now.
+            yield* promote;
+            return;
+          }
         }
         if (run.kind === "review" && run.review !== null && run.threadId !== null) {
           // Requeued after its thread was made: the same thread, never a second one.

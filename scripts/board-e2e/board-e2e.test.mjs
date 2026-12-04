@@ -4,12 +4,16 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { toHtml, toReportDocument } from "./report.mjs";
 import {
-  GENERIC_MAX,
+  changedLineNumbers,
+  GENERIC_SPECS,
+  grepOf,
   isRelevantPath,
   SKIP_REASONS,
   selectionNotes,
   selectSpecs,
   SMOKE_SPECS,
+  testBlocksOf,
+  testCount,
   tokensOf,
   unrunnableReason,
 } from "./select.mjs";
@@ -38,26 +42,85 @@ test("only paths that can select a spec are read: not artifacts, stores, unit te
   }
 });
 
+// ---------------------------------------------------------------- test blocks
+
+test("a spec's tests: titles (escaped quotes, a template's fixed prefix), lines, and the text outside", () => {
+  const source = [
+    'import { expect, test } from "@playwright/test";', // 1
+    "const open = (page) => page.getByTestId(\"start-toast\");", // 2
+    "", // 3
+    'test("says \\"hi\\" (once)", async () => {', // 4
+    "  const re = /\\(not a bracket/;", // 5
+    '  await expect(x).toHaveText(")");', // 6
+    "});", // 7
+    "", // 8
+    "test.describe(\"group\", () => {", // 9
+    "  test(`row ${n} opens`, async () => {", // 10
+    "    // a comment with a ) bracket", // 11
+    "    await open(page);", // 12
+    "  });", // 13
+    "});", // 14
+  ].join("\n");
+  const { blocks, outside, serial } = testBlocksOf(source);
+  assert.deepEqual(
+    blocks.map((b) => [b.title, b.firstLine, b.lastLine]),
+    [
+      ['says "hi" (once)', 4, 7],
+      ["row ", 10, 13],
+    ],
+  );
+  assert.equal(serial, false);
+  assert.deepEqual(
+    outside.map((c) => [c.name, c.imports]),
+    [
+      [null, true],
+      ["open", false],
+      [null, false],
+    ],
+  );
+  assert.equal(testBlocksOf('test.describe.configure({ mode: "serial" });').serial, true);
+});
+
+test("the lines a -U0 diff touches in the file now", () => {
+  const patch = [
+    "@@ -3,0 +4,2 @@ x",
+    "+a",
+    "+b",
+    "@@ -10,2 +12 @@",
+    "-c",
+    "-d",
+    "+e",
+    "@@ -20 +20,0 @@",
+    "-f",
+  ].join("\n");
+  assert.deepEqual([...changedLineNumbers(patch)].sort((a, b) => a - b), [4, 5, 12, 20]);
+});
+
 // ---------------------------------------------------------------- selection
 
+const AGENT_TOOLS = [
+  'import { x } from "./helpers/phase13";',
+  'const openToast = (page) => page.getByTestId("start-toast");',
+  'test("toast shows", async () => { await openToast(page); });',
+  'test("toast undo", async () => { getByTestId("start-toast-undo"); });',
+  'test("unrelated", async () => { getByTestId("composer"); });',
+].join("\n");
+
 const SPECS = [
-  { name: "phase-1.spec.ts", source: `test("launches", () => {});` },
-  {
-    name: "phase-13-agent-tools.spec.ts",
-    source: `import { x } from "./helpers/phase13"; getByTestId("start-toast"); getByTestId("start-toast-undo");`,
-  },
+  { name: "phase-1.spec.ts", source: `test("launches", () => {});\ntest("connects", () => {});` },
+  { name: "phase-13-agent-tools.spec.ts", source: AGENT_TOOLS },
   {
     name: "phase-13-board-e2e.spec.ts",
-    source: `import { x } from "./helpers/phase13"; getByTestId("start-toast-text");`,
+    source: `import { x } from "./helpers/phase13";\ntest("toast text", () => { getByTestId("start-toast-text"); });\ntest("other", () => {});`,
   },
-  { name: "phase-6.spec.ts", source: `getByTestId("toast-host"); // not start-toasty` },
-  { name: "phase-10.spec.ts", source: `const e = await setupP10(); getByTestId("start-toast");` },
-  { name: "phase-12-device.spec.ts", source: `getByTestId("start-toast");` },
-  { name: "phase-13-perf.spec.ts", source: `getByTestId("start-toast");` },
-  { name: "live-claude.spec.ts", source: `getByTestId("start-toast");` },
+  { name: "phase-6.spec.ts", source: `test("host", () => { getByTestId("toast-host"); }); // not start-toasty` },
+  { name: "phase-10.spec.ts", source: `const e = await setupP10();\ntest("p10", () => { getByTestId("start-toast-undo"); });` },
+  { name: "phase-12-device.spec.ts", source: `test("dev", () => { getByTestId("start-toast-text"); });` },
+  { name: "phase-13-perf.spec.ts", source: `test("perf", () => { getByTestId("toast-host"); });` },
+  { name: "live-claude.spec.ts", source: `test("live", () => { getByTestId("toast-host"); });` },
   {
     name: "phase-14-sign-in.spec.ts",
-    source: `import { b } from "./helpers/auth-browser"; getByTestId("sign-in");`,
+    source: `import { b } from "./helpers/auth-browser";\ntest("sign in", () => { getByTestId("sign-in"); });`,
   },
 ];
 
@@ -67,17 +130,23 @@ export function ToastHost() {
   <button data-testid="start-toast-undo" /><div data-testid={\`toast-\${id}\`} /></div></div>;
 }`;
 
-test("a start-toast change selects the specs that name its test ids, and notes the ones it cannot run", () => {
-  const s = selectSpecs({
-    changed: [{ path: "apps/web/src/shell/toast-host.tsx", source: TOAST_HOST, patch: null }],
-    specs: SPECS,
-    captureBrowserInstalled: false,
-  });
+const toastChange = { path: "apps/web/src/shell/toast-host.tsx", source: TOAST_HOST, patch: null };
+
+test("a start-toast change selects the tests that name its test ids, and notes the specs it cannot run", () => {
+  const s = selectSpecs({ changed: [toastChange], specs: SPECS, captureBrowserInstalled: false });
   assert.deepEqual(
-    s.run.map((r) => r.name),
-    ["phase-13-agent-tools.spec.ts", "phase-13-board-e2e.spec.ts", "phase-6.spec.ts"],
+    s.run.map((r) => [r.name, r.tests?.map((t) => t.title)]),
+    [
+      ["phase-13-agent-tools.spec.ts", ["toast shows", "toast undo"]],
+      ["phase-13-board-e2e.spec.ts", ["toast text"]],
+      ["phase-6.spec.ts", ["host"]],
+    ],
   );
-  assert.deepEqual(s.run[0].why, ["names start-toast", "names start-toast-undo"]);
+  assert.deepEqual(s.run[0].tests, [
+    { title: "toast shows", why: ["names start-toast"] },
+    { title: "toast undo", why: ["names start-toast-undo"] },
+  ]);
+  assert.equal(testCount(s), 4);
   assert.equal(s.smoke, false);
   const skipped = Object.fromEntries(s.skipped.map((k) => [k.name, k.reason]));
   assert.deepEqual(skipped, {
@@ -88,6 +157,86 @@ test("a start-toast change selects the specs that name its test ids, and notes t
   });
   const notes = selectionNotes(s);
   assert.ok(notes.includes(`Not run: phase-10.spec.ts: ${SKIP_REASONS.packaged}.`));
+  assert.ok(notes.includes("Ran phase-13-agent-tools.spec.ts › toast undo: names start-toast-undo."));
+});
+
+test("one spec, several tests, one matches: only that test runs, pinned to its spec by the grep", () => {
+  const s = selectSpecs({
+    changed: [{ path: "apps/web/src/x.tsx", source: `<i data-testid="start-toast-undo" />`, patch: null }],
+    specs: [SPECS[0], SPECS[1]],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(s.run, [
+    {
+      name: "phase-13-agent-tools.spec.ts",
+      why: ["names start-toast-undo"],
+      tests: [{ title: "toast undo", why: ["names start-toast-undo"] }],
+      count: 1,
+    },
+  ]);
+  const grep = new RegExp(grepOf(s));
+  // Playwright's grep title: "<project> <file> <describe…> <title> <tags>".
+  assert.ok(grep.test("dev phase-13-agent-tools.spec.ts toast undo"));
+  assert.ok(grep.test("dev phase-13-agent-tools.spec.ts some group toast undo @tag"));
+  assert.ok(!grep.test("dev phase-13-agent-tools.spec.ts toast shows"));
+  assert.ok(!grep.test("dev phase-13-agent-tools.spec.ts unrelated"));
+  assert.ok(!grep.test("dev phase-6.spec.ts toast undo"));
+});
+
+test("the grep escapes titles, and a spec that runs whole is matched by its file", () => {
+  const selection = {
+    run: [
+      { name: "phase-2.spec.ts", tests: [{ title: "a (b) [c]? $1", why: [] }], count: 1 },
+      { name: "phase-6.spec.ts", tests: null, count: 3 },
+    ],
+  };
+  const grep = new RegExp(grepOf(selection));
+  assert.ok(grep.test("dev phase-2.spec.ts a (b) [c]? $1"));
+  assert.ok(!grep.test("dev phase-2.spec.ts a b c"));
+  assert.ok(grep.test("dev phase-6.spec.ts anything"));
+  assert.ok(!grep.test("dev phase-16.spec.ts anything"));
+  assert.equal(grepOf({ run: [{ name: "phase-6.spec.ts", tests: null }] }), null);
+});
+
+test("a name used by a hook, or in a serial spec, runs the spec whole", () => {
+  const specs = [
+    {
+      name: "phase-2.spec.ts",
+      source: `test.beforeAll(async () => { getByTestId("start-toast"); });\ntest("a", () => {});\ntest("b", () => {});`,
+    },
+    {
+      name: "phase-3.spec.ts",
+      source: `test.describe.configure({ mode: "serial" });\ntest("a", () => { getByTestId("start-toast"); });\ntest("b", () => {});`,
+    },
+  ];
+  const s = selectSpecs({
+    changed: [{ path: "apps/web/src/x.tsx", source: `<i data-testid="start-toast" />`, patch: null }],
+    specs,
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests, r.count]),
+    [
+      ["phase-2.spec.ts", null, 2],
+      ["phase-3.spec.ts", null, 2],
+    ],
+  );
+  assert.deepEqual(s.run[1].why, ["names start-toast (serial spec)"]);
+});
+
+test("a name reached through the spec's own helpers selects the tests that call them", () => {
+  const source = [
+    'const COPY = "Set up e2e";',
+    "const expectCopy = (d) => expect(d).toBe(COPY);",
+    'test("a", () => { expectCopy(1); });',
+    'test("b", () => {});',
+  ].join("\n");
+  const s = selectSpecs({
+    changed: [{ path: "packages/contracts/src/board.ts", source: `export const COPY_X = 1;`, patch: null }],
+    specs: [{ name: "phase-2.spec.ts", source: source.replaceAll("COPY", "COPY_X") }],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(s.run[0].tests, [{ title: "a", why: ["names COPY_X"] }]);
 });
 
 test("a whole word only: start-toast does not match start-toasty", () => {
@@ -95,13 +244,48 @@ test("a whole word only: start-toast does not match start-toasty", () => {
     changed: [
       { path: "apps/web/src/x.tsx", source: `<i data-testid="start-toast" />`, patch: null },
     ],
-    specs: [{ name: "phase-6.spec.ts", source: "start-toasty" }],
+    specs: [{ name: "phase-6.spec.ts", source: `test("a", () => "start-toasty");` }],
     captureBrowserInstalled: true,
   });
   assert.equal(s.smoke, true);
 });
 
-test("a changed spec runs first; a changed helper runs its importers", () => {
+test("a changed spec runs the tests its diff touches; outside its tests or with no diff, the whole spec", () => {
+  const source = [
+    'import { x } from "./helpers/phase13";', // 1
+    "", // 2
+    'test("first", () => {', // 3
+    "  x();", // 4
+    "});", // 5
+    "", // 6
+    "/** The new one. */", // 7
+    'test("second", () => {', // 8
+    "  x();", // 9
+    "});", // 10
+  ].join("\n");
+  const specs = [{ name: "phase-2.spec.ts", source }];
+  const run = (patch) =>
+    selectSpecs({
+      changed: [{ path: "e2e/phase-2.spec.ts", source, patch }],
+      specs,
+      captureBrowserInstalled: true,
+    }).run[0];
+  // A new test with its blank line and doc comment: that test only.
+  assert.deepEqual(run("@@ -5,0 +6,5 @@\n+\n+/** */\n+test\n+x\n+})").tests, [
+    { title: "second", why: ["test changed"] },
+  ]);
+  assert.deepEqual(run("@@ -1 +1 @@\n-a\n+b"), {
+    name: "phase-2.spec.ts",
+    why: ["spec changed outside its tests"],
+    tests: null,
+    count: 2,
+  });
+  // Untracked (a new spec): no diff, the whole spec.
+  assert.deepEqual(run(null).why, ["spec changed"]);
+  assert.equal(run(null).tests, null);
+});
+
+test("a changed helper runs its importers whole, after a changed spec", () => {
   const s = selectSpecs({
     changed: [
       { path: "e2e/phase-6.spec.ts", source: "", patch: null },
@@ -115,6 +299,7 @@ test("a changed spec runs first; a changed helper runs its importers", () => {
     ["phase-6.spec.ts", "phase-13-agent-tools.spec.ts", "phase-13-board-e2e.spec.ts"],
   );
   assert.deepEqual(s.run[1].why, ["imports helpers/phase13"]);
+  assert.equal(s.run[1].tests, null);
 });
 
 test("nothing maps (docs, unit tests): the smoke set, never the whole suite", () => {
@@ -134,6 +319,8 @@ test("nothing maps (docs, unit tests): the smoke set, never the whole suite", ()
     s.run.map((r) => r.name),
     SMOKE_SPECS,
   );
+  assert.equal(s.run[0].tests, null);
+  assert.equal(s.run[0].count, 2);
   assert.equal(s.smoke, true);
   assert.deepEqual(s.ignored, ["README.md", "apps/web/src/board/toast-store.test.ts"]);
   assert.match(selectionNotes(s)[0], /smoke set/);
@@ -156,38 +343,115 @@ test("exported names count; short ones and template test ids do not", () => {
   assert.deepEqual(tokensOf("packages/contracts/src/board.ts", source, null), ["SET_UP_E2E_COPY"]);
 });
 
-test("a token too many specs name is ignored", () => {
-  const specs = Array.from({ length: GENERIC_MAX + 1 }, (_, i) => ({
+test("with a diff, only the exports whose declaration it touches count", () => {
+  const source = [
+    "export class CardInvalid {}", // 1
+    "export const KEEP_AWAKE_COPY = {", // 2
+    '  now: "x",', // 3
+    "};", // 4
+    "export function ToastHost() {", // 5
+    "  return null;", // 6
+    "}", // 7
+  ].join("\n");
+  assert.deepEqual(tokensOf("packages/contracts/src/board.ts", source, "@@ -3 +3 @@\n-a\n+b"), ["KEEP_AWAKE_COPY"]);
+  assert.deepEqual(tokensOf("packages/contracts/src/board.ts", source, "@@ -6 +6 @@\n-a\n+b"), ["ToastHost"]);
+  // A new file (no diff): every export.
+  assert.deepEqual(tokensOf("packages/contracts/src/board.ts", source, null), [
+    "CardInvalid",
+    "KEEP_AWAKE_COPY",
+    "ToastHost",
+  ]);
+});
+
+test("copy strings on the changed lines count; keys, paths and markup do not", () => {
+  const patch = [
+    "@@ -1 +1,4 @@",
+    '-const a = "Keeping the Mac awake";',
+    '+const a = "Keeping the Mac awake now";',
+    '+const k = "board.e2eCommand"; const p = "a/b c/d e";',
+    '+const h = "<b>bold words</b>";',
+  ].join("\n");
+  assert.deepEqual(tokensOf("apps/web/src/power.tsx", "", patch), [
+    "Keeping the Mac awake",
+    "Keeping the Mac awake now",
+  ]);
+});
+
+test("generic names never select: in more than GENERIC_SPECS specs, or in a shared helper", () => {
+  const specs = Array.from({ length: GENERIC_SPECS + 1 }, (_, i) => ({
     name: `phase-${i + 2}.spec.ts`,
-    source: `getByTestId("composer")`,
+    source: `test("t", () => { getByTestId("composer"); getByTestId("CardInvalid"); });`,
   }));
   const s = selectSpecs({
     changed: [
-      { path: "apps/web/src/composer.tsx", source: `<div data-testid="composer" />`, patch: null },
+      {
+        path: "apps/web/src/composer.tsx",
+        source: `<div data-testid="composer" /><i data-testid="start-toast" />`,
+        patch: null,
+      },
     ],
-    specs: [...specs, SPECS[0]],
+    specs: [
+      ...specs.slice(0, 1),
+      ...specs.slice(1),
+      SPECS[0],
+      { name: "phase-9.spec.ts", source: `test("x", () => { getByTestId("start-toast"); });` },
+    ],
+    helpers: [{ name: "board.ts", source: `export const openToast = () => byId("start-toast");` }],
     captureBrowserInstalled: true,
   });
-  assert.deepEqual(s.generic, ["composer"]);
+  assert.deepEqual(s.generic, [
+    { token: "composer", why: `named by ${GENERIC_SPECS + 1} specs` },
+    { token: "start-toast", why: "named by helpers/board.ts" },
+  ]);
   assert.equal(s.smoke, true);
+  assert.ok(
+    selectionNotes(s).includes(
+      `Too common to select by: composer (named by ${GENERIC_SPECS + 1} specs), start-toast (named by helpers/board.ts).`,
+    ),
+  );
+});
+
+test("a specific name still selects when generic ones are dropped", () => {
+  const busy = Array.from({ length: GENERIC_SPECS + 1 }, (_, i) => ({
+    name: `phase-${i + 2}.spec.ts`,
+    source: `test("t", () => { CardNotFound; });`,
+  }));
+  const s = selectSpecs({
+    changed: [
+      {
+        path: "packages/contracts/src/board.ts",
+        source: `export class CardNotFound {}\nexport const KEEP_AWAKE_COPY = "x";`,
+        patch: null,
+      },
+    ],
+    specs: [
+      ...busy,
+      { name: "phase-9.spec.ts", source: `test("a", () => KEEP_AWAKE_COPY);\ntest("b", () => CardNotFound);` },
+    ],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests?.map((t) => t.title)]),
+    [["phase-9.spec.ts", ["a"]]],
+  );
 });
 
 test("the cap keeps the best-ranked specs and lists the rest", () => {
-  const specs = Array.from({ length: 5 }, (_, i) => ({
+  const specs = Array.from({ length: 3 }, (_, i) => ({
     name: `phase-${i + 2}.spec.ts`,
-    source: `"start-toast"${i === 4 ? ` "toast-host"` : ""}`,
+    source: `test("t", () => "start-toast"${i === 2 ? ` + "toast-host"` : ""});`,
   }));
   const s = selectSpecs({
-    changed: [{ path: "apps/web/src/shell/toast-host.tsx", source: TOAST_HOST, patch: null }],
+    changed: [toastChange],
     specs,
     captureBrowserInstalled: true,
     max: 2,
   });
   assert.deepEqual(
     s.run.map((r) => r.name),
-    ["phase-6.spec.ts", "phase-2.spec.ts"],
+    ["phase-4.spec.ts", "phase-2.spec.ts"],
   );
-  assert.equal(s.dropped.length, 3);
+  assert.equal(s.dropped.length, 1);
   assert.ok(selectionNotes(s).some((n) => n.startsWith("Not run (over the 2-spec cap)")));
 });
 
@@ -279,9 +543,16 @@ test("an all-passed lane: zero failed, no copies", () => {
   assert.deepEqual(copies, []);
 });
 
-test("the HTML report escapes test output", () => {
+test("the HTML report escapes test output and lists the selected tests", () => {
   const { doc } = toReportDocument([], { notes: ["<script>alert(1)</script>"] });
-  const html = toHtml(doc);
+  const html = toHtml(doc, {
+    selected: [
+      { name: "phase-6.spec.ts", why: ["names x"], tests: [{ title: "<t>", why: ["names x"] }] },
+      { name: "phase-2.spec.ts", why: ["spec changed"], tests: null },
+    ],
+  });
   assert.ok(!html.includes("<script>"));
   assert.ok(html.includes("&lt;script&gt;"));
+  assert.ok(html.includes("<li>&lt;t&gt;: names x</li>"));
+  assert.ok(html.includes("phase-2.spec.ts (whole spec): spec changed"));
 });

@@ -1,6 +1,6 @@
 # Aftermath's own Test (e2e) column
 
-`scripts/board-e2e.mjs` is the board's E2E command for the aftermath project. It runs the e2e specs a card's change can affect, against the dev build, and writes the board's `report.json`. The header of `scripts/board-e2e.mjs` describes what it does step by step.
+`scripts/board-e2e.mjs` is the board's E2E command for the aftermath project. It runs the e2e tests a card's change can affect (single `test(…)` blocks, passed to `e2e/run.mjs` as a `--grep`; a spec runs whole only when it must), against the dev build, and writes the board's `report.json`. The header of `scripts/board-e2e.mjs` describes what it does step by step.
 
 ## Set up the aftermath project (owner only: Board → Tests)
 
@@ -12,7 +12,12 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 | E2E project folder                     | empty (the worktree root)                                                                                                                                                                                         |
 | App start command / App URL            | empty (the specs launch the app themselves)                                                                                                                                                                       |
 | Run the test suite outside the sandbox | **on**: Electron cannot start inside the macOS sandbox (Mach `bootstrap_check_in` is denied). Only the suite leaves the sandbox; the agent's turn keeps it. The suite then runs the card's code with your rights. |
+| Test-writing turn                      | **Skip it when the change already has e2e tests** (the default): a card whose diff touches an `e2e/*.spec.ts` goes straight to the suite. The card's activity says which path a run took. Needs the suite outside the sandbox (above). |
 | Test run timeout (min)                 | **40**. A typical run takes 15–25 min (install, build, then the specs); the default cuts it off. The setting applies to every project.                                                                            |
+
+## How tests are selected
+
+`scripts/board-e2e/select.mjs` maps the change to tests: a changed spec runs the tests its diff touches; a source file's test ids, exported names and changed copy strings select the tests that name them (directly or through the spec's own helper functions). A name used by a hook, a serial spec, or a changed helper runs the spec whole. A name that more than 3 specs use, or that a shared `e2e/helpers/*` file uses, is too common and never selects on its own. Nothing maps: the smoke set (`phase-1.spec.ts`). `node scripts/board-e2e.mjs --dry-run` prints the selection, each test with why.
 
 ## What a run needs on the machine
 
@@ -29,4 +34,4 @@ A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). 
 
 ## Tests
 
-`node --test scripts/board-e2e/`: spec selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), and the WebKit preparation.
+`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), and the WebKit preparation.

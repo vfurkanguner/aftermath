@@ -1529,6 +1529,50 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
     return FULL_SHA.test(base) ? base : sha;
   });
 
+/**
+ * Whether the card's change touches a path `matches` accepts: every path changed against its
+ * branch point (`branchPoint` of `baseSha`), committed or not, and every untracked file. The
+ * lists are streamed (NUL-separated), so their size is no limit.
+ */
+export const worktreeChangeTouches = (
+  path: string,
+  baseSha: string,
+  matches: (relPath: string) => boolean,
+): Effect.Effect<boolean, WorktreeError> =>
+  Effect.gen(function* () {
+    const base = yield* branchPoint(path, baseSha);
+    const paths = makeResolver();
+    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const dir = yield* checkedPath(paths, layout, path);
+    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+    const env = baseEnv();
+    let found = false;
+    const scan = (args: ReadonlyArray<string>) => {
+      let rest = "";
+      return runGit(dir, args, env, {
+        readOnly: true,
+        notEngine: true,
+        onStdout: (chunk) => {
+          if (found) return;
+          const records = (rest + chunk.toString("utf8")).split("\0");
+          rest = records.pop() ?? "";
+          if (records.some(matches)) found = true;
+        },
+      }).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (!found && rest !== "" && matches(rest)) found = true;
+          }),
+        ),
+        Effect.catch(toWorktreeError),
+      );
+    };
+    // Names only (no content, no textconv): no more than `worktreeFingerprint`'s `status` runs.
+    yield* scan(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base]);
+    if (!found) yield* scan(["ls-files", "--others", "--exclude-standard", "-z"]);
+    return found;
+  });
+
 /** The worktree as a review run found it: its `HEAD` commit and a hash of its porcelain status. */
 export interface WorktreeFingerprint {
   readonly head: string;

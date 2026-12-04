@@ -20,7 +20,12 @@ import {
   SUITE_UNSANDBOXED_HINT_COPY,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
+  TEST_TURN_COPY,
+  TEST_TURN_HINT_COPY,
+  TEST_TURN_MODE_COPY,
+  TEST_TURN_MODES,
   type TestSettings,
+  type TestTurnMode,
 } from "@aftermath/contracts";
 import { Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -96,7 +101,7 @@ const TEST_COPY = {
   open: "Tests",
   title: "Test (e2e) settings",
   intro:
-    "A card moved into Test (e2e) has its agent write tests, then Aftermath runs the project's e2e suite and decides.",
+    "A card moved into Test (e2e) has its agent write tests (unless the test-writing turn is skipped below), then Aftermath runs the project's e2e suite and decides.",
   e2eCommand: "E2E command",
   e2eCommandHint: "Commands that daemonize (start a background service and exit) are not stopped after the run.",
   projectFolder: "E2E project folder",
@@ -127,8 +132,9 @@ type TestForm = {
   appUrl: string;
   timeoutMin: string;
   suiteUnsandboxed: boolean;
+  testTurn: TestTurnMode;
 };
-type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed">;
+type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn">;
 
 /** "Tests": the project's test settings (E2E command, App start command, App URL, Test run timeout). */
 function TestSettingsButton({ projectId }: { projectId: string }) {
@@ -156,6 +162,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
         appUrl: r.value.appUrl,
         timeoutMin: String(r.value.timeoutMin),
         suiteUnsandboxed: r.value.suiteUnsandboxed,
+        testTurn: r.value.testTurn,
       });
     });
     return () => {
@@ -184,6 +191,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
         appUrl: form.appUrl,
         timeoutMin,
         suiteUnsandboxed: form.suiteUnsandboxed,
+        testTurn: form.testTurn,
       }),
     );
     setBusy(false);
@@ -259,6 +267,24 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
                 <span className="text-[11px] text-text-muted">{SUITE_UNSANDBOXED_HINT_COPY}</span>
               </span>
             </label>
+            <fieldset data-testid="test-settings-test-turn" className="flex flex-col gap-1">
+              <legend className="mb-1 text-[12px] text-text">{TEST_TURN_COPY}</legend>
+              {TEST_TURN_MODES.map((mode) => (
+                <label key={mode} className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="test-turn"
+                    data-testid={`test-settings-test-turn-${mode}`}
+                    className="size-4 accent-primary"
+                    checked={(form?.testTurn ?? "auto") === mode}
+                    disabled={form === null || busy}
+                    onChange={() => setForm((f) => (f === null ? f : { ...f, testTurn: mode }))}
+                  />
+                  <span className="text-[12px] text-text">{TEST_TURN_MODE_COPY[mode]}</span>
+                </label>
+              ))}
+              <span className="text-[11px] text-text-muted">{TEST_TURN_HINT_COPY}</span>
+            </fieldset>
           </div>
           {error === null ? null : (
             <p role="alert" className="text-[12px] text-danger">

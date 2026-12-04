@@ -2,11 +2,12 @@
 //
 // Aftermath's own suite for Aftermath's board: the "E2E command" of the aftermath project, run by
 // the Test (e2e) column in a card's worktree. It
-// 1. picks the e2e specs the card's change can affect: the worktree (committed or not, untracked
-//    files too) against its merge-base with `--base` (default `main`), mapped to specs by
-//    scripts/board-e2e/select.mjs. Nothing maps: a smoke set. Never the whole suite;
+// 1. picks the e2e tests the card's change can affect: the worktree (committed or not, untracked
+//    files too) against its merge-base with `--base` (default `main`), mapped to single tests (or
+//    whole specs) by scripts/board-e2e/select.mjs. Nothing maps: a smoke set. Never the whole suite;
 // 2. installs the dependencies when the worktree has none, builds (`npx vp run -r build`), and runs
-//    `AFTERMATH_E2E_TARGET=dev node e2e/run.mjs --all <specs…>` with every lane also writing
+//    `AFTERMATH_E2E_TARGET=dev node e2e/run.mjs --all <specs…> [--grep <the selected tests>]`
+//    with every lane also writing
 //    Playwright's JSON report (`AFTERMATH_E2E_JSON_DIR`, e2e/playwright.config.ts). `@perf` tests
 //    are left out (they need a quiet machine);
 // 3. writes `<output>/report.json` (the board's `report-1` shape, scripts/board-e2e/report.mjs),
@@ -44,7 +45,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
-import { isRelevantPath, MAX_SPECS, selectionNotes, selectSpecs } from "./board-e2e/select.mjs";
+import {
+  grepOf,
+  isRelevantPath,
+  MAX_SPECS,
+  selectionNotes,
+  selectSpecs,
+  testCount,
+} from "./board-e2e/select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -148,10 +156,8 @@ function changedFiles(base) {
       statSync(abs, { throwIfNoEntry: false })?.isFile() === true
         ? readFileSync(abs, "utf8")
         : null;
-    const patch =
-      path.endsWith(".css") || source === null
-        ? (git(["diff", mergeBase, "--", path]) ?? "")
-        : null;
+    // Untracked: no diff (a new spec runs whole; a new source file has no changed copy to read).
+    const patch = git(["diff", "-U0", mergeBase, "--", path]) || null;
     return { path, source, patch };
   });
   return { mergeBase, changed };
@@ -162,6 +168,13 @@ const specFiles = () =>
     .filter((f) => f.endsWith(".spec.ts"))
     .sort()
     .map((name) => ({ name, source: readFileSync(join(E2E_DIR, name), "utf8") }));
+
+/** The shared e2e helpers (`e2e/helpers/*`): a name one of them uses is too common to select by. */
+const helperFiles = () =>
+  readdirSync(join(E2E_DIR, "helpers"))
+    .filter((f) => /\.(ts|mts|mjs|js|cjs)$/.test(f) && !f.endsWith(".d.mts"))
+    .sort()
+    .map((name) => ({ name, source: readFileSync(join(E2E_DIR, "helpers", name), "utf8") }));
 
 // ---------------------------------------------------------------- run
 
@@ -272,25 +285,42 @@ const specSources = new Map(specs.map((s) => [s.name, s.source]));
 const selection = selectSpecs({
   changed,
   specs,
+  helpers: helperFiles(),
   captureBrowserInstalled: existsSync(join(E2E_DIR, ".browsers")),
   max: opts.max,
 });
+const grep = grepOf(selection);
 const notes = selectionNotes(selection);
 if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
 
 console.log(
-  `board-e2e: ${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}`,
+  `board-e2e: ${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)`,
 );
-for (const s of selection.run) console.log(`  run   ${s.name}  (${s.why.join("; ")})`);
+for (const s of selection.run) {
+  if (s.tests === null) console.log(`  run   ${s.name} whole, ${s.count} test(s)  (${s.why.join("; ")})`);
+  else {
+    console.log(`  run   ${s.name}, ${s.count} test(s)`);
+    for (const t of s.tests) console.log(`          › ${t.title}  (${t.why.join("; ")})`);
+  }
+}
 for (const s of selection.skipped) console.log(`  skip  ${s.name}  (${s.reason})`);
 for (const s of selection.dropped) console.log(`  cap   ${s.name}  (${s.why.join("; ")})`);
 if (selection.generic.length > 0)
-  console.log(`  too common to select by: ${selection.generic.join(", ")}`);
+  console.log(
+    `  too common to select by: ${selection.generic.map((g) => `${g.token} (${g.why})`).join(", ")}`,
+  );
 
 if (opts.dryRun) {
   console.log(
     JSON.stringify(
-      { mergeBase, changed: changed.map((c) => c.path), ...selection, notes },
+      {
+        mergeBase,
+        changed: changed.map((c) => c.path),
+        tests: testCount(selection),
+        grep,
+        ...selection,
+        notes,
+      },
       null,
       2,
     ),
@@ -355,6 +385,8 @@ const runExit = await run(
     join(E2E_DIR, "run.mjs"),
     "--all",
     ...selection.run.map((s) => s.name),
+    // Only the selected tests of each spec (on top of each lane's own grep).
+    ...(grep === null ? [] : ["--grep", grep]),
     "--grep-invert",
     PERF_GREP_INVERT,
   ],
