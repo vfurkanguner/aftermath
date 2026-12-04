@@ -501,6 +501,8 @@ export const boardServiceLayer = (
               Stream.debounce(Duration.millis(BOARD_EMIT_COALESCE_MS)),
               Stream.map((): Tick => ({ board: true })),
             ),
+            // The workspace stream ends this one: board signals alone never do.
+            { haltStrategy: "left" },
           );
           return ticks.pipe(
             Stream.mapEffect((tick) =>
