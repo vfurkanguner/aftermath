@@ -24,8 +24,8 @@ import type { RemoteCaller } from "./signing.js";
  * The `filtered` class (remote-access spec, "Access table"): the owner's Macs and this Mac's own
  * window see a filtered tag's answer unchanged; another account sees only its granted projects.
  * Applied by wrapping the served handlers (the guard cannot narrow a stream's values), so it runs
- * with the caller of the request. A state stream (the workspace, usage) is combined with the
- * account's grants and re-emits on every grant change; an event stream (agent starts) drops the
+ * with the caller of the request. A state stream (the workspace, usage) is re-run, scoped to the
+ * account's grants, on every grant change; an event stream (agent starts) drops the
  * events of projects no longer granted. A scope outside the grants (a search in, or the bookmarks
  * of, an ungranted project or thread) is the `NotFound` a missing one gets.
  */
@@ -90,10 +90,6 @@ const makeFilters = (deps: FilterDeps) => {
     withSql(projectOfThread(threadId)).pipe(
       Effect.flatMap((p) => (p !== undefined && g.has(p) ? Effect.void : Effect.fail(new NotFound({ what: "thread", id: threadId })))),
     );
-
-  /** A state stream combined with the person's grants: filtered, again on every grant change. */
-  const stateStream = <A>(original: Stream.Stream<A, unknown, unknown>, person: RemoteCaller, f: (a: A, g: Grants) => A) =>
-    Stream.zipLatest(original, deps.registry.watchGrants(person.accountId, false)).pipe(Stream.map(([a, g]) => f(a, g)));
 
   /**
    * The handler re-run on every grant change, its query scoped to the grants (so a limit inside it
@@ -170,7 +166,9 @@ const makeFilters = (deps: FilterDeps) => {
   const forPerson = (filter: FilterId, original: Handler, payload: Payload, options: unknown, person: RemoteCaller, isStream: boolean): unknown => {
     switch (filter) {
       case "workspace":
-        return stateStream(original(payload, options) as Stream.Stream<Workspace, unknown, unknown>, person, workspace);
+        // Scoped like usage: the card chats' states are read for granted projects only, and a
+        // board change elsewhere sends no frame; the filter below is a second fence.
+        return scopedStream(person, () => original(payload, options) as Stream.Stream<Workspace, unknown, unknown>, workspace);
       case "usage":
         return isStream
           ? scopedStream(person, () => original(payload, options) as Stream.Stream<UsageSummary, unknown, unknown>, usage)

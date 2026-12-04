@@ -128,6 +128,42 @@ export const listByProject = (projectId: string) =>
     Effect.orDie,
   );
 
+/** The columns a queue position counts in (`queuePositions`): In progress, then Review. */
+const QUEUE_COLUMNS: ReadonlyArray<BoardColumn> = ["in_progress", "review"];
+
+const queueRows = SqlSchema.findAll({
+  Request: Schema.String,
+  Result: CardRow,
+  execute: (projectId) =>
+    query(
+      `SELECT ${COLUMNS} FROM cards WHERE project_id = ? AND column_id IN (?, ?) ORDER BY column_id, rank COLLATE BINARY`,
+      [projectId, ...QUEUE_COLUMNS],
+    ),
+});
+const rowsByIds = SqlSchema.findAll({
+  Request: Schema.Struct({ projectId: Schema.String, ids: Schema.Array(Schema.String) }),
+  Result: CardRow,
+  execute: ({ projectId, ids }) =>
+    query(
+      `SELECT ${COLUMNS} FROM cards WHERE project_id = ? AND column_id NOT IN (?, ?) AND id IN (${ids.map(() => "?").join(", ")})`,
+      [projectId, ...QUEUE_COLUMNS, ...ids],
+    ),
+});
+
+/**
+ * What the card chats' states of a project need, in board order: the cards `ids` names (the
+ * card chats), wherever they are, and every card of In progress and Review (their queue order
+ * gives the queue positions). Not the rest of the board: Done, Backlog and Todo cards with no
+ * card chat are not read.
+ */
+export const cardChatRows = (projectId: string, ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const queue = yield* queueRows(projectId);
+    const others = ids.length === 0 ? [] : yield* rowsByIds({ projectId, ids });
+    const rows = [...queue, ...others];
+    return BOARD_COLUMNS.flatMap((column) => rows.filter((r) => r.column === column));
+  }).pipe(Effect.orDie);
+
 export const get = (id: string) => byId(id).pipe(Effect.orDie);
 
 export const byThread = (threadId: string) => byThreadId(threadId).pipe(Effect.orDie);
