@@ -1,6 +1,9 @@
 import {
   type AppSettings,
   DEVICE_DEFAULTS,
+  POWER_DEFAULTS,
+  POWER_SETTINGS_KEY,
+  PowerPrefs,
   DEVICE_SETTINGS_KEY,
   DevicePrefs,
   NOTIFY_DEFAULTS,
@@ -34,6 +37,7 @@ export interface SettingsPatch {
   readonly notify?: NotifySettings;
   readonly sandbox?: SandboxPrefs;
   readonly device?: DevicePrefs;
+  readonly power?: PowerPrefs;
 }
 
 export interface SettingsServiceShape {
@@ -50,6 +54,8 @@ export interface SettingsServiceShape {
    * composing its policy.
    */
   readonly recheckPaths: () => Effect.Effect<ReadonlyArray<SandboxPathIssue | null>>;
+  /** The keep-awake loop's decision, published with the settings (the sidebar shows it). Not stored. */
+  readonly setKeepingAwake: (on: boolean) => Effect.Effect<void>;
 }
 
 /** DB failures surface as defects; the RPC layer maps them. */
@@ -62,6 +68,7 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 const decodeNotify = Schema.decodeUnknownOption(Schema.fromJsonString(NotifySettings));
 const decodeSandbox = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxPrefs));
 const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePrefs));
+const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 /**
@@ -124,6 +131,8 @@ export const settingsServiceLayer = (
           ),
         ),
         device: yield* load(DEVICE_SETTINGS_KEY, decodeDevice, DEVICE_DEFAULTS),
+        power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
+        keepingAwake: false,
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
       setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
@@ -180,6 +189,8 @@ export const settingsServiceLayer = (
                     ? { ...patch.sandbox, newChats: current.sandbox.newChats }
                     : patch.sandbox,
               device: patch.device ?? current.device,
+              power: patch.power ?? current.power,
+              keepingAwake: current.keepingAwake ?? false,
               // Every accepted path was just validated; untouched paths keep their last check.
               ...(patch.sandbox !== undefined
                 ? { sandboxPathIssues: patch.sandbox.extraWritePaths.map(() => null) }
@@ -204,6 +215,9 @@ export const settingsServiceLayer = (
                     if (patch.device !== undefined) {
                       yield* Settings.set(DEVICE_SETTINGS_KEY, encodeJson(next.device));
                     }
+                    if (patch.power !== undefined) {
+                      yield* Settings.set(POWER_SETTINGS_KEY, encodeJson(next.power));
+                    }
                   }),
                 )
                 .pipe(Effect.orDie);
@@ -220,6 +234,14 @@ export const settingsServiceLayer = (
         update,
         changes: SubscriptionRef.changes(ref),
         recheckPaths,
+        setKeepingAwake: (on) =>
+          Semaphore.withPermit(
+            writes,
+            Effect.suspend(() => {
+              const current = SubscriptionRef.getUnsafe(ref);
+              return current.keepingAwake === on ? Effect.void : SubscriptionRef.set(ref, { ...current, keepingAwake: on });
+            }),
+          ),
       };
     }),
   );

@@ -2,7 +2,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LINK_COPY, pairingCopy, RPC_PATH } from "@aftermath/contracts";
-import { app, BrowserWindow, dialog, powerSaveBlocker, shell } from "electron";
+import { app, BrowserWindow, dialog, shell } from "electron";
+import { pinKeepAwake } from "./keep-awake.js";
 import {
   CONFIG_CHANNEL,
   PICK_FOLDER_CHANNEL,
@@ -111,11 +112,10 @@ export const openWindow = async (
   const failure = "error" in server ? server.error : undefined;
   const endpoint = "error" in server ? undefined : server;
   const hidden = e2eHidden();
-  // While the app runs, the Mac never idle-sleeps (agents and terminals keep working; the display
-  // may still sleep). It also keeps App Nap off a hidden, unfocused test app, which `caffeinate`
-  // does not stop and perf runs would otherwise measure. The blocker ends with the process.
-  if (!appSuspensionBlocked) {
-    powerSaveBlocker.start("prevent-app-suspension");
+  // Keeping the Mac awake is the server's call (Settings › Power, `keep-awake`), except for a
+  // hidden test app: held for the run, as it also keeps App Nap off (perf runs measure it).
+  if (hidden && !appSuspensionBlocked) {
+    pinKeepAwake();
     appSuspensionBlocked = true;
   }
   const win = new BrowserWindow({

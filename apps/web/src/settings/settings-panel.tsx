@@ -4,6 +4,7 @@ import { useAccounts, useAppSettings } from "@/data/accounts";
 import { AccountsSection } from "./accounts-section";
 import { AppearanceSection } from "./appearance-section";
 import { DeviceSection } from "./device-section";
+import { PowerSection } from "./power-section";
 import { DictationSection } from "./dictation-section";
 import { NotificationsSection } from "./notifications-section";
 import { SandboxSection } from "./sandbox-section";
@@ -42,6 +43,8 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
             <NotificationsSection notify={settings.notify} />
             <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />
             <DeviceSection device={settings.device} />
+            {/* This Mac's sleep: a host's window does not keep the host awake from here. */}
+            {remote ? null : <PowerSection power={settings.power} keepingAwake={settings.keepingAwake} />}
           </>
         )}
         {remote ? null : (

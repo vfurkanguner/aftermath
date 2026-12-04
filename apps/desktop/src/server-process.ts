@@ -12,6 +12,7 @@ import {
 } from "@aftermath/contracts";
 import { Option, Schema } from "effect";
 import { app, utilityProcess, type UtilityProcess } from "electron";
+import { serverKeepAwake } from "./keep-awake.js";
 
 const READY_TIMEOUT_MS = 10_000;
 const TOKEN_BYTES = 32;
@@ -186,6 +187,9 @@ export const superviseServer = async (
 
   const watch = (server: RunningServer): void => {
     server.child.once("exit", (code) => {
+      // A server that died never said "let go": its keep-awake ends with it (a respawned one
+      // decides again from scratch).
+      serverKeepAwake(false);
       if (stopped) return;
       const now = Date.now();
       exits = [...exits.filter((t) => now - t < RESPAWN_WINDOW_MS), now];

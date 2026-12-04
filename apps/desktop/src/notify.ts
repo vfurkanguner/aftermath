@@ -5,6 +5,7 @@ import {
 } from "@aftermath/contracts";
 import { Option, Schema } from "effect";
 import { app, Notification, type BrowserWindow } from "electron";
+import { serverKeepAwake } from "./keep-awake.js";
 import { e2eHidden } from "./window.js";
 
 /** Live `Notification` objects kept from GC; past this the oldest is closed. */
@@ -167,6 +168,7 @@ export const installNotifier = (
       return;
     }
     if (msg.value.type === "notify") show(msg.value);
+    else if (msg.value.type === "keep-awake") serverKeepAwake(msg.value.on);
     else close(msg.value.notificationId);
   };
 

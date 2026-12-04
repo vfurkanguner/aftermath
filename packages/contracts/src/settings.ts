@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
@@ -14,6 +14,7 @@ import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
 export const NOTIFY_SETTINGS_KEY = "notify";
 export const SANDBOX_SETTINGS_KEY = "sandbox";
 export const DEVICE_SETTINGS_KEY = "device";
+export const POWER_SETTINGS_KEY = "power";
 /** The settings key of the default account of `kind`. */
 export const defaultAccountKey = (kind: AccountKind): string => `accounts.default.${kind}`;
 
@@ -61,6 +62,19 @@ export type DevicePrefs = typeof DevicePrefs.Type;
 export const DEVICE_DEFAULTS: DevicePrefs = { claudeUsesDevice: true };
 
 /**
+ * Keeping the Mac awake: `always` while the app runs, `while-working` while a turn or a card run
+ * is going (and a short grace after), `off` never. The display may sleep in every mode, and a
+ * closed lid on battery still sleeps (macOS does not let an app stop that).
+ */
+export const KEEP_AWAKE_MODES = ["always", "while-working", "off"] as const;
+export type KeepAwakeMode = (typeof KEEP_AWAKE_MODES)[number];
+export const PowerPrefs = Schema.Struct({
+  keepAwake: Schema.Literals(KEEP_AWAKE_MODES),
+});
+export type PowerPrefs = typeof PowerPrefs.Type;
+export const POWER_DEFAULTS: PowerPrefs = { keepAwake: "while-working" };
+
+/**
  * Why a sandbox write path is refused: `empty`; `relative` (not absolute); `not-normalised`
  * (`.`/`..` segments, doubled or trailing separators); `too-long` (over `SANDBOX_PATH_MAX`);
  * `root` (`/` or a top-level dir); `home` (`$HOME` itself or above it); `protected` (is, holds or
@@ -86,6 +100,10 @@ export const AppSettings = Schema.Struct({
   notify: NotifySettings,
   sandbox: SandboxPrefs,
   device: DevicePrefs,
+  /** Absent from an older host: its keep-awake was the app's whole life ("always"). */
+  power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
+  /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
+  keepingAwake: Schema.optionalKey(Schema.Boolean),
   /**
    * Review P9-M2: each stored extra write path's issue as checked NOW (the login PATH and the
    * R9-7 lists as they stand), `null` when it is still valid; same order as `extraWritePaths`.
@@ -119,6 +137,7 @@ export const SettingsRpcs = RpcGroup.make(
       notify: Schema.optionalKey(NotifySettings),
       sandbox: Schema.optionalKey(SandboxPrefs),
       device: Schema.optionalKey(DevicePrefs),
+      power: Schema.optionalKey(PowerPrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),

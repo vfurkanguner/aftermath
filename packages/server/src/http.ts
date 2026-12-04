@@ -32,7 +32,7 @@ import { RemoteAccessRegistry } from "./remote/registry.js";
 import { localCallerMiddleware } from "./remote/caller.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
-import { threadHubLayer } from "./chat/hub.js";
+import { ThreadHub, threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, remoteWallClock, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
@@ -48,7 +48,7 @@ import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { boardServiceLayer } from "./kanban/board-service.js";
-import { kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
+import { KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
@@ -67,6 +67,7 @@ import { searchHandlersLayer } from "./search/handlers.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
 import { SettingsService, settingsServiceLayer } from "./settings/settings-service.js";
+import { keepAwakeLoop } from "./power/keep-awake.js";
 import { terminalServiceLayer } from "./terminal/terminal-service.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
@@ -466,6 +467,22 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     const presence = Context.get(notify, Presence);
+
+    // Keeping the Mac awake (Settings › Power): decided here from the setting and whether a turn
+    // or a card run is going, held by the desktop main. Runs for the server's life; ending it lets
+    // the Mac sleep again.
+    {
+      const hub = Context.get(engine, ThreadHub);
+      const settings = Context.get(engine, SettingsService);
+      const board = Context.get(kanban, KanbanEngine);
+      yield* keepAwakeLoop({
+        mode: () => settings.get().power.keepAwake,
+        working: () => hub.stats().statuses > 0 || board.stats().running > 0,
+        changes: Stream.merge(hub.watchWorkspace(Effect.void), settings.changes),
+        post: opts.shellPort.post,
+        publish: settings.setKeepingAwake,
+      }).pipe(Effect.forkIn(scope));
+    }
 
     // Spotlight search: woken by the chat service's turn starts and ends, never by a timer; its
     // first drain (the migration's back-fill) starts once the listener is up.

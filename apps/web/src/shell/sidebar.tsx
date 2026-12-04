@@ -1,6 +1,7 @@
 import {
   ChartColumnIcon,
   CheckIcon,
+  CoffeeIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   EllipsisIcon,
@@ -72,10 +73,40 @@ import {
 } from "./sidebar-tree";
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { useToasts } from "@/board/toast-store";
+import { useAppSettings } from "@/data/accounts";
+import { isRemoteWindow } from "@/remote/remote-config";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
+
+/**
+ * A quiet cup beside the server status while the Mac is kept awake (Settings › Power); a click
+ * opens Settings. Nothing while it may sleep, or on a host's window (its settings are the host's).
+ */
+function KeepAwakeMark() {
+  const settings = useAppSettings();
+  if (settings?.keepingAwake !== true || isRemoteWindow()) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          data-testid="keep-awake-mark"
+          variant="ghost"
+          size="icon"
+          aria-label="Keeping the Mac awake"
+          onClick={openSettings}
+          className="size-8 shrink-0 text-text-muted"
+        >
+          <CoffeeIcon className="size-4" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top">
+        {settings.power.keepAwake === "always" ? "Keeping the Mac awake while Aftermath is open" : "Keeping the Mac awake while Claude works"}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
@@ -962,6 +993,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             </TooltipContent>
           ) : null}
         </Tooltip>
+        <KeepAwakeMark />
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

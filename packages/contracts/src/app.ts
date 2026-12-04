@@ -143,6 +143,8 @@ export const SERVER_TO_SHELL = Schema.Union([
     silent: Schema.Boolean,
   }),
   Schema.Struct({ type: Schema.Literal("notify-close"), notificationId: NotificationId }),
+  /** Keep the Mac from idle-sleeping (`on`), or let it sleep again: the server decides when. */
+  Schema.Struct({ type: Schema.Literal("keep-awake"), on: Schema.Boolean }),
 ]);
 export type SERVER_TO_SHELL = typeof SERVER_TO_SHELL.Type;
 

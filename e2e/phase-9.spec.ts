@@ -1598,6 +1598,44 @@ test("plan-card-approve-and-revise", async () => {
   evidence(t, { approvedMode: "auto", feedbackReached: true, notified: n.title });
 });
 
+/**
+ * Settings › Power: the Mac is kept awake while Claude works (a turn running), a grace after it
+ * stops, never under "Never", always under "Always"; the sidebar's cup says so.
+ */
+test("keep-awake-modes", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "keep-awake-modes";
+  const { page, projectId, dataDir } = await setup();
+  const settings = await openSettings(page);
+  const now = settings.getByTestId("keep-awake-now");
+  const mark = page.getByTestId("keep-awake-mark");
+  await expect(settings.getByTestId("keep-awake-mode")).toHaveText("While Claude is working");
+  await expect(now).toHaveText("Not keeping the Mac awake now");
+  await expect(mark).toHaveCount(0);
+  // A turn runs: awake.
+  const thread = await createThread(page, projectId, "Awake chat");
+  const turnId = await sendRpc(page, thread.id, "hang");
+  await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
+  await expect(mark).toBeVisible();
+  await shot(page, t, "working");
+  // It stops: still awake for the grace (two minutes), so a queued turn does not find it asleep.
+  await rawRpc(page, "InterruptTurn", { threadId: thread.id });
+  await waitTurnEnd(dataDir, thread.id, turnId);
+  await sleep(1_000);
+  await expect(now).toHaveText("Keeping the Mac awake now");
+  // Never: asleep at once. Always: awake at once, with nothing running.
+  await settings.getByTestId("keep-awake-mode").click();
+  await page.getByTestId("keep-awake-off").click();
+  await expect(now).toHaveText("Not keeping the Mac awake now", { timeout: UI_MS });
+  await expect(mark).toHaveCount(0);
+  await settings.getByTestId("keep-awake-mode").click();
+  await page.getByTestId("keep-awake-always").click();
+  await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
+  await expect(mark).toBeVisible();
+  await shot(page, t, "always");
+  evidence(t, { whileWorking: true, grace: true, off: true, always: true });
+});
+
 test("notify-approval-by-toolcall", async () => {
   // T6 carry (I3): approvals are keyed by tool call. Two consecutive approvals on one thread:
   // answering the first closes only its notification, never the second's, and no resolved
