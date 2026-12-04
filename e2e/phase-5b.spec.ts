@@ -305,6 +305,53 @@ async function settledTop(panel: Locator): Promise<number> {
   return last;
 }
 
+/*
+ * A subagent's steps (Claude's `Agent` call, SDK frames with `parent_tool_use_id`) are grouped under
+ * that call: one closed group once it is done, its own text and tools inside, its report last, and
+ * the grouping comes back the same from the stored events after a reload.
+ */
+test("subagent-steps-grouped", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page } = await chatApp();
+  const { chat } = await firstTurn(page, "sdk-subagent");
+  const assistant = chat.getByTestId("message-assistant").last();
+  const check = async () => {
+    const group = assistant.getByTestId("subagent-group");
+    await expect(group).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+    await expect(group.getByTestId("subagent-title")).toHaveText("Find the config file");
+    await expect(group.getByTestId("subagent-status")).toHaveText("Done · 2 steps");
+    // Finished: closed, so the main agent's own text reads on, the subagent's text out of the way.
+    await expect(group).toHaveAttribute("data-run-state", "done");
+    await expect(group).toHaveAttribute("data-state", "closed");
+    await expect(assistant).toContainText("I'll ask a subagent to look.");
+    await expect(assistant).toContainText("The subagent found a.txt.");
+    await expect(assistant.getByText("Listing the folder first.")).toHaveCount(0);
+    // Every tool row of the turn is inside the group (the subagent's two), none at the top.
+    await expect(assistant.getByTestId("tool-row")).toHaveCount(0);
+    await group.getByTestId("subagent-toggle").click();
+    await expect(group.getByTestId("tool-row")).toHaveCount(2);
+    await expect(group).toContainText("Listing the folder first.");
+    await expect(group.getByTestId("subagent-report")).toContainText("a.txt: it holds the config.");
+    await expect(group.getByTestId("subagent-prompt")).toContainText("Instructions");
+    // The subagent's text keeps its place before that message's tool call.
+    const order = await group.evaluate((el) => {
+      const text = el.textContent ?? "";
+      return [text.indexOf("Listing the folder first."), text.indexOf("List files")];
+    });
+    expect(order[0]).toBeGreaterThanOrEqual(0);
+    expect(order[0]).toBeLessThan(order[1]!);
+  };
+  await check();
+  // The open animation settles before the picture.
+  await page.waitForTimeout(400);
+  await screenshot(page, "subagent-steps-grouped", "open");
+  // Replayed from the stored events (the fast delta path and the compaction): the same grouping.
+  await page.reload();
+  await expect(page.getByTestId("message-assistant").last()).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await check();
+  evidence("subagent-steps-grouped", { group: "Find the config file", steps: 2, survivesReload: true });
+});
+
 /** WebSocket frames received by the renderer: all, and usage summaries only. */
 async function frameCounter(page: Page) {
   const cdp = await openCdp(page);

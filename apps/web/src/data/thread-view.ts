@@ -3,10 +3,14 @@ import type { Actor, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
 
+/**
+ * `parent`: the tool call that started the subagent this part belongs to (its `Agent` / `Task`
+ * call); absent on the main agent's parts. The turn groups a subagent's parts under that call.
+ */
 export type PartView =
-  | { kind: "text"; partId: string; text: string }
+  | { kind: "text"; partId: string; text: string; parent?: string }
   | { kind: "notice"; seq: number; text: string }
-  | { kind: "reasoning"; partId: string; text: string }
+  | { kind: "reasoning"; partId: string; text: string; parent?: string }
   | {
       kind: "tool";
       toolCallId: string;
@@ -14,6 +18,7 @@ export type PartView =
       input: unknown;
       output: string | null;
       isError: boolean;
+      parent?: string;
     }
   | {
       kind: "approval";
@@ -184,11 +189,17 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
     partsOf(turn).push(part);
     ownPart.add(part);
   };
-  const appendText = (turn: TurnView, kind: "text" | "reasoning", partId: string, text: string) => {
+  const appendText = (
+    turn: TurnView,
+    kind: "text" | "reasoning",
+    partId: string,
+    text: string,
+    parent: string | undefined,
+  ) => {
     const parts = partsOf(turn);
     const i = parts.findLastIndex((p) => p.kind === kind && p.partId === partId);
     if (i === -1) {
-      pushPart(turn, { kind, partId, text });
+      pushPart(turn, parent === undefined ? { kind, partId, text } : { kind, partId, text, parent });
       return;
     }
     const found = parts[i]!;
@@ -238,10 +249,10 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
       case "turn-started":
         break;
       case "text-delta":
-        appendText(turn, "text", body.partId, body.text);
+        appendText(turn, "text", body.partId, body.text, body.parentToolCallId);
         break;
       case "reasoning-delta":
-        appendText(turn, "reasoning", body.partId, body.text);
+        appendText(turn, "reasoning", body.partId, body.text, body.parentToolCallId);
         break;
       case "tool-call":
         pushPart(turn, {
@@ -251,6 +262,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           input: body.input,
           output: null,
           isError: false,
+          ...(body.parentToolCallId === undefined ? {} : { parent: body.parentToolCallId }),
         });
         break;
       case "tool-result":

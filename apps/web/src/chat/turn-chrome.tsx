@@ -152,34 +152,74 @@ export function CopyAction({
   );
 }
 
-/** The agent's prose in a turn, as the owner would paste it: its text parts, in order. */
+/** The agent's prose in a turn, as the owner would paste it: its own text parts, in order (not a subagent's). */
 export const assistantText = (parts: readonly PartView[]): string =>
   parts
-    .flatMap((p) => (p.kind === "text" && p.text.trim() !== "" ? [p.text.trim()] : []))
+    .flatMap((p) => (p.kind === "text" && p.parent === undefined && p.text.trim() !== "" ? [p.text.trim()] : []))
     .join("\n\n");
+
+/** The tools that start a subagent: Claude Code's `Agent` (formerly `Task`). */
+const SUBAGENT_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task"]);
+
+/** A tool call that started a subagent, whose steps are grouped under it. */
+export const isSubagentPart = (part: PartView): part is ToolPart => part.kind === "tool" && SUBAGENT_TOOLS.has(part.name);
+
+/** The subagent a part belongs to (its starting tool call's id), if any. */
+const parentOf = (part: PartView): string | undefined =>
+  part.kind === "text" || part.kind === "reasoning" || part.kind === "tool" ? part.parent : undefined;
 
 export type PartSegment =
   | { kind: "part"; part: PartView; index: number }
-  | { kind: "commands"; parts: ToolPart[]; firstIndex: number };
+  | { kind: "commands"; parts: ToolPart[]; firstIndex: number }
+  | { kind: "subagent"; part: ToolPart; index: number; children: PartSegment[]; steps: number };
 
-/** The turn's parts with every run of two or more consecutive shell commands folded into one. */
+/**
+ * The turn's parts as drawn, one level at a time: a subagent's own parts (`parent` set) go under
+ * the tool call that started it, recursively; a part whose subagent call is not in the turn stays
+ * at the top. On each level every run of two or more consecutive shell commands folds into one.
+ * `index` is the part's place in the whole turn (the streaming part is the turn's last).
+ */
 export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
-  const out: PartSegment[] = [];
-  let i = 0;
-  while (i < parts.length) {
-    const part = parts[i]!;
-    if (isShellPart(part)) {
-      let j = i;
-      const run: ToolPart[] = [];
-      while (j < parts.length && isShellPart(parts[j]!)) run.push(parts[j++] as ToolPart);
-      if (run.length >= 2) {
-        out.push({ kind: "commands", parts: run, firstIndex: i });
-        i = j;
-        continue;
+  // A part nests only under a subagent call that comes before it in the turn: anything else (an
+  // unknown parent, a call of another name, a loop) stays at the top, so no step is ever hidden.
+  const subagentCalls = new Set<string>();
+  const byParent = new Map<string | undefined, number[]>();
+  parts.forEach((part, index) => {
+    const parent = parentOf(part);
+    const key = parent !== undefined && subagentCalls.has(parent) ? parent : undefined;
+    if (isSubagentPart(part)) subagentCalls.add(part.toolCallId);
+    const list = byParent.get(key);
+    if (list === undefined) byParent.set(key, [index]);
+    else list.push(index);
+  });
+  const level = (parent: string | undefined, seen: ReadonlySet<string>): PartSegment[] => {
+    const indices = byParent.get(parent) ?? [];
+    const out: PartSegment[] = [];
+    let k = 0;
+    while (k < indices.length) {
+      const i = indices[k]!;
+      const part = parts[i]!;
+      if (isShellPart(part)) {
+        const run: ToolPart[] = [];
+        let j = k;
+        while (j < indices.length && isShellPart(parts[indices[j]!]!)) run.push(parts[indices[j++]!] as ToolPart);
+        if (run.length >= 2) {
+          out.push({ kind: "commands", parts: run, firstIndex: i });
+          k = j;
+          continue;
+        }
       }
+      // A call never nests inside itself (a malformed parent loop is drawn flat).
+      if (isSubagentPart(part) && !seen.has(part.toolCallId)) {
+        const children = level(part.toolCallId, new Set([...seen, part.toolCallId]));
+        const steps = (byParent.get(part.toolCallId) ?? []).filter((c) => parts[c]!.kind === "tool").length;
+        out.push({ kind: "subagent", part, index: i, children, steps });
+      } else {
+        out.push({ kind: "part", part, index: i });
+      }
+      k += 1;
     }
-    out.push({ kind: "part", part, index: i });
-    i += 1;
-  }
-  return out;
+    return out;
+  };
+  return level(undefined, new Set());
 };

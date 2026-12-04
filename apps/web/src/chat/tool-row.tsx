@@ -1,8 +1,9 @@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput } from "@/components/ai-elements/tool";
 import type { PartView } from "@/data/thread-view";
-import { ChevronRightIcon } from "lucide-react";
-import { useState } from "react";
+import { Spinner } from "@/components/ui/spinner";
+import { BotIcon, ChevronRightIcon } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { toolSummary } from "./tool-summary";
 
 export type ToolPart = Extract<PartView, { kind: "tool" }>;
@@ -96,6 +97,98 @@ export function CommandGroup({ parts }: { parts: ToolPart[] }) {
         {parts.map((p) => (
           <ToolRow key={p.toolCallId} part={p} grouped />
         ))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** Subagent groups the owner opened or closed, by tool call (a remount keeps the choice). */
+const subagentOpen = new Map<string, boolean>();
+
+/**
+ * One subagent (Claude's `Agent` call): what it was asked to do, its own steps (`children`, drawn
+ * by the turn) and, once done, its report (`report`). Open while it runs, so its progress shows;
+ * a finished one starts closed unless the owner opened it.
+ */
+export function SubagentGroup({
+  part,
+  steps,
+  turnOpen,
+  children,
+  report,
+}: {
+  part: ToolPart;
+  steps: number;
+  /** The turn still runs: a call with no result yet is working; after the turn, it was stopped. */
+  turnOpen: boolean;
+  children: ReactNode;
+  report: ReactNode;
+}) {
+  const row = rowState(part);
+  const state = row === "running" && !turnOpen ? "stopped" : row;
+  // Until the owner toggles it: open while it runs, closed once it is done. Their choice wins.
+  const [chosen, setChosen] = useState<boolean | undefined>(() => subagentOpen.get(part.toolCallId));
+  const open = chosen ?? state === "running";
+  const onOpenChange = (next: boolean): void => {
+    subagentOpen.set(part.toolCallId, next);
+    setChosen(next);
+  };
+  const description = stringField(part, "description") ?? "Subagent";
+  const kind = stringField(part, "subagent_type");
+  const prompt = stringField(part, "prompt");
+  const stepsLabel = `${steps} ${steps === 1 ? "step" : "steps"}`;
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      data-testid="subagent-group"
+      data-run-state={state}
+      className="group/subagent not-prose mb-2 w-full overflow-hidden rounded-lg border border-border bg-surface/50"
+    >
+      <CollapsibleTrigger
+        data-testid="subagent-toggle"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left text-[13px] outline-none hover:bg-surface focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <BotIcon aria-hidden className="size-4 shrink-0 text-text-muted" />
+        <span data-testid="subagent-title" className="min-w-0 truncate text-text" title={description}>
+          {description}
+        </span>
+        {kind === undefined ? null : (
+          <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">{kind}</span>
+        )}
+        <span data-testid="subagent-status" className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-text-muted">
+          {state === "running" ? (
+            <>
+              <Spinner className="size-3" />
+              {steps === 0 ? "Starting…" : `Working · ${stepsLabel}`}
+            </>
+          ) : state === "error" ? (
+            <span className="text-danger">Failed · {stepsLabel}</span>
+          ) : state === "stopped" ? (
+            `Stopped · ${stepsLabel}`
+          ) : (
+            `Done · ${stepsLabel}`
+          )}
+        </span>
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/subagent:rotate-90"
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-3 border-t border-border px-3 py-3">
+        {prompt === undefined ? null : (
+          <details data-testid="subagent-prompt" className="text-xs text-text-muted">
+            <summary className="cursor-pointer select-none outline-none hover:text-text">Instructions</summary>
+            <p className="mt-1.5 whitespace-pre-wrap break-words">{prompt}</p>
+          </details>
+        )}
+        {children}
+        {state === "running" || state === "stopped" || report === null ? null : (
+          <div data-testid="subagent-report" className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold text-text-muted">{state === "error" ? "Error" : "Report"}</span>
+            {report}
+          </div>
+        )}
       </CollapsibleContent>
     </Collapsible>
   );

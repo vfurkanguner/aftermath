@@ -2,7 +2,7 @@ import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { accountLabel, actorLine, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
@@ -19,8 +19,8 @@ import { ReaderJumpContext } from "@/markdown/footnotes";
 import { CodeRunThreadContext } from "@/markdown/mermaid-block";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
-import { CommandGroup, ToolRow } from "./tool-row";
-import { assistantText, CopyAction, forgetTurnStart, segmentParts, TurnRunning } from "./turn-chrome";
+import { CommandGroup, SubagentGroup, ToolRow } from "./tool-row";
+import { assistantText, CopyAction, forgetTurnStart, type PartSegment, segmentParts, TurnRunning } from "./turn-chrome";
 import { TurnUsage } from "./turn-usage";
 
 schedulePreloadHighlighter();
@@ -264,6 +264,54 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
   const lastIndex = turn.parts.length - 1;
   const awaitingApproval = running && turn.parts.some((p) => p.kind === "approval" && p.decision === null);
   const segments = useMemo(() => segmentParts(turn.parts), [turn.parts]);
+  /** A level of the turn: parts, folded commands, and subagents with their own steps inside. */
+  const renderSegments = (list: readonly PartSegment[]): ReactNode =>
+    list.map((s) => {
+      if (s.kind === "commands") return <CommandGroup key={`commands:${s.parts[0]!.toolCallId}`} parts={s.parts} />;
+      if (s.kind === "subagent") {
+        // The report is the subagent's last message, which is often already its last step.
+        const lastChild = s.children.at(-1);
+        const repeats =
+          lastChild?.kind === "part" &&
+          lastChild.part.kind === "text" &&
+          s.part.output !== null &&
+          lastChild.part.text.trim() === s.part.output.trim();
+        return (
+          <SubagentGroup
+            key={`subagent:${s.part.toolCallId}`}
+            part={s.part}
+            steps={s.steps}
+            turnOpen={running}
+            report={
+              s.part.output === null || repeats ? null : s.part.isError ? (
+                <p className="whitespace-pre-wrap break-words text-sm text-danger">{s.part.output}</p>
+              ) : (
+                <RichMarkdown
+                  text={s.part.output}
+                  scopeId={`${turn.turnId}-report-${s.part.toolCallId}`}
+                  streaming={false}
+                  holdDiagrams={false}
+                  variant="turn"
+                />
+              )
+            }
+          >
+            {renderSegments(s.children)}
+          </SubagentGroup>
+        );
+      }
+      return (
+        <Part
+          key={partKey(s.part)}
+          threadId={threadId}
+          turnId={turn.turnId}
+          part={s.part}
+          streaming={running && s.index === lastIndex}
+          agentLabel={agentLabel}
+          turnState={turn.state}
+        />
+      );
+    });
   const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
   useEffect(() => {
     if (!running) forgetTurnStart(turn.turnId);
@@ -312,21 +360,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
       <ReaderJumpContext.Provider value={announceReaderJump}>
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full overflow-visible">
-            {segments.map((s) =>
-              s.kind === "commands" ? (
-                <CommandGroup key={`commands:${s.parts[0]!.toolCallId}`} parts={s.parts} />
-              ) : (
-                <Part
-                  key={partKey(s.part)}
-                  threadId={threadId}
-                  turnId={turn.turnId}
-                  part={s.part}
-                  streaming={running && s.index === lastIndex}
-                  agentLabel={agentLabel}
-                  turnState={turn.state}
-                />
-              ),
-            )}
+            {renderSegments(segments)}
             {running ? (
               <TurnRunning turnId={turn.turnId} label={activityLabel(turn.parts.at(-1))}>
                 {awaitingApproval ? (

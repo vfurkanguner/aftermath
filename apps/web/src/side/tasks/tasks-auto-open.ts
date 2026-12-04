@@ -28,7 +28,8 @@ const liveListWrite = (
   view: ThreadView,
   heldSince: number,
 ): boolean => {
-  if (e.body.type !== "tool-call" || !isTaskListWrite(e.body.name, e.body.input)) return false;
+  if (e.body.type !== "tool-call" || e.body.parentToolCallId !== undefined) return false;
+  if (!isTaskListWrite(e.body.name, e.body.input)) return false;
   const at = Date.parse(e.at);
   if (Number.isFinite(at) && at >= heldSince) return true;
   // An old event: news only while its turn runs (an idle thread's replay is history, however chunked).

@@ -107,7 +107,8 @@ export const latestTaskList = (view: ThreadView): TaskList | null => {
   let created = 0;
   for (const turn of view.turns) {
     for (const part of turn.parts) {
-      if (part.kind !== "tool") continue;
+      // The main agent's list only: a subagent's own task list never replaces it.
+      if (part.kind !== "tool" || part.parent !== undefined) continue;
       if (part.name === TODO_WRITE_TOOL) {
         const tasks = parseTodos(part.input);
         if (tasks !== null) list = tasks.map((t) => ({ id: null, ...t }));

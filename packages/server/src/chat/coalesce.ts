@@ -27,9 +27,11 @@ const mergeAdjacent = (group: ReadonlyArray<AgentEvent>, maxChars: number): Agen
       isDelta(last) &&
       last.type === event.type &&
       last.partId === event.partId &&
+      last.parentToolCallId === event.parentToolCallId &&
       last.text.length + event.text.length <= maxChars
     ) {
-      out[out.length - 1] = { type: last.type, partId: last.partId, text: last.text + event.text };
+      // A subagent's delta keeps its parent tool call (the chat groups it under that call).
+      out[out.length - 1] = { ...last, text: last.text + event.text };
     } else {
       out.push(event);
     }
@@ -247,7 +249,7 @@ export const compactHistory = (
       let text = "";
       for (const event of run) text += (event.body as Delta).text;
       // `last` supplies the thread, turn, seq and at; only the body is merged.
-      out.push({ ...last, body: { type: body.type, partId: body.partId, text } });
+      out.push({ ...last, body: { ...body, text } });
     }
     run = [];
     runChars = 0;
@@ -265,6 +267,7 @@ export const compactHistory = (
       (head.turnId !== event.turnId ||
         head.body.type !== body.type ||
         (head.body as Delta).partId !== body.partId ||
+        (head.body as Delta).parentToolCallId !== body.parentToolCallId ||
         runChars + body.text.length > maxChars)
     ) {
       flush();

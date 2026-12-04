@@ -9,8 +9,8 @@ const decodeActor = Schema.decodeUnknownSync(Schema.fromJsonString(Actor));
 
 /**
  * Replay reads one row per event, and a long thread is mostly deltas (a 500-turn thread is about
- * 69k rows, 66k of them deltas). A delta's body is `{type, partId, text}`, written by this server
- * from a decoded `EventBody`, so SQLite extracts its two strings and the row skips `JSON.parse`
+ * 69k rows, 66k of them deltas). A delta's body is `{type, partId, text, parentToolCallId?}`,
+ * written by this server from a decoded `EventBody`, so SQLite extracts its strings and the row skips `JSON.parse`
  * and the schema decode; every other row is decoded in full. Rows come back as arrays (no
  * per-row object), in this column order. `actor` (0019) is null on every row but a remote
  * caller's message, approval answer or stop.
@@ -20,13 +20,24 @@ const AFTER_SQL = `
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN NULL ELSE body END,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.partId') END,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.text') END,
-    actor
+    actor,
+    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.parentToolCallId') END
   FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`;
 
-type AfterRow = readonly [seq: unknown, turnId: unknown, at: unknown, type: unknown, body: unknown, partId: unknown, text: unknown, actor: unknown];
+type AfterRow = readonly [
+  seq: unknown,
+  turnId: unknown,
+  at: unknown,
+  type: unknown,
+  body: unknown,
+  partId: unknown,
+  text: unknown,
+  actor: unknown,
+  parentToolCallId: unknown,
+];
 
 const toEvent = (threadId: string, row: AfterRow): ThreadEvent => {
-  const [seq, turnId, at, type, body, partId, text, actor] = row;
+  const [seq, turnId, at, type, body, partId, text, actor, parentToolCallId] = row;
   if (
     typeof seq !== "number" ||
     !Number.isSafeInteger(seq) ||
@@ -41,7 +52,10 @@ const toEvent = (threadId: string, row: AfterRow): ThreadEvent => {
     if (typeof partId !== "string" || typeof text !== "string") {
       throw new Error(`messages row ${seq} of thread ${threadId}: malformed ${type} body`);
     }
-    return { threadId, seq, turnId, at, body: { type, partId, text } };
+    // A subagent's delta names the tool call that started it (absent on every other delta).
+    return typeof parentToolCallId === "string"
+      ? { threadId, seq, turnId, at, body: { type, partId, text, parentToolCallId } }
+      : { threadId, seq, turnId, at, body: { type, partId, text } };
   }
   const decoded = decodeBody(body);
   return actor === null || actor === undefined

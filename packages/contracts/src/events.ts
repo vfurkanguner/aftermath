@@ -30,27 +30,38 @@ export const SessionEvent = Schema.Struct({
   type: Schema.Literal("session"),
   sessionId: Schema.String,
 });
+/**
+ * Set on a subagent's own text, reasoning and tool events: the `toolCallId` of the tool call that
+ * started that subagent (Claude's `Agent` / `Task`), so the chat groups its steps under that call.
+ * Absent on the main agent's events and on every event written before it existed.
+ */
+const ParentToolCallId = Schema.optionalKey(Schema.String);
+
 export const TextDelta = Schema.Struct({
   type: Schema.Literal("text-delta"),
   partId: Schema.String,
   text: Schema.String,
+  parentToolCallId: ParentToolCallId,
 });
 export const ReasoningDelta = Schema.Struct({
   type: Schema.Literal("reasoning-delta"),
   partId: Schema.String,
   text: Schema.String,
+  parentToolCallId: ParentToolCallId,
 });
 export const ToolCall = Schema.Struct({
   type: Schema.Literal("tool-call"),
   toolCallId: Schema.String,
   name: Schema.String,
   input: Schema.Json,
+  parentToolCallId: ParentToolCallId,
 });
 export const ToolResult = Schema.Struct({
   type: Schema.Literal("tool-result"),
   toolCallId: Schema.String,
   output: Schema.String,
   isError: Schema.Boolean,
+  parentToolCallId: ParentToolCallId,
 });
 /** `device-install` (Task 5b fix round 2): a sandboxed chat installing a build on its device; never "always". */
 export const ApprovalReason = Schema.Literals(["ask-mode", "outside-cwd", "device-install"]);

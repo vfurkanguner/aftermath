@@ -459,6 +459,11 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
     state.pendingText = [];
   }
 
+  // A subagent's own messages carry the tool call that started it: its events say so, so the chat
+  // can group them under that call. The main agent's events carry nothing new.
+  const parentId = "parent_tool_use_id" in msg ? msg.parent_tool_use_id : null;
+  const parent = typeof parentId === "string" && parentId !== "" ? { parentToolCallId: parentId } : {};
+
   switch (msg.type) {
     case "stream_event": {
       const event = msg.event;
@@ -482,11 +487,11 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
           const block = event.content_block;
           if (block.type === "text") {
             const partId = partIdFor(slot, event.index, msg.uuid);
-            if (block.text !== "") events.push({ type: "text-delta", partId, text: block.text });
+            if (block.text !== "") events.push({ type: "text-delta", partId, text: block.text, ...parent });
           } else if (block.type === "thinking") {
             const partId = partIdFor(slot, event.index, msg.uuid);
             if (block.thinking !== "") {
-              events.push({ type: "reasoning-delta", partId, text: block.thinking });
+              events.push({ type: "reasoning-delta", partId, text: block.thinking, ...parent });
             }
           }
           break;
@@ -495,10 +500,10 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
           const delta = event.delta;
           if (delta.type === "text_delta") {
             const partId = partIdFor(slot, event.index, msg.uuid);
-            events.push({ type: "text-delta", partId, text: delta.text });
+            events.push({ type: "text-delta", partId, text: delta.text, ...parent });
           } else if (delta.type === "thinking_delta") {
             const partId = partIdFor(slot, event.index, msg.uuid);
-            events.push({ type: "reasoning-delta", partId, text: delta.thinking });
+            events.push({ type: "reasoning-delta", partId, text: delta.thinking, ...parent });
           }
           // input_json_delta and the rest are ignored: the whole tool input
           // arrives on the `assistant` message.
@@ -518,11 +523,11 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
       msg.message.content.forEach((block, index) => {
         if (block.type === "text") {
           if (!streamed && block.text !== "") {
-            state.pendingText.push({
-              type: "text-delta",
-              partId: `${msg.uuid}:${index}`,
-              text: block.text,
-            });
+            const text: AgentEvent = { type: "text-delta", partId: `${msg.uuid}:${index}`, text: block.text, ...parent };
+            // Held back only for the main agent (its failure's own error text may follow); a
+            // subagent's text keeps its place before that message's tool calls.
+            if ("parentToolCallId" in parent) events.push(text);
+            else state.pendingText.push(text);
           }
           return;
         }
@@ -534,6 +539,7 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
           toolCallId: block.id,
           name: block.name,
           input: (block.input ?? null) as Schema.Json,
+          ...parent,
         });
       });
       break;
@@ -549,6 +555,7 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
           toolCallId: block.tool_use_id,
           output: capBytes(flattenToolResultContent(block.content)),
           isError: block.is_error === true,
+          ...parent,
         });
       }
       break;
