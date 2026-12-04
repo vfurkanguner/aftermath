@@ -16,7 +16,6 @@ import type { LinkState } from "@aftermath/contracts";
  *   is kept, never overwritten.
  */
 
-const CLAUDE_HOME_DIR = ".claude";
 const UNLINKED_INFIX = ".aftermath-unlinked-";
 /** Names tried for the moved-aside file before giving up (one per second is the usual case). */
 const UNLINKED_ATTEMPTS = 100;
@@ -35,8 +34,11 @@ const lstatOrNull = async (path: string) => {
   }
 };
 
-/** `~/.claude/<entry>` under `home`: the link target, exactly as written. */
-export const sourceOf = (home: string, entry: string): string => join(home, CLAUDE_HOME_DIR, entry);
+/**
+ * `<agentHome>/<entry>`: the link target, exactly as written. `agentHome` is the agent's default
+ * home under the owner's home dir (`ACCOUNT_KIND_INFO[kind].homeDir`: `~/.claude` for Claude).
+ */
+export const sourceOf = (agentHome: string, entry: string): string => join(agentHome, entry);
 
 /**
  * Each entry's state, by `lstat` only:
@@ -48,7 +50,7 @@ export const sourceOf = (home: string, entry: string): string => join(home, CLAU
  */
 export const linkStates = async (
   configDir: string,
-  home: string,
+  agentHome: string,
   entries: ReadonlyArray<string>,
 ): Promise<ReadonlyArray<{ readonly entry: string; readonly state: LinkState }>> =>
   Promise.all(
@@ -58,7 +60,7 @@ export const linkStates = async (
         const target = await lstatOrNull(join(configDir, entry));
         if (target === null) state = "absent";
         else if (!target.isSymbolicLink()) state = "replaced";
-        else state = (await lstatOrNull(sourceOf(home, entry))) === null ? "missing-source" : "linked";
+        else state = (await lstatOrNull(sourceOf(agentHome, entry))) === null ? "missing-source" : "linked";
       } catch {
         state = "replaced";
       }
@@ -71,16 +73,16 @@ export const linkStates = async (
  * config dir. An existing name, a missing source or a failed link is skipped. Returns the count
  * of links made.
  */
-export const createLinks = async (configDir: string, home: string, entries: ReadonlyArray<string>): Promise<number> => {
+export const createLinks = async (configDir: string, agentHome: string, entries: ReadonlyArray<string>): Promise<number> => {
   let made = 0;
   for (const entry of entries) {
-    if (await linkOne(configDir, home, entry)) made += 1;
+    if (await linkOne(configDir, agentHome, entry)) made += 1;
   }
   return made;
 };
 
-const linkOne = async (configDir: string, home: string, entry: string): Promise<boolean> => {
-  const source = sourceOf(home, entry);
+const linkOne = async (configDir: string, agentHome: string, entry: string): Promise<boolean> => {
+  const source = sourceOf(agentHome, entry);
   try {
     if ((await lstatOrNull(source)) === null) return false;
     if ((await lstatOrNull(join(configDir, entry))) !== null) return false;
@@ -110,16 +112,16 @@ const freeAsideName = async (configDir: string, entry: string, at: Date): Promis
  * overwritten), then the link is made. `absent` with an existing source: the link is made. Any other state: nothing.
  * Returns whether a link was made.
  */
-export const relink = async (configDir: string, home: string, entry: string, at: Date = new Date()): Promise<boolean> => {
-  const [current] = await linkStates(configDir, home, [entry]);
+export const relink = async (configDir: string, agentHome: string, entry: string, at: Date = new Date()): Promise<boolean> => {
+  const [current] = await linkStates(configDir, agentHome, [entry]);
   if (current === undefined) return false;
-  if (current.state === "absent") return linkOne(configDir, home, entry);
+  if (current.state === "absent") return linkOne(configDir, agentHome, entry);
   if (current.state !== "replaced") return false;
   // Nothing to link to: the file stays where it is.
-  if ((await lstatOrNull(sourceOf(home, entry))) === null) return false;
+  if ((await lstatOrNull(sourceOf(agentHome, entry))) === null) return false;
   const aside = await freeAsideName(configDir, entry, at);
   if (aside === null) return false;
   // `rename` would replace an existing `aside`; `freeAsideName` checked it is free just now.
   await rename(join(configDir, entry), aside);
-  return linkOne(configDir, home, entry);
+  return linkOne(configDir, agentHome, entry);
 };

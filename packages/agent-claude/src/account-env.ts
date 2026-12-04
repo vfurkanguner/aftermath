@@ -21,6 +21,15 @@ export const CREDENTIAL_ENV_KEYS = [
 export const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 
 /**
+ * The CLI's Anthropic profile store (default `$XDG_CONFIG_HOME/anthropic`, else
+ * `~/.config/anthropic`). `CLAUDE_CONFIG_DIR` does not move it, and `auth login` removes a
+ * credential it finds there, so every non-default account gets its own one inside its config dir:
+ * one account's login never touches another's (as claude-swap's scratch sign-in does).
+ */
+export const ANTHROPIC_PROFILE_DIR_ENV = "ANTHROPIC_CONFIG_DIR";
+const ANTHROPIC_PROFILE_SUBDIR = "anthropic";
+
+/**
  * Coordinator rulings R9-6 and R9-6b: deny by prefix. No account's child (or account terminal)
  * inherits ANY key with these prefixes: every `ANTHROPIC_*` and every `CLAUDE_*` (base URLs such
  * as `CLAUDE_CODE_API_BASE_URL`, OAuth/session/refresh tokens and their file descriptors, host
@@ -74,12 +83,14 @@ export const PASS_THROUGH_ENV_KEYS = [
 
 /**
  * The allowlist: the only `CLAUDE_*` / `ANTHROPIC_*` keys a child ever has, all written by
- * Aftermath itself AFTER the strip, never inherited: the account recipe's `CLAUDE_CONFIG_DIR`,
+ * Aftermath itself AFTER the strip, never inherited: the account recipe's `CLAUDE_CONFIG_DIR` and
+ * `ANTHROPIC_CONFIG_DIR`,
  * and on the test-API tier (non-default accounts only) its loopback base URL, fake key and
  * nonessential-traffic switch. (The SDK then adds its own entrypoint keys.)
  */
 export const ADAPTER_SET_ENV_KEYS = [
   CONFIG_DIR_ENV,
+  ANTHROPIC_PROFILE_DIR_ENV,
   "ANTHROPIC_BASE_URL",
   "ANTHROPIC_API_KEY",
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -183,7 +194,14 @@ const AUTH_COMMAND = "auth";
 
 export const claudeAccountRecipe: AccountRecipe = {
   env: (account: AccountContext): Record<string, string> =>
-    account.configDir === null ? {} : { [CONFIG_DIR_ENV]: account.configDir },
+    account.configDir === null
+      ? {}
+      : {
+          // Exactly the stored string: the CLI names the account's Keychain item after a hash of
+          // this raw value, so any other spelling of the same dir reads as logged out.
+          [CONFIG_DIR_ENV]: account.configDir,
+          [ANTHROPIC_PROFILE_DIR_ENV]: `${account.configDir}/${ANTHROPIC_PROFILE_SUBDIR}`,
+        },
   authArgv: (action) => [AUTH_COMMAND, action],
   sharedEntries: SHARED_SETUP_ENTRIES,
 };

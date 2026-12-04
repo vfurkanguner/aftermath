@@ -4,6 +4,7 @@ import { readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import {
+  ACCOUNT_KIND_INFO,
   ACCOUNT_KINDS,
   ACCOUNT_NAME_MAX,
   ACCOUNTS_MAX,
@@ -59,8 +60,11 @@ export const ACCOUNT_DIR_MODE = 0o700;
 const ACCOUNT_ID_PREFIX = "acc-";
 /** The seeded default account of each kind (migration `0009_accounts`). */
 const SEEDED_DEFAULT: Record<AccountKind, string> = { claude: DEFAULT_CLAUDE_ACCOUNT_ID };
-const CLAUDE_HOME_DIR = ".claude";
 const ROOT = "/";
+
+/** The agent's default home (`~/.claude` for Claude): its shareable setup lives there. */
+const agentHomeOf = (kind: AccountKind, home: string = homedir()): string =>
+  join(home, ACCOUNT_KIND_INFO[kind].homeDir);
 
 const log = (line: string): void => console.error(`[server] accounts: ${line}`);
 
@@ -255,7 +259,7 @@ export const accountServiceLayer = (
               links.delete(row.id);
               continue;
             }
-            const states = await linkStates(row.configDir, home, sharedEntriesOf(row.kind));
+            const states = await linkStates(row.configDir, agentHomeOf(row.kind, home), sharedEntriesOf(row.kind));
             links.set(
               row.id,
               states.map(({ entry, state }) => ({ entry: entry as SharedSetupEntry, state })),
@@ -334,7 +338,7 @@ export const accountServiceLayer = (
           const dir = canonical(p);
           if (dir === null) return yield* Effect.fail(refuse);
           const home = homedir();
-          const overlapping = [join(home, CLAUDE_HOME_DIR), config.dataDir, ...foreignDirs];
+          const overlapping = [...ACCOUNT_KINDS.map((kind) => agentHomeOf(kind, home)), config.dataDir, ...foreignDirs];
           for (const row of rows.values()) {
             if (row.id !== self && row.configDir !== null) overlapping.push(row.configDir);
           }
@@ -464,7 +468,7 @@ export const accountServiceLayer = (
               removedAt: null,
             });
             if (input.shareSetup) {
-              const made = yield* Effect.promise(() => createLinks(configDir, homedir(), sharedEntriesOf(input.kind)));
+              const made = yield* Effect.promise(() => createLinks(configDir, agentHomeOf(input.kind), sharedEntriesOf(input.kind)));
               log(`created (${managed ? "managed" : "picked"} dir, ${made} link(s))`);
             } else {
               log(`created (${managed ? "managed" : "picked"} dir, not shared)`);
@@ -532,7 +536,7 @@ export const accountServiceLayer = (
             // R9-1 again: a project or extra path added since may now cover a picked dir.
             if (!row.managed) yield* checkGivenDir(row.configDir, id);
             const dir = row.configDir;
-            const made = yield* Effect.promise(() => relinkEntry(dir, homedir(), entry).catch(() => false));
+            const made = yield* Effect.promise(() => relinkEntry(dir, agentHomeOf(row.kind), entry).catch(() => false));
             log(`relink (${made ? "linked" : "unchanged"})`);
             yield* changed(id);
             return toAccount(row);

@@ -637,6 +637,58 @@ test("accounts-login-terminal", async () => {
   });
 });
 
+/*
+ * Adding an account from Settings opens the NEW account's login terminal (its own config dir and
+ * Anthropic profile dir), and Log in on an account that is already logged in asks first: it would
+ * replace that login, never add one.
+ */
+test("accounts-add-opens-login", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "accounts-add-opens-login";
+  const { page } = await setup();
+  const settings = await openSettings(page);
+  await settings.getByTestId("account-add").click();
+  const create = settings.getByTestId("account-create");
+  await expect(create).toBeDisabled();
+  await settings.getByTestId("account-name-input").fill("Second");
+  await settings.getByTestId("account-share-setup").click();
+  await expect(create).toHaveText("Create and log in");
+  await create.click();
+  await expect.poll(async () => (await accounts(page)).some((a) => a.name === "Second"), { timeout: UI_MS }).toBe(true);
+  const second = (await accounts(page)).find((a) => a.name === "Second")!;
+  expect(second.configDir).not.toBeNull();
+
+  const panel = page.locator('[data-testid="terminal-panel"]').last();
+  await expect.poll(async () => (await termLines(panel)).includes("ENVKEYS-END"), { timeout: UI_MS }).toBe(true);
+  const lines = await termLines(panel);
+  const escaped = second.configDir!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  expect(lines.join("")).toMatch(new RegExp(`CONFIG=${escaped}\\s?ARGS=auth login`));
+  const keys = lines.filter((l) => l.startsWith("ENVKEY ")).map((l) => l.slice("ENVKEY ".length).trim());
+  expect(keys).toContain("CLAUDE_CONFIG_DIR");
+  expect(keys).toContain("ANTHROPIC_CONFIG_DIR");
+  await shot(page, t, "login-terminal");
+  // The terminal's exit checks the account (no status file yet): let it land first.
+  await expect.poll(async () => (await accountById(page, second.id)).status, { timeout: UI_MS }).toBe("needs-login");
+
+  // Logged in: Log in asks before replacing the login, and Cancel opens nothing.
+  writeFileSync(join(second.configDir!, FAKE_STATUS_FILE), "0\n");
+  const again = await openSettings(page);
+  await again.getByTestId(`account-check-${second.id}`).click();
+  await expect(again.getByTestId(`account-status-${second.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
+  const terminals = await page.locator('[data-testid="terminal-panel"]').count();
+  await again.getByTestId(`account-login-${second.id}`).click();
+  await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toBeVisible();
+  await shot(page, t, "relogin-confirm");
+  await again.getByTestId(`account-login-cancel-${second.id}`).click();
+  await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toHaveCount(0);
+  expect(await page.locator('[data-testid="terminal-panel"]').count()).toBe(terminals);
+  // Confirming does open the login terminal.
+  await again.getByTestId(`account-login-${second.id}`).click();
+  await again.getByTestId(`account-login-confirm-yes-${second.id}`).click();
+  await expect.poll(async () => page.locator('[data-testid="terminal-panel"]').count(), { timeout: UI_MS }).toBe(terminals + 1);
+  evidence(t, { createdByForm: true, loginTerminalOnNewDir: true, envKeyNames: keys, reloginAsks: true, cancelOpensNothing: true, replaceOpensTerminal: true });
+});
+
 test("accounts-remove", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-remove";

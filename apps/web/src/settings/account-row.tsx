@@ -7,6 +7,7 @@ import type {
   LinkState,
   McpShareReason,
 } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO } from "@aftermath/contracts";
 import { memo, useEffect, useRef, useState } from "react";
 import { type CallResult, call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
@@ -118,7 +119,14 @@ function AccountIdentityLine({ accountId, identity }: { accountId: string; ident
   );
 }
 
-type Mode = "view" | "rename" | "confirm-remove";
+type Mode = "view" | "rename" | "confirm-remove" | "confirm-login";
+
+/**
+ * Logging in again on a logged-in account replaces that account's login (the default account's is
+ * the owner's own `~/.claude` one): a second login belongs in a new account instead.
+ */
+const RELOGIN_NOTE =
+  "Logging in again replaces this account's login. To use another login side by side, add another account below and log in there.";
 
 /** One account: name, kind, status, default, setup links and its actions. */
 export const AccountRow = memo(function AccountRow({ account }: { readonly account: Account }) {
@@ -202,7 +210,7 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             <span className="truncate text-[13px] font-medium text-text">{account.name}</span>
           )}
           <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">
-            {account.kind}
+            {ACCOUNT_KIND_INFO[account.kind].label}
           </span>
           <span
             data-testid={`account-status-${account.id}`}
@@ -274,7 +282,31 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
         </ul>
       ) : null}
 
-      {mode === "confirm-remove" ? (
+      {mode === "confirm-login" ? (
+        <div
+          data-testid={`account-login-confirm-${account.id}`}
+          className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 px-3 py-2"
+        >
+          <span className="text-xs text-text">
+            {`Replace the login of "${account.name}"${account.identity?.email ? ` (${account.identity.email})` : ""}?`}
+          </span>
+          <span className="text-[11px] text-text-muted">{RELOGIN_NOTE}</span>
+          <div className="flex gap-2">
+            <ActionButton
+              testId={`account-login-confirm-yes-${account.id}`}
+              onClick={() => {
+                setMode("view");
+                openAccountTerminal(account.id, "login");
+              }}
+            >
+              Replace login
+            </ActionButton>
+            <ActionButton testId={`account-login-cancel-${account.id}`} onClick={() => setMode("view")}>
+              Cancel
+            </ActionButton>
+          </div>
+        </div>
+      ) : mode === "confirm-remove" ? (
         <div
           data-testid={`account-remove-confirm-${account.id}`}
           className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 px-3 py-2"
@@ -322,7 +354,13 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             <>
               <ActionButton
                 testId={`account-login-${account.id}`}
-                onClick={() => openAccountTerminal(account.id, "login")}
+                onClick={() => {
+                  // A logged-in account asks first: this would replace its login, not add one.
+                  if (account.status === "ok") {
+                    setError(null);
+                    setMode("confirm-login");
+                  } else openAccountTerminal(account.id, "login");
+                }}
               >
                 Log in
               </ActionButton>

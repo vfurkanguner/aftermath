@@ -27,6 +27,26 @@ export type AccountKind = typeof AccountKind.Type;
 const _kindsEqualAgents: [AccountKind, AgentId] extends [AgentId, AccountKind] ? true : never = true;
 void _kindsEqualAgents;
 
+/**
+ * What the UI and the server need to know of each account kind, so a new agent (Codex) adds one
+ * entry here and its adapter's recipe, not new branches across Settings and the account service.
+ */
+export interface AccountKindInfo {
+  /** The provider's name as Settings and the composer show it. */
+  readonly label: string;
+  /**
+   * The agent's default home, relative to the owner's home dir: the default account's config, the
+   * source of the setup an account may share, and a dir no account's config dir may overlap.
+   */
+  readonly homeDir: string;
+  /** The env variable that points the agent at an account's config dir (shown in Settings). */
+  readonly configDirEnv: string;
+}
+
+export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> = {
+  claude: { label: "Claude", homeDir: ".claude", configDirEnv: "CLAUDE_CONFIG_DIR" },
+};
+
 /** The seeded default Claude account: config dir `null`, i.e. `~/.claude` and today's login. */
 export const DEFAULT_CLAUDE_ACCOUNT_ID = "claude-default";
 export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
