@@ -394,13 +394,16 @@ export const threadHubLayer = Layer.effect(
 
     const setStatus = (threadId: string, status: ThreadStatus) =>
       Effect.suspend(() => {
-        if ((statuses.get(threadId) ?? IDLE) === status) return Effect.void;
+        const previous = statuses.get(threadId) ?? IDLE;
+        if (previous === status) return Effect.void;
         if (status === IDLE) {
           statuses.delete(threadId);
           prune(threadId);
         } else {
           statuses.set(threadId, status);
         }
+        // Mid-turn (running ↔ awaiting approval) the lines stay as they are.
+        if (previous !== IDLE && status !== IDLE) return workspaceChanged;
         // A turn began or ended: the ended lines go, and so does a foreground one (it cannot
         // outlive its turn). A background subagent still running stays until it ends.
         const live = (subagentRuns.get(threadId) ?? []).filter((r) => r.background && r.run.state === "running");

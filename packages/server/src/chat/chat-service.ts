@@ -1317,6 +1317,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               return Effect.void;
             }
             const body = endedWith ?? failed(INTERNAL_FAILURE_MESSAGE);
+            // An unprompted turn the agent never streamed (refused before the adapter ran, or its
+            // session already gone): its waiting work goes, or every turn end would start it again.
+            if (turn.unprompted) background.afterUnprompted(threadId, agentSpoke, registry.get(thread.agent));
             return publishEnd.pipe(
               Effect.andThen(release),
               // The owner's queue goes before the engine hears the thread is free: a message the

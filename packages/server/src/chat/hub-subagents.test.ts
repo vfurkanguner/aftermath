@@ -157,3 +157,32 @@ test("a subagent resumed with SendMessage shows as running again", async () => {
     [{ id: "send2", description: "Draft it", state: "running" }],
   ]);
 });
+
+test("a foreground subagent's line stays while its turn waits for an approval", async () => {
+  const seen = await run((hub) =>
+    Effect.gen(function* () {
+      const t = "thread-approval";
+      const snapshots: unknown[] = [];
+      yield* hub.setStatus(t, "running");
+      yield* hub.noteSubagent(t, { type: "tool-call", toolCallId: "fg1", name: "Agent", input: { description: "Fix it" } });
+      yield* hub.noteSubagent(t, signal("fg1", "running", false));
+      // The subagent asks to run Bash: the turn waits for the owner, then goes on.
+      yield* hub.setStatus(t, "awaiting-approval");
+      snapshots.push(hub.subagents(t));
+      yield* hub.setStatus(t, "running");
+      snapshots.push(hub.subagents(t));
+      yield* hub.noteSubagent(t, { type: "tool-result", toolCallId: "fg1", output: "fixed", isError: false });
+      snapshots.push(hub.subagents(t));
+      yield* hub.setStatus(t, "idle");
+      snapshots.push(hub.subagents(t));
+      return snapshots;
+    }),
+  );
+  const line = { id: "fg1", description: "Fix it" };
+  expect(seen).toEqual([
+    [{ ...line, state: "running" }],
+    [{ ...line, state: "running" }],
+    [{ ...line, state: "done" }],
+    [],
+  ]);
+});

@@ -62,6 +62,14 @@ export interface BackgroundTurns {
   readonly startUnprompted: (threadId: string) => Effect.Effect<void>;
   /** Stops one subagent of the thread by its sidebar line. Never fails. */
   readonly stopSubagent: (threadId: string, runId: string) => Effect.Effect<void>;
+  /**
+   * An unprompted turn ended. If the agent streamed nothing in it (the turn was refused before the
+   * adapter ran: a sandbox or account check, a missing folder; or the session was already gone),
+   * the work it was for is dropped with the thread's session: it stays waiting otherwise, and the
+   * next turn end would start the same refused turn again, without end. The next message resumes
+   * the transcript in a new child.
+   */
+  readonly afterUnprompted: (threadId: string, streamed: boolean, adapter: AgentAdapter) => void;
   /** Ends the thread's open session (deleted, or moved to another account). */
   readonly closeThread: (threadId: string, adapter: AgentAdapter) => void;
   /** The thread is gone: nothing of it is kept. */
@@ -89,6 +97,14 @@ export const makeBackgroundTurns = (deps: BackgroundTurnsDeps): BackgroundTurns 
       if (stop !== undefined) yield* stop(threadId, taskId);
     }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} subagent not stopped`)));
 
+  const closeThread = (threadId: string, adapter: AgentAdapter): void => {
+    try {
+      adapter.closeThread?.(threadId);
+    } catch {
+      // Best effort: an adapter that throws has nothing left to close.
+    }
+  };
+
   return {
     noteStarter: (threadId, starter) => {
       starters.set(threadId, starter);
@@ -96,12 +112,9 @@ export const makeBackgroundTurns = (deps: BackgroundTurnsDeps): BackgroundTurns 
     starterOf: (threadId) => starters.get(threadId),
     startUnprompted,
     stopSubagent,
-    closeThread: (threadId, adapter) => {
-      try {
-        adapter.closeThread?.(threadId);
-      } catch {
-        // Best effort: an adapter that throws has nothing left to close.
-      }
+    closeThread,
+    afterUnprompted: (threadId, streamed, adapter) => {
+      if (!streamed && adapter.pendingTurn?.(threadId) === true) closeThread(threadId, adapter);
     },
     forget: (threadId) => {
       starters.delete(threadId);

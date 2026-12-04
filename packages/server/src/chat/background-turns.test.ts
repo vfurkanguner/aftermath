@@ -97,3 +97,45 @@ test("the board reads only the owner's own turn as a reply: never an unprompted 
   expect(isOwnerReply("board")).toBe(false);
   expect(isOwnerReply("owner")).toBe(true);
 });
+
+test("an unprompted turn refused before the agent ran drops its work instead of starting again forever", async () => {
+  // The agent keeps its work waiting until a session close drops it.
+  let pending = true;
+  const closed: string[] = [];
+  const adapter = {
+    pendingTurn: () => pending,
+    closeThread: (threadId: string) => {
+      closed.push(threadId);
+      pending = false;
+    },
+  } as unknown as AgentAdapter;
+  let sends = 0;
+  const background: ReturnType<typeof makeBackgroundTurns> = makeBackgroundTurns({
+    blocked: () => false,
+    adapterOf: () => Effect.succeed(adapter),
+    // The engine refuses the turn before the adapter runs (a sandbox check, say); as its turn
+    // ends, it reports the turn and checks for waiting work again.
+    sendUnprompted: (threadId) =>
+      Effect.suspend(() => {
+        sends += 1;
+        if (sends > 3) return Effect.die("looped");
+        background.afterUnprompted(threadId, false, adapter);
+        return background.startUnprompted(threadId);
+      }),
+    taskIdOf: () => undefined,
+    log: () => Effect.void,
+  });
+  await Effect.runPromise(background.startUnprompted("t1"));
+  expect(sends).toBe(1);
+  expect(closed).toEqual(["t1"]);
+});
+
+test("an unprompted turn the agent answered keeps the session (more work may follow)", () => {
+  const { background, adapter, calls } = setup();
+  background.afterUnprompted("t1", true, adapter);
+  expect(calls.closed).toEqual([]);
+  // Nothing waiting: nothing to drop either.
+  const idle = setup({ pending: false });
+  idle.background.afterUnprompted("t1", false, idle.adapter);
+  expect(idle.calls.closed).toEqual([]);
+});
