@@ -44,15 +44,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
+import { ensureElectron } from "./board-e2e/electron.mjs";
 import { isRelevantPath, MAX_SPECS, selectionNotes, selectSpecs } from "./board-e2e/select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
-/** Resolves the desktop app's `electron`: its path getter downloads the binary when it is missing. */
-const ELECTRON_READY_SCRIPT = `const { createRequire } = require("node:module");
-const p = createRequire(${JSON.stringify(join(root, "apps", "desktop", "package.json"))})("electron");
-if (!require("node:fs").existsSync(p)) { console.error("no Electron binary at " + p); process.exit(1); }`;
 const PERF_GREP_INVERT = "@perf(?![\\w-])";
 const EXIT_PASSED = 0;
 const EXIT_FAILED = 1;
@@ -317,10 +314,9 @@ if (!existsSync(join(root, "node_modules", ".bin", "playwright"))) {
 }
 if (opts.build && (await run("npx", ["vp", "run", "-r", "build"])) !== 0)
   fail("the build failed (npx vp run -r build)");
-// Electron fetches its binary on first use. Left to the suite, every parallel lane of a fresh
-// worktree fetches it at once and most fail ("Electron failed to install correctly"): once, here.
-if ((await run(process.execPath, ["-e", ELECTRON_READY_SCRIPT])) !== 0)
-  fail("the Electron binary is not ready (npx install-electron --no in apps/desktop)");
+// Electron fetches its binary on first use: once, here, not in every parallel lane at once.
+const electronMissing = ensureElectron({ root });
+if (electronMissing !== null) fail(electronMissing);
 // Phase 13's test-run specs need the fixture web project and its WebKit: once, here, or not at all.
 if (needsWebFixture(selection.run.map((s) => specSources.get(s.name) ?? ""))) {
   const missing = prepareWebFixture({ root });
