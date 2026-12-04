@@ -51,6 +51,7 @@ const policyFor = (extraWritePaths: ReadonlyArray<string>) =>
     home,
     accountConfigDirs: [],
     dataDir: p("data"),
+    turnConfigDir: null,
     projectRoots: [p("repo")],
   });
 
@@ -75,6 +76,7 @@ test("C0 §2 Reads: denyRead holds every credential location, each account confi
     home,
     accountConfigDirs: [accountA, accountB],
     dataDir: p("data"),
+    turnConfigDir: null,
     projectRoots: [p("repo")],
   });
   expect(result.ok).toBe(true);
@@ -96,6 +98,34 @@ test("C0 §2 Reads: denyRead holds every credential location, each account confi
   expect(result.policy.denyRead).not.toContain(p("repo"));
   expect(result.policy.denyRead).not.toContain(p("repo/src"));
   expect(new Set(result.policy.denyRead).size).toBe(result.policy.denyRead.length);
+  // No turn account dir (the default account): only the attachments dir is re-allowed.
+  expect(result.policy.allowRead).toEqual([p("data/attachments")]);
+});
+
+test("allowRead re-opens the turn account's shell snapshot and session env, and the attachments dir", () => {
+  const own = p("data/accounts/a/config");
+  const other = p("data/accounts/b/config");
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [own, other],
+    dataDir: p("data"),
+    turnConfigDir: own,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.policy.allowRead).toEqual([
+    join(own, "shell-snapshots"),
+    join(own, "session-env"),
+    p("data/attachments"),
+  ]);
+  // The dirs themselves stay denied, and nothing of another account is re-opened.
+  expect(result.policy.denyRead).toEqual(expect.arrayContaining([own, other, p("data")]));
+  expect(result.policy.allowRead.some((path) => path.startsWith(other))).toBe(false);
 });
 
 test("a folder merely named like .claude is ok", () => {

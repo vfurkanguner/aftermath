@@ -94,12 +94,14 @@ export const SANDBOX_ENV_KEYS = [
 
 /**
  * A sandboxed thread's filesystem policy: absolute paths only. The adapter maps it to its own
- * option. `denyRead` (C0 §2 "Reads"): credential locations a sandboxed command may not read.
+ * option. `denyRead` (C0 §2 "Reads"): credential locations a sandboxed command may not read;
+ * `allowRead`: the parts of them it still must read (re-allowed inside `denyRead`).
  */
 export interface SandboxPolicy {
   readonly allowWrite: ReadonlyArray<string>;
   readonly denyWrite: ReadonlyArray<string>;
   readonly denyRead: ReadonlyArray<string>;
+  readonly allowRead: ReadonlyArray<string>;
 }
 
 /** How an adapter runs on an account (spec §10.6 ruling 14). */

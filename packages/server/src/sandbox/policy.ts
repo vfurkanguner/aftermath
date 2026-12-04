@@ -3,6 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
 import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
+import { ATTACHMENTS_DIR } from "../config.js";
 import { childPathDirs } from "../login-path.js";
 
 /**
@@ -316,6 +317,14 @@ export const READ_DENIED_HOME_PATHS = [
   CLAUDE_STATE_FILE,
 ] as const;
 
+/**
+ * The folders of the turn's own account config dir (`CLAUDE_CONFIG_DIR`) that the CLI makes every
+ * Bash command run inside the sandbox: the shell snapshot (aliases, functions, options) and the
+ * session env file. They sit inside a `denyRead` account config dir, so they are re-allowed
+ * (`allowRead`): with them unreadable every sandboxed Bash command would fail.
+ */
+export const TURN_CONFIG_READ_DIRS = ["shell-snapshots", "session-env"] as const;
+
 /** R9-7: the system-wide persistence locations, likewise. */
 export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
 
@@ -415,6 +424,11 @@ export interface SandboxPolicyInput {
   /** R9-1: the Aftermath data dir, denied likewise. */
   readonly dataDir: string;
   /**
+   * The turn's own account config dir (its `CLAUDE_CONFIG_DIR`), or null for the default account
+   * (`~/.claude`, which `denyRead` does not hold): its `TURN_CONFIG_READ_DIRS` are re-allowed.
+   */
+  readonly turnConfigDir: string | null;
+  /**
    * Review P9-I2: the project roots whose `PROJECT_CLAUDE_DENIED` files are denied (the project
    * root and every worktree of the project); the cwd is always added.
    */
@@ -423,7 +437,7 @@ export interface SandboxPolicyInput {
 
 /** Which policy entry failed its turn-time check (R9-3), and why. */
 export interface SandboxPolicyIssue {
-  readonly list: "allowWrite" | "denyWrite" | "denyRead";
+  readonly list: "allowWrite" | "denyWrite" | "denyRead" | "allowRead";
   readonly index: number;
   readonly issue: SandboxPathIssue;
 }
@@ -442,6 +456,9 @@ export type SandboxPolicyResult =
  *   (review P9-I2), each with its realpath when that differs.
  * - `denyRead` (C0 §2 "Reads"): `READ_DENIED_HOME_PATHS` under `home` and the OS account's home,
  *   every account config dir and the data dir, each with its realpath when that differs.
+ * - `allowRead`: re-opened inside `denyRead`: the turn's own `TURN_CONFIG_READ_DIRS` (the CLI runs
+ *   them in every Bash command) and `<dataDir>/attachments` (a video attachment reaches the agent
+ *   only as a path there, for its tools), each with its realpath when that differs.
  *
  * Every entry is checked again here, every turn, uncached except the cwd (R9-3). A failure is
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
@@ -481,6 +498,13 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
   const denyRead = dedupe(
     withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
+  );
+  const turnDir = input.turnConfigDir;
+  const allowRead = dedupe(
+    withRealpaths([
+      ...(turnDir === null ? [] : TURN_CONFIG_READ_DIRS.map((rel) => join(turnDir, rel))),
+      join(input.dataDir, ATTACHMENTS_DIR),
+    ]),
   );
 
   const tempSet = new Set<string>(tempRoots);
@@ -533,9 +557,14 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     const shape = sandboxPathShapeIssue(path);
     if (shape !== null) return { ok: false, issue: { list: "denyWrite", index, issue: shape } };
   }
-  for (const [index, path] of denyRead.entries()) {
-    const shape = sandboxPathShapeIssue(path);
-    if (shape !== null) return { ok: false, issue: { list: "denyRead", index, issue: shape } };
+  for (const [list, paths] of [
+    ["denyRead", denyRead],
+    ["allowRead", allowRead],
+  ] as const) {
+    for (const [index, path] of paths.entries()) {
+      const shape = sandboxPathShapeIssue(path);
+      if (shape !== null) return { ok: false, issue: { list, index, issue: shape } };
+    }
   }
-  return { ok: true, policy: { allowWrite, denyWrite, denyRead } };
+  return { ok: true, policy: { allowWrite, denyWrite, denyRead, allowRead } };
 };
