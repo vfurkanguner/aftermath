@@ -71,10 +71,10 @@ export type NotifyPrefs = { enabled: boolean; approval: boolean; turnCompleted: 
 
 /** R5's fixed copy. */
 export const COPY = {
-  approval: "Needs approval",
-  completed: "Turn finished",
-  movedToReview: "Moved to Code Review",
-  failed: "Turn failed",
+  approval: "Claude needs your approval",
+  completed: "Claude finished",
+  movedToReview: "Ready for code review",
+  failed: "Claude stopped with an error",
   loginRequired: "Account needs login",
   testTitle: "Aftermath",
   testBody: "Notifications are on.",

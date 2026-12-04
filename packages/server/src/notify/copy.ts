@@ -1,4 +1,4 @@
-import { ACCOUNTS_COPY, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, ATTACHMENT_PLACEHOLDER, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
 
 /*
  * The only place notification text is built (spec §10.6 ruling 5). Titles are fixed phrases;
@@ -21,11 +21,12 @@ export type NotificationTextKind =
   /** R9-8d: the turn's nested-repository check could not run (approval-worthy). */
   | "nested-check-failed";
 
+/** What happened, said plainly; the body then names the chat (and its project). */
 export const TITLES: Readonly<Record<NotificationTextKind, string>> = {
-  approval: "Needs approval",
-  "turn-finished": "Turn finished",
-  "moved-to-review": "Moved to Code Review",
-  "turn-failed": "Turn failed",
+  approval: "Claude needs your approval",
+  "turn-finished": "Claude finished",
+  "moved-to-review": "Ready for code review",
+  "turn-failed": "Claude stopped with an error",
   "login-required": "Account needs login",
   "nested-repo": "Check nested repository",
   "nested-check-failed": "Couldn't check for nested repositories",
@@ -66,6 +67,8 @@ export const cut = (text: string, max: number): string => {
 /** A name as it may appear in a notification: no control/format chars, one-space runs, trimmed. */
 export const cleanName = (name: string | undefined, fallback: string = UNTITLED): string => {
   const cleaned = (name ?? "")
+    // A chat named from its first prompt may start with "[Image #1]": it names nothing.
+    .replace(ATTACHMENT_PLACEHOLDER, " ")
     .replace(FORMAT_NOT_JOINER, "")
     .replace(CONTROL_OR_SEPARATOR, " ")
     .replace(STRAY_JOINER, "")
@@ -140,7 +143,7 @@ const REMOTE_PROJECT = "{project} on {hostName}";
 
 /**
  * Remote access (fix round 1, I1): a thread on an open remote host. The same titles as this Mac's
- * own ("Needs approval", "Turn finished"); the body names the thread and the project on that host.
+ * own ("Claude needs your approval", "Claude finished"); the body names the thread and the project on that host.
  */
 export const remoteThreadText = (kind: "approval" | "turn-finished", names: { title: string; projectName: string; hostName: string }): NotificationText =>
   notificationText(kind, {

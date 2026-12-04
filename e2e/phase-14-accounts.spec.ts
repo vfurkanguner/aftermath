@@ -83,8 +83,8 @@ const COPY = {
   chip: (n: number, names: string[]) => `${n} connected: ${names.join(", ")}`,
   connected: (deviceName: string) => `${deviceName} connected`,
   /** The client's notifications for an open host's threads: this Mac's own titles (server `notify/copy.ts`). */
-  turnFinished: "Turn finished",
-  needsApproval: "Needs approval",
+  turnFinished: "Claude finished",
+  needsApproval: "Claude needs your approval",
 } as const;
 /** The chip names the host's own owner "you" (spec example: `2 connected: you, Ayşe`). */
 const YOU = "you";

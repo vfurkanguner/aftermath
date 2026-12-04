@@ -212,11 +212,21 @@ export const TITLE_MAX = 120;
 const PROMPT_TITLE_MAX = 60;
 const FALLBACK_TITLE = "New chat";
 
-/** First non-empty line, trimmed, cut to 60 chars, or "New chat". */
+/**
+ * A pasted attachment's placeholder in a prompt ("[Image #1]", "[Pasted text #2 +40 lines]"): it
+ * names nothing, so a title or a notification leaves it out.
+ */
+export const ATTACHMENT_PLACEHOLDER = /\[(?:Image|Pasted text|File|Video) #\d+[^\]]*\]/gi;
+
+/** `text` without attachment placeholders, its spaces collapsed. */
+export const withoutPlaceholders = (text: string): string =>
+  text.replace(ATTACHMENT_PLACEHOLDER, " ").replace(/[ \t]+/g, " ").trim();
+
+/** First non-empty line (attachment placeholders left out), trimmed, cut to 60 chars, or "New chat". */
 export const titleFromPrompt = (text: string): string => {
   const line = text
     .split(/\r?\n/)
-    .map((l) => l.trim())
+    .map((l) => withoutPlaceholders(l))
     .find((l) => l.length > 0);
   return line === undefined ? FALLBACK_TITLE : line.slice(0, PROMPT_TITLE_MAX);
 };
