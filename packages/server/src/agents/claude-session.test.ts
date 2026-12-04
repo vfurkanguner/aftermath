@@ -239,6 +239,20 @@ const flush = async () => {
   for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
+/**
+ * Waits for the fake CLI's `index`-th child. A turn with `turnToolServers` loads the real SDK
+ * (a dynamic import) before it spawns, which a fixed `flush()` does not always cover.
+ */
+const childAt = async (cli: { readonly children: ReadonlyArray<unknown> }, index = 0): Promise<FakeChild> => {
+  const deadline = Date.now() + 5_000;
+  while (cli.children[index] === undefined) {
+    if (Date.now() > deadline) throw new Error(`fake child ${index} was never spawned`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await flush();
+  return cli.children[index] as FakeChild;
+};
+
 const types = (events: ReadonlyArray<AgentEvent>) => events.map((e) => e.type);
 const subagentsOf = (events: ReadonlyArray<AgentEvent>) =>
   events.filter((e): e is SubagentSignal => e.type === "subagent").map((e) => [e.toolCallId, e.state, e.background]);
@@ -739,8 +753,7 @@ test("a review's verdict through board_submit_review is accepted after its backg
     run.live = false;
     return events;
   });
-  await flush();
-  const child = cli.children[0] as FakeChild;
+  const child = await childAt(cli);
   child.emit(taskNotification("task1", "tu1", "completed"));
   child.emit(taskNotification("task2", "tu2", "completed"));
   // The agent's answer to its reviewers: it calls the verdict tool, through the session's own
