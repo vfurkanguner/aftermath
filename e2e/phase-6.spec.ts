@@ -1253,7 +1253,7 @@ test("remove-worktree", async () => {
   await screenshot(page, "remove-worktree", "unmerged");
 
   // 4: the removed card re-enters: re-attached to its own branch, same thread.
-  await dragCard(page, "echo keep", "in_progress", 0);
+  await rpcMove(page, keepId, "in_progress", 0);
   const back = await waitDetail(page, keepId, (d) => d.card.column === "review" && d.runs[0]?.kind === "continue", WITHIN_START_MS + RUN_DONE_MS);
   expect(existsSync(keepWt)).toBe(true);
   expect(git(keepWt, "rev-parse", "--abbrev-ref", "HEAD")).toBe(keepBranch);

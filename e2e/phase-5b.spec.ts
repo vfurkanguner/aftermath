@@ -96,7 +96,7 @@ const TRANSCRIPT_PATTERN = /\.claude\/projects|\.jsonl/g;
  * it never parses a transcript, so usage still never counts one.
  */
 const GRAMMAR_SCOPE = "meta.embedded.block.jsonl";
-const SESSION_MOVE_EXT = 'TRANSCRIPT_EXT = ".jsonl"';
+const SESSION_MOVE_EXT = 'var TRANSCRIPT_EXT = ".jsonl";';
 const ALLOWED_MENTIONS = [GRAMMAR_SCOPE, SESSION_MOVE_EXT];
 
 let apps: Launched[] = [];
