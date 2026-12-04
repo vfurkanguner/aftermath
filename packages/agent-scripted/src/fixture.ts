@@ -240,6 +240,13 @@ export const Fixture = Schema.Struct({
    * (a JSON number: now plus N seconds, as epoch seconds or epoch ms; N may be negative).
    */
   sdkFrames: Schema.optionalKey(Schema.Array(Schema.Json)),
+  /**
+   * With `sdkFrames`: hold this many ms after each mapped `tool-call` (at most
+   * `ECHO_DELAY_MAX_MS`), so the turn is visibly mid-tool meanwhile (a running subagent, say).
+   */
+  sdkToolHoldMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(ECHO_DELAY_MAX_MS)),
+  ),
   /** Rate-limit signals, emitted right after `session`. */
   rateLimits: Schema.optionalKey(Schema.Array(FixtureRateLimit)),
   /** End the stream with no `turn-completed` (usage only): the engine must still close the turn. */

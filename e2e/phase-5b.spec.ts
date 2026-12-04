@@ -352,6 +352,39 @@ test("subagent-steps-grouped", async () => {
   evidence("subagent-steps-grouped", { group: "Find the config file", steps: 2, survivesReload: true });
 });
 
+test("subagent-shown-in-sidebar", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "subagent-shown-in-sidebar";
+  const { page } = await chatApp();
+  const panelId = (await draftPanels(page).first().getAttribute("data-panel-id"))!;
+  const panel = panelById(page, panelId);
+  // Each tool call is held 2.5 s: the subagent's call, then its own two.
+  await panel.getByTestId("composer-input").fill("sdk-subagent-held");
+  await panel.getByTestId("composer-send").click();
+  await expect(panel).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+  const threadId = (await panel.getAttribute("data-thread-id"))!;
+  const lines = page.locator(`[data-testid="thread-subagents"][data-thread-id="${threadId}"]`);
+  const line = lines.getByTestId("thread-subagent");
+  // While it works: one line under its chat, with a spinner, in the chat as well.
+  await expect(line).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(line).toHaveAttribute("data-state", "running");
+  await expect(line).toHaveText("Find the config file");
+  await expect(panel.getByTestId("subagent-group")).toHaveAttribute("data-run-state", "running");
+  const row = page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
+  const below = await row.evaluate((r, l) => {
+    const el = document.querySelector(l);
+    return el !== null && r.getBoundingClientRect().bottom <= el.getBoundingClientRect().top + 1;
+  }, `[data-testid="thread-subagents"][data-thread-id="${threadId}"]`);
+  expect(below, "the lines sit under the chat's row").toBe(true);
+  await screenshot(page, t, "running");
+  // The turn ends: the lines go with it (the chat keeps the group).
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: LONG_TEST_MS });
+  await expect(lines).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  await expect(panel.getByTestId("subagent-group")).toHaveAttribute("data-run-state", "done");
+  await screenshot(page, t, "ended");
+  evidence(t, { threadId, runningLine: "Find the config file", clearedAfterTurn: true });
+});
+
 /** WebSocket frames received by the renderer: all, and usage summaries only. */
 async function frameCounter(page: Page) {
   const cdp = await openCdp(page);

@@ -695,9 +695,16 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           // `echoDelayMs`: the options were captured when the replay's `query()` ran (turn start);
           // only the echo text is held, so the turn is visibly running meanwhile (Stop works).
           const echoDelayMs = fixture.echoOptions === true ? (fixture.echoDelayMs ?? 0) : 0;
+          const toolHoldMs = fixture.sdkFrames !== undefined ? (fixture.sdkToolHoldMs ?? 0) : 0;
           return replay(ctx, frames).pipe(
             Stream.tap((event) =>
               echoDelayMs > 0 && event.type === "text-delta" ? Effect.sleep(echoDelayMs) : Effect.void,
+            ),
+            // Emitted first, then held: the call is stored and shown while the turn waits.
+            Stream.flatMap((event) =>
+              toolHoldMs > 0 && event.type === "tool-call"
+                ? Stream.concat(Stream.make(event), Stream.fromEffect(Effect.sleep(toolHoldMs)).pipe(Stream.drain))
+                : Stream.make(event),
             ),
             Stream.interruptWhen(Deferred.await(stop)),
             Stream.ensuring(done),

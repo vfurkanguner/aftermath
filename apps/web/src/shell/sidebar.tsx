@@ -1,5 +1,6 @@
 import {
   ChartColumnIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   EllipsisIcon,
@@ -14,10 +15,13 @@ import {
   SettingsIcon,
   SquarePenIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import {
+  Fragment,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -46,6 +50,7 @@ import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -290,7 +295,14 @@ function ThreadRow({
       aria-expanded={parent === undefined ? undefined : parent.expanded}
       // The children's group is a sibling in the DOM (a button cannot hold it): owned here.
       aria-owns={parent?.groupId}
-      aria-describedby={parent !== undefined && !parent.expanded ? `${parent.groupId}-summary` : undefined}
+      aria-describedby={
+        [
+          parent !== undefined && !parent.expanded ? `${parent.groupId}-summary` : null,
+          thread.subagents !== undefined ? `thread-subagents-${thread.id}-summary` : null,
+        ]
+          .filter((id) => id !== null)
+          .join(" ") || undefined
+      }
       tabIndex={tree.tabIndex}
       onKeyDown={tree.onKeyDown}
       onFocus={tree.onFocus}
@@ -439,6 +451,63 @@ function ThreadRow({
   );
 }
 
+/** At most this many subagent lines under a chat; the rest read as "+N more". */
+const SUBAGENT_LINES_MAX = 3;
+
+const SUBAGENT_STATE_LABEL = { running: "running", done: "done", failed: "failed" } as const;
+
+/**
+ * The running turn's subagents under its chat: one quiet line each (a spinner while it works, a
+ * check or a cross once it ended), gone when the turn ends. Not tree items: a click opens the
+ * chat, and the row reads them out as its description.
+ */
+function SubagentLines({ thread, nested = false }: { thread: Thread; nested?: boolean }) {
+  const runs = thread.subagents;
+  if (runs === undefined || runs.length === 0) return null;
+  // The working ones first: they are what the owner is waiting on.
+  const ordered = [...runs.filter((r) => r.state === "running"), ...runs.filter((r) => r.state !== "running")];
+  const shown = ordered.slice(0, SUBAGENT_LINES_MAX);
+  const more = ordered.length - shown.length;
+  const running = runs.filter((r) => r.state === "running").length;
+  const open = (e: MouseEvent) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined);
+  return (
+    <div data-testid="thread-subagents" data-thread-id={thread.id} className={cn("mt-0.5 flex flex-col", nested ? "ml-11 w-[calc(100%-2.75rem)]" : "ml-7 w-[calc(100%-1.75rem)]")}>
+      <span id={`thread-subagents-${thread.id}-summary`} hidden>
+        {`${runs.length} ${runs.length === 1 ? "subagent" : "subagents"}, ${running} running`}
+      </span>
+      {shown.map((run) => (
+        <button
+          key={run.id}
+          type="button"
+          tabIndex={-1}
+          aria-hidden="true"
+          data-testid="thread-subagent"
+          data-state={run.state}
+          title={`${run.description} (${SUBAGENT_STATE_LABEL[run.state]})`}
+          onClick={open}
+          className="flex h-6 w-full min-w-0 items-center gap-2 rounded-[6px] pl-2 pr-2 text-left text-[12px] text-text-muted hover:bg-surface hover:text-text"
+        >
+          <span className="flex w-3 shrink-0 justify-center">
+            {run.state === "running" ? (
+              <Spinner className="size-3" />
+            ) : run.state === "failed" ? (
+              <XIcon aria-hidden className="size-3 text-danger" />
+            ) : (
+              <CheckIcon aria-hidden className="size-3 text-ok" />
+            )}
+          </span>
+          <span className={cn("truncate", run.state !== "running" && "opacity-70")}>{run.description}</span>
+        </button>
+      ))}
+      {more > 0 ? (
+        <span data-testid="thread-subagents-more" aria-hidden="true" className="pl-7 text-[11px] leading-5 text-text-muted">
+          +{more} more
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * A card's chat under the chat that made it: indented, smaller and muted, led by the card's
  * status dot. No Pin and no Rename; Delete only while the board would accept it (Backlog, To do,
@@ -484,6 +553,7 @@ function ChildRow({
         aria-level={2}
         aria-posinset={posInSet}
         aria-setsize={setSize}
+        aria-describedby={thread.subagents !== undefined ? `thread-subagents-${thread.id}-summary` : undefined}
         title={CHILD_STATUS_LABEL[status]}
         tabIndex={tree.tabIndex}
         onKeyDown={tree.onKeyDown}
@@ -631,6 +701,7 @@ function ThreadTree({
                     },
                   })}
             />
+            <SubagentLines thread={thread} />
             {children.length === 0 ? null : (
               // The app's collapsible pattern (`.am-collapse`): grows open (instant under reduced
               // motion), closes at once. Closed is `hidden`: out of layout, focus and the a11y tree.
@@ -643,15 +714,17 @@ function ThreadTree({
               >
                 <div className="am-collapse-inner flex flex-col">
                   {children.map((child, i) => (
-                    <ChildRow
-                      posInSet={i + 1}
-                      setSize={children.length}
-                      key={child.id}
-                      thread={child}
-                      active={activeThreadId === child.id}
-                      open={openThreadIds.has(child.id)}
-                      tree={treeItem(child.id)}
-                    />
+                    <Fragment key={child.id}>
+                      <ChildRow
+                        posInSet={i + 1}
+                        setSize={children.length}
+                        thread={child}
+                        active={activeThreadId === child.id}
+                        open={openThreadIds.has(child.id)}
+                        tree={treeItem(child.id)}
+                      />
+                      <SubagentLines thread={child} nested />
+                    </Fragment>
                   ))}
                 </div>
               </div>

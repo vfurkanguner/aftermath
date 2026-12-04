@@ -113,6 +113,17 @@ export type QueuedMessage = typeof QueuedMessage.Type;
 export const QUEUE_PAUSE_REASONS = ["failed", "interrupted", "unsent"] as const;
 export type QueuePauseReason = (typeof QUEUE_PAUSE_REASONS)[number];
 
+/** A subagent the running turn started (Claude's `Agent` call), as the sidebar shows it under its chat. */
+export const SUBAGENT_RUN_STATES = ["running", "done", "failed"] as const;
+export const SubagentRun = Schema.Struct({
+  /** The tool call that started it. */
+  id: Schema.String,
+  /** What it was asked to do, in a few words (the call's `description`). */
+  description: Schema.String,
+  state: Schema.Literals(SUBAGENT_RUN_STATES),
+});
+export type SubagentRun = typeof SubagentRun.Type;
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -153,6 +164,8 @@ export const Thread = Schema.Struct({
   queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
   /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
   pinnedAt: Schema.optionalKey(Schema.String),
+  /** The running turn's subagents, oldest first (in-memory, gone when the turn ends); absent when none. */
+  subagents: Schema.optionalKey(Schema.Array(SubagentRun)),
   /**
    * The root chat this thread hangs under in the sidebar (a card's chat, or a card's review chat,
    * made from that chat or one of its sub-chats); null for a root. A parent is always a root.

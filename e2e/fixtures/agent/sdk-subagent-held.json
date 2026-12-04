@@ -1,0 +1,218 @@
+{
+  "steps": [],
+  "sdkToolHoldMs": 2500,
+  "sdkFrames": [
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_sub_main_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "I'll ask a subagent to look."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_sub_agent_1",
+            "name": "Agent",
+            "input": {
+              "description": "Find the config file",
+              "subagent_type": "Explore",
+              "prompt": "Look for the project's config file and report its name."
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a001",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_sub_child_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listing the folder first."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_sub_ls",
+            "name": "Bash",
+            "input": {
+              "command": "ls",
+              "description": "List files"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_sub_agent_1",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a002",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_sub_ls",
+            "content": "a.txt\nb.txt",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_sub_agent_1",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a003",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_sub_child_2",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_sub_read",
+            "name": "Read",
+            "input": {
+              "file_path": "/tmp/a.txt"
+            }
+          }
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": "toolu_sub_agent_1",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a004",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_sub_read",
+            "content": "config = true",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": "toolu_sub_agent_1",
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a005",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_sub_agent_1",
+            "content": "Found **a.txt**: it holds the config.",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a006",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_sub_main_2",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "The subagent found a.txt."
+          }
+        ],
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 20,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      "parent_tool_use_id": null,
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a007",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "duration_ms": 1100,
+      "duration_api_ms": 1000,
+      "is_error": false,
+      "num_turns": 1,
+      "result": "The subagent found a.txt.",
+      "stop_reason": "end_turn",
+      "total_cost_usd": 0.3,
+      "usage": {
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "service_tier": "standard"
+      },
+      "modelUsage": {
+        "sonnet": {
+          "inputTokens": 1000,
+          "outputTokens": 200,
+          "cacheReadInputTokens": 0,
+          "cacheCreationInputTokens": 0,
+          "webSearchRequests": 0,
+          "costUSD": 0.3,
+          "contextWindow": 200000,
+          "maxOutputTokens": 64000,
+          "canonicalModel": "claude-sonnet-4-6"
+        }
+      },
+      "permission_denials": [],
+      "uuid": "5d1e7a52-0000-4000-8000-00000000a0ff",
+      "session_id": "{{sessionId}}"
+    }
+  ]
+}

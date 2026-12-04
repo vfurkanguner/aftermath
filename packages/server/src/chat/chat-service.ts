@@ -34,6 +34,7 @@ import {
   newChatSandbox,
   type SandboxMode,
   type SandboxPolicy,
+  type SubagentRun,
   type Thread,
   type ThreadEvent,
   type TurnContext,
@@ -270,7 +271,13 @@ interface ThreadQueueView {
 const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined };
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
-const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean, queue: ThreadQueueView = NO_QUEUE): Thread => ({
+const toThread = (
+  row: ThreadRow,
+  status: Thread["status"],
+  withUsage: boolean,
+  queue: ThreadQueueView = NO_QUEUE,
+  subagents: ReadonlyArray<SubagentRun> = [],
+): Thread => ({
   id: row.id,
   projectId: row.projectId,
   title: row.title,
@@ -288,6 +295,7 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean, 
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
+  ...(subagents.length === 0 ? {} : { subagents }),
   parentThreadId: row.parentThreadId,
   hidden: row.hidden,
   ...(row.card === undefined ? {} : { card: row.card }),
@@ -647,7 +655,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.gen(function* () {
         const row = yield* getThread(threadId);
         const queued = yield* queue.snapshot;
-        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId));
+        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId));
       });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
@@ -657,7 +665,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         Effect.map(Threads.listByProject(project.id).pipe(withDb), (rows) => ({
           project,
           threads: rows.map((row) =>
-            toThread(row, hub.status(row.id), !usage.computing() && !usage.partial(), queueView(queued, row.id)),
+            toThread(row, hub.status(row.id), !usage.computing() && !usage.partial(), queueView(queued, row.id), hub.subagents(row.id)),
           ),
         })),
       );
@@ -1136,7 +1144,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   return Effect.void;
                 }
                 const persisted = hub.append(threadId, turnId, event);
-                if (event.type === "tool-call") return persisted.pipe(Effect.andThen(calls.wrote(event.toolCallId)));
+                if (event.type === "tool-call")
+                  return persisted.pipe(
+                    Effect.andThen(calls.wrote(event.toolCallId)),
+                    Effect.andThen(hub.noteSubagent(threadId, event)),
+                  );
+                if (event.type === "tool-result") return persisted.pipe(Effect.andThen(hub.noteSubagent(threadId, event)));
                 // The trigger has projected the row by now: open usage watchers recompute.
                 if (event.type === "usage") return persisted.pipe(Effect.andThen(usage.changed));
                 return event.type === "session"

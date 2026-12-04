@@ -1,7 +1,9 @@
 import {
   DIAGNOSTICS_RING,
   type Actor,
+  type AgentEvent,
   type EventBody,
+  type SubagentRun,
   type ThreadEvent,
   type ThreadStatus,
   type Timing,
@@ -16,6 +18,18 @@ import { compactHistory } from "./coalesce.js";
 export type LockedAppend = (turnId: string, body: EventBody, actor?: Actor) => Effect.Effect<ThreadEvent>;
 
 const IDLE: ThreadStatus = "idle";
+
+/** The tools that start a subagent: Claude Code's `Agent` (formerly `Task`). */
+const SUBAGENT_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task"]);
+/** A subagent's line in the sidebar is short: its description is cut to this many characters. */
+const SUBAGENT_DESCRIPTION_MAX = 80;
+
+const subagentDescription = (input: unknown): string => {
+  const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).description : undefined;
+  const text = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
+  if (text === "") return "Subagent";
+  return text.length > SUBAGENT_DESCRIPTION_MAX ? `${text.slice(0, SUBAGENT_DESCRIPTION_MAX - 1)}…` : text;
+};
 /**
  * Replay reads history this many rows per query and yields between pages. The SQLite client is
  * synchronous: a 500-turn thread (69k rows) read in one query held the server's one thread for
@@ -145,6 +159,13 @@ export class ThreadHub extends Context.Service<
     readonly status: (threadId: string) => ThreadStatus;
     /** Sets the in-memory status; a change is a workspace change. */
     readonly setStatus: (threadId: string, status: ThreadStatus) => Effect.Effect<void>;
+    /** The running turn's subagents (empty when none); cleared when the thread goes idle. */
+    readonly subagents: (threadId: string) => ReadonlyArray<SubagentRun>;
+    /**
+     * Follows a stored adapter event: a top-level subagent call starts a run, its result ends it.
+     * A change is a workspace change; anything else is a no-op.
+     */
+    readonly noteSubagent: (threadId: string, event: AgentEvent) => Effect.Effect<void>;
     readonly workspaceChanged: Effect.Effect<void>;
     /** Emits `build` at once, then again after every workspace change. */
     readonly watchWorkspace: <A>(build: Effect.Effect<A>) => Stream.Stream<A>;
@@ -160,6 +181,7 @@ export const threadHubLayer = Layer.effect(
     const sql = Context.get(db, SqlClient.SqlClient);
     const entries = new Map<string, ThreadEntry>();
     const statuses = new Map<string, ThreadStatus>();
+    const subagentRuns = new Map<string, SubagentRun[]>();
     // Each subscriber keeps at most one pending change: changes coalesce.
     const workspace = yield* PubSub.sliding<void>(1);
     const appendTimes = makeTimingRing();
@@ -353,11 +375,37 @@ export const threadHubLayer = Layer.effect(
         if ((statuses.get(threadId) ?? IDLE) === status) return Effect.void;
         if (status === IDLE) {
           statuses.delete(threadId);
+          subagentRuns.delete(threadId);
           prune(threadId);
         } else {
           statuses.set(threadId, status);
         }
         return workspaceChanged;
+      });
+
+    const noteSubagent = (threadId: string, event: AgentEvent) =>
+      Effect.suspend(() => {
+        if (event.type === "tool-call") {
+          // Only the turn's own calls: a subagent's own subagents stay inside its group in the chat.
+          if (!SUBAGENT_TOOLS.has(event.name) || event.parentToolCallId !== undefined) return Effect.void;
+          const runs = subagentRuns.get(threadId) ?? [];
+          if (runs.some((r) => r.id === event.toolCallId)) return Effect.void;
+          subagentRuns.set(threadId, [
+            ...runs,
+            { id: event.toolCallId, description: subagentDescription(event.input), state: "running" },
+          ]);
+          return workspaceChanged;
+        }
+        if (event.type === "tool-result") {
+          const runs = subagentRuns.get(threadId);
+          if (runs === undefined || !runs.some((r) => r.id === event.toolCallId && r.state === "running")) return Effect.void;
+          subagentRuns.set(
+            threadId,
+            runs.map((r) => (r.id === event.toolCallId ? { ...r, state: event.isError ? "failed" : "done" } : r)),
+          );
+          return workspaceChanged;
+        }
+        return Effect.void;
       });
 
     const watchWorkspace = <A>(build: Effect.Effect<A>): Stream.Stream<A> =>
@@ -401,6 +449,8 @@ export const threadHubLayer = Layer.effect(
       subscribe,
       status: (threadId) => statuses.get(threadId) ?? IDLE,
       setStatus,
+      subagents: (threadId) => subagentRuns.get(threadId) ?? [],
+      noteSubagent,
       workspaceChanged,
       watchWorkspace,
       stats,
