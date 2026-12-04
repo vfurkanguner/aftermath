@@ -610,14 +610,22 @@ interface AttachedTurn {
   heldTerminal: AgentEvent | undefined;
   /** While waiting with nothing left running: how long the agent gets to start its answer. */
   settle: ReturnType<typeof setTimeout> | undefined;
+  /** While waiting: the agent is giving an answer (its frames came, its result not yet). */
+  answering: boolean;
+  /** The main agent's tool calls without a result yet (a long Bash in an answer, say). */
+  readonly openCalls: Set<string>;
 }
 
 /**
- * A held turn whose background subagents have all ended waits this long for the agent to start
- * answering them (the CLI delivers their results as a turn of its own); without a frame by then
- * it ends on its own result.
+ * A held turn (a board run's) whose background subagents have all ended, and whose agent is not
+ * answering anything, waits this long for the agent to start answering them (the CLI delivers
+ * their results as a turn of its own); without a frame by then it ends on its own result. Long on
+ * purpose: it is only the fallback for an answer that never comes, and ending a run's turn early
+ * loses its work. (The CLI's own turn-over signal, `session_state_changed: idle`, is emitted only
+ * with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` in the child's env, outside the env the adapter
+ * sets; the frames themselves say when an answer runs.)
  */
-export const HOLD_SETTLE_MS = 30_000;
+export const HOLD_SETTLE_MS = 10 * 60_000;
 
 /**
  * One thread's long-lived `claude` child (streaming input mode): turns are user messages pushed
@@ -763,7 +771,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
    */
   const routeToTurn = (s: Session, turn: AttachedTurn, msg: SDKMessage, signal: SubagentSignal | null): void => {
     turn.feed.push(msg);
+    trackMainLoop(turn, msg);
     if (msg.type === "result" && (turn.waiting || answers(s, turn, msg))) {
+      // A result closes the answer it ends, and every call of it.
+      turn.answering = false;
+      turn.openCalls.clear();
       if (turn.hold && !turn.stopping && anyBackgroundRunning(s.state.tasks)) {
         turn.waiting = true;
         return;
@@ -772,18 +784,42 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       return;
     }
     if (!turn.waiting) return;
-    // The agent is answering: it ends on that answer's result.
-    if (opensUnpromptedTurn(msg) && turn.settle !== undefined) {
-      clearTimeout(turn.settle);
+    // The agent is answering: the turn ends on that answer's result, never on the timer.
+    if (opensUnpromptedTurn(msg)) {
+      turn.answering = true;
+      cancelSettle(turn);
+    }
+    if (signal !== null && signal.state !== "running") settleIfQuiet(s, turn);
+  };
+
+  /** The main agent's tool calls in flight: opened by its `tool_use`, closed by their results. */
+  const trackMainLoop = (turn: AttachedTurn, msg: SDKMessage): void => {
+    if (msg.type === "assistant" && msg.parent_tool_use_id === null) {
+      for (const block of msg.message.content) if (block.type === "tool_use") turn.openCalls.add(block.id);
+    } else if (msg.type === "user" && msg.parent_tool_use_id === null && Array.isArray(msg.message.content)) {
+      for (const block of msg.message.content) {
+        if (typeof block === "object" && block.type === "tool_result") turn.openCalls.delete(block.tool_use_id);
+      }
+    }
+  };
+
+  const cancelSettle = (turn: AttachedTurn): void => {
+    if (turn.settle !== undefined) clearTimeout(turn.settle);
+    turn.settle = undefined;
+  };
+
+  /**
+   * A waiting turn with nothing left to wait for: no background subagent runs, the agent gives
+   * no answer and has no tool call open. It settles: if no answer starts in time, it ends.
+   */
+  const settleIfQuiet = (s: Session, turn: AttachedTurn): void => {
+    if (turn.settle !== undefined || turn.answering || turn.openCalls.size > 0) return;
+    if (anyBackgroundRunning(s.state.tasks)) return;
+    turn.settle = setTimeout(() => {
       turn.settle = undefined;
-    }
-    if (signal !== null && signal.state !== "running" && !anyBackgroundRunning(s.state.tasks) && turn.settle === undefined) {
-      turn.settle = setTimeout(() => {
-        turn.settle = undefined;
-        if (s.turn === turn) detach(s, turn);
-      }, opts.holdSettleMs ?? HOLD_SETTLE_MS);
-      turn.settle.unref?.();
-    }
+      if (s.turn === turn) detach(s, turn);
+    }, opts.holdSettleMs ?? HOLD_SETTLE_MS);
+    turn.settle.unref?.();
   };
 
   /** One frame from the session's child: to the attached turn, or kept for an unprompted one. */
@@ -974,6 +1010,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         endedOn: undefined,
         heldTerminal: undefined,
         settle: undefined,
+        answering: false,
+        openCalls: new Set(),
       };
       s.turn = turn;
       // Work the agent started on its own before this turn attached: this turn streams it first.

@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { REVIEW_SERVER_NAME, REVIEW_TOOL_NAME, type AgentEvent, type SubagentSignal, type TurnContext } from "@aftermath/contracts";
 import { makeClaudeAdapter, type ClaudeAdapterOptions } from "@aftermath/agent-claude";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Effect, Stream } from "effect";
+import { reviewToolServer, submitRefusal } from "../kanban/review-tool.js";
 import { expect, test } from "vite-plus/test";
 
 /*
@@ -669,4 +672,97 @@ test("without the hold, a turn ends on its own result while its background subag
   listen(adapter);
   const events = await collect(adapter.startTurn(ctxFor()));
   expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
+});
+
+test("a held turn does not settle while the agent's answer has a tool call open", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    for (const n of [1, 2, 3]) {
+      child.emit(agentCall(`tu${n}`, `Reviewer ${n}`));
+      child.emit(taskStarted(`task${n}`, `tu${n}`, `Reviewer ${n}`));
+      child.emit(toolResult(`tu${n}`, "Async agent launched"));
+    }
+    child.emit(result([msg.uuid as string], "Waiting."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query, holdSettleMs: 20 });
+  listen(adapter);
+  let ended = false;
+  const turn = collect(adapter.startTurn(ctxFor({ holdForBackground: true }))).then((events) => {
+    ended = true;
+    return events;
+  });
+  await flush();
+  const child = cli.children[0] as FakeChild;
+  // Reviewer 1 ends; the agent answers it with a long Bash (the e2e suite, say).
+  child.emit(taskNotification("task1", "tu1", "completed"));
+  child.emit(assistant([{ type: "tool_use", id: "bash1", name: "Bash", input: { command: "e2e" } }]));
+  // Reviewers 2 and 3 end while the Bash runs: nothing runs in the background any more.
+  child.emit(taskNotification("task2", "tu2", "completed"));
+  child.emit(taskNotification("task3", "tu3", "completed"));
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(ended).toBe(false);
+  // The Bash returns and the answer ends: so does the turn, on that answer's result.
+  child.emit(toolResult("bash1", "all green"));
+  child.emit(text("All three reviewers and the suite agree."));
+  child.emit(result(undefined, "done"));
+  const events = await turn;
+  expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
+  expect(textsOf(events)).toEqual(["All three reviewers and the suite agree."]);
+});
+
+test("a review's verdict through board_submit_review is accepted after its background reviewers finish", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    for (const n of [1, 2]) {
+      child.emit(agentCall(`tu${n}`, `Reviewer ${n}`));
+      child.emit(taskStarted(`task${n}`, `tu${n}`, `Reviewer ${n}`));
+      child.emit(toolResult(`tu${n}`, "Async agent launched"));
+    }
+    child.emit(result([msg.uuid as string], "Reviewers launched."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  listen(adapter);
+  // The board's side, as the engine has it: the review run is live while its turn runs, and its
+  // verdict server is built for that run's own turn (each turn gets its own).
+  const reviewTurnId = randomUUID();
+  const run = { turnId: reviewTurnId, live: true, report: null as unknown };
+  const verdictServerFor = (boundTurnId: string) =>
+    reviewToolServer((report) =>
+      Effect.sync(() => {
+        const refusal = submitRefusal({ live: run.live, sameTurn: run.turnId === boundTurnId, submitted: run.report !== null });
+        if (refusal !== null) return { text: refusal, isError: true };
+        run.report = report;
+        return { text: "Review recorded.", isError: false };
+      }),
+    );
+  const turn = collect(
+    adapter.startTurn(ctxFor({ turnId: reviewTurnId, holdForBackground: true, turnToolServers: [verdictServerFor(reviewTurnId)] })),
+  ).then((events) => {
+    run.live = false;
+    return events;
+  });
+  await flush();
+  const child = cli.children[0] as FakeChild;
+  child.emit(taskNotification("task1", "tu1", "completed"));
+  child.emit(taskNotification("task2", "tu2", "completed"));
+  // The agent's answer to its reviewers: it calls the verdict tool, through the session's own
+  // in-process server (built on the turn's first start), as the CLI would.
+  child.emit(assistant([{ type: "tool_use", id: "verdict", name: `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`, input: {} }]));
+  const config = cli.options[0]?.mcpServers?.[REVIEW_SERVER_NAME] as { instance: { connect: (t: unknown) => Promise<void> } };
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await config.instance.connect(serverSide);
+  const client = new Client({ name: "fake-cli", version: "1.0.0" });
+  await client.connect(clientSide);
+  const outcome = await client.callTool({
+    name: REVIEW_TOOL_NAME,
+    arguments: { verdict: "approve", summary: "Both reviewers found nothing.", findings: "[]" },
+  });
+  child.emit(toolResult("verdict", "Review recorded."));
+  child.emit(result(undefined, "Approved."));
+  const events = await turn;
+
+  // Accepted: the run was still live (its turn held) and the call came from its own turn.
+  expect(outcome.isError).not.toBe(true);
+  expect(outcome.content).toEqual([{ type: "text", text: "Review recorded." }]);
+  expect(run.report).toMatchObject({ verdict: "approve" });
+  expect(terminals(events)).toEqual([{ type: "turn-completed" }]);
+  await client.close();
 });
