@@ -77,7 +77,13 @@ import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { deleteCardBranch, removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard } from "./engine.js";
-import { applyCardStates, type CardState, cardStatesKey, projectsWithCardChats } from "./card-states.js";
+import {
+  applyCardStates,
+  type CardChatState,
+  type CardState,
+  cardStatesKey,
+  projectsWithCardChats,
+} from "./card-states.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 
 /*
@@ -106,9 +112,10 @@ export interface BoardServiceShape {
   readonly hasBoard: (projectId: string) => boolean;
   /**
    * The workspace stream with each card chat's `card` carrying its board badge, queue position
-   * and live run kind (as `BoardCard` has them), so the sidebar row says what the board card
-   * says. Re-emits when the board's run state changes even though no thread did (a review starts
-   * on its hidden thread, a queue moves); only when a card chat's state actually changed.
+   * and live run kind (as `BoardCard` has them) and its column, title and attention read from the
+   * same row, so the sidebar row says what the board card says, all of it from one snapshot.
+   * Re-emits when the board changes even though no thread did (a move, a review starting on its
+   * hidden thread, a queue moving); only when a card chat's state actually changed.
    */
   readonly withCardStates: <E>(workspace: Stream.Stream<Workspace, E>) => Stream.Stream<Workspace, E>;
   readonly snapshot: (projectId: string) => Effect.Effect<Board, NotFound>;
@@ -476,12 +483,18 @@ export const boardServiceLayer = (
     /** Each card chat of the workspace with its card's state; one cards query per project that has one. */
     const decorate = (workspace: Workspace) =>
       Effect.gen(function* () {
-        const states = new Map<string, CardState>();
+        const states = new Map<string, CardChatState>();
         for (const projectId of projectsWithCardChats(workspace)) {
           const cards = yield* Cards.listByProject(projectId).pipe(withDb);
           const positions = queuePositions(cards);
           for (const card of cards) {
-            states.set(card.id, cardState(card, engine.liveRunOf(card.id), positions.get(card.id) ?? null));
+            // The column, title and attention from this same row: the thread snapshot's may be stale.
+            states.set(card.id, {
+              ...cardState(card, engine.liveRunOf(card.id), positions.get(card.id) ?? null),
+              column: card.column,
+              title: card.title,
+              attention: card.attention,
+            });
           }
         }
         return applyCardStates(workspace, (_projectId, cardId) => states.get(cardId));

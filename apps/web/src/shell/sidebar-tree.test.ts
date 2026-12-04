@@ -133,6 +133,20 @@ describe("childState: the row says what the board card says", () => {
   test("an unknown badge from a newer host is none", () => {
     expect(childState(t("a", boardCard("todo", "something-new"))).key).toBe("todo");
   });
+  test("a badge update for a moved card shows the new column's label, not the stale snapshot's", () => {
+    // The thread snapshot was taken in Review; the card-state update (badge plus the card's row)
+    // says Test (e2e) with a test error. Everything the row shows comes from that one update.
+    const stale = t("a", boardCard("review", null));
+    const updated = t("a", { card: { ...stale.card!, column: "test", badge: "test-error", attention: "test-error" } });
+    expect(childState(stale).tooltip).toBe("Code Review");
+    const state = childState(updated);
+    expect(state.text).toBe("Test error");
+    expect(state.tooltip).toBe("Test (e2e) · Test error. Run tests again on the board");
+    // The Delete rule reads the same fresh column: a card moved out of To do is not deletable.
+    const todo = t("b", boardCard("todo", null));
+    expect(childDeletable(todo)).toBe(true);
+    expect(childDeletable(t("b", { card: { ...todo.card!, column: "in_progress", badge: "running" } }))).toBe(false);
+  });
   test("Done draws a check, not a lamp", () => {
     expect(childState(t("a", boardCard("done", null))).done).toBe(true);
     expect(childState(t("a", boardCard("todo", null))).done).toBe(false);
