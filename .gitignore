@@ -10,3 +10,6 @@ apps/desktop/.stage/
 apps/desktop/release/
 e2e/.packaged/
 e2e/.browsers/
+# scripts/board-e2e.mjs: the staging and old trees of an e2e/artifacts restore (its record is in the git dir).
+e2e/.board-e2e*/
+.pnpm-store/

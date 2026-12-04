@@ -1,4 +1,5 @@
-import { defineConfig } from "@playwright/test";
+import { join } from "node:path";
+import { defineConfig, type ReporterDescription } from "@playwright/test";
 import { PERF_TAG_GREP } from "./helpers/report";
 
 const TEST_TIMEOUT_MS = 30_000;
@@ -40,6 +41,13 @@ const DEVICE_SPECS = ["phase-12-*.spec.ts", "phase-14-owner-only.spec.ts"];
 const CALLER_TELEMETRY_ENV = ["E2E_TELEMETRY_DISABLED", "DO_NOT_TRACK"] as const;
 for (const name of CALLER_TELEMETRY_ENV) delete process.env[name];
 
+/**
+ * `scripts/board-e2e.mjs` (the board's Test column) sets this to a directory: every lane then also
+ * writes Playwright's JSON report there, one file per lane (`<lane>.json`), which the adapter
+ * turns into the board's `report.json`. Unset: the list reporter only, as before.
+ */
+const JSON_DIR_ENV = "AFTERMATH_E2E_JSON_DIR";
+
 const lane = process.env[LANE_ENV];
 if (lane !== undefined && !LANES.includes(lane)) {
   throw new Error(`${LANE_ENV} must be one of ${LANES.join(", ")}, got "${lane}"`);
@@ -49,6 +57,12 @@ const workersOverride = Number(process.env.AFTERMATH_E2E_WORKERS ?? "");
 const functionalWorkers = Number.isInteger(workersOverride) && workersOverride > 0 ? workersOverride : FUNCTIONAL_WORKERS;
 // The live spec spends real money on the owner's Claude login: opt-in only.
 const liveIgnore = process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [] : ["live-*.spec.ts"];
+
+function jsonReporter(): ReporterDescription[] {
+  const dir = process.env[JSON_DIR_ENV];
+  if (dir === undefined || dir === "") return [];
+  return [["json", { outputFile: join(dir, `${lane ?? "serial"}.json`) }]];
+}
 
 export default defineConfig({
   testDir: ".",
@@ -68,5 +82,5 @@ export default defineConfig({
   // One output dir per lane: Playwright clears its output dir at start, so a later lane must not
   // clear an earlier one's (the records directly under test-results/ survive every lane).
   outputDir: `./test-results/${lane ?? "serial"}`,
-  reporter: [["list"]],
+  reporter: [["list"], ...jsonReporter()],
 });

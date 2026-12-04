@@ -16,6 +16,8 @@ import {
   type PresetKind,
   RESET_TO_DEFAULT_COPY,
   type OrphanWorktree,
+  SUITE_UNSANDBOXED_COPY,
+  SUITE_UNSANDBOXED_HINT_COPY,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
   type TestSettings,
@@ -110,6 +112,7 @@ const TEST_COPY = {
   timeoutRange: `The timeout must be ${TEST_TIMEOUT_MIN_MIN} to ${TEST_TIMEOUT_MIN_MAX} minutes.`,
   found: "Found",
   missing: "No e2e config found. Set up e2e for this project, or set an E2E command.",
+  e2eCommandSet: "No e2e config found; the E2E command runs the suite.",
   loadFailed: "Could not load the test settings.",
   save: "Save",
   cancel: "Cancel",
@@ -117,7 +120,15 @@ const TEST_COPY = {
 
 const FIELD_CLASS = "h-8 font-mono text-[12px] md:text-[12px]";
 
-type TestForm = { e2eCommand: string; projectFolder: string; appStartCommand: string; appUrl: string; timeoutMin: string };
+type TestForm = {
+  e2eCommand: string;
+  projectFolder: string;
+  appStartCommand: string;
+  appUrl: string;
+  timeoutMin: string;
+  suiteUnsandboxed: boolean;
+};
+type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed">;
 
 /** "Tests": the project's test settings (E2E command, App start command, App URL, Test run timeout). */
 function TestSettingsButton({ projectId }: { projectId: string }) {
@@ -144,6 +155,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
         appStartCommand: r.value.appStartCommand,
         appUrl: r.value.appUrl,
         timeoutMin: String(r.value.timeoutMin),
+        suiteUnsandboxed: r.value.suiteUnsandboxed,
       });
     });
     return () => {
@@ -171,6 +183,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
         appStartCommand: form.appStartCommand,
         appUrl: form.appUrl,
         timeoutMin,
+        suiteUnsandboxed: form.suiteUnsandboxed,
       }),
     );
     setBusy(false);
@@ -182,7 +195,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
     setOpen(false);
   };
 
-  const field = (key: keyof TestForm, label: string, testId: string, hint?: string, placeholder?: string) => (
+  const field = (key: TestTextField, label: string, testId: string, hint?: string, placeholder?: string) => (
     <label className="flex flex-col gap-1">
       <span className="text-[12px] text-text">{label}</span>
       <Input
@@ -216,7 +229,11 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
           </DialogHeader>
           {settings === null ? null : (
             <p data-testid="test-settings-detected" className="text-[12px] text-text-muted">
-              {settings.detected === null ? TEST_COPY.missing : `${TEST_COPY.found} ${settings.detected}`}
+              {settings.detected !== null
+                ? `${TEST_COPY.found} ${settings.detected}`
+                : settings.e2eCommand !== ""
+                  ? TEST_COPY.e2eCommandSet
+                  : TEST_COPY.missing}
             </p>
           )}
           <div className="flex flex-col gap-3">
@@ -225,6 +242,23 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
             {field("appStartCommand", TEST_COPY.appStartCommand, "test-settings-app-command", TEST_COPY.appStartHint)}
             {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, TEST_COPY.appUrlPlaceholder)}
             {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                data-testid="test-settings-unsandboxed"
+                className="mt-0.5 size-4 accent-primary"
+                checked={form?.suiteUnsandboxed ?? false}
+                disabled={form === null || busy}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setForm((f) => (f === null ? f : { ...f, suiteUnsandboxed: checked }));
+                }}
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-[12px] text-text">{SUITE_UNSANDBOXED_COPY}</span>
+                <span className="text-[11px] text-text-muted">{SUITE_UNSANDBOXED_HINT_COPY}</span>
+              </span>
+            </label>
           </div>
           {error === null ? null : (
             <p role="alert" className="text-[12px] text-danger">

@@ -1,15 +1,17 @@
 import {
   type BoardCard,
   SET_UP_E2E_COPY,
+  setUpE2eMissingCopy,
   TESTS_FAILED_COPY,
   TESTS_PASSED_COPY,
   type TestFailure,
   type TestReport,
 } from "@aftermath/contracts";
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { RunLamp } from "@/components/run-lamp";
 import { openTestReport, setUpE2e } from "@/data/board";
+import { call } from "@/data/connection";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 
 /*
@@ -36,6 +38,25 @@ const COPY = {
   showLess: "Show less",
   setUpBusy: "Asking the agent…",
 } as const;
+
+/**
+ * What a project without an e2e setup lacks (no config file, no E2E command), read from its test
+ * settings while the set-up action shows; null until known (or when they cannot be read).
+ */
+function useSetUpMissing(projectId: string, active: boolean): string | null {
+  const [missing, setMissing] = useState<string | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    void call((c) => c.GetTestSettings({ projectId })).then((r) => {
+      if (live) setMissing(r.ok ? setUpE2eMissingCopy(r.value) : null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId, active]);
+  return active ? missing : null;
+}
 
 /** `0.4 s`, `12.3 s`, `2 min 5 s`. */
 export const formatDuration = (ms: number): string => {
@@ -116,10 +137,11 @@ export function CardTests({
 }) {
   const [busy, setBusy] = useState(false);
   const errored = card.badge === "test-error";
+  const setUp = errored && lastError === SET_UP_E2E_COPY;
+  const missing = useSetUpMissing(card.projectId, setUp);
   if (report === null && !errored) return null;
   const result: Result = errored ? "error" : report !== null && report.failed > 0 ? "failed" : "passed";
   const html = report?.reportPath?.endsWith(HTML_REPORT_SUFFIX) === true;
-  const setUp = errored && lastError === SET_UP_E2E_COPY;
   const act = async (fn: () => Promise<string | null>) => {
     setBusy(true);
     const error = await fn();
@@ -142,6 +164,11 @@ export function CardTests({
           </span>
         ) : null}
       </div>
+      {setUp && missing !== null ? (
+        <p data-testid="drawer-set-up-missing" className="text-[12px] text-text-muted">
+          {missing}
+        </p>
+      ) : null}
       {setUp ? (
         <span>
           <Button

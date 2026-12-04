@@ -461,7 +461,8 @@ const ReportDocument = Schema.Struct({
   }),
 });
 type ReportDocument = typeof ReportDocument.Type;
-const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(ReportDocument));
+/** Exported for tests (the board adapter's report, scripts/board-e2e). */
+export const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(ReportDocument));
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 

@@ -31,6 +31,7 @@ import {
   BOARD_APP_URL_KEY_PREFIX,
   BOARD_E2E_COMMAND_KEY_PREFIX,
   BOARD_E2E_FOLDER_KEY_PREFIX,
+  BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
@@ -46,7 +47,14 @@ import {
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import * as Settings from "../db/settings.js";
-import { defaultSuiteCommand, detectConfig, projectKey, readTestSettings, safeProjectFolder } from "./e2e-config.js";
+import {
+  defaultSuiteCommand,
+  detectConfig,
+  projectKey,
+  readTestSettings,
+  safeProjectFolder,
+  suiteUnsandboxedValue,
+} from "./e2e-config.js";
 
 /** An absolute `http:` or `https:` URL with a host. */
 const isHttpUrl = (raw: string): boolean => {
@@ -205,6 +213,7 @@ export interface BoardServiceShape {
     readonly appStartCommand?: string;
     readonly appUrl?: string;
     readonly timeoutMin?: number;
+    readonly suiteUnsandboxed?: boolean;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
@@ -1260,6 +1269,12 @@ export const boardServiceLayer = (
           if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
         }
         if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
+        if (p.suiteUnsandboxed !== undefined) {
+          yield* Settings.set(
+            projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, p.projectId),
+            suiteUnsandboxedValue(p.suiteUnsandboxed),
+          ).pipe(withDb);
+        }
         return yield* testSettings(p.projectId);
       });
 

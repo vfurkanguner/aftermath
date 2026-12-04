@@ -31,6 +31,7 @@ import {
   CardInvalid,
   CardNotFound,
   type CardRunKind,
+  E2E_FOLDER_OUTSIDE_COPY,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
   MAX_RUNNING_MAX,
@@ -97,6 +98,7 @@ import {
   e2eMcpServer,
   readTestSettings,
   safeProjectFolder,
+  suiteSandboxPolicy,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
 import {
@@ -230,6 +232,8 @@ export interface TestSetup {
   readonly command: string;
   readonly app: { readonly command: string; readonly url: string } | null;
   readonly timeoutMs: number;
+  /** The owner's "Run the test suite outside the sandbox": the suite gets no sandbox policy. */
+  readonly unsandboxed: boolean;
 }
 
 export interface KanbanEngineOptions {
@@ -1178,19 +1182,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /**
      * A test run's e2e setup in its worktree: the project's own e2e config (or the owner's E2E
      * command), the turn's `e2e mcp` server, the suite command, the owner's app and the timeout.
-     * Null when the project has no e2e setup at all.
+     * Fails with the card's error copy when there is none: `SET_UP_E2E_COPY` when the project has
+     * no e2e setup at all (no config file, no E2E command), `E2E_FOLDER_OUTSIDE_COPY` when the
+     * project folder setting points out of the worktree.
      */
-    const testSetup = (run: LiveRun, worktree: string): Effect.Effect<TestSetup | null> =>
+    const testSetup = (run: LiveRun, worktree: string): Effect.Effect<TestSetup, string> =>
       Effect.gen(function* () {
         const settings = yield* readTestSettings(run.projectId).pipe(withDb);
         // Review M5: the e2e project may sit in a folder of the worktree (a monorepo package).
         const folder = safeProjectFolder(settings.projectFolder);
-        if (folder === null) return null;
+        if (folder === null) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
         const dir = folder === "" ? worktree : join(worktree, folder);
         // Review N4: a folder the agent made a symlink must not move the suite out of the worktree.
-        if (!(yield* Effect.promise(() => staysInside(worktree, dir)))) return null;
+        if (!(yield* Effect.promise(() => staysInside(worktree, dir)))) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
         const configFile = yield* detectConfig(dir);
-        if (configFile === null && settings.e2eCommand === "") return null;
+        // The drawer says what is missing (`setUpE2eMissingCopy`); the error itself stays the
+        // set-up copy, which is what offers "Set up e2e for this project".
+        if (configFile === null && settings.e2eCommand === "") return yield* Effect.fail(SET_UP_E2E_COPY);
         // The children get the owner's login PATH (pnpm, node), as every other child does.
         yield* Effect.promise(loginPathReady);
         return {
@@ -1202,6 +1210,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               ? { command: settings.appStartCommand, url: settings.appUrl }
               : null,
           timeoutMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
+          unsandboxed: settings.suiteUnsandboxed,
         };
       });
 
@@ -1226,9 +1235,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* Deferred.await(registered);
             // Ruling K-R13: the suite runs under the test-writing turn's own sandbox policy (null:
             // that turn ran unsandboxed). Unknown (never expected: the turn just ended on this
-            // thread) runs nothing: a sandboxed card must never get an unsandboxed suite.
-            const policy =
-              run.threadId === null || run.turnId === null ? undefined : chat.turnSandbox(run.threadId, run.turnId);
+            // thread) runs nothing: a sandboxed card must never get an unsandboxed suite, unless
+            // the owner let this project's suite run outside the sandbox (an Electron app's
+            // cannot run in a seatbelt): then only the suite leaves it, never the agent's turn.
+            const policy = suiteSandboxPolicy(setup.unsandboxed, () =>
+              run.threadId === null || run.turnId === null ? undefined : chat.turnSandbox(run.threadId, run.turnId),
+            );
             const outcome: SuiteOutcome =
               policy === undefined
                 ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
@@ -1445,7 +1457,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
           run.test = yield* testSetup(run, worktree.path);
-          if (run.test === null) return yield* Effect.fail(SET_UP_E2E_COPY);
         }
         if (run.kind === "review" && run.review !== null && run.threadId !== null) {
           // Requeued after its thread was made: the same thread, never a second one.
