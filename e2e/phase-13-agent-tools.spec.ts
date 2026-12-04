@@ -970,6 +970,104 @@ test("agent-create-activity-column", async () => {
   evidence("agent-create-activity-column", { started: bLines[0], notStarted: cLines[0], refusal: COPY_ASK_OWNER });
 });
 
+// ---------------------------------------------------------------- C0 §5: Review obeys the start and depth caps
+
+/**
+ * A card that ran once and now sits idle in To do with its thread: a move into Review then starts
+ * a review run (pipeline on). Made with the pipeline off, so its completed run starts no review.
+ */
+async function ranOnceInTodo(e: P13Env, title: string) {
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await expect.poll(() => runRows(e, c.id).map((r) => `${r.kind}:${r.state}`), { timeout: CHAIN_MS, ...POLL }).toEqual([
+    "first:completed",
+  ]);
+  await waitColumn(e.page, title, "review", TURN_MS);
+  await rpcMove(e.page, c.id, "todo", 0);
+  await waitColumn(e.page, title, "todo");
+  return c;
+}
+
+test("agent-review-move-start-cap", async () => {
+  test.setTimeout(CHAIN_MS * 2);
+  // C0 §5: a move into Review starts a review run, so it takes one of the turn's 3 start slots.
+  // A chat agent moving 4 ran-once cards into Review starts 3 reviews; the 4th move is refused
+  // with the cap copy and that card stays in To do with no review run.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { autoPipeline: false })).ok).toBe(true);
+  const titles = ["capcard 1", "capcard 2", "capcard 3", "capcard 4"];
+  const cards: Awaited<ReturnType<typeof ranOnceInTodo>>[] = [];
+  for (const title of titles) cards.push(await ranOnceInTodo(e, title));
+  expect((await rawRpc(e.page, "SetBoardSettings", { autoPipeline: true })).ok).toBe(true);
+
+  const chat = await createThread(e.page, e.projectId, "cap chat");
+  const turn = await sendRpc(e.page, chat.id, `capmove ${cards.map((c) => c.id).join(" ")}`);
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  const moves = boardCalls(e, chat.id).filter((x) => x.name === toolName("board_move_card"));
+  expect(moves.map((x) => x.isError)).toEqual([false, false, false, true]);
+  expect(moves[3]!.output).toBe(COPY_START_MORE);
+  for (const m of moves.slice(0, 3)) expect(JSON.parse(m.output).start).not.toBeNull();
+
+  for (const title of titles.slice(0, 3)) await waitColumn(e.page, title, "review");
+  await waitColumn(e.page, "capcard 4", "todo");
+  for (const c of cards.slice(0, 3)) expect(runRows(e, c.id).map((r) => r.kind)).toEqual(["first", "review"]);
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  await expect(card(e.page, "capcard 4")).toHaveAttribute("data-column", "todo");
+  expect(runRows(e, cards[3]!.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["first:completed"]);
+  expect((await detailOf(e, cards[3]!.id)).card.column).toBe("todo");
+  await screenshot(e.page, "agent-review-move-start-cap", "fourth-refused");
+  evidence("agent-review-move-start-cap", {
+    perTurnCap: 3,
+    reviewsStarted: 3,
+    fourthMove: COPY_START_MORE,
+    fourthCard: "todo, no review run",
+  });
+});
+
+test("agent-review-move-depth-limit", async () => {
+  test.setTimeout(CHAIN_MS * 2);
+  // C0 §5: depth limit 1. The owner starts A (depth 0); A's agent creates B in In progress (depth
+  // 1). B's agent moving ANOTHER card into Review would start a review at depth 2: refused with
+  // the depth copy, the card stays in To do and no review runs. B moving ITS OWN card into Review
+  // (handing in its work) stays allowed past the limit.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { autoPipeline: false, agentRunDepth: 1 })).ok).toBe(true);
+  const other = await ranOnceInTodo(e, "depthrev-other card");
+  expect((await rawRpc(e.page, "SetBoardSettings", { autoPipeline: true })).ok).toBe(true);
+
+  const a = await rpcCard(e.page, e.projectId, "depthrev-a parent", { description: other.id });
+  await rpcMove(e.page, a.id, "in_progress", 0);
+  await expect.poll(() => cardByTitle(e, "depthrev-b child")?.id ?? null, { timeout: CHAIN_MS, ...POLL }).not.toBeNull();
+  const b = cardByTitle(e, "depthrev-b child")!;
+  const bThread = await threadOf(e, b.id);
+  await lastTurnEnded(e, bThread, CHAIN_MS);
+  expect(runRows(e, b.id)[0]!.depth).toBe(1);
+
+  const moves = boardCalls(e, bThread).filter((x) => x.name === toolName("board_move_card"));
+  expect(moves).toHaveLength(2);
+  // Another card: refused, nothing changed.
+  expect([moves[0]!.isError, moves[0]!.output]).toEqual([true, COPY_ASK_OWNER]);
+  // Its own card: allowed, its run ends.
+  expect(moves[1]!.isError).toBe(false);
+  expect(JSON.parse(moves[1]!.output).runEnded).toBe(COPY_RUN_ENDED);
+
+  await waitColumn(e.page, "depthrev-b child", "review", TURN_MS);
+  await waitColumn(e.page, "depthrev-other card", "todo");
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  await expect(card(e.page, "depthrev-other card")).toHaveAttribute("data-column", "todo");
+  expect(runRows(e, other.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["first:completed"]);
+  // The own-card move still requested B's review.
+  await expect.poll(() => runRows(e, b.id).map((r) => r.kind), { timeout: TURN_MS, ...POLL }).toEqual(["first", "review"]);
+  await screenshot(e.page, "agent-review-move-depth-limit", "other-refused-own-allowed");
+  evidence("agent-review-move-depth-limit", {
+    agentRunDepth: 1,
+    otherCard: { refusal: COPY_ASK_OWNER, column: "todo", runs: ["first:completed"] },
+    ownCard: { runEnded: COPY_RUN_ENDED, column: "review", runs: ["first", "review"] },
+  });
+});
+
 // ---------------------------------------------------------------- WatchAgentStarts (Task 4 re-review 1–3)
 
 type SeenStart = { at: number; projectId: string; runId: string; title: string; undoRemainingMs: number };
