@@ -470,14 +470,16 @@ export function selectSpecs({
       let outsideTests = false;
       const sourceLines = (file.source ?? "").split("\n");
       for (const line of lines) {
-        // A blank or comment line between tests (added with a new test and its doc comment)
-        // changes nothing outside them.
-        if (isBlankOrComment(sourceLines[line - 1] ?? "")) continue;
+        // Inside a test, any line counts (a deletion is reported at the line before it, which
+        // may be blank or a comment).
         const b = blocks.find((x) => line >= x.firstLine && line <= x.lastLine);
         if (b !== undefined) {
           titles.add(b.title);
           continue;
         }
+        // A blank or comment line between tests (added with a new test and its doc comment)
+        // changes nothing outside them.
+        if (isBlankOrComment(sourceLines[line - 1] ?? "")) continue;
         const declaration = declarationAt(sourceLines, line);
         if (declaration === null) outsideTests = true;
         else declared.add(declaration);

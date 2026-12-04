@@ -315,6 +315,16 @@ test("a changed constant or function of the spec runs the tests that use it; a d
     run("@@ -3,0 +4 @@\n+f\n@@ -5,0 +6 @@\n+t").tests.map((t) => t.title),
     ["second"],
   );
+  // A deletion inside a test, reported at a blank line of it: that test still runs.
+  const spaced = source.replace('test("third", () => { x(); });', 'test("third", () => {\n\n  x();\n});');
+  assert.deepEqual(
+    selectSpecs({
+      changed: [{ path: "e2e/phase-2.spec.ts", source: spaced, patch: "@@ -9 +8,0 @@\n-gone" }],
+      specs: [{ name: "phase-2.spec.ts", source: spaced }],
+      captureBrowserInstalled: true,
+    }).run[0].tests,
+    [{ title: "third", why: ["test changed"] }],
+  );
   // The import changed: everything may change, the spec runs whole.
   assert.equal(run("@@ -1 +1 @@\n-a\n+b").tests, null);
   // A token named only in a doc comment selects no test and never runs the spec whole.
