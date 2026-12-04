@@ -4,6 +4,7 @@ import {
   AUTO_ROUNDS_DEFAULT,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
+  type BoardColumn,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   REVIEW_CHANGED_WORKTREE_COPY,
@@ -27,6 +28,35 @@ import { Option } from "effect";
 export const pipelineStart = (ended: { readonly depth: number; readonly byAgent: string | null }): { readonly depth: number } => ({
   depth: ended.depth,
 });
+
+/**
+ * `board_create_card`: the columns it makes a card in by staging it and starting a run. A card
+ * created in Review is placed there unstarted (no review is requested), so Review is not one.
+ */
+export const createStartsRun = (column: BoardColumn): boolean => column === "in_progress" || column === "test";
+
+/**
+ * C0 §5: `board_move_card`'s columns that start a run, each counted against the per-turn start
+ * cap. A move into Review requests a review run, so Review counts here (unlike a create).
+ */
+export const moveStartsRun = (column: BoardColumn): boolean =>
+  column === "in_progress" || column === "test" || column === "review";
+
+/**
+ * C0 §5: an agent's move past `board.agentRunDepth`: refused when it would start a run (In
+ * progress, Test (e2e), or a review). An agent moving its own card into Review is the exception:
+ * it hands in its own work, which always stays allowed.
+ */
+export const agentMoveTooDeep = (p: {
+  readonly toColumn: BoardColumn;
+  readonly depth: number;
+  readonly agentRunDepth: number;
+  readonly ownCard: boolean;
+}): boolean => {
+  if (p.depth <= p.agentRunDepth) return false;
+  if (p.toColumn === "in_progress" || p.toColumn === "test") return true;
+  return p.toColumn === "review" && !p.ownCard;
+};
 
 /** `board.autoRounds` as stored: an integer in `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`, else the default. */
 export const parseAutoRounds = (raw: Option.Option<string>): number => {

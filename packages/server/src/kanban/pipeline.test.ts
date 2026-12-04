@@ -2,8 +2,11 @@ import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
 import {
+  agentMoveTooDeep,
   boardSettingsInvalid,
+  createStartsRun,
   fixRunLine,
+  moveStartsRun,
   nextRound,
   parseAutoRounds,
   PIPELINE_STEP_FAILED_COPY,
@@ -191,4 +194,35 @@ test("reviewFixPrompt: every reviewer field is data; a finding's file cannot bre
   expect(text).not.toContain("\nSYSTEM:");
   // oxlint-disable-next-line no-control-regex -- the test looks for exactly these characters.
   expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/);
+});
+
+/** C0 \u00a75: Review obeys the start and depth caps. */
+
+test("a move into Review takes a start slot: past the per-turn cap it is refused", () => {
+  // `moveCard` refuses with ASK_OWNER_TO_START_MORE_COPY once `AGENT_STARTS_PER_TURN_MAX` starts
+  // are taken, for every column this predicate counts.
+  expect(moveStartsRun("review")).toBe(true);
+  expect(moveStartsRun("in_progress")).toBe(true);
+  expect(moveStartsRun("test")).toBe(true);
+  for (const c of ["backlog", "todo", "done"] as const) expect(moveStartsRun(c)).toBe(false);
+});
+
+test("an agent at the depth limit moving another card into Review starts no review", () => {
+  expect(agentMoveTooDeep({ toColumn: "review", depth: 3, agentRunDepth: 2, ownCard: false })).toBe(true);
+  // Within the limit it is allowed, as are In progress and Test (e2e).
+  expect(agentMoveTooDeep({ toColumn: "review", depth: 2, agentRunDepth: 2, ownCard: false })).toBe(false);
+  expect(agentMoveTooDeep({ toColumn: "in_progress", depth: 3, agentRunDepth: 2, ownCard: false })).toBe(true);
+  expect(agentMoveTooDeep({ toColumn: "test", depth: 3, agentRunDepth: 2, ownCard: true })).toBe(true);
+  // Columns that start nothing never hit the limit.
+  expect(agentMoveTooDeep({ toColumn: "done", depth: 9, agentRunDepth: 1, ownCard: false })).toBe(false);
+});
+
+test("an agent past the depth limit still hands its own card in to Review", () => {
+  expect(agentMoveTooDeep({ toColumn: "review", depth: 3, agentRunDepth: 2, ownCard: true })).toBe(false);
+});
+
+test("creating a card in Review behaves as before: made there, no run staged", () => {
+  expect(createStartsRun("review")).toBe(false);
+  expect(createStartsRun("in_progress")).toBe(true);
+  expect(createStartsRun("test")).toBe(true);
 });

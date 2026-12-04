@@ -107,6 +107,7 @@ import {
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
 import {
+  agentMoveTooDeep,
   fixRunLine,
   nextRound,
   parseAutoRounds,
@@ -2175,17 +2176,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   return yield* Effect.fail(new AgentMoveRefused({ message: AGENT_RUNNING_COPY }));
                 }
               }
-              if (toColumn === "in_progress" || toColumn === "test") {
+              if (toColumn === "in_progress" || toColumn === "test" || toColumn === "review") {
                 const depth = (turnDepth.get(agent.callerTurnId) ?? 0) + 1;
-                if (depth > agentRunDepth) {
+                // C0 §5: a review counts against the depth limit too, except an agent handing in
+                // its own card (its run's turn, or a turn in one of the card's chats).
+                const ownCard =
+                  toColumn === "review" &&
+                  (self || (yield* Threads.cardThreadIds(cardId).pipe(withDb)).includes(agent.callerThreadId));
+                if (agentMoveTooDeep({ toColumn, depth, agentRunDepth, ownCard })) {
                   return yield* Effect.fail(new AgentMoveRefused({ message: ASK_OWNER_TO_CONTINUE_COPY }));
                 }
-                agentStart = { depth, label: agent.label };
+                if (toColumn !== "review") agentStart = { depth, label: agent.label };
               }
             }
             // Pipeline: a move into Review requests its review (an agent's own move included,
-            // decision 8). An agent's review start is labelled like its other starts; the depth
-            // limit is not applied (moving one's own card to Review stays allowed).
+            // decision 8). An agent's review start is labelled like its other starts; past the
+            // depth limit only an agent's move of its own card gets here (checked above).
             const reviewAgent =
               agent === undefined ? undefined : { depth: (turnDepth.get(agent.callerTurnId) ?? 0) + 1, label: agent.label };
             // Read again once placed: the review run records the card as it is now.
