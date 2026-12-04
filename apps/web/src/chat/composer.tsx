@@ -7,6 +7,8 @@ import {
   MessageSquareTextIcon,
   PanelBottomCloseIcon,
   PaperclipIcon,
+  HandIcon,
+  ShieldCheckIcon,
   UserRoundIcon,
 } from "lucide-react";
 import {
@@ -30,6 +32,7 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
+import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -181,10 +184,15 @@ function AccountPicker({
         aria-label="Account"
         title={disabled && disabledHint !== undefined ? disabledHint : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}`}
         size="sm"
-        className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS, "gap-1.5", removed && current === undefined && "text-warn")}
+        className={cn(CONTROL_CLASS, MARK_CONTROL_CLASS, removed && current === undefined && "text-warn")}
       >
-        <UserRoundIcon className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
-        <SelectValue>{label}</SelectValue>
+        {current === undefined ? (
+          <UserRoundIcon className="size-4 shrink-0 text-warn" aria-hidden="true" />
+        ) : (
+          <AccountAvatar name={label} seed={current.id} />
+        )}
+        {/* The name is the control's text (and its tooltip); only the avatar is drawn. */}
+        <SelectValue className="sr-only">{label}</SelectValue>
       </SelectTrigger>
       <SelectContent>
         <SelectGroup>
@@ -314,6 +322,8 @@ const FIXED_CLASS = "block h-8 min-w-0 shrink truncate px-2.5 text-[13px] leadin
 const FIXED_AGENT_PREFIX = "Agent: ";
 const FIXED_MODEL_PREFIX = "Model: ";
 const TRUNCATE_VALUE_CLASS = "min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
+/** A control drawn as its mark alone (the agent's logo, the account's avatar): round, no chevron. */
+const MARK_CONTROL_CLASS = "w-8 shrink-0 justify-center rounded-full px-0 [&>svg:last-child]:hidden";
 const PLACEHOLDER = "Message Claude";
 /** The send button while a turn runs: the message waits in the thread's queue (on the server). */
 const QUEUE_LABEL = "Queue";
@@ -323,6 +333,11 @@ const NO_QUEUE: ReadonlyArray<QueuedMessage> = [];
 const QUEUED_SEND_LANDS_MS = 10_000;
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
+/** What each permission mode means, on hover. */
+const MODE_HINT: Readonly<Record<PermissionMode, string>> = {
+  auto: "Auto: Claude uses tools without asking (click to ask first)",
+  ask: "Ask: Claude asks before it uses a tool (click for Auto)",
+};
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
@@ -1161,10 +1176,12 @@ export function Composer({
                   <SelectTrigger
                     data-testid="agent-picker"
                     aria-label="Agent"
+                    title={`${FIXED_AGENT_PREFIX}${agent?.label ?? values.agent}`}
                     size="sm"
-                    className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS)}
+                    className={cn(CONTROL_CLASS, MARK_CONTROL_CLASS)}
                   >
-                    <SelectValue />
+                    <AgentMark kind={values.agent} />
+                    <SelectValue className="sr-only" />
                   </SelectTrigger>
                   <SelectContent>
                     {agents.map((a) => (
@@ -1179,10 +1196,13 @@ export function Composer({
                   data-testid="agent-picker"
                   data-fixed="true"
                   title={`${FIXED_AGENT_PREFIX}${agent?.label ?? values.agent}`}
-                  className={FIXED_CLASS}
+                  className="flex size-8 shrink-0 items-center justify-center"
                 >
-                  <span className="sr-only">{FIXED_AGENT_PREFIX}</span>
-                  {agent?.label ?? values.agent}
+                  <AgentMark kind={values.agent} />
+                  <span className="sr-only">
+                    {FIXED_AGENT_PREFIX}
+                    {agent?.label ?? values.agent}
+                  </span>
                 </span>
               )}
               {agent?.scripted === true ? (
@@ -1271,9 +1291,17 @@ export function Composer({
                 variant="ghost"
                 size="sm"
                 data-testid="permission-toggle"
-                className={cn(CONTROL_CLASS, "shrink-0")}
+                data-mode={values.mode}
+                title={MODE_HINT[values.mode]}
+                className={cn(CONTROL_CLASS, "shrink-0 gap-1.5")}
                 onClick={toggleMode}
               >
+                {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
+                {values.mode === "auto" ? (
+                  <ShieldCheckIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                ) : (
+                  <HandIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                )}
                 {MODE_LABEL[values.mode]}
               </Button>
             </PromptInputTools>

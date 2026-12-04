@@ -326,10 +326,15 @@ test("composer-account-picker-add", async () => {
   const defaultName = (await picker.textContent())?.trim() ?? "";
   expect(defaultName.length).toBeGreaterThan(0);
   expect(defaultName).not.toBe(chosen);
-  await expect(picker.locator("svg").first()).toBeVisible();
+  // The picker is drawn as the account's avatar (its initials); the name is its text and tooltip.
+  const avatar = picker.getByTestId("account-avatar");
+  await expect(avatar).toBeVisible();
+  const defaultInitials = await avatar.getAttribute("data-initials");
   await picker.click();
   await page.getByRole("option", { name: chosen, exact: true }).click();
   await expect(picker).toHaveText(chosen, { timeout: UI_MS });
+  await expect(avatar).toHaveAttribute("data-initials", "S");
+  expect(defaultInitials).not.toBe(null);
   await expect(picker).toHaveAttribute("title", `Account: ${chosen}`);
   await picker.click();
   const add = page.getByRole("option", { name: "Add another account…" });
