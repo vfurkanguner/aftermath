@@ -1176,6 +1176,9 @@ test("remove-worktree", async () => {
   drawer = await openDrawer(page, card(page, "echo keep"));
   await expect(drawer.getByTestId("drawer-remove-worktree")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "remove-worktree", "done");
+  // Its chat: a move by RPC opens no tab (only a start from this window's drag does), so the
+  // drawer's Open thread opens it.
+  await drawer.getByTestId("drawer-open-thread").click();
   await closeDrawer(page);
 
   const keepThread = keep.card.threadId!;
