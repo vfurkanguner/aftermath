@@ -185,7 +185,11 @@ function skipString(src, i, quote) {
     const c = src[j];
     if (c === "\\") j += 2;
     else if (c === quote) return j + 1;
-    else if (quote === "`" && c === "$" && src[j + 1] === "{") j = skipCode(src, j + 2, "}");
+    else if (quote === "`" && c === "$" && src[j + 1] === "{") {
+      j = skipCode(src, j + 2, "}");
+      // An expression that never closes: the string runs to the end (never a rescan from 0).
+      if (j === -1) return src.length;
+    }
     else if (c === "\n" && quote !== "`") return j;
     else j += 1;
   }
@@ -241,7 +245,13 @@ function literalText(raw, quote) {
     const at = body.indexOf("${");
     if (at !== -1) body = body.slice(0, at);
   }
-  return body.replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c));
+  return body.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))/g, (_, cp, u, x, c) =>
+    cp !== undefined || u !== undefined || x !== undefined
+      ? String.fromCodePoint(Number.parseInt(cp ?? u ?? x, 16))
+      : c === "n"
+        ? "\n"
+        : c,
+  );
 }
 
 /** The 1-based line of an index, from the offsets of the source's newlines. */

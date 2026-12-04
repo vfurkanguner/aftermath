@@ -81,6 +81,15 @@ test("a spec's tests: titles (escaped quotes, a template's fixed prefix), lines,
   assert.equal(testBlocksOf('test.describe.configure({ mode: "serial" });').serial, true);
 });
 
+test("escapes in titles are decoded; an unclosed template expression never hangs", () => {
+  assert.deepEqual(
+    testBlocksOf('test("caf\\u00e9 \\x41 \\u{1F600}", () => {});').blocks.map((b) => b.title),
+    ["café A 😀"],
+  );
+  const { blocks } = testBlocksOf("test(`a ${x(`, () => {});\ntest(\"b\", () => {});");
+  assert.ok(blocks.length >= 1);
+});
+
 test("the lines a -U0 diff touches in the file now", () => {
   const patch = [
     "@@ -3,0 +4,2 @@ x",
