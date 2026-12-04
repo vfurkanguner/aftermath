@@ -808,6 +808,50 @@ test("minors-guard-scrollbar-drag-stays", async () => {
   evidence(t, { test: t, held });
 });
 
+// ---------------------------------------------------------------- tab switch
+
+/**
+ * A chat in flow (below the virtualization switch) followed at its bottom, then another tab and
+ * back: it shows at its bottom from the first frame it has a layout, never animated down from the top.
+ */
+test("minors-reshow-flow-stays-at-bottom", async () => {
+  test.setTimeout(SEEDED_TEST_TIMEOUT_MS);
+  const t = "minors-reshow-flow-stays-at-bottom";
+  const { page, panel, threadId } = await openSeeded(BELOW_SWITCH_TURNS);
+  expect(await panel.locator("[data-virtual-turns]").count(), "below the switch the list is in flow").toBe(0);
+  await scrollToEnd(page, panel);
+  await sleep(FRAME_SETTLE_MS);
+
+  const tabsBefore = await page.getByTestId("dock-tab").count();
+  await press(page, "Meta+KeyT");
+  await expect(page.getByTestId("dock-tab")).toHaveCount(tabsBefore + 1, { timeout: UI_TIMEOUT_MS });
+  await expect(panel).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  await sleep(FRAME_SETTLE_MS);
+
+  // Every frame from the click on: how far the shown log is from its bottom, read once the
+  // frame's animation callbacks (the list's own pin among them) have run, as it was painted.
+  await page.evaluate((id) => {
+    const w = window as unknown as { __reshow?: number[] };
+    w.__reshow = [];
+    let frames = 0;
+    const sample = (): void => {
+      const root = document.querySelector(`[data-testid="chat-panel"][data-thread-id="${id}"]`);
+      const el = root?.querySelector('[role="log"]')?.firstElementChild;
+      if (el instanceof HTMLElement && el.isConnected && el.clientHeight > 0)
+        w.__reshow!.push(el.scrollHeight - el.clientHeight - el.scrollTop);
+      if (++frames < 90) requestAnimationFrame(() => setTimeout(sample, 0));
+    };
+    requestAnimationFrame(() => setTimeout(sample, 0));
+  }, threadId);
+  await tabOf(page, threadId).click();
+  await sleep(2_000);
+  const samples = await page.evaluate(() => (window as unknown as { __reshow: number[] }).__reshow);
+  await screenshot(page, t, "reshown");
+  evidence(t, { test: t, frames: samples.length, max: Math.max(...samples), first: samples.slice(0, 10) });
+  expect(samples.length, "the panel was shown again").toBeGreaterThan(0);
+  expect(Math.max(...samples), "at the bottom in every frame since the re-show").toBeLessThanOrEqual(BOTTOM_SLACK_PX);
+});
+
 // ---------------------------------------------------------------- M10
 
 test("minors-react-virtual-pinned", async () => {

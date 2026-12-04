@@ -660,8 +660,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
       for (const node of list.querySelectorAll<HTMLElement>(`:scope > [data-index]:not([${TURN_MEASURED_ATTR}])`))
         consider(node, true);
     wakePromotion();
-    // Following the bottom on a re-show of a list in flow is left to `use-stick-to-bottom`.
-    if (!virtualRef.current) return;
+    // A reader following the bottom is put back there before paint, in flow as well: the detach
+    // reset the scroll to 0, and `use-stick-to-bottom`'s smooth follow would animate down from the top.
     if (!restored) {
       toBottom(scrollElement());
       settle();
