@@ -63,12 +63,14 @@ export interface StartToast {
   readonly undoable: boolean;
 }
 
+export type NoticeTone = "done" | "alert";
+
 export interface NoticeToast {
   readonly kind: "notice";
   readonly id: string;
   readonly text: string;
-  /** "done" for `Already started` (the run goes on), else "alert" (something failed). */
-  readonly tone: "done" | "alert";
+  /** The caller's say: "done" for good news (the run goes on, the move was saved), else "alert". */
+  readonly tone: NoticeTone;
 }
 
 export type Toast = StartToast | NoticeToast;
@@ -227,11 +229,10 @@ const armStartDismiss = (slot: Slot, id: string, ms: number): void => {
   }, ms);
 };
 
-/** A short notice with fixed copy (never server text). */
-export const pushNoticeToast = (text: string): void => {
+/** A short notice with fixed copy (never server text); `tone` picks its icon (default: alert). */
+export const pushNoticeToast = (text: string, tone: NoticeTone = "alert"): void => {
   noticeCounter += 1;
   const id = `notice-${noticeCounter}`;
-  const tone = text === ALREADY_STARTED ? "done" : "alert";
   const slot: Slot = { toast: { kind: "notice", id, text, tone }, dismissTimer: null, tickTimer: null, deadline: 0 };
   slots.set(id, slot);
   slot.dismissTimer = arm(() => {
@@ -301,7 +302,7 @@ export const undoRun = async (cardId: string, runId: string): Promise<void> => {
   const r = await call((c) => c.UndoStart({ cardId, runId }));
   if (r.ok) return;
   const tag = typeof r.error === "object" && r.error !== null && "_tag" in r.error ? r.error._tag : null;
-  if (tag === "UndoExpired") pushNoticeToast(ALREADY_STARTED);
+  if (tag === "UndoExpired") pushNoticeToast(ALREADY_STARTED, "done");
   else if (tag !== "CardNotFound") pushNoticeToast(UNDO_FAILED);
 };
 

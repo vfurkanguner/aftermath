@@ -72,8 +72,8 @@ test("Undo failed: the verb stands alone as Could not undo, the window stays ope
   expect(t.secondsLeft).toBeGreaterThan(0);
 });
 
-test("a notice says Already started as done, anything else as an alert", () => {
-  pushNoticeToast("Already started");
+test("a notice's tone is the caller's: alert unless it says done", () => {
+  pushNoticeToast("The move was saved.", "done");
   pushNoticeToast("Could not move the card");
   const notices = toastsView().shown.filter((t) => t.kind === "notice");
   expect(notices.map((n) => (n.kind === "notice" ? n.tone : null))).toEqual(["done", "alert"]);
