@@ -673,7 +673,7 @@ test("test-run-settings-rows", async () => {
   const read = async () => {
     const exit = await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId });
     expect(exit.ok).toBe(true);
-    return exit.value as { e2eCommand: string; appStartCommand: string; appUrl: string; timeoutMin: number; detected: string | null };
+    return exit.value as { e2eCommand: string; appStartCommand: string; appUrl: string; timeoutMin: number; detected: string | null; suiteUnsandboxed: boolean };
   };
   const before = await read();
   expect(before).toMatchObject({ e2eCommand: "", appStartCommand: "", appUrl: "", timeoutMin: 15, detected: "e2e.config.ts" });
@@ -681,10 +681,22 @@ test("test-run-settings-rows", async () => {
   await e.page.getByTestId("board-test-settings-open").click();
   await e.page.getByTestId("test-settings-e2e-command").fill("pnpm exec e2e run --tag smoke");
   await e.page.getByTestId("test-settings-timeout").fill("20");
+  // "Run the test suite outside the sandbox" (2026-12-05): off by default, saved with the rest.
+  expect(before.suiteUnsandboxed).toBe(false);
+  const unsandboxed = e.page.getByTestId("test-settings-unsandboxed");
+  await expect(unsandboxed).not.toBeChecked();
+  await unsandboxed.check();
   await e.page.getByTestId("test-settings-save").click();
   await expect.poll(async () => (await read()).timeoutMin, { timeout: UI_MS }).toBe(20);
   expect((await read()).e2eCommand).toBe("pnpm exec e2e run --tag smoke");
+  expect((await read()).suiteUnsandboxed).toBe(true);
+  // Reopened: the toggle reads back on, and turning it off saves off.
+  await e.page.getByTestId("board-test-settings-open").click();
+  await expect(unsandboxed).toBeChecked({ timeout: UI_MS });
   await screenshot(e.page, "test-run-settings-rows", "settings");
+  await unsandboxed.uncheck();
+  await e.page.getByTestId("test-settings-save").click();
+  await expect.poll(async () => (await read()).suiteUnsandboxed, { timeout: UI_MS }).toBe(false);
   // Review M8: checked together. One app field without the other, a non-http URL, a folder that
   // leaves the worktree and an out-of-range timeout are all refused; nothing is written.
   const refused: Record<string, unknown>[] = [

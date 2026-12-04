@@ -381,6 +381,23 @@ test("subchat-row-board-words", async () => {
     "failed",
   );
   await screenshot(e.page, "subchat-row-board-words", "folded");
+  // The card states are a stream (2026-12-05): a reload reads them whole from its snapshot, and a
+  // later move sends only what changed. Both say the same words as the board.
+  await e.page.reload();
+  await expect(summary).toHaveText("2 card chats · 1 test error · 1 reviewing", { timeout: TURN_MS });
+  if ((await rowOf(e, chat.id).getAttribute("aria-expanded")) === "true") await caretOf(e, chat.id).click();
+  await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "false");
+  await expect(rowOf(e, chat.id).locator("..").locator('[data-testid="thread-child-running"]')).toHaveAttribute(
+    "data-run-lamp",
+    "failed",
+  );
+  await rpcMove(e.page, errId, "done", 0);
+  await expect(summary).toHaveText("1 card chat · 1 reviewing", { timeout: TURN_MS });
+  await expect(rowOf(e, chat.id).locator("..").locator('[data-testid="thread-child-running"]')).toHaveAttribute(
+    "data-run-lamp",
+    "running",
+  );
+  expect((await cardDetail(e.page, childId)).card.badge).toBe("reviewing");
   evidence("subchat-row-board-words", {
     reviewing: { childId, badge: "reviewing", text: "Reviewing" },
     testError: { childId: errId, badge: "test-error", text: "Test error" },

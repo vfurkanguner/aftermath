@@ -370,6 +370,15 @@ test("subagent-shown-in-sidebar", async () => {
   await expect(line).toHaveAttribute("data-state", "running");
   await expect(line).toHaveText("Find the config file");
   await expect(panel.getByTestId("subagent-group")).toHaveAttribute("data-run-state", "running");
+  // A running line has its own Stop (a background subagent outlives the turn's Stop): hidden
+  // until the line is hovered.
+  const stop = lines.getByTestId("thread-subagent-stop");
+  await expect(stop).toHaveCount(1);
+  await expect(stop).toHaveAttribute("aria-label", "Stop subagent: Find the config file");
+  await expect(stop).toHaveCSS("opacity", "0");
+  await line.hover();
+  await expect(stop).toHaveCSS("opacity", "1");
+  await page.mouse.move(0, 0);
   const row = page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
   const below = await row.evaluate((r, l) => {
     const el = document.querySelector(l);
