@@ -1312,7 +1312,8 @@ export function Composer({
               <PromptInputSubmit
                 data-testid="composer-send"
                 disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
-                className="shrink-0 rounded-full bg-accent text-accent-foreground"
+                // Like a macOS send button: the accent when there is something to send, quiet otherwise.
+                className="shrink-0 rounded-full bg-tint-fill text-tint-foreground hover:bg-tint-fill/90 disabled:bg-accent disabled:text-accent-foreground"
               />
             )}
           </PromptInputFooter>

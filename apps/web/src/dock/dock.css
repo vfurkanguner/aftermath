@@ -4,15 +4,15 @@
   --dv-tabs-and-actions-container-background-color: var(--sidebar);
   --dv-tabs-and-actions-container-height: var(--tabs-strip-height);
   --dv-tabs-and-actions-container-font-size: 13px;
-  --dv-activegroup-visiblepanel-tab-background-color: var(--bg);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--control);
   --dv-activegroup-visiblepanel-tab-color: var(--text);
-  --dv-activegroup-hiddenpanel-tab-background-color: var(--sidebar);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
   --dv-activegroup-hiddenpanel-tab-color: var(--text-muted);
-  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg);
+  --dv-inactivegroup-visiblepanel-tab-background-color: color-mix(in srgb, var(--control) 60%, transparent);
   --dv-inactivegroup-visiblepanel-tab-color: var(--text-muted);
-  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--sidebar);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
   --dv-inactivegroup-hiddenpanel-tab-color: var(--text-muted);
-  --dv-tab-divider-color: var(--border);
+  --dv-tab-divider-color: transparent;
   --dv-separator-border: var(--border);
   --dv-active-sash-color: var(--text-muted);
   --dv-drag-over-background-color: color-mix(in srgb, var(--text) 6%, transparent);
@@ -48,4 +48,32 @@
 }
 .dockview-theme-aftermath .dv-tab:focus-visible::after {
   outline: none !important;
+}
+
+/*
+ * Tabs as macOS (Safari-style) pills: rounded tabs inset in the strip, the visible one raised on
+ * the control face with its hairline, the others flat until hovered. No dividers between them.
+ */
+.dockview-theme-aftermath .dv-tabs-and-actions-container {
+  padding-inline: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.dockview-theme-aftermath .dv-tabs-container:not(.dv-tabs-container-vertical) {
+  align-items: center;
+  gap: 2px;
+}
+.dockview-theme-aftermath .dv-tabs-container:not(.dv-tabs-container-vertical) > .dv-tab {
+  height: calc(var(--tabs-strip-height) - 10px);
+  border-radius: 7px;
+  /* The tab's own content (DockTab) carries the inset. */
+  padding: 0;
+}
+.dockview-theme-aftermath .dv-groupview.dv-active-group > .dv-tabs-and-actions-container .dv-tabs-container > .dv-tab.dv-active-tab {
+  box-shadow: var(--control-shadow);
+}
+.dockview-theme-aftermath .dv-tabs-container > .dv-tab.dv-inactive-tab:hover {
+  background-color: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.dockview-theme-aftermath .dv-tab:focus-visible {
+  outline-color: var(--tint);
 }

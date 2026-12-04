@@ -214,7 +214,7 @@ interface ParentProps {
 }
 
 /** The focus ring shared by tree rows: inset, so the list's clipping edge never cuts it. */
-const ROW_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset";
+const ROW_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset";
 
 function ThreadRow({
   thread,
@@ -263,7 +263,7 @@ function ThreadRow({
           else stop();
         }}
         className={cn(
-          "ml-3 h-9 w-[calc(100%-0.75rem)] rounded-md border bg-surface px-2 text-sm text-text outline-none",
+          "ml-3 h-8 w-[calc(100%-0.75rem)] rounded-[7px] border bg-surface px-2 text-[13px] text-text outline-none focus:border-ring",
           invalid ? "border-danger" : "border-border",
         )}
       />
@@ -299,12 +299,12 @@ function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        "flex h-9 w-full items-center gap-2 truncate rounded-md pr-8 pl-2 text-left text-sm text-text hover:bg-surface",
+        "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-8 pl-2 text-left text-[13px] text-text hover:bg-surface",
         ROW_FOCUS,
         // Room for the caret on the left and the count before the menu slot.
         parent !== undefined && "pr-14 pl-6",
-        active ? "bg-surface" : open && "bg-surface/50",
-        menuOpen && "bg-surface",
+        active ? "bg-selection hover:bg-selection" : open && "bg-surface/50",
+        menuOpen && !active && "bg-surface",
       )}
     >
       <RunLamp state={threadLampState(thread.status)} />
@@ -492,11 +492,11 @@ function ChildRow({
           openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
         }
         className={cn(
-          "flex h-8 w-full items-center gap-2 truncate rounded-md pl-2 text-left text-[13px] text-text-muted hover:bg-surface hover:text-text",
+          "flex h-7 w-full items-center gap-2 truncate rounded-[7px] pl-2 text-left text-[13px] text-text-muted hover:bg-surface hover:text-text",
           ROW_FOCUS,
           deletable ? "pr-8" : "pr-2",
-          active ? "bg-surface text-text" : open && "bg-surface/50",
-          menuOpen && "bg-surface text-text",
+          active ? "bg-selection text-text hover:bg-selection" : open && "bg-surface/50",
+          menuOpen && !active && "bg-surface text-text",
         )}
       >
         {/* A fixed slot: a waiting child draws no dot, and its title still lines up. */}
@@ -731,7 +731,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           data-testid="open-spotlight"
           onClick={() => openSpotlight()}
           variant="ghost"
-          className="h-9 justify-start gap-2 px-3 text-text"
+          className="h-8 justify-start gap-2 rounded-[7px] px-2.5 text-[13px] text-text"
         >
           <SearchIcon className="size-4" />
           Search
@@ -742,7 +742,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             data-testid="new-chat"
             onClick={() => newChat(false)}
             variant="ghost"
-            className="h-9 flex-1 justify-start gap-2 px-3 text-text"
+            className="h-8 flex-1 justify-start gap-2 rounded-[7px] px-2.5 text-[13px] text-text"
           >
             <SquarePenIcon className="size-4" />
             New chat
@@ -755,7 +755,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 variant="ghost"
                 size="icon"
                 aria-label="New chat options"
-                className="size-9 shrink-0 text-text-muted"
+                className="size-8 shrink-0 rounded-[7px] text-text-muted"
               >
                 <ChevronDownIcon className="size-4" />
               </Button>
@@ -778,7 +778,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               data-testid="open-usage"
               onClick={openUsage}
               variant="ghost"
-              className="h-9 justify-start gap-2 px-3 text-text"
+              className="h-8 justify-start gap-2 rounded-[7px] px-2.5 text-[13px] text-text"
             >
               <ChartColumnIcon className="size-4" />
               Usage
@@ -790,7 +790,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
 
       <div className="mt-6 flex min-h-0 flex-1 flex-col px-4">
         <div className="flex items-center justify-between">
-          <div className="text-xs font-medium text-text-muted">Projects</div>
+          <div className="text-[11px] font-semibold text-text-muted">Projects</div>
           <Button
             data-testid="add-project"
             variant="ghost"
@@ -832,7 +832,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               return (
                 <div key={project.id} data-testid="project-group" data-project-id={project.id} className="flex flex-col">
                   {/* The row folds its chats away; + starts a new chat in it, the board opens on hover. */}
-                  <div className="group/project relative flex items-center rounded-md hover:bg-surface">
+                  <div className="group/project relative flex items-center rounded-[7px] hover:bg-surface">
                     <button
                       type="button"
                       data-testid="project-row"
@@ -842,7 +842,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       aria-controls={listId}
                       title={project.path}
                       onClick={() => toggleCollapsed(project.id)}
-                      className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-md pr-16 pl-1 text-left text-sm font-medium text-text"
+                      className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[7px] pr-16 pl-1 text-left text-[13px] font-semibold text-text"
                     >
                       <ChevronRightIcon
                         aria-hidden="true"

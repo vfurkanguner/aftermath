@@ -27,6 +27,9 @@ const TURN_MS = 30_000;
 
 const THEMES = [
   { id: "graphite", label: "Graphite", bg: "rgb(13, 13, 13)" },
+  { id: "onyx", label: "Onyx", bg: "rgb(0, 0, 0)" },
+  { id: "charcoal", label: "Charcoal", bg: "rgb(30, 30, 30)" },
+  { id: "stone", label: "Stone", bg: "rgb(21, 20, 19)" },
   { id: "midnight", label: "Midnight", bg: "rgb(11, 14, 20)" },
   { id: "ember", label: "Ember", bg: "rgb(17, 14, 12)" },
   { id: "forest", label: "Forest", bg: "rgb(11, 16, 14)" },
@@ -119,7 +122,7 @@ test("appearance-themes", async () => {
   await expect(radios).toHaveCount(THEMES.length);
   await expect(section.getByTestId("theme-option-graphite")).toHaveAttribute("aria-checked", "true");
   const seen: Record<string, string> = {};
-  for (const theme of [...THEMES.slice(1), THEMES[0], THEMES[2]]) {
+  for (const theme of [...THEMES.slice(1), THEMES[0], THEMES.find((x) => x.id === "ember")!]) {
     await section.getByTestId(`theme-option-${theme.id}`).click();
     await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe(theme.id);
     await expect.poll(() => bodyBg(page), { timeout: UI_MS }).toBe(theme.bg);
@@ -149,8 +152,7 @@ test("appearance-themes", async () => {
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("sage");
   await page.keyboard.press("Home");
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
+  for (let i = 0; i < 5; i += 1) await page.keyboard.press("ArrowRight");
   await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("ember");
   await expect(section.getByTestId("theme-option-ember")).toBeFocused();
   // Ember was picked last: a relaunch on the same profile opens in it.

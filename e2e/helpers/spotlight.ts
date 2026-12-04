@@ -237,7 +237,8 @@ export const COMMAND_EFFECTS: ReadonlyArray<{ ids: readonly string[]; title: Reg
   { ids: ["add-project"], title: /add project/i, effect: addProjectEffect },
   { ids: ["toggle-sidebar"], title: /toggle sidebar/i, effect: SHORTCUT_EFFECTS["toggle-sidebar"]! },
   { ids: ["toggle-side-panel"], title: /toggle side panel/i, effect: SHORTCUT_EFFECTS["toggle-side-panel"]! },
-  ...(["graphite", "midnight", "ember", "forest"] as const).map((theme) => ({
+  // Every theme in `apps/web/src/settings/theme.ts` (Spotlight lists one command per theme).
+  ...(["graphite", "onyx", "charcoal", "stone", "midnight", "ember", "forest", "daylight", "mist", "sage"] as const).map((theme) => ({
     ids: [`theme-${theme}`],
     title: new RegExp(`^theme: ${theme}$`, "i"),
     effect: themeEffect(theme),

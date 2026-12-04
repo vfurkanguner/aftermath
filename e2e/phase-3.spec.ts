@@ -394,7 +394,7 @@ test("paste-image", async () => {
   await screenshot(page, "paste-image", "sent");
 });
 
-const THEME_IDS = ["graphite", "midnight", "ember", "forest", "daylight", "mist", "sage"] as const;
+const THEME_IDS = ["graphite", "onyx", "charcoal", "stone", "midnight", "ember", "forest", "daylight", "mist", "sage"] as const;
 const LIGHT_THEME_IDS: ReadonlySet<string> = new Set(["daylight", "mist", "sage"]);
 const setTheme = (page: Page, id: string): Promise<void> =>
   page.evaluate((themeId) => {

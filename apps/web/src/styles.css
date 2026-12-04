@@ -46,11 +46,21 @@
    */
   --tint: #0a84ff;
   --tint-foreground: #ffffff;
+  /* The accent behind white text (a default button, a highlighted menu item): above 4.5:1 with it. */
+  --tint-fill: #0071e3;
+  /* Danger behind white text (a highlighted destructive menu item): above 4.5:1 with it. */
+  --danger-fill: #c62828;
   /* macOS controls: a push button's face and hairline, and a switch's off track. */
   --control: var(--surface-2);
   --control-hover: var(--border);
   --control-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.06), 0 1px 1px rgb(0 0 0 / 0.3);
   --switch-off: color-mix(in srgb, var(--text) 18%, var(--surface));
+  /* macOS menus and popovers: a translucent, blurred material with a hairline and a soft lift. */
+  --menu-bg: color-mix(in srgb, var(--surface-2) 84%, transparent);
+  --menu-border: rgb(255 255 255 / 0.1);
+  --menu-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.6), 0 12px 32px rgb(0 0 0 / 0.45);
+  /* A selected sidebar row: the accent, quietly. */
+  --selection: color-mix(in srgb, var(--tint) 18%, transparent);
   /* Composer focus frame: border measured 3.7-4.0:1 on --bg across themes; do not mix below 55%. */
   --composer-focus-border: color-mix(in srgb, var(--text-muted) 60%, var(--border));
   --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
@@ -89,6 +99,51 @@
  * Themes (settings/theme.ts): each swaps the base tokens only; the shadcn mapping above follows
  * them. "graphite" is the default `:root` set. Every muted text stays above 4.5:1 on its --surface.
  */
+:root[data-theme="onyx"] {
+  --bg: #000000;
+  --link: #7cacf8;
+  --sidebar: #0a0a0a;
+  --surface: #121212;
+  --surface-2: #1c1c1c;
+  --border: #262626;
+  --text: #f2f2f2;
+  --text-muted: #9a9a9a;
+  --accent: #2c2c2c;
+  --accent-foreground: #f2f2f2;
+  --chart-bar: #8a8a8a;
+  --chart-bar-active: #f2f2f2;
+  --chart-grid: #262626;
+}
+:root[data-theme="charcoal"] {
+  --bg: #1e1e1e;
+  --sidebar: #232323;
+  --surface: #282828;
+  --surface-2: #323232;
+  --border: #3a3a3a;
+  --text: #ededed;
+  --text-muted: #a3a3a3;
+  --accent: #363636;
+  --accent-foreground: #ededed;
+  --chart-bar: #959595;
+  --chart-bar-active: #ededed;
+  --chart-grid: #3a3a3a;
+  --link: #8ab4f8;
+}
+:root[data-theme="stone"] {
+  --bg: #151413;
+  --sidebar: #1a1918;
+  --surface: #201f1d;
+  --surface-2: #2a2826;
+  --border: #34322f;
+  --text: #ecebe9;
+  --text-muted: #a29f9a;
+  --accent: #302e2b;
+  --accent-foreground: #ecebe9;
+  --chart-bar: #97938d;
+  --chart-bar-active: #ecebe9;
+  --chart-grid: #34322f;
+  --link: #8fb3e8;
+}
 :root[data-theme="midnight"] {
   --bg: #0b0e14;
   --sidebar: #0f131b;
@@ -153,6 +208,10 @@
   --control-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 0.5px 1.5px rgb(0 0 0 / 0.1);
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.16);
   --board-drag-shadow: rgb(0 0 0 / 0.16);
+  --menu-bg: color-mix(in srgb, var(--bg) 86%, transparent);
+  --menu-border: rgb(0 0 0 / 0.1);
+  --menu-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.06), 0 12px 32px rgb(0 0 0 / 0.14);
+  --selection: color-mix(in srgb, var(--tint) 10%, transparent);
   --composer-focus-glow: color-mix(in srgb, var(--tint) 14%, transparent);
   /* Light backgrounds need more of the muted text to keep the focus border above 3:1. */
   --composer-focus-border: color-mix(in srgb, var(--text-muted) 80%, var(--border));
@@ -188,6 +247,7 @@
   --chart-grid: #dfe4ec;
   --link: #2a56c9;
   --tint: #3a6df0;
+  --tint-fill: #2f5fdc;
   --switch-off: #dce1e9;
 }
 :root[data-theme="sage"] {
@@ -205,6 +265,7 @@
   --chart-grid: #dde6e0;
   --link: #1d6f46;
   --tint: #2e8b57;
+  --tint-fill: #267a4b;
   --switch-off: #d9e2dc;
 }
 
@@ -246,9 +307,11 @@
   --color-link: var(--link);
   --color-tint: var(--tint);
   --color-tint-foreground: var(--tint-foreground);
+  --color-tint-fill: var(--tint-fill);
   --color-control: var(--control);
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);
+  --color-selection: var(--selection);
   --shadow-control: var(--control-shadow);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -656,4 +719,93 @@
   border-radius: var(--radius-lg);
   padding: 12px;
   color-scheme: dark;
+}
+
+/*
+ * The macOS layer: menus, selects, hover cards, dialogs and tooltips keep their shadcn markup and
+ * take macOS proportions here (unlayered, so it wins over the utilities). Keyed on `data-slot`
+ * only; triggers are left to each surface.
+ */
+:is(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="hover-card-content"]
+  ) {
+  border-radius: 10px;
+  border: 0.5px solid var(--menu-border);
+  background-color: var(--menu-bg);
+  -webkit-backdrop-filter: blur(28px) saturate(1.8);
+  backdrop-filter: blur(28px) saturate(1.8);
+  box-shadow: var(--menu-shadow);
+}
+:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]) {
+  padding: 5px;
+}
+[data-slot="select-content"] [data-radix-select-viewport] {
+  padding: 5px;
+}
+:is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="select-item"]
+  ) {
+  border-radius: 6px;
+  font-size: 13px;
+}
+/* The highlighted item fills with the accent, as a macOS menu does (no inset focus ring). */
+:is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="select-item"]
+  )[data-highlighted] {
+  background-color: var(--tint-fill);
+  color: var(--tint-foreground);
+  box-shadow: none;
+}
+:is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="select-item"]
+  )[data-highlighted]
+  :is(svg, .text-text-muted, .text-muted-foreground) {
+  color: inherit;
+}
+[data-slot="dropdown-menu-item"][data-variant="destructive"][data-highlighted] {
+  background-color: var(--danger-fill);
+  color: #ffffff;
+}
+:is([data-slot="dropdown-menu-separator"], [data-slot="select-separator"]) {
+  margin: 4px 6px;
+}
+:is([data-slot="dropdown-menu-label"], [data-slot="select-label"]) {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/*
+ * Dialogs: a sheet with a large radius, a hairline and a deep, soft shadow over a lighter scrim.
+ * A frameless dialog (`border-0`: the media lightbox) stays frameless.
+ */
+[data-slot="dialog-content"]:not(.border-0) {
+  border-radius: 14px;
+  border: 0.5px solid var(--menu-border);
+  box-shadow: var(--menu-shadow);
+}
+[data-slot="dialog-overlay"] {
+  background-color: rgb(0 0 0 / 0.38);
+}
+
+/* Tooltips: small and quiet. */
+[data-slot="tooltip-content"] {
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
 }
