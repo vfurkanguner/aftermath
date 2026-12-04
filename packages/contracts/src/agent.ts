@@ -3,7 +3,7 @@ import type { Effect, Stream } from "effect";
 import type { AccountContext } from "./accounts.js";
 import { AGENT_BOARD_SERVER_NAME, REVIEW_SERVER_NAME, REVIEW_TOOL_NAME } from "./board.js";
 import { type AgentInfo, TURN_FAILURE_REASONS } from "./domain.js";
-import type { AgentEvent, QuestionAnswers } from "./events.js";
+import type { AgentEvent, QuestionAnswers, SubagentSignal } from "./events.js";
 import type { MediaKind, MediaMime } from "./media.js";
 import type { UsageSnapshot } from "./usage-totals.js";
 
@@ -146,6 +146,23 @@ export interface TurnContext {
   readonly systemPromptAppend?: string;
   /** Kanban agent pipeline: tools this turn may not use (a review run's write tools); absent: none. */
   readonly disallowedTools?: ReadonlyArray<string>;
+  /**
+   * A turn the agent started on its own (a background subagent's result arrived while no turn
+   * ran, `AgentAdapter.pendingTurn`): the adapter sends no message and streams that work instead.
+   * `input` is empty. Absent on every turn a message starts.
+   */
+  readonly unprompted?: boolean;
+}
+
+/** What an adapter reports between turns (`AgentAdapter.onBackground`). */
+export interface AgentBackgroundListener {
+  /** A subagent's state changed while no turn of `threadId` was streaming. */
+  readonly subagent: (threadId: string, signal: SubagentSignal) => void;
+  /**
+   * The agent of `threadId` started work of its own while no turn was streaming (a background
+   * subagent finished, and the agent answers it). The engine starts an unprompted turn for it.
+   */
+  readonly turn: (threadId: string) => void;
 }
 
 /**
@@ -217,4 +234,11 @@ export interface AgentAdapter {
   readonly interrupt: (threadId: string) => Effect.Effect<void>;
   /** How this agent runs on an account. */
   readonly accountRecipe: AccountRecipe;
+  /**
+   * Agents whose work outlives a turn (Claude's background subagents): the engine registers its
+   * listener once. Absent: the agent does nothing between turns.
+   */
+  readonly onBackground?: (listener: AgentBackgroundListener) => void;
+  /** True when the agent of `threadId` has work of its own waiting for an unprompted turn. */
+  readonly pendingTurn?: (threadId: string) => boolean;
 }

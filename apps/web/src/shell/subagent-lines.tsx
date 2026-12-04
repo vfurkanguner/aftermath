@@ -30,12 +30,20 @@ function useLines(runs: ReadonlyArray<SubagentRun>): Line[] {
 
   useEffect(() => {
     const listed = new Set(runs.map((r) => r.id));
-    for (const id of left.current) if (!listed.has(id)) left.current.delete(id);
+    // A run running again (a subagent resumed after its line left) is drawn again.
+    const running = new Set(runs.filter((r) => r.state === "running").map((r) => r.id));
+    for (const id of left.current) if (!listed.has(id) || running.has(id)) left.current.delete(id);
+    // A finished line about to leave stays when its run is running again.
+    for (const id of running) {
+      clearTimeout(timers.current.get(`${id}:linger`));
+      timers.current.delete(`${id}:linger`);
+    }
     setLines((prev) => {
       const next: Line[] = [];
       const kept = new Set<string>();
       for (const line of prev) {
         const live = runs.find((r) => r.id === line.run.id);
+        // A leaving line folds away even if its run runs again; it comes back once it has left.
         next.push(live === undefined ? { run: line.run, leaving: true } : { run: live, leaving: line.leaving });
         kept.add(line.run.id);
       }

@@ -24,12 +24,26 @@ const SUBAGENT_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task"]);
 /** A subagent's line in the sidebar is short: its description is cut to this many characters. */
 const SUBAGENT_DESCRIPTION_MAX = 80;
 
-const subagentDescription = (input: unknown): string => {
-  const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).description : undefined;
+const shortDescription = (raw: unknown): string => {
   const text = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
   if (text === "") return "Subagent";
   return text.length > SUBAGENT_DESCRIPTION_MAX ? `${text.slice(0, SUBAGENT_DESCRIPTION_MAX - 1)}…` : text;
 };
+const inputField = (input: unknown, field: string): unknown =>
+  typeof input === "object" && input !== null ? (input as Record<string, unknown>)[field] : undefined;
+const subagentDescription = (input: unknown): string => shortDescription(inputField(input, "description"));
+
+/**
+ * A subagent's line as the hub keeps it. `background`: it runs on its own (launched in the
+ * background, moved there or resumed), so its launch tool-result does not end it and it outlives
+ * the turn; only the agent's own end signal does.
+ */
+interface TrackedRun {
+  readonly run: SubagentRun;
+  readonly background: boolean;
+  /** The agent's task id, once a signal named it (a resume names the task, not the call). */
+  readonly taskId: string | undefined;
+}
 /**
  * Replay reads history this many rows per query and yields between pages. The SQLite client is
  * synchronous: a 500-turn thread (69k rows) read in one query held the server's one thread for
@@ -159,11 +173,15 @@ export class ThreadHub extends Context.Service<
     readonly status: (threadId: string) => ThreadStatus;
     /** Sets the in-memory status; a change is a workspace change. */
     readonly setStatus: (threadId: string, status: ThreadStatus) => Effect.Effect<void>;
-    /** The running turn's subagents (empty when none); cleared when the thread goes idle. */
+    /**
+     * The thread's subagents (empty when none): the running turn's, and background ones for as
+     * long as they run, across turns. Ended ones are dropped when the thread's status changes.
+     */
     readonly subagents: (threadId: string) => ReadonlyArray<SubagentRun>;
     /**
-     * Follows a stored adapter event: a top-level subagent call starts a run, its result ends it.
-     * A change is a workspace change; anything else is a no-op.
+     * Follows an adapter event: a top-level subagent call starts a run, its result ends it unless
+     * the subagent runs in the background; a `subagent` signal starts, backgrounds, resumes or
+     * ends one. A change is a workspace change; anything else is a no-op.
      */
     readonly noteSubagent: (threadId: string, event: AgentEvent) => Effect.Effect<void>;
     readonly workspaceChanged: Effect.Effect<void>;
@@ -181,7 +199,7 @@ export const threadHubLayer = Layer.effect(
     const sql = Context.get(db, SqlClient.SqlClient);
     const entries = new Map<string, ThreadEntry>();
     const statuses = new Map<string, ThreadStatus>();
-    const subagentRuns = new Map<string, SubagentRun[]>();
+    const subagentRuns = new Map<string, TrackedRun[]>();
     // Each subscriber keeps at most one pending change: changes coalesce.
     const workspace = yield* PubSub.sliding<void>(1);
     const appendTimes = makeTimingRing();
@@ -375,35 +393,75 @@ export const threadHubLayer = Layer.effect(
         if ((statuses.get(threadId) ?? IDLE) === status) return Effect.void;
         if (status === IDLE) {
           statuses.delete(threadId);
-          subagentRuns.delete(threadId);
           prune(threadId);
         } else {
           statuses.set(threadId, status);
         }
+        // A turn began or ended: the ended lines go, and so does a foreground one (it cannot
+        // outlive its turn). A background subagent still running stays until it ends.
+        const live = (subagentRuns.get(threadId) ?? []).filter((r) => r.background && r.run.state === "running");
+        if (live.length === 0) subagentRuns.delete(threadId);
+        else subagentRuns.set(threadId, live);
         return workspaceChanged;
       });
 
     const noteSubagent = (threadId: string, event: AgentEvent) =>
       Effect.suspend(() => {
+        const runs = subagentRuns.get(threadId) ?? [];
+        const changed = (next: TrackedRun[]) => {
+          subagentRuns.set(threadId, next);
+          return workspaceChanged;
+        };
         if (event.type === "tool-call") {
           // Only the turn's own calls: a subagent's own subagents stay inside its group in the chat.
           if (!SUBAGENT_TOOLS.has(event.name) || event.parentToolCallId !== undefined) return Effect.void;
-          const runs = subagentRuns.get(threadId) ?? [];
-          if (runs.some((r) => r.id === event.toolCallId)) return Effect.void;
-          subagentRuns.set(threadId, [
+          if (runs.some((r) => r.run.id === event.toolCallId)) return Effect.void;
+          return changed([
             ...runs,
-            { id: event.toolCallId, description: subagentDescription(event.input), state: "running" },
+            {
+              run: { id: event.toolCallId, description: subagentDescription(event.input), state: "running" },
+              background: inputField(event.input, "run_in_background") === true,
+              taskId: undefined,
+            },
           ]);
-          return workspaceChanged;
         }
         if (event.type === "tool-result") {
-          const runs = subagentRuns.get(threadId);
-          if (runs === undefined || !runs.some((r) => r.id === event.toolCallId && r.state === "running")) return Effect.void;
-          subagentRuns.set(
-            threadId,
-            runs.map((r) => (r.id === event.toolCallId ? { ...r, state: event.isError ? "failed" : "done" } : r)),
+          // A background subagent's result is its launch ("Async agent launched"): it goes on.
+          const found = runs.find((r) => r.run.id === event.toolCallId);
+          if (found === undefined || found.run.state !== "running" || found.background) return Effect.void;
+          return changed(
+            runs.map((r) =>
+              r === found ? { ...r, run: { ...r.run, state: event.isError ? "failed" : "done" } } : r,
+            ),
           );
-          return workspaceChanged;
+        }
+        if (event.type === "subagent") {
+          const found = runs.find((r) => r.run.id === event.toolCallId || (r.taskId !== undefined && r.taskId === event.taskId));
+          if (event.state !== "running") {
+            if (found === undefined || found.run.state !== "running") return Effect.void;
+            return changed(runs.map((r) => (r === found ? { ...r, run: { ...r.run, state: event.state }, taskId: event.taskId } : r)));
+          }
+          if (found === undefined) {
+            // Started (or resumed with SendMessage) without a call this hub saw.
+            return changed([
+              ...runs,
+              {
+                run: { id: event.toolCallId, description: shortDescription(event.description), state: "running" },
+                background: event.background,
+                taskId: event.taskId,
+              },
+            ]);
+          }
+          const background = found.background || event.background;
+          if (found.run.state === "running" && found.background === background && found.taskId === event.taskId) {
+            return Effect.void;
+          }
+          // Running again (a resume), moved to the background, or just named by its task.
+          return changed(
+            runs.map((r) =>
+              r === found ? { run: { ...r.run, state: "running" }, background, taskId: event.taskId } : r,
+            ),
+          );
         }
         return Effect.void;
       });
@@ -449,7 +507,7 @@ export const threadHubLayer = Layer.effect(
       subscribe,
       status: (threadId) => statuses.get(threadId) ?? IDLE,
       setStatus,
-      subagents: (threadId) => subagentRuns.get(threadId) ?? [],
+      subagents: (threadId) => (subagentRuns.get(threadId) ?? []).map((r) => r.run),
       noteSubagent,
       workspaceChanged,
       watchWorkspace,

@@ -213,10 +213,29 @@ export interface RateLimitSignal {
 }
 
 /**
+ * A subagent's lifecycle as the agent reports it (Claude's `task_started` / `task_updated` /
+ * `task_notification` for a top-level subagent). NOT an `EventBody`: the engine hands it to the
+ * sidebar's subagent runs and drops it from the thread. `background`: the subagent runs on its
+ * own (launched in the background, moved there, or resumed), so its launch tool-result does not
+ * end it; only a later signal with an ended `state` does.
+ */
+export interface SubagentSignal {
+  readonly type: "subagent";
+  /** The tool call that started it (its sidebar line's id); the task id when the agent gave none. */
+  readonly toolCallId: string;
+  /** The agent's own id for the task: the same across a resume. */
+  readonly taskId: string;
+  /** What it was asked, as the agent describes it; empty when the signal does not say. */
+  readonly description: string;
+  readonly state: "running" | "done" | "failed";
+  readonly background: boolean;
+}
+
+/**
  * The bodies an adapter may emit. Only the server emits `user-message`,
  * `turn-started`, `approval-*`, `notice` and `turn-interrupted`.
  */
-export type AgentEvent = RateLimitSignal | Extract<
+export type AgentEvent = RateLimitSignal | SubagentSignal | Extract<
   EventBody,
   {
     readonly type:

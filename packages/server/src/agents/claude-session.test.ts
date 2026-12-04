@@ -1,0 +1,364 @@
+import { randomUUID } from "node:crypto";
+import type { AgentEvent, SubagentSignal, TurnContext } from "@aftermath/contracts";
+import { makeClaudeAdapter, type ClaudeAdapterOptions } from "@aftermath/agent-claude";
+import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { Effect, Stream } from "effect";
+import { expect, test } from "vite-plus/test";
+
+/*
+ * The Claude adapter's long-lived session (one `claude` child per thread, streaming input), with
+ * the SDK's `query()` replaced by a scripted stand-in of the CLI: it reads the prompt stream and
+ * answers each message with frames in the SDK's own shapes, and can emit frames between turns
+ * (a background subagent's end, the agent's own answer to it), as the real CLI does.
+ */
+
+type QueryFn = NonNullable<ClaudeAdapterOptions["query"]>;
+
+const SID = "session-1";
+const THREAD = "thread-1";
+
+/** A pushable async stream of frames (the fake child's stdout). */
+const makeOut = () => {
+  const items: unknown[] = [];
+  let waiting: ((r: IteratorResult<unknown>) => void) | undefined;
+  let done = false;
+  return {
+    push(item: unknown) {
+      if (done) return;
+      if (waiting !== undefined) {
+        const w = waiting;
+        waiting = undefined;
+        w({ value: item, done: false });
+      } else items.push(item);
+    },
+    end() {
+      done = true;
+      const w = waiting;
+      waiting = undefined;
+      w?.({ value: undefined, done: true });
+    },
+    next(): Promise<IteratorResult<unknown>> {
+      const item = items.shift();
+      if (item !== undefined) return Promise.resolve({ value: item, done: false });
+      if (done) return Promise.resolve({ value: undefined, done: true });
+      return new Promise((resolve) => {
+        waiting = resolve;
+      });
+    },
+    get ended() {
+      return done;
+    },
+  };
+};
+
+interface FakeChild {
+  readonly prompts: SDKUserMessage[];
+  readonly emit: (frame: unknown) => void;
+  interrupts: number;
+  readonly closed: () => boolean;
+  /** The process exits: its stdout ends. */
+  readonly exit: () => void;
+  /** The uuid of the last prompt (the running turn's). */
+  readonly lastUuid: () => string;
+}
+
+/** The fake CLI: `onPrompt` answers each user message the adapter pushes. */
+const makeFakeCli = (onPrompt: (child: FakeChild, msg: SDKUserMessage, index: number) => void) => {
+  const children: FakeChild[] = [];
+  const query: QueryFn = ({ prompt, options }) => {
+    const out = makeOut();
+    const child: FakeChild = {
+      prompts: [],
+      emit: (frame) => out.push(frame),
+      interrupts: 0,
+      closed: () => out.ended,
+      exit: () => out.end(),
+      lastUuid: () => child.prompts.at(-1)?.uuid ?? "",
+    };
+    children.push(child);
+    options?.abortController?.signal.addEventListener("abort", () => out.end());
+    void (async () => {
+      for await (const msg of prompt as AsyncIterable<SDKUserMessage>) {
+        child.prompts.push(msg);
+        onPrompt(child, msg, child.prompts.length - 1);
+      }
+      // Stdin closed: the CLI exits.
+      out.end();
+    })();
+    const q = {
+      next: () => out.next(),
+      return: async () => {
+        out.end();
+        return { value: undefined, done: true };
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      // The CLI's interrupt ends the main agent's turn with an error result; background tasks go on.
+      interrupt: async () => {
+        child.interrupts += 1;
+        child.emit(errorResult([child.lastUuid()]));
+      },
+      close: () => out.end(),
+    };
+    return q as unknown as Query;
+  };
+  return { query, children };
+};
+
+const frameIds = () => ({ uuid: randomUUID(), session_id: SID });
+
+const assistant = (content: unknown[]) => ({
+  type: "assistant",
+  message: {
+    id: `msg_${randomUUID()}`,
+    type: "message",
+    role: "assistant",
+    model: "claude-sonnet-4-6",
+    content,
+    stop_reason: "end_turn",
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  },
+  parent_tool_use_id: null,
+  ...frameIds(),
+});
+const text = (t: string) => assistant([{ type: "text", text: t }]);
+const agentCall = (toolUseId: string, description: string) =>
+  assistant([{ type: "tool_use", id: toolUseId, name: "Agent", input: { description, prompt: "go", run_in_background: true } }]);
+const toolResult = (toolUseId: string, output: string) => ({
+  type: "user",
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, content: output }] },
+  parent_tool_use_id: null,
+  ...frameIds(),
+});
+const taskStarted = (taskId: string, toolUseId: string, description: string) => ({
+  type: "system",
+  subtype: "task_started",
+  task_id: taskId,
+  tool_use_id: toolUseId,
+  description,
+  task_type: "local_agent",
+  subagent_type: "general-purpose",
+  is_backgrounded: true,
+  ...frameIds(),
+});
+const taskNotification = (taskId: string, toolUseId: string, status: "completed" | "failed" | "stopped") => ({
+  type: "system",
+  subtype: "task_notification",
+  task_id: taskId,
+  tool_use_id: toolUseId,
+  status,
+  output_file: "",
+  summary: "",
+  ...frameIds(),
+});
+const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, service_tier: "standard" };
+let cost = 0;
+const modelUsage = () => {
+  cost += 0.01;
+  return {
+    sonnet: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: cost, contextWindow: 200000, maxOutputTokens: 64000 },
+  };
+};
+const result = (uuids: string[] | undefined, reply: string) => ({
+  type: "result",
+  subtype: "success",
+  duration_ms: 10,
+  duration_api_ms: 10,
+  is_error: false,
+  num_turns: 1,
+  result: reply,
+  stop_reason: "end_turn",
+  total_cost_usd: cost,
+  usage,
+  modelUsage: modelUsage(),
+  permission_denials: [],
+  ...(uuids === undefined ? {} : { user_message_uuid: uuids.at(-1), user_message_uuids: uuids }),
+  ...frameIds(),
+});
+const errorResult = (uuids: string[]) => ({
+  type: "result",
+  subtype: "error_during_execution",
+  duration_ms: 10,
+  duration_api_ms: 10,
+  is_error: true,
+  num_turns: 1,
+  stop_reason: null,
+  total_cost_usd: cost,
+  usage,
+  modelUsage: modelUsage(),
+  permission_denials: [],
+  errors: ["Interrupted"],
+  user_message_uuid: uuids.at(-1),
+  user_message_uuids: uuids,
+  ...frameIds(),
+});
+
+const ctxFor = (over: Partial<TurnContext> = {}): TurnContext => ({
+  threadId: THREAD,
+  turnId: randomUUID(),
+  cwd: "/tmp/project",
+  model: "default",
+  resumeSessionId: null,
+  usageBaseline: null,
+  input: { text: "hello", attachments: [] },
+  approve: () => Effect.succeed("allow" as const),
+  isOutsideCwd: () => false,
+  account: { id: "acc-1", kind: "claude", configDir: "/tmp/acc-1" } as TurnContext["account"],
+  sandbox: null,
+  agentEnv: {},
+  ...over,
+});
+
+const collect = (stream: Stream.Stream<AgentEvent, unknown>) =>
+  Effect.runPromise(Stream.runCollect(stream)).then((chunk) => [...chunk]);
+
+/** Lets the fake child's frames flow through the adapter's pump. */
+const flush = async () => {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+const types = (events: ReadonlyArray<AgentEvent>) => events.map((e) => e.type);
+const subagentsOf = (events: ReadonlyArray<AgentEvent>) =>
+  events.filter((e): e is SubagentSignal => e.type === "subagent").map((e) => [e.toolCallId, e.state, e.background]);
+
+const listen = (adapter: ReturnType<typeof makeClaudeAdapter>) => {
+  const seen = { subagents: [] as Array<[string, string, string, boolean]>, turns: [] as string[] };
+  adapter.onBackground?.({
+    subagent: (threadId, s) => seen.subagents.push([threadId, s.toolCallId, s.state, s.background]),
+    turn: (threadId) => seen.turns.push(threadId),
+  });
+  return seen;
+};
+
+test("turns reuse one child; a background subagent outlives its turn and its result opens an unprompted turn", async () => {
+  const cli = makeFakeCli((child, msg, index) => {
+    if (index === 0) {
+      child.emit(agentCall("tu1", "Review the diff"));
+      child.emit(taskStarted("task1", "tu1", "Review the diff"));
+      child.emit(toolResult("tu1", "Async agent launched"));
+      child.emit(text("Started a reviewer."));
+      child.emit(result([msg.uuid as string], "Started a reviewer."));
+    } else {
+      child.emit(text("You're welcome."));
+      child.emit(result([msg.uuid as string], "You're welcome."));
+    }
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const seen = listen(adapter);
+
+  const first = await collect(adapter.startTurn(ctxFor({ input: { text: "review it", attachments: [] } })));
+  expect(types(first)).toContain("tool-call");
+  expect(types(first)).toContain("tool-result");
+  expect(subagentsOf(first)).toEqual([["tu1", "running", true]]);
+  expect(first.at(-1)?.type).toBe("turn-completed");
+  // The turn ended; the child did not.
+  expect(cli.children).toHaveLength(1);
+  expect(cli.children[0]?.closed()).toBe(false);
+
+  // Between turns: the subagent ends, then the agent answers its notification on its own.
+  cli.children[0]?.emit(taskNotification("task1", "tu1", "completed"));
+  await flush();
+  expect(seen.subagents).toEqual([[THREAD, "tu1", "done", true]]);
+  expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+  cli.children[0]?.emit(text("The reviewer found nothing."));
+  cli.children[0]?.emit(result(undefined, "The reviewer found nothing."));
+  await flush();
+  expect(seen.turns).toEqual([THREAD]);
+  expect(adapter.pendingTurn?.(THREAD)).toBe(true);
+
+  const unprompted = await collect(
+    adapter.startTurn(ctxFor({ unprompted: true, resumeSessionId: SID, input: { text: "", attachments: [] } })),
+  );
+  expect(unprompted.filter((e) => e.type === "text-delta").map((e) => (e as { text: string }).text)).toEqual([
+    "The reviewer found nothing.",
+  ]);
+  expect(unprompted.at(-1)?.type).toBe("turn-completed");
+  expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+
+  // The next turn is pushed into the same child: no new spawn, no resume.
+  const second = await collect(adapter.startTurn(ctxFor({ resumeSessionId: SID, input: { text: "thanks", attachments: [] } })));
+  expect(second.at(-1)?.type).toBe("turn-completed");
+  expect(cli.children).toHaveLength(1);
+  expect(cli.children[0]?.prompts.map((p) => (p.message.content as Array<{ text?: string }>)[0]?.text)).toEqual([
+    "review it",
+    "thanks",
+  ]);
+  // A usage row per turn, each differenced within the one session.
+  expect(types(second).filter((t) => t === "usage")).toHaveLength(1);
+});
+
+test("a stop interrupts the turn, not the child: a running background subagent goes on and ends later", async () => {
+  const cli = makeFakeCli((child, msg, index) => {
+    if (index === 0) {
+      child.emit(agentCall("tu1", "Long review"));
+      child.emit(taskStarted("task1", "tu1", "Long review"));
+      child.emit(toolResult("tu1", "Async agent launched"));
+      child.emit(result([msg.uuid as string], "Launched."));
+    } else {
+      // The second turn works until it is stopped.
+      child.emit(text("Thinking hard"));
+    }
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const seen = listen(adapter);
+  await collect(adapter.startTurn(ctxFor()));
+
+  const second = collect(adapter.startTurn(ctxFor({ resumeSessionId: SID, input: { text: "and then?", attachments: [] } })));
+  await flush();
+  await Effect.runPromise(adapter.interrupt(THREAD));
+  const events = await second;
+  expect(events.at(-1)?.type).toBe("turn-failed");
+  expect(cli.children[0]?.interrupts).toBe(1);
+  // The child (and with it the subagent) is still there.
+  expect(cli.children).toHaveLength(1);
+  expect(cli.children[0]?.closed()).toBe(false);
+  expect(seen.subagents).toEqual([]);
+
+  cli.children[0]?.emit(taskNotification("task1", "tu1", "completed"));
+  await flush();
+  expect(seen.subagents).toEqual([[THREAD, "tu1", "done", true]]);
+});
+
+test("a turn whose options changed gets a new child; a subagent still running in the old one ends with it", async () => {
+  const cli = makeFakeCli((child, msg, index) => {
+    if (index === 0) {
+      child.emit(agentCall("tu1", "Review"));
+      child.emit(taskStarted("task1", "tu1", "Review"));
+      child.emit(toolResult("tu1", "Async agent launched"));
+    }
+    child.emit(result([msg.uuid as string], "ok"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const seen = listen(adapter);
+  await collect(adapter.startTurn(ctxFor()));
+  // The thread moved to another account: the child cannot carry on.
+  const moved = await collect(
+    adapter.startTurn(ctxFor({ resumeSessionId: SID, account: { id: "acc-2", kind: "claude", configDir: "/tmp/acc-2" } as TurnContext["account"] })),
+  );
+  expect(moved.at(-1)?.type).toBe("turn-completed");
+  expect(cli.children).toHaveLength(2);
+  expect(cli.children[0]?.closed()).toBe(true);
+  expect(seen.subagents).toEqual([[THREAD, "tu1", "failed", true]]);
+  // A turn that does not resume the open session (a fresh start) also gets a new child.
+  await collect(adapter.startTurn(ctxFor({ resumeSessionId: null, account: { id: "acc-2", kind: "claude", configDir: "/tmp/acc-2" } as TurnContext["account"] })));
+  expect(cli.children).toHaveLength(3);
+});
+
+test("a child that exits mid-turn ends the turn without a result; the next turn starts a new one", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    if (cli.children.length === 1) {
+      child.emit(text("partial"));
+      child.exit();
+      return;
+    }
+    child.emit(result([msg.uuid as string], "ok"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const first = await collect(adapter.startTurn(ctxFor()));
+  expect(first.some((e) => e.type === "turn-completed" || e.type === "turn-failed")).toBe(false);
+  const next = await collect(adapter.startTurn(ctxFor({ resumeSessionId: SID })));
+  expect(next.at(-1)?.type).toBe("turn-completed");
+  expect(cli.children).toHaveLength(2);
+});
