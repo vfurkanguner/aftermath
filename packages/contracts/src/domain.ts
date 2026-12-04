@@ -192,6 +192,14 @@ export const Thread = Schema.Struct({
       title: Schema.String,
       column: Schema.String,
       attention: Schema.NullOr(Schema.String),
+      /**
+       * The board's own `BoardCard.badge`, `queuePosition` and `liveKind` for this card, filled in
+       * by the board service on the workspace stream (the sidebar row says what the board card
+       * says). Absent where nothing filled them in (a single thread's view, an older host).
+       */
+      badge: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      queuePosition: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      liveKind: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ),
 });

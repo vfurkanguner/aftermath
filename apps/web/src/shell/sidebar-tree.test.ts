@@ -2,11 +2,10 @@ import type { Thread } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import {
   buildSidebarTree,
-  CHILD_LAMP,
-  CHILD_STATUS_LABEL,
   childDeletable,
-  childStatus,
+  childState,
   childSummary,
+  collapsedLampOf,
   defaultExpanded,
   treeKeyAction,
   type VisibleItem,
@@ -27,29 +26,116 @@ const card = (column: string, attention: string | null = null) => ({
   card: { id: "c", title: "T", column, attention },
 });
 
-describe("childStatus", () => {
-  const rows: ReadonlyArray<[string, Thread, string]> = [
-    ["awaiting-approval", t("a", { status: "awaiting-approval" }), "needs-approval"],
-    ["approval beats test", t("a", { status: "awaiting-approval", ...card("test") }), "needs-approval"],
-    ["running", t("a", { status: "running" }), "running"],
-    ["running beats failed", t("a", { status: "running", ...card("review", "failed") }), "running"],
-    ["failed", t("a", card("in_progress", "failed")), "failed"],
-    ["tests-failed", t("a", card("in_progress", "tests-failed")), "failed"],
-    ["test-error", t("a", card("test", "test-error")), "failed"],
-    ["review-error", t("a", card("review", "review-error")), "failed"],
-    ["review", t("a", card("review")), "in-review"],
-    ["test", t("a", card("test")), "testing"],
-    ["interrupted", t("a", card("in_progress", "interrupted")), "waiting"],
-    ["rounds-exhausted", t("a", card("review", "rounds-exhausted")), "in-review"],
-    ["idle no card", t("a"), "waiting"],
+/** A card chat as the server sends it: the board's badge, queue position and live kind on `card`. */
+const boardCard = (
+  column: string,
+  badge: string | null,
+  over: { queuePosition?: number | null; liveKind?: string | null; attention?: string | null } = {},
+) => ({
+  card: {
+    id: "c",
+    title: "T",
+    column,
+    attention: over.attention ?? null,
+    badge,
+    queuePosition: over.queuePosition ?? null,
+    liveKind: over.liveKind ?? null,
+  },
+});
+
+describe("childState: the row says what the board card says", () => {
+  // [case, thread, data-child-status, lamp, status word, danger tone, tooltip]
+  const rows: ReadonlyArray<[string, Thread, string, string, string, boolean, string]> = [
+    ["reviewing", t("a", boardCard("review", "reviewing")), "reviewing", "running", "Reviewing", false, "Code Review · Reviewing"],
+    [
+      "review starting",
+      t("a", boardCard("review", "starting", { liveKind: "review" })),
+      "starting",
+      "queued",
+      "Reviewing…",
+      false,
+      "Code Review · Reviewing…",
+    ],
+    ["testing", t("a", boardCard("test", "starting", { liveKind: "test" })), "starting", "queued", "Testing…", false, "Test (e2e) · Testing…"],
+    ["running", t("a", { status: "running", ...boardCard("in_progress", "running") }), "running", "running", "Running", false, "In progress · Running"],
+    ["starting", t("a", boardCard("in_progress", "starting", { liveKind: "first" })), "starting", "queued", "Starting…", false, "In progress · Starting…"],
+    [
+      "test error",
+      t("a", boardCard("test", "test-error", { attention: "test-error" })),
+      "test-error",
+      "failed",
+      "Test error",
+      true,
+      "Test (e2e) · Test error. Run tests again on the board",
+    ],
+    [
+      "tests failed",
+      t("a", boardCard("in_progress", "tests-failed")),
+      "tests-failed",
+      "failed",
+      "Tests failed",
+      true,
+      "In progress · Tests failed. Resume on the board",
+    ],
+    ["queued #2", t("a", boardCard("in_progress", "queued", { queuePosition: 2 })), "queued", "queued", "Queued #2", false, "In progress · Queued #2"],
+    [
+      "needs approval",
+      t("a", { status: "awaiting-approval", ...boardCard("in_progress", "needs-approval") }),
+      "needs-approval",
+      "needs-you",
+      "Needs approval",
+      false,
+      "In progress · Needs approval",
+    ],
+    [
+      "interrupted",
+      t("a", boardCard("in_progress", "interrupted")),
+      "interrupted",
+      "needs-you",
+      "Interrupted",
+      false,
+      "In progress · Interrupted. Resume on the board",
+    ],
+    [
+      "rounds used up",
+      t("a", boardCard("review", "rounds-exhausted")),
+      "rounds-exhausted",
+      "needs-you",
+      "Rounds used up",
+      false,
+      "Code Review · Rounds used up",
+    ],
+    ["review error", t("a", boardCard("review", "review-error")), "review-error", "failed", "Review error", true, "Code Review · Review error"],
+    ["to do", t("a", boardCard("todo", null)), "todo", "idle", "To do", false, "To do"],
+    ["backlog", t("a", boardCard("backlog", null)), "backlog", "idle", "Backlog", false, "Backlog"],
+    ["done", t("a", boardCard("done", null)), "done", "idle", "Done", false, "Done"],
+    ["review, nothing live", t("a", boardCard("review", null)), "review", "idle", "Code Review", false, "Code Review"],
+    ["test, nothing live", t("a", boardCard("test", null)), "test", "idle", "Test (e2e)", false, "Test (e2e). Run tests again on the board"],
+    // An older host sends no badge: the thread's status, then the stored attention.
+    ["old host: running", t("a", { status: "running", ...card("review", "failed") }), "running", "running", "Running", false, "Code Review · Running"],
+    ["old host: approval", t("a", { status: "awaiting-approval", ...card("test") }), "needs-approval", "needs-you", "Needs approval", false, "Test (e2e) · Needs approval"],
+    ["old host: attention", t("a", card("test", "test-error")), "test-error", "failed", "Test error", true, "Test (e2e) · Test error. Run tests again on the board"],
+    ["old host: quiet", t("a", card("review")), "review", "idle", "Code Review", false, "Code Review"],
+    ["no card", t("a"), "idle", "idle", "", false, ""],
   ];
-  test.each(rows)("%s", (_n, thread, want) => {
-    expect(childStatus(thread)).toBe(want);
+  test.each(rows)("%s", (_n, thread, key, lamp, text, failed, tooltip) => {
+    const state = childState(thread);
+    expect(state.key).toBe(key);
+    expect(state.lamp).toBe(lamp);
+    expect(state.text).toBe(text);
+    expect(state.failed).toBe(failed);
+    expect(state.tooltip).toBe(tooltip);
   });
-  test("lamps and labels", () => {
-    expect(CHILD_LAMP["needs-approval"]).toBe("needs-you");
-    expect(CHILD_LAMP["in-review"]).toBe("queued");
-    expect(CHILD_STATUS_LABEL.waiting).toBe("Waiting");
+  test("the server's null badge wins over the thread's status", () => {
+    // The server already folded the thread's status into the badge.
+    expect(childState(t("a", { status: "running", ...boardCard("todo", null) })).badge).toBeNull();
+  });
+  test("an unknown badge from a newer host is none", () => {
+    expect(childState(t("a", boardCard("todo", "something-new"))).key).toBe("todo");
+  });
+  test("Done draws a check, not a lamp", () => {
+    expect(childState(t("a", boardCard("done", null))).done).toBe(true);
+    expect(childState(t("a", boardCard("todo", null))).done).toBe(false);
   });
 });
 
@@ -115,10 +201,12 @@ describe("buildSidebarTree", () => {
 });
 
 describe("defaultExpanded", () => {
-  test("only a running or approving child opens it", () => {
+  test("only a running, reviewing or approving child opens it", () => {
     expect(defaultExpanded([t("w")])).toBe(false);
     expect(defaultExpanded([t("w"), t("r", { status: "running" })])).toBe(true);
     expect(defaultExpanded([t("n", { status: "awaiting-approval" })])).toBe(true);
+    expect(defaultExpanded([t("v", boardCard("review", "reviewing"))])).toBe(true);
+    expect(defaultExpanded([t("e", boardCard("test", "test-error"))])).toBe(false);
   });
 });
 
@@ -150,10 +238,31 @@ describe("treeKeyAction", () => {
 });
 
 describe("childSummary", () => {
-  test("counts the chats, running ones and ones needing you", () => {
-    expect(childSummary(["waiting"])).toBe("1 card chat");
-    expect(childSummary(["running", "testing", "waiting"])).toBe("3 card chats, 2 running");
-    expect(childSummary(["needs-approval", "running"])).toBe("2 card chats, 1 running, 1 needs you");
-    expect(childSummary(["needs-approval", "needs-approval"])).toBe("2 card chats, 2 need you");
+  const states = (...threads: Thread[]) => threads.map(childState);
+  test("counts the chats, then each state in the rows' words", () => {
+    expect(childSummary(states(t("a", boardCard("todo", null))))).toBe("1 card chat");
+    expect(childSummary(states(t("a", boardCard("review", "reviewing")), t("b", boardCard("test", "test-error"))))).toBe(
+      "2 card chats · 1 test error · 1 reviewing",
+    );
+    expect(
+      childSummary(
+        states(
+          t("a", boardCard("in_progress", "queued", { queuePosition: 1 })),
+          t("b", boardCard("in_progress", "queued", { queuePosition: 2 })),
+          t("c", { status: "awaiting-approval", ...boardCard("in_progress", "needs-approval") }),
+          t("d", boardCard("review", "starting", { liveKind: "review" })),
+          t("e", boardCard("todo", null)),
+        ),
+      ),
+    ).toBe("5 card chats · 1 needs approval · 2 queued · 1 reviewing");
+  });
+  test("a collapsed parent's lamp: needs you, then failed, then running", () => {
+    const reviewing = t("a", boardCard("review", "reviewing"));
+    const testError = t("b", boardCard("test", "test-error"));
+    const approval = t("c", boardCard("in_progress", "needs-approval"));
+    expect(collapsedLampOf(states(reviewing))).toBe("running");
+    expect(collapsedLampOf(states(reviewing, testError))).toBe("failed");
+    expect(collapsedLampOf(states(reviewing, testError, approval))).toBe("needs-you");
+    expect(collapsedLampOf(states(t("d", boardCard("todo", null))))).toBeNull();
   });
 });

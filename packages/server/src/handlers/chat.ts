@@ -7,6 +7,7 @@ import { attributed } from "../remote/attribution.js";
 import { ChatService } from "../chat/chat-service.js";
 import { LOCAL_QUEUE_CALLER, type QueueCaller } from "../chat/message-queue.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
+import { BoardService } from "../kanban/board-service.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
 
 /** Fixed text: the raw error (SQL, paths, payloads) never reaches the client or the log. */
@@ -48,6 +49,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
   Effect.gen(function* () {
     const chat = yield* ChatService;
     const worktreeChats = yield* WorktreeChatService;
+    const board = yield* BoardService;
     // Attribution (remote-access Task 11): a paired account's change to a thread's settings gets a
     // `remote_activity` line (the thread as it is after the change).
     const remote = attributed(yield* Effect.context<SqlClient.SqlClient>());
@@ -60,7 +62,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         RemoteActivity.addAfter({ projectId: thread.projectId, threadId: thread.id, subject: thread.title, line: line(thread), actor });
     return {
       GetAgents: () => Effect.sync(() => chat.getAgents()),
-      WatchWorkspace: () => chat.watchWorkspace().pipe(dbBoundaryStream("WatchWorkspace")),
+      // Card chats carry their board badge, so the sidebar row says what the board card says.
+      WatchWorkspace: () => board.withCardStates(chat.watchWorkspace()).pipe(dbBoundaryStream("WatchWorkspace")),
       // A remote Mac picks the path with `ListHostDirectory` (absolute, on this Mac); a relative
       // one would resolve against this server's working directory, so it is refused.
       AddProject: ({ path }) =>

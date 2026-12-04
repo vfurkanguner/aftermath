@@ -1,4 +1,14 @@
-import type { Thread } from "@aftermath/contracts";
+import { BOARD_COLUMN_LABELS, type BoardCard, type Thread } from "@aftermath/contracts";
+import {
+  BADGE_LAMP,
+  type Badge,
+  badgeText,
+  failedTone,
+  RESUME,
+  RUN_TESTS_AGAIN,
+  resumable,
+  toBadge,
+} from "@/board/badge-view";
 import type { RunLampState } from "@/components/run-lamp";
 
 /*
@@ -6,51 +16,73 @@ import type { RunLampState } from "@/components/run-lamp";
  * and the WAI-ARIA tree keyboard rules. Pure logic; `sidebar.tsx` renders it.
  */
 
-export type ChildStatus =
-  | "running"
-  | "needs-approval"
-  | "in-review"
-  | "testing"
-  | "waiting"
-  | "failed";
+/**
+ * What a card chat's row shows: the board card's own badge, lamp and words (`badge-view.ts`), or
+ * with no badge the card's column, quietly. Read from the board's state the server puts on
+ * `Thread.card` (`badge`, `queuePosition`, `liveKind`); an older host without it falls back to
+ * the thread's own status and the card's stored attention.
+ */
+export interface ChildState {
+  /** `data-child-status`: the badge, else the column (`todo`, `done`…). */
+  readonly key: string;
+  readonly badge: Badge | null;
+  /** `idle` draws no lamp (a quiet column), Done draws a check instead. */
+  readonly lamp: RunLampState;
+  readonly done: boolean;
+  /** The short status word on the right of the row. */
+  readonly text: string;
+  /** Set in the danger tone, like the board's failed badges. */
+  readonly failed: boolean;
+  /** "Test (e2e) · Test error", with the board's action when it offers one. */
+  readonly tooltip: string;
+}
 
-const FAILED_ATTENTIONS: ReadonlyArray<string> = [
-  "failed",
-  "tests-failed",
-  "test-error",
-  "review-error",
-];
+const columnLabel = (column: string): string =>
+  (BOARD_COLUMN_LABELS as Readonly<Record<string, string>>)[column] ?? column;
 
-/** A child's status, first match wins; `interrupted` and the rest wait for the owner. */
-export const childStatus = (thread: Thread): ChildStatus => {
+/** The board's badge for a card chat (see `ChildState`). */
+const badgeOfChild = (thread: Thread): Badge | null => {
+  const card = thread.card;
+  if (card?.badge !== undefined) return toBadge(card.badge);
   if (thread.status === "awaiting-approval") return "needs-approval";
   if (thread.status === "running") return "running";
-  const card = thread.card;
-  if (card !== undefined) {
-    if (card.attention !== null && FAILED_ATTENTIONS.includes(card.attention)) return "failed";
-    if (card.column === "review") return "in-review";
-    if (card.column === "test") return "testing";
+  return toBadge(card?.attention);
+};
+
+export const childState = (thread: Thread): ChildState => {
+  const column = thread.card?.column ?? "";
+  const badge = badgeOfChild(thread);
+  const label = columnLabel(column);
+  const action = resumable(column, badge) ? `${column === "test" ? RUN_TESTS_AGAIN : RESUME} on the board` : null;
+  const withAction = (status: string): string => (action === null ? status : `${status}. ${action}`);
+  if (badge === null) {
+    const done = column === "done";
+    return {
+      key: column === "" ? "idle" : column,
+      badge,
+      lamp: "idle",
+      done,
+      text: label,
+      failed: false,
+      tooltip: withAction(label),
+    };
   }
-  return "waiting";
-};
+  const text = badgeText({
+    badge,
+    queuePosition: thread.card?.queuePosition ?? null,
+    liveKind: (thread.card?.liveKind ?? null) as BoardCard["liveKind"],
+    testing: column === "test",
+  });
 
-/** The board badge's lamp for each status. */
-export const CHILD_LAMP: Readonly<Record<ChildStatus, RunLampState>> = {
-  running: "running",
-  "needs-approval": "needs-you",
-  "in-review": "queued",
-  testing: "running",
-  waiting: "idle",
-  failed: "failed",
-};
-
-export const CHILD_STATUS_LABEL: Readonly<Record<ChildStatus, string>> = {
-  running: "Running",
-  "needs-approval": "Needs approval",
-  "in-review": "In review",
-  testing: "Testing",
-  waiting: "Waiting",
-  failed: "Failed",
+  return {
+    key: badge,
+    badge,
+    lamp: BADGE_LAMP[badge],
+    done: false,
+    text,
+    failed: failedTone(badge),
+    tooltip: withAction(column === "" ? text : `${label} · ${text}`),
+  };
 };
 
 const ACTIVE_COLUMNS: ReadonlyArray<string> = ["in_progress", "review", "test"];
@@ -92,11 +124,11 @@ export const buildSidebarTree = (threads: ReadonlyArray<Thread>): ReadonlyArray<
     }));
 };
 
-/** Open by default while a child is running or waiting for approval. */
+/** Open by default while a child is running (a review, a test) or waits for approval. */
 export const defaultExpanded = (children: ReadonlyArray<Thread>): boolean =>
   children.some((c) => {
-    const s = childStatus(c);
-    return s === "running" || s === "needs-approval";
+    const { lamp, badge } = childState(c);
+    return lamp === "running" || badge === "needs-approval";
   });
 
 export interface VisibleItem {
@@ -147,12 +179,37 @@ export const treeKeyAction = (
   }
 };
 
-/** "2 card chats, 1 running, 1 needs you": what a collapsed parent's count and lamp show. */
-export function childSummary(statuses: readonly ChildStatus[]): string {
-  const running = statuses.filter((s) => CHILD_LAMP[s] === "running").length;
-  const waiting = statuses.filter((s) => s === "needs-approval").length;
-  const parts = [`${statuses.length} card ${statuses.length === 1 ? "chat" : "chats"}`];
-  if (running > 0) parts.push(`${running} running`);
-  if (waiting > 0) parts.push(`${waiting} ${waiting === 1 ? "needs" : "need"} you`);
-  return parts.join(", ");
+/** The summary's word for a state: the row's words in lower case, without the "…" or the "#n". */
+const summaryWord = (state: ChildState): string =>
+  state.badge === "queued" ? "queued" : state.text.replace(/…$/, "").toLowerCase();
+
+/** Failed first, then what needs the owner, then what runs, then what waits. */
+const LAMP_ORDER: ReadonlyArray<RunLampState> = ["failed", "needs-you", "running", "queued"];
+
+/**
+ * "2 card chats · 1 reviewing · 1 test error": what a collapsed parent says (its `aria` text and
+ * tooltip), in the rows' own words. Children with no badge only count.
+ */
+export function childSummary(states: ReadonlyArray<ChildState>): string {
+  const counts = new Map<string, { n: number; rank: number }>();
+  states.forEach((state, i) => {
+    if (state.badge === null) return;
+    const word = summaryWord(state);
+    const seen = counts.get(word);
+    if (seen !== undefined) seen.n += 1;
+    else counts.set(word, { n: 1, rank: LAMP_ORDER.indexOf(state.lamp) * 1000 + i });
+  });
+  const parts = [`${states.length} card ${states.length === 1 ? "chat" : "chats"}`];
+  for (const [word, { n }] of [...counts].sort((x, y) => x[1].rank - y[1].rank)) parts.push(`${n} ${word}`);
+  return parts.join(" · ");
 }
+
+/** A collapsed parent's lamp: what needs the owner first, then a failure, then a run. */
+export const collapsedLampOf = (states: ReadonlyArray<ChildState>): RunLampState | null =>
+  states.some((s) => s.lamp === "needs-you")
+    ? "needs-you"
+    : states.some((s) => s.lamp === "failed")
+      ? "failed"
+      : states.some((s) => s.lamp === "running")
+        ? "running"
+        : null;
