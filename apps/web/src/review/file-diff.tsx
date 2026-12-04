@@ -3,6 +3,7 @@ import { type FileDiffMetadata, getSingularPatch } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import { memo, useMemo } from "react";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { useThemeScheme } from "@/settings/theme";
 import { installConsoleGuard } from "./console-guard";
 
 installConsoleGuard();
@@ -10,11 +11,14 @@ installConsoleGuard();
 export type DiffStyle = "split" | "unified";
 
 export const PIERRE_THEME = "pierre-dark";
+/** The diff colours for a light theme (`useThemeScheme`). */
+export const PIERRE_LIGHT_THEME = "pierre-light";
 
 /** The terminal's monospace stack (phase 5 terminal panels), so code reads the same in both. */
 const MONO_STACK = 'ui-monospace, "SF Mono", Menlo, monospace';
 /** The terminal's background. */
-const DIFF_BG = "#0d0d0d";
+/** The theme's own background (the tokens reach the shadow root through inheritance). */
+const DIFF_BG = "var(--bg, #0d0d0d)";
 
 /** Lands in `@pierre/diffs`' last cascade layer: only the background and the font. */
 const UNSAFE_CSS = `:host {
@@ -131,12 +135,13 @@ function Unrenderable() {
 /** The rendered diff of a parsed patch. */
 function ParsedDiff({ patch, diffStyle }: { patch: string; diffStyle: DiffStyle }) {
   const parsed = useMemo(() => parseSingle(patch), [patch]);
-  // The options object is compared by reference on every render: keep it stable per style.
+  const scheme = useThemeScheme();
+  // The options object is compared by reference on every render: keep it stable per style and scheme.
   const options = useMemo(
     () => ({
       diffStyle,
-      themeType: "dark" as const,
-      theme: PIERRE_THEME,
+      themeType: scheme,
+      theme: scheme === "light" ? PIERRE_LIGHT_THEME : PIERRE_THEME,
       preferredHighlighter: "shiki-js" as const,
       unsafeCSS: UNSAFE_CSS,
       // The review row already names the file.
@@ -145,7 +150,7 @@ function ParsedDiff({ patch, diffStyle }: { patch: string; diffStyle: DiffStyle 
       // after every render (G18), so the keyboard can scroll them. Sideways scrolling is kept.
       onPostRender: markDiffScrollers,
     }),
-    [diffStyle],
+    [diffStyle, scheme],
   );
   if (parsed === null) return <Unrenderable />;
   return <FileDiff fileDiff={parsed} options={options} disableWorkerPool />;

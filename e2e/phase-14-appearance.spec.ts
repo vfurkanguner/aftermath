@@ -30,6 +30,9 @@ const THEMES = [
   { id: "midnight", label: "Midnight", bg: "rgb(11, 14, 20)" },
   { id: "ember", label: "Ember", bg: "rgb(17, 14, 12)" },
   { id: "forest", label: "Forest", bg: "rgb(11, 16, 14)" },
+  { id: "daylight", label: "Daylight", bg: "rgb(255, 255, 255)" },
+  { id: "mist", label: "Mist", bg: "rgb(248, 249, 251)" },
+  { id: "sage", label: "Sage", bg: "rgb(248, 250, 248)" },
 ] as const;
 
 const MODEL_LABELS = [
@@ -133,12 +136,21 @@ test("appearance-themes", async () => {
   await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("forest");
   await expect(section.getByTestId("theme-option-forest")).toBeFocused();
   await page.keyboard.press("ArrowRight");
-  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("graphite");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("daylight");
+  // A light theme sets the light scheme (color-scheme, `dark:`, code and diff colours).
+  expect(await page.evaluate(() => document.documentElement.dataset.scheme)).toBe("light");
   await page.keyboard.press("Home");
   await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("graphite");
+  expect(await page.evaluate(() => document.documentElement.dataset.scheme)).toBe("dark");
   await page.keyboard.press("End");
-  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("forest");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("sage");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("graphite");
   await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("sage");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
   await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("ember");
   await expect(section.getByTestId("theme-option-ember")).toBeFocused();
   // Ember was picked last: a relaunch on the same profile opens in it.

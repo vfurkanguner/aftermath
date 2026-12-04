@@ -55,7 +55,8 @@ const lineNumberTransformer: ShikiTransformer = {
   },
 };
 
-const THEME = "github-dark";
+/** Both colour sets: light themes read the default colours, dark ones `--shiki-dark` (styles.css `.shiki-dual`). */
+const THEMES = { light: "github-light", dark: "github-dark" } as const;
 const FALLBACK_LANGUAGE = "text";
 
 // The JavaScript regex engine, not the default Oniguruma WASM one: the CSP
@@ -63,7 +64,7 @@ const FALLBACK_LANGUAGE = "text";
 let highlighter: Promise<Highlighter> | null = null;
 const getHighlighter = (): Promise<Highlighter> => {
   highlighter ??= createHighlighter({
-    themes: [THEME],
+    themes: [THEMES.light, THEMES.dark],
     langs: [],
     engine: createJavaScriptRegexEngine(),
   });
@@ -95,7 +96,7 @@ export async function highlightCode(
       lang = FALLBACK_LANGUAGE;
     }
   }
-  return instance.codeToHtml(code, { lang, theme: THEME, transformers });
+  return instance.codeToHtml(code, { lang, themes: THEMES, transformers });
 }
 
 export const CodeBlock = ({
@@ -134,7 +135,7 @@ export const CodeBlock = ({
       >
         <div className="relative">
           <div
-            className="overflow-auto [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
+            className="shiki-dual overflow-auto [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
             // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
             dangerouslySetInnerHTML={{ __html: html }}
           />

@@ -13,6 +13,7 @@ import {
   OPEN_AUTH_URL_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
+  WINDOW_BACKGROUND_CHANNEL,
   type RendererConfig,
   SET_GOOGLE_CLIENT_CHANNEL,
   WINDOW_SHOWN_CHANNEL,
@@ -56,6 +57,8 @@ ipcRenderer.on(WINDOW_SHOWN_CHANNEL, (_event: unknown, shown: unknown) => {
 // A separate global so `window.aftermath` keeps exactly `serverUrl` and `token`.
 contextBridge.exposeInMainWorld("aftermathShell", {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(PICK_FOLDER_CHANNEL),
+  /** The theme's background, so the window (and the next one) opens in it. */
+  setWindowBackground: (color: string): void => ipcRenderer.send(WINDOW_BACKGROUND_CHANNEL, color),
   /** Settings → Sign-in: the main keeps the client in the Keychain; the renderer never reads it back. */
   setGoogleClient: (v: { clientId: string; clientSecret: string } | null): Promise<void> =>
     ipcRenderer.invoke(SET_GOOGLE_CLIENT_CHANNEL, v),

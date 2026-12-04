@@ -30,7 +30,7 @@ export function AppearanceSection() {
   };
   return (
     <section data-testid="settings-appearance" aria-label="Appearance" className="flex flex-col gap-3">
-      <h3 className="text-[13px] font-medium text-text">Appearance</h3>
+      <h3 className="text-[13px] font-semibold text-text">Appearance</h3>
       <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {THEMES.map((t) => {
           const checked = t.id === theme;
@@ -46,7 +46,7 @@ export function AppearanceSection() {
               onClick={() => setTheme(t.id)}
               className={cn(
                 "flex flex-col gap-2 rounded-xl border bg-surface p-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-                checked ? "border-text" : "border-border hover:border-text-muted",
+                checked ? "border-tint ring-1 ring-tint" : "border-border hover:border-text-muted",
               )}
             >
               <span
@@ -57,7 +57,9 @@ export function AppearanceSection() {
                 <span className="m-2 flex-1 rounded-md" style={{ background: t.swatch[1] }} />
                 <span className="absolute bottom-2 left-4 h-1.5 w-8 rounded-full" style={{ background: t.swatch[2] }} />
                 {checked ? (
-                  <CheckIcon className="absolute top-1.5 right-1.5 size-3.5" style={{ color: t.swatch[2] }} />
+                  <span className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded-full bg-tint">
+                    <CheckIcon className="size-3 text-tint-foreground" strokeWidth={3} />
+                  </span>
                 ) : null}
               </span>
               <span className="flex flex-col px-0.5">

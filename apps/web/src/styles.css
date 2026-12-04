@@ -1,10 +1,13 @@
 @import "tailwindcss";
 
-/* Dark-only app: `dark:` always applies, instead of following prefers-color-scheme. */
-@custom-variant dark (&);
+/*
+ * `dark:` follows the chosen theme's scheme (`html[data-scheme]`, settings/theme.ts), never the
+ * system's prefers-color-scheme: it applies everywhere except under a light theme.
+ */
+@custom-variant dark (&:where(:root:not([data-scheme="light"]), :root:not([data-scheme="light"]) *));
 @source "../node_modules/streamdown/dist/*.js";
 
-/* Aftermath tokens (spec 7.8). Dark only. */
+/* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
   --sidebar-width: 260px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
@@ -37,6 +40,17 @@
   --tag-file-bg: color-mix(in srgb, var(--tag-file-fg) 16%, var(--surface));
   /* Links in rendered markdown and the bookmarked rail ticks (phase 10, spec 7.8). */
   --link: #7cacf8;
+  /*
+   * The macOS accent: focus rings, a switch that is on, a checked radio, the text selection.
+   * One per scheme (system blue), like the system's own accent colour.
+   */
+  --tint: #0a84ff;
+  --tint-foreground: #ffffff;
+  /* macOS controls: a push button's face and hairline, and a switch's off track. */
+  --control: var(--surface-2);
+  --control-hover: var(--border);
+  --control-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.06), 0 1px 1px rgb(0 0 0 / 0.3);
+  --switch-off: color-mix(in srgb, var(--text) 18%, var(--surface));
   /* Composer focus frame: border measured 3.7-4.0:1 on --bg across themes; do not mix below 55%. */
   --composer-focus-border: color-mix(in srgb, var(--text-muted) 60%, var(--border));
   --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
@@ -66,15 +80,14 @@
   --muted-foreground: var(--text-muted);
   --destructive: var(--danger);
   --input: var(--border);
-  --ring: var(--text-muted);
-  --radius: 0.75rem;
+  --ring: var(--tint);
+  --radius: 0.625rem;
   color-scheme: dark;
 }
 
 /*
  * Themes (settings/theme.ts): each swaps the base tokens only; the shadcn mapping above follows
- * them. "graphite" is the default `:root` set. All stay dark (code, diffs, terminals and diagrams
- * are drawn for a dark background), and every muted text stays above 4.5:1 on its --surface.
+ * them. "graphite" is the default `:root` set. Every muted text stays above 4.5:1 on its --surface.
  */
 :root[data-theme="midnight"] {
   --bg: #0b0e14;
@@ -122,6 +135,79 @@
   --link: #6fcf97;
 }
 
+/*
+ * Light themes: `data-scheme="light"` (theme.ts) turns `dark:` off, switches `color-scheme`, the
+ * code and diff colours. The terminal and diagrams keep their own dark canvas. Muted text stays
+ * above 4.5:1 on --surface-2 and links above 4.5:1 on --bg.
+ */
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --tint: #007aff;
+  --danger: #c4000f;
+  --ok: #1a6e2f;
+  --warn: #9c4500;
+  --tag-image-fg: #6d3fd1;
+  --tag-file-fg: #7a5512;
+  --control: #ffffff;
+  --control-hover: color-mix(in srgb, var(--text) 5%, #ffffff);
+  --control-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 0.5px 1.5px rgb(0 0 0 / 0.1);
+  --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.16);
+  --board-drag-shadow: rgb(0 0 0 / 0.16);
+  --composer-focus-glow: color-mix(in srgb, var(--tint) 14%, transparent);
+  /* Light backgrounds need more of the muted text to keep the focus border above 3:1. */
+  --composer-focus-border: color-mix(in srgb, var(--text-muted) 80%, var(--border));
+}
+:root[data-theme="daylight"] {
+  --bg: #ffffff;
+  --sidebar: #f3f3f5;
+  --surface: #f7f7f8;
+  --surface-2: #ececee;
+  --border: #dedee2;
+  --text: #1d1d1f;
+  --text-muted: #67676c;
+  --accent: #e6e6e9;
+  --accent-foreground: #1d1d1f;
+  --chart-bar: #86868b;
+  --chart-bar-active: #1d1d1f;
+  --chart-grid: #e5e5ea;
+  --link: #0066cc;
+  --switch-off: #e3e3e6;
+}
+:root[data-theme="mist"] {
+  --bg: #f8f9fb;
+  --sidebar: #edf0f4;
+  --surface: #f2f4f8;
+  --surface-2: #e5e9ef;
+  --border: #d6dce5;
+  --text: #1b1f27;
+  --text-muted: #5a6170;
+  --accent: #dfe4ec;
+  --accent-foreground: #1b1f27;
+  --chart-bar: #7f889a;
+  --chart-bar-active: #1b1f27;
+  --chart-grid: #dfe4ec;
+  --link: #2a56c9;
+  --tint: #3a6df0;
+  --switch-off: #dce1e9;
+}
+:root[data-theme="sage"] {
+  --bg: #f8faf8;
+  --sidebar: #edf2ee;
+  --surface: #f2f6f3;
+  --surface-2: #e4ebe6;
+  --border: #d4ded7;
+  --text: #19211c;
+  --text-muted: #56655c;
+  --accent: #dde6e0;
+  --accent-foreground: #19211c;
+  --chart-bar: #7a8e82;
+  --chart-bar-active: #19211c;
+  --chart-grid: #dde6e0;
+  --link: #1d6f46;
+  --tint: #2e8b57;
+  --switch-off: #d9e2dc;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -158,6 +244,12 @@
   --color-tag-file-fg: var(--tag-file-fg);
   --color-tag-file-bg: var(--tag-file-bg);
   --color-link: var(--link);
+  --color-tint: var(--tint);
+  --color-tint-foreground: var(--tint-foreground);
+  --color-control: var(--control);
+  --color-control-hover: var(--control-hover);
+  --color-switch-off: var(--switch-off);
+  --shadow-control: var(--control-shadow);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -352,10 +444,10 @@
 }
 @keyframes am-flash {
   from {
-    background-color: rgb(236 236 236 / 0.1);
+    background-color: color-mix(in srgb, var(--text) 10%, transparent);
   }
   to {
-    background-color: rgb(236 236 236 / 0);
+    background-color: color-mix(in srgb, var(--text) 0%, transparent);
   }
 }
 @keyframes am-collapse-open {
@@ -530,20 +622,38 @@
   background-image: radial-gradient(circle, transparent 0 5.5px, var(--text-muted) 6px 7px, transparent 7.5px);
   cursor: pointer;
 }
+/* Checked like a macOS radio: a filled accent disc with a white centre. */
 .am-radio:checked {
   background-image: radial-gradient(
     circle,
-    var(--text) 0 3.5px,
-    transparent 4px 5.5px,
-    var(--text) 6px 7px,
+    var(--tint-foreground) 0 2.5px,
+    var(--tint) 3px 7px,
     transparent 7.5px
   );
 }
 .am-radio:focus-visible {
-  outline: 2px solid var(--text-muted);
+  outline: 2px solid var(--tint);
   outline-offset: -1px;
 }
 .am-radio:disabled {
   cursor: default;
   opacity: 0.5;
+}
+
+/* The text selection takes the accent, as in macOS. */
+::selection {
+  background-color: color-mix(in srgb, var(--tint) 30%, transparent);
+}
+
+/* `components/ai-elements/code-block.tsx` renders both shiki colour sets: dark themes read the dark one. */
+:root:not([data-scheme="light"]) .shiki-dual :is(pre, span)[style*="--shiki-dark"] {
+  color: var(--shiki-dark) !important;
+}
+
+/* Diagrams keep their dark canvas under a light theme (their colours are drawn for one). */
+:root[data-scheme="light"] .am-mermaid-svg {
+  background-color: #1a1a1a;
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  color-scheme: dark;
 }

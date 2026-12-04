@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LINK_COPY, pairingCopy, RPC_PATH } from "@aftermath/contracts";
@@ -5,6 +6,7 @@ import { app, BrowserWindow, dialog, powerSaveBlocker, shell } from "electron";
 import {
   CONFIG_CHANNEL,
   PICK_FOLDER_CHANNEL,
+  WINDOW_BACKGROUND_CHANNEL,
   type RemoteWindowConfig,
   type RendererConfig,
   WINDOW_SHOWN_CHANNEL,
@@ -14,6 +16,19 @@ import { diagnosticsEnabled, type ServerEndpoint } from "./server-process.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND = "#0d0d0d";
+/** The last theme background the renderer reported, kept beside the profile's Electron data. */
+const BACKGROUND_FILE = "window-background";
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const backgroundFile = (): string => path.join(app.getPath("userData"), BACKGROUND_FILE);
+/** The saved theme background, else the default dark one; never anything but `#rrggbb`. */
+const savedBackground = (): string => {
+  try {
+    const value = readFileSync(backgroundFile(), "utf8").trim();
+    return HEX_COLOR.test(value) ? value : BACKGROUND;
+  } catch {
+    return BACKGROUND;
+  }
+};
 const WIDTH = 1440;
 const HEIGHT = 900;
 const MIN_WIDTH = 960;
@@ -110,7 +125,7 @@ export const openWindow = async (
     height: HEIGHT,
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
-    backgroundColor: BACKGROUND,
+    backgroundColor: savedBackground(),
     titleBarStyle: "hiddenInset",
     webPreferences: {
       preload: path.join(here, "preload.cjs"),
@@ -151,6 +166,18 @@ export const openWindow = async (
     const frame = event.senderFrame;
     const ownPage = frame !== null && frame.parent === null && isAllowed(frame.url);
     event.returnValue = ownPage ? config : NO_CONFIG;
+  });
+  win.webContents.ipc.on(WINDOW_BACKGROUND_CHANNEL, (event, color: unknown) => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAllowed(frame.url)) return;
+    if (typeof color !== "string" || !HEX_COLOR.test(color)) return;
+    win.setBackgroundColor(color);
+    if (color === savedBackground()) return;
+    try {
+      writeFileSync(backgroundFile(), color, { mode: 0o600 });
+    } catch {
+      // Not kept: the next window opens in the default colour, then the theme applies.
+    }
   });
   // `dialog.showOpenDialog` is looked up at call time: E2E replaces it in the main process.
   win.webContents.ipc.handle(PICK_FOLDER_CHANNEL, async (event): Promise<string | null> => {

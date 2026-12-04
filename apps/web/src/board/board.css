@@ -52,7 +52,7 @@
 .board-card-overlay {
   contain: layout paint style;
   cursor: grabbing;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  box-shadow: 0 8px 24px var(--board-drag-shadow, rgb(0 0 0 / 0.45));
   transition: none;
   translate: none;
   will-change: transform;

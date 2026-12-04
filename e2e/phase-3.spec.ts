@@ -394,11 +394,13 @@ test("paste-image", async () => {
   await screenshot(page, "paste-image", "sent");
 });
 
-const THEME_IDS = ["graphite", "midnight", "ember", "forest"] as const;
+const THEME_IDS = ["graphite", "midnight", "ember", "forest", "daylight", "mist", "sage"] as const;
+const LIGHT_THEME_IDS: ReadonlySet<string> = new Set(["daylight", "mist", "sage"]);
 const setTheme = (page: Page, id: string): Promise<void> =>
   page.evaluate((themeId) => {
-    document.documentElement.dataset.theme = themeId;
-  }, id);
+    document.documentElement.dataset.theme = themeId.id;
+    document.documentElement.dataset.scheme = themeId.light ? "light" : "dark";
+  }, { id, light: LIGHT_THEME_IDS.has(id) });
 /** Resolve any CSS colour string (including `color(srgb ...)` from `color-mix`) to RGB via a 1x1 canvas. */
 const resolveRgb = (page: Page, colors: string[]): Promise<Array<[number, number, number]>> =>
   page.evaluate((list) => {

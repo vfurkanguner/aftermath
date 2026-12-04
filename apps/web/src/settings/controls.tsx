@@ -16,7 +16,7 @@ export function Section({
   return (
     <section data-testid={testId} aria-label={title} className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
-        <h3 className="text-[13px] font-medium text-text">{title}</h3>
+        <h3 className="text-[13px] font-semibold text-text">{title}</h3>
         {note === undefined ? null : <p className="text-xs text-text-muted">{note}</p>}
       </div>
       <div className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface">
@@ -47,7 +47,7 @@ export function Row({
   );
 }
 
-/** An on/off switch: a button with `role="switch"`, drawn dark like the rest of the app. */
+/** An on/off switch: a button with `role="switch"`, drawn like a macOS switch (the accent tint when on). */
 export function Switch({
   testId,
   label,
@@ -72,14 +72,14 @@ export function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative h-6 w-10 shrink-0 rounded-full border border-border transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
-        checked ? "bg-text" : "bg-surface-2",
+        "relative h-6 w-10 shrink-0 rounded-full transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
+        checked ? "bg-tint" : "bg-switch-off",
       )}
     >
       <span
         className={cn(
-          "absolute top-[3px] left-[3px] size-4 rounded-full transition-transform",
-          checked ? "translate-x-4 bg-bg" : "translate-x-0 bg-text-muted",
+          "absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.3),0_0_0_0.5px_rgb(0_0_0/0.06)] transition-transform",
+          checked ? "translate-x-4" : "translate-x-0",
         )}
       />
     </button>
@@ -107,7 +107,7 @@ export function ActionButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        "h-7 shrink-0 rounded-md bg-surface-2 px-2.5 text-xs outline-none hover:bg-border focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
+        "h-7 shrink-0 rounded-md bg-control px-2.5 text-xs shadow-control outline-none hover:bg-control-hover focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
         danger ? "text-danger" : "text-text",
       )}
     >

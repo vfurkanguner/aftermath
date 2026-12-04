@@ -18,7 +18,7 @@ import { ErrorBoundary, errorTag } from "@/components/error-boundary";
 import { type DiffError, useDiff } from "@/data/diff";
 import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
-import { type DiffStyle, FileDiffBody, PIERRE_THEME, sameFile } from "./file-diff";
+import { type DiffStyle, FileDiffBody, PIERRE_LIGHT_THEME, PIERRE_THEME, sameFile } from "./file-diff";
 
 /*
  * The review pane: the thread's working tree against its base, one collapsible row per file.
@@ -74,7 +74,7 @@ const paneShown = (): void => {
   disposeTimer = null;
   // The shared highlighter (engine and theme) builds while the listing is fetched, not after
   // the first patch arrives. The same single instance every diff then uses.
-  preloadHighlighter({ themes: [PIERRE_THEME], langs: ["text"], preferredHighlighter: "shiki-js" }).catch(
+  preloadHighlighter({ themes: [PIERRE_THEME, PIERRE_LIGHT_THEME], langs: ["text"], preferredHighlighter: "shiki-js" }).catch(
     (error: unknown) => console.warn("[aftermath] highlighter preload failed:", errorTag(error)),
   );
 };

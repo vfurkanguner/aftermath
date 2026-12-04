@@ -7,6 +7,8 @@ declare global {
     /** Native shell helpers; a separate global so `aftermath` keeps its two keys. */
     aftermathShell?: {
       pickFolder: () => Promise<string | null>;
+      /** The theme's background (`#rrggbb`): the window takes it, and the next one opens in it. */
+      setWindowBackground?: (color: string) => void;
       /** Settings → Sign-in: saves (Keychain) or, with `null`, clears the Google OAuth client. */
       setGoogleClient: (v: { clientId: string; clientSecret: string } | null) => Promise<void>;
       /** Whether a Google OAuth client is saved; the client itself never comes back. */
