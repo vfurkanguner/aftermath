@@ -2902,7 +2902,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             Effect.catch(() => Effect.succeed(null)),
           );
           review.worktreeChanged =
-            before === null || after === null || before.head !== after.head || before.statusSha256 !== after.statusSha256;
+            before === null || after === null || before.head !== after.head || before.treeSha256 !== after.treeSha256;
           if (review.worktreeChanged) yield* log(`card run ${tracked.id} review worktree changed`);
         }
         if (projectId === undefined) {
