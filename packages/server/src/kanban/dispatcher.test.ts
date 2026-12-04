@@ -1,0 +1,264 @@
+import { describe, expect, test } from "vite-plus/test";
+import { type DispatchInput, pickNext } from "./dispatcher.js";
+
+type Todo = DispatchInput["projects"][number]["todo"][number];
+type Project = DispatchInput["projects"][number];
+
+const NOW = Date.parse("2026-12-05T12:00:00.000Z");
+
+const card = (id: string, over: Partial<Todo> = {}): Todo => ({
+  id,
+  title: `Title ${id}`,
+  attention: null,
+  accountId: "acc-1",
+  dependsOn: [],
+  overDepth: false,
+  ...over,
+});
+
+const project = (id: string, todo: ReadonlyArray<Todo>, over: Partial<Project> = {}): Project => ({
+  id,
+  autoPull: true,
+  lastDispatchedAt: null,
+  todo,
+  ...over,
+});
+
+const input = (over: Partial<DispatchInput> = {}): DispatchInput => ({
+  freeSlots: 3,
+  nowMs: NOW,
+  projects: [],
+  satisfied: () => true,
+  titleOf: (id) => `Title ${id}`,
+  accountBlock: () => null,
+  ...over,
+});
+
+describe("pickNext", () => {
+  test("no free slots starts nothing and marks no card as waiting", () => {
+    const out = pickNext(input({ freeSlots: 0, projects: [project("p", [card("a"), card("b")])] }));
+    expect(out.start).toEqual([]);
+    expect(out.waiting.size).toBe(0);
+  });
+
+  test("negative free slots behave like zero", () => {
+    const out = pickNext(input({ freeSlots: -2, projects: [project("p", [card("a")])] }));
+    expect(out.start).toEqual([]);
+  });
+
+  test("an empty board starts nothing", () => {
+    expect(pickNext(input()).start).toEqual([]);
+    expect(pickNext(input({ projects: [project("p", [])] })).start).toEqual([]);
+  });
+
+  test("Todo order is respected", () => {
+    const out = pickNext(input({ freeSlots: 2, projects: [project("p", [card("c"), card("a"), card("b")])] }));
+    expect(out.start).toEqual(["c", "a"]);
+    expect(out.waiting.size).toBe(0);
+  });
+
+  test("never starts more than freeSlots", () => {
+    const todo = ["a", "b", "c", "d", "e"].map((id) => card(id));
+    for (const freeSlots of [1, 2, 3, 4]) {
+      expect(pickNext(input({ freeSlots, projects: [project("p", todo)] })).start).toHaveLength(freeSlots);
+    }
+    expect(pickNext(input({ freeSlots: 10, projects: [project("p", todo)] })).start).toHaveLength(5);
+  });
+
+  test("a card with an attention is skipped and waits on attention", () => {
+    const out = pickNext(input({ freeSlots: 1, projects: [project("p", [card("a", { attention: "failed" }), card("b")])] }));
+    expect(out.start).toEqual(["b"]);
+    expect(out.waiting.get("a")).toEqual({ kind: "attention" });
+  });
+
+  test("a card whose account needs login is skipped and waits on login", () => {
+    const out = pickNext(
+      input({
+        projects: [project("p", [card("a", { accountId: "acc-out" }), card("b")])],
+        accountBlock: (acc) => (acc === "acc-out" ? { kind: "login" } : null),
+      }),
+    );
+    expect(out.start).toEqual(["b"]);
+    expect(out.waiting.get("a")).toEqual({ kind: "login" });
+  });
+
+  test("a card whose account is rate-limited until later is skipped", () => {
+    const resetsAt = "2026-12-05T13:30:00.000Z";
+    const out = pickNext(
+      input({
+        projects: [project("p", [card("a"), card("b", { accountId: "acc-2" })])],
+        accountBlock: (acc) => (acc === "acc-1" ? { kind: "rate-limit", resetsAt } : null),
+      }),
+    );
+    expect(out.start).toEqual(["b"]);
+    expect(out.waiting.get("a")).toEqual({ kind: "rate-limit", resetsAt });
+  });
+
+  test("a rate limit whose resetsAt has passed does not block", () => {
+    for (const resetsAt of ["2026-12-05T11:59:59.000Z", "2026-12-05T12:00:00.000Z"]) {
+      const out = pickNext(
+        input({ projects: [project("p", [card("a")])], accountBlock: () => ({ kind: "rate-limit", resetsAt }) }),
+      );
+      expect(out.start).toEqual(["a"]);
+      expect(out.waiting.size).toBe(0);
+    }
+  });
+
+  test("a rate limit with an unreadable resetsAt blocks (the safe side)", () => {
+    const out = pickNext(
+      input({ projects: [project("p", [card("a")])], accountBlock: () => ({ kind: "rate-limit", resetsAt: "soon" }) }),
+    );
+    expect(out.start).toEqual([]);
+    expect(out.waiting.get("a")).toEqual({ kind: "rate-limit", resetsAt: "soon" });
+  });
+
+  test("an unsatisfied dependency is skipped and names only the unsatisfied ones, in order", () => {
+    const out = pickNext(
+      input({
+        projects: [project("p", [card("a", { dependsOn: ["x", "y", "z"] }), card("b", { dependsOn: ["y"] })])],
+        satisfied: (cardId, depId) => !(cardId === "a" && (depId === "x" || depId === "z")),
+      }),
+    );
+    expect(out.start).toEqual(["b"]);
+    expect(out.waiting.get("a")).toEqual({
+      kind: "dependency",
+      on: [
+        { id: "x", title: "Title x" },
+        { id: "z", title: "Title z" },
+      ],
+    });
+  });
+
+  test("satisfied dependencies do not hold a card back", () => {
+    const out = pickNext(input({ projects: [project("p", [card("a", { dependsOn: ["x"] })])] }));
+    expect(out.start).toEqual(["a"]);
+  });
+
+  test("a card over the agent run depth is skipped and waits on depth", () => {
+    const out = pickNext(input({ freeSlots: 5, projects: [project("p", [card("a", { overDepth: true }), card("b")])] }));
+    expect(out.start).toEqual(["b"]);
+    expect(out.waiting.get("a")).toEqual({ kind: "depth" });
+  });
+
+  test("many agent-created cards past the depth limit: none start, all wait on depth", () => {
+    const todo = Array.from({ length: 8 }, (_, i) => card(`c${i}`, { overDepth: true }));
+    const out = pickNext(input({ freeSlots: 5, projects: [project("p", todo)] }));
+    expect(out.start).toEqual([]);
+    for (const c of todo) expect(out.waiting.get(c.id)).toEqual({ kind: "depth" });
+  });
+
+  test("when several reasons apply, one wins in a fixed order: attention, depth, dependency, login/rate-limit", () => {
+    const blockedAccount = { accountBlock: () => ({ kind: "login" }) as const, satisfied: () => false };
+    const all = card("a", { attention: "failed", overDepth: true, dependsOn: ["x"] });
+    expect(pickNext(input({ ...blockedAccount, projects: [project("p", [all])] })).waiting.get("a")).toEqual({
+      kind: "attention",
+    });
+    const noAttention = card("a", { overDepth: true, dependsOn: ["x"] });
+    expect(pickNext(input({ ...blockedAccount, projects: [project("p", [noAttention])] })).waiting.get("a")).toEqual({
+      kind: "depth",
+    });
+    const depOnly = card("a", { dependsOn: ["x"] });
+    expect(pickNext(input({ ...blockedAccount, projects: [project("p", [depOnly])] })).waiting.get("a")?.kind).toBe(
+      "dependency",
+    );
+  });
+
+  test("skipped cards are marked waiting even after the slots are used up", () => {
+    const out = pickNext(
+      input({ freeSlots: 1, projects: [project("p", [card("a"), card("b"), card("c", { attention: "failed" })])] }),
+    );
+    expect(out.start).toEqual(["a"]);
+    expect(out.waiting.has("b")).toBe(false);
+    expect(out.waiting.get("c")).toEqual({ kind: "attention" });
+  });
+
+  test("auto-pull off: nothing starts and every Todo card waits on auto-pull-off", () => {
+    const out = pickNext(
+      input({ projects: [project("p", [card("a"), card("b", { attention: "failed" })], { autoPull: false })] }),
+    );
+    expect(out.start).toEqual([]);
+    expect(out.waiting.get("a")).toEqual({ kind: "auto-pull-off" });
+    expect(out.waiting.get("b")).toEqual({ kind: "auto-pull-off" });
+  });
+
+  test("auto-pull off is reported even with no free slots", () => {
+    const out = pickNext(input({ freeSlots: 0, projects: [project("p", [card("a")], { autoPull: false })] }));
+    expect(out.waiting.get("a")).toEqual({ kind: "auto-pull-off" });
+  });
+
+  test("auto-pull off in one project does not stop another", () => {
+    const out = pickNext(
+      input({
+        projects: [project("off", [card("a")], { autoPull: false }), project("on", [card("b")])],
+      }),
+    );
+    expect(out.start).toEqual(["b"]);
+    expect(out.waiting.get("a")).toEqual({ kind: "auto-pull-off" });
+  });
+
+  test("two projects with 2 slots: one each, longest-idle first", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 2,
+        projects: [
+          project("recent", [card("r1"), card("r2")], { lastDispatchedAt: NOW - 1_000 }),
+          project("idle", [card("i1"), card("i2")], { lastDispatchedAt: NOW - 60_000 }),
+        ],
+      }),
+    );
+    expect(out.start).toEqual(["i1", "r1"]);
+  });
+
+  test("a project never dispatched counts as longest idle; ties keep input order", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 3,
+        projects: [
+          project("a", [card("a1")], { lastDispatchedAt: 5 }),
+          project("b", [card("b1")], { lastDispatchedAt: null }),
+          project("c", [card("c1")], { lastDispatchedAt: 5 }),
+        ],
+      }),
+    );
+    expect(out.start).toEqual(["b1", "a1", "c1"]);
+  });
+
+  test("turns continue round-robin and skip projects with nothing to start", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 5,
+        projects: [
+          project("a", [card("a1"), card("a2"), card("a3")], { lastDispatchedAt: 1 }),
+          project("b", [card("b1")], { lastDispatchedAt: 2 }),
+          project("c", [card("c1", { attention: "failed" })], { lastDispatchedAt: 0 }),
+        ],
+      }),
+    );
+    expect(out.start).toEqual(["a1", "b1", "a2", "a3"]);
+    expect(out.waiting.get("c1")).toEqual({ kind: "attention" });
+  });
+
+  test("a blocked card in one project does not use a turn", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 2,
+        projects: [
+          project("a", [card("a1", { overDepth: true }), card("a2")], { lastDispatchedAt: 0 }),
+          project("b", [card("b1")], { lastDispatchedAt: 1 }),
+        ],
+      }),
+    );
+    expect(out.start).toEqual(["a2", "b1"]);
+  });
+
+  test("is pure: the same input gives the same output and the input is not mutated", () => {
+    const projects = [project("p", [card("b"), card("a")], { lastDispatchedAt: 3 }), project("q", [card("c")])];
+    const snapshot = JSON.stringify(projects);
+    const i = input({ freeSlots: 2, projects });
+    const first = pickNext(i);
+    const second = pickNext(i);
+    expect(second.start).toEqual(first.start);
+    expect([...second.waiting]).toEqual([...first.waiting]);
+    expect(JSON.stringify(projects)).toBe(snapshot);
+  });
+});
