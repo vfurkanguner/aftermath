@@ -42,7 +42,9 @@ const IMAGE = /^image\/(png|jpe?g|webp)$/;
 
 /** The failure screenshot of a result: an image attachment on disk, `screenshot` first. */
 function screenshotOf(result) {
-  const images = (result?.attachments ?? []).filter((a) => typeof a.path === "string" && IMAGE.test(a.contentType ?? ""));
+  const images = (result?.attachments ?? []).filter(
+    (a) => typeof a.path === "string" && IMAGE.test(a.contentType ?? ""),
+  );
   return (images.find((a) => a.name === "screenshot") ?? images[0])?.path ?? null;
 }
 
@@ -60,7 +62,10 @@ const extensionOf = (path) => {
  *   (absolute path) when Playwright attached none: the suite's specs save theirs themselves
  * @returns {{ doc: object, copies: Array<{from: string, to: string}> }} `to` relative to `results/`
  */
-export function toReportDocument(lanes, { skipped = [], notes = [], screenshotOf: ownShot = () => null } = {}) {
+export function toReportDocument(
+  lanes,
+  { skipped = [], notes = [], screenshotOf: ownShot = () => null } = {},
+) {
   const results = [];
   const copies = [];
   const summary = { selected: 0, passed: 0, failed: 0, flaky: 0 };
@@ -76,7 +81,9 @@ export function toReportDocument(lanes, { skipped = [], notes = [], screenshotOf
           if (status === "failed" || status === "timed-out") {
             const message = plain(last?.error?.message ?? last?.errors?.[0]?.message ?? status);
             attempt.error = { message };
-            const shot = screenshotOf(last) ?? ownShot(spec.file ?? fileSuite.file ?? fileSuite.title, spec.title);
+            const shot =
+              screenshotOf(last) ??
+              ownShot(spec.file ?? fileSuite.file ?? fileSuite.title, spec.title);
             if (shot !== null) {
               const to = `${copies.length}${extensionOf(shot)}`;
               copies.push({ from: shot, to });
@@ -109,16 +116,29 @@ export function toReportDocument(lanes, { skipped = [], notes = [], screenshotOf
     }
   }
   for (const s of skipped) {
-    results.push({ titlePath: [`not run: ${s.reason}`], file: s.name, selected: false, status: "skipped", attempts: [] });
+    results.push({
+      titlePath: [`not run: ${s.reason}`],
+      file: s.name,
+      selected: false,
+      status: "skipped",
+      attempts: [],
+    });
   }
   return {
-    doc: { schemaVersion: SCHEMA_VERSION, notes, run: { durationMs: Math.round(durationMs), results, summary } },
+    doc: {
+      schemaVersion: SCHEMA_VERSION,
+      notes,
+      run: { durationMs: Math.round(durationMs), results, summary },
+    },
     copies,
   };
 }
 
 const escapeHtml = (s) =>
-  String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  String(s).replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
 
 /** A static HTML page of the report (no scripts, no links, nothing loaded): the board's "Open report". */
 export function toHtml(doc, { selected = [] } = {}) {
@@ -128,14 +148,21 @@ export function toHtml(doc, { selected = [] } = {}) {
     `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>` +
     (r.attempts?.[0]?.error ? `<pre>${escapeHtml(r.attempts[0].error.message)}</pre>` : "") +
     "</li>";
-  const list = (title, items) => (items.length === 0 ? "" : `<h2>${escapeHtml(title)}</h2><ul>${items.join("")}</ul>`);
+  const list = (title, items) =>
+    items.length === 0 ? "" : `<h2>${escapeHtml(title)}</h2><ul>${items.join("")}</ul>`;
   return [
-    "<!doctype html><html><head><meta charset=\"utf-8\"><title>Aftermath e2e</title>",
+    '<!doctype html><html><head><meta charset="utf-8"><title>Aftermath e2e</title>',
     "<style>body{font:14px system-ui;margin:2em;max-width:60em}pre{white-space:pre-wrap;background:#f4f4f4;padding:.5em}</style>",
     "</head><body><h1>Aftermath e2e (dev build)</h1>",
     `<p>${summary.passed} passed · ${summary.failed} failed · ${summary.flaky ?? 0} flaky · ${(durationMs / 1000).toFixed(1)} s</p>`,
-    list("Notes", (doc.notes ?? []).map((n) => `<li>${escapeHtml(n)}</li>`)),
-    list("Specs run", selected.map((s) => `<li>${escapeHtml(s.name)}: ${escapeHtml(s.why.join("; "))}</li>`)),
+    list(
+      "Notes",
+      (doc.notes ?? []).map((n) => `<li>${escapeHtml(n)}</li>`),
+    ),
+    list(
+      "Specs run",
+      selected.map((s) => `<li>${escapeHtml(s.name)}: ${escapeHtml(s.why.join("; "))}</li>`),
+    ),
     list("Failures", failing.map(row)),
     list("Passed", results.filter((r) => r.status === "passed" || r.status === "flaky").map(row)),
     "</body></html>",

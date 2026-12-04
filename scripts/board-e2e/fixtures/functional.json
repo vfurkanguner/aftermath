@@ -24,7 +24,17 @@
               "projectName": "",
               "status": "expected",
               "results": [
-                { "workerIndex": 0, "status": "passed", "duration": 2100, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:00.000Z", "attachments": [] }
+                {
+                  "workerIndex": 0,
+                  "status": "passed",
+                  "duration": 2100,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T10:00:00.000Z",
+                  "attachments": []
+                }
               ]
             }
           ]
@@ -50,15 +60,26 @@
                   "workerIndex": 1,
                   "status": "failed",
                   "duration": 4200,
-                  "error": { "message": "\u001b[31mError: expect(locator).toBeVisible() failed\u001b[39m\n\nLocator: getByTestId('start-toast-undo')", "stack": "..." },
+                  "error": {
+                    "message": "\u001b[31mError: expect(locator).toBeVisible() failed\u001b[39m\n\nLocator: getByTestId('start-toast-undo')",
+                    "stack": "..."
+                  },
                   "errors": [{ "message": "Error: expect(locator).toBeVisible() failed" }],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
                   "startTime": "2026-12-04T10:00:01.000Z",
                   "attachments": [
-                    { "name": "trace", "contentType": "application/zip", "path": "/repo/e2e/test-results/functional/a2/trace.zip" },
-                    { "name": "screenshot", "contentType": "image/png", "path": "/repo/e2e/test-results/functional/a2/test-failed-1.png" }
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/repo/e2e/test-results/functional/a2/trace.zip"
+                    },
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/repo/e2e/test-results/functional/a2/test-failed-1.png"
+                    }
                   ]
                 }
               ]
@@ -90,7 +111,18 @@
                   "projectName": "",
                   "status": "unexpected",
                   "results": [
-                    { "workerIndex": 2, "status": "timedOut", "duration": 30000, "error": { "message": "Test timeout of 30000ms exceeded." }, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:02.000Z", "attachments": [] }
+                    {
+                      "workerIndex": 2,
+                      "status": "timedOut",
+                      "duration": 30000,
+                      "error": { "message": "Test timeout of 30000ms exceeded." },
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-04T10:00:02.000Z",
+                      "attachments": []
+                    }
                   ]
                 }
               ]
@@ -112,7 +144,17 @@
                   "projectName": "",
                   "status": "skipped",
                   "results": [
-                    { "workerIndex": -1, "status": "skipped", "duration": 0, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:02.000Z", "attachments": [] }
+                    {
+                      "workerIndex": -1,
+                      "status": "skipped",
+                      "duration": 0,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-04T10:00:02.000Z",
+                      "attachments": []
+                    }
                   ]
                 }
               ]
@@ -134,8 +176,29 @@
                   "projectName": "",
                   "status": "flaky",
                   "results": [
-                    { "workerIndex": 3, "status": "failed", "duration": 100, "error": { "message": "first" }, "errors": [], "stdout": [], "stderr": [], "retry": 0, "startTime": "2026-12-04T10:00:03.000Z", "attachments": [] },
-                    { "workerIndex": 3, "status": "passed", "duration": 100, "errors": [], "stdout": [], "stderr": [], "retry": 1, "startTime": "2026-12-04T10:00:04.000Z", "attachments": [] }
+                    {
+                      "workerIndex": 3,
+                      "status": "failed",
+                      "duration": 100,
+                      "error": { "message": "first" },
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-04T10:00:03.000Z",
+                      "attachments": []
+                    },
+                    {
+                      "workerIndex": 3,
+                      "status": "passed",
+                      "duration": 100,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 1,
+                      "startTime": "2026-12-04T10:00:04.000Z",
+                      "attachments": []
+                    }
                   ]
                 }
               ]
@@ -146,5 +209,12 @@
     }
   ],
   "errors": [],
-  "stats": { "startTime": "2026-12-04T10:00:00.000Z", "duration": 41234.5, "expected": 1, "skipped": 1, "unexpected": 2, "flaky": 1 }
+  "stats": {
+    "startTime": "2026-12-04T10:00:00.000Z",
+    "duration": 41234.5,
+    "expected": 1,
+    "skipped": 1,
+    "unexpected": 2,
+    "flaky": 1
+  }
 }

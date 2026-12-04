@@ -31,7 +31,8 @@ const HELPER_FILE = /^e2e\/helpers\/(.+)\.(ts|mts|mjs|js)$/;
 const FIXTURE_FILE = /^e2e\/fixtures\/(?:.+\/)?([^/]+?)(\.[^./]+)?$/;
 
 /** A source file whose test ids and exports can point at specs (not a unit test, not build output). */
-const isSourcePath = (path) => SOURCE_FILE.test(path) && !UNIT_TEST.test(path) && !path.includes("/dist/");
+const isSourcePath = (path) =>
+  SOURCE_FILE.test(path) && !UNIT_TEST.test(path) && !path.includes("/dist/");
 
 /**
  * Whether a changed path can select anything: the caller reads (or diffs) only these, so a large
@@ -41,7 +42,8 @@ export const isRelevantPath = (path) =>
   SPEC_FILE.test(path) || HELPER_FILE.test(path) || FIXTURE_FILE.test(path) || isSourcePath(path);
 
 const TEST_ID = /\btest[Ii]d\s*[=:]\s*\{?\s*["'`]([A-Za-z][\w:.-]*)["'`]/g;
-const EXPORTED = /\bexport\s+(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/g;
+const EXPORTED =
+  /\bexport\s+(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/g;
 
 /** Specs that launch the packaged app or its probe (as global-setup reads them), or `setupP10`. */
 const PACKAGED_USE = /target:\s*"packaged"|PROBE_BINARY|launchProbe|setupP10/;
@@ -62,7 +64,8 @@ export function unrunnableReason(name, source, { captureBrowserInstalled }) {
   if (/-perf\.spec\.ts$/.test(name)) return SKIP_REASONS.perf;
   if (DEVICE_SPEC.test(name)) return SKIP_REASONS.device;
   if (name.includes("packaged") || PACKAGED_USE.test(source)) return SKIP_REASONS.packaged;
-  if (!captureBrowserInstalled && CAPTURE_BROWSER_USE.test(source)) return SKIP_REASONS.captureBrowser;
+  if (!captureBrowserInstalled && CAPTURE_BROWSER_USE.test(source))
+    return SKIP_REASONS.captureBrowser;
   return null;
 }
 
@@ -76,7 +79,10 @@ const matchAll = (re, text) => [...text.matchAll(re)].map((m) => m[1]);
 export function changedLines(patch) {
   return patch
     .split("\n")
-    .filter((l) => (l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---"))
+    .filter(
+      (l) =>
+        (l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---"),
+    )
     .map((l) => l.slice(1))
     .join("\n");
 }
@@ -133,13 +139,15 @@ export function selectSpecs({ changed, specs, captureBrowserInstalled, max = MAX
     const helper = HELPER_FILE.exec(file.path);
     if (helper !== null) {
       const re = new RegExp(`helpers/${escapeRegExp(helper[1])}["'.]`);
-      for (const s of specs) if (re.test(s.source)) hit(s.name, 100, `imports helpers/${helper[1]}`);
+      for (const s of specs)
+        if (re.test(s.source)) hit(s.name, 100, `imports helpers/${helper[1]}`);
       continue;
     }
     const fixture = FIXTURE_FILE.exec(file.path);
     if (fixture !== null) {
       const token = fixture[1];
-      if (token.length >= EXPORT_MIN) for (const name of specsNaming(token)) hit(name, 10, `names fixture ${token}`);
+      if (token.length >= EXPORT_MIN)
+        for (const name of specsNaming(token)) hit(name, 10, `names fixture ${token}`);
       continue;
     }
     if (!isSourcePath(file.path)) {
@@ -151,19 +159,24 @@ export function selectSpecs({ changed, specs, captureBrowserInstalled, max = MAX
     }
   }
 
-  const ranked = [...hits.entries()].sort((a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0]));
+  const ranked = [...hits.entries()].sort(
+    (a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0]),
+  );
   const run = [];
   const skipped = [];
   const dropped = [];
   for (const [name, h] of ranked) {
-    const reason = unrunnableReason(name, known.get(name)?.source ?? "", { captureBrowserInstalled });
+    const reason = unrunnableReason(name, known.get(name)?.source ?? "", {
+      captureBrowserInstalled,
+    });
     if (reason !== null) skipped.push({ name, reason, why: h.reasons });
     else if (run.length < max) run.push({ name, why: h.reasons });
     else dropped.push({ name, why: h.reasons });
   }
   const smoke = run.length === 0;
   if (smoke) {
-    for (const name of SMOKE_SPECS) if (known.has(name)) run.push({ name, why: ["smoke set (nothing else to run)"] });
+    for (const name of SMOKE_SPECS)
+      if (known.has(name)) run.push({ name, why: ["smoke set (nothing else to run)"] });
   }
   return { run, skipped, dropped, smoke, generic, ignored, max };
 }
@@ -180,7 +193,9 @@ export function selectionNotes(selection) {
   }
   for (const s of selection.skipped) notes.push(`Not run: ${s.name}: ${s.reason}.`);
   if (selection.dropped.length > 0) {
-    notes.push(`Not run (over the ${selection.max}-spec cap): ${selection.dropped.map((d) => d.name).join(", ")}.`);
+    notes.push(
+      `Not run (over the ${selection.max}-spec cap): ${selection.dropped.map((d) => d.name).join(", ")}.`,
+    );
   }
   return notes;
 }

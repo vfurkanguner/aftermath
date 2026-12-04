@@ -21,7 +21,9 @@
         "status": "failed",
         "attempts": [
           {
-            "error": { "message": "Error: expect(locator).toBeVisible() failed\n\nLocator: getByTestId('start-toast-undo')" },
+            "error": {
+              "message": "Error: expect(locator).toBeVisible() failed\n\nLocator: getByTestId('start-toast-undo')"
+            },
             "artifacts": [{ "kind": "screenshot", "path": "0.png" }]
           }
         ]
