@@ -138,6 +138,31 @@ export const touchesOwnerOnlyTestSettings = (payload: Readonly<Record<string, un
 export const SUITE_UNSANDBOXED_COPY = "Run the test suite outside the sandbox";
 export const SUITE_UNSANDBOXED_HINT_COPY =
   "For suites that cannot run sandboxed (Electron apps). The suite then runs the project's own code, as written by the card's agent, with your rights: your files, keys and network. The agent's turn stays sandboxed.";
+/**
+ * Whether a move into Test first runs the agent turn that writes e2e tests (`board.testTurn.<id>`):
+ * - `auto` (the default, also anything unknown): skipped when the card's change already touches
+ *   an e2e spec (`isE2eSpecPath`): the suite runs at once;
+ * - `always`: the turn runs on every test run;
+ * - `never`: "Run the suite only", never a test-writing turn.
+ * A skipped turn needs the suite to run outside the sandbox ("Run the test suite outside the
+ * sandbox"): a sandboxed suite runs under the test-writing turn's own policy (ruling K-R13), so
+ * without that setting the turn always runs.
+ */
+export const BOARD_TEST_TURN_KEY_PREFIX = "board.testTurn";
+export const TEST_TURN_MODES = ["auto", "always", "never"] as const;
+export const TestTurnMode = Schema.Literals(TEST_TURN_MODES);
+export type TestTurnMode = typeof TestTurnMode.Type;
+export const TEST_TURN_DEFAULT: TestTurnMode = "auto";
+export const TEST_TURN_COPY = "Test-writing turn";
+export const TEST_TURN_MODE_COPY: Record<TestTurnMode, string> = {
+  auto: "Skip it when the change already has e2e tests",
+  always: "Always write tests first",
+  never: "Run the suite only (no test-writing turn)",
+};
+export const TEST_TURN_HINT_COPY =
+  "Skipping the turn needs the suite to run outside the sandbox; otherwise the turn always runs.";
+/** An e2e spec of the change (`e2e/…/x.spec.ts`, any depth): the change already has e2e tests. */
+export const isE2eSpecPath = (path: string): boolean => /(?:^|\/)e2e\/(?:[^/]+\/)*[^/]+\.spec\.[cm]?[jt]sx?$/.test(path);
 /** A test settings field's longest value. */
 export const TEST_SETTING_MAX = 2_000;
 /**
@@ -290,6 +315,8 @@ export const TestSettings = Schema.Struct({
   timeoutMin: PositiveInt,
   /** `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX`: the suite runs outside the card's sandbox. */
   suiteUnsandboxed: Schema.Boolean,
+  /** `BOARD_TEST_TURN_KEY_PREFIX`: whether a test run first writes tests. */
+  testTurn: TestTurnMode,
   detected: Schema.NullOr(Schema.String),
   defaultCommand: Schema.String,
 });
@@ -933,6 +960,7 @@ export const BoardRpcs = RpcGroup.make(
       appUrl: Schema.optionalKey(Schema.String),
       timeoutMin: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
+      testTurn: Schema.optionalKey(TestTurnMode),
     },
     success: TestSettings,
     /**

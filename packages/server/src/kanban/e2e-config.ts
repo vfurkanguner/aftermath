@@ -7,11 +7,15 @@ import {
   BOARD_E2E_FOLDER_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_TEST_TURN_KEY_PREFIX,
   E2E_CONFIG_FILE_NAMES,
   E2E_TELEMETRY_ENV,
   TEST_TIMEOUT_MIN_DEFAULT,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
+  TEST_TURN_DEFAULT,
+  TEST_TURN_MODES,
+  type TestTurnMode,
   type TurnMcpServer,
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
@@ -114,7 +118,44 @@ export interface TestSettingValues {
   readonly timeoutMin: number;
   /** The owner let this project's suite run outside the card's sandbox. */
   readonly suiteUnsandboxed: boolean;
+  /** Whether a test run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
+  readonly testTurn: TestTurnMode;
 }
+
+/** A stored test-turn mode; the default when unset or unknown. */
+export const parseTestTurn = (stored: string): TestTurnMode => {
+  const v = stored.trim();
+  return (TEST_TURN_MODES as readonly string[]).includes(v) ? (v as TestTurnMode) : TEST_TURN_DEFAULT;
+};
+
+export type TestTurnReason = "always" | "sandboxed" | "suite-only" | "has-specs" | "no-specs";
+
+/**
+ * Whether a test run goes straight to the suite (no test-writing turn), and why. `touchesSpecs`:
+ * whether the card's change touches an e2e spec, read (by the engine) only when it matters, i.e.
+ * `auto` with an unsandboxed suite; null when unknown (git failed): the turn runs. The turn
+ * always runs when the suite is sandboxed: the suite's policy is the turn's own (ruling K-R13),
+ * and with no turn there is none.
+ */
+export const testTurnDecision = (
+  mode: TestTurnMode,
+  suiteUnsandboxed: boolean,
+  touchesSpecs: boolean | null,
+): { readonly skip: boolean; readonly reason: TestTurnReason } => {
+  if (mode === "always") return { skip: false, reason: "always" };
+  if (!suiteUnsandboxed) return { skip: false, reason: "sandboxed" };
+  if (mode === "never") return { skip: true, reason: "suite-only" };
+  return touchesSpecs === true ? { skip: true, reason: "has-specs" } : { skip: false, reason: "no-specs" };
+};
+
+/** The card's activity line for the path a test run took (the drawer shows it). */
+export const TEST_TURN_LINES: Record<TestTurnReason, string> = {
+  always: "Tests: writing e2e tests first, then the suite",
+  sandboxed: "Tests: writing e2e tests first (a sandboxed suite needs the turn), then the suite",
+  "no-specs": "Tests: writing e2e tests first (the change has none), then the suite",
+  "suite-only": "Tests: the suite only (no test-writing turn)",
+  "has-specs": "Tests: the suite only (the change already has e2e tests)",
+};
 
 /** The stored value of an on `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX` (anything else is off). */
 export const SUITE_UNSANDBOXED_ON = "1";
@@ -154,6 +195,7 @@ export const readTestSettings = (projectId: string) =>
       appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
       timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
       suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
+      testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
     } satisfies TestSettingValues;
   });
 

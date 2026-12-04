@@ -32,11 +32,13 @@ import {
   BOARD_E2E_COMMAND_KEY_PREFIX,
   BOARD_E2E_FOLDER_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
+  BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
   type TestSettings,
+  type TestTurnMode,
   type Timing,
   TURN_FAILURE_REASONS,
   type TurnFailureReason,
@@ -210,6 +212,7 @@ export interface BoardServiceShape {
     readonly appUrl?: string;
     readonly timeoutMin?: number;
     readonly suiteUnsandboxed?: boolean;
+    readonly testTurn?: TestTurnMode;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
@@ -1215,6 +1218,7 @@ export const boardServiceLayer = (
           [BOARD_E2E_FOLDER_KEY_PREFIX, p.projectFolder],
           [BOARD_APP_START_COMMAND_KEY_PREFIX, p.appStartCommand],
           [BOARD_APP_URL_KEY_PREFIX, p.appUrl],
+          [BOARD_TEST_TURN_KEY_PREFIX, p.testTurn],
         ];
         const invalid = Effect.fail(new CardInvalid({ reason: "test-settings" }));
         for (const [, value] of fields) {
