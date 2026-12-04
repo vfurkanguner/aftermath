@@ -184,6 +184,10 @@ export class ThreadHub extends Context.Service<
      * ends one. A change is a workspace change; anything else is a no-op.
      */
     readonly noteSubagent: (threadId: string, event: AgentEvent) => Effect.Effect<void>;
+    /** The agent's task id of the thread's running subagent `runId`, once a signal named it. */
+    readonly subagentTaskId: (threadId: string, runId: string) => string | undefined;
+    /** Drops the thread's subagent lines (the thread is gone). */
+    readonly forgetSubagents: (threadId: string) => Effect.Effect<void>;
     readonly workspaceChanged: Effect.Effect<void>;
     /** Emits `build` at once, then again after every workspace change. */
     readonly watchWorkspace: <A>(build: Effect.Effect<A>) => Stream.Stream<A>;
@@ -509,6 +513,12 @@ export const threadHubLayer = Layer.effect(
       setStatus,
       subagents: (threadId) => (subagentRuns.get(threadId) ?? []).map((r) => r.run),
       noteSubagent,
+      subagentTaskId: (threadId, runId) => {
+        const found = subagentRuns.get(threadId)?.find((r) => r.run.id === runId && r.run.state === "running");
+        return found?.taskId;
+      },
+      forgetSubagents: (threadId) =>
+        Effect.suspend(() => (subagentRuns.delete(threadId) ? workspaceChanged : Effect.void)),
       workspaceChanged,
       watchWorkspace,
       stats,

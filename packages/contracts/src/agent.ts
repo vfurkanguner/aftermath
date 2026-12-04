@@ -241,4 +241,16 @@ export interface AgentAdapter {
   readonly onBackground?: (listener: AgentBackgroundListener) => void;
   /** True when the agent of `threadId` has work of its own waiting for an unprompted turn. */
   readonly pendingTurn?: (threadId: string) => boolean;
+  /**
+   * Stops one background subagent of `threadId` (its `SubagentSignal.taskId`); its end signal
+   * follows. A no-op when the thread's agent has no such task running.
+   */
+  readonly stopSubagent?: (threadId: string, taskId: string) => Effect.Effect<void>;
+  /**
+   * Ends whatever the agent keeps running for `threadId` between turns (its process, and its
+   * background subagents with it): the thread is deleted or moves to another account.
+   */
+  readonly closeThread?: (threadId: string) => void;
+  /** Ends everything the agent keeps running between turns, for every thread (server shutdown). */
+  readonly closeAll?: () => void;
 }

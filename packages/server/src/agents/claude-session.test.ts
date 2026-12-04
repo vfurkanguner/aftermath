@@ -65,18 +65,27 @@ interface FakeChild {
 /** The fake CLI: `onPrompt` answers each user message the adapter pushes. */
 const makeFakeCli = (onPrompt: (child: FakeChild, msg: SDKUserMessage, index: number) => void) => {
   const children: FakeChild[] = [];
-  const query: QueryFn = ({ prompt, options }) => {
+  const options: Array<Parameters<QueryFn>[0]["options"]> = [];
+  const query: QueryFn = ({ prompt, options: opts }) => {
+    options.push(opts);
     const out = makeOut();
+    /** Background tasks running in this child: task id → its launching call. */
+    const running = new Map<string, string>();
     const child: FakeChild = {
       prompts: [],
-      emit: (frame) => out.push(frame),
+      emit: (frame) => {
+        const f = frame as { subtype?: string; task_id?: string; tool_use_id?: string };
+        if (f.subtype === "task_started" && f.task_id !== undefined) running.set(f.task_id, f.tool_use_id ?? "");
+        if (f.subtype === "task_notification" && f.task_id !== undefined) running.delete(f.task_id);
+        out.push(frame);
+      },
       interrupts: 0,
       closed: () => out.ended,
       exit: () => out.end(),
       lastUuid: () => child.prompts.at(-1)?.uuid ?? "",
     };
     children.push(child);
-    options?.abortController?.signal.addEventListener("abort", () => out.end());
+    opts?.abortController?.signal.addEventListener("abort", () => out.end());
     void (async () => {
       for await (const msg of prompt as AsyncIterable<SDKUserMessage>) {
         child.prompts.push(msg);
@@ -94,16 +103,24 @@ const makeFakeCli = (onPrompt: (child: FakeChild, msg: SDKUserMessage, index: nu
       [Symbol.asyncIterator]() {
         return this;
       },
-      // The CLI's interrupt ends the main agent's turn with an error result; background tasks go on.
+      // As the real CLI: an interrupt ends the main agent's turn with an error result, and kills
+      // every background task too unless the consumer declared `perTaskStopAffordance`.
       interrupt: async () => {
         child.interrupts += 1;
+        if (opts?.perTaskStopAffordance !== true) {
+          for (const [taskId, toolUseId] of [...running]) child.emit(taskNotification(taskId, toolUseId, "stopped"));
+        }
         child.emit(errorResult([child.lastUuid()]));
+      },
+      stopTask: async (taskId: string) => {
+        const toolUseId = running.get(taskId);
+        if (toolUseId !== undefined) child.emit(taskNotification(taskId, toolUseId, "stopped"));
       },
       close: () => out.end(),
     };
     return q as unknown as Query;
   };
-  return { query, children };
+  return { query, children, options };
 };
 
 const frameIds = () => ({ uuid: randomUUID(), session_id: SID });
@@ -316,9 +333,42 @@ test("a stop interrupts the turn, not the child: a running background subagent g
   expect(cli.children[0]?.closed()).toBe(false);
   expect(seen.subagents).toEqual([]);
 
+  // Spared because the session declares the per-task stop affordance (the CLI kills them otherwise).
+  expect(cli.options[0]?.perTaskStopAffordance).toBe(true);
+
   cli.children[0]?.emit(taskNotification("task1", "tu1", "completed"));
   await flush();
   expect(seen.subagents).toEqual([[THREAD, "tu1", "done", true]]);
+});
+
+test("one background subagent is stopped on its own; closing the thread or all sessions ends the child", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall(`tu-${msg.uuid}`, "Review"));
+    child.emit(taskStarted(`task-${msg.uuid}`, `tu-${msg.uuid}`, "Review"));
+    child.emit(agentCall(`tu2-${msg.uuid}`, "Test"));
+    child.emit(taskStarted(`task2-${msg.uuid}`, `tu2-${msg.uuid}`, "Test"));
+    child.emit(result([msg.uuid as string], "Launched."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const seen = listen(adapter);
+  await collect(adapter.startTurn(ctxFor()));
+  const uuid = cli.children[0]?.prompts[0]?.uuid as string;
+
+  await Effect.runPromise(adapter.stopSubagent?.(THREAD, `task-${uuid}`) ?? Effect.void);
+  await flush();
+  expect(seen.subagents).toEqual([[THREAD, `tu-${uuid}`, "done", true]]);
+  expect(cli.children[0]?.closed()).toBe(false);
+
+  // The chat is deleted: its child goes, and the subagent still running in it ends.
+  adapter.closeThread?.(THREAD);
+  expect(cli.children[0]?.closed()).toBe(true);
+  expect(seen.subagents.at(-1)).toEqual([THREAD, `tu2-${uuid}`, "failed", true]);
+
+  // Server shutdown closes every open session.
+  await collect(adapter.startTurn(ctxFor({ threadId: "thread-2" })));
+  adapter.closeAll?.();
+  expect(cli.children[1]?.closed()).toBe(true);
+  expect(adapter.pendingTurn?.("thread-2")).toBe(false);
 });
 
 test("a turn whose options changed gets a new child; a subagent still running in the old one ends with it", async () => {

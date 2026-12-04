@@ -1,7 +1,8 @@
 import type { SubagentRun, Thread } from "@aftermath/contracts";
-import { CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
+import { stopSubagent } from "@/data/store";
 import { openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { motionAllowed } from "@/motion/reduced";
@@ -128,7 +129,7 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
       )}
       {drawn.map(({ run, leaving }) => (
         <div key={run.id} className="am-subagent-line" data-leaving={leaving ? "" : undefined}>
-          <div>
+          <div className="group/subagent relative">
             <button
               type="button"
               tabIndex={-1}
@@ -151,6 +152,19 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
               </span>
               <span className={cn("truncate", run.state !== "running" && "opacity-70")}>{run.description}</span>
             </button>
+            {run.state === "running" && !leaving ? (
+              // A background subagent outlives the turn's Stop: this stops it alone.
+              <button
+                type="button"
+                data-testid="thread-subagent-stop"
+                aria-label={`Stop subagent: ${run.description}`}
+                title="Stop this subagent"
+                onClick={() => void stopSubagent(thread.id, run.id)}
+                className="absolute top-0.5 right-1 flex size-6 items-center justify-center rounded-[6px] text-text-muted opacity-0 group-hover/subagent:opacity-100 hover:bg-surface hover:text-text focus-visible:opacity-100"
+              >
+                <SquareIcon aria-hidden className="size-2.5 fill-current" />
+              </button>
+            ) : null}
           </div>
         </div>
       ))}

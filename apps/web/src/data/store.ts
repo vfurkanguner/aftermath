@@ -429,6 +429,12 @@ export const interrupt = async (threadId: string): Promise<void> => {
   if (!r.ok) fail("Could not stop", r.error);
 };
 
+/** Stops one subagent of the thread (a background one keeps running past the turn's Stop). */
+export const stopSubagent = async (threadId: string, runId: string): Promise<void> => {
+  const r = await call((c) => c.StopSubagent({ threadId, runId }));
+  if (!r.ok) fail("Could not stop the subagent", r.error, threadId);
+};
+
 export const respond = async (
   threadId: string,
   requestId: string,

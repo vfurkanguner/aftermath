@@ -210,6 +210,11 @@ export const ChatRpcs = RpcGroup.make(
   }),
   /** A no-op when nothing runs. */
   Rpc.make("InterruptTurn", { payload: { threadId: Schema.String }, error: DbError }),
+  /**
+   * Stops one of the thread's subagents (`runId`: its sidebar line's `SubagentRun.id`). Stop on the
+   * turn spares background subagents; this is how one is stopped. A no-op when it is not running.
+   */
+  Rpc.make("StopSubagent", { payload: { threadId: Schema.String, runId: Schema.String }, error: DbError }),
   /** `approve-always` on a request with `allowAlways: false` counts as a single `approve`. */
   Rpc.make("RespondToApproval", {
     payload: {

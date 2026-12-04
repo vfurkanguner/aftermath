@@ -1045,6 +1045,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ],
       },
       includePartialMessages: true,
+      // Stop must end the turn, not the background subagents it left running: without this
+      // declaration the CLI kills them on an interrupt (it fails closed, as a spared task would
+      // otherwise be unstoppable). The sidebar's per-subagent stop (`stopSubagent`, the SDK's
+      // `stop_task`) is the affordance it asks for.
+      perTaskStopAffordance: true,
       abortController: abort,
       env,
       // Always explicit: `{ enabled: false }` when unsandboxed, so settings.json cannot decide.
@@ -1105,8 +1110,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
 
   /**
    * Stops the running turn, never the session: the CLI's interrupt ends the main agent's turn
-   * (with a result), while a background subagent goes on in the open child. If the turn has not
-   * let go within the deadline, the child is closed after all (its subagents end with it).
+   * (with a result). A background subagent goes on in the open child only because the session
+   * declares `perTaskStopAffordance` (without it the CLI kills every background task on an
+   * interrupt); each one is stopped on its own (`stopSubagent`). If the turn has not let go within
+   * the deadline, the child is closed after all (its subagents end with it).
    */
   const interrupt = (threadId: string): Effect.Effect<void> =>
     Effect.promise(async () => {
@@ -1130,6 +1137,24 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     accountRecipe: claudeAccountRecipe,
     onBackground: (listener) => {
       background = listener;
+    },
+    stopSubagent: (threadId, taskId) =>
+      Effect.promise(async () => {
+        const s = sessions.get(threadId);
+        if (s === undefined || s.closed || s.state.tasks.get(taskId)?.running !== true) return;
+        try {
+          // Its `task_notification` (stopped) ends its line.
+          await s.query.stopTask(taskId);
+        } catch {
+          // Already ended, or the child is gone (its end signals come from the close).
+        }
+      }),
+    closeThread: (threadId) => {
+      const s = sessions.get(threadId);
+      if (s !== undefined) closeSession(s);
+    },
+    closeAll: () => {
+      for (const s of [...sessions.values()]) closeSession(s);
     },
     pendingTurn: (threadId) => {
       const s = sessions.get(threadId);
