@@ -164,6 +164,111 @@ test("appearance-themes", async () => {
   evidence(t, { themes: THEMES.map((x) => x.id), bodyBackgrounds: seen, persistedAfterRelaunch: "ember" });
 });
 
+/*
+ * Settings → Appearance → Font / Code font: every offered face is installed (it draws text at a
+ * different width from the system font, so the stack does not just fall back), a choice applies
+ * at once to the body and to `font-mono`, and it holds across a relaunch.
+ */
+const UI_FONT_IDS = ["system", "rounded", "avenir", "helvetica", "serif"] as const;
+const CODE_FONT_IDS = ["menlo", "monaco", "andale", "courier"] as const;
+const SAMPLE = "Aftermath renders this sample line 0123456789";
+/** A matcher for a stack's leading family, as `getComputedStyle` prints it. */
+const firstFamily = (stack: string): RegExp =>
+  new RegExp(`^${stack.split(",")[0]!.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+
+test("appearance-fonts", async () => {
+  test.setTimeout(120_000);
+  const t = "appearance-fonts";
+  const { root, dataDir } = makeTempRoot();
+  roots.push(root);
+  const first = await launch(dataDir);
+  const { page } = first;
+  const rootVar = (name: string) =>
+    page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+  /** The width the sample takes in `family` (a CSS font-family list), measured on a canvas. */
+  const widthIn = (family: string) =>
+    page.evaluate(
+      ([f, s]) => {
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.font = `20px ${f}`;
+        return ctx.measureText(s).width;
+      },
+      [family, SAMPLE] as const,
+    );
+
+  await page.keyboard.press("Meta+Comma");
+  const section = page.getByTestId("settings-appearance");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  expect(await page.evaluate(() => document.documentElement.dataset.fontUi)).toBe("system");
+  const systemWidth = await widthIn(await rootVar("--font-ui"));
+  const widths: Record<string, number> = { system: systemWidth };
+
+  for (const id of UI_FONT_IDS.slice(1)) {
+    await section.getByTestId("font-ui").click();
+    await page.getByTestId(`font-ui-${id}`).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.fontUi)).toBe(id);
+    const stack = await rootVar("--font-ui");
+    // The body leads with the chosen face (the browser normalises the rest of the list).
+    expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(firstFamily(stack));
+    widths[id] = await widthIn(stack);
+    // Installed: it draws neither like the system font nor like the rest of its own stack (the
+    // faces it would fall back to), so the label names the face actually used.
+    expect(widths[id], `${id} falls back to the system font`).not.toBeCloseTo(systemWidth, 1);
+    const fallback = stack.split(",").slice(1).join(",");
+    expect(widths[id], `${id} falls back to ${fallback}`).not.toBeCloseTo(await widthIn(fallback), 1);
+    await screenshot(page, t, `ui-${id}`);
+  }
+
+  /** A digest of the sample drawn in `family`: equal digests mean the same face was used. */
+  const pixelsIn = (family: string) =>
+    page.evaluate(
+      ([f, s]) => {
+        const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+        ctx.canvas.width = 900;
+        ctx.canvas.height = 40;
+        ctx.font = `24px ${f}`;
+        ctx.fillText(s, 4, 30);
+        const data = ctx.getImageData(0, 0, 900, 40).data;
+        let hash = 0;
+        for (let i = 3; i < data.length; i += 4) hash = (hash * 31 + data[i]!) | 0;
+        return hash;
+      },
+      [family, SAMPLE] as const,
+    );
+  const monoWidth = await widthIn(await rootVar("--font-code"));
+  const monoPixels = await pixelsIn(await rootVar("--font-code"));
+  const codeWidths: Record<string, number> = { menlo: monoWidth };
+  for (const id of CODE_FONT_IDS.slice(1)) {
+    await section.getByTestId("font-code").click();
+    await page.getByTestId(`font-code-${id}`).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.fontCode)).toBe(id);
+    const stack = await rootVar("--font-code");
+    // `font-mono` reads the code font.
+    const mono = await page.evaluate(() => {
+      const probe = document.createElement("span");
+      probe.className = "font-mono";
+      document.body.append(probe);
+      const family = getComputedStyle(probe).fontFamily;
+      probe.remove();
+      return family;
+    });
+    expect(mono).toMatch(firstFamily(stack));
+    // Monospaced faces share an advance width: compare the drawn pixels instead.
+    expect(await pixelsIn(stack), `${id} draws exactly like Menlo`).not.toBe(monoPixels);
+    codeWidths[id] = await widthIn(stack);
+  }
+
+  // Avenir Next and Courier New were picked last of each: a relaunch opens in them.
+  await section.getByTestId("font-ui").click();
+  await page.getByTestId("font-ui-avenir").click();
+  await first.app.close();
+  const again = await launch(dataDir);
+  expect(await again.page.evaluate(() => document.documentElement.dataset.fontUi)).toBe("avenir");
+  expect(await again.page.evaluate(() => document.documentElement.dataset.fontCode)).toBe("courier");
+  await screenshot(again.page, t, "relaunched-avenir");
+  evidence(t, { uiWidths: widths, codeWidths, persisted: { ui: "avenir", code: "courier" } });
+});
+
 test("composer-worktree-toggle-reads-on", async () => {
   test.setTimeout(120_000);
   const t = "composer-worktree-toggle-reads-on";

@@ -313,6 +313,8 @@
   --color-switch-off: var(--switch-off);
   --color-selection: var(--selection);
   --shadow-control: var(--control-shadow);
+  --font-mono: var(--font-code, Menlo, monospace);
+  --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -331,7 +333,8 @@
   body {
     background: var(--bg);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    /* settings/fonts.ts sets `--font-ui` (and `--font-code`) from the owner's choice. */
+    font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }

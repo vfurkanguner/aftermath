@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type JSX } from "react";
+import { useUiFont } from "@/settings/fonts";
 import { mirrorSegments, tagKindOf } from "./attachment-tags";
 
 /*
@@ -76,6 +77,8 @@ export function TagHighlight({
   getInput: () => HTMLTextAreaElement | null;
 }): JSX.Element | null {
   const mirrorRef = useRef<HTMLDivElement>(null);
+  // A font change (Settings → Appearance) re-renders, so the layout effect copies the new metrics.
+  useUiFont();
   const active = tags.length > 0;
 
   /** Lays the mirror exactly over the textarea, fractional pixels included (offset* round). */

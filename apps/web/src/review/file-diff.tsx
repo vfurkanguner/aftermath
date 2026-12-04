@@ -14,9 +14,8 @@ export const PIERRE_THEME = "pierre-dark";
 /** The diff colours for a light theme (`useThemeScheme`). */
 export const PIERRE_LIGHT_THEME = "pierre-light";
 
-/** The terminal's monospace stack (phase 5 terminal panels), so code reads the same in both. */
-const MONO_STACK = 'ui-monospace, "SF Mono", Menlo, monospace';
-/** The terminal's background. */
+/** The owner's code font (`settings/fonts.ts`), inherited into the diff's shadow root. */
+const MONO_STACK = 'var(--font-code, ui-monospace, "SF Mono", Menlo, monospace)';
 /** The theme's own background (the tokens reach the shadow root through inheritance). */
 const DIFF_BG = "var(--bg, #0d0d0d)";
 

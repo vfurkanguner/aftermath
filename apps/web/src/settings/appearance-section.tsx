@@ -1,7 +1,59 @@
 import { CheckIcon } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Row } from "./controls";
+import {
+  CODE_FONTS,
+  type CodeFontId,
+  setCodeFont,
+  setUiFont,
+  UI_FONTS,
+  type UiFontId,
+  useCodeFont,
+  useUiFont,
+} from "./fonts";
 import { THEMES, getTheme, setTheme, useTheme } from "./theme";
+
+const FONT_TRIGGER_CLASS = "h-8 w-48 rounded-[7px] bg-control text-[13px] shadow-control";
+
+/** The interface and code fonts: each option is drawn in its own face, and applies at once. */
+function FontRows() {
+  const uiFont = useUiFont();
+  const codeFont = useCodeFont();
+  return (
+    <div className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface">
+      <Row label="Font" hint="Menus, chats and settings.">
+        <Select value={uiFont} onValueChange={(v) => setUiFont(v as UiFontId)}>
+          <SelectTrigger data-testid="font-ui" aria-label="Font" className={FONT_TRIGGER_CLASS}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {UI_FONTS.map((f) => (
+              <SelectItem key={f.id} value={f.id} data-testid={`font-ui-${f.id}`} textValue={f.label}>
+                <span style={{ fontFamily: f.stack }}>{f.label}</span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Row>
+      <Row label="Code font" hint="Code blocks, diffs, branches and paths.">
+        <Select value={codeFont} onValueChange={(v) => setCodeFont(v as CodeFontId)}>
+          <SelectTrigger data-testid="font-code" aria-label="Code font" className={FONT_TRIGGER_CLASS}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {CODE_FONTS.map((f) => (
+              <SelectItem key={f.id} value={f.id} data-testid={`font-code-${f.id}`} textValue={f.label}>
+                <span style={{ fontFamily: f.stack }}>{f.label}</span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Row>
+    </div>
+  );
+}
 
 /** The cards in two rows of their own, dark then light; one radio group, in `THEMES` order. */
 const SCHEME_GROUPS = [
@@ -127,6 +179,7 @@ export function AppearanceSection() {
           </div>
         ))}
       </div>
+      <FontRows />
     </section>
   );
 }
