@@ -711,6 +711,86 @@ test("test-run-settings-rows", async () => {
   evidence("test-run-settings-rows", { detected: before.detected, timeoutMin: 20, refused: refused.length, bothAccepted: true });
 });
 
+// ---------------------------------------------------------------- the test-writing turn
+
+/** The card activity line of each path a test run can take (`TEST_TURN_LINES`, e2e-config.ts). */
+const LINE_TURN_NO_SPECS = "Tests: writing e2e tests first (the change has none), then the suite";
+const LINE_SUITE_ONLY = "Tests: the suite only (no test-writing turn)";
+const LINE_HAS_SPECS = "Tests: the suite only (the change already has e2e tests)";
+
+/** The card's "Tests: …" activity lines in its drawer, oldest first. */
+const testPathLines = async (e: P13Env, title: string) => {
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  return e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /^Tests: / });
+};
+
+test("test-run-suite-only-setting", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  // Board › Tests: the suite outside the sandbox (a skipped turn needs it), then "Run the suite only".
+  await e.page.getByTestId("board-test-settings-open").click();
+  const dialog = e.page.getByTestId("board-test-settings");
+  await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });
+  await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");
+  await dialog.getByTestId("test-settings-unsandboxed").check();
+  await dialog.getByTestId("test-settings-test-turn-never").check();
+  await expect(dialog.getByTestId("test-settings-test-turn-never")).toBeChecked();
+  await screenshot(e.page, "test-run-suite-only-setting", "settings");
+  await dialog.getByTestId("test-settings-save").click();
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  const stored = await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId });
+  expect(stored.ok).toBe(true);
+  expect((stored as { value?: unknown }).value).toMatchObject({ testTurn: "never", suiteUnsandboxed: true });
+
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass suite only");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "e2e-pass suite only", "done", TEST_RUN_MS);
+  const d = await detailOf(e, c.id);
+  expect(d.runs.map((r) => `${r.kind}:${r.state}`)).toEqual(["test:completed"]);
+  // No turn: no prompt was sent, and no test was written; only the fixture's own test ran.
+  expect(d.card.threadId === null ? [] : prompts(e, d.card.threadId)).toEqual([]);
+  expect(existsSync(join(d.worktree!.path, "tests", "card.e2e.ts"))).toBe(false);
+  expect(d.testReport).toMatchObject({ passed: 1, failed: 0 });
+  // The drawer says which path the run took.
+  await expect(await testPathLines(e, "e2e-pass suite only")).toHaveText([LINE_SUITE_ONLY], { timeout: UI_MS });
+  await screenshot(e.page, "test-run-suite-only-setting", "drawer");
+  evidence("test-run-suite-only-setting", { testTurn: "never", runs: ["test:completed"], prompts: 0, passed: 1 });
+});
+
+test("test-run-auto-skips-turn-when-change-has-specs", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  // The default ("auto"), with the suite outside the sandbox.
+  await setTestSettings(e, { suiteUnsandboxed: true });
+  const title = "e2e-pass auto turn";
+  const c = await rpcCard(e.page, e.projectId, title);
+  // 1. The change has no e2e spec: the agent writes its test first, then the suite.
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, title, "done", TEST_RUN_MS);
+  const first = await detailOf(e, c.id);
+  expect(first.runs.map((r) => `${r.kind}:${r.state}`)).toEqual(["test:completed"]);
+  expect(prompts(e, first.card.threadId!)).toHaveLength(1);
+  expect(first.testReport).toMatchObject({ passed: 2, failed: 0 });
+  // 2. The change now has an e2e spec (untracked, as an agent's new one would be): straight to the suite.
+  const wt = first.worktree!.path;
+  mkdirSync(join(wt, "e2e"), { recursive: true });
+  writeFileSync(join(wt, "e2e", "card.spec.ts"), 'test("card", () => {});\n');
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect.poll(() => runsOf(e, c.id), { timeout: TEST_RUN_MS, ...POLL }).toEqual(["test:completed", "test:completed"]);
+  await waitColumn(e.page, title, "done", TEST_RUN_MS);
+  // No second prompt: the turn was skipped.
+  expect(prompts(e, first.card.threadId!)).toHaveLength(1);
+  await expect(await testPathLines(e, title)).toHaveText([LINE_TURN_NO_SPECS, LINE_HAS_SPECS], { timeout: UI_MS });
+  await screenshot(e.page, "test-run-auto-skips-turn-when-change-has-specs", "drawer");
+  evidence("test-run-auto-skips-turn-when-change-has-specs", {
+    first: "turn then suite",
+    second: "suite only",
+    prompts: 1,
+  });
+});
+
 /** The scripted agent's echo digest: canonical JSON, keys sorted recursively (`sdk-frames.ts`). */
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;

@@ -294,6 +294,38 @@ test("a changed spec runs the tests its diff touches; outside its tests or with 
   assert.equal(run(null).tests, null);
 });
 
+test("a changed constant or function of the spec runs the tests that use it; a doc comment uses nothing", () => {
+  const source = [
+    'import { x } from "./helpers/phase13";', // 1
+    "/** The line of `LINES_TABLE` (named in a comment only). */", // 2
+    'const LINE = "Tests: the suite only";', // 3
+    "const openDrawer = () => x(LINE);", // 4
+    'test("first", () => { x(); });', // 5
+    'test("second", () => { openDrawer(); });', // 6
+    'test("third", () => { x(); });', // 7
+  ].join("\n");
+  const specs = [{ name: "phase-2.spec.ts", source }];
+  const run = (patch) =>
+    selectSpecs({ changed: [{ path: "e2e/phase-2.spec.ts", source, patch }], specs, captureBrowserInstalled: true })
+      .run[0];
+  // The constant changed: the test reaching it through `openDrawer`.
+  assert.deepEqual(run("@@ -3 +3 @@\n-a\n+b").tests, [{ title: "second", why: ["uses changed LINE"] }]);
+  // A new helper and a new test using it: that test.
+  assert.deepEqual(
+    run("@@ -3,0 +4 @@\n+f\n@@ -5,0 +6 @@\n+t").tests.map((t) => t.title),
+    ["second"],
+  );
+  // The import changed: everything may change, the spec runs whole.
+  assert.equal(run("@@ -1 +1 @@\n-a\n+b").tests, null);
+  // A token named only in a doc comment selects no test and never runs the spec whole.
+  const s = selectSpecs({
+    changed: [{ path: "packages/server/src/k.ts", source: "export const LINES_TABLE = {};", patch: null }],
+    specs,
+    captureBrowserInstalled: true,
+  });
+  assert.equal(s.smoke, true);
+});
+
 test("a changed helper runs its importers whole, after a changed spec", () => {
   const s = selectSpecs({
     changed: [

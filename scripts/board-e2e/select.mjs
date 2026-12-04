@@ -310,6 +310,8 @@ function topLevelChunks(text) {
   const chunks = [];
   let current = null;
   for (const line of text.split("\n")) {
+    // Comment lines (a doc comment naming a constant) use nothing: never part of a chunk.
+    if (/^\s*(?:\/\/|\/\*|\*)/.test(line)) continue;
     // A closing bracket, or the `;` left after a test's call, continues the chunk before it.
     if (current === null || (/^\S/.test(line) && !/^[)}\];]/.test(line))) {
       const d = DECLARATION.exec(line);
@@ -326,6 +328,44 @@ function topLevelChunks(text) {
 }
 
 // ---------------------------------------------------------------- selection
+
+const isBlankOrComment = (line) => /^\s*(?:$|\/\/|\/\*|\*)/.test(line);
+
+/**
+ * The name the top-level declaration holding `line` (1-based) declares, or null when that
+ * statement is not a declaration (an import, a hook, `test.describe(…)`, any other statement).
+ */
+function declarationAt(lines, line) {
+  for (let i = line - 1; i >= 0; i--) {
+    const text = lines[i];
+    if (!/^\S/.test(text) || /^[)}\];]/.test(text) || isBlankOrComment(text)) continue;
+    const d = DECLARATION.exec(text);
+    return d === null ? null : (d[1] ?? d[2]);
+  }
+  return null;
+}
+
+/**
+ * The tests of a parsed spec that use one of `seeds`: directly, or through the spec's own
+ * functions and constants that use one of them (followed a few levels: a helper calling a
+ * helper). `whole`: a hook or another top-level statement (not an import, not a declaration)
+ * uses one of them, so it runs for every test.
+ */
+function testsUsing({ blocks, outside }, seeds) {
+  const names = new Set(seeds);
+  for (let depth = 0; depth < NAME_DEPTH; depth++) {
+    const before = names.size;
+    for (const chunk of outside)
+      if (chunk.name !== null && [...names].some((n) => wordOf(n).test(chunk.text))) names.add(chunk.name);
+    if (names.size === before) break;
+  }
+  const res = [...names].map(wordOf);
+  const uses = (text) => res.some((r) => r.test(text));
+  return {
+    titles: new Set(blocks.filter((b) => uses(b.text)).map((b) => b.title)),
+    whole: outside.some((c) => !c.imports && c.name === null && uses(c.text)),
+  };
+}
 
 /**
  * @param {object} input
@@ -403,24 +443,11 @@ export function selectSpecs({
     }
     const reason = `${label} ${token}`;
     for (const name of named) {
-      const { blocks, outside, serial } = blocksOf(name);
-      // The names that lead to the token: itself, and the spec's own functions and constants that
-      // use one of them (followed a few levels: a helper calling a helper).
-      const names = new Set([token]);
-      for (let depth = 0; depth < NAME_DEPTH; depth++) {
-        const before = names.size;
-        for (const chunk of outside)
-          if (chunk.name !== null && [...names].some((n) => wordOf(n).test(chunk.text)))
-            names.add(chunk.name);
-        if (names.size === before) break;
-      }
-      const res = [...names].map(wordOf);
-      const uses = (text) => res.some((r) => r.test(text));
-      const titles = new Set(blocks.filter((b) => uses(b.text)).map((b) => b.title));
-      // A hook or another top-level statement (not an import, not a declaration) using one of
-      // them: it runs for every test, so the spec runs whole.
-      const whole = outside.some((c) => !c.imports && c.name === null && uses(c.text));
-      if (whole || serial || titles.size === 0)
+      const { titles, whole } = testsUsing(blocksOf(name), [token]);
+      const serial = blocksOf(name).serial;
+      // Named only where nothing runs it (a comment, a function no test or hook calls).
+      if (!whole && titles.size === 0) continue;
+      if (whole || serial)
         hitWhole(name, score, serial ? `${reason} (serial spec)` : reason);
       else hitTests(name, score, titles, reason);
     }
@@ -438,18 +465,36 @@ export function selectSpecs({
         continue;
       }
       const titles = new Set();
+      /** The spec's own top-level declarations the diff changed (outside every test). */
+      const declared = new Set();
       let outsideTests = false;
       const sourceLines = (file.source ?? "").split("\n");
       for (const line of lines) {
         // A blank or comment line between tests (added with a new test and its doc comment)
         // changes nothing outside them.
-        if (/^\s*(?:$|\/\/|\/\*|\*)/.test(sourceLines[line - 1] ?? "")) continue;
+        if (isBlankOrComment(sourceLines[line - 1] ?? "")) continue;
         const b = blocks.find((x) => line >= x.firstLine && line <= x.lastLine);
-        if (b === undefined) outsideTests = true;
-        else titles.add(b.title);
+        if (b !== undefined) {
+          titles.add(b.title);
+          continue;
+        }
+        const declaration = declarationAt(sourceLines, line);
+        if (declaration === null) outsideTests = true;
+        else declared.add(declaration);
       }
-      if (outsideTests || titles.size === 0) hitWhole(name, 1000, "spec changed outside its tests");
-      else hitTests(name, 1000, titles, "test changed");
+      // A changed constant or function of the spec runs the tests that use it (or the spec whole
+      // when a hook does); one no test uses changes nothing that runs.
+      const using = declared.size === 0 ? null : testsUsing(blocksOf(name), [...declared]);
+      if (outsideTests || using?.whole === true) {
+        hitWhole(name, 1000, "spec changed outside its tests");
+        continue;
+      }
+      if (titles.size > 0) hitTests(name, 1000, titles, "test changed");
+      for (const d of declared) {
+        const { titles: users } = testsUsing(blocksOf(name), [d]);
+        if (users.size > 0) hitTests(name, 1000, users, `uses changed ${d}`);
+      }
+      if (!hits.has(name)) hitWhole(name, 1000, "spec changed outside its tests");
       continue;
     }
     const helper = HELPER_FILE.exec(file.path);
