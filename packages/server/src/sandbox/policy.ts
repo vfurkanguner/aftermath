@@ -298,6 +298,24 @@ export const PROTECTED_HOME_DIRS = [
   ".npmrc",
   ".netrc",
 ] as const;
+/**
+ * C0 §2 "Reads": credential locations under a home (`$HOME` and the OS account's) that a
+ * sandboxed command may not read, beside every account config dir and the data dir. Passed to the
+ * SDK sandbox as `filesystem.denyRead` (spike on card C0-8: the CLI's seatbelt honours it for Bash).
+ */
+export const READ_DENIED_HOME_PATHS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".config/gh",
+  ".netrc",
+  ".npmrc",
+  ".docker/config.json",
+  "Library/Keychains",
+  CLAUDE_STATE_FILE,
+] as const;
+
 /** R9-7: the system-wide persistence locations, likewise. */
 export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
 
@@ -405,7 +423,7 @@ export interface SandboxPolicyInput {
 
 /** Which policy entry failed its turn-time check (R9-3), and why. */
 export interface SandboxPolicyIssue {
-  readonly list: "allowWrite" | "denyWrite";
+  readonly list: "allowWrite" | "denyWrite" | "denyRead";
   readonly index: number;
   readonly issue: SandboxPathIssue;
 }
@@ -422,6 +440,8 @@ export type SandboxPolicyResult =
  *   data dir (R9-1: a writable config lets a command plant hooks or MCP servers that run
  *   unsandboxed next turn), then `PROJECT_CLAUDE_DENIED` under the cwd and every project root
  *   (review P9-I2), each with its realpath when that differs.
+ * - `denyRead` (C0 §2 "Reads"): `READ_DENIED_HOME_PATHS` under `home` and the OS account's home,
+ *   every account config dir and the data dir, each with its realpath when that differs.
  *
  * Every entry is checked again here, every turn, uncached except the cwd (R9-3). A failure is
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
@@ -458,6 +478,10 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     PROJECT_CLAUDE_DENIED.map((rel) => join(root, rel)),
   );
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
+  const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
+  const denyRead = dedupe(
+    withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
+  );
 
   const tempSet = new Set<string>(tempRoots);
   const ownerEntries = new Set<string>(input.prefs.extraWritePaths);
@@ -509,5 +533,9 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     const shape = sandboxPathShapeIssue(path);
     if (shape !== null) return { ok: false, issue: { list: "denyWrite", index, issue: shape } };
   }
-  return { ok: true, policy: { allowWrite, denyWrite } };
+  for (const [index, path] of denyRead.entries()) {
+    const shape = sandboxPathShapeIssue(path);
+    if (shape !== null) return { ok: false, issue: { list: "denyRead", index, issue: shape } };
+  }
+  return { ok: true, policy: { allowWrite, denyWrite, denyRead } };
 };

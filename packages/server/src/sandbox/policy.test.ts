@@ -64,6 +64,40 @@ test("turn time: an entry saved before the check that points into .claude is ref
   expect(withoutProjectClaudeConfig([p("repo/.mcp.json")])).toEqual([]);
 });
 
+test("C0 §2 Reads: denyRead holds every credential location, each account config dir and the data dir", () => {
+  const accountA = p("data/accounts/a/config");
+  const accountB = p("elsewhere/b-config");
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [accountA, accountB],
+    dataDir: p("data"),
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const expected = [
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".config/gh",
+    ".netrc",
+    ".npmrc",
+    ".docker/config.json",
+    "Library/Keychains",
+    ".claude.json",
+  ].map((rel) => join(home, rel));
+  expect(result.policy.denyRead).toEqual(expect.arrayContaining([...expected, accountA, accountB, p("data")]));
+  // Reads of the project itself stay open.
+  expect(result.policy.denyRead).not.toContain(p("repo"));
+  expect(result.policy.denyRead).not.toContain(p("repo/src"));
+  expect(new Set(result.policy.denyRead).size).toBe(result.policy.denyRead.length);
+});
+
 test("a folder merely named like .claude is ok", () => {
   expect(validateExtraWritePath(p("repo/.claude-notes"), home, [])).toBe("ok");
 });

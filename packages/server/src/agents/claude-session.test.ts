@@ -501,7 +501,7 @@ test("an unprompted turn never runs in a child whose options no longer match the
   // The owner switched the sandbox on meanwhile: the child still runs unsandboxed.
   const events = await collect(
     adapter.startTurn(
-      ctxFor({ unprompted: true, resumeSessionId: SID, sandbox: { allowWrite: ["/tmp/project"], denyWrite: [] }, input: { text: "", attachments: [] } }),
+      ctxFor({ unprompted: true, resumeSessionId: SID, sandbox: { allowWrite: ["/tmp/project"], denyWrite: [], denyRead: [] }, input: { text: "", attachments: [] } }),
     ),
   );
   expect(events).toEqual([{ type: "turn-completed" }]);

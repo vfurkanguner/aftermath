@@ -92,10 +92,14 @@ export const SANDBOX_ENV_KEYS = [
   "PLAYWRIGHT_BROWSERS_PATH",
 ] as const;
 
-/** A sandboxed thread's write policy: absolute paths only. The adapter maps it to its own option. */
+/**
+ * A sandboxed thread's filesystem policy: absolute paths only. The adapter maps it to its own
+ * option. `denyRead` (C0 §2 "Reads"): credential locations a sandboxed command may not read.
+ */
 export interface SandboxPolicy {
   readonly allowWrite: ReadonlyArray<string>;
   readonly denyWrite: ReadonlyArray<string>;
+  readonly denyRead: ReadonlyArray<string>;
 }
 
 /** How an adapter runs on an account (spec §10.6 ruling 14). */
