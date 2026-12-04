@@ -39,7 +39,7 @@ export function mainCheckoutOf(root) {
 }
 
 /** A copy that clones on APFS (`cp -Rc`), else a plain recursive copy keeping links as they are. */
-function copyTree(from, to) {
+export function copyTree(from, to) {
   if (process.platform === "darwin" && spawnSync("cp", ["-Rc", from, to]).status === 0) return;
   cpSync(from, to, { recursive: true, verbatimSymlinks: true });
 }

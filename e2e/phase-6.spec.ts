@@ -1160,7 +1160,9 @@ test("remove-worktree", async () => {
   await rpcCard(page, projectId, "echo keep");
   await expect(card(page, "echo keep")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const keepId = await idOf(page, "echo keep");
-  await dragCard(page, "echo keep", "in_progress", 0);
+  // Moved by RPC: the drag itself is other tests' subject, and a pointer drag on a loaded machine
+  // could miss its column (seen 2026-12-05), failing a test about worktrees.
+  await rpcMove(page, keepId, "in_progress", 0);
   await waitColumn(page, "echo keep", "review", WITHIN_START_MS + RUN_DONE_MS);
   const keep = await cardDetail(page, keepId);
   const keepWt = keep.worktree!.path;
@@ -1169,11 +1171,14 @@ test("remove-worktree", async () => {
   let drawer = await openDrawer(page, card(page, "echo keep"));
   await expect(drawer.getByTestId("drawer-remove-worktree")).toHaveCount(0);
   await closeDrawer(page);
-  await dragCard(page, "echo keep", "done", 0);
+  await rpcMove(page, keepId, "done", 0);
   await waitColumn(page, "echo keep", "done", UI_TIMEOUT_MS);
   drawer = await openDrawer(page, card(page, "echo keep"));
   await expect(drawer.getByTestId("drawer-remove-worktree")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "remove-worktree", "done");
+  // Its chat: a move by RPC opens no tab (only a start from this window's drag does), so the
+  // drawer's Open thread opens it.
+  await drawer.getByTestId("drawer-open-thread").click();
   await closeDrawer(page);
 
   const keepThread = keep.card.threadId!;
@@ -1251,7 +1256,7 @@ test("remove-worktree", async () => {
   await screenshot(page, "remove-worktree", "unmerged");
 
   // 4: the removed card re-enters: re-attached to its own branch, same thread.
-  await dragCard(page, "echo keep", "in_progress", 0);
+  await rpcMove(page, keepId, "in_progress", 0);
   const back = await waitDetail(page, keepId, (d) => d.card.column === "review" && d.runs[0]?.kind === "continue", WITHIN_START_MS + RUN_DONE_MS);
   expect(existsSync(keepWt)).toBe(true);
   expect(git(keepWt, "rev-parse", "--abbrev-ref", "HEAD")).toBe(keepBranch);

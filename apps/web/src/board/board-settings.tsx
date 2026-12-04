@@ -224,7 +224,12 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
       <button
         type="button"
         data-testid="board-test-settings-open"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          // Reopened: the last open's edits never show over the stored settings while they load.
+          setForm(null);
+          setSettings(null);
+          setOpen(true);
+        }}
         className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {TEST_COPY.open}

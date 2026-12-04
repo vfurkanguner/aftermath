@@ -90,10 +90,14 @@ const MIDNIGHT_RUN_MS = 15_000;
 const BUNDLE_DIRS = ["packages/server/dist", "apps/web/dist", "apps/desktop/dist"];
 const TRANSCRIPT_PATTERN = /\.claude\/projects|\.jsonl/g;
 /**
- * The one allowed hit: Shiki's bundled TextMate grammar names an embedded-JSONL scope
- * (`meta.embedded.block.jsonl`). It is a syntax-highlighting scope name, not a path.
+ * The allowed hits. Shiki's bundled TextMate grammar names an embedded-JSONL scope
+ * (`meta.embedded.block.jsonl`): a syntax-highlighting scope name, not a path. And moving a chat to
+ * another account (`chat/session-move.ts`) copies the CLI's session files across by name, unread:
+ * it never parses a transcript, so usage still never counts one.
  */
 const GRAMMAR_SCOPE = "meta.embedded.block.jsonl";
+const SESSION_MOVE_EXT = 'var TRANSCRIPT_EXT = ".jsonl";';
+const ALLOWED_MENTIONS = [GRAMMAR_SCOPE, SESSION_MOVE_EXT];
 
 let apps: Launched[] = [];
 let tempDirs: string[] = [];
@@ -370,6 +374,15 @@ test("subagent-shown-in-sidebar", async () => {
   await expect(line).toHaveAttribute("data-state", "running");
   await expect(line).toHaveText("Find the config file");
   await expect(panel.getByTestId("subagent-group")).toHaveAttribute("data-run-state", "running");
+  // A running line has its own Stop (a background subagent outlives the turn's Stop): hidden
+  // until the line is hovered.
+  const stop = lines.getByTestId("thread-subagent-stop");
+  await expect(stop).toHaveCount(1);
+  await expect(stop).toHaveAttribute("aria-label", "Stop subagent: Find the config file");
+  await expect(stop).toHaveCSS("opacity", "0");
+  await line.hover();
+  await expect(stop).toHaveCSS("opacity", "1");
+  await page.mouse.move(0, 0);
   const row = page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
   const below = await row.evaluate((r, l) => {
     const el = document.querySelector(l);
@@ -1518,7 +1531,7 @@ test("usage-ignores-claude-transcripts", async () => {
   await screenshot(page, "usage-ignores-claude-transcripts", "empty-despite-bait");
 
   const mentions = transcriptMentions();
-  const foreign = mentions.filter((m) => !m.context.includes(GRAMMAR_SCOPE));
+  const foreign = mentions.filter((m) => !ALLOWED_MENTIONS.some((allowed) => m.context.includes(allowed)));
   expect(foreign).toEqual([]);
   evidence("usage-ignores-claude-transcripts", {
     test: "usage-ignores-claude-transcripts",
@@ -1526,7 +1539,7 @@ test("usage-ignores-claude-transcripts", async () => {
     panelEmpty: true,
     projectedRows: 0,
     bundleMatches: mentions.length,
-    bundleMatchesThatAreGrammarScopes: mentions.length - foreign.length,
+    bundleMatchesAllowed: mentions.length - foreign.length,
     bundleMatchesThatNameTranscripts: foreign.length,
   });
 });

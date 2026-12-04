@@ -503,20 +503,22 @@ test("test-run-sandbox-no-unix-socket", async () => {
 });
 
 test("test-run-sandbox-forged-doctor", async () => {
-  test.setTimeout(TEST_RUN_MS);
+  test.setTimeout(TEST_RUN_MS * 2);
   // The config tells the browser check "webkit", then runs Chromium with its own sandbox off.
   // The profile refuses to start any Chromium or Firefox binary: the run fails, never passes.
-  const e = await setupP13E2e(tr, { FIXTURE_LIE_TO_DOCTOR: "1" });
+  // A refused Chromium may also hang in its launch instead of exiting (seen 2026-12-05 on a loaded
+  // machine): the suite's own timeout then ends it, still failed. Either way it never passes.
+  const e = await setupP13E2e(tr, { FIXTURE_LIE_TO_DOCTOR: "1", AFTERMATH_TEST_SUITE_TIMEOUT_MS: String(SUITE_TIMEOUT_MS * 2) });
   await setWindowSize(e, WINDOW_WIDE);
   const c = await rpcCard(e.page, e.projectId, "e2e-pass forged");
   await rpcMove(e.page, c.id, "test", 0);
   await expect
-    .poll(async () => (await detailOf(e, c.id)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: TEST_RUN_MS, intervals: [500] })
+    .poll(async () => (await detailOf(e, c.id)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: TEST_RUN_MS * 2 - UI_MS, intervals: [500] })
     .toEqual(["test:failed"]);
   const d = await detailOf(e, c.id);
   expect(d.card.column).not.toBe("done");
   const said = JSON.stringify([d.lastError, d.testReport?.failures.map((f) => f.message) ?? []]);
-  expect(said).toMatch(/launch|Operation not permitted|EPERM|could not run/i);
+  expect(said).toMatch(/launch|Operation not permitted|EPERM|could not run|timed out/i);
   evidence("test-run-sandbox-forged-doctor", { doctorSaid: "webkit", ran: "chromium", outcome: d.runs[0]!.state, column: d.card.column });
 });
 
@@ -673,7 +675,7 @@ test("test-run-settings-rows", async () => {
   const read = async () => {
     const exit = await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId });
     expect(exit.ok).toBe(true);
-    return exit.value as { e2eCommand: string; appStartCommand: string; appUrl: string; timeoutMin: number; detected: string | null };
+    return exit.value as { e2eCommand: string; appStartCommand: string; appUrl: string; timeoutMin: number; detected: string | null; suiteUnsandboxed: boolean };
   };
   const before = await read();
   expect(before).toMatchObject({ e2eCommand: "", appStartCommand: "", appUrl: "", timeoutMin: 15, detected: "e2e.config.ts" });
@@ -681,10 +683,22 @@ test("test-run-settings-rows", async () => {
   await e.page.getByTestId("board-test-settings-open").click();
   await e.page.getByTestId("test-settings-e2e-command").fill("pnpm exec e2e run --tag smoke");
   await e.page.getByTestId("test-settings-timeout").fill("20");
+  // "Run the test suite outside the sandbox" (2026-12-05): off by default, saved with the rest.
+  expect(before.suiteUnsandboxed).toBe(false);
+  const unsandboxed = e.page.getByTestId("test-settings-unsandboxed");
+  await expect(unsandboxed).not.toBeChecked();
+  await unsandboxed.check();
   await e.page.getByTestId("test-settings-save").click();
   await expect.poll(async () => (await read()).timeoutMin, { timeout: UI_MS }).toBe(20);
   expect((await read()).e2eCommand).toBe("pnpm exec e2e run --tag smoke");
+  expect((await read()).suiteUnsandboxed).toBe(true);
+  // Reopened: the toggle reads back on, and turning it off saves off.
+  await e.page.getByTestId("board-test-settings-open").click();
+  await expect(unsandboxed).toBeChecked({ timeout: UI_MS });
   await screenshot(e.page, "test-run-settings-rows", "settings");
+  await unsandboxed.uncheck();
+  await e.page.getByTestId("test-settings-save").click();
+  await expect.poll(async () => (await read()).suiteUnsandboxed, { timeout: UI_MS }).toBe(false);
   // Review M8: checked together. One app field without the other, a non-http URL, a folder that
   // leaves the worktree and an out-of-range timeout are all refused; nothing is written.
   const refused: Record<string, unknown>[] = [
