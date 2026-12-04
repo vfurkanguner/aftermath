@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "echo testerr child", "column": "in_progress" }
+    },
+    { "type": "text", "text": "Made it." }
+  ]
+}

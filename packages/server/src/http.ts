@@ -589,6 +589,7 @@ export const startServer = (
       }).pipe(Layer.provide(Layer.succeedContext(terminals))),
       chatHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(worktreeChats)),
+        Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),

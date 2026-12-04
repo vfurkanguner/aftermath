@@ -318,10 +318,74 @@ test("subchat-row-leaves-and-returns", async () => {
   await expect(rowOf(e, chat.id)).not.toHaveAttribute("aria-expanded");
   await rpcMove(e.page, childId, "review", 0);
   await expect(rowOf(e, childThread)).toHaveCount(1, { timeout: TURN_MS });
-  await expect(rowOf(e, childThread)).toHaveAttribute("data-child-status", "in-review", { timeout: TURN_MS });
+  // The row says what the board card says: its badge, else (the pipeline is off) its column.
+  let boardSays = "";
+  await expect
+    .poll(
+      async () => {
+        const badge = (await cardDetail(e.page, childId)).card.badge;
+        boardSays = badge ?? "review";
+        return (await rowOf(e, childThread).getAttribute("data-child-status")) === boardSays;
+      },
+      { timeout: TURN_MS, ...POLL },
+    )
+    .toBe(true);
   await expect(rowOf(e, childThread)).toHaveAttribute("data-parent-id", chat.id);
   await expect(countOf(e, chat.id)).toHaveText("1");
-  evidence("subchat-row-leaves-and-returns", { childId, doneRows: 0, reviewStatus: "in-review" });
+  evidence("subchat-row-leaves-and-returns", { childId, doneRows: 0, reviewStatus: boardSays });
+});
+
+// The row tells the board card's story in the board's words (owner report 2026-12-04: a running
+// review showed a hollow "queued" ring, a test error a red dot with no words). How it can fail:
+// - a review running on its hidden thread reads as idle or queued on the card chat's row;
+// - a failure shows a dot with no words, or words that differ from the board card's badge;
+// - the collapsed parent's summary uses other words than the rows.
+test("subchat-row-board-words", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setup();
+  const { chat, childId, childThread } = await makeChild(e);
+  // A second child that ends its turn, then goes to Test (e2e): no e2e setup here, so Test error.
+  const turn = await sendRpc(e.page, chat.id, "subchat-testerr please");
+  await waitTurnEnd(e.dataDir, chat.id, turn, TURN_MS);
+  const errId = await cardIdByTitle(e, "echo testerr child");
+  const errThread = await threadOf(e, errId);
+  await waitTurnEnd(e.dataDir, errThread, undefined, TURN_MS);
+  await rpcMove(e.page, errId, "test", 0);
+  const errRow = rowOf(e, errThread);
+  await expect(errRow).toHaveAttribute("data-badge", "test-error", { timeout: TURN_MS });
+  await expect(errRow).toHaveAttribute("data-child-status", "test-error");
+  await expect(errRow.getByTestId("thread-child-status")).toHaveText("Test error");
+  await expect(errRow).toHaveAttribute("title", "Test (e2e) · Test error. Run tests again on the board");
+  await expect(errRow.locator('[data-run-lamp="failed"]')).toHaveCount(1);
+  // The hang child into Review with the pipeline on: its review runs (and hangs) on a hidden
+  // thread, so the card's own thread is idle; the row still says Reviewing, as the board does.
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, childId, "review", 0, true);
+  const reviewRow = rowOf(e, childThread);
+  await expect(reviewRow).toHaveAttribute("data-badge", "reviewing", { timeout: TURN_MS });
+  await expect(reviewRow).toHaveAttribute("data-status", "idle");
+  await expect(reviewRow.getByTestId("thread-child-status")).toHaveText("Reviewing");
+  await expect(reviewRow.locator('[data-run-lamp="running"]')).toHaveCount(1);
+  await expect(reviewRow).toHaveAttribute("title", "Code Review · Reviewing");
+  expect((await cardDetail(e.page, childId)).card.badge).toBe("reviewing");
+  expect((await cardDetail(e.page, errId)).card.badge).toBe("test-error");
+  const summary = e.page.locator(`#thread-children-${chat.id}-summary`);
+  await expect(summary).toHaveText("2 card chats · 1 test error · 1 reviewing");
+  await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "true");
+  await screenshot(e.page, "subchat-row-board-words", "reviewing-and-test-error");
+  // Folded: the parent's lamp is the failure, its summary the same words.
+  await caretOf(e, chat.id).click();
+  await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "false");
+  await expect(rowOf(e, chat.id).locator("..").locator('[data-testid="thread-child-running"]')).toHaveAttribute(
+    "data-run-lamp",
+    "failed",
+  );
+  await screenshot(e.page, "subchat-row-board-words", "folded");
+  evidence("subchat-row-board-words", {
+    reviewing: { childId, badge: "reviewing", text: "Reviewing" },
+    testError: { childId: errId, badge: "test-error", text: "Test error" },
+    summary: "2 card chats · 1 test error · 1 reviewing",
+  });
 });
 
 test("subchat-owner-card-not-in-sidebar", async () => {

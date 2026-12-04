@@ -4,6 +4,7 @@ import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useR
 import { countCardRender, useBoardCard, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
+import { resumable } from "./badge-view";
 import { CardBadges, CardResume } from "./card-badges";
 import { MoveMenu } from "./move-menu";
 import { undoRun } from "./toast-store";
@@ -66,12 +67,6 @@ export const cardElement = (root: ParentNode | null, cardId: string): HTMLElemen
  * Test (e2e) ("Run tests again"), on a card whose last run stopped short, or an idle Test card
  * (its e2e was just set up). Nowhere else.
  */
-const resumable = (card: BoardCardData): boolean =>
-  (card.column === "in_progress" &&
-    (card.badge === "interrupted" || card.badge === "failed" || card.badge === "tests-failed" || card.badge === "test-error")) ||
-  (card.column === "test" &&
-    (card.badge === null || card.badge === "interrupted" || card.badge === "failed" || card.badge === "test-error"));
-
 /** What a card shows inside its handle; shared by the sortable card and the drag overlay. */
 export function CardFace({ card }: { card: BoardCardData }) {
   return (
@@ -260,7 +255,7 @@ export const BoardCard = memo(function BoardCard({
           onClosed={onMenuClosed}
         />
       </div>
-      {resumable(card) ? (
+      {resumable(card.column, card.badge) ? (
         <div className="px-3 pb-3">
           <CardResume cardId={id} test={card.column === "test"} />
         </div>
