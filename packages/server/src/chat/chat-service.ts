@@ -86,6 +86,12 @@ import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
 import { copySessionTranscript } from "./session-move.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
+import {
+  UNPROMPTED_LOST_NOTICE,
+  UNPROMPTED_ORIGIN,
+  UNPROMPTED_TURN_NOTICE,
+  makeBackgroundTurns,
+} from "./background-turns.js";
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 const INTERRUPT_GRACE_MS = 8_000;
@@ -167,7 +173,8 @@ export const ACCOUNT_DIR_IN_FOLDER_MESSAGE = "This thread's folder holds an acco
 export type NestedRepoSignal = "added" | "unchecked";
 
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
-export type TurnOrigin = "owner" | "board";
+/** `agent`: an unprompted turn (the agent's own answer to its background work; `background-turns.ts`). */
+export type TurnOrigin = "owner" | "board" | typeof UNPROMPTED_ORIGIN;
 
 /**
  * Turn lifecycle signals (internal, never an RPC) for the kanban engine and the notifier.
@@ -272,8 +279,6 @@ interface RunningTurn {
   readonly unprompted: boolean;
 }
 
-/** The notice that opens an unprompted turn (no user message stands above its reply). */
-export const UNPROMPTED_TURN_NOTICE = "Background work finished; Claude picked it up.";
 
 /** A thread's queue as the workspace shows it: its messages (none: absent) and its pause. */
 interface ThreadQueueView {
@@ -579,8 +584,6 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
-    /** Who started each thread's last turn a message started: an unprompted turn runs as them. */
-    const lastStarter = new Map<string, { readonly caller: TurnCaller; readonly accountId: string | undefined }>();
     /** Threads a delete or an account move holds: a send claiming one fails `ThreadBusy`, as a running one. */
     const held = new Set<string>();
     const turnToolsProviders: TurnToolsProvider[] = [];
@@ -726,6 +729,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let forbiddenRoots: ReadonlyArray<string> = [];
       let terminalWritten = false;
       let released = false;
+      /** Set once the agent wrote text, reasoning or a tool call in this turn. */
+      let agentSpoke = false;
 
       /** Idle and free for the next turn; status goes first so a new turn's `running` wins. */
       const release = Effect.suspend(() => {
@@ -1175,6 +1180,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   return Effect.void;
                 }
                 const persisted = hub.append(threadId, turnId, event);
+                if (event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-call") {
+                  agentSpoke = true;
+                }
                 if (event.type === "tool-call")
                   return persisted.pipe(
                     Effect.andThen(calls.wrote(event.toolCallId)),
@@ -1277,6 +1285,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
       return produce.pipe(
         Effect.tap(() => (shuttingDown ? Effect.void : checkNestedRepos)),
+        // An unprompted turn the agent streamed nothing for: say so, rather than leave a turn whose
+        // notice claims work was picked up.
+        Effect.tap(() =>
+          shuttingDown || !turn.unprompted || agentSpoke
+            ? Effect.void
+            : hub.append(threadId, turnId, { type: "notice", text: UNPROMPTED_LOST_NOTICE }),
+        ),
         Effect.flatMap(writeTerminal),
         // Before `turn-ended`: the engine must see the account's new status when it promotes.
         Effect.andThen(markAccount),
@@ -1369,7 +1384,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           if (turns.has(threadId) || held.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
           turns.set(threadId, turn);
           // The agent's own later work answers to whoever started this turn (an unprompted turn).
-          if (!unprompted) lastStarter.set(threadId, { caller: turn.caller, accountId: turn.accountId });
+          if (!unprompted) {
+            background.noteStarter(threadId, { caller: turn.caller, accountId: turn.accountId, turnMcpServers });
+          }
           return Effect.void;
         });
 
@@ -1441,49 +1458,37 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         );
       });
 
-    /**
-     * An unprompted turn for work the agent of `threadId` started on its own, when the thread is
-     * free and the adapter still has that work waiting; otherwise nothing (a turn that ends checks
-     * again). Never fails.
-     */
-    const startUnprompted = (threadId: string): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        if (shuttingDown || turns.has(threadId) || held.has(threadId)) return;
-        // A deleted thread has nothing to run (its session was closed with it).
-        const found = yield* getThread(threadId).pipe(Effect.option);
-        if (Option.isNone(found)) return;
-        const thread = found.value;
-        if (registry.get(thread.agent).pendingTurn?.(threadId) !== true) return;
-        // The work is the session's, so it runs as the turn that opened it ran: a remote
-        // non-owner's session stays sandboxed and asking, and its asks stay that account's.
-        const starter = lastStarter.get(threadId);
-        yield* sendMessage(
+    /** Between turns: unprompted turns, who they run as, and the sessions' lifecycle. */
+    const background = makeBackgroundTurns({
+      blocked: (threadId) => shuttingDown || turns.has(threadId) || held.has(threadId),
+      adapterOf: (threadId) =>
+        getThread(threadId).pipe(
+          Effect.map((thread) => registry.get(thread.agent)),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      sendUnprompted: (threadId, starter) =>
+        sendMessage(
           threadId,
           "",
           [],
-          "owner",
-          undefined,
+          UNPROMPTED_ORIGIN,
+          starter?.turnMcpServers,
           undefined,
           undefined,
           starter?.caller,
           starter?.accountId,
           undefined,
           true,
-        );
-      }).pipe(Effect.catchCause(() => log(`thread ${threadId} unprompted turn not started`)));
+        ),
+      taskIdOf: (threadId, runId) => hub.subagentTaskId(threadId, runId),
+      log,
+    });
+    const startUnprompted = background.startUnprompted;
+    const stopSubagent = background.stopSubagent;
 
     /** Ends a hold (a delete or an account move): work the agent started meanwhile may run now. */
     const releaseHold = (threadId: string) =>
       Effect.sync(() => held.delete(threadId)).pipe(Effect.andThen(startUnprompted(threadId)));
-
-    const stopSubagent = (threadId: string, runId: string) =>
-      Effect.gen(function* () {
-        const taskId = hub.subagentTaskId(threadId, runId);
-        if (taskId === undefined) return;
-        const thread = yield* getThread(threadId);
-        const stop = registry.get(thread.agent).stopSubagent;
-        if (stop !== undefined) yield* stop(threadId, taskId);
-      }).pipe(Effect.catchCause(() => log(`thread ${threadId} subagent not stopped`)));
 
     const interruptTurn = (threadId: string, actor?: Actor) =>
       Effect.suspend(() => {
@@ -1627,7 +1632,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* accountFor(thread.agent, next);
           // The open session runs on the old account: it ends (with any background subagent)
           // before its transcript is copied, so nothing writes to it meanwhile.
-          registry.get(thread.agent).closeThread?.(threadId);
+          background.closeThread(threadId, registry.get(thread.agent));
           const current = yield* getThread(threadId);
           const sessionId = current.agentSessionId;
           if (sessionId !== null) {
@@ -1661,11 +1666,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
           yield* Threads.remove(threadId).pipe(withDb);
           // The chat is gone: so is its open session, and every background subagent in it.
-          registry.get(deleted.agent).closeThread?.(threadId);
+          background.closeThread(threadId, registry.get(deleted.agent));
           // A delete refused (an active card) keeps the session: its waiting work may run now.
         }).pipe(Effect.ensuring(releaseHold(threadId)));
         turnSandboxes.delete(threadId);
-        lastStarter.delete(threadId);
+        background.forget(threadId);
         yield* hub.forgetSubagents(threadId);
         yield* hub.workspaceChanged;
       });

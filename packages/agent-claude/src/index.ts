@@ -376,6 +376,8 @@ export interface ClaudeAdapterOptions {
   readonly testApi?: TestApi;
   /** Where the turn's credential came from (the init frame), per turn. Never a stored event. */
   readonly onCredentialSource?: (signal: CredentialSource) => void;
+  /** Test-only: `SESSION_IDLE_CLOSE_MS` replaced. */
+  readonly idleCloseMs?: number;
   /**
    * The default account's shared MCP servers for another account's turn (spec §11.9), asked once
    * per attempt before `query()`. Never called when `account.configDir === null` (the default
@@ -630,9 +632,11 @@ interface Session {
 
 /**
  * How long a session with nothing running (no turn, no background subagent, no work of its own)
- * keeps its child before it is closed. The next turn resumes the transcript in a new child.
+ * keeps its child before it is closed. Short: an idle child is a few hundred MB, kanban runs
+ * several threads at once, and the next turn resumes the transcript in a new child anyway (as
+ * every turn did before sessions were kept); the grace only lets a quick follow-up reuse it.
  */
-export const SESSION_IDLE_CLOSE_MS = 10 * 60_000;
+export const SESSION_IDLE_CLOSE_MS = 5_000;
 
 /** The client uuids a result says it answers; undefined when it names none. */
 const answeredUuids = (msg: SDKMessage): ReadonlyArray<string> | undefined =>
@@ -681,7 +685,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   const scheduleIdle = (s: Session): void => {
     cancelIdle(s);
     if (s.closed || s.turn !== undefined || s.buffer.length > 0 || anyRunning(s.state.tasks)) return;
-    const timer = setTimeout(() => closeSession(s), SESSION_IDLE_CLOSE_MS);
+    const timer = setTimeout(() => closeSession(s), opts.idleCloseMs ?? SESSION_IDLE_CLOSE_MS);
     timer.unref?.();
     s.idle = timer;
   };
@@ -724,16 +728,23 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   const route = (s: Session, msg: SDKMessage): void => {
     if ("session_id" in msg && typeof msg.session_id === "string" && msg.session_id !== "") s.sessionId = msg.session_id;
     if (answeredUuids(msg) !== undefined) s.stampsUuids = true;
+    // The task tracker follows the frames as they arrive, not as a turn's consumer maps them:
+    // a quick subagent's end can come before the engine has pulled the frame that started it.
+    // With a listener, every signal goes to it now, in arrival order, turn or not: through the
+    // turn's stream a start could reach the sidebar after the end the listener already gave, and
+    // bring the line back. The mapping then reads the frame as already taken (`MapState.routed`).
+    // Without one (a replay), the turn's stream carries them.
+    const signal = subagentSignalOf(msg, s.state.tasks);
+    if (msg.type === "system") s.state.routed.set(msg, background === undefined ? signal : null);
+    if (signal !== null && background !== undefined) notifySubagent(s.threadId, signal);
     const turn = s.turn;
     if (turn !== undefined) {
       turn.feed.push(msg);
       if (answers(s, turn, msg)) detach(s, turn);
       return;
     }
-    // Between turns: a subagent's lifecycle goes straight to the sidebar.
-    const signal = subagentSignalOf(msg, s.state.tasks);
+    // Between turns: a subagent's lifecycle changed what keeps the child alive.
     if (signal !== null) {
-      notifySubagent(s.threadId, signal);
       scheduleIdle(s);
       return;
     }
@@ -844,16 +855,23 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       const key = keyOf(ctx, env, plainMcp);
 
       // The thread's open session is reused when nothing it was started with changed and the turn
-      // resumes the very session it runs. An unprompted turn always takes the open session (it
-      // is that session's own work); without one there is nothing to stream.
+      // resumes the very session it runs. An unprompted turn is the open session's own work, so it
+      // takes that session or nothing (it streams no events, and the engine says so).
       const open = sessions.get(ctx.threadId);
       const reusable =
         open !== undefined &&
         !open.closed &&
         open.turn === undefined &&
-        (ctx.unprompted === true ||
-          (open.key === key && ctx.resumeSessionId !== null && open.sessionId === ctx.resumeSessionId));
-      if (ctx.unprompted === true && !reusable) return Stream.make({ type: "turn-completed" } as AgentEvent);
+        open.key === key &&
+        (ctx.unprompted === true || (ctx.resumeSessionId !== null && open.sessionId === ctx.resumeSessionId));
+      if (ctx.unprompted === true && !reusable) {
+        // The thread changed under the session (its sandbox, account, folder, model or servers):
+        // its child runs on the old options, which the engine's gate no longer describes, so it
+        // must not run a turn. It goes, with its waiting work; the next message resumes the
+        // transcript in a new child.
+        if (open !== undefined && open.turn === undefined) closeSession(open);
+        return Stream.make({ type: "turn-completed" } as AgentEvent);
+      }
 
       const resuming = ctx.resumeSessionId !== null;
       /** A failure that says the resumed session is gone, while resuming: flagged for the engine. */

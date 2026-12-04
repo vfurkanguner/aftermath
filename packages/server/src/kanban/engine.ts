@@ -63,7 +63,7 @@ import {
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { sweepThread } from "../agents/agent-pids.js";
-import { ChatService, type TurnCaller, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
+import { ChatService, type TurnCaller, type TurnOrigin, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
@@ -169,6 +169,14 @@ const logWorktree = (what: string) => log(`worktree ${what}`);
 
 /** A broadcast to every board (slots or the limit changed). */
 export const ALL_PROJECTS = "*";
+
+/**
+ * Whether a turn that started on a card thread is the owner replying there (which resets the
+ * card's auto rounds and ends a live review for a reply run). Only the owner's own turn is: a
+ * board run is not, and neither is an unprompted turn (`agent`: the agent answering its own
+ * background subagents, which must never cancel its card's review).
+ */
+export const isOwnerReply = (origin: TurnOrigin): boolean => origin === "owner";
 
 /** Fixed copy for a start that failed; the drawer and the run history show it. */
 export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>> = {
@@ -2881,7 +2889,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const onActivity = (activity: Stream.Success<typeof chat.activity>) =>
       Effect.gen(function* () {
         if (activity.type === "turn-started") {
-          if (activity.origin === "owner") yield* ownerTurnStarted(activity.threadId, activity.turnId);
+          if (isOwnerReply(activity.origin)) yield* ownerTurnStarted(activity.threadId, activity.turnId);
           return;
         }
         // The notifier's approval signals: nothing for the board.

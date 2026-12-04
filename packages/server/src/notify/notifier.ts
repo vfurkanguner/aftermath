@@ -79,7 +79,8 @@ export type NotifyInput =
       readonly turnId?: string;
       readonly outcome: "completed" | "failed" | "interrupted";
       readonly reason?: TurnFailureReason;
-      readonly origin?: "owner" | "board";
+      /** `agent`: an unprompted turn (the agent answering its own background work). */
+      readonly origin?: "owner" | "board" | "agent";
       readonly at: number;
       /** R9-8d: the turn made or repointed a nested git repository; notified like an approval. */
       readonly nestedRepo?: "added" | "unchecked";

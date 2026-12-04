@@ -240,6 +240,10 @@ const types = (events: ReadonlyArray<AgentEvent>) => events.map((e) => e.type);
 const subagentsOf = (events: ReadonlyArray<AgentEvent>) =>
   events.filter((e): e is SubagentSignal => e.type === "subagent").map((e) => [e.toolCallId, e.state, e.background]);
 
+/** The ends the listener heard (its `running` signals are checked where they matter). */
+const ends = (seen: { subagents: Array<[string, string, string, boolean]> }) =>
+  seen.subagents.filter((s) => s[2] !== "running");
+
 const listen = (adapter: ReturnType<typeof makeClaudeAdapter>) => {
   const seen = { subagents: [] as Array<[string, string, string, boolean]>, turns: [] as string[] };
   adapter.onBackground?.({
@@ -268,7 +272,9 @@ test("turns reuse one child; a background subagent outlives its turn and its res
   const first = await collect(adapter.startTurn(ctxFor({ input: { text: "review it", attachments: [] } })));
   expect(types(first)).toContain("tool-call");
   expect(types(first)).toContain("tool-result");
-  expect(subagentsOf(first)).toEqual([["tu1", "running", true]]);
+  // With a listener, the lifecycle goes to it as frames arrive, not through the turn's stream.
+  expect(subagentsOf(first)).toEqual([]);
+  expect(seen.subagents).toEqual([[THREAD, "tu1", "running", true]]);
   expect(first.at(-1)?.type).toBe("turn-completed");
   // The turn ended; the child did not.
   expect(cli.children).toHaveLength(1);
@@ -277,7 +283,7 @@ test("turns reuse one child; a background subagent outlives its turn and its res
   // Between turns: the subagent ends, then the agent answers its notification on its own.
   cli.children[0]?.emit(taskNotification("task1", "tu1", "completed"));
   await flush();
-  expect(seen.subagents).toEqual([[THREAD, "tu1", "done", true]]);
+  expect(ends(seen)).toEqual([[THREAD, "tu1", "done", true]]);
   expect(adapter.pendingTurn?.(THREAD)).toBe(false);
   cli.children[0]?.emit(text("The reviewer found nothing."));
   cli.children[0]?.emit(result(undefined, "The reviewer found nothing."));
@@ -331,14 +337,14 @@ test("a stop interrupts the turn, not the child: a running background subagent g
   // The child (and with it the subagent) is still there.
   expect(cli.children).toHaveLength(1);
   expect(cli.children[0]?.closed()).toBe(false);
-  expect(seen.subagents).toEqual([]);
+  expect(ends(seen)).toEqual([]);
 
   // Spared because the session declares the per-task stop affordance (the CLI kills them otherwise).
   expect(cli.options[0]?.perTaskStopAffordance).toBe(true);
 
   cli.children[0]?.emit(taskNotification("task1", "tu1", "completed"));
   await flush();
-  expect(seen.subagents).toEqual([[THREAD, "tu1", "done", true]]);
+  expect(ends(seen)).toEqual([[THREAD, "tu1", "done", true]]);
 });
 
 test("one background subagent is stopped on its own; closing the thread or all sessions ends the child", async () => {
@@ -356,13 +362,13 @@ test("one background subagent is stopped on its own; closing the thread or all s
 
   await Effect.runPromise(adapter.stopSubagent?.(THREAD, `task-${uuid}`) ?? Effect.void);
   await flush();
-  expect(seen.subagents).toEqual([[THREAD, `tu-${uuid}`, "done", true]]);
+  expect(ends(seen)).toEqual([[THREAD, `tu-${uuid}`, "done", true]]);
   expect(cli.children[0]?.closed()).toBe(false);
 
   // The chat is deleted: its child goes, and the subagent still running in it ends.
   adapter.closeThread?.(THREAD);
   expect(cli.children[0]?.closed()).toBe(true);
-  expect(seen.subagents.at(-1)).toEqual([THREAD, `tu2-${uuid}`, "failed", true]);
+  expect(ends(seen).at(-1)).toEqual([THREAD, `tu2-${uuid}`, "failed", true]);
 
   // Server shutdown closes every open session.
   await collect(adapter.startTurn(ctxFor({ threadId: "thread-2" })));
@@ -390,7 +396,7 @@ test("a turn whose options changed gets a new child; a subagent still running in
   expect(moved.at(-1)?.type).toBe("turn-completed");
   expect(cli.children).toHaveLength(2);
   expect(cli.children[0]?.closed()).toBe(true);
-  expect(seen.subagents).toEqual([[THREAD, "tu1", "failed", true]]);
+  expect(ends(seen)).toEqual([[THREAD, "tu1", "failed", true]]);
   // A turn that does not resume the open session (a fresh start) also gets a new child.
   await collect(adapter.startTurn(ctxFor({ resumeSessionId: null, account: { id: "acc-2", kind: "claude", configDir: "/tmp/acc-2" } as TurnContext["account"] })));
   expect(cli.children).toHaveLength(3);
@@ -453,4 +459,97 @@ test("a message sent while the agent answers a notification is not ended by that
     "The real reply.",
   ]);
   expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+});
+
+test("an unprompted turn never runs in a child whose options no longer match the thread", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall("tu1", "Review"));
+    child.emit(taskStarted("task1", "tu1", "Review"));
+    child.emit(result([msg.uuid as string], "Launched."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const seen = listen(adapter);
+  await collect(adapter.startTurn(ctxFor()));
+  const child = cli.children[0] as FakeChild;
+  child.emit(taskNotification("task1", "tu1", "completed"));
+  child.emit(text("Answer to the notification."));
+  await flush();
+  expect(adapter.pendingTurn?.(THREAD)).toBe(true);
+  // The owner switched the sandbox on meanwhile: the child still runs unsandboxed.
+  const events = await collect(
+    adapter.startTurn(
+      ctxFor({ unprompted: true, resumeSessionId: SID, sandbox: { allowWrite: ["/tmp/project"], denyWrite: [] }, input: { text: "", attachments: [] } }),
+    ),
+  );
+  expect(events).toEqual([{ type: "turn-completed" }]);
+  expect(child.closed()).toBe(true);
+  expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+  expect(ends(seen)).toEqual([[THREAD, "tu1", "done", true]]);
+});
+
+test("an idle child closes soon; one with a background subagent waits for its end", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    // Only the first thread's turn launches a subagent.
+    if (child === cli.children[0]) {
+      child.emit(agentCall("tu1", "Review"));
+      child.emit(taskStarted("task1", "tu1", "Review"));
+    }
+    child.emit(result([msg.uuid as string], "ok"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query, idleCloseMs: 20 });
+  listen(adapter);
+  await collect(adapter.startTurn(ctxFor()));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(cli.children[0]?.closed()).toBe(false);
+  cli.children[0]?.emit(taskNotification("task1", "tu1", "completed"));
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(cli.children[0]?.closed()).toBe(true);
+
+  // A plain turn with nothing left running: its child goes shortly after.
+  await collect(adapter.startTurn(ctxFor({ threadId: "thread-plain" })));
+  expect(cli.children[1]?.closed()).toBe(false);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(cli.children[1]?.closed()).toBe(true);
+});
+
+test("a quick subagent's end that arrives before its start was mapped still ends it", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    // All at once: the turn's frames are mapped as the engine pulls them, later than they arrive.
+    child.emit(agentCall("tu1", "Quick"));
+    child.emit(taskStarted("task1", "tu1", "Quick"));
+    child.emit(toolResult("tu1", "Async agent launched"));
+    child.emit(result([msg.uuid as string], "ok"));
+    child.emit(taskNotification("task1", "tu1", "completed"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query, idleCloseMs: 20 });
+  const seen = listen(adapter);
+  // The engine is slow to pull (a DB write): every frame has arrived before the first is mapped.
+  const lagging = adapter.startTurn(ctxFor()).pipe(Stream.tap(() => Effect.sleep("30 millis")));
+  const events = await collect(lagging);
+  await flush();
+  // In arrival order: the start never reaches the sidebar after the end (which would revive it).
+  expect(subagentsOf(events)).toEqual([]);
+  expect(seen.subagents).toEqual([
+    [THREAD, "tu1", "running", true],
+    [THREAD, "tu1", "done", true],
+  ]);
+  // Nothing is left running, so the child idles out.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(cli.children[0]?.closed()).toBe(true);
+});
+
+test("without a listener (a replay), the turn's stream carries the subagent lifecycle", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall("tu1", "Review"));
+    child.emit(taskStarted("task1", "tu1", "Review"));
+    child.emit(taskNotification("task1", "tu1", "completed"));
+    child.emit(result([msg.uuid as string], "ok"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const events = await collect(adapter.startTurn(ctxFor()));
+  expect(subagentsOf(events)).toEqual([
+    ["tu1", "running", true],
+    ["tu1", "done", true],
+  ]);
 });
