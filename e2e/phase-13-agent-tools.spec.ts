@@ -542,8 +542,9 @@ test("agent-start-toast-own-undo-kept", async () => {
 test("agent-start-toast-window-closes", async () => {
   test.setTimeout(TEST_RUN_MS);
   // The toast reads as two lines (the verb over the card's title, no quotes) with Undo and its
-  // seconds, and a bar draining over the undo window. Once the window passes, Undo and the bar go
-  // while the toast lingers; the whole sentence stays for screen readers.
+  // seconds, and a bar draining over the undo window; the whole sentence stays for screen readers.
+  // An agent's window is closed by the server when it passes, so its toast goes with Undo and the
+  // bar (the owner's own start lingers: board-test-column-agent-paths shows that state).
   const e = await setupTools();
   await setWindowSize(e, WINDOW_WIDE);
   await chatAgentStart(e, e.projectId, "window chat");
@@ -558,9 +559,7 @@ test("agent-start-toast-window-closes", async () => {
   await expect(bar).toHaveCSS("animation-name", "am-undo-drain");
   await screenshot(e.page, "agent-start-toast-window-closes", "pending");
   await expect(toast.getByTestId("start-toast-undo")).toHaveCount(0, { timeout: START_UNDO_MS + UI_MS });
-  await expect(toast).toBeVisible();
   await expect(bar).toHaveCount(0);
-  await screenshot(e.page, "agent-start-toast-window-closes", "expired");
   await expect(toast).toHaveCount(0, { timeout: UI_MS });
   evidence("agent-start-toast-window-closes", { lines: ["Testing", "chat test card"], barWhileOpen: true, barAfter: 0, undoAfter: 0 });
 });
