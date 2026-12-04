@@ -32,13 +32,18 @@ export interface CardThreadSync {
   /** A deleted card: hides its thread and review threads, and cleans each of them up. */
   readonly hideCard: (cardId: string) => Effect.Effect<void>;
   /** A card that just reached Done: cleans up its thread and review threads, whatever their visibility. */
-  readonly doneCard: (cardId: string) => Effect.Effect<void>;
+  /**
+   * `afterTurnOf`: the thread of the turn that moved the card itself (an agent putting its own card
+   * in Done from inside its run): that thread's cleanup waits for its turn to end instead of
+   * interrupting it, so the agent finishes its reply.
+   */
+  readonly doneCard: (cardId: string, afterTurnOf?: string) => Effect.Effect<void>;
   /**
    * Forked in the engine's scope, never awaited: under the card's project lock, re-checks that the
    * card is still in Done or gone (else nothing: it left Done meanwhile, maybe for a new run), then
    * interrupts a live turn on the thread; then sweeps the thread's processes.
    */
-  readonly cleanup: (cardId: string, threadId: string) => Effect.Effect<void>;
+  readonly cleanup: (cardId: string, threadId: string, afterTurn?: boolean) => Effect.Effect<void>;
 }
 
 export const makeCardThreadSync = (deps: {
@@ -82,11 +87,19 @@ export const makeCardThreadSync = (deps: {
       return Option.isNone(first) ? yield* check : yield* withProject(first.value.projectId, check);
     }).pipe(withDb);
 
-  const cleanup: CardThreadSync["cleanup"] = (cardId, threadId) =>
+  /** How often a waiting cleanup looks at its thread, and how long it waits at most. */
+  const TURN_END_POLL = "500 millis";
+  const TURN_END_WAIT_MAX = 3600;
+
+  const cleanup: CardThreadSync["cleanup"] = (cardId, threadId, afterTurn = false) =>
     Effect.suspend(() => {
       if (cleaning.has(threadId)) return Effect.void;
       cleaning.add(threadId);
       return Effect.gen(function* () {
+        // The mover's own turn: let it end on its own first (bounded; then it is interrupted).
+        for (let i = 0; afterTurn && i < TURN_END_WAIT_MAX && hub.status(threadId) !== "idle"; i += 1) {
+          yield* Effect.sleep(TURN_END_POLL);
+        }
         if (!(yield* interruptIfDone(cardId, threadId))) {
           yield* log(`card ${cardId} thread ${threadId} cleanup skipped: the card left Done`);
           return;
@@ -153,10 +166,10 @@ export const makeCardThreadSync = (deps: {
       yield* Effect.forEach(ids, (threadId) => cleanup(cardId, threadId), { discard: true });
     }).pipe(withDb);
 
-  const doneCard: CardThreadSync["doneCard"] = (cardId) =>
+  const doneCard: CardThreadSync["doneCard"] = (cardId, afterTurnOf) =>
     Effect.gen(function* () {
       const ids = yield* Threads.cardThreadIds(cardId);
-      yield* Effect.forEach(ids, (threadId) => cleanup(cardId, threadId), { discard: true });
+      yield* Effect.forEach(ids, (threadId) => cleanup(cardId, threadId, threadId === afterTurnOf), { discard: true });
     }).pipe(withDb);
 
   return { parentForCard, sync, hideCard, doneCard, cleanup };

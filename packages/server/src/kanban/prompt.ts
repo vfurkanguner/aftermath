@@ -73,7 +73,7 @@ export const setupPrompt = (card: Pick<CardRow, "title" | "description">): strin
 /** The reviewer's fixed instructions around the card's base commit (pipeline review run). */
 const reviewInstructions = (baseSha: string): string =>
   [
-    "This card is in Review. Review the change made in this worktree for the card above.",
+    "This card is in Code Review. Review the change made in this worktree for the card above.",
     `Run \`git diff ${baseSha}\` (every committed and uncommitted change since the card's branch was made) and \`git status\` in this worktree, and read the full diff before deciding.`,
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
     `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,

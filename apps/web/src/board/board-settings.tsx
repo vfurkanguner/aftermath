@@ -255,7 +255,7 @@ const AGENT_COPY = {
   open: "Agents",
   title: "Agents on the board",
   intro:
-    "Card runs and chats get board tools: an agent can make cards and move or edit its own card and the cards it made. Its moves into In progress or Test (e2e) start runs after the usual undo window.",
+    "Card runs and chats get board tools: an agent can make cards and move or edit any card of the project, to any column, Done included. Its moves into In progress or Test (e2e) start runs after the usual undo window.",
   manageHint: "Off: no agent gets the board tools.",
   depthHint: "Runs started by agents, one after another, before the owner must continue.",
   loadFailed: "Could not load the agent settings.",

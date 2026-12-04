@@ -41,7 +41,7 @@ export const COLUMN_LABELS: Readonly<Record<(typeof COLUMNS)[number], string>> =
   backlog: "Backlog",
   todo: "To do",
   in_progress: "In progress",
-  review: "Review",
+  review: "Code Review",
   test: "Test (e2e)",
   done: "Done",
 };

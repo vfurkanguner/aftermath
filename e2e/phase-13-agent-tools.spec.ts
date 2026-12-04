@@ -2,12 +2,12 @@
 // the in-process `aftermath-board` server (board_list_cards, board_create_card, board_move_card,
 // board_update_card) unless the owner turned "Let agents manage cards" off. The scripted agent
 // issues the tool calls (never a model). Owner 2026-11-30: agents manage their own card and the
-// cards they created, through the owner's own engine path (undo window, toast, max running, one
+// cards they created (since 2026-12-04: every card of the project, Done included), through the owner's own engine path (undo window, toast, max running, one
 // test per project), any column.
 //
 // How this can fail (written before the code):
 // - the tools name the caller from an argument, so an agent can act as another card;
-// - an agent reaches the owner's other cards (move, rename), or the refusal is silent;
+// - an agent's move of another card skips the engine's guards (cuts a live run, skips the activity line);
 // - an agent move into Test (e2e) bypasses the undo window, starts two test runs, or the owner
 //   sees no toast and cannot Undo it;
 // - an agent moving its own card out of In progress kills its own turn mid-call;
@@ -66,7 +66,6 @@ const COPY_NO_CARD = "No card with that id on this project's board.";
 const COPY_UNDONE = "Undone by the owner";
 const COPY_DENIED = "Denied by the user.";
 /** Final review C1. */
-const COPY_DONE_REFUSED = "Only a passing test run or the owner can put a card in Done.";
 const COPY_TEST_STAYS = "Aftermath runs the suite after this turn; finish your reply.";
 /** Final review I1. */
 const COPY_START_MORE = "Ask the owner to start more cards";
@@ -269,8 +268,9 @@ test("agent-move-own-card", async () => {
   });
 });
 
-test("agent-move-other-card-refused", async () => {
+test("agent-move-other-card", async () => {
   test.setTimeout(TEST_RUN_MS);
+  // Owner ruling 2026-12-04: an agent manages every card of its project, in any column.
   const e = await setupTools();
   await setWindowSize(e, WINDOW_WIDE);
   const owners = await rpcCard(e.page, e.projectId, "owner's own card");
@@ -280,30 +280,27 @@ test("agent-move-other-card-refused", async () => {
   const threadId = await threadOf(e, agent.id);
   await lastTurnEnded(e, threadId);
   const calls = boardCalls(e, threadId);
+  // List, move the owner's card to Done, rename it, move it to Backlog: all allowed.
   expect(calls.map((c) => [c.name, c.isError])).toEqual([
     [toolName("board_list_cards"), false],
-    [toolName("board_move_card"), true],
-    [toolName("board_update_card"), true],
-    [toolName("board_move_card"), true],
+    [toolName("board_move_card"), false],
+    [toolName("board_update_card"), false],
+    [toolName("board_move_card"), false],
     [toolName("board_move_card"), true],
   ]);
-  for (const refused of calls.slice(1, 4)) {
-    expect(refused.output).toContain("not this card and was not created by it");
-  }
   // Review M5: an empty id names no card (never "my own card").
   expect(calls[4]!.output).toBe(COPY_NO_CARD);
-  expect((await detailOf(e, agent.id)).activity).toEqual([]);
-  // The list is read-only and shows the whole board, the owner's card included.
   expect(calls[0]!.output).toContain(owners.id);
   const d = await detailOf(e, owners.id);
-  expect(d.card.column).toBe("todo");
-  expect(d.card.title).toBe("owner's own card");
+  expect(d.card.column).toBe("backlog");
+  expect(d.card.title).toBe("taken over");
+  // Moving to Backlog or Done starts nothing.
   expect(runRows(e, owners.id)).toEqual([]);
-  expect(d.activity).toEqual([]);
-  evidence("agent-move-other-card-refused", {
-    refused: calls.slice(1).map((c) => c.name),
-    ownersCard: { column: "todo", runs: 0, activity: 0 },
-  });
+  // Every action is on the card's activity, naming the agent and the card it acted from.
+  const texts = d.activity.map((a) => a.text);
+  expect(texts.length).toBeGreaterThanOrEqual(3);
+  for (const text of texts) expect(text).toContain("by Claude (card “agent-other card”)");
+  evidence("agent-move-other-card", { allowed: calls.slice(1, 4).map((c) => c.name), ownersCard: { column: "backlog", title: "taken over", activity: texts } });
 });
 
 test("agent-move-race", async () => {
@@ -339,7 +336,7 @@ test("agent-move-race", async () => {
   expect(outcomes).toEqual([false, true]);
   const creatorWon = !creatorMove[0]!.isError;
   const loser = creatorWon ? selfMove[0]! : creatorMove[0]!;
-  const won = creatorWon ? { column: "backlog", label: "Backlog" } : { column: "review", label: "Review" };
+  const won = creatorWon ? { column: "backlog", label: "Backlog" } : { column: "review", label: "Code Review" };
   expect(loser.output).toBe(`The card moved meanwhile: it is now in ${won.label}. Nothing was changed.`);
   const d = await detailOf(e, target.id);
   expect(d.card.column).toBe(won.column);
@@ -371,7 +368,7 @@ test("agent-move-race", async () => {
   expect(s2[0]!.input.fromColumn).toBeUndefined();
   expect([c2[0]!.isError, s2[0]!.isError].sort()).toEqual([false, true]);
   const creator2Won = !c2[0]!.isError;
-  const won2 = creator2Won ? { column: "backlog", label: "Backlog" } : { column: "review", label: "Review" };
+  const won2 = creator2Won ? { column: "backlog", label: "Backlog" } : { column: "review", label: "Code Review" };
   const loser2 = creator2Won ? s2[0]! : c2[0]!;
   expect(loser2.output).toBe(`The card moved meanwhile: it is now in ${won2.label}. Nothing was changed.`);
   const d2 = await detailOf(e, target2.id);
@@ -776,50 +773,51 @@ test("agent-depth-pipeline-carries", async () => {
   });
 });
 
-test("agent-cannot-move-to-done", async () => {
+test("agent-move-to-done", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
-  // Final review C1: a card reaches Done only through a passing suite or the owner. Refused: an
-  // agent moving its own card from In progress, moving a card it created, creating a card in
-  // Done, and the test-writing turn moving its own card (to Done, or anywhere out of Test).
+  // Owner ruling 2026-12-04: an agent may put a card in Done (one it created, a card created in
+  // Done, and last its own card: moving its own card ends its run, so nothing runs after it). A test-writing turn still never moves its own card out of Test: the suite decides.
   const e = await setupTools({ e2e: true });
   await setWindowSize(e, WINDOW_WIDE);
   const own = await rpcCard(e.page, e.projectId, "done-own card");
   await rpcMove(e.page, own.id, "in_progress", 0);
   const ownThread = await threadOf(e, own.id);
-  await lastTurnEnded(e, ownThread);
+  const ownEnd = await lastTurnEnded(e, ownThread);
+  // Moving its own card to Done ends its run, not its turn: the agent finishes its reply (the
+  // Done cleanup of that chat waits for the turn to end instead of interrupting it).
+  expect(ownEnd.type).toBe("turn-completed");
+  expect(
+    storedEvents(e.dataDir, ownThread).some((ev) => JSON.stringify(ev.body).includes("Tried to finish the cards.")),
+  ).toBe(true);
   const calls = boardCalls(e, ownThread);
   expect(calls.map((x) => [x.name, x.isError])).toEqual([
     [toolName("board_list_cards"), false],
     [toolName("board_create_card"), false],
-    [toolName("board_move_card"), true],
-    [toolName("board_move_card"), true],
-    [toolName("board_create_card"), true],
+    [toolName("board_move_card"), false],
+    [toolName("board_create_card"), false],
+    [toolName("board_move_card"), false],
   ]);
-  for (const refused of calls.slice(2)) expect(refused.output).toBe(COPY_DONE_REFUSED);
-  await waitColumn(e.page, "done-own card", "review");
-  await waitColumn(e.page, "done-child card", "review");
-  expect(cardByTitle(e, "done-direct card")).toBeUndefined();
-  expect(readDb<{ n: number }>(e, "SELECT count(*) AS n FROM cards WHERE column_id = 'done'")[0]!.n).toBe(0);
+  await waitColumn(e.page, "done-own card", "done");
+  await waitColumn(e.page, "done-child card", "done");
+  await waitColumn(e.page, "done-direct card", "done");
 
-  // The test-writing turn: both of its moves are refused, its run stays live, the suite runs and
-  // its pass (only that) puts the card in Done.
+  // The test-writing turn: its moves of its own card are refused, its run stays live, and the
+  // suite's pass puts the card in Done.
   const t = await rpcCard(e.page, e.projectId, "done-test card");
   await rpcMove(e.page, t.id, "test", 0);
   await waitColumn(e.page, "done-test card", "done", TEST_RUN_MS);
   const testThread = await threadOf(e, t.id);
   const testMoves = boardCalls(e, testThread).filter((x) => x.name === toolName("board_move_card"));
   expect(testMoves.map((x) => [x.input.column, x.isError, x.output])).toEqual([
-    ["done", true, COPY_DONE_REFUSED],
+    ["done", true, COPY_TEST_STAYS],
     ["in_progress", true, COPY_TEST_STAYS],
   ]);
   expect(runRows(e, t.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:completed"]);
-  expect((await detailOf(e, t.id)).activity).toEqual([]);
-  await screenshot(e.page, "agent-cannot-move-to-done", "suite-decided");
-  evidence("agent-cannot-move-to-done", {
-    refusedFromInProgress: ["own card → done", "created card → done", "create in done"],
+  await screenshot(e.page, "agent-move-to-done", "done");
+  evidence("agent-move-to-done", {
+    allowedFromInProgress: ["own card → done", "created card → done", "create in done"],
     refusedInTestTurn: ["own card → done", "own card → in_progress"],
-    refusals: [COPY_DONE_REFUSED, COPY_TEST_STAYS],
-    doneOnlyBy: "the passing suite",
+    refusal: COPY_TEST_STAYS,
   });
 });
 
@@ -893,9 +891,9 @@ test("agent-tools-activity", async () => {
   const by = "by Claude (card “agent-activity parent”)";
   const child = cardByTitle(e, "activity child renamed")!;
   const childLines = (await detailOf(e, child.id)).activity.map((a) => a.text);
-  expect(childLines).toEqual([`Created in To do ${by}`, `Edited ${by}`, `Moved to Review ${by}`]);
+  expect(childLines).toEqual([`Created in To do ${by}`, `Edited ${by}`, `Moved to Code Review ${by}`]);
   const parentLines = (await detailOf(e, parent.id)).activity.map((a) => a.text);
-  expect(parentLines).toEqual(["Moved to Review by Claude"]);
+  expect(parentLines).toEqual(["Moved to Code Review by Claude"]);
   // The drawer lists them.
   await card(e.page, "activity child renamed").getByTestId("board-card-handle").click();
   const drawer = e.page.getByTestId("card-drawer");

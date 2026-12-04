@@ -30,7 +30,7 @@
       "tool": "board_move_card",
       "input": {
         "cardId": "{{promptLast}}",
-        "column": "in_progress"
+        "column": "backlog"
       }
     },
     {
@@ -44,7 +44,7 @@
     },
     {
       "type": "text",
-      "text": "Tried the owner's card."
+      "text": "Moved the owner's card."
     }
   ]
 }

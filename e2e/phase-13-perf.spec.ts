@@ -105,7 +105,7 @@ const DRAG_WINDOW = { width: 1920, height: 1080 } as const;
 const RANK_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 const perColumn = (i: number): number => Math.floor(BOARD_CARDS / COLUMNS.length) + (i < BOARD_CARDS % COLUMNS.length ? 1 : 0);
-const label = (col: string): string => ({ backlog: "Backlog", todo: "Todo", in_progress: "Working", review: "Review", test: "Testing", done: "Done" })[col]!;
+const label = (col: string): string => ({ backlog: "Backlog", todo: "Todo", in_progress: "Working", review: "Code Review", test: "Testing", done: "Done" })[col]!;
 const pad = (i: number): string => String(i).padStart(3, "0");
 
 /** Writes the seed straight into the app's SQLite file (the app closed), in the engine's row shapes. */

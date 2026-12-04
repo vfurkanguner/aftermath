@@ -24,7 +24,7 @@ export type NotificationTextKind =
 export const TITLES: Readonly<Record<NotificationTextKind, string>> = {
   approval: "Needs approval",
   "turn-finished": "Turn finished",
-  "moved-to-review": "Moved to Review",
+  "moved-to-review": "Moved to Code Review",
   "turn-failed": "Turn failed",
   "login-required": "Account needs login",
   "nested-repo": "Check nested repository",

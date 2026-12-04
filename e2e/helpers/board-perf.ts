@@ -182,7 +182,7 @@ export async function seedBoard(page: Page, projectId: string): Promise<SeededBo
       titles[col] = Array.from({ length: BOARD_CARDS_PER_COLUMN }, (_, i) => `${col === "todo" ? "Todo" : "Backlog"} ${pad(i)}`);
     }
     for (const col of ["review", "done"] as const) {
-      const label = col === "review" ? "Review" : "Done";
+      const label = col === "review" ? "Code Review" : "Done";
       for (let i = 0; i < BOARD_CARDS_PER_COLUMN; i++) {
         const id = await create("todo", `${label} ${pad(i)}`);
         await move(id, col, i);

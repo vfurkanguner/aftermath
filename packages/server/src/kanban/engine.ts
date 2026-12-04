@@ -8,7 +8,6 @@ import {
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
   AGENTS_MANAGE_CARDS_DEFAULT,
-  AGENT_DONE_REFUSED_COPY,
   AUTO_PIPELINE_DEFAULT,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
@@ -343,6 +342,8 @@ export interface LiveRun {
  */
 export interface AgentMove {
   readonly callerTurnId: string;
+  /** The calling turn's thread: a card chat it belongs to is never "busy" against itself. */
+  readonly callerThreadId: string;
   readonly expectFrom: BoardColumn;
   readonly label: string;
   /** Who started the calling turn (Task 5b fix round 3): the run it starts inherits it. */
@@ -358,6 +359,8 @@ export const callerOf = (actor: Actor | undefined, actorIsOwner: boolean | undef
 /** Review M4 (ruling K-R7): a start the owner requested is the owner's to cancel or undo. */
 export const OWNER_START_COPY = "The owner started this card's run; only the owner can cancel or undo it.";
 const AGENT_RUNNING_COPY = "The card's agent is running; it can be moved once its turn ends (or by the owner).";
+/** An agent's move to Done never ends a live turn in one of the card's chats but its own. */
+const AGENT_DONE_BUSY_COPY = "A chat of this card has a turn running; it can be moved to Done once that turn ends (or by the owner).";
 
 /** An agent move the engine refuses; `message` is the tool error the agent gets. */
 export class AgentMoveRefused extends Data.TaggedError("AgentMoveRefused")<{ readonly message: string }> {}
@@ -2022,6 +2025,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const first = yield* getCard(cardId);
         /** The column the card left, as read under the project lock. */
         let movedFrom: BoardColumn | undefined;
+        /** The thread of an agent's own turn that moved its own card (its Done cleanup waits for it). */
+        let selfMoverThread: string | undefined;
         /** Set when this move stopped the card's running turn or suite (a "Stopped" line for a remote move). */
         let stoppedTurn = false;
         let resetRounds = false;
@@ -2039,9 +2044,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // An agent's move (Review Focus 3, 4): checked before anything changes.
             let agentStart: { readonly depth: number; readonly label: string } | undefined;
             if (agent !== undefined) {
-              // Final review C1 (anti-goal 1): Done is reached only through a passing suite or
-              // the owner, never by an agent's move.
-              if (toColumn === "done") return yield* Effect.fail(new AgentMoveRefused({ message: AGENT_DONE_REFUSED_COPY }));
+              // Owner ruling 2026-12-04: an agent may move any card of the project to any column,
+              // Done included. The guards below (compare-and-set, never cutting another turn's
+              // run, a test-writing turn keeping its card in Test) still apply. Done ends every
+              // turn in the card's chats: an agent never does that to a turn but its own.
               // The compare-and-set: the card must still be where the agent saw it. Of two agents
               // racing for one card, the second finds it moved (both take this lock in turn).
               if (from !== agent.expectFrom) {
@@ -2055,6 +2061,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 return yield* Effect.fail(
                   new AgentMoveRefused({ message: `The card is already in ${BOARD_COLUMN_LABELS[from]}.` }),
                 );
+              }
+              if (toColumn === "done") {
+                const threads = yield* Threads.cardThreadIds(cardId).pipe(withDb);
+                const busy = threads.filter((threadId) => hub.status(threadId) !== "idle");
+                if (busy.some((threadId) => threadId !== agent.callerThreadId)) {
+                  return yield* Effect.fail(new AgentMoveRefused({ message: AGENT_DONE_BUSY_COPY }));
+                }
+                // The caller's own chat of this card (its run's, or a plain turn in it): its Done
+                // cleanup waits for this turn to end instead of interrupting it.
+                if (threads.includes(agent.callerThreadId)) selfMoverThread = agent.callerThreadId;
               }
               // Another turn's run on the card is never cut by an agent, and a start the owner
               // requested (any phase, its undo window included) is never cancelled by one (K-R7).
@@ -2110,6 +2126,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   }).pipe(withDb);
                   stopping.set(live.turnId, live.projectId);
                   selfMoved.set(live.turnId, { runId: live.id, cardId: live.cardId });
+                  if (live.threadId !== null) selfMoverThread = live.threadId;
                   yield* forget(live);
                   if (ended) yield* logRun(live.id, live.kind === "test" ? "cancelled" : "completed");
                 } else if (live.phase === "suite") {
@@ -2202,7 +2219,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // Card sub-chats: a card moved into Done ends its threads' turns and processes (forked;
         // re-checked under the lock, so a card that left Done meanwhile is left alone).
         if (toColumn === "done" && movedFrom !== undefined && movedFrom !== "done") {
-          yield* cardThreads.doneCard(cardId);
+          yield* cardThreads.doneCard(cardId, selfMoverThread);
         }
         yield* changed(first.projectId);
         if (agent !== undefined && outcome.start !== null) {

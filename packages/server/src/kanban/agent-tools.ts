@@ -1,6 +1,5 @@
 import {
   AGENT_BOARD_SERVER_NAME,
-  AGENT_DONE_REFUSED_COPY,
   AGENT_STARTS_PER_TURN_MAX,
   ASK_OWNER_TO_START_MORE_COPY,
   BOARD_COLUMN_LABELS,
@@ -29,9 +28,8 @@ import { KanbanEngine } from "./engine.js";
  * agents manage cards" is on: `board_list_cards`, `board_create_card`, `board_move_card`, `board_update_card`.
  *
  * The caller is the turn the server was built for (its thread and turn id, closed over here);
- * no tool argument can name another caller. Scope: the caller's own card (the card whose thread
- * this is) and the cards that thread's agent created; any other card is refused with a tool
- * error that says why. Moves go through the engine's own move (the owner's path: undo window,
+ * no tool argument can name another caller. Scope (owner ruling 2026-12-04): every card of the
+ * caller's project, in any column, Done included; a card of another project is "no card". Moves go through the engine's own move (the owner's path: undo window,
  * toast with Undo, max running, one test per project), plus the agent checks there: the
  * compare-and-set on the column the tool saw, never cutting another turn's run, and the depth
  * limit ("Ask the owner to continue"). Every action the agent took is written to the card's
@@ -40,8 +38,6 @@ import { KanbanEngine } from "./engine.js";
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
-const NOT_IN_SCOPE =
-  "That card is not this card and was not created by it: an agent manages only its own card and the cards it created. Ask the owner to change it.";
 const NO_OWN_CARD = "This turn has no card of its own: name the card with cardId.";
 const NO_CARD = "No card with that id on this project's board.";
 const COLUMN_NOT_ALLOWED = "That move is not allowed from the card's column.";
@@ -120,10 +116,6 @@ export const agentToolsLayer = Layer.effectDiscard(
       return `by ${caller.label} (chat “${caller.thread.title}”)`;
     };
 
-    const inScope = (caller: Caller, card: CardRow): boolean =>
-      card.projectId === caller.thread.projectId &&
-      (card.threadId === caller.thread.id || card.createdByThreadId === caller.thread.id);
-
     /**
      * What one turn's tools know: the thread and turn they were built for, and the column this
      * turn last saw each card in (its list, create, move and update results). A move without
@@ -182,7 +174,6 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (id === undefined) return NO_OWN_CARD;
         const card = yield* Cards.get(id).pipe(withDb);
         if (Option.isNone(card) || card.value.projectId !== caller.thread.projectId) return NO_CARD;
-        if (!inScope(caller, card.value)) return NOT_IN_SCOPE;
         return card.value;
       });
 
@@ -216,7 +207,14 @@ export const agentToolsLayer = Layer.effectDiscard(
           toColumn,
           toIndex: 0,
           confirmInterrupt: false,
-          agent: { callerTurnId: turn.turnId, expectFrom, label: caller.label, caller: turn.caller, starterAccountId: turn.starterAccountId },
+          agent: {
+            callerTurnId: turn.turnId,
+            callerThreadId: turn.threadId,
+            expectFrom,
+            label: caller.label,
+            caller: turn.caller,
+            starterAccountId: turn.starterAccountId,
+          },
         })
         .pipe(
           Effect.map((start) => ({ start }) as const),
@@ -248,8 +246,6 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (caller === null) return refused(TOOL_FAILED);
         const column = columnArg(input);
         if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
-        // Final review C1: Done only through a passing suite or the owner.
-        if (column === "done") return refused(AGENT_DONE_REFUSED_COPY);
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
         const runsOn = startsRun(column);
@@ -441,7 +437,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_create_card",
           description:
-            `Creates a card in any column but done (only a passing test run or the owner puts a card in Done); it shows \"Created by\" this agent, and this agent may move and edit it later. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window; one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs.`,
+            `Creates a card in any column; it shows \"Created by\" this agent. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window; one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs.`,
           params: [
             { name: "title", description: "The card's title.", required: true },
             { name: "body", description: "The card's description (its task).", required: false },
@@ -452,7 +448,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_move_card",
           description:
-            `Moves this turn's own card, or a card this agent created, to a column other than done (only a passing test run or the owner puts a card in Done). A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it); one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs. Moving this turn's own card ends this turn's run: finish your reply after it.`,
+            `Moves any card of this project's board to any column, done included (omit cardId for this turn's own card). A card whose run belongs to another turn, or that the owner started, cannot be moved while that run is live. A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it); one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs. Moving this turn's own card ends this turn's run: finish your reply after it.`,
           params: [
             CARD_ID_PARAM,
             { ...COLUMN_PARAM, required: true },
@@ -468,7 +464,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         },
         {
           name: "board_update_card",
-          description: "Changes the title or the body of this turn's own card, or of a card this agent created.",
+          description: "Changes the title or the body of any card of this project's board (omit cardId for this turn's own card).",
           params: [
             CARD_ID_PARAM,
             { name: "title", description: "The new title.", required: false },

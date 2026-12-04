@@ -21,7 +21,7 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   backlog: "Backlog",
   todo: "To do",
   in_progress: "In progress",
-  review: "Review",
+  review: "Code Review",
   test: "Test (e2e)",
   done: "Done",
 };
@@ -73,11 +73,6 @@ export const BOARD_TOOL_NAMES = ["board_list_cards", "board_create_card", "board
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /** Spec copy: an agent move that would start a run deeper than `board.agentRunDepth`. */
 export const ASK_OWNER_TO_CONTINUE_COPY = "Ask the owner to continue";
-/**
- * Final review C1: a card reaches Done only through a passing suite or the owner. An agent's move
- * or create into Done is refused with this.
- */
-export const AGENT_DONE_REFUSED_COPY = "Only a passing test run or the owner can put a card in Done.";
 /**
  * Final review C1: a test-writing turn moving its own card out of Test (e2e) is refused (its run
  * stays live, the suite decides, and the project's test slot is not freed under it).
