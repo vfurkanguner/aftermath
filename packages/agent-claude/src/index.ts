@@ -616,6 +616,10 @@ interface Session {
   turn: AttachedTurn | undefined;
   /** Frames of work the agent started on its own while no turn was attached. */
   buffer: SDKMessage[];
+  /** Results of that work: they never end a turn a message started. */
+  readonly unpromptedResults: WeakSet<SDKMessage>;
+  /** Set once a result named the client uuids it answers: this CLI stamps them. */
+  stampsUuids: boolean;
   /** The latest session id the CLI reported. */
   sessionId: string | null;
   /** Where this session's credential came from (its init frame), re-reported for later turns. */
@@ -630,12 +634,26 @@ interface Session {
  */
 export const SESSION_IDLE_CLOSE_MS = 10 * 60_000;
 
-/** Whether `result` answers `turn`: its uuid is in the result's list (older CLIs list none: yes). */
-const answers = (turn: AttachedTurn, msg: SDKMessage): boolean => {
+/** The client uuids a result says it answers; undefined when it names none. */
+const answeredUuids = (msg: SDKMessage): ReadonlyArray<string> | undefined =>
+  msg.type !== "result"
+    ? undefined
+    : (msg.user_message_uuids ?? (msg.user_message_uuid === undefined ? undefined : [msg.user_message_uuid]));
+
+/**
+ * Whether `msg` is the result that ends `turn`. An unprompted turn ends at the first result. A
+ * prompted turn ends at the result that names its uuid; never at one of the agent's own work
+ * (kept in the buffer before the turn attached, or naming no uuid on a CLI that stamps them: a
+ * turn nobody sent has no uuid); a CLI that never stamps (older ones, a replay) ends it at the
+ * first result.
+ */
+const answers = (s: Session, turn: AttachedTurn, msg: SDKMessage): boolean => {
   if (msg.type !== "result") return false;
   if (turn.uuid === null) return true;
-  const listed = msg.user_message_uuids ?? (msg.user_message_uuid === undefined ? undefined : [msg.user_message_uuid]);
-  return listed === undefined || listed.includes(turn.uuid);
+  if (s.unpromptedResults.has(msg)) return false;
+  const listed = answeredUuids(msg);
+  if (listed === undefined) return !s.stampsUuids;
+  return listed.includes(turn.uuid);
 };
 
 /** A top-level content frame: the agent working on its own (an answer to a task notification). */
@@ -705,10 +723,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   /** One frame from the session's child: to the attached turn, or kept for an unprompted one. */
   const route = (s: Session, msg: SDKMessage): void => {
     if ("session_id" in msg && typeof msg.session_id === "string" && msg.session_id !== "") s.sessionId = msg.session_id;
+    if (answeredUuids(msg) !== undefined) s.stampsUuids = true;
     const turn = s.turn;
     if (turn !== undefined) {
       turn.feed.push(msg);
-      if (answers(turn, msg)) detach(s, turn);
+      if (answers(s, turn, msg)) detach(s, turn);
       return;
     }
     // Between turns: a subagent's lifecycle goes straight to the sidebar.
@@ -722,6 +741,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     // result) is dropped until the agent itself starts answering.
     if (s.buffer.length === 0 && !opensUnpromptedTurn(msg)) return;
     s.buffer.push(msg);
+    if (msg.type === "result") s.unpromptedResults.add(msg);
     if (s.buffer.length > 1) return;
     cancelIdle(s);
     try {
@@ -872,9 +892,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       for (const msg of pending) {
         if (s.turn !== turn) break;
         turn.feed.push(msg);
-        if (answers(turn, msg)) detach(s, turn);
+        if (answers(s, turn, msg)) detach(s, turn);
       }
-      if (uuid !== null) s.input.push(promptFor(ctx.input, images, uuid));
+      // Never after the turn let go (an unprompted turn whose result was already buffered).
+      if (uuid !== null && s.turn === turn) s.input.push(promptFor(ctx.input, images, uuid));
 
       const state = s.state;
       const child = s.child;
@@ -914,7 +935,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           const out = mapSdkMessage(msg, state);
           // A result that answers another message (work the agent did on its own, which this
           // turn took over) ends nothing: its usage is kept, its terminal is not.
-          if (msg.type !== "result" || answers(turn, msg)) return Stream.fromIterable(out);
+          if (msg.type !== "result" || answers(s, turn, msg)) return Stream.fromIterable(out);
           return Stream.fromIterable(out.filter((e) => e.type !== "turn-completed" && e.type !== "turn-failed"));
         }),
         // The credential signal is reported, never emitted: it is not a thread event.
@@ -1069,6 +1090,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       ctx,
       turn: undefined,
       buffer: [],
+      unpromptedResults: new WeakSet(),
+      stampsUuids: false,
       sessionId: ctx.resumeSessionId,
       notOwnLogin: undefined,
       closed: false,

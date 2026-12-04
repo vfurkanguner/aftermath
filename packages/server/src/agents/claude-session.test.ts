@@ -362,3 +362,45 @@ test("a child that exits mid-turn ends the turn without a result; the next turn 
   expect(next.at(-1)?.type).toBe("turn-completed");
   expect(cli.children).toHaveLength(2);
 });
+
+test("a message sent while the agent answers a notification is not ended by that answer's result", async () => {
+  const cli = makeFakeCli((child, msg, index) => {
+    if (index === 0) {
+      child.emit(agentCall("tu1", "Review"));
+      child.emit(taskStarted("task1", "tu1", "Review"));
+      child.emit(toolResult("tu1", "Async agent launched"));
+      child.emit(result([msg.uuid as string], "Launched."));
+    }
+    // Later prompts are answered by the test itself.
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  listen(adapter);
+  await collect(adapter.startTurn(ctxFor()));
+  const child = cli.children[0] as FakeChild;
+
+  // The agent's own answer to the notification is buffered, result included, when a message is sent.
+  child.emit(taskNotification("task1", "tu1", "completed"));
+  child.emit(text("Notification answer."));
+  child.emit(result(undefined, "Notification answer."));
+  await flush();
+  expect(adapter.pendingTurn?.(THREAD)).toBe(true);
+  const turn = collect(adapter.startTurn(ctxFor({ resumeSessionId: SID, input: { text: "next", attachments: [] } })));
+  await flush();
+  // The message reached the child, and the buffered result did not end its turn.
+  expect(child.prompts).toHaveLength(2);
+  // More of the agent's own work (no uuid) arrives while the turn is attached: not its end either.
+  child.emit(text("More notification work."));
+  child.emit(result(undefined, "More notification work."));
+  await flush();
+  child.emit(text("The real reply."));
+  child.emit(result([child.lastUuid()], "The real reply."));
+  const events = await turn;
+  expect(events.filter((e) => e.type === "turn-completed" || e.type === "turn-failed")).toHaveLength(1);
+  expect(events.at(-1)?.type).toBe("turn-completed");
+  expect(events.filter((e) => e.type === "text-delta").map((e) => (e as { text: string }).text)).toEqual([
+    "Notification answer.",
+    "More notification work.",
+    "The real reply.",
+  ]);
+  expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+});
