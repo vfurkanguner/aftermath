@@ -74,6 +74,24 @@ export interface ToolAsk {
   readonly blockedPath?: string;
 }
 
+/**
+ * K-R13 hardening (security review M2) and C0 trust §2: the server env keys anything sandboxed
+ * inherits. A sandboxed suite gets these and nothing else; a sandboxed agent's allowlist starts
+ * from them. A login shell's tokens and cloud credentials never reach agent-written code that has
+ * the network.
+ */
+export const SANDBOX_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "USER",
+  "LOGNAME",
+  "PLAYWRIGHT_BROWSERS_PATH",
+] as const;
+
 /** A sandboxed thread's write policy: absolute paths only. The adapter maps it to its own option. */
 export interface SandboxPolicy {
   readonly allowWrite: ReadonlyArray<string>;
@@ -135,6 +153,13 @@ export interface TurnContext {
    * (a set-up turn's `e2e init` included). Values are non-secret flags.
    */
   readonly agentEnv: Readonly<Record<string, string>>;
+  /**
+   * C0 trust §2: present on a sandboxed card or review turn (and a remote non-owner's), whose
+   * child env is then an allowlist (`SANDBOX_ENV_KEYS`, the owner's pass-through switches, the
+   * proxy variables, the adapter's own) plus these names: the project's `agentEnvAllow` setting.
+   * Absent: an owner chat, the denylist. `agentEnv` is applied after either way.
+   */
+  readonly agentEnvAllow?: ReadonlyArray<string>;
   /**
    * MCP servers for this turn only (a Test card's test-writing turn gets `e2e mcp`), by name;
    * absent on every other turn. Values are non-secret (an env flag, paths).

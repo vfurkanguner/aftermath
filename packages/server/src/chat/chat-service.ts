@@ -7,6 +7,7 @@ import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/
 import {
   type AccountContext,
   AccountInvalid,
+  AGENT_ENV_ALLOW_KEY_PREFIX,
   type AccountNotFound,
   type AgentError,
   type AttachmentRejected,
@@ -33,6 +34,7 @@ import {
   type RateLimitSignal,
   type SubagentSignal,
   newChatSandbox,
+  parseAgentEnvAllow,
   type SandboxMode,
   type SandboxPolicy,
   type QuestionAnswers,
@@ -55,6 +57,7 @@ import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Projects from "../db/projects.js";
 import * as Queued from "../db/queued-messages.js";
+import * as Settings from "../db/settings.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -1095,6 +1098,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         });
 
         const adapter = registry.get(thread.agent);
+        /**
+         * C0 trust §2: a sandboxed card or review turn (and a remote non-owner's) inherits an
+         * allowlisted env plus the project's `agentEnvAllow`; an owner chat keeps the denylist.
+         */
+        const allowlisted = sandboxOn && (nonOwnerTurn || (yield* Threads.isCardThread(threadId).pipe(withDb)));
+        const agentEnvAllow = allowlisted
+          ? parseAgentEnvAllow(
+              Option.getOrUndefined(
+                yield* Settings.get(`${AGENT_ENV_ALLOW_KEY_PREFIX}.${thread.projectId}`).pipe(withDb),
+              ),
+            )
+          : undefined;
 
         /**
          * One run of the adapter on the turn's account and policy (resolved again for this
@@ -1168,6 +1183,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               sandbox: ready.sandbox,
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
+              ...(agentEnvAllow === undefined ? {} : { agentEnvAllow }),
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
               ...turnTools,
               ...turnPrompt,

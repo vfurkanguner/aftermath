@@ -1,5 +1,5 @@
 import type { AccountContext, AccountRecipe } from "@aftermath/contracts";
-import { SHARED_SETUP_ENTRIES } from "@aftermath/contracts";
+import { SANDBOX_ENV_KEYS, SHARED_SETUP_ENTRIES } from "@aftermath/contracts";
 
 /**
  * The Claude child's env per account (spec §10.6 rulings 10 and 13). The child's only credential
@@ -247,12 +247,46 @@ const GIT_ENV_PREFIX = "GIT_";
 const GIT_ENV_KEPT = "GIT_EXEC_PATH";
 const isInheritedGitEnvKey = (key: string): boolean => key.startsWith(GIT_ENV_PREFIX) && key !== GIT_ENV_KEPT;
 
+/** The proxy variables, in both cases (C0 trust §2): TLS stays pinned (see `ROUTING_ENV_KEYS`). */
+const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] as const;
+
+/**
+ * C0 trust §2: the server env keys a sandboxed agent's child inherits (one shared list): the
+ * sandboxed suite's `SANDBOX_ENV_KEYS`, the owner's pass-through switches, the proxy variables,
+ * and the adapter's own (`ADAPTER_SET_ENV_KEYS`, always written afresh after the strip, and
+ * `GIT_EXEC_PATH`). A project's `agentEnvAllow` adds to it.
+ */
+export const SANDBOXED_AGENT_ENV_KEYS: ReadonlyArray<string> = [
+  ...SANDBOX_ENV_KEYS,
+  ...PASS_THROUGH_ENV_KEYS,
+  ...PROXY_ENV_KEYS,
+  ...ADAPTER_SET_ENV_KEYS,
+  GIT_ENV_KEPT,
+];
+
+/**
+ * How the server env is filtered: `denylist` (an owner chat) passes everything not stripped;
+ * `allowlist` (a sandboxed card or review turn) passes only `SANDBOXED_AGENT_ENV_KEYS` and
+ * `extraAllow`, still minus every stripped key.
+ */
+export interface ChildEnvOptions {
+  readonly mode: "allowlist" | "denylist";
+  readonly extraAllow: ReadonlyArray<string>;
+}
+
+const DENYLIST: ChildEnvOptions = { mode: "denylist", extraAllow: [] };
+
+/** The env mode of a turn: an allowlist when the server sent `agentEnvAllow`, else the denylist. */
+export const childEnvOptionsFor = (agentEnvAllow: ReadonlyArray<string> | undefined): ChildEnvOptions =>
+  agentEnvAllow === undefined ? DENYLIST : { mode: "allowlist", extraAllow: agentEnvAllow };
+
 /**
  * The child env for one turn: the server env minus `AFTERMATH_*` (phase 8), minus every
  * credential and routing key (`isAccountStrippedEnvKey`: R13, R9-6) and every inherited `GIT_*`
  * key but `GIT_EXEC_PATH` (R9-8b), plus the account recipe's
  * keys; with `testApi` and a NON-default account, plus the fake-API keys. S1 needed no proxy
- * variables (the CLI made no non-loopback call), so none are added.
+ * variables (the CLI made no non-loopback call), so none are added. In `allowlist` mode (C0 trust
+ * §2) only `SANDBOXED_AGENT_ENV_KEYS` and `opts.extraAllow` pass the server env.
  *
  * The adapter refuses the default account in test-API mode before this runs; the fake-API keys
  * are never added for it here either (without `CLAUDE_CONFIG_DIR` the CLI's Keychain item is the
@@ -261,11 +295,15 @@ const isInheritedGitEnvKey = (key: string): boolean => key.startsWith(GIT_ENV_PR
 export const childEnvFor = (
   account: AccountContext,
   testApi?: TestApi,
+  opts: ChildEnvOptions = DENYLIST,
   serverEnv: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string | undefined> => {
+  const allowed =
+    opts.mode === "allowlist" ? new Set<string>([...SANDBOXED_AGENT_ENV_KEYS, ...opts.extraAllow]) : null;
   const base = Object.fromEntries(
     Object.entries(withoutPrivateEnv(serverEnv)).filter(
-      ([key]) => !isAccountStrippedEnvKey(key) && !isInheritedGitEnvKey(key),
+      ([key]) =>
+        !isAccountStrippedEnvKey(key) && !isInheritedGitEnvKey(key) && (allowed === null || allowed.has(key)),
     ),
   );
   return {

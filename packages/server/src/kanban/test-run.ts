@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   E2E_TELEMETRY_ENV,
   NonNegativeInt,
+  SANDBOX_ENV_KEYS,
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
@@ -116,12 +117,6 @@ export const childEnv = (extra: Readonly<Record<string, string>> = {}): Record<s
   return { ...env, ...extra, ...E2E_TELEMETRY_ENV };
 };
 
-/**
- * K-R13 hardening (security review M2): what a sandboxed suite inherits from the server's env.
- * Nothing else: a login shell's tokens and cloud credentials never reach agent-written code
- * that has the network.
- */
-const SANDBOX_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "PLAYWRIGHT_BROWSERS_PATH"] as const;
 /** The project's own declared env for a sandboxed suite: `KEY=VALUE` lines beside its e2e config. */
 export const E2E_ENV_FILE = "e2e.env";
 const E2E_ENV_MAX_BYTES = 64 * 1024;

@@ -37,6 +37,7 @@ import { join, sep } from "node:path";
 import { Effect, Exit, Stream, type Schema } from "effect";
 import {
   childEnvFor,
+  childEnvOptionsFor,
   claudeAccountRecipe,
   isLoopbackTestApi,
   unexpectedOwnEnvKey,
@@ -71,6 +72,9 @@ export {
   isAccountStrippedEnvKey,
   FAKE_API_KEY,
   childEnvFor,
+  childEnvOptionsFor,
+  SANDBOXED_AGENT_ENV_KEYS,
+  type ChildEnvOptions,
   claudeAccountRecipe,
   isLoopbackTestApi,
   type TestApi,
@@ -957,8 +961,13 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // The server env minus every AFTERMATH_* variable (the token is never in it) and every
       // credential key, plus the account's own CLAUDE_CONFIG_DIR (none for the default account).
       // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
+      // A sandboxed card or review turn (C0 trust §2) inherits only the allowlist plus the
+      // project's `agentEnvAllow`; an owner chat keeps the denylist.
       // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
-      const env: Options["env"] = { ...childEnvFor(ctx.account, opts.testApi), ...ctx.agentEnv };
+      const env: Options["env"] = {
+        ...childEnvFor(ctx.account, opts.testApi, childEnvOptionsFor(ctx.agentEnvAllow)),
+        ...ctx.agentEnv,
+      };
       const key = keyOf(ctx, env, plainMcp);
 
       // The thread's open session is reused when nothing it was started with changed and the turn
