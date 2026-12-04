@@ -815,9 +815,13 @@ test("agent-move-to-done", async () => {
   // Moving its own card to Done ends its run, not its turn: the agent finishes its reply (the
   // Done cleanup of that chat waits for the turn to end instead of interrupting it).
   expect(ownEnd.type).toBe("turn-completed");
-  expect(
-    storedEvents(e.dataDir, ownThread).some((ev) => JSON.stringify(ev.body).includes("Tried to finish the cards.")),
-  ).toBe(true);
+  // The reply streams in chunks and the server stores deltas in short windows: under load one
+  // reply spans several rows, so the stored text is joined before it is read.
+  const ownText = storedEvents(e.dataDir, ownThread)
+    .filter((ev) => ev.type === "text-delta")
+    .map((ev) => String(ev.body.text ?? ""))
+    .join("");
+  expect(ownText).toContain("Tried to finish the cards.");
   const calls = boardCalls(e, ownThread);
   expect(calls.map((x) => [x.name, x.isError])).toEqual([
     [toolName("board_list_cards"), false],

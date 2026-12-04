@@ -503,20 +503,22 @@ test("test-run-sandbox-no-unix-socket", async () => {
 });
 
 test("test-run-sandbox-forged-doctor", async () => {
-  test.setTimeout(TEST_RUN_MS);
+  test.setTimeout(TEST_RUN_MS * 2);
   // The config tells the browser check "webkit", then runs Chromium with its own sandbox off.
   // The profile refuses to start any Chromium or Firefox binary: the run fails, never passes.
-  const e = await setupP13E2e(tr, { FIXTURE_LIE_TO_DOCTOR: "1" });
+  // A refused Chromium may also hang in its launch instead of exiting (seen 2026-12-05 on a loaded
+  // machine): the suite's own timeout then ends it, still failed. Either way it never passes.
+  const e = await setupP13E2e(tr, { FIXTURE_LIE_TO_DOCTOR: "1", AFTERMATH_TEST_SUITE_TIMEOUT_MS: String(SUITE_TIMEOUT_MS * 2) });
   await setWindowSize(e, WINDOW_WIDE);
   const c = await rpcCard(e.page, e.projectId, "e2e-pass forged");
   await rpcMove(e.page, c.id, "test", 0);
   await expect
-    .poll(async () => (await detailOf(e, c.id)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: TEST_RUN_MS, intervals: [500] })
+    .poll(async () => (await detailOf(e, c.id)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: TEST_RUN_MS * 2 - UI_MS, intervals: [500] })
     .toEqual(["test:failed"]);
   const d = await detailOf(e, c.id);
   expect(d.card.column).not.toBe("done");
   const said = JSON.stringify([d.lastError, d.testReport?.failures.map((f) => f.message) ?? []]);
-  expect(said).toMatch(/launch|Operation not permitted|EPERM|could not run/i);
+  expect(said).toMatch(/launch|Operation not permitted|EPERM|could not run|timed out/i);
   evidence("test-run-sandbox-forged-doctor", { doctorSaid: "webkit", ran: "chromium", outcome: d.runs[0]!.state, column: d.card.column });
 });
 

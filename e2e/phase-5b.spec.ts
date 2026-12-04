@@ -90,10 +90,14 @@ const MIDNIGHT_RUN_MS = 15_000;
 const BUNDLE_DIRS = ["packages/server/dist", "apps/web/dist", "apps/desktop/dist"];
 const TRANSCRIPT_PATTERN = /\.claude\/projects|\.jsonl/g;
 /**
- * The one allowed hit: Shiki's bundled TextMate grammar names an embedded-JSONL scope
- * (`meta.embedded.block.jsonl`). It is a syntax-highlighting scope name, not a path.
+ * The allowed hits. Shiki's bundled TextMate grammar names an embedded-JSONL scope
+ * (`meta.embedded.block.jsonl`): a syntax-highlighting scope name, not a path. And moving a chat to
+ * another account (`chat/session-move.ts`) copies the CLI's session files across by name, unread:
+ * it never parses a transcript, so usage still never counts one.
  */
 const GRAMMAR_SCOPE = "meta.embedded.block.jsonl";
+const SESSION_MOVE_EXT = 'TRANSCRIPT_EXT = ".jsonl"';
+const ALLOWED_MENTIONS = [GRAMMAR_SCOPE, SESSION_MOVE_EXT];
 
 let apps: Launched[] = [];
 let tempDirs: string[] = [];
@@ -1527,7 +1531,7 @@ test("usage-ignores-claude-transcripts", async () => {
   await screenshot(page, "usage-ignores-claude-transcripts", "empty-despite-bait");
 
   const mentions = transcriptMentions();
-  const foreign = mentions.filter((m) => !m.context.includes(GRAMMAR_SCOPE));
+  const foreign = mentions.filter((m) => !ALLOWED_MENTIONS.some((allowed) => m.context.includes(allowed)));
   expect(foreign).toEqual([]);
   evidence("usage-ignores-claude-transcripts", {
     test: "usage-ignores-claude-transcripts",
@@ -1535,7 +1539,7 @@ test("usage-ignores-claude-transcripts", async () => {
     panelEmpty: true,
     projectedRows: 0,
     bundleMatches: mentions.length,
-    bundleMatchesThatAreGrammarScopes: mentions.length - foreign.length,
+    bundleMatchesAllowed: mentions.length - foreign.length,
     bundleMatchesThatNameTranscripts: foreign.length,
   });
 });

@@ -1160,7 +1160,9 @@ test("remove-worktree", async () => {
   await rpcCard(page, projectId, "echo keep");
   await expect(card(page, "echo keep")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const keepId = await idOf(page, "echo keep");
-  await dragCard(page, "echo keep", "in_progress", 0);
+  // Moved by RPC: the drag itself is other tests' subject, and a pointer drag on a loaded machine
+  // could miss its column (seen 2026-12-05), failing a test about worktrees.
+  await rpcMove(page, keepId, "in_progress", 0);
   await waitColumn(page, "echo keep", "review", WITHIN_START_MS + RUN_DONE_MS);
   const keep = await cardDetail(page, keepId);
   const keepWt = keep.worktree!.path;
@@ -1169,7 +1171,7 @@ test("remove-worktree", async () => {
   let drawer = await openDrawer(page, card(page, "echo keep"));
   await expect(drawer.getByTestId("drawer-remove-worktree")).toHaveCount(0);
   await closeDrawer(page);
-  await dragCard(page, "echo keep", "done", 0);
+  await rpcMove(page, keepId, "done", 0);
   await waitColumn(page, "echo keep", "done", UI_TIMEOUT_MS);
   drawer = await openDrawer(page, card(page, "echo keep"));
   await expect(drawer.getByTestId("drawer-remove-worktree")).toBeVisible({ timeout: UI_TIMEOUT_MS });
