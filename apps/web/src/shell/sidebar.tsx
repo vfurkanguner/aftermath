@@ -1,6 +1,5 @@
 import {
   ChartColumnIcon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   EllipsisIcon,
@@ -15,13 +14,11 @@ import {
   SettingsIcon,
   SquarePenIcon,
   Trash2Icon,
-  XIcon,
 } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import {
   Fragment,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -50,7 +47,6 @@ import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -79,6 +75,7 @@ import { useToasts } from "@/board/toast-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
+import { SubagentLines } from "./subagent-lines";
 
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
@@ -447,63 +444,6 @@ function ThreadRow({
         onClose={() => setConfirming(false)}
         hasChildren={parent !== undefined}
       />
-    </div>
-  );
-}
-
-/** At most this many subagent lines under a chat; the rest read as "+N more". */
-const SUBAGENT_LINES_MAX = 3;
-
-const SUBAGENT_STATE_LABEL = { running: "running", done: "done", failed: "failed" } as const;
-
-/**
- * The running turn's subagents under its chat: one quiet line each (a spinner while it works, a
- * check or a cross once it ended), gone when the turn ends. Not tree items: a click opens the
- * chat, and the row reads them out as its description.
- */
-function SubagentLines({ thread, nested = false }: { thread: Thread; nested?: boolean }) {
-  const runs = thread.subagents;
-  if (runs === undefined || runs.length === 0) return null;
-  // The working ones first: they are what the owner is waiting on.
-  const ordered = [...runs.filter((r) => r.state === "running"), ...runs.filter((r) => r.state !== "running")];
-  const shown = ordered.slice(0, SUBAGENT_LINES_MAX);
-  const more = ordered.length - shown.length;
-  const running = runs.filter((r) => r.state === "running").length;
-  const open = (e: MouseEvent) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined);
-  return (
-    <div data-testid="thread-subagents" data-thread-id={thread.id} className={cn("mt-0.5 flex flex-col", nested ? "ml-11 w-[calc(100%-2.75rem)]" : "ml-7 w-[calc(100%-1.75rem)]")}>
-      <span id={`thread-subagents-${thread.id}-summary`} hidden>
-        {`${runs.length} ${runs.length === 1 ? "subagent" : "subagents"}, ${running} running`}
-      </span>
-      {shown.map((run) => (
-        <button
-          key={run.id}
-          type="button"
-          tabIndex={-1}
-          aria-hidden="true"
-          data-testid="thread-subagent"
-          data-state={run.state}
-          title={`${run.description} (${SUBAGENT_STATE_LABEL[run.state]})`}
-          onClick={open}
-          className="flex h-6 w-full min-w-0 items-center gap-2 rounded-[6px] pl-2 pr-2 text-left text-[12px] text-text-muted hover:bg-surface hover:text-text"
-        >
-          <span className="flex w-3 shrink-0 justify-center">
-            {run.state === "running" ? (
-              <Spinner className="size-3" />
-            ) : run.state === "failed" ? (
-              <XIcon aria-hidden className="size-3 text-danger" />
-            ) : (
-              <CheckIcon aria-hidden className="size-3 text-ok" />
-            )}
-          </span>
-          <span className={cn("truncate", run.state !== "running" && "opacity-70")}>{run.description}</span>
-        </button>
-      ))}
-      {more > 0 ? (
-        <span data-testid="thread-subagents-more" aria-hidden="true" className="pl-7 text-[11px] leading-5 text-text-muted">
-          +{more} more
-        </span>
-      ) : null}
     </div>
   );
 }

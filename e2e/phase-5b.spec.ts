@@ -377,9 +377,21 @@ test("subagent-shown-in-sidebar", async () => {
   }, `[data-testid="thread-subagents"][data-thread-id="${threadId}"]`);
   expect(below, "the lines sit under the chat's row").toBe(true);
   await screenshot(page, t, "running");
-  // The turn ends: the lines go with it (the chat keeps the group).
+  // From here on: whether the line folded away (it is drawn leaving before it is gone).
+  await page.evaluate(() => {
+    const w = window as unknown as { __subagentLeft?: boolean };
+    w.__subagentLeft = false;
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid="thread-subagent"][data-leaving="true"]') !== null) w.__subagentLeft = true;
+    }).observe(document.body, { subtree: true, attributes: true, childList: true, attributeFilter: ["data-leaving"] });
+  });
+  // The turn ends: the lines go with it, animated (the chat keeps the group).
   await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: LONG_TEST_MS });
   await expect(lines).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  expect(
+    await page.evaluate(() => (window as unknown as { __subagentLeft: boolean }).__subagentLeft),
+    "the line folded away before it was removed",
+  ).toBe(true);
   await expect(panel.getByTestId("subagent-group")).toHaveAttribute("data-run-state", "done");
   await screenshot(page, t, "ended");
   evidence(t, { threadId, runningLine: "Find the config file", clearedAfterTurn: true });

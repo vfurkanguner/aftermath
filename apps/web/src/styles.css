@@ -559,6 +559,26 @@
   min-height: 0;
 }
 
+/* A subagent's line under its chat in the sidebar: grows in, and folds away once it left. */
+.am-subagent-line {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  animation: am-collapse-open var(--motion-base) var(--motion-easing);
+  transition:
+    grid-template-rows var(--motion-slow) var(--motion-easing),
+    opacity var(--motion-slow) var(--motion-easing);
+}
+.am-subagent-line > * {
+  min-height: 0;
+  overflow: hidden;
+}
+.am-subagent-line[data-leaving] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* Dialog (and the Spotlight, which is one). */
 [data-slot="dialog-overlay"][data-state="open"] {
   animation: am-fade-in var(--motion-base) var(--motion-easing);
