@@ -647,6 +647,22 @@
 }
 
 /*
+ * A start toast's undo window, draining (shell/toast-host.tsx): from the scale the bar mounts at
+ * (its inline style: the share of the window still left) to nothing, linearly, over the time
+ * left (its inline duration). Pure CSS: no animation frame, no timer.
+ */
+@keyframes am-undo-drain {
+  to {
+    transform: scaleX(0);
+  }
+}
+.am-undo-bar {
+  animation-name: am-undo-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/*
  * The owner's "Reduce motion": the ONE reduced-motion block of the app. No duration, no enter,
  * no collapse, no smooth scroll, no Tailwind transition (`--default-transition-duration`) and no
  * `animate-*` utility (spinners and pulses included).
@@ -685,6 +701,10 @@
   }
   :root .board-card:hover:not([data-drag-source="true"]) {
     translate: none;
+  }
+  /* The undo window's draining bar goes: a still bar would lie, and the seconds say it. */
+  :root .am-undo-bar {
+    display: none;
   }
   /* The flash stays, as a static outline for the same time (the class is removed after it). */
   :root .am-flash {

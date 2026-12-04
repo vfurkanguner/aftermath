@@ -525,6 +525,10 @@ test("agent-start-toast-own-undo-kept", async () => {
   // The closed announcement came while the reply was held: the toast is still there, undoing.
   expect((await undo()).released).toBe(0);
   await expect(toast).toHaveAttribute("data-phase", "undoing");
+  // Undo in flight: the button is disabled and the draining bar stands still (paused).
+  await expect(toast.getByTestId("start-toast-undo")).toBeDisabled();
+  await expect(toast.getByTestId("start-toast-bar")).toHaveCSS("animation-play-state", "paused");
+  await screenshot(e.page, "agent-start-toast-own-undo-kept", "undoing");
   await expect.poll(async () => (await undo()).released, { timeout: UI_MS, intervals: [50] }).toBe(1);
   await expect(toast).toHaveCount(0, { timeout: UI_MS });
   await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
@@ -533,6 +537,31 @@ test("agent-start-toast-own-undo-kept", async () => {
   const c = cardByTitle(e, "chat test card")!;
   expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:cancelled"]);
   evidence("agent-start-toast-own-undo-kept", { closedBeforeReply: true, phaseWhileHeld: "undoing", notices: 0 });
+});
+
+test("agent-start-toast-window-closes", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // The toast reads as two lines (the verb over the card's title, no quotes) with Undo and its
+  // seconds, and a bar draining over the undo window; the whole sentence stays for screen readers.
+  // An agent's window is closed by the server when it passes, so its toast goes with Undo and the
+  // bar (the owner's own start lingers: board-test-column-agent-paths shows that state).
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  await chatAgentStart(e, e.projectId, "window chat");
+  const toast = startToast(e.page, "chat test card");
+  await expect(toast).toContainText(testingToast("chat test card"), { timeout: UI_MS });
+  await expect(toast.getByTestId("start-toast-text")).toHaveText(testingToast("chat test card"));
+  await expect(toast.getByText("chat test card", { exact: true })).toBeVisible();
+  await expect(toast.getByText("Testing", { exact: true })).toBeVisible();
+  await expect(toast.getByTestId("start-toast-undo")).toHaveText(/^Undo\s*[1-5]$/);
+  const bar = toast.getByTestId("start-toast-bar");
+  await expect(bar).toHaveCount(1);
+  await expect(bar).toHaveCSS("animation-name", "am-undo-drain");
+  await screenshot(e.page, "agent-start-toast-window-closes", "pending");
+  await expect(toast.getByTestId("start-toast-undo")).toHaveCount(0, { timeout: START_UNDO_MS + UI_MS });
+  await expect(bar).toHaveCount(0);
+  await expect(toast).toHaveCount(0, { timeout: UI_MS });
+  evidence("agent-start-toast-window-closes", { lines: ["Testing", "chat test card"], barWhileOpen: true, barAfter: 0, undoAfter: 0 });
 });
 
 test("agent-start-toast-sidebar-closed", async () => {
