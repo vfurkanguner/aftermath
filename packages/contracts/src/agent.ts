@@ -3,7 +3,7 @@ import type { Effect, Stream } from "effect";
 import type { AccountContext } from "./accounts.js";
 import { AGENT_BOARD_SERVER_NAME, REVIEW_SERVER_NAME, REVIEW_TOOL_NAME } from "./board.js";
 import { type AgentInfo, TURN_FAILURE_REASONS } from "./domain.js";
-import type { AgentEvent } from "./events.js";
+import type { AgentEvent, QuestionAnswers } from "./events.js";
 import type { MediaKind, MediaMime } from "./media.js";
 import type { UsageSnapshot } from "./usage-totals.js";
 
@@ -51,6 +51,12 @@ export interface TurnInput {
   readonly attachments: ReadonlyArray<TurnAttachment>;
 }
 
+/**
+ * The gate's answer to an ask: allowed, denied, or (an `AskUserQuestion`) allowed with the owner's
+ * answers, which the adapter hands the agent as the tool's input.
+ */
+export type ApproveOutcome = "allow" | "deny" | { readonly answers: QuestionAnswers };
+
 export interface ToolAsk {
   readonly toolCallId: string;
   readonly toolName: string;
@@ -89,7 +95,7 @@ export interface TurnContext {
   readonly usageBaseline: UsageSnapshot | null;
   readonly input: TurnInput;
   /** The server's ApprovalGate: decides by policy, prompts the owner when needed. */
-  readonly approve: (ask: ToolAsk) => Effect.Effect<"allow" | "deny">;
+  readonly approve: (ask: ToolAsk) => Effect.Effect<ApproveOutcome>;
   /**
    * True when the call must reach `approve` (the PreToolUse hook forces `canUseTool`): a write
    * tool's target (symlinks resolved) is not inside the cwd. On an owner's turn, the project's

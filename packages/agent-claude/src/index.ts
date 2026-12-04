@@ -3,11 +3,13 @@ import {
   CLAUDE_MODELS,
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
+  QUESTION_TOOL,
   READ_ONLY_TOOLS,
   foreignMcpCall,
   type AccountContext,
   type AgentAdapter,
   type AgentEvent,
+  type ApproveOutcome,
   type TurnAttachment,
   type TurnContext,
   type TurnInput,
@@ -275,7 +277,7 @@ async function* promptFor(
 const makeCanUseTool =
   (ctx: TurnContext): CanUseTool =>
   async (name, input, { toolUseID, signal, blockedPath }) => {
-    let decision: "allow" | "deny";
+    let decision: ApproveOutcome;
     try {
       decision = await Effect.runPromise(
         ctx.approve({
@@ -289,10 +291,16 @@ const makeCanUseTool =
     } catch {
       decision = "deny";
     }
-    return decision === "allow"
-      ? { behavior: "allow", updatedInput: input }
-      : { behavior: "deny", message: DENY_MESSAGE };
+    // A question the owner answered: the answers join the tool's input, which is how the SDK's
+    // AskUserQuestion reads them. One allowed without answers runs as asked.
+    if (typeof decision === "object") return { behavior: "allow", updatedInput: { ...input, answers: decision.answers } };
+    if (decision === "allow") return { behavior: "allow", updatedInput: input };
+    return { behavior: "deny", message: name === QUESTION_TOOL ? QUESTION_SKIPPED_MESSAGE : DENY_MESSAGE };
   };
+
+/** A question the owner skipped (or one nobody could answer: the turn ended first). */
+const QUESTION_SKIPPED_MESSAGE =
+  "The user skipped these questions. Continue with your best judgement, or ask again in plain text if you cannot.";
 
 /** Forces `canUseTool` for writes outside the cwd, even past the owner's allow rules. */
 const makeOutsideCwdHook =

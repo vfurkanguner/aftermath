@@ -134,10 +134,12 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         Effect.flatMap(queueCaller, (caller) => chat.sendQueuedNow(threadId, caller)).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
         currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
-      RespondToApproval: ({ threadId, requestId, decision }) =>
+      RespondToApproval: ({ threadId, requestId, decision, answers }) =>
         currentActor.pipe(
           Effect.flatMap((actor) =>
-            Effect.flatMap(currentRemote, (remote) => chat.respondToApproval(threadId, requestId, decision, actor, remote?.isOwner === true)),
+            Effect.flatMap(currentRemote, (remote) =>
+              chat.respondToApproval(threadId, requestId, decision, actor, remote?.isOwner === true, answers),
+            ),
           ),
           dbBoundary("RespondToApproval"),
         ),

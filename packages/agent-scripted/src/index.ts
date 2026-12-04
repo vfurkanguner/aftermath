@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { Deferred, Duration, Effect, Fiber, Schema, Stream } from "effect";
 import {
   AgentError,
+  questionAnswersText,
   CLAUDE_MODELS,
   clampPct,
   differenceUsage,
@@ -589,7 +590,15 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           })
           .pipe(
             Effect.flatMap((decision) =>
-              decision !== "allow"
+              // A question answered in the card: its answers are the tool's result, as Claude reads them.
+              typeof decision === "object"
+                ? Effect.succeed<AgentEvent>({
+                    type: "tool-result",
+                    toolCallId,
+                    output: questionAnswersText(decision.answers),
+                    isError: false,
+                  })
+                : decision !== "allow"
                 ? Effect.succeed<AgentEvent>({
                     type: "tool-result",
                     toolCallId,

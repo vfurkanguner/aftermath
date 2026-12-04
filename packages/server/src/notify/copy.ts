@@ -1,9 +1,10 @@
 import { ACCOUNTS_COPY, ATTACHMENT_PLACEHOLDER, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
 
 /*
- * The only place notification text is built (spec §10.6 ruling 5). Titles are fixed phrases;
- * bodies are names only (thread or card title, project name, account name). No event body, tool
- * input, prompt or output ever reaches this module. Every name is stripped of control and format
+ * The only place notification text is built (spec §10.6 ruling 5). Titles are fixed phrases or
+ * names; bodies are names (thread or card title, project name, account name), and, by the owner's
+ * choice (2026-12-04), a finished turn quotes the opening of the agent's last reply (`replyText`).
+ * No tool input, prompt or tool output ever reaches this module. Every name is stripped of control and format
  * characters (`\p{Cc}`, `\p{Cf}`: newlines, bidi overrides, zero-width marks; ZWJ/ZWNJ kept
  * only inside a sequence) and line/paragraph separators, its whitespace collapsed,
  * and the result cut to the contract's limits with `…`.
@@ -12,6 +13,8 @@ import { ACCOUNTS_COPY, ATTACHMENT_PLACEHOLDER, NOTIFY_BODY_MAX, NOTIFY_TITLE_MA
 /** The notification kinds `copy.ts` has text for (finer than `NOTIFY_KINDS`, which the settings switch). */
 export type NotificationTextKind =
   | "approval"
+  /** Claude asks the owner a question (`AskUserQuestion`); notified under the approval switch. */
+  | "question"
   | "turn-finished"
   | "moved-to-review"
   | "turn-failed"
@@ -24,6 +27,7 @@ export type NotificationTextKind =
 /** What happened, said plainly; the body then names the chat (and its project). */
 export const TITLES: Readonly<Record<NotificationTextKind, string>> = {
   approval: "Claude needs your approval",
+  question: "Claude has a question",
   "turn-finished": "Claude finished",
   "moved-to-review": "Ready for code review",
   "turn-failed": "Claude stopped with an error",
@@ -150,3 +154,54 @@ export const remoteThreadText = (kind: "approval" | "turn-finished", names: { ti
     title: names.title,
     projectName: REMOTE_PROJECT.replace("{project}", cleanName(names.projectName)).replace("{hostName}", cleanName(names.hostName)),
   });
+
+/** A reply's quote in a notification stops after this many characters (sentences kept whole when they fit). */
+export const REPLY_QUOTE_MAX = 120;
+const REPLY_PREFIX = "Claude replied: ";
+
+/** Markdown a quote leaves out: fences, headings, emphasis, inline code, list and quote markers, link targets. */
+const plainOf = (markdown: string): string =>
+  markdown
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    // A heading is a label, not the reply: its line is left out whole.
+    .replace(/^\s{0,3}#{1,6}\s.*$/gm, " ")
+    .replace(/^\s{0,3}(>\s?|[-*+]\s+|\d+[.)]\s+)/gm, "")
+    // Emphasis markers only where they wrap words: `snake_case`, `__init__`-like names and `2*3` keep theirs.
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+    .replace(/(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])/g, "$1")
+    .replace(/(?<![\w_])_(?=\S)(.+?)(?<=\S)_(?![\w_])/g, "$1")
+    .replace(/`([^`]*)`/g, "$1");
+
+/**
+ * The opening of a reply, as a quote: its first sentences while they fit `REPLY_QUOTE_MAX`
+ * (always at least the start of the first), then `…` when the reply goes on.
+ */
+export const replyQuote = (reply: string): string => {
+  const plain = cleanName(plainOf(reply), "");
+  if (plain === "") return "";
+  // A sentence ends at a run of terminators followed by a space or the end: "v1.5", "foo.ts" and
+  // URLs are not sentence ends. The quote is a slice of the text, so its spacing is never rebuilt.
+  let end = 0;
+  for (const m of plain.matchAll(/[.!?…]+(?=\s|$)/g)) {
+    const at = m.index + m[0].length;
+    if (at > REPLY_QUOTE_MAX) break;
+    end = at;
+  }
+  if (end === 0) return cut(plain, REPLY_QUOTE_MAX);
+  const quote = plain.slice(0, end);
+  return end < plain.length ? `${quote.replace(/[.…]+$/, "")}…` : quote;
+};
+
+/**
+ * A finished turn that wrote a reply: the chat's name as the title, and `Claude replied: "…"` as
+ * the body, quoting the reply's opening. A reply with no plain text left falls back to the names.
+ */
+export const replyText = (names: NotificationNames, reply: string): NotificationText => {
+  const quote = replyQuote(reply);
+  if (quote === "") return notificationText("turn-finished", names);
+  return {
+    title: cut(cleanName(names.title), NOTIFY_TITLE_MAX),
+    body: cut(`${REPLY_PREFIX}"${quote}"`, NOTIFY_BODY_MAX),
+  };
+};

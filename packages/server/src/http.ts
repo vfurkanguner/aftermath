@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AftermathRpcs, DEVICE_PATH, FILES_PATH, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { AftermathRpcs, DEVICE_PATH, FILES_PATH, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST } from "@aftermath/contracts";
 import { REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
@@ -186,6 +186,7 @@ const notifyInputOf = (activity: ThreadActivity): Option.Option<NotifyInput> => 
         type: "approval-requested",
         threadId: activity.threadId,
         toolCallId: activity.toolCallId,
+        ...(activity.toolName === QUESTION_TOOL ? { question: true } : {}),
         at: activity.at,
       });
     case "approval-resolved":
@@ -194,6 +195,7 @@ const notifyInputOf = (activity: ThreadActivity): Option.Option<NotifyInput> => 
       return Option.some({
         type: "turn-ended",
         threadId: activity.threadId,
+        turnId: activity.turnId,
         outcome: activity.outcome,
         ...(activity.reason === undefined ? {} : { reason: activity.reason }),
         origin: activity.origin,

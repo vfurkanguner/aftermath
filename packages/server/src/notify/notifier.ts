@@ -9,10 +9,11 @@ import type {
 import { Cause, Context, Duration, Effect, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Cards from "../db/cards.js";
+import * as Events from "../db/events.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { SettingsService } from "../settings/settings-service.js";
-import { type NotificationText, type NotificationTextKind, notificationText, remoteConnectedText, remoteThreadText, summaryText, testText } from "./copy.js";
+import { type NotificationText, type NotificationTextKind, notificationText, remoteConnectedText, replyText, remoteThreadText, summaryText, testText } from "./copy.js";
 import { Presence } from "./presence.js";
 import { ShellPort } from "./shell-port.js";
 
@@ -66,12 +67,16 @@ export type NotifyInput =
       readonly type: "approval-requested";
       readonly threadId: string;
       readonly toolCallId: string;
+      /** Claude asks the owner a question (`AskUserQuestion`), not for a permission. */
+      readonly question?: boolean;
       readonly at: number;
     }
   | { readonly type: "approval-resolved"; readonly threadId: string; readonly toolCallId: string }
   | {
       readonly type: "turn-ended";
       readonly threadId: string;
+      /** The turn that ended: a finished turn's notification quotes its last reply. */
+      readonly turnId?: string;
       readonly outcome: "completed" | "failed" | "interrupted";
       readonly reason?: TurnFailureReason;
       readonly origin?: "owner" | "board";
@@ -352,7 +357,14 @@ export const notifierLayer = (params: NotifierParams) =>
       const isApproval = (current: Live) => current.kind === "approval";
 
       /** Resolves names and the click target; none for a thread that no longer exists. */
-      const prepare = (threadId: string, kind: NotifyKind, textKind: NotificationTextKind, toolCallId: string | null) =>
+      const prepare = (
+        threadId: string,
+        kind: NotifyKind,
+        textKind: NotificationTextKind,
+        toolCallId: string | null,
+        /** A finished turn: its notification quotes the turn's last reply when it wrote one. */
+        turnId?: string,
+      ) =>
         Effect.gen(function* () {
           const thread = yield* Threads.get(threadId);
           if (Option.isNone(thread)) return Option.none<Prepared>();
@@ -360,11 +372,13 @@ export const notifierLayer = (params: NotifierParams) =>
           const project = yield* Projects.get(thread.value.projectId);
           const cardRow = Option.getOrUndefined(card);
           const kindText = textKind === "moved-to-review" && cardRow === undefined ? "turn-finished" : textKind;
-          const text = notificationText(kindText, {
+          const names = {
             title: cardRow?.title ?? thread.value.title,
             projectName: Option.getOrUndefined(project)?.name,
             accountName: params.accountName(thread.value.accountId),
-          });
+          };
+          const reply = kindText === "turn-finished" && turnId !== undefined ? yield* Events.lastReplyOfTurn(threadId, turnId) : null;
+          const text = reply === null ? notificationText(kindText, names) : replyText(names, reply);
           return Option.some<Prepared>({
             kind,
             toolCallId,
@@ -455,9 +469,11 @@ export const notifierLayer = (params: NotifierParams) =>
         // Interrupted turns never notify; a disabled kind is dropped before any lookup or count.
         if (input.type === "turn-ended" && input.outcome === "interrupted") return Effect.void;
         if (!kindEnabled(kind)) return Effect.void;
-        const textKind = input.type === "approval-requested" ? "approval" : textKindOf(input);
+        const textKind: NotificationTextKind =
+          input.type === "approval-requested" ? (input.question === true ? "question" : "approval") : textKindOf(input);
         const toolCallId = input.type === "approval-requested" ? input.toolCallId : null;
-        return prepare(input.threadId, kind, textKind, toolCallId).pipe(
+        const turnId = input.type === "turn-ended" ? input.turnId : undefined;
+        return prepare(input.threadId, kind, textKind, toolCallId, turnId).pipe(
           Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: accept })),
         );
       };

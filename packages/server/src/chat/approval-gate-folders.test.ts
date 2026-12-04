@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ApprovalDecision, PermissionMode, ThreadEvent } from "@aftermath/contracts";
+import type { ApprovalDecision, ApproveOutcome, PermissionMode, ThreadEvent } from "@aftermath/contracts";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
@@ -43,7 +43,7 @@ interface Harness {
     filePath: string,
     gate: TurnGate,
     answer?: ApprovalDecision,
-  ) => Effect.Effect<{ readonly result: "allow" | "deny"; readonly asked: boolean }>;
+  ) => Effect.Effect<{ readonly result: ApproveOutcome; readonly asked: boolean }>;
   readonly events: () => Effect.Effect<ReadonlyArray<ThreadEvent>>;
 }
 

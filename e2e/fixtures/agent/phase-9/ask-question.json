@@ -1,0 +1,34 @@
+{
+  "steps": [
+    { "type": "text", "text": "I need two decisions before I start." },
+    {
+      "type": "tool",
+      "name": "AskUserQuestion",
+      "input": {
+        "questions": [
+          {
+            "question": "Which date library should we use?",
+            "header": "Library",
+            "multiSelect": false,
+            "options": [
+              { "label": "date-fns", "description": "Small, tree-shakeable functions" },
+              { "label": "luxon", "description": "Time zones built in", "preview": "import { DateTime } from \"luxon\";\nDateTime.now().setZone(\"Europe/Istanbul\");" }
+            ]
+          },
+          {
+            "question": "Which features should ship first?",
+            "header": "Features",
+            "multiSelect": true,
+            "options": [
+              { "label": "Dark mode", "description": "Follows the system" },
+              { "label": "Export", "description": "CSV and JSON" },
+              { "label": "Sync", "description": "Across devices" }
+            ]
+          }
+        ]
+      },
+      "output": "(no answers)"
+    },
+    { "type": "text", "text": "Thanks, starting now." }
+  ]
+}

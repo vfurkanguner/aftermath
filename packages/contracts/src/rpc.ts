@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { QuestionAnswers } from "./events.js";
 import { AccessGuard, AccessRpcs } from "./access.js";
 import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
@@ -211,7 +212,13 @@ export const ChatRpcs = RpcGroup.make(
   Rpc.make("InterruptTurn", { payload: { threadId: Schema.String }, error: DbError }),
   /** `approve-always` on a request with `allowAlways: false` counts as a single `approve`. */
   Rpc.make("RespondToApproval", {
-    payload: { threadId: Schema.String, requestId: Schema.String, decision: ApprovalDecision },
+    payload: {
+      threadId: Schema.String,
+      requestId: Schema.String,
+      decision: ApprovalDecision,
+      /** A question's answers (`approve` on an `AskUserQuestion` request); ignored on any other request. */
+      answers: Schema.optionalKey(QuestionAnswers),
+    },
     error: Schema.Union([ApprovalNotPending, ApprovalOwnerOnly, DbError]),
   }),
   /** Replays persisted events with `seq > afterSeq`, then live events, gapless and without duplicates. */

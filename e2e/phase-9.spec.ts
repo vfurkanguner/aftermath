@@ -244,6 +244,12 @@ const logLength = async (launched: Launched): Promise<number> => (await notifyLo
 
 // ================================================================ Accounts
 
+/**
+ * A notification about the chat named `name`: a finished turn that wrote a reply has the chat's
+ * name as its title (and quotes the reply); every other one starts its body with the name.
+ */
+const forChat = (n: { title: string; body: string }, name: string): boolean => n.title.startsWith(name) || n.body.startsWith(name);
+
 test("accounts-default-seeded", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-default-seeded";
@@ -1442,6 +1448,79 @@ test("notify-approval-background", async () => {
   evidence(t, { notifications: 1, title: n.title, bodyIsTitleAndProject: true, closedAfterApproval: true });
 });
 
+/**
+ * Claude's AskUserQuestion in Auto mode (a question asks in every mode): the card in the composer's
+ * tray, a single choice with its preview, a multi-select with "Other", the answers handed back as
+ * the tool's result, the answered line after a reload; then a skipped one.
+ */
+test("question-card-answers", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "question-card-answers";
+  const { page, launched, projectId, dataDir, project } = await setup();
+  const thread = await createThread(page, projectId, "Question chat");
+  await openThread(page, "Question chat");
+  const from = await logLength(launched);
+  await setWindowState(launched.app, { focused: false, visible: false });
+  const turnId = await sendRpc(page, thread.id, "ask-question");
+  // Notified as a question, under the approval switch.
+  const n = await waitForNotification(launched.app, (x) => x.title === "Claude has a question", { from });
+  expect(n.body).toBe(`Question chat · ${project}`);
+  await setWindowState(launched.app, { focused: true, visible: true });
+  const panel = panelOf(page, thread.id);
+  const card = panel.getByTestId("question-card");
+  await expect(card).toBeVisible({ timeout: UI_MS });
+  await expect(card.getByTestId("approval-title")).toHaveText("Claude has 2 questions");
+  await expect(panel.getByTestId("turn-awaiting-approval")).toHaveText("Waiting for your answer");
+  const [library, features] = [card.getByTestId("question").nth(0), card.getByTestId("question").nth(1)];
+  const option = (q: Locator, label: string) => q.locator(`[data-testid="question-option"][data-label="${label}"]`);
+  await expect(card.getByTestId("question-submit")).toBeDisabled();
+  await option(library, "luxon").click();
+  await expect(option(library, "luxon")).toHaveAttribute("aria-checked", "true");
+  await expect(library.getByTestId("question-preview")).toContainText("DateTime.now()");
+  // Still one question open: nothing to send yet.
+  await expect(card.getByTestId("question-submit")).toBeDisabled();
+  await option(features, "Sync").click();
+  await option(features, "Dark mode").click();
+  await option(features, "Other").click();
+  await features.getByTestId("question-other-input").fill("Offline");
+  await shot(page, t, "card");
+  await card.getByTestId("question-submit").click();
+  await waitTurnEnd(dataDir, thread.id, turnId);
+  const events = storedEvents(dataDir, thread.id).filter((e) => e.turnId === turnId);
+  const answers = {
+    "Which date library should we use?": "luxon",
+    "Which features should ship first?": "Dark mode, Sync, Offline",
+  };
+  expect(events.find((e) => e.type === "approval-resolved")?.body).toMatchObject({ decision: "approve", answers });
+  const result = events.find((e) => e.type === "tool-result")?.body as { output: string; isError: boolean };
+  expect(result.isError).toBe(false);
+  expect(result.output).toContain('"Which date library should we use?"="luxon"');
+  expect(result.output).toContain('"Which features should ship first?"="Dark mode, Sync, Offline"');
+  // Answered: the tray is gone, and the turn keeps the questions and answers, through a reload.
+  await expect(panel.getByTestId("pending-approvals")).toHaveCount(0);
+  const answered = panel.locator('[data-testid="approval-card"][data-question]');
+  await expect(answered.getByTestId("approval-decision")).toHaveText("Answered");
+  await expect(answered.getByTestId("question-answer")).toHaveText(["Library: luxon", "Features: Dark mode, Sync, Offline"]);
+  await page.reload();
+  await expect(panelOf(page, thread.id).locator('[data-testid="approval-card"][data-question]').getByTestId("question-answer")).toHaveCount(2, {
+    timeout: UI_MS,
+  });
+  await shot(page, t, "answered");
+
+  // Skipped: the agent is told so (a denied call), and the turn reads "Skipped".
+  const skipThread = await createThread(page, projectId, "Skip chat");
+  await openThread(page, "Skip chat");
+  const skipTurn = await sendRpc(page, skipThread.id, "ask-question");
+  await panelOf(page, skipThread.id).getByTestId("question-skip").click();
+  await waitTurnEnd(dataDir, skipThread.id, skipTurn);
+  const skipped = storedEvents(dataDir, skipThread.id).filter((e) => e.turnId === skipTurn);
+  expect(skipped.find((e) => e.type === "approval-resolved")?.body).toMatchObject({ decision: "deny" });
+  expect(skipped.find((e) => e.type === "approval-resolved")?.body.answers).toBeUndefined();
+  expect((skipped.find((e) => e.type === "tool-result")?.body as { isError: boolean }).isError).toBe(true);
+  await expect(panelOf(page, skipThread.id).locator('[data-testid="approval-card"][data-question]').getByTestId("approval-decision")).toHaveText("Skipped");
+  evidence(t, { answers, notified: n.title, skipped: true, survivesReload: true });
+});
+
 test("notify-approval-by-toolcall", async () => {
   // T6 carry (I3): approvals are keyed by tool call. Two consecutive approvals on one thread:
   // answering the first closes only its notification, never the second's, and no resolved
@@ -1486,7 +1565,7 @@ test("notify-turn-end-visibility", async () => {
       await rawRpc(page, "InterruptTurn", { threadId: t1.id });
     }
     await waitTurnEnd(dataDir, t1.id, turnId);
-    const got = (await quietThen(page, launched, from)).filter((x) => x.body.startsWith("Visible chat"));
+    const got = (await quietThen(page, launched, from)).filter((x) => forChat(x, "Visible chat"));
     results[label] = got.length;
     expect(got.length, label).toBe(expected);
     await shot(page, t, label);
@@ -1514,7 +1593,7 @@ test("notify-click-focuses-thread", async () => {
   await openThread(page, "Open chat");
   let from = await logLength(launched);
   await waitTurnEnd(dataDir, t2.id, await sendRpc(page, t2.id, "done"));
-  const n2 = await waitForNotification(launched.app, (x) => x.body.startsWith("Closed chat"), { from });
+  const n2 = await waitForNotification(launched.app, (x) => forChat(x, "Closed chat"), { from });
   await clickNotification(launched.app, n2.id);
   await expect(tabOf(page, t2.id)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
   await shot(page, t, "chat-focused");
@@ -1535,7 +1614,7 @@ test("notify-click-focuses-thread", async () => {
   await sleep(NOTIFY_THREAD_COOLDOWN_MS + 200);
   from = await logLength(launched);
   await waitTurnEnd(dataDir, t1.id, await sendRpc(page, t1.id, "done"));
-  const stale = await waitForNotification(launched.app, (x) => x.body.startsWith("Open chat"), { from });
+  const stale = await waitForNotification(launched.app, (x) => forChat(x, "Open chat"), { from });
   const pid = await appServerPid(page);
   process.kill(pid, "SIGKILL");
   await expect.poll(async () => appServerPid(page).catch(() => pid), { timeout: 30_000 }).not.toBe(pid);
@@ -1585,6 +1664,8 @@ test("notify-settings-per-kind", async () => {
     const got = await fire();
     rounds[`${key}-off`] = got;
     expect(got).not.toContain(title);
+    // A finished turn that wrote a reply is titled with its chat's name ("r2 done"), not the fixed title.
+    if (key === "turnCompleted") expect(got.some((x) => /^r\d+ done/.test(x))).toBe(false);
     expect(got).toHaveLength(2);
     await shot(page, t, `${key}-off`);
     await toggle(key);
@@ -1601,7 +1682,7 @@ test("notify-settings-per-kind", async () => {
   const from = await logLength(launched);
   const quiet = await createThread(page, projectId, "silent done");
   await waitTurnEnd(dataDir, quiet.id, await sendRpc(page, quiet.id, "done"));
-  const silent = await waitForNotification(launched.app, (x) => x.body.startsWith("silent done"), { from });
+  const silent = await waitForNotification(launched.app, (x) => forChat(x, "silent done"), { from });
   expect(silent.silent).toBe(true);
   const fromTest = await logLength(launched);
   await settings.getByTestId("notify-test").click();
@@ -1623,12 +1704,14 @@ test("notify-privacy", async () => {
   await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, `privacy ${canary}`));
   const fail = await createThread(page, projectId, "Privacy fail");
   await waitTurnEnd(dataDir, fail.id, await sendRpc(page, fail.id, `fail ${canary}`));
-  await waitForNotification(launched.app, (x) => x.body.startsWith("Privacy chat"), { from });
+  await waitForNotification(launched.app, (x) => forChat(x, "Privacy chat"), { from });
   const got = await quietThen(page, launched, from);
   // Review M10: the canaries really are in what the thread stored, so their absence below means something.
   const stored = JSON.stringify(storedEvents(dataDir, thread.id));
   for (const c of all) expect(stored, `premise: ${c.slice(0, 24)}… stored`).toContain(c);
   for (const n of got) for (const c of all) expect(`${n.title}\n${n.body}`).not.toContain(c);
+  // The finished turn quotes its last reply ("Done."), never the prompt its first reply echoed.
+  expect(got.find((n) => n.title === "Privacy chat")?.body).toBe('Claude replied: "Done."');
   await openThread(page, "Privacy chat");
   await shot(page, t, "turn");
   for (const c of all) expect(launched.output()).not.toContain(c);
@@ -1777,7 +1860,7 @@ test("notify-latency", { tag: PERF_TAG }, async () => {
     const th = threads[i % LATENCY_THREADS]!;
     const from = await logLength(launched);
     const end = await waitTurnEnd(dataDir, th.id, await sendRpc(page, th.id, "done"));
-    const n = await waitForNotification(launched.app, (x) => x.body.startsWith(`latency ${i % LATENCY_THREADS} `), { from });
+    const n = await waitForNotification(launched.app, (x) => forChat(x, `latency ${i % LATENCY_THREADS} `), { from });
     latencies.push(n.at - Date.parse(end.at));
     // Paced from the notification itself, not the send: a slow turn followed by a fast one must
     // not put 5 notifications in one rate window (they would be summarised, not measured).

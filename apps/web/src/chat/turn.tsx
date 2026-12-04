@@ -1,6 +1,6 @@
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -81,6 +81,7 @@ const RETRY_LABEL = "Retry";
 const RETRY_WITHOUT_FILES_LABEL = "Retry without attachments";
 const RETRY_WITHOUT_FILES_HINT = "The attachments cannot be sent again: attach them again if the agent needs them.";
 const AWAITING_APPROVAL_COPY = "Waiting for your approval";
+const AWAITING_ANSWER_COPY = "Waiting for your answer";
 const SANDBOX_SWITCH_LABEL = "Switch this chat to Unsandboxed";
 const ERROR_BUTTON_CLASS =
   "mt-2 h-7 rounded-md border border-border px-2.5 text-[12px] text-text hover:bg-surface-2";
@@ -262,7 +263,10 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
-  const awaitingApproval = running && turn.parts.some((p) => p.kind === "approval" && p.decision === null);
+  const waitingOn = running ? turn.parts.filter((p) => p.kind === "approval" && p.decision === null) : [];
+  const awaitingApproval = waitingOn.length > 0;
+  // Only questions open (Claude's AskUserQuestion): it waits for an answer, not an approval.
+  const awaitingAnswer = awaitingApproval && waitingOn.every((p) => p.kind === "approval" && p.toolName === QUESTION_TOOL);
   const segments = useMemo(() => segmentParts(turn.parts), [turn.parts]);
   /** A level of the turn: parts, folded commands, and subagents with their own steps inside. */
   const renderSegments = (list: readonly PartSegment[]): ReactNode =>
@@ -364,7 +368,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
             {running ? (
               <TurnRunning turnId={turn.turnId} label={activityLabel(turn.parts.at(-1))}>
                 {awaitingApproval ? (
-                  <span data-testid="turn-awaiting-approval">{AWAITING_APPROVAL_COPY}</span>
+                  <span data-testid="turn-awaiting-approval">{awaitingAnswer ? AWAITING_ANSWER_COPY : AWAITING_APPROVAL_COPY}</span>
                 ) : undefined}
               </TurnRunning>
             ) : null}

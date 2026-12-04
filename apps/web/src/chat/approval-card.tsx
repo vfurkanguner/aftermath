@@ -1,4 +1,4 @@
-import { actorLine } from "@aftermath/contracts";
+import { actorLine, QUESTION_TOOL } from "@aftermath/contracts";
 import {
   BanIcon,
   BotIcon,
@@ -23,6 +23,7 @@ import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { folderLine, reasonLine } from "./approval-copy";
+import { QuestionCard, QuestionDecided } from "./question-card";
 import { toolSummary } from "./tool-summary";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -96,6 +97,14 @@ export function ApprovalCard({
   // A request still pending in a turn that ended can never be answered.
   const decision: Decision | null =
     part.decision ?? (turnState === "running" ? null : "cancelled");
+  // Claude's questions have their own card: options to pick, not a call to allow.
+  if (part.toolName === QUESTION_TOOL) {
+    return decision === null ? (
+      <QuestionCard threadId={threadId} part={part} agentLabel={agentLabel} />
+    ) : (
+      <QuestionDecided part={part} decision={decision} />
+    );
+  }
   const reason = reasonLine(part);
   const summary = toolSummary(part.toolName, part.input, false);
   if (decision !== null) {

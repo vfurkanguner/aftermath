@@ -84,11 +84,31 @@ export const ApprovalRequest = Schema.Struct({
 });
 export const ApprovalResolution = Schema.Literals(["approve", "approve-always", "approve-folder", "deny", "cancelled"]);
 export type ApprovalResolution = typeof ApprovalResolution.Type;
+/**
+ * The owner's answers to Claude's `AskUserQuestion`: question text → the chosen option's label
+ * (several, comma-separated, for a multi-select), or what the owner typed under "Other".
+ */
+export const QuestionAnswers = Schema.Record(Schema.String, Schema.String);
+export type QuestionAnswers = typeof QuestionAnswers.Type;
+/** The tool Claude asks the owner questions with: the gate always asks, and the answer carries `answers`. */
+export const QUESTION_TOOL = "AskUserQuestion";
+
 export const ApprovalResolved = Schema.Struct({
   type: Schema.Literal("approval-resolved"),
   requestId: Schema.String,
   decision: ApprovalResolution,
+  /** A question's answers (`QUESTION_TOOL`); absent on every other resolution and on a skipped question. */
+  answers: Schema.optionalKey(QuestionAnswers),
 });
+
+/**
+ * Answers as the tool result reads them (the scripted agent's, and the chat's summary line):
+ * `"question"="answer"`, one per question, in order.
+ */
+export const questionAnswersText = (answers: QuestionAnswers): string =>
+  `User has answered your questions: ${Object.entries(answers)
+    .map(([q, a]) => `"${q}"="${a}"`)
+    .join(", ")}. You can now continue with the user's answers in mind.`;
 export const Usage = Schema.Struct({
   type: Schema.Literal("usage"),
   inputTokens: Schema.Int,

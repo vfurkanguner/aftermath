@@ -3,6 +3,7 @@ import {
   type AttachmentRejectedReason,
   type MediaKind,
   type ApprovalDecision,
+  type QuestionAnswers,
   type PermissionMode,
   type Project,
   type QueuedMessage,
@@ -432,8 +433,12 @@ export const respond = async (
   threadId: string,
   requestId: string,
   decision: ApprovalDecision,
+  /** A question's answers (`AskUserQuestion`), sent with `approve`. */
+  answers?: QuestionAnswers,
 ): Promise<void> => {
-  const r = await call((c) => c.RespondToApproval({ threadId, requestId, decision }));
+  const r = await call((c) =>
+    c.RespondToApproval(answers === undefined ? { threadId, requestId, decision } : { threadId, requestId, decision, answers }),
+  );
   if (!r.ok && tagOf(r.error) !== "ApprovalNotPending") fail("Could not respond", r.error);
 };
 

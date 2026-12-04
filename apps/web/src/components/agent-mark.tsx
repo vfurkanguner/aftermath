@@ -31,10 +31,8 @@ export function AgentMark({ kind, className }: { readonly kind: AccountKind | "c
 
 /** Up to two initials: the first letters of the first and last words ("Veyis Furkan Güner" → "VG"). */
 export const initialsOf = (name: string): string => {
-  const words = name
-    .replace(/@.*$/, "")
-    .split(/[\s._-]+/u)
-    .filter((w) => w.length > 0);
+  // Words are runs of letters and digits: "Claude (default)" → "CD", "a.b@c" → "AB".
+  const words = name.replace(/@.*$/, "").match(/[\p{L}\p{N}]+/gu) ?? [];
   const first = words[0];
   if (first === undefined) return "?";
   const last = words.length > 1 ? words[words.length - 1]! : "";

@@ -34,6 +34,7 @@ import {
   newChatSandbox,
   type SandboxMode,
   type SandboxPolicy,
+  type QuestionAnswers,
   type SubagentRun,
   type Thread,
   type ThreadEvent,
@@ -203,6 +204,8 @@ export type ThreadActivity =
       readonly threadId: string;
       readonly turnId: string;
       readonly toolCallId: string;
+      /** The tool that asks (a question, `AskUserQuestion`, is notified as one). */
+      readonly toolName: string;
       readonly at: number;
     }
   | {
@@ -443,6 +446,8 @@ export interface ChatServiceShape {
     actor?: Actor,
     /** With an `actor`: that account is the host's owner (a `device-install` answer needs it). */
     actorIsOwner?: boolean,
+    /** A question's answers (`AskUserQuestion`). */
+    answers?: QuestionAnswers,
   ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
   readonly subscribeThread: (
     threadId: string,
@@ -776,6 +781,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 threadId,
                 turnId,
                 toolCallId: ask.toolCallId,
+                toolName: ask.toolName,
                 at: epochMs(at),
               });
             }),
@@ -1638,8 +1644,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
       interruptTurn,
-      respondToApproval: (threadId, requestId, decision, actor, actorIsOwner) =>
-        gate.respond(threadId, requestId, decision, actor, actorIsOwner),
+      respondToApproval: (threadId, requestId, decision, actor, actorIsOwner, answers) =>
+        gate.respond(threadId, requestId, decision, actor, actorIsOwner, answers),
       subscribeThread,
     });
   }),

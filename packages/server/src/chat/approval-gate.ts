@@ -7,6 +7,9 @@ import {
   ApprovalNotPending,
   ApprovalOwnerOnly,
   DEVICE_INSTALL_TOOL,
+  QUESTION_TOOL,
+  type ApproveOutcome,
+  type QuestionAnswers,
   foreignMcpCall,
   type ApprovalDecision,
   type ApprovalResolution,
@@ -556,6 +559,8 @@ export const decide = (d: DecideInput): Decision => {
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
     return { kind: "ask", reason: "device-install", path: installPath(d.input), allowAlways: false };
   }
+  // A question is the owner's to answer in every mode (Auto included), and never remembered.
+  if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   if (d.forceAsk === true) {
     // A non-owner's turn: the deny rules first, then today's outside-cwd rule, unchanged (none of
     // the owner's path classes apply: auto-mode approvals, decision 1).
@@ -592,7 +597,7 @@ interface Pending {
   readonly projectId: string;
   /** Auto-mode approvals: the folder "Always allow this folder" remembers; absent: none offered. */
   readonly folder: string | undefined;
-  readonly deferred: Deferred.Deferred<"allow" | "deny">;
+  readonly deferred: Deferred.Deferred<ApproveOutcome>;
 }
 
 export class ApprovalGate extends Context.Service<
@@ -612,7 +617,7 @@ export class ApprovalGate extends Context.Service<
       /** Review M1: required (an omitted gate used to default `forceAsk` to false: fail open). */
       turnGate: TurnGate,
       onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
-    ) => Effect.Effect<"allow" | "deny">;
+    ) => Effect.Effect<ApproveOutcome>;
     /**
      * `actor`: the remote account answering (remote-access Task 11), stored on the resolution.
      * `actorIsOwner`: that account is the host's owner (a `device-install` request needs it).
@@ -623,6 +628,8 @@ export class ApprovalGate extends Context.Service<
       decision: ApprovalDecision,
       actor?: Actor,
       actorIsOwner?: boolean,
+      /** A question's answers: an `approve` of an `AskUserQuestion` request hands them to the agent. */
+      answers?: QuestionAnswers,
     ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
     /** Cancels every pending request of the thread (→ deny) and closes it for new ones. */
     readonly cancelAll: (threadId: string) => Effect.Effect<void>;
@@ -693,8 +700,8 @@ export const approvalGateLayer = Layer.effect(
               }
             : {}),
         });
-        if (decided.kind === "allow") return "allow" as const;
-        if (decided.kind === "deny") return "deny" as const;
+        if (decided.kind === "allow") return "allow" as ApproveOutcome;
+        if (decided.kind === "deny") return "deny" as ApproveOutcome;
         // "Always allow this folder": the folder it would remember, or no offer at all when that
         // folder is a dangerous one (`rememberableFolder`).
         const folderAsk = decided.reason === "outside-cwd" && decided.allowAlways === "folder";
@@ -703,7 +710,7 @@ export const approvalGateLayer = Layer.effect(
           folderAsk && folder === null ? { ...decided, allowAlways: false } : decided;
 
         const requestId = randomUUID();
-        const deferred = yield* Deferred.make<"allow" | "deny">();
+        const deferred = yield* Deferred.make<ApproveOutcome>();
         // Registering and persisting the request share the thread lock with
         // cancelAll, so a request can never land after its turn was closed.
         const opened = yield* hub.serialize(threadId, (append) =>
@@ -783,7 +790,14 @@ export const approvalGateLayer = Layer.effect(
           : Effect.void,
       );
 
-    const respond = (threadId: string, requestId: string, decision: ApprovalDecision, actor?: Actor, actorIsOwner?: boolean) =>
+    const respond = (
+      threadId: string,
+      requestId: string,
+      decision: ApprovalDecision,
+      actor?: Actor,
+      actorIsOwner?: boolean,
+      answers?: QuestionAnswers,
+    ) =>
       hub
         .serialize(threadId, (append) =>
           Effect.gen(function* () {
@@ -819,17 +833,28 @@ export const approvalGateLayer = Layer.effect(
             if (rememberFolder !== undefined) {
               yield* AllowedPaths.add(request.projectId, rememberFolder).pipe(Effect.provideContext(db));
             }
+            // A question approved with answers: the answers are stored with the resolution (the
+            // card shows them after a reload) and handed to the agent as the tool's input.
+            const question = request.toolName === QUESTION_TOOL;
+            const answered = decision !== "deny" && question && answers !== undefined ? answers : undefined;
+            // A question "approved" with no answers (a voice "approve", an older client's button)
+            // gives the agent nothing to read: it counts as skipped.
+            const skipped = question && answered === undefined;
             yield* append(
               request.turnId,
               {
                 type: "approval-resolved",
                 requestId,
-                decision: recorded,
+                decision: skipped ? "deny" : recorded,
+                ...(answered === undefined ? {} : { answers: answered }),
               },
               actor,
             );
             pending.delete(requestId);
-            yield* Deferred.succeed(request.deferred, decision === "deny" ? "deny" : "allow");
+            yield* Deferred.succeed(
+              request.deferred,
+              decision === "deny" || skipped ? "deny" : answered === undefined ? "allow" : { answers: answered },
+            );
             yield* settleStatus(threadId);
           }),
         );

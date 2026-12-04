@@ -141,3 +141,24 @@ export const openTurns = () =>
     }
     return result;
   }).pipe(Effect.orDie);
+
+/**
+ * The agent's last reply in a turn: the text of the turn's last top-level text part (a subagent's
+ * text names its parent tool call and is left out), or null when the turn wrote none. Read for a
+ * finished turn's notification only.
+ */
+export const lastReplyOfTurn = (threadId: string, turnId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ partId: string | null; text: string | null }>`
+      SELECT json_extract(body, '$.partId') AS partId, json_extract(body, '$.text') AS text
+      FROM messages INDEXED BY messages_type_thread_turn
+      WHERE type = 'text-delta' AND thread_id = ${threadId} AND turn_id = ${turnId}
+        AND json_extract(body, '$.parentToolCallId') IS NULL
+      ORDER BY seq`;
+    const last = rows.at(-1)?.partId ?? null;
+    if (last === null) return null;
+    let text = "";
+    for (const row of rows) if (row.partId === last && typeof row.text === "string") text += row.text;
+    return text.trim() === "" ? null : text;
+  }).pipe(Effect.orDie);

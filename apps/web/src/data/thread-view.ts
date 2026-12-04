@@ -33,6 +33,8 @@ export type PartView =
       decision: Decision | null;
       /** The remote account that answered (remote-access Task 11); null for this Mac. */
       decidedBy: Actor | null;
+      /** A question's answers (`AskUserQuestion`), once answered; null otherwise. */
+      answers: Readonly<Record<string, string>> | null;
     };
 
 export interface TurnView {
@@ -288,6 +290,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           folder: body.folder ?? null,
           decision: null,
           decidedBy: null,
+          answers: null,
         });
         break;
       case "approval-resolved":
@@ -298,6 +301,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           (p) => {
             p.decision = body.decision;
             p.decidedBy = e.actor ?? null;
+            p.answers = body.answers ?? null;
           },
         );
         break;

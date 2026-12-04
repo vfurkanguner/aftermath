@@ -1,3 +1,4 @@
+import { QUESTION_TOOL } from "@aftermath/contracts";
 import { useEffect, useMemo } from "react";
 import type { PartView } from "@/data/thread-view";
 import { useThreadSnapshot } from "@/data/use-thread";
@@ -26,8 +27,12 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
     }
     return out;
   }, [view.turns]);
-  // Voice "approve" / "deny" answer the oldest of these.
-  const requestIds = pending.map((p) => p.requestId).join("\n");
+  // Voice "approve" / "deny" answer the oldest of these: permission requests only. A question
+  // (Claude's AskUserQuestion) is answered in its card, never by a spoken "approve".
+  const requestIds = pending
+    .filter((p) => p.toolName !== QUESTION_TOOL)
+    .map((p) => p.requestId)
+    .join("\n");
   useEffect(() => {
     setPendingApprovals(threadId, requestIds === "" ? [] : requestIds.split("\n"));
     return () => setPendingApprovals(threadId, []);
