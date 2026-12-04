@@ -7,6 +7,7 @@ import {
   primaryModel,
   type AgentEvent,
   type RateLimitSignal,
+  type SubagentSignal,
   type UsageModelRow,
   type UsageSnapshot,
 } from "@aftermath/contracts";
@@ -19,6 +20,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Schema } from "effect";
 import { SANDBOX_UNAVAILABLE_MESSAGE } from "./sandbox-option.js";
+import { makeTaskTracker, subagentSignalOf, type TaskTracker } from "./subagents.js";
 
 /** Tool results longer than this many UTF-8 bytes are cut. */
 export const TOOL_RESULT_MAX_BYTES = 64 * 1024;
@@ -66,6 +68,13 @@ export interface MapState {
    * (the CLI's own error result and retries repeat the same failure).
    */
   failedWith: TurnFailureReason | null;
+  /** The subagent tasks seen so far (a long-lived session keeps them across turns). */
+  readonly tasks: TaskTracker;
+  /**
+   * Task frames whose signal was already taken as they arrived (a long-lived session tracks
+   * tasks then): mapped from here, never read into `tasks` a second time.
+   */
+  readonly routed: WeakMap<SDKMessage, SubagentSignal | null>;
 }
 
 export interface MapStateOptions {
@@ -83,6 +92,8 @@ export const makeMapState = (opts: MapStateOptions): MapState => ({
   resumed: opts.resumed,
   conversationReset: false,
   failedWith: null,
+  tasks: makeTaskTracker(),
+  routed: new WeakMap(),
 });
 
 /**
@@ -562,6 +573,12 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
     }
 
     case "system": {
+      // A top-level subagent's lifecycle: the sidebar's line, never a thread event.
+      const subagent = state.routed.has(msg) ? (state.routed.get(msg) ?? null) : subagentSignalOf(msg, state.tasks);
+      if (subagent !== null) {
+        events.push(subagent);
+        break;
+      }
       if (msg.subtype === "init") {
         // Absent on older frames: no signal, never a guess.
         const source: unknown = (msg as { apiKeySource?: unknown }).apiKeySource;

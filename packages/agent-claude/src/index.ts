@@ -9,8 +9,10 @@ import {
   foreignMcpCall,
   type AccountContext,
   type AgentAdapter,
+  type AgentBackgroundListener,
   type AgentEvent,
   type ApproveOutcome,
+  type SubagentSignal,
   type TurnAttachment,
   type TurnContext,
   type TurnInput,
@@ -27,6 +29,7 @@ import type {
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -41,7 +44,8 @@ import {
   withoutPrivateEnv,
   type TestApi,
 } from "./account-env.js";
-import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage } from "./map-messages.js";
+import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapState } from "./map-messages.js";
+import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 
 export {
@@ -72,7 +76,7 @@ export {
   type TestApi,
 } from "./account-env.js";
 import { withTurnMcp } from "./mcp-option.js";
-import { turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
+import { turnToolNamesOf, turnToolsShape, withTurnTools } from "./board-tools-option.js";
 export { turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
 export { buildMcpOption, type SharedMcpServers, withTurnMcp } from "./mcp-option.js";
 export {
@@ -200,13 +204,6 @@ const loadSdk = (): Effect.Effect<SdkModule, AgentError> =>
     },
   });
 
-interface RunningTurn {
-  readonly query: Query;
-  readonly abort: AbortController;
-  /** Resolves once the turn's stream has ended, whatever the cause. */
-  readonly ended: Promise<void>;
-}
-
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -245,12 +242,9 @@ const loadImages = (input: TurnInput): Effect.Effect<ReadonlyArray<LoadedImage>,
 /**
  * Images first (the Messages API recommendation), then one text block with the
  * message text and a path line per video (Claude has no video block). Never an empty
- * text block: the API rejects it.
+ * text block: the API rejects it. `uuid`: the turn's own, which the result that answers it names.
  */
-async function* promptFor(
-  input: TurnInput,
-  images: ReadonlyArray<LoadedImage>,
-): AsyncGenerator<SDKUserMessage> {
+const promptFor = (input: TurnInput, images: ReadonlyArray<LoadedImage>, uuid: string): SDKUserMessage => {
   const content: Array<
     | { type: "text"; text: string }
     | {
@@ -268,16 +262,24 @@ async function* promptFor(
       .map((a) => `[Attached video "${safeName(a.name)}": ${a.path}]`),
   ];
   if (lines.length > 0) content.push({ type: "text", text: lines.join("\n") });
-  yield {
+  return {
     type: "user",
     message: { role: "user", content },
     parent_tool_use_id: null,
+    uuid: uuid as SDKUserMessage["uuid"] & string,
   };
-}
+};
 
+/**
+ * Asks the running turn's gate. `live` is that turn's context, or undefined between turns: a
+ * background subagent's ask then has nobody to answer it and is denied (what the settings allow
+ * outright never reaches here).
+ */
 const makeCanUseTool =
-  (ctx: TurnContext): CanUseTool =>
+  (live: () => TurnContext | undefined): CanUseTool =>
   async (name, input, { toolUseID, signal, blockedPath }) => {
+    const ctx = live();
+    if (ctx === undefined) return { behavior: "deny", message: BETWEEN_TURNS_DENY_MESSAGE };
     let decision: ApproveOutcome;
     try {
       decision = await Effect.runPromise(
@@ -304,6 +306,10 @@ const makeCanUseTool =
     };
   };
 
+/** A background subagent's ask while no turn runs (nobody is there to answer it). */
+const BETWEEN_TURNS_DENY_MESSAGE =
+  "Nobody can approve this right now: the chat's turn has ended. Finish without it, and say in your report what you needed.";
+
 /** A plan the owner did not approve, with no word on what to change. */
 const PLAN_NOT_APPROVED_MESSAGE =
   "The user did not approve the plan. Stay in plan mode and ask what they would like changed.";
@@ -314,9 +320,10 @@ const QUESTION_SKIPPED_MESSAGE =
 
 /** Forces `canUseTool` for writes outside the cwd, even past the owner's allow rules. */
 const makeOutsideCwdHook =
-  (ctx: TurnContext): HookCallback =>
+  (latest: () => TurnContext): HookCallback =>
   async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
+    const ctx = latest();
     let outside: boolean;
     try {
       outside = ctx.isOutsideCwd(input.tool_name, input.tool_input);
@@ -337,9 +344,10 @@ const ownMcpServers = (ctx: TurnContext): ReadonlyArray<string> => [...Object.ke
  * deny holds whatever another hook, the owner's or a plugin's, answers); a check that throws denies.
  */
 const makeForceAskHook =
-  (ctx: TurnContext): HookCallback =>
+  (latest: () => TurnContext): HookCallback =>
   async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
+    const ctx = latest();
     let denied: boolean;
     try {
       // Remote final wave I4: an MCP tool of any server but the turn's own (Aftermath's) is refused
@@ -378,6 +386,10 @@ export interface ClaudeAdapterOptions {
   readonly testApi?: TestApi;
   /** Where the turn's credential came from (the init frame), per turn. Never a stored event. */
   readonly onCredentialSource?: (signal: CredentialSource) => void;
+  /** Test-only: `SESSION_IDLE_CLOSE_MS` replaced. */
+  readonly idleCloseMs?: number;
+  /** Test-only: `HOLD_SETTLE_MS` replaced. */
+  readonly holdSettleMs?: number;
   /**
    * The default account's shared MCP servers for another account's turn (spec §11.9), asked once
    * per attempt before `query()`. Never called when `account.configDir === null` (the default
@@ -524,8 +536,377 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions, threadId: string): TurnProc
   return { spawn: spawnChild, withStderr, envRefused: () => refused, killNow };
 };
 
+/**
+ * An async queue: values pushed come out in order; `end` finishes it, `fail` throws from it.
+ * The prompt of a session (its user messages) and the frames of an attached turn.
+ */
+class Channel<T> implements AsyncIterableIterator<T> {
+  private readonly items: T[] = [];
+  private waiting: ((result: IteratorResult<T>) => void) | undefined;
+  private failWaiting: ((error: unknown) => void) | undefined;
+  private done = false;
+  private error: { readonly cause: unknown } | undefined;
+
+  push(item: T): void {
+    if (this.done) return;
+    const waiting = this.waiting;
+    if (waiting !== undefined) {
+      this.waiting = undefined;
+      this.failWaiting = undefined;
+      waiting({ value: item, done: false });
+    } else {
+      this.items.push(item);
+    }
+  }
+
+  end(): void {
+    if (this.done) return;
+    this.done = true;
+    const waiting = this.waiting;
+    this.waiting = undefined;
+    this.failWaiting = undefined;
+    waiting?.({ value: undefined, done: true });
+  }
+
+  fail(cause: unknown): void {
+    if (this.done) return;
+    this.done = true;
+    this.error = { cause };
+    const fail = this.failWaiting;
+    this.waiting = undefined;
+    this.failWaiting = undefined;
+    fail?.(cause);
+  }
+
+  next(): Promise<IteratorResult<T>> {
+    const item = this.items.shift();
+    if (item !== undefined) return Promise.resolve({ value: item, done: false });
+    if (this.error !== undefined) return Promise.reject(this.error.cause);
+    if (this.done) return Promise.resolve({ value: undefined, done: true });
+    return new Promise((resolve, reject) => {
+      this.waiting = resolve;
+      this.failWaiting = reject;
+    });
+  }
+
+  return(): Promise<IteratorResult<T>> {
+    this.items.length = 0;
+    this.end();
+    return Promise.resolve({ value: undefined, done: true });
+  }
+
+  [Symbol.asyncIterator](): AsyncIterableIterator<T> {
+    return this;
+  }
+}
+
+/** A turn attached to its thread's session: the frames of the session go to it until it ends. */
+interface AttachedTurn {
+  readonly feed: Channel<SDKMessage>;
+  /** The uuid of the message that started it; null for an unprompted turn. */
+  readonly uuid: string | null;
+  /** Resolves once the turn has let go of the session, whatever the cause. */
+  readonly ended: Promise<void>;
+  readonly markEnded: () => void;
+  /** `TurnContext.holdForBackground`: the turn lasts until its background subagents end. */
+  readonly hold: boolean;
+  /** Set once its own result came while background subagents still ran: it waits for them. */
+  waiting: boolean;
+  /** Set by a Stop: the next result ends it, background subagents or not. */
+  stopping: boolean;
+  /** The result whose terminal ends the turn's stream (none when it let go without one). */
+  endedOn: SDKMessage | undefined;
+  /** The terminal of its own result, held back while it waited; emitted if no later one ends it. */
+  heldTerminal: AgentEvent | undefined;
+  /** While waiting with nothing left running: how long the agent gets to start its answer. */
+  settle: ReturnType<typeof setTimeout> | undefined;
+  /** While waiting: the agent is giving an answer (its frames came, its result not yet). */
+  answering: boolean;
+  /** The main agent's tool calls without a result yet (a long Bash in an answer, say). */
+  readonly openCalls: Set<string>;
+}
+
+/**
+ * A held turn (a board run's) whose background subagents have all ended, and whose agent is not
+ * answering anything, waits this long for the agent to start answering them (the CLI delivers
+ * their results as a turn of its own); without a frame by then it ends on its own result. Long on
+ * purpose: it is only the fallback for an answer that never comes, and ending a run's turn early
+ * loses its work. (The CLI's own turn-over signal, `session_state_changed: idle`, is emitted only
+ * with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` in the child's env, outside the env the adapter
+ * sets; the frames themselves say when an answer runs.)
+ */
+export const HOLD_SETTLE_MS = 10 * 60_000;
+
+/**
+ * One thread's long-lived `claude` child (streaming input mode): turns are user messages pushed
+ * into the open session, so a background subagent outlives the turn that started it and its
+ * result reaches the thread. Callbacks (approvals, hooks, turn tools) follow the attached turn.
+ */
+interface Session {
+  readonly threadId: string;
+  /** What the session's options were built from; a turn whose differs needs a new child. */
+  readonly key: string;
+  readonly query: Query;
+  readonly input: Channel<SDKUserMessage>;
+  readonly abort: AbortController;
+  readonly child: TurnProcess;
+  /** Session-wide: the usage totals continue across turns, and the subagent tasks with them. */
+  readonly state: MapState;
+  /** The last attached turn's context: the hooks and turn tools read it. */
+  ctx: TurnContext;
+  turn: AttachedTurn | undefined;
+  /** Frames of work the agent started on its own while no turn was attached. */
+  buffer: SDKMessage[];
+  /** Results of that work: they never end a turn a message started. */
+  readonly unpromptedResults: WeakSet<SDKMessage>;
+  /** Set once a result named the client uuids it answers: this CLI stamps them. */
+  stampsUuids: boolean;
+  /** The latest session id the CLI reported. */
+  sessionId: string | null;
+  /** Where this session's credential came from (its init frame), re-reported for later turns. */
+  notOwnLogin: boolean | undefined;
+  closed: boolean;
+  idle: ReturnType<typeof setTimeout> | undefined;
+}
+
+/**
+ * How long a session with nothing running (no turn, no background subagent, no work of its own)
+ * keeps its child before it is closed. Short: an idle child is a few hundred MB, kanban runs
+ * several threads at once, and the next turn resumes the transcript in a new child anyway (as
+ * every turn did before sessions were kept); the grace only lets a quick follow-up reuse it.
+ */
+export const SESSION_IDLE_CLOSE_MS = 5_000;
+
+/** The client uuids a result says it answers; undefined when it names none. */
+const answeredUuids = (msg: SDKMessage): ReadonlyArray<string> | undefined =>
+  msg.type !== "result"
+    ? undefined
+    : (msg.user_message_uuids ?? (msg.user_message_uuid === undefined ? undefined : [msg.user_message_uuid]));
+
+/**
+ * Whether `msg` is the result that ends `turn`. An unprompted turn ends at the first result. A
+ * prompted turn ends at the result that names its uuid; never at one of the agent's own work
+ * (kept in the buffer before the turn attached, or naming no uuid on a CLI that stamps them: a
+ * turn nobody sent has no uuid); a CLI that never stamps (older ones, a replay) ends it at the
+ * first result.
+ */
+const answers = (s: Session, turn: AttachedTurn, msg: SDKMessage): boolean => {
+  if (msg.type !== "result") return false;
+  if (turn.uuid === null) return true;
+  if (s.unpromptedResults.has(msg)) return false;
+  const listed = answeredUuids(msg);
+  if (listed === undefined) return !s.stampsUuids;
+  return listed.includes(turn.uuid);
+};
+
+/** A top-level content frame: the agent working on its own (an answer to a task notification). */
+const opensUnpromptedTurn = (msg: SDKMessage): boolean =>
+  (msg.type === "assistant" || msg.type === "stream_event") && msg.parent_tool_use_id === null;
+
 export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter => {
-  const running = new Map<string, RunningTurn>();
+  const sessions = new Map<string, Session>();
+  let background: AgentBackgroundListener | undefined;
+
+  const notifySubagent = (threadId: string, signal: SubagentSignal): void => {
+    try {
+      background?.subagent(threadId, signal);
+    } catch {
+      // A failing listener never stops the session.
+    }
+  };
+
+  const cancelIdle = (s: Session): void => {
+    if (s.idle !== undefined) clearTimeout(s.idle);
+    s.idle = undefined;
+  };
+
+  /** Starts the idle countdown when nothing is left running in the session. */
+  const scheduleIdle = (s: Session): void => {
+    cancelIdle(s);
+    if (s.closed || s.turn !== undefined || s.buffer.length > 0 || anyRunning(s.state.tasks)) return;
+    const timer = setTimeout(() => closeSession(s), opts.idleCloseMs ?? SESSION_IDLE_CLOSE_MS);
+    timer.unref?.();
+    s.idle = timer;
+  };
+
+  /** The turn lets go of the session; its feed ends (after whatever it already holds). */
+  const detach = (s: Session, turn: AttachedTurn): void => {
+    if (turn.settle !== undefined) clearTimeout(turn.settle);
+    turn.settle = undefined;
+    if (s.turn !== turn) return;
+    s.turn = undefined;
+    turn.feed.end();
+    turn.markEnded();
+    forgetForeground(s.state.tasks);
+    scheduleIdle(s);
+  };
+
+  /**
+   * Ends the session's child. Its running subagents die with it (their lines end as failed); an
+   * attached turn's feed ends, so the turn ends without a result. Never throws.
+   */
+  const closeSession = (s: Session): void => {
+    if (s.closed) return;
+    s.closed = true;
+    cancelIdle(s);
+    if (sessions.get(s.threadId) === s) sessions.delete(s.threadId);
+    s.buffer = [];
+    const turn = s.turn;
+    s.turn = undefined;
+    if (turn?.settle !== undefined) clearTimeout(turn.settle);
+    turn?.feed.end();
+    turn?.markEnded();
+    for (const signal of endAllRunning(s.state.tasks)) notifySubagent(s.threadId, signal);
+    s.input.end();
+    if (!s.abort.signal.aborted) s.abort.abort();
+    try {
+      s.query.close?.();
+    } catch {
+      // Already gone.
+    }
+  };
+
+  /** The turn ends on `msg` (a result): its terminal is the one its stream emits. */
+  const endAt = (s: Session, turn: AttachedTurn, msg: SDKMessage): void => {
+    turn.endedOn = msg;
+    detach(s, turn);
+  };
+
+  /**
+   * A frame of the attached turn. A turn that holds for its background subagents (a board run's)
+   * does not end on its own result while one still runs: it waits, and the agent's answers to
+   * their results (turns the CLI starts itself) stream in it, under the same turn and run. It
+   * ends on the first result after which none runs, or a moment after the last one ended if the
+   * agent starts no answer, or at once on a Stop.
+   */
+  const routeToTurn = (s: Session, turn: AttachedTurn, msg: SDKMessage, signal: SubagentSignal | null): void => {
+    turn.feed.push(msg);
+    trackMainLoop(turn, msg);
+    if (msg.type === "result" && (turn.waiting || answers(s, turn, msg))) {
+      // A result closes the answer it ends, and every call of it.
+      turn.answering = false;
+      turn.openCalls.clear();
+      if (turn.hold && !turn.stopping && anyBackgroundRunning(s.state.tasks)) {
+        turn.waiting = true;
+        return;
+      }
+      endAt(s, turn, msg);
+      return;
+    }
+    if (!turn.waiting) return;
+    // The agent is answering: the turn ends on that answer's result, never on the timer.
+    if (opensUnpromptedTurn(msg)) {
+      turn.answering = true;
+      cancelSettle(turn);
+    }
+    if (signal !== null && signal.state !== "running") settleIfQuiet(s, turn);
+  };
+
+  /** The main agent's tool calls in flight: opened by its `tool_use`, closed by their results. */
+  const trackMainLoop = (turn: AttachedTurn, msg: SDKMessage): void => {
+    if (msg.type === "assistant" && msg.parent_tool_use_id === null) {
+      for (const block of msg.message.content) if (block.type === "tool_use") turn.openCalls.add(block.id);
+    } else if (msg.type === "user" && msg.parent_tool_use_id === null && Array.isArray(msg.message.content)) {
+      for (const block of msg.message.content) {
+        if (typeof block === "object" && block.type === "tool_result") turn.openCalls.delete(block.tool_use_id);
+      }
+    }
+  };
+
+  const cancelSettle = (turn: AttachedTurn): void => {
+    if (turn.settle !== undefined) clearTimeout(turn.settle);
+    turn.settle = undefined;
+  };
+
+  /**
+   * A waiting turn with nothing left to wait for: no background subagent runs, the agent gives
+   * no answer and has no tool call open. It settles: if no answer starts in time, it ends.
+   */
+  const settleIfQuiet = (s: Session, turn: AttachedTurn): void => {
+    if (turn.settle !== undefined || turn.answering || turn.openCalls.size > 0) return;
+    if (anyBackgroundRunning(s.state.tasks)) return;
+    turn.settle = setTimeout(() => {
+      turn.settle = undefined;
+      if (s.turn === turn) detach(s, turn);
+    }, opts.holdSettleMs ?? HOLD_SETTLE_MS);
+    turn.settle.unref?.();
+  };
+
+  /** One frame from the session's child: to the attached turn, or kept for an unprompted one. */
+  const route = (s: Session, msg: SDKMessage): void => {
+    if ("session_id" in msg && typeof msg.session_id === "string" && msg.session_id !== "") s.sessionId = msg.session_id;
+    if (answeredUuids(msg) !== undefined) s.stampsUuids = true;
+    // The task tracker follows the frames as they arrive, not as a turn's consumer maps them:
+    // a quick subagent's end can come before the engine has pulled the frame that started it.
+    // With a listener, every signal goes to it now, in arrival order, turn or not: through the
+    // turn's stream a start could reach the sidebar after the end the listener already gave, and
+    // bring the line back. The mapping then reads the frame as already taken (`MapState.routed`).
+    // Without one (a replay), the turn's stream carries them.
+    const signal = subagentSignalOf(msg, s.state.tasks);
+    if (msg.type === "system") s.state.routed.set(msg, background === undefined ? signal : null);
+    if (signal !== null && background !== undefined) notifySubagent(s.threadId, signal);
+    const turn = s.turn;
+    if (turn !== undefined) {
+      routeToTurn(s, turn, msg, signal);
+      return;
+    }
+    // Between turns: a subagent's lifecycle changed what keeps the child alive.
+    if (signal !== null) {
+      scheduleIdle(s);
+      return;
+    }
+    // Anything else between turns (status frames, a background subagent's own steps, a late
+    // result) is dropped until the agent itself starts answering.
+    if (s.buffer.length === 0 && !opensUnpromptedTurn(msg)) return;
+    s.buffer.push(msg);
+    if (msg.type === "result") s.unpromptedResults.add(msg);
+    if (s.buffer.length > 1) return;
+    cancelIdle(s);
+    try {
+      background?.turn(s.threadId);
+    } catch {
+      // As above.
+    }
+  };
+
+  /** Reads the session's child until it exits; then the session is over. */
+  const pump = async (s: Session): Promise<void> => {
+    let failure: { readonly cause: unknown } | undefined;
+    try {
+      for await (const msg of s.query) {
+        if (s.closed) break;
+        route(s, msg);
+      }
+    } catch (cause) {
+      failure = { cause };
+    }
+    if (s.closed) return;
+    // The child exited on its own (a crash, an exit error, the stream's end).
+    const turn = s.turn;
+    s.turn = undefined;
+    if (turn !== undefined) {
+      if (failure === undefined) turn.feed.end();
+      else turn.feed.fail(failure.cause);
+      turn.markEnded();
+    }
+    closeSession(s);
+  };
+
+  /** The session's key: every option that cannot change under a running child. */
+  const keyOf = (ctx: TurnContext, env: Options["env"], plainMcp: McpOption): string =>
+    JSON.stringify([
+      ctx.cwd,
+      ctx.account.id,
+      ctx.account.configDir,
+      ctx.model,
+      ctx.systemPromptAppend ?? null,
+      ctx.disallowedTools ?? [],
+      ctx.sandbox,
+      env ?? null,
+      ctx.forceAsk === true,
+      plainMcp ?? null,
+      turnToolsShape(ctx.turnToolServers),
+    ]);
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
     Stream.unwrap(
@@ -535,7 +916,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         const hasTurnTools = (ctx.turnToolServers?.length ?? 0) > 0;
         const sdk = opts.query === undefined || hasTurnTools ? yield* loadSdk() : undefined;
         const query = opts.query ?? (sdk as SdkModule).query;
-        if (ctx.input.text === "" && ctx.input.attachments.length === 0) {
+        if (ctx.unprompted !== true && ctx.input.text === "" && ctx.input.attachments.length === 0) {
           return yield* Effect.fail(new AgentError({ message: "Nothing to send" }));
         }
         const images = yield* loadImages(ctx.input);
@@ -546,8 +927,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Task 5b fix round 5: a non-owner's turn (`forceAsk`) gets none of the owner's shared servers.
         const shared = ctx.forceAsk === true ? undefined : yield* sharedMcpFor(opts, ctx.account);
         const withMcp = withTurnMcp(shared, ctx.turnMcpServers);
-        const mcpServers = sdk === undefined ? withMcp : withTurnTools(withMcp, ctx.turnToolServers, sdk);
-        return runTurn(query, ctx, images, mcpServers);
+        return runTurn(query, ctx, images, withMcp, sdk);
       }),
     );
 
@@ -555,7 +935,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     query: QueryFn,
     ctx: TurnContext,
     images: ReadonlyArray<LoadedImage>,
-    mcpServers: McpOption,
+    plainMcp: McpOption,
+    sdk: SdkModule | undefined,
   ): Stream.Stream<AgentEvent, AgentError> =>
     Stream.suspend(() => {
       // The fake-API tier never runs the default account: without CLAUDE_CONFIG_DIR the CLI's
@@ -573,6 +954,32 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       if (ctx.sandbox !== null && !policyIsSound(ctx.sandbox)) {
         return reasonEnd("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE);
       }
+      // The server env minus every AFTERMATH_* variable (the token is never in it) and every
+      // credential key, plus the account's own CLAUDE_CONFIG_DIR (none for the default account).
+      // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
+      // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
+      const env: Options["env"] = { ...childEnvFor(ctx.account, opts.testApi), ...ctx.agentEnv };
+      const key = keyOf(ctx, env, plainMcp);
+
+      // The thread's open session is reused when nothing it was started with changed and the turn
+      // resumes the very session it runs. An unprompted turn is the open session's own work, so it
+      // takes that session or nothing (it streams no events, and the engine says so).
+      const open = sessions.get(ctx.threadId);
+      const reusable =
+        open !== undefined &&
+        !open.closed &&
+        open.turn === undefined &&
+        open.key === key &&
+        (ctx.unprompted === true || (ctx.resumeSessionId !== null && open.sessionId === ctx.resumeSessionId));
+      if (ctx.unprompted === true && !reusable) {
+        // The thread changed under the session (its sandbox, account, folder, model or servers):
+        // its child runs on the old options, which the engine's gate no longer describes, so it
+        // must not run a turn. It goes, with its waiting work; the next message resumes the
+        // transcript in a new child.
+        if (open !== undefined && open.turn === undefined) closeSession(open);
+        return Stream.make({ type: "turn-completed" } as AgentEvent);
+      }
+
       const resuming = ctx.resumeSessionId !== null;
       /** A failure that says the resumed session is gone, while resuming: flagged for the engine. */
       const classify = (message: string, via?: string): AgentError => {
@@ -580,91 +987,69 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         if (resumeNotFound && via !== undefined) logResumeNotFound(via);
         return new AgentError({ message, ...(resumeNotFound ? { resumeNotFound: true } : {}) });
       };
-      const abort = new AbortController();
-      const child = makeTurnProcess(opts, ctx.threadId);
-      const executable = claudeExecutablePath();
-      const options: Options = {
-        cwd: ctx.cwd,
-        resume: ctx.resumeSessionId ?? undefined,
-        ...(ctx.model === DEFAULT_MODEL_ID ? {} : { model: ctx.model }),
-        settingSources: ["user", "project", "local"],
-        // Kanban agent pipeline: a card column's preset is appended to Claude Code's own prompt.
-        systemPrompt: {
-          type: "preset",
-          preset: "claude_code",
-          ...(ctx.systemPromptAppend === undefined ? {} : { append: ctx.systemPromptAppend }),
-        },
-        tools: { type: "preset", preset: "claude_code" },
-        // A review run's write tools are removed from the model's context.
-        ...(ctx.disallowedTools?.length ? { disallowedTools: [...ctx.disallowedTools] } : {}),
-        // Plan mode: the CLI keeps the agent to reading and planning until `ExitPlanMode` is approved.
-        permissionMode: ctx.planMode === true ? "plan" : "default",
-        canUseTool: makeCanUseTool(ctx),
-        hooks: {
-          PreToolUse: [
-            { matcher: WRITE_TOOLS_MATCHER, hooks: [makeOutsideCwdHook(ctx)] },
-            // Task 5b fix round 3 (R2-1): a sandboxed chat's device install always reaches the gate,
-            // past any allow rule in the owner's or the project's settings.
-            { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(ctx)] },
-            // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
-            ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(ctx)] }] : []),
-          ],
-        },
-        includePartialMessages: true,
-        abortController: abort,
-        // The server env minus every AFTERMATH_* variable (the token is never in it) and every
-        // credential key, plus the account's own CLAUDE_CONFIG_DIR (none for the default account).
-        // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
-        // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
-        env: { ...childEnvFor(ctx.account, opts.testApi), ...ctx.agentEnv },
-        // Always explicit: `{ enabled: false }` when unsandboxed, so settings.json cannot decide.
-        sandbox: sandboxOption(ctx.sandbox),
-        // Packaged: the unpacked binary, never the asar's copy. Dev: the file the SDK would find.
-        ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
-        // Every child is recorded (pid, start time) so a server that dies hard leaves it sweepable.
-        // A custom spawn changes two SDK launch defaults: no default `--debug-file` (the SDK adds
-        // one only for its own spawn), and no `--await-initialize` on a resume (the SDK gates it on
-        // its own spawn); the resume probe (phase-8-packaged-agent-spawn) covers a resume's behaviour.
-        spawnClaudeCodeProcess: child.spawn,
-        // Non-default accounts only: the default account's shared user-scope servers, the
-        // account's own same-named ones already dropped (R23). Ruling P10-R27: never in argv.
-        // `initialize` delivery sends them over the child's stdin in the SDK's initialize
-        // request (the bundled CLI reads it at launch, `--await-initialize`), so their env and
-        // header values are not on a command line `ps` shows, no file holds them, and no
-        // config size can push the spawn past ARG_MAX (E2BIG).
-        ...(mcpServers === undefined ? {} : { mcpServers, mcpServersDelivery: "initialize" as const }),
-        // Task 5b fix round 5 (owner ruling): a non-owner's turn loads Aftermath's own servers only,
-        // never the account's `.claude.json`, plugin or project `.mcp.json` servers (they run
-        // outside the Bash sandbox, as the owner).
-        // (`looseForceAskMcp`, the fake-API tier only: the guard below is proven without it.)
-        ...(ctx.forceAsk === true && opts.testApi?.looseForceAskMcp !== true ? { strictMcpConfig: true } : {}),
-      };
 
+      let s: Session;
+      if (reusable) {
+        s = open;
+      } else {
+        // Something the child was started with changed (account, sandbox, env, folder, model,
+        // servers), or it is gone: a new child, which resumes the transcript. A subagent still
+        // running in the old one ends with it.
+        if (open !== undefined) closeSession(open);
+        const created = openSession(query, ctx, key, env, plainMcp, sdk);
+        if (!created.ok) return created.stream;
+        s = created.session;
+      }
+
+      // Attach: the callbacks now answer for this turn.
+      cancelIdle(s);
+      s.ctx = ctx;
+      // The mode is the turn's own (plan or not), set on the open child: switching it between
+      // turns must not end the background subagents a new child would.
+      if (reusable) {
+        try {
+          void s.query.setPermissionMode?.(ctx.planMode === true ? "plan" : "default")?.catch(() => {
+            // A child that cannot switch keeps its mode; the gate still asks per tool.
+          });
+        } catch {
+          // As above.
+        }
+      }
       let markEnded: () => void = () => {};
       const ended = new Promise<void>((resolve) => {
         markEnded = resolve;
       });
-
-      // ADAPTER_SET_ENV_KEYS enforced on our own env before anything starts (the spawn checks
-      // again with the SDK's keys added).
-      const ownUnexpected = unexpectedOwnEnvKey(options.env ?? {});
-      if (ownUnexpected !== null) {
-        logEnvRefused(ownUnexpected);
-        return reasonEnd("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE);
+      const uuid = ctx.unprompted === true ? null : randomUUID();
+      const turn: AttachedTurn = {
+        feed: new Channel<SDKMessage>(),
+        uuid,
+        ended,
+        markEnded,
+        hold: ctx.holdForBackground === true,
+        waiting: false,
+        stopping: false,
+        endedOn: undefined,
+        heldTerminal: undefined,
+        settle: undefined,
+        answering: false,
+        openCalls: new Set(),
+      };
+      s.turn = turn;
+      // Work the agent started on its own before this turn attached: this turn streams it first.
+      const pending = s.buffer;
+      s.buffer = [];
+      for (const msg of pending) {
+        if (s.turn !== turn) break;
+        turn.feed.push(msg);
+        if (answers(s, turn, msg)) endAt(s, turn, msg);
       }
+      // Never after the turn let go (an unprompted turn whose result was already buffered).
+      if (uuid !== null && s.turn === turn) s.input.push(promptFor(ctx.input, images, uuid));
 
-      let q: Query;
-      try {
-        q = query({ prompt: promptFor(ctx.input, images), options });
-      } catch (error) {
-        return Stream.fail(classify(errorMessage(error)));
-      }
-      const turn: RunningTurn = { query: q, abort, ended };
-      running.set(ctx.threadId, turn);
-
-      // The SDK's usage totals are cumulative per session: the turn is differenced against this baseline.
-      const state = makeMapState({ usageBaseline: ctx.usageBaseline, resumed: resuming });
+      const state = s.state;
+      const child = s.child;
       const reportCredential = (notOwnLogin: boolean): void => {
+        s.notOwnLogin = notOwnLogin;
         try {
           opts.onCredentialSource?.({
             threadId: ctx.threadId,
@@ -676,7 +1061,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           // A failing report never fails the turn.
         }
       };
-      return Stream.fromAsyncIterable(q, (error) => error).pipe(
+      // A later turn of the session gets no init frame of its own: it ran on the same credential.
+      if (reusable && s.notOwnLogin !== undefined) reportCredential(s.notOwnLogin);
+
+      return Stream.fromAsyncIterable(turn.feed, (error) => error).pipe(
         // The SDK's exit error, with the stderr tail its own spawn would have folded in
         // ("No conversation found" for a lost resume arrives there).
         Stream.catch((error) =>
@@ -692,7 +1080,24 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             ),
           ),
         ),
-        Stream.flatMap((msg) => Stream.fromIterable(mapSdkMessage(msg, state))),
+        Stream.flatMap((msg) => {
+          const out = mapSdkMessage(msg, state);
+          // A result that answers another message (work the agent did on its own, which this
+          // turn took over) ends nothing: its usage is kept, its terminal is not.
+          if (msg.type !== "result" || msg === turn.endedOn) return Stream.fromIterable(out);
+          // Its own result while it waited for background subagents: the terminal is held back,
+          // and emitted at the end unless a later result (the agent's answer) ends the turn.
+          const terminal = out.find((e) => e.type === "turn-completed" || e.type === "turn-failed");
+          if (terminal !== undefined && answers(s, turn, msg)) turn.heldTerminal = terminal as AgentEvent;
+          return Stream.fromIterable(out.filter((e) => e.type !== "turn-completed" && e.type !== "turn-failed"));
+        }),
+        // A held turn that let go without a later result (its subagents ended and the agent
+        // started no answer, or a Stop): its own result's terminal ends it.
+        Stream.concat(
+          Stream.suspend(() =>
+            turn.endedOn === undefined && turn.heldTerminal !== undefined ? Stream.make(turn.heldTerminal) : Stream.empty,
+          ),
+        ),
         // The credential signal is reported, never emitted: it is not a thread event.
         Stream.filter((out): out is AgentEvent => {
           if (out.type !== "credential-source") return true;
@@ -700,10 +1105,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           return false;
         }),
         // An account or sandbox failure ends the turn at once: no more frames are pulled (one
-        // attempt, nothing retried). The child goes because ending the pull returns the SDK's
-        // message generator, whose `finally` runs its cleanup (the engine's own `takeUntil` stops
-        // at this `turn-failed`, so the error below is reached only by a consumer that keeps
-        // pulling); `onExit` also aborts once a reason failure was seen.
+        // attempt, nothing retried), and the session's child goes (`onExit`).
         Stream.takeUntil((event) => event.type === "turn-failed" && event.reason !== undefined),
         Stream.concat(
           Stream.suspend(() => {
@@ -733,32 +1135,172 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ),
         Stream.onExit((exit) =>
           Effect.sync(() => {
-            // Stopped from outside (fiber interrupted), failed, or ended on an account/sandbox
-            // reason: make sure the subprocess goes.
-            const mustAbort = !Exit.isSuccess(exit) || state.failedWith !== null;
             // An account or sandbox reason: one attempt only, so the CLI's own retry loop (a 401
             // is retried with backoff) is ended now, not after the SDK's grace (R9-2).
             if (state.failedWith !== null) child.killNow();
-            if (mustAbort && !abort.signal.aborted) abort.abort();
-            if (running.get(ctx.threadId) === turn) running.delete(ctx.threadId);
-            markEnded();
+            // The engine stopped pulling (its terminal arrived, or it cut the turn).
+            detach(s, turn);
+            // Stopped from outside (fiber interrupted), failed, or ended on an account/sandbox
+            // reason: the child goes (the next turn starts a new one). A turn that ended on its
+            // own result leaves the session open for the next turn and its background work.
+            if (!Exit.isSuccess(exit) || state.failedWith !== null) closeSession(s);
           }),
         ),
       );
     });
 
+  /** A new session for `ctx`'s thread, its child spawned and its frames pumped. */
+  const openSession = (
+    query: QueryFn,
+    ctx: TurnContext,
+    key: string,
+    env: Options["env"],
+    plainMcp: McpOption,
+    sdk: SdkModule | undefined,
+  ): { readonly ok: true; readonly session: Session } | { readonly ok: false; readonly stream: Stream.Stream<AgentEvent, AgentError> } => {
+    // ADAPTER_SET_ENV_KEYS enforced on our own env before anything starts (the spawn checks
+    // again with the SDK's keys added).
+    const ownUnexpected = unexpectedOwnEnvKey(env ?? {});
+    if (ownUnexpected !== null) {
+      logEnvRefused(ownUnexpected);
+      return { ok: false, stream: reasonEnd("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE) };
+    }
+    const abort = new AbortController();
+    const child = makeTurnProcess(opts, ctx.threadId);
+    const input = new Channel<SDKUserMessage>();
+    const executable = claudeExecutablePath();
+    // Filled below; the callbacks read it once a turn attaches.
+    const holder: { session: Session | undefined } = { session: undefined };
+    const latest = (): TurnContext => holder.session?.ctx ?? ctx;
+    const live = (): TurnContext | undefined => {
+      const s = holder.session;
+      return s === undefined ? ctx : s.turn === undefined ? undefined : s.ctx;
+    };
+    const mcpServers =
+      sdk === undefined ? plainMcp : withTurnTools(plainMcp, ctx.turnToolServers, sdk, () => latest().turnToolServers);
+    const options: Options = {
+      cwd: ctx.cwd,
+      resume: ctx.resumeSessionId ?? undefined,
+      ...(ctx.model === DEFAULT_MODEL_ID ? {} : { model: ctx.model }),
+      settingSources: ["user", "project", "local"],
+      // Kanban agent pipeline: a card column's preset is appended to Claude Code's own prompt.
+      systemPrompt: {
+        type: "preset",
+        preset: "claude_code",
+        ...(ctx.systemPromptAppend === undefined ? {} : { append: ctx.systemPromptAppend }),
+      },
+      tools: { type: "preset", preset: "claude_code" },
+      // A review run's write tools are removed from the model's context.
+      ...(ctx.disallowedTools?.length ? { disallowedTools: [...ctx.disallowedTools] } : {}),
+      // Plan mode: the CLI keeps the agent to reading and planning until `ExitPlanMode` is approved.
+      // A later turn of the session sets its own mode (`setPermissionMode`), never a new child.
+      permissionMode: ctx.planMode === true ? "plan" : "default",
+      canUseTool: makeCanUseTool(live),
+      hooks: {
+        PreToolUse: [
+          { matcher: WRITE_TOOLS_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
+          // Task 5b fix round 3 (R2-1): a sandboxed chat's device install always reaches the gate,
+          // past any allow rule in the owner's or the project's settings.
+          { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
+          // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
+          ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(latest)] }] : []),
+        ],
+      },
+      includePartialMessages: true,
+      // Stop must end the turn, not the background subagents it left running: without this
+      // declaration the CLI kills them on an interrupt (it fails closed, as a spared task would
+      // otherwise be unstoppable). The sidebar's per-subagent stop (`stopSubagent`, the SDK's
+      // `stop_task`) is the affordance it asks for.
+      perTaskStopAffordance: true,
+      abortController: abort,
+      env,
+      // Always explicit: `{ enabled: false }` when unsandboxed, so settings.json cannot decide.
+      sandbox: sandboxOption(ctx.sandbox),
+      // Packaged: the unpacked binary, never the asar's copy. Dev: the file the SDK would find.
+      ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
+      // Every child is recorded (pid, start time) so a server that dies hard leaves it sweepable.
+      // A custom spawn changes two SDK launch defaults: no default `--debug-file` (the SDK adds
+      // one only for its own spawn), and no `--await-initialize` on a resume (the SDK gates it on
+      // its own spawn); the resume probe (phase-8-packaged-agent-spawn) covers a resume's behaviour.
+      spawnClaudeCodeProcess: child.spawn,
+      // Non-default accounts only: the default account's shared user-scope servers, the
+      // account's own same-named ones already dropped (R23). Ruling P10-R27: never in argv.
+      // `initialize` delivery sends them over the child's stdin in the SDK's initialize
+      // request (the bundled CLI reads it at launch, `--await-initialize`), so their env and
+      // header values are not on a command line `ps` shows, no file holds them, and no
+      // config size can push the spawn past ARG_MAX (E2BIG).
+      ...(mcpServers === undefined ? {} : { mcpServers, mcpServersDelivery: "initialize" as const }),
+      // Task 5b fix round 5 (owner ruling): a non-owner's turn loads Aftermath's own servers only,
+      // never the account's `.claude.json`, plugin or project `.mcp.json` servers (they run
+      // outside the Bash sandbox, as the owner).
+      // (`looseForceAskMcp`, the fake-API tier only: the guard below is proven without it.)
+      ...(ctx.forceAsk === true && opts.testApi?.looseForceAskMcp !== true ? { strictMcpConfig: true } : {}),
+    };
+
+    let q: Query;
+    try {
+      // Streaming input: the prompt stays open, so the child outlives each turn.
+      q = query({ prompt: input, options });
+    } catch (error) {
+      return { ok: false, stream: Stream.fail(new AgentError({ message: errorMessage(error) })) };
+    }
+    const session: Session = {
+      threadId: ctx.threadId,
+      key,
+      query: q,
+      input,
+      abort,
+      child,
+      // The SDK's usage totals are cumulative per session: each result is differenced against
+      // the one before it, the first against the snapshot the resumed session last stored.
+      state: makeMapState({ usageBaseline: ctx.usageBaseline, resumed: ctx.resumeSessionId !== null }),
+      ctx,
+      turn: undefined,
+      buffer: [],
+      unpromptedResults: new WeakSet(),
+      stampsUuids: false,
+      sessionId: ctx.resumeSessionId,
+      notOwnLogin: undefined,
+      closed: false,
+      idle: undefined,
+    };
+    holder.session = session;
+    sessions.set(ctx.threadId, session);
+    void pump(session);
+    return { ok: true, session };
+  };
+
+  /**
+   * Stops the running turn, never the session: the CLI's interrupt ends the main agent's turn
+   * (with a result). A background subagent goes on in the open child only because the session
+   * declares `perTaskStopAffordance` (without it the CLI kills every background task on an
+   * interrupt); each one is stopped on its own (`stopSubagent`). If the turn has not let go within
+   * the deadline, the child is closed after all (its subagents end with it).
+   */
   const interrupt = (threadId: string): Effect.Effect<void> =>
     Effect.promise(async () => {
-      const turn = running.get(threadId);
-      if (turn === undefined) return;
+      const s = sessions.get(threadId);
+      const turn = s?.turn;
+      if (s === undefined || turn === undefined) return;
+      // A turn waiting for its background subagents ends now (they go on, and an answer the agent
+      // was giving them is interrupted); one still working ends on the result the interrupt
+      // brings, whatever still runs.
+      turn.stopping = true;
+      if (turn.waiting) {
+        detach(s, turn);
+        s.query.interrupt().catch(() => {
+          // Nothing of this turn is left to stop.
+        });
+        return;
+      }
       // The deadline counts from the request, so a hung interrupt() cannot stall it.
       const deadline = sleep(INTERRUPT_ABORT_AFTER_MS);
-      turn.query.interrupt().catch(() => {
-        // The abort deadline below covers a failed interrupt.
+      s.query.interrupt().catch(() => {
+        // The close below covers a failed interrupt.
       });
       const endedInTime = await Promise.race([turn.ended.then(() => true), deadline.done]);
       deadline.cancel();
-      if (!endedInTime) turn.abort.abort();
+      if (!endedInTime) closeSession(s);
     });
 
   return {
@@ -766,6 +1308,31 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     startTurn,
     interrupt,
     accountRecipe: claudeAccountRecipe,
+    onBackground: (listener) => {
+      background = listener;
+    },
+    stopSubagent: (threadId, taskId) =>
+      Effect.promise(async () => {
+        const s = sessions.get(threadId);
+        if (s === undefined || s.closed || s.state.tasks.get(taskId)?.running !== true) return;
+        try {
+          // Its `task_notification` (stopped) ends its line.
+          await s.query.stopTask(taskId);
+        } catch {
+          // Already ended, or the child is gone (its end signals come from the close).
+        }
+      }),
+    closeThread: (threadId) => {
+      const s = sessions.get(threadId);
+      if (s !== undefined) closeSession(s);
+    },
+    closeAll: () => {
+      for (const s of [...sessions.values()]) closeSession(s);
+    },
+    pendingTurn: (threadId) => {
+      const s = sessions.get(threadId);
+      return s !== undefined && !s.closed && s.turn === undefined && s.buffer.length > 0;
+    },
   };
 };
 

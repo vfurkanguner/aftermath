@@ -1,7 +1,8 @@
 import type { SubagentRun, Thread } from "@aftermath/contracts";
-import { CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
+import { stopSubagent } from "@/data/store";
 import { openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { motionAllowed } from "@/motion/reduced";
@@ -30,12 +31,20 @@ function useLines(runs: ReadonlyArray<SubagentRun>): Line[] {
 
   useEffect(() => {
     const listed = new Set(runs.map((r) => r.id));
-    for (const id of left.current) if (!listed.has(id)) left.current.delete(id);
+    // A run running again (a subagent resumed after its line left) is drawn again.
+    const running = new Set(runs.filter((r) => r.state === "running").map((r) => r.id));
+    for (const id of left.current) if (!listed.has(id) || running.has(id)) left.current.delete(id);
+    // A finished line about to leave stays when its run is running again.
+    for (const id of running) {
+      clearTimeout(timers.current.get(`${id}:linger`));
+      timers.current.delete(`${id}:linger`);
+    }
     setLines((prev) => {
       const next: Line[] = [];
       const kept = new Set<string>();
       for (const line of prev) {
         const live = runs.find((r) => r.id === line.run.id);
+        // A leaving line folds away even if its run runs again; it comes back once it has left.
         next.push(live === undefined ? { run: line.run, leaving: true } : { run: live, leaving: line.leaving });
         kept.add(line.run.id);
       }
@@ -120,7 +129,7 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
       )}
       {drawn.map(({ run, leaving }) => (
         <div key={run.id} className="am-subagent-line" data-leaving={leaving ? "" : undefined}>
-          <div>
+          <div className="group/subagent relative">
             <button
               type="button"
               tabIndex={-1}
@@ -143,6 +152,19 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
               </span>
               <span className={cn("truncate", run.state !== "running" && "opacity-70")}>{run.description}</span>
             </button>
+            {run.state === "running" && !leaving ? (
+              // A background subagent outlives the turn's Stop: this stops it alone.
+              <button
+                type="button"
+                data-testid="thread-subagent-stop"
+                aria-label={`Stop subagent: ${run.description}`}
+                title="Stop this subagent"
+                onClick={() => void stopSubagent(thread.id, run.id)}
+                className="absolute top-0.5 right-1 flex size-6 items-center justify-center rounded-[6px] text-text-muted opacity-0 group-hover/subagent:opacity-100 hover:bg-surface hover:text-text focus-visible:opacity-100"
+              >
+                <SquareIcon aria-hidden className="size-2.5 fill-current" />
+              </button>
+            ) : null}
           </div>
         </div>
       ))}

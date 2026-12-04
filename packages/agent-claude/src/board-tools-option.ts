@@ -35,20 +35,38 @@ const paramSchema = (param: TurnToolParam) => {
   return param.required ? base : base.optional();
 };
 
+/**
+ * The turn's tool servers whose handlers a call reaches. A long-lived session (one `claude` child
+ * across turns) builds its servers once, from its first turn; each call then runs the tool of
+ * the turn running now, which knows that turn's thread and id.
+ */
+export type CurrentTurnTools = () => TurnContext["turnToolServers"];
+
+/** The tool error a call gets when the running turn has no such tool (it changed between turns). */
+const TOOL_GONE_MESSAGE = "This tool is not available right now.";
+
 /** The option with the turn's tool servers added (a same-named entry replaced); unchanged without any. */
 export const withTurnTools = (
   option: Options["mcpServers"] | undefined,
   servers: TurnContext["turnToolServers"],
   sdk: SdkServerFns,
+  current?: CurrentTurnTools,
 ): Options["mcpServers"] | undefined => {
   if (servers === undefined || servers.length === 0) return option;
   const merged = Object.create(null) as Record<string, McpServerConfig>;
   if (option !== undefined) for (const name of Object.keys(option)) merged[name] = option[name] as McpServerConfig;
-  for (const server of servers) merged[server.name] = sdkServer(server, sdk);
+  for (const server of servers) merged[server.name] = sdkServer(server, sdk, current);
   return merged;
 };
 
-const sdkServer = (server: TurnToolServer, sdk: SdkServerFns): McpServerConfig => {
+/** What a session compares between turns: the servers' and tools' names, descriptions and params. */
+export const turnToolsShape = (servers: TurnContext["turnToolServers"]): unknown =>
+  (servers ?? []).map((s) => ({
+    name: s.name,
+    tools: s.tools.map((t) => ({ name: t.name, description: t.description, params: t.params })),
+  }));
+
+const sdkServer = (server: TurnToolServer, sdk: SdkServerFns, current?: CurrentTurnTools): McpServerConfig => {
   const config = sdk.createSdkMcpServer({
     name: server.name,
     version: SERVER_VERSION,
@@ -60,7 +78,14 @@ const sdkServer = (server: TurnToolServer, sdk: SdkServerFns): McpServerConfig =
         t.description,
         Object.fromEntries(t.params.map((p) => [p.name, paramSchema(p)])),
         async (args) => {
-          const result = await Effect.runPromise(t.call(args as Record<string, unknown>));
+          const live =
+            current === undefined
+              ? t
+              : current()
+                  ?.find((s) => s.name === server.name)
+                  ?.tools.find((x) => x.name === t.name);
+          if (live === undefined) return { content: [{ type: "text" as const, text: TOOL_GONE_MESSAGE }], isError: true };
+          const result = await Effect.runPromise(live.call(args as Record<string, unknown>));
           const text = { type: "text" as const, text: result.text };
           // Phase 12 (`device_screenshot`): the picture after its text, as an MCP image block.
           const content =

@@ -31,6 +31,7 @@ import {
   type QueuedMessage,
   type QueuePauseReason,
   type RateLimitSignal,
+  type SubagentSignal,
   newChatSandbox,
   type SandboxMode,
   type SandboxPolicy,
@@ -85,6 +86,13 @@ import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
 import { copySessionTranscript } from "./session-move.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
+import {
+  UNPROMPTED_LOST_NOTICE,
+  UNPROMPTED_ORIGIN,
+  UNPROMPTED_TURN_NOTICE,
+  holdsForBackground,
+  makeBackgroundTurns,
+} from "./background-turns.js";
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 const INTERRUPT_GRACE_MS = 8_000;
@@ -166,7 +174,8 @@ export const ACCOUNT_DIR_IN_FOLDER_MESSAGE = "This thread's folder holds an acco
 export type NestedRepoSignal = "added" | "unchecked";
 
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
-export type TurnOrigin = "owner" | "board";
+/** `agent`: an unprompted turn (the agent's own answer to its background work; `background-turns.ts`). */
+export type TurnOrigin = "owner" | "board" | typeof UNPROMPTED_ORIGIN;
 
 /**
  * Turn lifecycle signals (internal, never an RPC) for the kanban engine and the notifier.
@@ -264,7 +273,13 @@ interface RunningTurn {
   readonly caller: TurnCaller;
   /** Final wave I1: the remote account that sent it (a chat send), whose asks are theirs to answer. */
   readonly accountId: string | undefined;
+  /**
+   * The agent started it on its own (a background subagent's result came in while no turn ran):
+   * no user message, and the adapter streams the agent's own work (`TurnContext.unprompted`).
+   */
+  readonly unprompted: boolean;
 }
+
 
 /** A thread's queue as the workspace shows it: its messages (none: absent) and its pause. */
 interface ThreadQueueView {
@@ -438,6 +453,11 @@ export interface ChatServiceShape {
    * ending (nothing was stopped by it).
    */
   readonly interruptTurn: (threadId: string, actor?: Actor) => Effect.Effect<boolean>;
+  /**
+   * Stops one of the thread's subagents (`runId`: its sidebar line). The turn's Stop spares
+   * background subagents; this ends one. A no-op when it is not running.
+   */
+  readonly stopSubagent: (threadId: string, runId: string) => Effect.Effect<void>;
   /** `actor`: the remote account answering, stored on the `approval-resolved`. */
   readonly respondToApproval: (
     threadId: string,
@@ -617,6 +637,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         shuttingDown = true;
+        // Children outlive turns now (an open session, its background subagents): they go too.
+        for (const info of registry.list()) {
+          try {
+            registry.get(info.id).closeAll?.();
+          } catch {
+            // Best effort: the next boot's pid sweep catches what is left.
+          }
+        }
       }),
     );
 
@@ -704,6 +732,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let forbiddenRoots: ReadonlyArray<string> = [];
       let terminalWritten = false;
       let released = false;
+      /** Set once the agent wrote text, reasoning or a tool call in this turn. */
+      let agentSpoke = false;
 
       /** Idle and free for the next turn; status goes first so a new turn's `running` wins. */
       const release = Effect.suspend(() => {
@@ -1141,12 +1171,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
               ...turnTools,
               ...turnPrompt,
+              ...(turn.unprompted ? { unprompted: true } : {}),
+              // A board run's turn takes its background subagents' results itself.
+              ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
             };
 
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
-                // Type narrowing only: rate-limit signals never reach a group (filtered above).
-                if (event.type === "rate-limit") return Effect.void;
+                // Type narrowing only: rate-limit and subagent signals never reach a group (filtered above).
+                if (event.type === "rate-limit" || event.type === "subagent") return Effect.void;
                 // After Stop's group or a terminal event, nothing more from the adapter counts.
                 if (stopped || captured !== undefined) return Effect.void;
                 if (isAgentTerminal(event)) {
@@ -1154,6 +1187,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   return Effect.void;
                 }
                 const persisted = hub.append(threadId, turnId, event);
+                if (event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-call") {
+                  agentSpoke = true;
+                }
                 if (event.type === "tool-call")
                   return persisted.pipe(
                     Effect.andThen(calls.wrote(event.toolCallId)),
@@ -1184,6 +1220,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   : Effect.void,
               ),
               Stream.filter((event): event is Exclude<AgentEvent, RateLimitSignal> => event.type !== "rate-limit"),
+              // A subagent's lifecycle goes to the sidebar's lines, never to the thread.
+              Stream.tap((event) => (event.type === "subagent" ? hub.noteSubagent(threadId, event) : Effect.void)),
+              Stream.filter(
+                (event): event is Exclude<AgentEvent, RateLimitSignal | SubagentSignal> => event.type !== "subagent",
+              ),
               Stream.tap(() => Effect.sync(barrier.enter)),
               // One row and one published event per window and part, not per adapter chunk.
               // Stop closes the open window: text produced before Stop is written (before the
@@ -1251,6 +1292,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
       return produce.pipe(
         Effect.tap(() => (shuttingDown ? Effect.void : checkNestedRepos)),
+        // An unprompted turn the agent streamed nothing for: say so, rather than leave a turn whose
+        // notice claims work was picked up.
+        Effect.tap(() =>
+          shuttingDown || !turn.unprompted || agentSpoke
+            ? Effect.void
+            : hub.append(threadId, turnId, { type: "notice", text: UNPROMPTED_LOST_NOTICE }),
+        ),
         Effect.flatMap(writeTerminal),
         // Before `turn-ended`: the engine must see the account's new status when it promotes.
         Effect.andThen(markAccount),
@@ -1276,6 +1324,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               return Effect.void;
             }
             const body = endedWith ?? failed(INTERNAL_FAILURE_MESSAGE);
+            // An unprompted turn the agent never streamed (refused before the adapter ran, or its
+            // session already gone): its waiting work goes, or every turn end would start it again.
+            if (turn.unprompted) background.afterUnprompted(threadId, agentSpoke, registry.get(thread.agent));
             return publishEnd.pipe(
               Effect.andThen(release),
               // The owner's queue goes before the engine hears the thread is free: a message the
@@ -1287,6 +1338,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   body.type === "turn-completed" ? "completed" : body.type === "turn-failed" ? "failed" : "interrupted",
                 ),
               ),
+              // Then work the agent started on its own meanwhile (a background subagent's result).
+              Effect.andThen(startUnprompted(threadId)),
               // The thread is free: the engine may start a card run queued on it.
               Effect.andThen(publishActivity({ type: "thread-idle", threadId })),
               Effect.andThen(Threads.touch(threadId).pipe(withDb)),
@@ -1312,6 +1365,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       starterAccountId?: string,
       /** The queued message this send is (`message-queue.ts`): its row goes with the user message. */
       queuedId?: string,
+      /** An unprompted turn (`RunningTurn.unprompted`): `text` and `attachmentIds` are empty. */
+      unprompted = false,
     ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
@@ -1332,11 +1387,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // Remote final wave M1: a board run records its starter's account too, so only that
           // person (or the owner, for an owner's run) answers its asks.
           accountId: callerOverride === undefined ? actor?.accountId : starterAccountId,
+          unprompted,
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
           if (turns.has(threadId) || held.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
           turns.set(threadId, turn);
+          // The agent's own later work answers to whoever started this turn (an unprompted turn).
+          if (!unprompted) {
+            background.noteStarter(threadId, { caller: turn.caller, accountId: turn.accountId, turnMcpServers });
+          }
           return Effect.void;
         });
 
@@ -1355,18 +1415,28 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }));
           yield* gate.beginTurn(threadId, turn.turnId);
           yield* hub.setStatus(threadId, "running");
-          // One transaction: a user message never exists without its turn.
-          yield* hub.appendAll(threadId, turn.turnId, [
-            refs.length === 0
-              ? { type: "user-message", text }
-              : { type: "user-message", text, attachments: refs },
-            {
-              type: "turn-started",
-              agent: thread.agent,
-              model: thread.model,
-              permissionMode: thread.permissionMode,
-            },
-          ], actor, queuedId === undefined ? undefined : consumeQueued(threadId, queuedId));
+          const started: EventBody = {
+            type: "turn-started",
+            agent: thread.agent,
+            model: thread.model,
+            permissionMode: thread.permissionMode,
+          };
+          // One transaction: a user message never exists without its turn. An unprompted turn has
+          // none: a notice says why the agent speaks.
+          yield* hub.appendAll(
+            threadId,
+            turn.turnId,
+            unprompted
+              ? [started, { type: "notice", text: UNPROMPTED_TURN_NOTICE }]
+              : [
+                  refs.length === 0
+                    ? { type: "user-message", text }
+                    : { type: "user-message", text, attachments: refs },
+                  started,
+                ],
+            actor,
+            queuedId === undefined ? undefined : consumeQueued(threadId, queuedId),
+          );
           bound = false;
           yield* FiberSet.run(
             fibers,
@@ -1397,6 +1467,38 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           Effect.uninterruptible,
         );
       });
+
+    /** Between turns: unprompted turns, who they run as, and the sessions' lifecycle. */
+    const background = makeBackgroundTurns({
+      blocked: (threadId) => shuttingDown || turns.has(threadId) || held.has(threadId),
+      adapterOf: (threadId) =>
+        getThread(threadId).pipe(
+          Effect.map((thread) => registry.get(thread.agent)),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      sendUnprompted: (threadId, starter) =>
+        sendMessage(
+          threadId,
+          "",
+          [],
+          UNPROMPTED_ORIGIN,
+          starter?.turnMcpServers,
+          undefined,
+          undefined,
+          starter?.caller,
+          starter?.accountId,
+          undefined,
+          true,
+        ),
+      taskIdOf: (threadId, runId) => hub.subagentTaskId(threadId, runId),
+      log,
+    });
+    const startUnprompted = background.startUnprompted;
+    const stopSubagent = background.stopSubagent;
+
+    /** Ends a hold (a delete or an account move): work the agent started meanwhile may run now. */
+    const releaseHold = (threadId: string) =>
+      Effect.sync(() => held.delete(threadId)).pipe(Effect.andThen(startUnprompted(threadId)));
 
     const interruptTurn = (threadId: string, actor?: Actor) =>
       Effect.suspend(() => {
@@ -1538,6 +1640,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // Re-read under the hold: a turn that ended just before may have stored a new session,
           // and the target may have been removed meanwhile (AccountInvalid, nothing moved).
           yield* accountFor(thread.agent, next);
+          // The open session runs on the old account: it ends (with any background subagent)
+          // before its transcript is copied, so nothing writes to it meanwhile.
+          background.closeThread(threadId, registry.get(thread.agent));
           const current = yield* getThread(threadId);
           const sessionId = current.agentSessionId;
           if (sessionId !== null) {
@@ -1548,14 +1653,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             yield* log(`thread account moved; session transcript ${copied ? "copied" : "not copied (next turn starts fresh)"}`);
           }
           yield* Threads.setAccount(threadId, next).pipe(withDb);
-        }).pipe(Effect.ensuring(Effect.sync(() => held.delete(threadId))));
+        }).pipe(Effect.ensuring(releaseHold(threadId)));
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
       });
 
     const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
       Effect.gen(function* () {
-        yield* getThread(threadId);
+        const deleted = yield* getThread(threadId);
         // Check-and-claim in one synchronous step, as a send claims its turn: neither can slip past.
         yield* Effect.suspend(() => {
           if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
@@ -1570,8 +1675,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
           if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
           yield* Threads.remove(threadId).pipe(withDb);
-        }).pipe(Effect.ensuring(Effect.sync(() => held.delete(threadId))));
+          // The chat is gone: so is its open session, and every background subagent in it.
+          background.closeThread(threadId, registry.get(deleted.agent));
+          // A delete refused (an active card) keeps the session: its waiting work may run now.
+        }).pipe(Effect.ensuring(releaseHold(threadId)));
         turnSandboxes.delete(threadId);
+        background.forget(threadId);
+        yield* hub.forgetSubagents(threadId);
         yield* hub.workspaceChanged;
       });
 
@@ -1594,6 +1704,19 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
     const subscribeThread = (threadId: string, afterSeq: number) =>
       Effect.map(getThread(threadId), () => hub.subscribe(threadId, afterSeq));
+
+    // Between turns, an agent's background subagents report to the sidebar, and its own work
+    // (a background subagent's result) becomes an unprompted turn.
+    for (const info of registry.list()) {
+      registry.get(info.id).onBackground?.({
+        subagent: (threadId, signal) => {
+          Effect.runFork(hub.noteSubagent(threadId, signal));
+        },
+        turn: (threadId) => {
+          Effect.runFork(startUnprompted(threadId));
+        },
+      });
+    }
 
     return ChatService.of({
       stats: () => ({
@@ -1648,6 +1771,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
       interruptTurn,
+      stopSubagent,
       respondToApproval: (threadId, requestId, decision, actor, actorIsOwner, answers, plan) =>
         gate.respond(threadId, requestId, decision, actor, actorIsOwner, answers, plan),
       subscribeThread,
