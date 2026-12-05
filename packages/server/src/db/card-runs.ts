@@ -126,11 +126,11 @@ export const insert = (r: {
   readonly retryCount?: number;
   /** Default null (no wait). */
   readonly notBefore?: number | null;
-  /** 0032: who started it (`TurnCaller`); a restart requeues the run as them. */
+  /** 0031: who started it (`TurnCaller`); a restart requeues the run as them. */
   readonly caller?: string | null;
-  /** 0032: the remote account that started it; null for this Mac. */
+  /** 0031: the remote account that started it; null for this Mac. */
   readonly starterAccountId?: string | null;
-  /** 0032: epoch ms when a restart-resume made this run; null for every other run. */
+  /** 0031: epoch ms when a restart-resume made this run; null for every other run. */
   readonly resumedAt?: number | null;
 }) =>
   Effect.gen(function* () {
@@ -266,7 +266,7 @@ export const RestartedRun = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   depth: Schema.Int,
   retryCount: Schema.Int,
-  /** 0032: null for a run from before 0032 (never resumed). Read as a string: checked by the engine. */
+  /** 0031: null for a run from before 0031 (never resumed). Read as a string: checked by the engine. */
   caller: Schema.NullOr(Schema.String),
   starterAccountId: Schema.NullOr(Schema.String),
   resumedAt: Schema.NullOr(Schema.Number),

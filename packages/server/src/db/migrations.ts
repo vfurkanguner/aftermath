@@ -724,10 +724,10 @@ const runRetryMigration = Effect.gen(function* () {
 });
 
 /**
- * 0032 (C1 unattended §5): on `card_runs`, who started the run, so a run a restart interrupted is
+ * 0031 (C1 unattended §5): on `card_runs`, who started the run, so a run a restart interrupted is
  * requeued as the same caller (`caller`: `TurnCaller`; `starter_account_id`: the remote account,
  * NULL for this Mac), and `resumed_at` (epoch ms: this run was made by a restart-resume; NULL for
- * every other run), the crash-loop guard. Runs from before 0032 have no caller and are never
+ * every other run), the crash-loop guard. Runs from before 0031 have no caller and are never
  * resumed (whoever started them is unknown). Idempotent.
  */
 const runResumeMigration = Effect.gen(function* () {
@@ -770,5 +770,5 @@ export const migrations = {
   "0028_card_attention_gates": cardAttentionGates,
   "0029_card_non_owner_author": cardNonOwnerAuthorMigration,
   "0030_run_retry": runRetryMigration,
-  "0032_run_resume": runResumeMigration,
+  "0031_run_resume": runResumeMigration,
 };

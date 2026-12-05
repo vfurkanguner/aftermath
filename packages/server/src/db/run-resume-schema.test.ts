@@ -10,7 +10,7 @@ import { dbLayer } from "./client.js";
 import { migrations } from "./migrations.js";
 import * as Projects from "./projects.js";
 
-/** C1 unattended (Task 5): migration 0032, who started a run, and the restart-resume stamp. */
+/** C1 unattended (Task 5): migration 0031, who started a run, and the restart-resume stamp. */
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -56,9 +56,9 @@ const baseRun = (id: string, cardId: string) =>
     contentRev: 0,
   }) as const;
 
-test("0032 runs after 0030", () => {
+test("0031 runs right after 0030 (no gap)", () => {
   const keys = Object.keys(migrations);
-  expect(keys.indexOf("0032_run_resume")).toBeGreaterThan(keys.indexOf("0030_run_retry"));
+  expect(keys[keys.indexOf("0030_run_retry") + 1]).toBe("0031_run_resume");
 });
 
 test("boot interrupts live runs and returns their ids; the restart fields read back", async () => {

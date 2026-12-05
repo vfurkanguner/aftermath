@@ -1,4 +1,5 @@
 import type { CardRunKind } from "@aftermath/contracts";
+import type { FailureClass } from "./failure-class.js";
 
 /**
  * C1 §5: runs survive a restart and the Mac sleeping. Pure: the engine decides with these, then
@@ -77,3 +78,50 @@ export const failedWhileAsleep = (failedAtMs: number, power: PowerWindow): boole
   power.suspendAtMs !== null &&
   failedAtMs >= power.suspendAtMs &&
   (power.resumeAtMs === null || failedAtMs <= power.resumeAtMs + WAKE_GRACE_MS);
+
+/**
+ * Only a `transient` failure is let go early on a wake: an `overloaded` API is still overloaded
+ * (its one retry keeps its 2-min wait) and a rate limit still holds until its reset.
+ */
+const wakeable = (cls: FailureClass | null): boolean => cls === "transient";
+
+/**
+ * The `not_before` of a retry being made now (`startRetry`). A transient failure the sleep caused,
+ * reported after the wake, starts at once; once per chain and wake: when the failed run was itself
+ * a retry let go after the wake (`failedRunNotBeforeMs` at or past it), the outage is real and the
+ * schedule's wait stands. Any other class, or still asleep: `notBefore` unchanged.
+ */
+export const wakeRetryNotBefore = (p: {
+  readonly cls: FailureClass | null;
+  readonly notBefore: number;
+  readonly failedAtMs: number;
+  readonly failedRunNotBeforeMs: number | null;
+  readonly power: PowerWindow;
+}): number => {
+  const { resumeAtMs } = p.power;
+  if (resumeAtMs === null || !wakeable(p.cls)) return p.notBefore;
+  if (p.failedRunNotBeforeMs !== null && p.failedRunNotBeforeMs >= resumeAtMs) return p.notBefore;
+  return failedWhileAsleep(p.failedAtMs, p.power) ? Math.min(p.notBefore, p.failedAtMs) : p.notBefore;
+};
+
+/** A queued retry as `onPower` sees it. */
+export type WaitingRetry = {
+  readonly id: string;
+  readonly notBeforeMs: number | null;
+  /** When the run it retries failed (set by `startRetry`); null for any run that is not a retry. */
+  readonly failedAtMs: number | null;
+  readonly cls: FailureClass | null;
+};
+
+/** On the wake: the waiting retries to start now (transient, failed in the suspend window, still waiting). */
+export const retriesToWake = (retries: ReadonlyArray<WaitingRetry>, power: PowerWindow, nowMs: number): string[] =>
+  retries
+    .filter(
+      (r) =>
+        r.notBeforeMs !== null &&
+        r.notBeforeMs > nowMs &&
+        r.failedAtMs !== null &&
+        wakeable(r.cls) &&
+        failedWhileAsleep(r.failedAtMs, power),
+    )
+    .map((r) => r.id);

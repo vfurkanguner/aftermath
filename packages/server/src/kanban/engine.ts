@@ -120,7 +120,7 @@ import {
 import { openSuitePids } from "./suite-pids.js";
 import { accountRateLimit, classifyFailure, type FailureClass } from "./failure-class.js";
 import { type RetryDecision, retryAllowed, retryDecision, retryKind, retryWaiting, runColumn } from "./retry.js";
-import { failedWhileAsleep, type PowerWindow, restartKind, resumeOnBoot } from "./resume.js";
+import { type PowerWindow, restartKind, resumeOnBoot, retriesToWake, wakeRetryNotBefore } from "./resume.js";
 import * as Usage from "../db/usage.js";
 import {
   type AccountBlock,
@@ -385,6 +385,8 @@ interface RetryStep {
   readonly kind: "retry";
   readonly notBefore: number;
   readonly error: string;
+  /** The failed run's class (C1 §5: only a `transient` one is let go early on a wake). */
+  readonly cls: FailureClass;
 }
 
 /** Under the data dir: one folder per test run with its kept report and screenshots. */
@@ -460,6 +462,9 @@ export interface LiveRun {
   notBeforeMs: number | null;
   /** C1 §5: when a restart-resume made this run (`card_runs.resumed_at`); null for every other run. */
   readonly resumedAtMs: number | null;
+  /** C1 §5: a retry's failed run: its class and when it failed (`onPower` reads them); null otherwise. */
+  readonly retryClass: FailureClass | null;
+  readonly retryFailedAtMs: number | null;
 }
 
 /**
@@ -1883,8 +1888,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             failed && failureClass !== undefined && message !== null
               ? retryPlan(run, failureClass, message, card, background)
               : ({ kind: "none" } as const);
-          if (plan.kind === "retry" && message !== null) {
-            decided.retry = { kind: "retry", notBefore: plan.notBefore, error: message };
+          if (plan.kind === "retry" && message !== null && failureClass !== undefined) {
+            decided.retry = { kind: "retry", notBefore: plan.notBefore, error: message, cls: failureClass };
             yield* logRun(run.id, "failed:retry");
             return;
           }
@@ -2622,7 +2627,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
          * C1 §2: a retry: its chain's count (the failed run's + 1) and its `not_before`. C1 §5: a
          * restart-resume keeps the interrupted run's count, with no wait.
          */
-        retry?: { readonly count: number; readonly notBeforeMs: number | null };
+        retry?: {
+          readonly count: number;
+          readonly notBeforeMs: number | null;
+          /** A retry's failed run (absent for a restart-resume). */
+          readonly failed?: { readonly cls: FailureClass; readonly atMs: number };
+        };
         /** C1 §5: made by a restart-resume at this epoch ms (the crash-loop guard reads it). */
         resumedAtMs?: number;
       },
@@ -2682,6 +2692,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           retryCount,
           notBeforeMs,
           resumedAtMs,
+          retryClass: opts.retry?.failed?.cls ?? null,
+          retryFailedAtMs: opts.retry?.failed?.atMs ?? null,
         };
         runs.set(run.id, run);
         return run;
@@ -2835,15 +2847,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           return;
         }
-        // C1 §5: a failure the Mac's sleep caused, reported after the wake: no backoff. Once per
-        // chain and wake: a run that was itself a retry let go after the wake (its `not_before`
-        // at or past the wake) failing again is a real outage, so it backs off as usual.
+        // C1 §5: a transient failure the Mac's sleep caused, reported after the wake: no backoff
+        // (once per chain and wake, `wakeRetryNotBefore`).
         const failedAtMs = Date.now();
-        const wokeRetry = power.resumeAtMs !== null && ended.notBeforeMs !== null && ended.notBeforeMs >= power.resumeAtMs;
-        const notBefore =
-          power.resumeAtMs !== null && !wokeRetry && failedWhileAsleep(failedAtMs, power)
-            ? Math.min(step.notBefore, failedAtMs)
-            : step.notBefore;
+        const notBefore = wakeRetryNotBefore({
+          cls: step.cls,
+          notBefore: step.notBefore,
+          failedAtMs,
+          failedRunNotBeforeMs: ended.notBeforeMs,
+          power,
+        });
         const run = yield* insertLive(card, kind, "queued", {
           caller: ended.caller,
           starterAccountId: ended.starterAccountId,
@@ -2852,7 +2865,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           fromRank: null,
           startsAtMs: null,
           inherited: { depth: ended.depth },
-          retry: { count: ended.retryCount + 1, notBeforeMs: notBefore },
+          retry: { count: ended.retryCount + 1, notBeforeMs: notBefore, failed: { cls: step.cls, atMs: failedAtMs } },
         });
         if (kind === "fix") run.fix = ended.fix;
         yield* logRun(run.id, `queued:retry:${run.retryCount}`);
@@ -3558,7 +3571,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         for (const id of runIds) {
           const row = Option.getOrNull(yield* CardRuns.restarted(id).pipe(withDb));
           if (row === null || row.state !== "interrupted" || row.error !== "app-restart") continue;
-          // Who started a run from before 0032 is unknown: never resumed as anyone (owner's Resume).
+          // Who started a run from before 0031 is unknown: never resumed as anyone (owner's Resume).
           if (!isTurnCaller(row.caller)) unknownCaller += 1;
           else rows.set(row.id, row);
         }
@@ -3625,10 +3638,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         power = { suspendAtMs: power.suspendAtMs, resumeAtMs: nowMs };
         const projects = new Set<string>();
-        for (const run of [...runs.values()]) {
-          if (run.phase !== "queued" || !retryWaiting(run.notBeforeMs, nowMs)) continue;
-          // The retry run was made when its run failed: its request time is the failure's.
-          if (!failedWhileAsleep(Date.parse(run.requestedAt), power)) continue;
+        const queued = [...runs.values()].filter((run) => run.phase === "queued");
+        const wake = new Set(
+          retriesToWake(
+            queued.map((run) => ({ id: run.id, notBeforeMs: run.notBeforeMs, failedAtMs: run.retryFailedAtMs, cls: run.retryClass })),
+            power,
+            nowMs,
+          ),
+        );
+        for (const run of queued) {
+          if (!wake.has(run.id)) continue;
           yield* withProject(
             run.projectId,
             Effect.gen(function* () {
@@ -3972,7 +3991,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const plan = retryPlan(run, failureClass, decision.message, current, retry);
           if (plan.kind === "retry") {
             yield* logRun(run.id, "failed:retry");
-            const step: PipelineStep = { kind: "retry", notBefore: plan.notBefore, error: decision.message };
+            const step: PipelineStep = { kind: "retry", notBefore: plan.notBefore, error: decision.message, cls: failureClass };
             return step;
           }
           const message = plan.kind === "give-up" ? plan.message : decision.message;
@@ -4030,7 +4049,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const plan = retryPlan(run, failureClass, message, current, retry);
           if (plan.kind === "retry") {
             yield* logRun(run.id, "failed:retry");
-            const step: PipelineStep = { kind: "retry", notBefore: plan.notBefore, error: message };
+            const step: PipelineStep = { kind: "retry", notBefore: plan.notBefore, error: message, cls: failureClass };
             return step;
           }
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "failed", plan.kind === "give-up" ? plan.message : message);
