@@ -3576,7 +3576,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // worktree guard below (`worktreeFingerprint`) runs before the slot is released: four
         // git calls (`rev-parse`, `status` and `ls-files`, each capped at 10 s, and
         // `diff HEAD --binary`, capped at 60 s) plus a streamed read of every untracked file,
-        // so it scales with the change. Nothing else does I/O before the lock.
+        // so it scales with the change. With the pipeline off, a completed implement-thread run
+        // also reads its card's diff gates here (`parkGates`, below: a card read, then git), so
+        // its park in Review can be stopped under the lock. Nothing else does I/O before the lock.
         // The lock is taken BEFORE the turn lookup: `send` registers a turn under the same lock,
         // so a turn that ends fast is never mistaken for an untracked one.
         const tracked =
@@ -3611,15 +3613,35 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         // C0 §3: with the pipeline off, a completed implement-thread run parks its card in Review
         // with no review run to read the gates, so they are read here (git, before the lock, the
-        // same window as a move's) and stop the card under it, below.
-        const parkGates =
+        // same window as a move's) and stop the card under it, below. Only for a turn that will
+        // park: not a stopping one (an agent's own move ended its run; that path returns before
+        // parking), and only while the card is where a completed run parks from (In progress, or
+        // already in Review): a card the owner moved on meanwhile is not parked, so not read.
+        const mayPark =
           tracked !== undefined &&
           activity.outcome === "completed" &&
           !autoPipeline &&
+          !stopping.has(activity.turnId) &&
           tracked.kind !== "review" &&
           tracked.kind !== "setup" &&
-          tracked.kind !== "test"
-            ? yield* reviewMoveGates(tracked.cardId)
+          tracked.kind !== "test";
+        // A failed read leaves no gates (the card parks as before; the gates still stop it on the
+        // way to Test (e2e) or Done): it never keeps the run's end from being written.
+        const parkGates =
+          mayPark && tracked !== undefined
+            ? yield* Cards.get(tracked.cardId).pipe(
+                withDb,
+                Effect.flatMap((card) =>
+                  Option.isSome(card) && (card.value.column === "in_progress" || card.value.column === "review")
+                    ? reviewMoveGates(tracked.cardId)
+                    : Effect.succeed(null),
+                ),
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.failCause(cause)
+                    : log(`card run ${tracked.id} park gates not read`).pipe(Effect.as(null)),
+                ),
+              )
             : null;
         if (projectId === undefined) {
           // Not a run's turn (an owner turn outside a run): only the board signal needs it.
