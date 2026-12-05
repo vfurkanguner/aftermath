@@ -77,7 +77,11 @@ describe("todoWaitingText: why a Todo card waits", () => {
   });
   test("several dependencies", () => {
     const on = [a, { id: "b", title: "B", done: true }, { id: "c", title: "C", done: false }];
-    expect(todoWaitingText({ kind: "dependency", on })).toBe("Waiting on A and 2 more");
+    expect(todoWaitingText({ kind: "dependency", on })).toBe("Waiting on A and 2 more (1 done, not merged)");
+  });
+  test("several dependencies, none Done", () => {
+    const on = [a, { id: "b", title: "B", done: false }];
+    expect(todoWaitingText({ kind: "dependency", on })).toBe("Waiting on A and 1 more");
   });
   test("rate limit, as local HH:MM", () => {
     const resetsAt = new Date(2026, 11, 5, 9, 7).toISOString();

@@ -46,6 +46,8 @@ export interface BoardMeta {
   readonly maxRunning: number;
   /** Slots used across every project. */
   readonly runningAll: number;
+  /** "Auto-pull from Todo"; null until the first snapshot. */
+  readonly autoPull: boolean | null;
   /** The live stream failed: what is shown may be out of date until it is back. */
   readonly stale: boolean;
   /** Cards waiting for the owner's approval: the header shows the count at any board width. */
@@ -68,6 +70,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   state: "loading",
   maxRunning: 0,
   runningAll: 0,
+  autoPull: null,
   stale: false,
   needsApproval: 0,
   firstNeedsApproval: null,
@@ -300,6 +303,7 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.state === next.state &&
     prev.maxRunning === next.maxRunning &&
     prev.runningAll === next.runningAll &&
+    prev.autoPull === next.autoPull &&
     prev.stale === next.stale &&
     prev.needsApproval === next.needsApproval &&
     prev.firstNeedsApproval === next.firstNeedsApproval
@@ -348,6 +352,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     state: "ready",
     maxRunning: board.maxRunning,
     runningAll: board.runningAll,
+    autoPull: board.autoPull,
     stale: false,
     needsApproval,
     firstNeedsApproval,
@@ -946,20 +951,19 @@ export const setMaxRunning = async (projectId: string, maxRunning: number): Prom
   return true;
 };
 
-/** `GetBoardAutoPull`: the project's "Auto-pull from Todo" switch; null when it could not be read. */
-export const getAutoPull = async (projectId: string): Promise<boolean | null> => {
-  const r = await call((c) => c.GetBoardAutoPull({ projectId }));
-  return r.ok ? r.value.autoPull : null;
-};
-
-/** `SetBoardAutoPull`: the value now stored, or null (the error is shown as a toast). */
-export const setAutoPull = async (projectId: string, autoPull: boolean): Promise<boolean | null> => {
+/**
+ * `SetBoardAutoPull`: false on failure (the error is shown as a toast). The stored value goes
+ * into the meta at once; every window's next snapshot carries it too.
+ */
+export const setAutoPull = async (projectId: string, autoPull: boolean): Promise<boolean> => {
   const r = await call((c) => c.SetBoardAutoPull({ projectId, autoPull }));
   if (!r.ok) {
     pushNoticeToast(actionErrorCopy(r.error));
-    return null;
+    return false;
   }
-  return r.value.autoPull;
+  const entry = entries.get(projectId);
+  if (entry !== undefined) setMeta(entry, { ...entry.meta, autoPull: r.value.autoPull });
+  return true;
 };
 
 /** `GetBoardPresets`: the stored presets (empty = the default applies) and the defaults. */

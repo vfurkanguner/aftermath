@@ -597,6 +597,8 @@ export const Board = Schema.Struct({
   maxRunning: Schema.Int,
   /** Slots used across every project. */
   runningAll: NonNegativeInt,
+  /** The project's "Auto-pull from Todo": every window follows it from the snapshot. */
+  autoPull: Schema.Boolean,
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),
 });

@@ -100,7 +100,12 @@ export const todoWaitingText = (waiting: BoardCard["todoWaiting"]): string | nul
     case "dependency": {
       const first = waiting.on[0];
       if (first === undefined) return null;
-      if (waiting.on.length > 1) return `Waiting on ${first.title} and ${waiting.on.length - 1} more`;
+      if (waiting.on.length > 1) {
+        // A Done one is waited on for its merge, not its run: say how many are like that.
+        const done = waiting.on.filter((d) => d.done).length;
+        const base = `Waiting on ${first.title} and ${waiting.on.length - 1} more`;
+        return done === 0 ? base : `${base} (${done} done, not merged)`;
+      }
       return first.done ? `Waiting on ${first.title} — not found in this card's branch` : `Waiting on ${first.title}`;
     }
     case "rate-limit":

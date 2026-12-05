@@ -34,6 +34,8 @@ export function CardResume({ cardId, test = false }: { cardId: string; test?: bo
 const ACCOUNT_NEEDS_LOGIN = "Account needs login";
 const WAITING_FOR_LOGIN = "Waiting for account login";
 
+export const dependsOnLabel = (n: number): string => `Depends on ${n} card${n === 1 ? "" : "s"}`;
+
 /** Quiet text beside a lamp: no box, no fill (unslop audit item 6). */
 const STATE_CLASS = "inline-flex h-5 items-center gap-1.5 text-[11px] leading-none text-text-muted";
 /** The mode tag: quiet mono text. */
@@ -52,6 +54,7 @@ export const CardBadges = memo(function CardBadges({
   liveKind = null,
   testing = false,
   todoWaiting = null,
+  dependencyCount = 0,
 }: {
   badge: BoardCard["badge"];
   queuePosition: number | null;
@@ -69,10 +72,22 @@ export const CardBadges = memo(function CardBadges({
   testing?: boolean;
   /** A Todo card's reason for not being started by the dispatcher (C1). */
   todoWaiting?: BoardCard["todoWaiting"];
+  /** How many cards this one depends on (`dependsOn`): any at all shows the lock (spec). */
+  dependencyCount?: number;
 }) {
   const waitingText = todoWaitingText(todoWaiting);
   const retrying = badge === "queued" ? retryText(waitingFor, retryAt) : null;
-  if (badge === null && permissionMode === "auto" && imageCount === 0 && testsPassed === null && waitingText === null)
+  // The waiting line carries the lock itself; otherwise a dependent card shows it on its own.
+  const waitingOnDependency = waitingText !== null && todoWaiting?.kind === "dependency";
+  const lockAlone = dependencyCount > 0 && !waitingOnDependency;
+  if (
+    badge === null &&
+    permissionMode === "auto" &&
+    imageCount === 0 &&
+    testsPassed === null &&
+    waitingText === null &&
+    !lockAlone
+  )
     return null;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -100,6 +115,17 @@ export const CardBadges = memo(function CardBadges({
       {badge === "failed" && failureReason === "account-login-required" ? (
         <span data-testid="card-account-badge" className={cn(STATE_CLASS, "text-danger")}>
           {ACCOUNT_NEEDS_LOGIN}
+        </span>
+      ) : null}
+      {lockAlone ? (
+        <span
+          data-testid="card-dependency-lock"
+          role="img"
+          aria-label={dependsOnLabel(dependencyCount)}
+          title={dependsOnLabel(dependencyCount)}
+          className={STATE_CLASS}
+        >
+          <LockIcon className="size-3 shrink-0" aria-hidden="true" />
         </span>
       ) : null}
       {waitingText !== null && todoWaiting !== null ? (

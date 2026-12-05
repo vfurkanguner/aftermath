@@ -25,7 +25,7 @@ import { BoardService } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
-import { createStartsRun, moveStartsRun, reviewWouldStart } from "./pipeline.js";
+import { createStartsRun, moveStartsRun } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
 
 /*
@@ -250,7 +250,15 @@ export const agentToolsLayer = Layer.effectDiscard(
      * the agent believes the card is in; the engine refuses the move when the card is no longer
      * there (the compare-and-set).
      */
-    const agentMove = (caller: Caller, turn: TurnState, card: ToolCard, toColumn: BoardColumn, expectFrom: BoardColumn) =>
+    const agentMove = (
+      caller: Caller,
+      turn: TurnState,
+      card: ToolCard,
+      toColumn: BoardColumn,
+      expectFrom: BoardColumn,
+      /** C0 §5: the engine takes the review's start slot through it, from its own decision. */
+      reserveReviewStart?: () => boolean,
+    ) =>
       engine
         .move({
           cardId: card.id,
@@ -264,6 +272,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             label: caller.label,
             caller: turn.caller,
             starterAccountId: turn.starterAccountId,
+            ...(reserveReviewStart === undefined ? {} : { reserveReviewStart }),
           },
         })
         .pipe(
@@ -430,11 +439,13 @@ export const agentToolsLayer = Layer.effectDiscard(
         // What the agent decided on: its `fromColumn`, else what this turn last saw (review I3).
         const expectFrom = fromColumn ?? turn.seen.get(target.id);
         if (expectFrom === undefined) return refused(LIST_FIRST);
-        // C0 §5: a move into Review that requests a review run takes a start slot too; one that
+        // C0 §5: In progress and Test (e2e) always start a run: their slot is taken here. A move
+        // into Review takes one only when it requests a review run; the engine decides that under
+        // the project lock and reserves through `reserveReviewStart` (refusing at the cap), so the
+        // owner turning the pipeline on meanwhile never starts a review without a slot. One that
         // starts nothing (the pipeline off, or the card never ran) takes none and is never capped.
-        const reviewStarts = reviewWouldStart({ autoPipeline: engine.agentSettings().autoPipeline, cardThreadId: target.threadId });
-        if (moveStartsRun(column, reviewStarts) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
-        const moved = yield* agentMove(caller, turn, target, column, expectFrom);
+        if (moveStartsRun(column, false) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
+        const moved = yield* agentMove(caller, turn, target, column, expectFrom, () => reserveStart(turn, slot));
         if (!("refused" in moved) && moved.start !== null) keepStart(slot);
         if ("refused" in moved) {
           // The refusal says where the card is; the turn now knows it.
