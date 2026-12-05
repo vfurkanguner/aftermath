@@ -799,11 +799,10 @@ export const PromptInput = ({
             return (formData.get("message") as string) || "";
           })();
 
-      // Reset form immediately after capturing text to avoid race condition
-      // where user input during async blob conversion would be lost
-      if (!usingProvider) {
-        form.reset();
-      }
+      // No `form.reset()`: a Radix Select in the form (the composer's account, model and mode)
+      // listens for the form's reset and sets itself back to its first value through
+      // `onValueChange`, so every send would undo a switch (owner report 2026-12-05). The only
+      // consumer, the composer, controls its text and clears it itself.
 
       try {
         // Convert blob URLs to data URLs asynchronously

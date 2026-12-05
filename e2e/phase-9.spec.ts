@@ -439,8 +439,18 @@ test("accounts-switch-thread", async () => {
   if (sessionId !== null) expect(copied).toBe(true);
   await shot(page, t, "switched");
 
-  // The next turn runs on C's config dir.
-  expect((await echoTurn(page, dataDir, thread.id)).configDir).toBe(c.configDir);
+  // The next turn, sent from the composer as the owner does, runs on C's config dir. The send
+  // must not move the chat back: the composer's form submit once reset every Select in it to its
+  // first value, and the picker turned that into a move to B (owner report 2026-12-05).
+  await panel.getByTestId("composer-input").fill("echo-options");
+  await panel.getByTestId("composer-send").click();
+  await expect
+    .poll(() => storedEvents(dataDir, thread.id).filter((e) => e.type === "turn-started").length, { timeout: UI_MS })
+    .toBe(2);
+  await waitTurnEnd(dataDir, thread.id);
+  expect(echoedOptions(dataDir, thread.id).configDir).toBe(c.configDir);
+  expect(threadRow(dataDir, thread.id).accountId).toBe(c.id);
+  await expect(picker).toContainText("C", { timeout: UI_MS });
   // An unknown account is refused and nothing moves.
   const refused = await rawRpc(page, "SetThreadAccount", { threadId: thread.id, accountId: "acc-missing" });
   expect(refused.ok).toBe(false);
