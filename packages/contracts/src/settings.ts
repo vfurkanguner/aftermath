@@ -60,11 +60,51 @@ export const AGENT_ENV_ALLOW_DEFAULT: ReadonlyArray<string> = [];
 export const AGENT_ENV_ALLOW_MAX = 64;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+const AGENT_ENV_ALLOW_SEPARATOR = /[\s,]+/;
+const agentEnvAllowTokens = (raw: string): ReadonlyArray<string> =>
+  raw.split(AGENT_ENV_ALLOW_SEPARATOR).filter((token) => token !== "");
+
 /** The stored `agentEnvAllow` value as env names: invalid names dropped, duplicates once. */
 export const parseAgentEnvAllow = (raw: string | undefined): ReadonlyArray<string> =>
   raw === undefined
     ? AGENT_ENV_ALLOW_DEFAULT
-    : [...new Set(raw.split(/[\s,]+/).filter((name) => ENV_NAME.test(name)))].slice(0, AGENT_ENV_ALLOW_MAX);
+    : [...new Set(agentEnvAllowTokens(raw).filter((name) => ENV_NAME.test(name)))].slice(0, AGENT_ENV_ALLOW_MAX);
+
+/**
+ * Why an `agentEnvAllow` value the owner typed is refused: `invalid-name` (the first token that is
+ * not an env name: letters, digits and `_`, not starting with a digit; no wildcards) or
+ * `too-many` (more than `AGENT_ENV_ALLOW_MAX` distinct names). `null`: it is fine.
+ */
+export type AgentEnvAllowIssue =
+  | { readonly kind: "invalid-name"; readonly name: string }
+  | { readonly kind: "too-many" };
+
+export const agentEnvAllowIssue = (raw: string): AgentEnvAllowIssue | null => {
+  const tokens = agentEnvAllowTokens(raw);
+  const invalid = tokens.find((token) => !ENV_NAME.test(token));
+  if (invalid !== undefined) return { kind: "invalid-name", name: invalid };
+  return new Set(tokens).size > AGENT_ENV_ALLOW_MAX ? { kind: "too-many" } : null;
+};
+
+/** The canonical stored form of a list of names: `, `-separated (empty: none). */
+export const formatAgentEnvAllow = (names: ReadonlyArray<string>): string => names.join(", ");
+
+/**
+ * Names an owner may need to add (the built-in allowlist drops them), for the settings help.
+ * Each is matched by its exact name: `XDG_*`, `MISE_*` stand for the specific ones the tools use.
+ */
+export const AGENT_ENV_ALLOW_SUGGESTIONS = [
+  "SHELL",
+  "TERM",
+  "XDG_*",
+  "DEVELOPER_DIR",
+  "SDKROOT",
+  "VOLTA_HOME",
+  "NVM_DIR",
+  "PNPM_HOME",
+  "MISE_*",
+  "COREPACK_HOME",
+] as const;
 
 /**
  * Plan 2026-11-30-device-panel: "Let Claude use the device" (default on). Off, no turn gets the

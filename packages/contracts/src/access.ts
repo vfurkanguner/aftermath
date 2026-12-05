@@ -272,6 +272,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetBoardPresets: project("project"),
   // The handler refuses a remote non-owner (`OwnerOnlySetting`): presets steer the owner's runs.
   SetBoardPresets: project("project"),
+  // C0 trust §2: which host env reaches sandboxed agents is the owner's alone.
+  GetAgentEnvAllow: OWNER_REMOTE,
+  SetAgentEnvAllow: OWNER_REMOTE,
   // Claude accounts: the host's
   WatchAccounts: HOST_ONLY,
   CreateAccount: HOST_ONLY,

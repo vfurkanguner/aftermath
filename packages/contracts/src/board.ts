@@ -334,6 +334,12 @@ export const BoardPresets = Schema.Struct({
 });
 export type BoardPresets = typeof BoardPresets.Type;
 
+/** A project's extra env names for its sandboxed agents (`agentEnvAllow.<projectId>`), parsed. */
+export const AgentEnvAllow = Schema.Struct({ names: Schema.Array(Schema.String) });
+export type AgentEnvAllow = typeof AgentEnvAllow.Type;
+/** The longest `SetAgentEnvAllow` value, in UTF-16 units. */
+export const AGENT_ENV_ALLOW_INPUT_MAX = 4_096;
+
 export const CARD_TITLE_MAX = TITLE_MAX;
 export const CARD_DESCRIPTION_MAX_BYTES = 65_536;
 export const CARD_IMAGES_MAX = MAX_ATTACHMENTS_PER_MESSAGE;
@@ -668,6 +674,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "auto-rounds",
     /** `SetBoardPresets`: a preset longer than `PRESET_MAX_CHARS`. */
     "preset",
+    /** `SetAgentEnvAllow`: a name that is not an env name, or more than `AGENT_ENV_ALLOW_MAX`. */
+    "agent-env-allow",
   ]),
 }) {}
 
@@ -994,5 +1002,25 @@ export const BoardRpcs = RpcGroup.make(
     },
     success: BoardPresets,
     error: Schema.Union([NotFound, CardInvalid, OwnerOnlySetting, DbError]),
+  }),
+  /**
+   * C0 trust §2: the env names the project's sandboxed card and review agents inherit on top of the
+   * built-in allowlist (empty: none). The owner's only (env names describe the host's machine).
+   */
+  Rpc.make("GetAgentEnvAllow", {
+    payload: { projectId: Schema.String },
+    success: AgentEnvAllow,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Replaces the list with the names in `value` (separated by commas or whitespace; duplicates
+   * once); empty deletes the row. A token that is not an env name, or more than
+   * `AGENT_ENV_ALLOW_MAX` names, fails `CardInvalid("agent-env-allow")` and writes nothing. Read
+   * afresh at each turn's start: a running turn keeps its env.
+   */
+  Rpc.make("SetAgentEnvAllow", {
+    payload: { projectId: Schema.String, value: Schema.String.check(Schema.isMaxLength(AGENT_ENV_ALLOW_INPUT_MAX)) },
+    success: AgentEnvAllow,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
 );
