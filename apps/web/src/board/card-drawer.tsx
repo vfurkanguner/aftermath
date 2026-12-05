@@ -788,7 +788,8 @@ export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; 
       badge === "failed" ||
       badge === "tests-failed" ||
       badge === "test-error" ||
-      badge === "rounds-exhausted");
+      badge === "rounds-exhausted" ||
+      badge === "secret-found");
   // Review: the review run is started again (the server's Resume on a Review card).
   const canRetryReview =
     live?.column === "review" && (badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted");

@@ -67,6 +67,9 @@ const COPY_UNDONE = "Undone by the owner";
 const COPY_DENIED = "Denied by the user.";
 /** Final review C1. */
 const COPY_TEST_STAYS = "Aftermath runs the suite after this turn; finish your reply.";
+/** C0 §3: an agent's move into Test (e2e) or Done with no approved review of the card's changes. */
+const COPY_NEEDS_APPROVAL =
+  "The card's current changes have no approved review: move it to Code Review, and the pipeline takes it on from there.";
 /** Final review I1. */
 const COPY_START_MORE = "Ask the owner to start more cards";
 /** Re-review item 2: how long the owner's UndoStart reply is held back. */
@@ -224,48 +227,23 @@ test("agent-create-card", async () => {
 });
 
 test("agent-move-own-card", async () => {
-  test.setTimeout(TEST_RUN_MS * 3);
+  test.setTimeout(TEST_RUN_MS);
+  // C0 §3: an agent cannot skip review. Its move of its own card In progress → Test (e2e), with no
+  // approved review of the card's changes, is refused; its run ends as usual and the card goes to
+  // Code Review (the pipeline is off here, so it waits there), and no test run is made.
   const e = await setupTools({ e2e: true });
   await setWindowSize(e, WINDOW_WIDE);
   const c = await rpcCard(e.page, e.projectId, "agent-own card");
   await rpcMove(e.page, c.id, "in_progress", 0);
   const threadId = await threadOf(e, c.id);
-  // The agent's move: the owner sees the Test toast with Undo, like their own move.
-  await expect(startToast(e.page, "agent-own card")).toContainText(testingToast("agent-own card"), { timeout: TURN_MS });
-  await expect(startToast(e.page, "agent-own card").getByTestId("start-toast-undo")).toBeVisible();
-  await waitColumn(e.page, "agent-own card", "test");
-  // Its own turn was not cut: the call returned and the turn completed.
   const end = await lastTurnEnded(e, threadId);
   expect(end.type).toBe("turn-completed");
   const ownMove = boardCalls(e, threadId).find((x) => x.name === toolName("board_move_card"))!;
-  expect(ownMove.isError).toBe(false);
-  // Review M1: the agent is told its run is over.
-  expect(JSON.parse(ownMove.output).runEnded).toBe(COPY_RUN_ENDED);
-  // After the window, exactly one test run (depth 1): its test-writing turn, then the suite.
-  await waitColumn(e.page, "agent-own card", "done", TEST_RUN_MS);
-  const runs = runRows(e, c.id);
-  expect(runs.map((r) => `${r.kind}:${r.depth}`)).toEqual(["first:0", "test:1"]);
-  expect(runs.find((r) => r.kind === "test")!.state).toBe("completed");
-
-  // The owner can Undo an agent's move from its toast: the card goes back, no test runs.
-  const u = await rpcCard(e.page, e.projectId, "agent-own undo");
-  await rpcMove(e.page, u.id, "in_progress", 0);
-  await expect(startToast(e.page, "agent-own undo")).toContainText(testingToast("agent-own undo"), { timeout: TURN_MS });
-  await startToast(e.page, "agent-own undo").getByTestId("start-toast-undo").click();
-  await waitColumn(e.page, "agent-own undo", "in_progress");
-  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
-  expect(runRows(e, u.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["first:completed", "test:cancelled"]);
-  const undone = await detailOf(e, u.id);
-  expect(undone.card.column).toBe("in_progress");
-  // Review M6: the activity says the owner undid the agent's move.
-  expect(undone.activity.map((a) => a.text)).toEqual(["Moved to Test (e2e) by Claude", COPY_UNDONE]);
-  await screenshot(e.page, "agent-move-own-card", "after-undo");
-  evidence("agent-move-own-card", {
-    moved: "in_progress → test",
-    toast: testingToast("agent-own card"),
-    runs: runs.map((r) => `${r.kind}:${r.depth}`),
-    undoRuns: ["first:completed", "test:cancelled"],
-  });
+  expect([ownMove.isError, ownMove.output]).toEqual([true, COPY_NEEDS_APPROVAL]);
+  await waitColumn(e.page, "agent-own card", "review");
+  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.depth}:${r.state}`)).toEqual(["first:0:completed"]);
+  await screenshot(e.page, "agent-move-own-card", "refused");
+  evidence("agent-move-own-card", { refused: "in_progress → test", refusal: COPY_NEEDS_APPROVAL, runs: ["first:0:completed"] });
 });
 
 test("agent-move-other-card", async () => {
@@ -806,6 +784,8 @@ test("agent-move-to-done", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   // Owner ruling 2026-12-04: an agent may put a card in Done (one it created, a card created in
   // Done, and last its own card: moving its own card ends its run, so nothing runs after it). A test-writing turn still never moves its own card out of Test: the suite decides.
+  // C0 §3: its own card, which ran and has no approved review, is refused (no route around review);
+  // the cards that never ran (no worktree, no change) go to Done.
   const e = await setupTools({ e2e: true });
   await setWindowSize(e, WINDOW_WIDE);
   const own = await rpcCard(e.page, e.projectId, "done-own card");
@@ -828,9 +808,11 @@ test("agent-move-to-done", async () => {
     [toolName("board_create_card"), false],
     [toolName("board_move_card"), false],
     [toolName("board_create_card"), false],
-    [toolName("board_move_card"), false],
+    [toolName("board_move_card"), true],
   ]);
-  await waitColumn(e.page, "done-own card", "done");
+  expect(calls[4]!.output).toBe(COPY_NEEDS_APPROVAL);
+  // Its run ended with the turn: the card goes to Code Review, not Done.
+  await waitColumn(e.page, "done-own card", "review");
   await waitColumn(e.page, "done-child card", "done");
   await waitColumn(e.page, "done-direct card", "done");
 
@@ -848,7 +830,8 @@ test("agent-move-to-done", async () => {
   expect(runRows(e, t.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:completed"]);
   await screenshot(e.page, "agent-move-to-done", "done");
   evidence("agent-move-to-done", {
-    allowedFromInProgress: ["own card → done", "created card → done", "create in done"],
+    allowedFromInProgress: ["created card → done", "create in done"],
+    refusedWithoutApproval: ["own card → done"],
     refusedInTestTurn: ["own card → done", "own card → in_progress"],
     refusal: COPY_TEST_STAYS,
   });

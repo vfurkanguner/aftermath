@@ -2,12 +2,16 @@ import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
 import {
+  agentMoveGateRefusal,
   agentMoveTooDeep,
   approvalSnapshot,
   approveRefusal,
   boardSettingsInvalid,
   createStartsRun,
+  DIFF_GATES_UNREAD_COPY,
   fixRunLine,
+  gateOutcome,
+  MOVE_NEEDS_APPROVAL_COPY,
   moveStartsRun,
   nextRound,
   parseAutoRounds,
@@ -19,6 +23,11 @@ import {
   retryReviewAllowed,
   reviewDecision,
   roundsExhaustedLine,
+  RULE_FILE_LINE,
+  ruleFileCopy,
+  SECRET_FOUND_LINE,
+  secretFixLine,
+  secretFoundCopy,
   startFailureAttention,
   stepFailureAttention,
 } from "./pipeline.js";
@@ -272,4 +281,72 @@ test("creating a card in Review behaves as before: made there, no run staged", (
   expect(createStartsRun("review")).toBe(false);
   expect(createStartsRun("in_progress")).toBe(true);
   expect(createStartsRun("test")).toBe(true);
+});
+
+/** C0 §3: rule-file and secret gates on every route to Review, Test (e2e) and Done. */
+
+const hit = { file: "src/config.ts", line: 2, kind: "GitHub token", masked: "ghp_…" } as const;
+const clean = { ruleFiles: [], secrets: [] } as const;
+
+// How it could fail: a committed token walks on to Done; or the report leaks the secret itself.
+test("gateOutcome: a secret sends the card to a fix with a blocker per hit, masked", () => {
+  const got = gateOutcome({ ruleFiles: ["CLAUDE.md"], secrets: [hit] });
+  expect(got.kind).toBe("secret");
+  if (got.kind !== "secret") return;
+  expect(got.report.verdict).toBe("changes");
+  expect(got.report.findings).toEqual([
+    { file: "src/config.ts", line: 2, severity: "blocker", text: "A GitHub token (ghp_…) is added here." },
+  ]);
+  expect(got.message).toBe("The card's changes add a secret: src/config.ts:2 (GitHub token, ghp_…).");
+  // The fix prompt carries the report as data, like a reviewer's.
+  expect(reviewFixPrompt(got.report)).toContain("src/config.ts:2");
+});
+
+test("gateOutcome: a rule file alone stops the card for the owner, naming the paths", () => {
+  expect(gateOutcome({ ruleFiles: ["AGENTS.md", "CLAUDE.md"], secrets: [] })).toEqual({
+    kind: "rule-file",
+    message: "The card changes rule files, which only the owner may let through: AGENTS.md, CLAUDE.md.",
+  });
+  expect(gateOutcome(clean)).toEqual({ kind: "clean" });
+  // Many paths: the first few, then a count.
+  const many = Array.from({ length: 7 }, (_, i) => `d${i}/CLAUDE.md`);
+  expect(ruleFileCopy(many)).toContain("and 2 more.");
+});
+
+const approval = { head: fingerprint.head, treeSha256: fingerprint.treeSha256, files: [file("src/a.ts")] };
+const moveTo = (toColumn: "test" | "done" | "review" | "todo", over: Partial<Parameters<typeof agentMoveGateRefusal>[0]> = {}) =>
+  agentMoveGateRefusal({ toColumn, hasWorktree: true, fingerprint, gates: clean, approval, ...over });
+
+// Review Focus: an agent moving its own card In progress → Done skips nothing.
+test("an agent's move into Test or Done with no matching approval is refused", () => {
+  for (const to of ["test", "done"] as const) {
+    expect(moveTo(to, { approval: null })).toBe(MOVE_NEEDS_APPROVAL_COPY);
+    // Changed since the approve (a new commit, or an edit to the tree).
+    expect(moveTo(to, { approval: { ...approval, head: "c".repeat(40) } })).toBe(MOVE_NEEDS_APPROVAL_COPY);
+    expect(moveTo(to, { approval: { ...approval, treeSha256: "d".repeat(64) } })).toBe(MOVE_NEEDS_APPROVAL_COPY);
+  }
+});
+
+test("an agent's move into Test or Done with a matching approval and clean gates is allowed", () => {
+  expect(moveTo("done")).toBeNull();
+  expect(moveTo("test")).toBeNull();
+});
+
+test("an agent's move into Test or Done: gates first, unread fails closed", () => {
+  expect(moveTo("done", { gates: { ruleFiles: [], secrets: [hit] } })).toBe(secretFoundCopy([hit]));
+  expect(moveTo("done", { gates: { ruleFiles: ["CLAUDE.md"], secrets: [] } })).toBe(ruleFileCopy(["CLAUDE.md"]));
+  expect(moveTo("test", { gates: null })).toBe(DIFF_GATES_UNREAD_COPY);
+  expect(moveTo("test", { fingerprint: null })).toBe(DIFF_GATES_UNREAD_COPY);
+});
+
+test("other moves, and a card that never ran, are not gated here", () => {
+  expect(moveTo("review", { approval: null })).toBeNull();
+  expect(moveTo("todo", { approval: null })).toBeNull();
+  expect(moveTo("done", { hasWorktree: false, approval: null, fingerprint: null, gates: null })).toBeNull();
+});
+
+test("activity lines of the gates", () => {
+  expect(RULE_FILE_LINE).toBe("Rule files changed → waiting for the owner");
+  expect(SECRET_FOUND_LINE).toBe("Secret found → back to In progress");
+  expect(secretFixLine(1, 3)).toBe("Secret found → fix run 1/3");
 });

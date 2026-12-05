@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { isRuleFile, sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -67,3 +67,26 @@ test("turn time: an entry saved before the check that points into .claude is ref
 test("a folder merely named like .claude is ok", () => {
   expect(validateExtraWritePath(p("repo/.claude-notes"), home, [])).toBe("ok");
 });
+
+// C0 §1: the one rule-file predicate. How it could fail: a nested or case-varied `claude.md`, or a
+// workflow file, is not a rule file, so a card changes its own rules unnoticed.
+test.each([
+  "CLAUDE.md",
+  "docs/claude.md",
+  "pkg/AGENTS.md",
+  ".claude/settings.json",
+  ".Claude/x",
+  ".mcp.json",
+  "sub/.mcp.json",
+  ".github/workflows/ci.yml",
+  "CLAUDE.local.md",
+])("isRuleFile: %s is a rule file", (path) => {
+  expect(isRuleFile(path)).toBe(true);
+});
+
+test.each(["src/claude.ts", "README.md", ".claude-notes/a.md", "docs/CLAUDE.md.bak", ".github/dependabot.yml", ""])(
+  "isRuleFile: %s is not a rule file",
+  (path) => {
+    expect(isRuleFile(path)).toBe(false);
+  },
+);

@@ -38,7 +38,9 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * report). `test-error`: the suite could not run (no config, timeout, the app did not start).
  * `review-error` (pipeline, 0024): a review run ended without a verdict, failed, or changed the
  * worktree; the card stays in Review. `rounds-exhausted`: the automatic rounds (`board.autoRounds`)
- * are used up, so the card waits for the owner where it is.
+ * are used up, so the card waits for the owner where it is. C0 §3 (0028): `rule-file`: the card
+ * changed a rule file (`CLAUDE.md`, `.claude/**`, …), so it stops in Review for the owner;
+ * `secret-found`: its change adds a secret, so it is back in In progress to remove it.
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -47,6 +49,8 @@ export const CARD_ATTENTIONS = [
   "test-error",
   "review-error",
   "rounds-exhausted",
+  "rule-file",
+  "secret-found",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -394,6 +398,8 @@ export const CardBadge = Schema.Literals([
   "reviewing",
   "review-error",
   "rounds-exhausted",
+  "rule-file",
+  "secret-found",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 

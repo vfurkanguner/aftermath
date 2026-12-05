@@ -22,6 +22,8 @@ export const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   reviewing: "running",
   "review-error": "failed",
   "rounds-exhausted": "needs-you",
+  "rule-file": "needs-you",
+  "secret-found": "failed",
 };
 
 const TESTING = "Testing…";
@@ -39,6 +41,8 @@ export const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   reviewing: "Reviewing",
   "review-error": "Review error",
   "rounds-exhausted": "Rounds used up",
+  "rule-file": "Rule files changed",
+  "secret-found": "Secret found",
 };
 
 export interface BadgeInput {
@@ -63,12 +67,20 @@ export const badgeText = ({ badge, queuePosition, liveKind, testing }: BadgeInpu
 
 /** The badges whose words are set in the danger tone. */
 export const failedTone = (badge: Badge | null): boolean =>
-  badge === "failed" || badge === "tests-failed" || badge === "test-error" || badge === "review-error";
+  badge === "failed" ||
+  badge === "tests-failed" ||
+  badge === "test-error" ||
+  badge === "review-error" ||
+  badge === "secret-found";
 
 /** The board offers Resume (In progress) or "Run tests again" (Test (e2e)) on the card. */
 export const resumable = (column: string, badge: Badge | null): boolean =>
   (column === "in_progress" &&
-    (badge === "interrupted" || badge === "failed" || badge === "tests-failed" || badge === "test-error")) ||
+    (badge === "interrupted" ||
+      badge === "failed" ||
+      badge === "tests-failed" ||
+      badge === "test-error" ||
+      badge === "secret-found")) ||
   (column === "test" && (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error"));
 
 export const RESUME = "Resume";
