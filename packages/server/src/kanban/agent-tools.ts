@@ -94,7 +94,20 @@ const dependsOnArg = (input: Readonly<Record<string, unknown>>): ReadonlyArray<s
   return DEPENDS_ON_INVALID;
 };
 
-const cardView = (card: CardRow, callerThreadId: string) => ({
+/** Whether two id lists hold the same ids, in any order. */
+const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean => {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((id) => right.has(id));
+};
+
+/**
+ * The fields of a card the tools read. A card just made but not read back is built from the
+ * create result with only these, so nothing here may need more of `CardRow`.
+ */
+type ToolCard = Pick<CardRow, "id" | "projectId" | "column" | "title" | "threadId" | "createdByThreadId" | "dependsOn">;
+
+const cardView = (card: ToolCard, callerThreadId: string) => ({
   id: card.id,
   title: card.title,
   column: card.column,
@@ -131,7 +144,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     type Caller = NonNullable<Effect.Success<ReturnType<typeof callerOf>>>;
 
     /** "by Claude", plus whose card or chat acted when it is not the card itself. */
-    const byLine = (caller: Caller, target: CardRow): string => {
+    const byLine = (caller: Caller, target: ToolCard): string => {
       if (caller.own !== null && caller.own.id === target.id) return `by ${caller.label}`;
       if (caller.own !== null) return `by ${caller.label} (card “${caller.own.title}”)`;
       return `by ${caller.label} (chat “${caller.thread.title}”)`;
@@ -154,7 +167,7 @@ export const agentToolsLayer = Layer.effectDiscard(
       /** Final review I1: runs this turn's moves and creates started (or are starting). */
       starts: number;
     }
-    const saw = (turn: TurnState, card: CardRow) => turn.seen.set(card.id, card.column);
+    const saw = (turn: TurnState, card: ToolCard) => turn.seen.set(card.id, card.column);
 
     /** `createCard`'s staging path (unchanged by C0 §5): `moveCard` counts Review too (`moveStartsRun`). */
     const startsRun = (column: BoardColumn) => createStartsRun(column);
@@ -214,8 +227,8 @@ export const agentToolsLayer = Layer.effectDiscard(
       ) as Effect.Effect<A>;
     const addActivity = (name: string, cardId: string, text: string) =>
       afterChange(name, CardActivity.add(cardId, text).pipe(withDb), undefined);
-    const readBack = (name: string, card: CardRow) =>
-      afterChange(name, Cards.get(card.id).pipe(withDb, Effect.map(Option.getOrElse(() => card))), card);
+    const readBack = (name: string, card: ToolCard): Effect.Effect<ToolCard> =>
+      afterChange(name, Cards.get(card.id).pipe(withDb, Effect.map(Option.getOrElse((): ToolCard => card))), card);
 
     /**
      * Sets the card's dependencies (checked again under the project lock): null when set, else the
@@ -240,7 +253,7 @@ export const agentToolsLayer = Layer.effectDiscard(
      * the agent believes the card is in; the engine refuses the move when the card is no longer
      * there (the compare-and-set).
      */
-    const agentMove = (caller: Caller, turn: TurnState, card: CardRow, toColumn: BoardColumn, expectFrom: BoardColumn) =>
+    const agentMove = (caller: Caller, turn: TurnState, card: ToolCard, toColumn: BoardColumn, expectFrom: BoardColumn) =>
       engine
         .move({
           cardId: card.id,
@@ -331,7 +344,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           );
         if ("refused" in made) return refused(made.refused);
         // From here the card exists: nothing below may report "nothing was changed".
-        let row: CardRow = yield* afterChange(
+        let row: ToolCard = yield* afterChange(
           name,
           Cards.get(made.card.id).pipe(withDb, Effect.map(Option.getOrNull)),
           null,
@@ -347,7 +360,7 @@ export const agentToolsLayer = Layer.effectDiscard(
                 threadId: null,
                 createdByThreadId: turn.threadId,
                 dependsOn: [],
-              } as unknown as CardRow),
+              } satisfies ToolCard),
           ),
         );
         // Before any start: the card's dependencies are in place by the time it can run.
@@ -458,7 +471,8 @@ export const agentToolsLayer = Layer.effectDiscard(
               );
         if ("refused" in updated) return refused(updated.refused);
         if (edits) yield* addActivity(name, target.id, `Edited ${byLine(caller, target)}`);
-        if (dependsOn !== undefined) {
+        // The same list again (order aside) changes nothing: no write, no activity line.
+        if (dependsOn !== undefined && !sameIds(dependsOn, target.dependsOn)) {
           const depsRefused = yield* setDeps(name, target.id, dependsOn);
           // Only a race with another change can refuse it here: say what did change.
           if (depsRefused !== null) return refused(edits ? `The card was edited, but ${depsRefused}` : sentence(depsRefused));

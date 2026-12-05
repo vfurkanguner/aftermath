@@ -170,15 +170,18 @@ export const reviewDecision = (p: {
   readonly failedMessage: string | null;
   readonly report: ReviewReport | null;
   readonly worktreeChanged: boolean;
-  /** No `SavedApproval` was taken at the turn's end; an approve then counts as an error. */
-  readonly approvalMissing?: boolean;
+  /**
+   * No `SavedApproval` was taken at the turn's end; an approve then counts as an error. Required,
+   * so no caller can let an approve through without saying whether its approval was saved.
+   */
+  readonly approvalMissing: boolean;
 }): ReviewDecision => {
   if (p.outcome === "interrupted") return { kind: "interrupted" };
   if (p.outcome === "failed") return { kind: "error", message: p.failedMessage ?? REVIEW_FAILED_COPY };
   if (p.worktreeChanged) return { kind: "error", message: REVIEW_CHANGED_WORKTREE_COPY };
   if (p.report === null) return { kind: "error", message: REVIEW_NO_VERDICT_COPY };
   if (p.report.verdict === "approve") {
-    return p.approvalMissing === true
+    return p.approvalMissing
       ? { kind: "error", message: REVIEW_APPROVAL_UNSAVED_COPY }
       : { kind: "approve", report: p.report };
   }
