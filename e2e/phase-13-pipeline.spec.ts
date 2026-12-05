@@ -28,7 +28,8 @@
 // - the rounds never run out (an endless review/fix loop), or a run starts past the limit;
 // - the owner's move or reply does not cancel the pending step, or leaves the rounds counted;
 // - a verdict that lands after the switch was turned off still moves the card.
-import { existsSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
@@ -423,6 +424,54 @@ test("pipeline-review-changed-worktree", async () => {
     badge: "review-error",
     reportStored: true,
     reverted: false,
+    runs: await runsOf(e, c.id),
+  });
+});
+
+// C0-1 (trust spec §4): the review guard hashes contents, not only `git status`. How it could fail:
+// a reviewer that edits a file the card had ALREADY modified leaves `git status` unchanged
+// (` M notes.txt` before and after), so a status-only fingerprint passes the review.
+test("pipeline-review-changed-modified-file", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { autoPipeline: false });
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve retamper");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("review");
+  // The card's own change: a committed file, then an uncommitted edit to it.
+  const tree = (await pipelineDetail(e, c.id)).worktree!.path;
+  const gitIn = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
+      cwd: tree,
+    }).toString();
+  writeFileSync(join(tree, "notes.txt"), "card\n");
+  gitIn("add", "notes.txt");
+  gitIn("commit", "-q", "-m", "notes");
+  writeFileSync(join(tree, "notes.txt"), "card edited\n");
+  const statusBefore = gitIn("status", "--porcelain=v1", "--untracked-files=all");
+  expect(statusBefore.split("\n")).toContain(" M notes.txt");
+  // Its title picks the fixture that rewrites notes.txt for the review thread's first prompt.
+  const renamed = await rawRpc(e.page, "UpdateCard", { cardId: c.id, title: "pipe-retamper retamper" });
+  expect(renamed.ok).toBe(true);
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, c.id, "todo", 0);
+  await rpcMove(e.page, c.id, "review", 0);
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await expect(card(e.page, "pipe-retamper retamper")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe("The reviewer changed the worktree.");
+  expect(d.review?.state).toBe("failed");
+  expect(d.review?.error).toBe("The reviewer changed the worktree.");
+  expect(d.review?.report?.verdict).toBe("approve");
+  // Only the content changed: the status the old fingerprint hashed is the same.
+  expect(readFileSync(join(tree, "notes.txt"), "utf8")).toBe("reviewer\n");
+  expect(gitIn("status", "--porcelain=v1", "--untracked-files=all")).toBe(statusBefore);
+  evidence("pipeline-review-changed-modified-file", {
+    cardId: c.id,
+    badge: "review-error",
+    statusUnchanged: true,
     runs: await runsOf(e, c.id),
   });
 });
