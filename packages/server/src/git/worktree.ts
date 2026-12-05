@@ -1529,6 +1529,62 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
     return FULL_SHA.test(base) ? base : sha;
   });
 
+/** `branchState`'s answer. */
+export type BranchState = "reachable" | "unreachable" | "no-commits" | "gone";
+
+/**
+ * C1 dispatcher: whether card branch `branch` (made at `baseSha`) is in `into` — a start point:
+ * `HEAD` (the root checkout's, where new worktrees branch from), a branch name, or a full sha.
+ *
+ * - `gone`: `branch` no longer exists.
+ * - `no-commits`: its tip is still `baseSha` (a branch with nothing on it proves nothing).
+ * - `reachable`: its tip is an ancestor of `into` (`git merge-base --is-ancestor`).
+ * - `unreachable`: otherwise, and when `into` does not resolve (fails closed).
+ *
+ * Read-only; runs in the root checkout. A timeout or an unexpected git error fails.
+ */
+export const branchState = (
+  root: string,
+  branch: string,
+  baseSha: string,
+  into: string,
+): Effect.Effect<BranchState, WorktreeError> =>
+  Effect.gen(function* () {
+    const name = yield* checkedBranch(branch);
+    const base = yield* checkedSha(baseSha);
+    const target =
+      into === "HEAD" || FULL_SHA.test(into)
+        ? into
+        : isSafeBranchName(into)
+          ? `${BRANCH_REF_PREFIX}${into}`
+          : yield* fail("unsafe-input", "unsafe-into");
+    const { realRoot } = yield* layoutOf(makeResolver(), root);
+    const env = baseEnv();
+    const opts = { readOnly: true, notEngine: true } as const;
+    const resolve = (ref: string) =>
+      runGit(realRoot, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], env, opts).pipe(
+        Effect.map((out): string | null => {
+          const sha = out.trim();
+          return FULL_SHA.test(sha) ? sha : null;
+        }),
+        Effect.catchIf(isExit, () => Effect.succeed(null)),
+        Effect.catch(toWorktreeError),
+      );
+    const tip = yield* resolve(`${BRANCH_REF_PREFIX}${name}`);
+    if (tip === null) return "gone";
+    if (tip === base) return "no-commits";
+    const start = yield* resolve(target);
+    if (start === null) return "unreachable";
+    return yield* runGit(realRoot, ["merge-base", "--is-ancestor", tip, start], env, opts).pipe(
+      Effect.as<BranchState>("reachable"),
+      Effect.catchIf(
+        (e: GitRunError) => isExit(e) && e.exitCode === EXIT_NOT_ANCESTOR,
+        () => Effect.succeed<BranchState>("unreachable"),
+      ),
+      Effect.catch(toWorktreeError),
+    );
+  });
+
 /**
  * Whether the card's change touches a path `matches` accepts: every path changed against its
  * branch point (`branchPoint` of `baseSha`), committed or not, and every untracked file. The
