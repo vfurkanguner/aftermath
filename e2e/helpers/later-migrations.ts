@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0031_run_resume: `card_runs.caller`, `card_runs.starter_account_id`, `card_runs.resumed_at`;
+ * - 0030_run_retry: `card_runs.failure_class`, `card_runs.retry_count`, `card_runs.not_before`;
+ * - 0029_card_non_owner_author: `cards.non_owner_author`;
  * - 0028_card_attention_gates: `cards.rule_files_accepted`. Its `cards` rebuild (the widened
  *   attention CHECK) is left alone, as 0024's is: the re-run skips a table that already has the
  *   new flags, and `downgradeTo0012` rebuilds `cards` to an older shape itself;
@@ -32,8 +35,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0028_card_attention_gates`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 28;
+/** The newest migration this helper undoes (`0031_run_resume`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 31;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -56,8 +59,15 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
-  // 0028, 0027, then 0026: one plain column each (no index names them).
+  // 0031, 0030, 0029, 0028, 0027, then 0026: plain columns (no index names them).
   for (const [table, column] of [
+    ["card_runs", "resumed_at"],
+    ["card_runs", "starter_account_id"],
+    ["card_runs", "caller"],
+    ["card_runs", "not_before"],
+    ["card_runs", "retry_count"],
+    ["card_runs", "failure_class"],
+    ["cards", "non_owner_author"],
     ["cards", "rule_files_accepted"],
     ["cards", "depends_on"],
     ["card_runs", "approval"],
