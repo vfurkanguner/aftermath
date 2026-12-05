@@ -119,6 +119,13 @@ test("third review: a Glob brace group with / or ~, or a .. after a glob segment
   expect(denied("Glob", { pattern: `{),${p("home/.ssh")}}/*` })).toBe(true);
   expect(denied("Glob", { pattern: `{a],${p("home/.ssh")}}/*` })).toBe(true);
   expect(denied("Glob", { pattern: "{),~/.ssh}/*" })).toBe(true);
+  // ...and in the `..` check: a stray `)` (or an unclosed group) cannot end a brace early.
+  expect(denied("Glob", { pattern: "{),..}/{),..}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "@(),..)/@(),..)/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{(,..}/{(,..}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{],..}/{],..}/home/.ssh/*" })).toBe(true);
+  // Balanced mixed nesting still expands and stays allowed when it never makes `..`.
+  expect(denied("Glob", { pattern: "src/{a,@(b|c)}/*.ts" })).toBe(false);
   // Character classes are matchers, like `?` and `*`: they match listed names, and no engine lists
   // `..`, so they never climb (only literal text from braces/extglobs does).
   expect(denied("Glob", { pattern: "x*/[.][.]/y" })).toBe(false);

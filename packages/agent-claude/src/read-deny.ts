@@ -94,8 +94,27 @@ const globPrefix = (pattern: string): string => {
 };
 
 /**
+ * True when a segment's `{…}` and `(…)` groups nest properly: every closer matches the innermost
+ * open group of its own kind and none is left open. Only then does `expansions` (one depth
+ * counter) find the right closer; a stray `)` inside a brace (`{),..}`) would otherwise end it.
+ */
+const groupsBalanced = (segment: string): boolean => {
+  const open: string[] = [];
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i] as string;
+    if (c === "\\") i++;
+    else if (c === "{" || c === "(") open.push(c);
+    else if (c === "}" || c === ")") {
+      if (open.pop() !== (c === "}" ? "{" : "(")) return false;
+    }
+  }
+  return open.length === 0;
+};
+
+/**
  * The literal strings a glob segment's `{a,b}` braces and `@(a|b)` extglobs expand to (other glob
  * syntax kept as is, backslashes dropped); null past `limit` expansions (refused: fail closed).
+ * Call it only on a segment whose groups balance (`groupsBalanced`).
  */
 const EXPANSION_LIMIT = 1024;
 const EXTGLOB_LEADS = new Set(["@", "!", "+", "*", "?"]);
@@ -190,6 +209,9 @@ const globEscapes = (pattern: string): boolean => {
   const firstGlob = segments.findIndex((s) => GLOB_CHARS.test(s));
   if (firstGlob === -1) return false;
   return segments.slice(firstGlob).some((segment) => {
+    // Mismatched or unclosed groups: how an engine splits them is unclear, so any `..` in such a
+    // segment is refused (fail closed: `{),..}`, `@(),..)`).
+    if (!groupsBalanced(segment)) return segment.includes("..");
     const literal = expansions(segment);
     return literal === null || literal.includes("..");
   });
