@@ -567,6 +567,17 @@ export function dbSetSetting(dataDir: string, key: string, value: string): void 
   }
 }
 
+/** One write to the live app's database (a fact no RPC sets, such as a card's creator chat). */
+export function dbRun(dataDir: string, sql: string, ...params: (string | number | null)[]): void {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(sql).run(...params);
+  } finally {
+    db.close();
+  }
+}
+
 // ---------------------------------------------------------------- diagnostics
 
 export type Timing = { count: number; p50Ms: number; p95Ms: number; maxMs: number };

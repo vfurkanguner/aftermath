@@ -193,6 +193,11 @@ export interface BoardServiceShape {
    */
   readonly remove: (cardId: string, actor?: Actor) => Effect.Effect<void, CardNotFound | CardBusy>;
   /**
+   * A root chat moved to `accountId` (`SetThreadAccount`): its cards and their card and review
+   * chats follow it (`Cards.followRootAccount`); a chat moves as its next run starts.
+   */
+  readonly followRootAccount: (rootThreadId: string, accountId: string) => Effect.Effect<void>;
+  /**
    * C1 dispatcher: replaces the cards `cardId` depends on, checked under the project lock
    * (`checkDependsOn`: same board, at most 10, no loop). Fails `DependencyInvalid` with the
    * refusal text (a loop names the cards by title); `[]` clears.
@@ -1370,6 +1375,16 @@ export const boardServiceLayer = (
         return yield* testSettings(p.projectId);
       });
 
+    const followRootAccount: BoardServiceShape["followRootAccount"] = (rootThreadId, accountId) =>
+      Effect.gen(function* () {
+        const moved = yield* Cards.followRootAccount(rootThreadId, accountId).pipe(withDb);
+        if (moved.length === 0) return;
+        for (const card of moved) engine.followCardAccount(card.id, accountId);
+        for (const projectId of new Set(moved.map((c) => c.projectId))) yield* engine.changed(projectId);
+        // A queued run that waited on the old account's limit may start now.
+        yield* engine.requestDispatch();
+      });
+
     return BoardService.of({
       hasBoard: () => true,
       withCardStates,
@@ -1380,6 +1395,7 @@ export const boardServiceLayer = (
       create,
       update,
       remove,
+      followRootAccount,
       setDependsOn,
       addImage,
       removeImage,

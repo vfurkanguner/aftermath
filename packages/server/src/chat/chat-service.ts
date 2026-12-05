@@ -405,6 +405,14 @@ export interface ChatServiceShape {
     accountId: string,
   ) => Effect.Effect<Thread, NotFound | ThreadBusy | AccountNotFound | AccountInvalid>;
   /**
+   * `setAccount` for a card's chat, by the board engine only: before a run on the chat, it moves
+   * to the card's account (which follows its root chat's, `Cards.followRootAccount`).
+   */
+  readonly moveCardThreadAccount: (
+    threadId: string,
+    accountId: string,
+  ) => Effect.Effect<Thread, NotFound | ThreadBusy | AccountNotFound | AccountInvalid>;
+  /**
    * Deletes an idle thread (`ThreadBusy` while a turn runs) that is no active card's chat
    * (`ThreadOnActiveCard`). A send that starts while it is being deleted fails `ThreadBusy`.
    */
@@ -1641,11 +1649,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
-    const setAccount: ChatServiceShape["setAccount"] = (threadId, accountId) =>
+    const moveAccount = (threadId: string, accountId: string, cardThreadAllowed: boolean) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
         if (thread.accountId === accountId) return yield* threadView(threadId);
-        if (yield* Threads.isCardThread(threadId).pipe(withDb)) {
+        if (!cardThreadAllowed && (yield* Threads.isCardThread(threadId).pipe(withDb))) {
           return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
         }
         // A live account of the thread's own kind, or AccountNotFound / AccountInvalid.
@@ -1680,6 +1688,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
       });
+    const setAccount: ChatServiceShape["setAccount"] = (threadId, accountId) => moveAccount(threadId, accountId, false);
+    const moveCardThreadAccount: ChatServiceShape["moveCardThreadAccount"] = (threadId, accountId) =>
+      moveAccount(threadId, accountId, true);
 
     const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
       Effect.gen(function* () {
@@ -1769,6 +1780,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       renameThread,
       setPinned,
       setAccount,
+      moveCardThreadAccount,
       deleteThread,
       setPermissionMode,
       setSandbox,

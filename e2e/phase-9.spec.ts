@@ -45,6 +45,7 @@ import {
   createAccount,
   createThread,
   dbAll,
+  dbRun,
   DIAGNOSTICS_ENV,
   DEFAULT_ACCOUNT_ID,
   DEFAULT_ACCOUNT_NAME,
@@ -456,6 +457,40 @@ test("accounts-switch-thread", async () => {
   expect(refused.ok).toBe(false);
   expect(threadRow(dataDir, thread.id).accountId).toBe(c.id);
   evidence(t, { startedOn: "B", switchedTo: "C", storedAccountIsC: true, nextTurnConfigDirIsC: true, sessionId: sessionId !== null, transcriptCopied: copied, unknownRefused: true });
+});
+
+/*
+ * A root chat's cards follow it to another account (owner request 2026-12-05): the cards it or
+ * its card chats made take the new account; a card the owner made, or another chat's, keeps its.
+ */
+test("accounts-switch-follows-cards", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "accounts-switch-follows-cards";
+  const { page, dataDir, projectId } = await setup();
+  const b = await createAccount(page, "B", { shareSetup: false });
+  const c = await createAccount(page, "C", { shareSetup: false });
+  const root = await createThread(page, projectId, "Root chat", { accountId: b.id });
+  const other = await createThread(page, projectId, "Other chat", { accountId: b.id });
+  const card = async (title: string, creator: string | null): Promise<string> => {
+    const created = await rawRpc(page, "CreateCard", { projectId, column: "backlog", title, accountId: b.id });
+    expect(created.ok).toBe(true);
+    const id = (created.value as { id: string }).id;
+    // The board tools are the agent's; the creator chat is set as they would set it.
+    if (creator !== null) dbRun(dataDir, "UPDATE cards SET created_by_thread_id = ?, created_by_agent = 'claude' WHERE id = ?", creator, id);
+    return id;
+  };
+  const byRoot = await card("By root", root.id);
+  const byOther = await card("By other", other.id);
+  const byOwner = await card("By owner", null);
+  const moved = await rawRpc(page, "SetThreadAccount", { threadId: root.id, accountId: c.id });
+  expect(moved.ok).toBe(true);
+  const accountOf = (id: string) =>
+    dbAll<{ accountId: string }>(dataDir, "SELECT account_id AS accountId FROM cards WHERE id = ?", id)[0]?.accountId;
+  expect(threadRow(dataDir, root.id).accountId).toBe(c.id);
+  expect(accountOf(byRoot)).toBe(c.id);
+  expect(accountOf(byOther)).toBe(b.id);
+  expect(accountOf(byOwner)).toBe(b.id);
+  evidence(t, { rootMoved: true, rootCardFollowed: true, otherChatCardKept: true, ownerCardKept: true });
 });
 
 /* Settings shows who an account is logged in as, from `auth status --json` (stand-in: `.fake-identity`). */

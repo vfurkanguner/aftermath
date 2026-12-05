@@ -408,10 +408,10 @@ export interface LiveRun {
   threadId: string | null;
   turnId: string | null;
   /**
-   * The card's account when the run was requested; the board service refuses an account change
-   * while the card has a live run, so it stays the card's.
+   * The card's account: as requested, then as the run starts (a root chat's move changes its
+   * cards' accounts, `Cards.followRootAccount`). Fixed from the start on.
    */
-  readonly accountId: string;
+  accountId: string;
   /** The card's attention the drop cleared; Undo puts it back. */
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
   /**
@@ -486,6 +486,11 @@ export interface KanbanEngineShape {
   /** A subscription to board change signals (project ids, or `ALL_PROJECTS`). */
   readonly subscribe: Effect.Effect<PubSub.Subscription<string>, never, Scope.Scope>;
   readonly liveRunOf: (cardId: string) => LiveRun | undefined;
+  /**
+   * The card's account changed (its root chat moved, `Cards.followRootAccount`): a run of it that
+   * has not started yet waits on, and starts on, the new one. A started run keeps its own.
+   */
+  readonly followCardAccount: (cardId: string, accountId: string) => void;
   /**
    * Why a queued run of the card is not being started, or null: `account-login` while its
    * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`); `test-run` for a
@@ -1854,6 +1859,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* forget(run);
           return;
         }
+        // The card's account follows its root chat's (`Cards.followRootAccount`): the run takes the
+        // card's account as it is now, and a chat it reuses moves there first.
+        run.accountId = card.value.accountId;
+        const onCardAccount = (threadId: string) =>
+          chat.moveCardThreadAccount(threadId, card.value.accountId).pipe(
+            Effect.asVoid,
+            Effect.catch(() => Effect.fail(ACCOUNT_UNAVAILABLE)),
+          );
         if (run.kind === "test") {
           // Ruling K-R5: never a test on a tree being removed. Checked under the project lock,
           // where a removal marks the row `removing`; from here on that removal is refused
@@ -1926,6 +1939,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         if (run.kind === "review" && run.review !== null && run.threadId !== null) {
           // Requeued after its thread was made: the same thread, never a second one.
+          yield* onCardAccount(run.threadId);
           yield* recordGuard(run);
           const outcome = yield* send(run, run.threadId);
           yield* changed(run.projectId);
@@ -2037,6 +2051,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* Worktrees.bindThread(worktree.id, threadId).pipe(withDb);
           yield* hub.workspaceChanged;
         }
+        if (!made) yield* onCardAccount(threadId);
         run.threadId = threadId;
         const outcome = yield* send(run, threadId);
         if (made) {
@@ -4062,6 +4077,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       changed,
       subscribe: PubSub.subscribe(signals),
       liveRunOf,
+      followCardAccount: (cardId, accountId) => {
+        const run = liveRunOf(cardId);
+        if (run !== undefined && (run.phase === "window" || run.phase === "queued")) run.accountId = accountId;
+      },
       waitingForOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;

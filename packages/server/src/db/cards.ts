@@ -256,6 +256,24 @@ export const update = (
     ),
   );
 
+/**
+ * A root chat moved to another account: the cards it hangs (made by it, or by one of its card
+ * chats, as `parentFor` places them) take that account too, whatever their column or thread. A
+ * live run keeps the account it started on; the next run moves its card chat (`engine.start`).
+ * Returns the cards that changed, with their projects (none: nothing to move).
+ */
+export const followRootAccount = (rootThreadId: string, accountId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.unsafe<{ readonly id: string; readonly projectId: string }>(
+      `UPDATE cards SET account_id = ?1, updated_at = ?2
+       WHERE account_id <> ?1 AND created_by_thread_id IN (
+         SELECT id FROM threads WHERE id = ?3 OR parent_thread_id = ?3)
+       RETURNING id, project_id AS projectId`,
+      [accountId, new Date().toISOString(), rootThreadId],
+    );
+  }).pipe(Effect.orDie);
+
 /** Fails with `RankTaken` when another card of the column holds the rank. */
 export const move = (id: string, column: BoardColumn, rank: string) =>
   writeRaw(
