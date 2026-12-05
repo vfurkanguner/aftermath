@@ -73,8 +73,7 @@ const addRun = (id: string, cardId: string, state: "failed" | "completed" | "que
 
 test("0031 is the next migration after 0030", () => {
   const keys = Object.keys(migrations);
-  expect(keys.at(-1)).toBe("0031_card_progress");
-  expect(keys.at(-2)).toBe("0030_run_retry");
+  expect(keys[keys.indexOf("0030_run_retry") + 1]).toBe("0031_card_progress");
 });
 
 test("a new card has no note; set, read back and cleared with an empty text", async () => {

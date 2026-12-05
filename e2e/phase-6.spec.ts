@@ -40,6 +40,7 @@ import {
   startToast,
   threadEvents,
   threadsOf,
+  setResumeAfterRestart,
   turnsOf,
   waitToastGone,
   workspace,
@@ -934,6 +935,9 @@ test("relaunch-interrupted-no-autostart", async () => {
   await sleep(Math.max(0, tDrop + UNDO_AFTER_MS - Date.now()));
   await screenshot(page, "relaunch-interrupted-no-autostart", "before-close");
 
+  // C1 §5: with "resume after restart" off, boot leaves every run interrupted (the default
+  // requeues them: phase-13-pipeline `pipeline-restart-resumes`).
+  setResumeAfterRestart(dataDir, false);
   const s2 = await relaunch(s, dataDir);
   const p2 = s2.page;
   for (const t of ["hang r", "hang s", "hang t"]) {
@@ -969,13 +973,15 @@ test("relaunch-interrupted-no-autostart", async () => {
 
 test("server-respawn-no-autostart", async () => {
   test.setTimeout(TEST_MS);
-  const { page, projectId } = await setup();
+  const { launched, page, projectId } = await setup();
   await rpcCard(page, projectId, "hang u");
   await expect(card(page, "hang u")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const id = await idOf(page, "hang u");
   await dragCard(page, "hang u", "in_progress", 0);
   await waitBadge(page, "hang u", "running", WITHIN_START_MS + UI_TIMEOUT_MS);
   const pid = await serverPid(page);
+  // C1 §5: "resume after restart" off: the respawned server leaves the run interrupted.
+  setResumeAfterRestart(launched.dataDir, false);
   await screenshot(page, "server-respawn-no-autostart", "running");
   process.kill(pid);
   const banner = page.getByTestId("connection-banner");
@@ -2124,6 +2130,8 @@ test("one-worktree-per-card-race-and-quit", async () => {
   await rpcMove(s.page, b.id, "in_progress", 0);
   await sleep(START_WINDOW_MS + PROMOTE_MS / 4);
   const quitAt = Date.now();
+  // C1 §5: "resume after restart" off, so the owner's Resume below is what starts it again.
+  setResumeAfterRestart(dataDir, false);
   s = await relaunch(s, dataDir);
   const quitMs = Date.now() - quitAt;
   const afterBoot = await cardDetail(s.page, b.id);

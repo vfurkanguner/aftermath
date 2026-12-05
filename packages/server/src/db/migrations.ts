@@ -734,6 +734,22 @@ const cardProgressMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "progress")) yield* sql`ALTER TABLE cards ADD COLUMN progress TEXT`;
 });
 
+/**
+ * 0032 (C1 unattended §5): on `card_runs`, who started the run, so a run a restart interrupted is
+ * requeued as the same caller (`caller`: `TurnCaller`; `starter_account_id`: the remote account,
+ * NULL for this Mac), and `resumed_at` (epoch ms: this run was made by a restart-resume; NULL for
+ * every other run), the crash-loop guard. Runs from before 0032 have no caller and are never
+ * resumed (whoever started them is unknown). Idempotent.
+ */
+const runResumeMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("caller")) yield* sql`ALTER TABLE card_runs ADD COLUMN caller TEXT`;
+  if (!has("starter_account_id")) yield* sql`ALTER TABLE card_runs ADD COLUMN starter_account_id TEXT`;
+  if (!has("resumed_at")) yield* sql`ALTER TABLE card_runs ADD COLUMN resumed_at INTEGER`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -766,4 +782,5 @@ export const migrations = {
   "0029_card_non_owner_author": cardNonOwnerAuthorMigration,
   "0030_run_retry": runRetryMigration,
   "0031_card_progress": cardProgressMigration,
+  "0032_run_resume": runResumeMigration,
 };

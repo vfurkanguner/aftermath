@@ -35,10 +35,11 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
+import { boardSnapshot, card, dragCard, rpcCard, rpcDetailed, rpcMove, setResumeAfterRestart, threadsOf, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { createThread, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import {
+  closeP13,
   disposeP13,
   newP13Tracker,
   p13,
@@ -73,6 +74,8 @@ const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
 const PRESET_MAX_CHARS = 8_000;
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
+/** The board's "continue" prompt (`CONTINUE_PROMPT` in contracts). */
+const CONTINUE_PROMPT = "Continue the task.";
 const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
 const REVIEW_DISALLOWED_SORTED = ["Edit", "MultiEdit", "NotebookEdit", "Write"];
 const VERDICT_INSTRUCTION = "End by calling board_submit_review exactly once.";
@@ -1082,9 +1085,9 @@ test("pipeline-retry-review-button", async () => {
   evidence("pipeline-retry-review-button", { cardId: c.id, runs: await runsOf(e, c.id) });
 });
 
-// Spec decision 3: boot interrupts every run and nothing resumes. How it can fail: the review
-// restarts after the relaunch (paid work nobody asked for), or the card shows no badge, or the
-// owner has no way back in.
+// Spec decision 3, with C1 §5's "resume after restart" turned off: boot interrupts every run and
+// nothing resumes. How it can fail: the review restarts after the relaunch (paid work the owner
+// switched off), or the card shows no badge, or the owner has no way back in.
 test("pipeline-restart-interrupts", async () => {
   test.setTimeout(PIPELINE_MS * 2);
   let e = await setupP13(tr, PIPELINE_ENV);
@@ -1094,6 +1097,8 @@ test("pipeline-restart-interrupts", async () => {
   await expect
     .poll(async () => (await runsOf(e, c.id)).join(","), { timeout: PIPELINE_MS, ...POLL })
     .toBe("review:running,first:completed");
+  await closeP13(tr, e);
+  setResumeAfterRestart(e.dataDir, false);
   e = await relaunchP13(tr, e);
   const restarted = card(e.page, "pipe-approve-slow restart");
   await expect(restarted).toHaveAttribute("data-column", "review", { timeout: UI_MS });
@@ -1107,6 +1112,62 @@ test("pipeline-restart-interrupts", async () => {
   const drawer = await openPipelineDrawer(e, "pipe-approve-slow restart");
   await expect(drawer.getByTestId("drawer-retry-review")).toBeVisible({ timeout: UI_MS });
   evidence("pipeline-restart-interrupts", { cardId: c.id, runs: await runsOf(e, c.id), badge: "interrupted" });
+});
+
+// C1 §5: a run a restart interrupted goes again once the app is back (default on), as the same
+// card's next turn: an implement run continues on its thread, with no undo window and no Resume.
+// How it can fail: the card stays `interrupted` (nothing resumes), the resume starts a fresh
+// thread or a `first` run again, or the card never moves on after it.
+test("pipeline-restart-resumes", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "hang resumed");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:running"]);
+  const thread = (await pipelineDetail(e, c.id)).card.threadId;
+  e = await relaunchP13(tr, e);
+  // `Continue.json` finishes the resumed turn; the pipeline then takes the card to Review (whose
+  // `hang` review never ends).
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).slice(-2).join(","), { timeout: PIPELINE_MS, ...POLL })
+    .toBe("continue:completed,first:interrupted");
+  await expect(card(e.page, "hang resumed")).toHaveAttribute("data-column", "review", { timeout: PIPELINE_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.threadId).toBe(thread);
+  expect(d.runs.at(-1)).toMatchObject({ kind: "first", state: "interrupted", error: "app-restart" });
+  expect(prompts(e, thread!).at(-1)).toBe(CONTINUE_PROMPT);
+  await screenshot(e.page, "pipeline-restart-resumes", "resumed");
+  evidence("pipeline-restart-resumes", { cardId: c.id, runs: await runsOf(e, c.id), sameThread: true });
+});
+
+// C1 §5 crash-loop guard: a run that a restart-resume made less than 10 min ago is not resumed by
+// the next restart; its card shows `interrupted`. The run is stamped as resumed in the database
+// while the app is closed (a real crash loop needs the app to die mid-turn twice). How it can fail:
+// the run is resumed again (a crash loop never stops), or the card shows no badge.
+test("pipeline-restart-crash-loop", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "hang looping");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:running"]);
+  await closeP13(tr, e);
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
+  try {
+    const stamped = db
+      .prepare("UPDATE card_runs SET resumed_at = ? WHERE card_id = ? AND state = 'running'")
+      .run(Date.now() - 60_000, c.id);
+    expect(Number(stamped.changes)).toBe(1);
+  } finally {
+    db.close();
+  }
+  e = await relaunchP13(tr, e);
+  const looping = card(e.page, "hang looping");
+  await expect(looping).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, c.id)).toEqual(["first:interrupted"]);
+  await expect(looping.getByTestId("card-resume")).toBeVisible();
+  await screenshot(e.page, "pipeline-restart-crash-loop", "interrupted");
+  evidence("pipeline-restart-crash-loop", { cardId: c.id, runs: await runsOf(e, c.id), badge: "interrupted" });
 });
 
 // C0-7 follow-up: the project's `agentEnvAllow` list, set in Board › Agents instead of the DB.

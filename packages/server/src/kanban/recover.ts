@@ -10,15 +10,15 @@ import { worktreeStatus } from "../git/worktree.js";
 /**
  * Boot only, after `recoverInterruptedTurns` and before the listener opens: no card run
  * survives a restart. Every `pending`, `queued` and `running` run becomes `interrupted` and its
- * card shows Resume (Retry review in Review). Nobody started those runs in this process, so nothing
- * is restarted, queued, forked or scheduled here, and the pipeline does not resume: a card caught
- * mid-pipeline shows `interrupted` (no paid work the owner did not start).
+ * card shows Resume (Retry review in Review). Nothing is restarted, queued, forked or scheduled
+ * here (the engine does not exist yet); the returned run ids go to the engine once it is built,
+ * which requeues them when `board.resumeAfterRestart` is on (C1 §5, `KanbanEngine.resumeAfterRestart`).
  */
-export const recoverCardRuns: Effect.Effect<number, never, SqlClient.SqlClient> = Effect.gen(
+export const recoverCardRuns: Effect.Effect<ReadonlyArray<string>, never, SqlClient.SqlClient> = Effect.gen(
   function* () {
-    const n = yield* CardRuns.interruptAllLive(new Date().toISOString());
-    yield* Effect.sync(() => console.error(`[server] recovered ${n} card run(s)`));
-    return n;
+    const ids = yield* CardRuns.interruptAllLive(new Date().toISOString());
+    yield* Effect.sync(() => console.error(`[server] recovered ${ids.length} card run(s)`));
+    return ids;
   },
 );
 

@@ -3,7 +3,7 @@
 import { captureAuthUrl, installE2eGuards } from "./e2e-guards.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, type BrowserWindow, shell } from "electron";
+import { app, type BrowserWindow, powerMonitor, shell } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
@@ -13,6 +13,7 @@ import { OPEN_AUTH_URL_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
 import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
+import { installPowerEvents } from "./power-events.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
 // path. Already installed by the first import; kept as the explicit, idempotent statement of it.
@@ -216,6 +217,8 @@ if (!app.requestSingleInstanceLock()) {
       console.error(
         `[desktop] server ready on port ${server.endpoint.port} (version ${APP_VERSION})`,
       );
+      // C1 §5: sleep and wake reach the board (posted to whichever server child is current).
+      installPowerEvents(powerMonitor, (m) => server?.post(m));
       window = await openWindow(server.endpoint);
       installSecretsIpc(window, (m) => server?.post(m));
       installAuthUrlIpc(window);
