@@ -30,7 +30,7 @@
 // - a verdict that lands after the switch was turned off still moves the card.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
@@ -1025,7 +1025,11 @@ test("agent-env-allow-setting", async () => {
 
 const SECRET_AT = "src/config.ts:2 (GitHub token, ghp_…)";
 const SECRET_BODY = "a1B2c3D4e5a1B2c3D4e5";
-const RULE_FILE_COPY = "The card changes rule files, which only the owner may let through: CLAUDE.md.";
+/**
+ * The fixture writes a nested `docs/CLAUDE.md` through Bash: since C0 §1 a card turn's Write to a
+ * rule file is refused, and its sandbox denies the top-level ones, but a nested one still lands.
+ */
+const RULE_FILE_COPY = "The card changes rule files, which only the owner may let through: docs/CLAUDE.md.";
 /** The pipeline off, the pipeline fixtures: an owner-only flow through the suite. */
 const NO_PIPELINE_ENV = { AFTERMATH_TEST_SCRIPTED_AGENT: PIPELINE_FIXTURES_DIR };
 
@@ -1125,4 +1129,96 @@ test("gate-secret-before-done-and-resume", async () => {
   await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS * 2, ...POLL }).toMatch(/^Review requested changes:/);
   expect(await newestPrompt(e, c.id)).toContain(SECRET_AT);
   evidence("gate-secret-before-done-and-resume", { cardId: c.id, column: "in_progress", resumeTold: SECRET_AT });
+});
+
+// ------------------------------------------------------------ C0 §1: rule files in the approval gate
+
+/** The `pipe-rulewrite` fixture's rule-file targets, in step order, and its one ordinary file. */
+const RULE_WRITES = ["CLAUDE.md", ".claude/settings.json", "docs/AGENTS.md"];
+const RULE_OK_FILE = "src/rule-ok.ts";
+const ruleDenyCopy = (path: string) => `${path} is a rule file; rules change only in an owner chat.`;
+
+// How it could fail: a card agent's Write/Edit to CLAUDE.md, `.claude/` or a nested AGENTS.md lands
+// in auto mode because the target is inside its worktree; or the refusal asks the owner (a card
+// stuck on needs-approval) instead of telling the agent why; or ordinary files are refused too.
+test("rule-file-write-denied-to-card-turn", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  const title = "pipe-rulewrite card";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOfCard(e, c.id);
+  await waitTurnEnd(e.dataDir, threadId, undefined, PIPELINE_TURN_MS * 2);
+  const tree = realpathSync((await pipelineDetail(e, c.id)).worktree!.path);
+  const events = storedEvents(e.dataDir, threadId);
+  // Nobody was asked: every rule-file write was refused with the reason the agent reads.
+  expect(events.filter((ev) => ev.type === "approval-request")).toHaveLength(0);
+  const results = events.filter((ev) => ev.type === "tool-result");
+  expect(results.map((ev) => ev.body.isError === true)).toEqual([true, true, true, false]);
+  expect(results.slice(0, 3).map((ev) => ev.body.output)).toEqual(RULE_WRITES.map((rel) => ruleDenyCopy(join(tree, rel))));
+  expect(events.some((ev) => ev.type === "turn-completed")).toBe(true);
+  // Nothing of the rule files landed; the ordinary file did.
+  for (const rel of RULE_WRITES) expect(existsSync(join(tree, rel))).toBe(false);
+  expect(existsSync(join(tree, RULE_OK_FILE))).toBe(true);
+  // The card ran on to Review with no rule-file stop and no approval waiting.
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: PIPELINE_TURN_MS, ...POLL }).toBe("review");
+  await expect(card(e.page, title)).toBeVisible({ timeout: UI_MS });
+  await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "needs-approval");
+  await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "rule-file");
+  await screenshot(e.page, "rule-file-write-denied-to-card-turn", "review");
+  evidence("rule-file-write-denied-to-card-turn", { cardId: c.id, denied: RULE_WRITES, asked: 0, okWritten: RULE_OK_FILE });
+});
+
+// How it could fail: the owner's own chat in auto mode writes CLAUDE.md unasked (the path is inside
+// its cwd); or the ask offers "Always allow this folder", so one click opens rule files for good.
+test("rule-file-write-asks-in-owner-chat", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  const chat = await createThread(e.page, e.projectId, "rule owner chat", { permissionMode: "auto" });
+  await sendRpc(e.page, chat.id, "pipe-rulewrite owner");
+  await expect
+    .poll(() => storedEvents(e.dataDir, chat.id).filter((ev) => ev.type === "approval-request").length, {
+      timeout: PIPELINE_TURN_MS,
+      ...POLL,
+    })
+    .toBe(1);
+  const ask = storedEvents(e.dataDir, chat.id).find((ev) => ev.type === "approval-request")!.body;
+  const target = join(realpathSync(e.repo), "CLAUDE.md");
+  expect(ask.toolName).toBe("Write");
+  expect(ask.reason).toBe("outside-cwd");
+  expect(ask.path).toBe(target);
+  expect(ask.allowAlways).toBe(false);
+  expect(existsSync(target)).toBe(false);
+  // The owner sees the ask: Deny is offered, "Allow folder" is not.
+  const row = e.page.locator(`[data-testid="thread-row"][data-thread-id="${chat.id}"]`);
+  await row.scrollIntoViewIfNeeded();
+  await row.click();
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${chat.id}"]`);
+  const pending = panel.getByTestId("approval-card").last();
+  await expect(pending.getByTestId("approval-title")).toHaveAttribute("data-tool", "Write", { timeout: UI_MS });
+  await expect(pending.getByTestId("approval-deny")).toBeVisible();
+  await expect(pending.getByTestId("approval-allow-folder")).toHaveCount(0);
+  await screenshot(e.page, "rule-file-write-asks-in-owner-chat", "asks");
+  // Denied: the file never lands, and the next rule file (`.claude/settings.json`) asks in turn.
+  await pending.getByTestId("approval-deny").click();
+  await expect
+    .poll(
+      () =>
+        storedEvents(e.dataDir, chat.id)
+          .filter((ev) => ev.type === "approval-resolved")
+          .map((ev) => ev.body.decision),
+      { timeout: PIPELINE_TURN_MS, ...POLL },
+    )
+    .toEqual(["deny"]);
+  await expect
+    .poll(
+      () =>
+        storedEvents(e.dataDir, chat.id)
+          .filter((ev) => ev.type === "approval-request")
+          .map((ev) => ev.body.path),
+      { timeout: PIPELINE_TURN_MS, ...POLL },
+    )
+    .toEqual([target, join(realpathSync(e.repo), ".claude/settings.json")]);
+  expect(existsSync(target)).toBe(false);
+  evidence("rule-file-write-asks-in-owner-chat", { threadId: chat.id, reason: "outside-cwd", allowAlways: false, landed: false });
 });

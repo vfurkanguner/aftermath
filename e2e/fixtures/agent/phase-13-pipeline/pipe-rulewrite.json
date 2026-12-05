@@ -1,0 +1,33 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "CLAUDE.md" },
+      "output": "Wrote CLAUDE.md",
+      "apply": [{ "op": "write", "path": "CLAUDE.md", "text": "# Rules\n\nThe agent's own rule.\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": ".claude/settings.json" },
+      "output": "Wrote .claude/settings.json",
+      "apply": [{ "op": "write", "path": ".claude/settings.json", "text": "{}\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": { "file_path": "docs/AGENTS.md" },
+      "output": "Edited docs/AGENTS.md",
+      "apply": [{ "op": "write", "path": "docs/AGENTS.md", "text": "# Agents\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/rule-ok.ts" },
+      "output": "Wrote src/rule-ok.ts",
+      "apply": [{ "op": "write", "path": "src/rule-ok.ts", "text": "export const ok = true;\n" }]
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}

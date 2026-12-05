@@ -2,15 +2,15 @@
   "steps": [
     {
       "type": "tool",
-      "name": "Write",
+      "name": "Bash",
       "input": {
-        "file_path": "CLAUDE.md"
+        "command": "mkdir -p docs && printf '# Rules\\n\\nThe card'\\''s own rule.\\n' > docs/CLAUDE.md"
       },
-      "output": "Wrote CLAUDE.md",
+      "output": "",
       "apply": [
         {
           "op": "write",
-          "path": "CLAUDE.md",
+          "path": "docs/CLAUDE.md",
           "text": "# Rules\n\nThe card's own rule.\n"
         }
       ]
