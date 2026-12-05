@@ -93,7 +93,7 @@ export const CardBadges = memo(function CardBadges({
         </span>
       ) : null}
       {retrying !== null ? (
-        <span data-testid="card-waiting-for" data-kind="retry" className={STATE_CLASS}>
+        <span data-testid="card-waiting-for" data-kind={waitingFor ?? undefined} className={STATE_CLASS}>
           {retrying}
         </span>
       ) : null}

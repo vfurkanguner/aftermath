@@ -39,6 +39,8 @@ import {
   TEST_TIMEOUT_MIN_MIN,
   type TestSettings,
   type TestTurnMode,
+  type Thread,
+  type ThreadBusy,
   type Timing,
   TURN_FAILURE_REASONS,
   type TurnFailureReason,
@@ -198,6 +200,15 @@ export interface BoardServiceShape {
    */
   readonly followRootAccount: (rootThreadId: string, accountId: string) => Effect.Effect<void>;
   /**
+   * `SetThreadAccount`. A card's chat (its card thread, a run's thread): the chat moves, its card
+   * takes that account (the card is the source of truth for its runs) and the card's other chats
+   * follow. Any other chat: `ChatService.setAccount`, then its cards follow (`followRootAccount`).
+   */
+  readonly setChatAccount: (
+    threadId: string,
+    accountId: string,
+  ) => Effect.Effect<Thread, NotFound | ThreadBusy | AccountNotFound | AccountInvalid>;
+  /**
    * C1 dispatcher: replaces the cards `cardId` depends on, checked under the project lock
    * (`checkDependsOn`: same board, at most 10, no loop). Fails `DependencyInvalid` with the
    * refusal text (a loop names the cards by title); `[]` clears.
@@ -206,6 +217,11 @@ export interface BoardServiceShape {
     cardId: string,
     ids: ReadonlyArray<string>,
   ) => Effect.Effect<void, CardNotFound | DependencyInvalid>;
+  /**
+   * C1 unattended §7: replaces the card's progress note (`board_set_progress` checked who may and
+   * its length); "" clears it. The board hears of it, so an open drawer re-reads.
+   */
+  readonly setProgress: (cardId: string, text: string) => Effect.Effect<void, CardNotFound>;
   /** `actor`: a remote account's (remote-access Task 11): an "Image added by {name} (remote)" line. */
   readonly addImage: (
     cardId: string,
@@ -420,8 +436,10 @@ export const boardServiceLayer = (
       for (const card of cards) {
         if (card.column !== "in_progress" && card.column !== "review") continue;
         if (badgeOf(card, engine.liveRunOf(card.id)) !== "queued") continue;
-        // C1 §2: a retry waiting for its time is not in line ("Retrying at HH:MM" instead).
-        if (engine.waitingForOf(card.id) === "retry") continue;
+        // C1 §2/§3: a retry waiting for its time, or a run of a rate-limited account, is not in
+        // line ("Retrying at HH:MM" / "Rate limit until HH:MM" instead).
+        const waiting = engine.waitingForOf(card.id);
+        if (waiting === "retry" || waiting === "rate-limit") continue;
         n += 1;
         positions.set(card.id, n);
       }
@@ -651,6 +669,7 @@ export const boardServiceLayer = (
             endedAt: r.endedAt,
           })),
           lastError: card.lastError,
+          progress: yield* Cards.progress(cardId).pipe(withDb),
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
           testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
           activity: yield* CardActivity.list(cardId, CARD_ACTIVITY_SHOWN).pipe(withDb),
@@ -891,6 +910,13 @@ export const boardServiceLayer = (
         yield* engine.changed(first.projectId);
         // C1: fewer dependencies may let the card start now.
         yield* engine.requestDispatch();
+      });
+
+    const setProgress: BoardServiceShape["setProgress"] = (cardId, text) =>
+      Effect.gen(function* () {
+        const card = yield* getCard(cardId);
+        yield* Cards.setProgress(cardId, text).pipe(withDb);
+        yield* engine.changed(card.projectId);
       });
 
     const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor, nonOwnerAuthor) =>
@@ -1381,11 +1407,53 @@ export const boardServiceLayer = (
     const followRootAccount: BoardServiceShape["followRootAccount"] = (rootThreadId, accountId) =>
       Effect.gen(function* () {
         const moved = yield* Cards.followRootAccount(rootThreadId, accountId).pipe(withDb);
-        if (moved.length === 0) return;
         for (const card of moved) engine.followCardAccount(card.id, accountId);
+        // Every chat of those cards follows now (also one a cut-short earlier move left behind).
+        yield* moveStrayChats(yield* Cards.strayChatsOfRoot(rootThreadId).pipe(withDb));
+        if (moved.length === 0) return;
         for (const projectId of new Set(moved.map((c) => c.projectId))) yield* engine.changed(projectId);
         // A queued run that waited on the old account's limit may start now.
         yield* engine.requestDispatch();
+      });
+
+    /**
+     * Moves each chat to its card's account now. A chat mid-turn is skipped here: it moves as its
+     * turn ends, and in any case before its next turn starts (`ChatService`'s card-account rule).
+     */
+    const moveStrayChats = (chats: ReadonlyArray<Cards.StrayCardChat>) =>
+      Effect.forEach(
+        chats,
+        (c) =>
+          chat.moveCardThreadAccount(c.threadId, c.accountId).pipe(
+            Effect.asVoid,
+            Effect.catchTags({
+              ThreadBusy: () => log(`card ${c.cardId} chat ${c.threadId} mid-turn: moves to the card's account when the turn ends`),
+              NotFound: () => Effect.void,
+              AccountNotFound: () => log(`card ${c.cardId} chat ${c.threadId} not moved: the account is gone`),
+              AccountInvalid: () => log(`card ${c.cardId} chat ${c.threadId} not moved: the account cannot be used`),
+            }),
+          ),
+        { discard: true },
+      );
+
+    const setChatAccount: BoardServiceShape["setChatAccount"] = (threadId, accountId) =>
+      Effect.gen(function* () {
+        const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
+        if (Option.isNone(card)) {
+          const thread = yield* chat.setAccount(threadId, accountId);
+          yield* followRootAccount(threadId, thread.accountId);
+          return thread;
+        }
+        // The chat picked moves first (checked like any move: the account, and an idle chat), so a
+        // refusal changes nothing; then its card, then the card's other chats.
+        const thread = yield* chat.moveCardThreadAccount(threadId, accountId);
+        const changed = yield* engine.withProject(card.value.projectId, Cards.setAccount(card.value.cardId, thread.accountId).pipe(withDb));
+        engine.followCardAccount(card.value.cardId, thread.accountId);
+        yield* moveStrayChats(yield* Cards.strayChatsOfCard(card.value.cardId).pipe(withDb));
+        if (!changed) return thread;
+        yield* engine.changed(card.value.projectId);
+        yield* engine.requestDispatch();
+        return thread;
       });
 
     return BoardService.of({
@@ -1399,7 +1467,9 @@ export const boardServiceLayer = (
       update,
       remove,
       followRootAccount,
+      setChatAccount,
       setDependsOn,
+      setProgress,
       addImage,
       removeImage,
       removeWorktree: removeWorktree_,

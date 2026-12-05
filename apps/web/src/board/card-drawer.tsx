@@ -327,6 +327,19 @@ function ActivitySection({ activity }: { activity: readonly CardActivity[] }) {
   );
 }
 
+/** C1 unattended §7: the note the card's runs keep (`board_set_progress`); nothing when none. */
+function ProgressSection({ progress }: { progress: string | null }) {
+  if (progress === null || progress.trim() === "") return null;
+  return (
+    <section data-testid="drawer-progress" className="flex flex-col gap-1">
+      <h4 className="text-xs font-medium text-text-muted">Progress note</h4>
+      <p data-testid="drawer-progress-text" className="text-[12px] whitespace-pre-wrap text-text">
+        {progress}
+      </p>
+    </section>
+  );
+}
+
 function RunsSection({ runs, lastError }: { runs: readonly CardRunSummary[]; lastError: string | null }) {
   // Relative times as of the latest read: every snapshot change re-reads the card.
   const now = useMemo(() => Date.now(), [runs]);
@@ -975,6 +988,8 @@ export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; 
         {detail !== null && live !== undefined ? (
           <CardTests card={live} report={detail.testReport} lastError={detail.lastError} onError={setActionError} />
         ) : null}
+
+        {detail !== null ? <ProgressSection progress={detail.progress} /> : null}
 
         {detail !== null ? <RunsSection runs={detail.runs} lastError={runsError(detail)} /> : null}
 

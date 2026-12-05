@@ -10,7 +10,7 @@ import { dbLayer } from "./client.js";
 import { migrations } from "./migrations.js";
 import * as Projects from "./projects.js";
 
-/** C1 unattended (Task 5): migration 0031, who started a run, and the restart-resume stamp. */
+/** C1 unattended (Task 5): migration 0032, who started a run, and the restart-resume stamp. */
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -56,9 +56,9 @@ const baseRun = (id: string, cardId: string) =>
     contentRev: 0,
   }) as const;
 
-test("0031 runs right after 0030 (no gap)", () => {
+test("0032 runs right after 0031 (no gap)", () => {
   const keys = Object.keys(migrations);
-  expect(keys[keys.indexOf("0030_run_retry") + 1]).toBe("0031_run_resume");
+  expect(keys[keys.indexOf("0031_card_progress") + 1]).toBe("0032_run_resume");
 });
 
 test("boot interrupts live runs and returns their ids; the restart fields read back", async () => {
@@ -92,6 +92,7 @@ test("boot interrupts live runs and returns their ids; the restart fields read b
     error: "app-restart",
     depth: 1,
     retryCount: 2,
+    notBefore: null,
     caller: "remote-non-owner",
     starterAccountId: "acc-remote",
     resumedAt: 1_765_000_000_000,

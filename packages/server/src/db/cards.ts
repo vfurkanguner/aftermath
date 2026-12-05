@@ -1,4 +1,4 @@
-import { Data, Effect, Schema } from "effect";
+import { Data, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import {
@@ -274,6 +274,79 @@ export const followRootAccount = (rootThreadId: string, accountId: string) =>
     );
   }).pipe(Effect.orDie);
 
+/**
+ * A chat of a card on another account than its card's: the card's account is the one its runs
+ * use (the card is the source of truth), so the chat is moved there.
+ */
+export type StrayCardChat = { readonly threadId: string; readonly cardId: string; readonly accountId: string };
+
+/**
+ * Every chat of a card, with the card's account: its card thread, the threads of its runs (review,
+ * and any other run that had its own), and a sub-chat under its card thread (none today: a parent
+ * is always a root; read so an older one is never left behind).
+ */
+const CARD_CHATS = `
+  SELECT c.id AS cardId, c.account_id AS accountId, c.thread_id AS threadId FROM cards c WHERE c.thread_id IS NOT NULL
+  UNION SELECT c.id, c.account_id, r.thread_id FROM card_runs r JOIN cards c ON c.id = r.card_id WHERE r.thread_id IS NOT NULL
+  UNION SELECT c.id, c.account_id, t.id FROM threads t JOIN cards c ON c.thread_id = t.parent_thread_id`;
+
+const strayChats = (cardFilter: string, params: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.unsafe<StrayCardChat>(
+      `WITH chats AS (${CARD_CHATS})
+       SELECT ch.threadId AS threadId, ch.cardId AS cardId, ch.accountId AS accountId
+       FROM chats ch JOIN threads t ON t.id = ch.threadId
+       WHERE t.account_id <> ch.accountId AND ch.cardId IN (${cardFilter})
+       ORDER BY ch.cardId, ch.threadId`,
+      params,
+    );
+  }).pipe(Effect.orDie);
+
+/**
+ * The chats of a root chat's cards (those `followRootAccount` moves) whose account is not their
+ * card's: what a root chat's move still has to move.
+ */
+export const strayChatsOfRoot = (rootThreadId: string) =>
+  strayChats(
+    `SELECT id FROM cards WHERE created_by_thread_id IN (SELECT id FROM threads WHERE id = ? OR parent_thread_id = ?)`,
+    [rootThreadId, rootThreadId],
+  );
+
+/** The card's chats whose account is not the card's. */
+export const strayChatsOfCard = (cardId: string) => strayChats(`?`, [cardId]);
+
+/**
+ * The card the thread is a chat of (as `CARD_CHATS` reads them), with the card's account; none
+ * for any other thread.
+ */
+export const cardOfChat = (threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<{ readonly cardId: string; readonly projectId: string; readonly accountId: string }>(
+      `SELECT id AS cardId, project_id AS projectId, account_id AS accountId FROM cards WHERE thread_id = ?1
+       UNION ALL SELECT c.id, c.project_id, c.account_id FROM card_runs r JOIN cards c ON c.id = r.card_id WHERE r.thread_id = ?1
+       UNION ALL SELECT c.id, c.project_id, c.account_id FROM threads t JOIN cards c ON c.thread_id = t.parent_thread_id WHERE t.id = ?1
+       LIMIT 1`,
+      [threadId],
+    );
+    return Option.fromNullishOr(rows[0]);
+  }).pipe(Effect.orDie);
+
+/**
+ * The card takes the account its chat was moved to from the card chat's own picker (the card is
+ * the source of truth; `update` refuses that once the card has a thread). Returns whether it changed.
+ */
+export const setAccount = (id: string, accountId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<{ readonly id: string }>(
+      `UPDATE cards SET account_id = ?1, updated_at = ?2 WHERE id = ?3 AND account_id <> ?1 RETURNING id`,
+      [accountId, new Date().toISOString(), id],
+    );
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
+
 /** Fails with `RankTaken` when another card of the column holds the rank. */
 export const move = (id: string, column: BoardColumn, rank: string) =>
   writeRaw(
@@ -326,6 +399,23 @@ export const ruleFilesAccepted = (id: string) =>
     if (raw === null) return [] as AcceptedRuleFiles;
     const decoded = decodeAccepted(raw);
     return decoded._tag === "Some" ? decoded.value : ([] as AcceptedRuleFiles);
+  }).pipe(Effect.orDie);
+
+/**
+ * C1 unattended §7 (0031): sets the card's progress note (`board_set_progress`; the caller has
+ * checked its length). An empty note clears it. `updated_at` moves, so an open drawer re-reads.
+ */
+export const setProgress = (id: string, text: string) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET progress = ${text === "" ? null : text}, updated_at = ${now} WHERE id = ${id}`,
+  );
+
+/** The card's progress note; null when none was written or the card is gone. */
+export const progress = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly progress: string | null }>`SELECT progress FROM cards WHERE id = ${id}`;
+    return rows[0]?.progress ?? null;
   }).pipe(Effect.orDie);
 
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */

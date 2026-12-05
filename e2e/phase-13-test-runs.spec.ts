@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { card, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
+import { card, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, setResumeAfterRestart, startToast, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { addProject, serverPid } from "./helpers/project";
 import { createThread, echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -865,7 +865,9 @@ test("test-run-server-killed-mid-suite", async () => {
   const portHeld = await listening(port);
   // Without the floor these would live on: the app server still holds its port.
   expect(portHeld, "the app server outlived the crash (the sweep has work to do)").toBe(true);
-  // Relaunch on the same data dir: the boot sweep ends them.
+  // Relaunch on the same data dir: the boot sweep ends them. (C1 §5: "resume after restart" off,
+  // so the hang test is not run again and the card stays interrupted.)
+  setResumeAfterRestart(e.dataDir, false);
   e = await relaunchP13(tr, e);
   const pids = [...running.e2e, ...running.server];
   await allGone(port, pids);
@@ -1022,6 +1024,8 @@ test("test-run-server-only-killed", async () => {
   const running = await suiteRunning(port, probeDir);
   await expect.poll(() => recordedPids(e).length, { timeout: UI_MS, ...POLL }).toBeGreaterThanOrEqual(3);
   const before = await serverPid(e.page);
+  // C1 §5: "resume after restart" off: the respawned server leaves the test interrupted.
+  setResumeAfterRestart(e.dataDir, false);
   process.kill(before, "SIGKILL");
   await expect.poll(() => alive(before), { timeout: KILL_MS, ...POLL }).toBe(false);
   // The respawned server (another pid) sweeps: every recorded process dies, the port is free.

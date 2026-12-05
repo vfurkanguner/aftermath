@@ -132,8 +132,6 @@ export type ComposerTarget =
       running: boolean;
       /** The thread's account; absent until the workspace has the thread. */
       accountId?: string | undefined;
-      /** A card's chat: its account is the card's, so no picker. */
-      cardChat?: boolean;
     };
 
 /** The account picker's "Add account…" row; never an account id (those are UUIDs). */
@@ -1226,8 +1224,9 @@ export function Composer({
                   current={resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)}
                   onChange={(accountId) => target.onDraft({ ...target.draft, accountId })}
                 />
-              ) : target.accountId !== undefined && target.cardChat !== true && accounts !== null ? (
-                // A thread's account: switching moves the chat to it from the next turn.
+              ) : target.accountId !== undefined && accounts !== null ? (
+                // A thread's account: switching moves the chat to it from the next turn. In a card's
+                // chat it moves the card too, with all its chats (the card's runs use its account).
                 <AccountPicker
                   accounts={accounts}
                   agent={target.agent}

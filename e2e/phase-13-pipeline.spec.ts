@@ -1661,14 +1661,16 @@ const runRows = (dataDir: string, cardId: string): RunRetryRow[] => {
 
 /**
  * Card title (its first word picks the scripted fixture) → the agent's error, its class, and the
- * retry C1 §2 queues for it (transient: after 30 s; overloaded: after 2 min; else none).
+ * retry C1 §2/§3 queues for it (transient: after 30 s; overloaded: after 2 min; a rate limit with
+ * no known reset: 30 min, spending no retry; else none). The rate limit is last: it blocks the
+ * (shared) account's queued runs, so every other card must have started before it fails.
  */
 const FAILURE_CASES = [
-  { title: "fail-asleep one", error: "API Error: Connection lost while your computer was asleep", cls: "transient", retryMs: 30_000 },
-  { title: "fail-overloaded one", error: "API Error: 529 overloaded_error", cls: "overloaded", retryMs: 120_000 },
-  { title: "fail-ratelimit one", error: "API Error: 429 rate_limit_error", cls: "rate-limit", retryMs: null },
+  { title: "fail-asleep one", error: "API Error: Connection lost while your computer was asleep", cls: "transient", retryMs: 30_000, retryCount: 1 },
+  { title: "fail-overloaded one", error: "API Error: 529 overloaded_error", cls: "overloaded", retryMs: 120_000, retryCount: 1 },
   // A failing test's output names a "network" spec and a 503: never transient.
-  { title: "fail-testoutput one", error: "FAIL network.spec.ts:503", cls: "permanent", retryMs: null },
+  { title: "fail-testoutput one", error: "FAIL network.spec.ts:503", cls: "permanent", retryMs: null, retryCount: 0 },
+  { title: "fail-ratelimit one", error: "API Error: 429 rate_limit_error", cls: "rate-limit", retryMs: 30 * 60_000, retryCount: 0 },
 ] as const;
 
 // How it could fail: the engine's failure path writes `failed` without the class (a site missed),
@@ -1679,7 +1681,7 @@ test("failed-run-is-classified", async () => {
   test.setTimeout(PIPELINE_MS);
   const e = await setupP13(tr, PIPELINE_ENV);
   await setWindowSize(e, WINDOW_WIDE);
-  const cards: { id: string; title: string; error: string; cls: string; retryMs: number | null }[] = [];
+  const cards: { id: string; title: string; error: string; cls: string; retryMs: number | null; retryCount: number }[] = [];
   for (const [i, f] of FAILURE_CASES.entries()) {
     const c = await rpcCard(e.page, e.projectId, f.title);
     await rpcMove(e.page, c.id, "in_progress", i);
@@ -1698,11 +1700,11 @@ test("failed-run-is-classified", async () => {
       expect(runRows(e.dataDir, c.id)).toEqual([failed]);
       continue;
     }
-    // C1 §2: retried: a queued `continue` waits for its time; no attention on the card.
+    // C1 §2/§3: retried: a queued `continue` waits for its time; no attention on the card.
     await waitRuns(e, c.id, ["continue:queued", "first:failed"], PIPELINE_MS);
     const [retry, first] = runRows(e.dataDir, c.id);
     expect(first).toEqual(failed);
-    expect(retry).toMatchObject({ kind: "continue", state: "queued", failureClass: null, retryCount: 1 });
+    expect(retry).toMatchObject({ kind: "continue", state: "queued", failureClass: null, retryCount: c.retryCount });
     expect(retry!.notBefore! - Date.now()).toBeGreaterThan(c.retryMs - 25_000);
     expect(retry!.notBefore! - Date.now()).toBeLessThanOrEqual(c.retryMs);
     const d = await pipelineDetail(e, c.id);
@@ -1793,6 +1795,53 @@ test("retry-cancelled-by-owner-move", async () => {
   evidence("retry-cancelled-by-owner-move", { cardId: c.id, runs: await runsOf(e, c.id), column: "todo" });
 });
 
+// ------------------------------------------------------------ C1 §3: a rate limit pauses the run
+
+// How it could fail: the CLI's subscription-limit text ("You've hit your 5-hour limit · resets
+// 12:40am (Europe/Istanbul)", seen 2026-12-05 23:00) is classified permanent and flags the card
+// `failed`; the requeue spends a retry or waits 30 min instead of until the reset; or another
+// queued card of the same account starts into the same limit.
+test("rate-limit-pauses-until-reset", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const title = "fail-hitlimit one";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  const [retry, first] = runRows(e.dataDir, c.id);
+  expect(first).toMatchObject({ kind: "first", state: "failed", failureClass: "rate-limit", retryCount: 0 });
+  expect(retry).toMatchObject({ kind: "continue", state: "queued", retryCount: 0 });
+  // The next 00:40 in Istanbul (UTC+3, no DST) is 21:40 UTC, + 60 s.
+  const now = new Date();
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 21, 40);
+  const resets = [today, today + 86_400_000].map((t) => t + 60_000);
+  expect(resets).toContain(retry!.notBefore);
+  expect(retry!.notBefore!).toBeGreaterThan(Date.now());
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("in_progress");
+  expect(d.lastError).toBeNull();
+  const waiting = card(e.page, title).getByTestId("card-waiting-for");
+  await expect(waiting).toHaveAttribute("data-kind", "retry", { timeout: UI_MS });
+  await expect(waiting).toHaveText(/^Retrying at \d\d:\d\d$/);
+  // Another card on the same account waits for the reset instead of starting into the limit.
+  const other = await rpcCard(e.page, e.projectId, "pipe-silent waits");
+  await rpcMove(e.page, other.id, "in_progress", 1);
+  await waitRuns(e, other.id, ["first:queued"], PIPELINE_MS);
+  const otherWaiting = card(e.page, "pipe-silent waits").getByTestId("card-waiting-for");
+  await expect(otherWaiting).toHaveAttribute("data-kind", "rate-limit", { timeout: UI_MS });
+  await expect(otherWaiting).toHaveText(/^Rate limit until \d\d:\d\d$/);
+  await sleep(2_000);
+  expect(await runsOf(e, other.id)).toEqual(["first:queued"]);
+  await screenshot(e.page, "rate-limit-pauses-until-reset", "waiting");
+  evidence("rate-limit-pauses-until-reset", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    notBefore: new Date(retry!.notBefore!).toISOString(),
+    otherRuns: await runsOf(e, other.id),
+  });
+});
+
 // ------------------------------------------------------------ C1 §6: no asks in card turns
 
 const CARD_QUESTION_DENY = "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.";
@@ -1823,4 +1872,47 @@ test("card-turn-question-denied-and-plan-auto-approved", async () => {
   await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "needs-approval");
   await screenshot(e.page, "card-turn-question-denied-and-plan-auto-approved", "review");
   evidence("card-turn-question-denied-and-plan-auto-approved", { cardId: c.id, asked: 0, questionDenied: true, planAutoApproved: true });
+});
+
+// ------------------------------------------------------------ C1 §7: progress note per card
+
+const PROGRESS_HEADING = "Progress so far (written by earlier runs):";
+const PROGRESS_NOTE = "Decided: date-fns.\nDone: src/date.ts.\nNext: tests.";
+
+// How it could fail: `board_set_progress` exists only while "Let agents manage cards" is on (off by
+// default), so a card turn cannot keep a note; a turn writes another card's note; the note is stored
+// but the next run's prompt never carries it (or carries it after the task, not first); the previous
+// run's failure is lost on the way (here, to C1 §2's automatic retry); or the owner never sees the
+// note in the drawer.
+test("progress-note-carries-to-the-next-run", async () => {
+  test.setTimeout(PIPELINE_MS);
+  // The pipeline off; C1 §2's retry of the transient failure is run 2, after a test-sized wait.
+  const e = await setupP13(tr, { ...NO_PIPELINE_ENV, AFTERMATH_TEST_RETRY_DELAY_MS: String(RETRY_DELAY_MS) });
+  // The card tools off: the progress tool must not hang on them.
+  await setBoardSettings(e.page, { agentsManageCards: false });
+  const settings = await rawRpc(e.page, "GetBoardSettings", {});
+  expect(settings.ok && (settings.value as { agentsManageCards: boolean }).agentsManageCards).toBe(false);
+  const title = "pipe-progress one";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Run 1 writes the note and dies with the sleep disconnect (transient): the `continue` retry runs
+  // (its prompt picks the `Continue` fixture past the progress prefix) and completes.
+  await waitRuns(e, c.id, ["continue:completed", "first:failed"], PIPELINE_MS);
+  const threadId = await threadOfCard(e, c.id);
+  const firstTurn = storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "tool-result").slice(0, 2);
+  expect(firstTurn.map((ev) => ev.body.isError === true)).toEqual([false, true]);
+  expect(String(firstTurn[1]!.body.output)).toBe("A turn writes only its own card's progress note.");
+  expect((await pipelineDetail(e, c.id)).progress).toBe(PROGRESS_NOTE);
+  // Run 2: its prompt starts with the note under the heading, then the failure, then the task.
+  expect(prompts(e, threadId)).toHaveLength(2);
+  const first = prompts(e, threadId)[0]!;
+  const second = prompts(e, threadId)[1]!;
+  expect(first.startsWith(title)).toBe(true);
+  expect(second.startsWith(`${PROGRESS_HEADING}\n${PROGRESS_NOTE}\n\nThe last run failed (transient).`)).toBe(true);
+  expect(second).toContain("API Error: Connection lost while your computer was asleep");
+  expect(second.endsWith("Continue the task.")).toBe(true);
+  const drawer = await openPipelineDrawer(e, title);
+  await expect(drawer.getByTestId("drawer-progress-text")).toHaveText(PROGRESS_NOTE, { timeout: UI_MS });
+  await screenshot(e.page, "progress-note-carries-to-the-next-run", "drawer");
+  evidence("progress-note-carries-to-the-next-run", { cardId: c.id, noteChars: PROGRESS_NOTE.length, secondPromptStartsWithNote: true });
 });

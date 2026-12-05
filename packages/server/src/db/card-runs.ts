@@ -126,11 +126,11 @@ export const insert = (r: {
   readonly retryCount?: number;
   /** Default null (no wait). */
   readonly notBefore?: number | null;
-  /** 0031: who started it (`TurnCaller`); a restart requeues the run as them. */
+  /** 0032: who started it (`TurnCaller`); a restart requeues the run as them. */
   readonly caller?: string | null;
-  /** 0031: the remote account that started it; null for this Mac. */
+  /** 0032: the remote account that started it; null for this Mac. */
   readonly starterAccountId?: string | null;
-  /** 0031: epoch ms when a restart-resume made this run; null for every other run. */
+  /** 0032: epoch ms when a restart-resume made this run; null for every other run. */
   readonly resumedAt?: number | null;
 }) =>
   Effect.gen(function* () {
@@ -222,6 +222,25 @@ export const latest = (cardId: string) => latestOf(cardId).pipe(Effect.orDie);
  */
 export const latestStarted = (cardId: string) => latestStartedOf(cardId).pipe(Effect.orDie);
 
+const previousStartedOf = SqlSchema.findOneOption({
+  Request: Schema.Struct({ cardId: Schema.String, runId: Schema.String }),
+  Result: CardRunRow,
+  execute: ({ cardId, runId }) =>
+    query(
+      `SELECT ${COLUMNS} FROM card_runs r WHERE r.card_id = ? AND r.id <> ? AND r.started_at IS NOT NULL
+         AND r.state NOT IN ${LIVE_STATES}
+       ORDER BY r.seq DESC LIMIT 1`,
+      [cardId, runId],
+    ),
+});
+
+/**
+ * C1 unattended §7: the card's newest run, any kind, that started and ended, other than `runId`
+ * (the run about to start): the run whose failure the next prompt reports.
+ */
+export const previousStarted = (cardId: string, runId: string) =>
+  previousStartedOf({ cardId, runId }).pipe(Effect.orDie);
+
 /** Newest first. */
 export const listForCard = (cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
 
@@ -266,7 +285,9 @@ export const RestartedRun = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   depth: Schema.Int,
   retryCount: Schema.Int,
-  /** 0031: null for a run from before 0031 (never resumed). Read as a string: checked by the engine. */
+  /** 0030: a retry's or rate-limit pause's wait (epoch ms); a restart-resume keeps one still ahead. */
+  notBefore: Schema.NullOr(Schema.Number),
+  /** 0032: null for a run from before 0032 (never resumed). Read as a string: checked by the engine. */
   caller: Schema.NullOr(Schema.String),
   starterAccountId: Schema.NullOr(Schema.String),
   resumedAt: Schema.NullOr(Schema.Number),
@@ -278,7 +299,7 @@ const restartedById = SqlSchema.findOneOption({
   Result: RestartedRun,
   execute: (id) =>
     query(
-      `SELECT id, card_id AS cardId, kind, state, error, depth, retry_count AS retryCount, caller,
+      `SELECT id, card_id AS cardId, kind, state, error, depth, retry_count AS retryCount, not_before AS notBefore, caller,
          starter_account_id AS starterAccountId, resumed_at AS resumedAt
        FROM card_runs WHERE id = ?`,
       [id],

@@ -724,10 +724,21 @@ const runRetryMigration = Effect.gen(function* () {
 });
 
 /**
- * 0031 (C1 unattended §5): on `card_runs`, who started the run, so a run a restart interrupted is
+ * 0031 (C1 unattended §7): `cards.progress`, the note a card's runs keep across runs
+ * (`board_set_progress`, at most `CARD_PROGRESS_MAX` characters; the tool checks it). NULL: none.
+ * Idempotent.
+ */
+const cardProgressMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "progress")) yield* sql`ALTER TABLE cards ADD COLUMN progress TEXT`;
+});
+
+/**
+ * 0032 (C1 unattended §5): on `card_runs`, who started the run, so a run a restart interrupted is
  * requeued as the same caller (`caller`: `TurnCaller`; `starter_account_id`: the remote account,
  * NULL for this Mac), and `resumed_at` (epoch ms: this run was made by a restart-resume; NULL for
- * every other run), the crash-loop guard. Runs from before 0031 have no caller and are never
+ * every other run), the crash-loop guard. Runs from before 0032 have no caller and are never
  * resumed (whoever started them is unknown). Idempotent.
  */
 const runResumeMigration = Effect.gen(function* () {
@@ -770,5 +781,6 @@ export const migrations = {
   "0028_card_attention_gates": cardAttentionGates,
   "0029_card_non_owner_author": cardNonOwnerAuthorMigration,
   "0030_run_retry": runRetryMigration,
-  "0031_run_resume": runResumeMigration,
+  "0031_card_progress": cardProgressMigration,
+  "0032_run_resume": runResumeMigration,
 };
