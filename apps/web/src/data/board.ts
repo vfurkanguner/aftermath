@@ -952,8 +952,10 @@ export const setMaxRunning = async (projectId: string, maxRunning: number): Prom
 };
 
 /**
- * `SetBoardAutoPull`: false on failure (the error is shown as a toast). The stored value goes
- * into the meta at once; every window's next snapshot carries it too.
+ * `SetBoardAutoPull`: false on failure (the error is shown as a toast). The meta is NOT written
+ * here: the next snapshot (every window's) carries the value. An early write could stick: the
+ * server sends a snapshot only when it differs from the last one sent, so a change undone
+ * elsewhere within one coalesce window would never correct it.
  */
 export const setAutoPull = async (projectId: string, autoPull: boolean): Promise<boolean> => {
   const r = await call((c) => c.SetBoardAutoPull({ projectId, autoPull }));
@@ -961,8 +963,6 @@ export const setAutoPull = async (projectId: string, autoPull: boolean): Promise
     pushNoticeToast(actionErrorCopy(r.error));
     return false;
   }
-  const entry = entries.get(projectId);
-  if (entry !== undefined) setMeta(entry, { ...entry.meta, autoPull: r.value.autoPull });
   return true;
 };
 
