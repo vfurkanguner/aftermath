@@ -731,6 +731,37 @@ test("pipeline-approve-path", async () => {
   evidence("pipeline-approve-path", { cardId: c.id, runs: await runsOf(e, c.id), column: "done" });
 });
 
+// C0 §4: Done means committed. How it could fail: the implement run never commits (its one change
+// stays untracked), the review approves, the suite passes, and the card sits in Done with an empty
+// branch, so merging it would merge nothing (seen 2026-12-05 on a real card).
+test("pipeline-done-commits-uncommitted-work", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-pass commit");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await expect
+    .poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: TEST_RUN_MS * 2, ...POLL })
+    .toBe("done");
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:completed", "first:completed"]);
+  const d = await pipelineDetail(e, c.id);
+  const tree = d.worktree!.path;
+  const gitOut = (...args: string[]) => execFileSync("git", args, { cwd: tree }).toString().trim();
+  // Exactly one new commit on the card's branch, holding the card's change; nothing left over.
+  expect(gitOut("symbolic-ref", "--short", "HEAD")).toBe(d.worktree!.branch);
+  expect(gitOut("rev-list", "--count", `${d.worktree!.baseSha}..HEAD`)).toBe("1");
+  expect(gitOut("show", "--name-only", "--format=", "HEAD").split("\n")).toContain("tests/card.e2e.ts");
+  expect(gitOut("status", "--porcelain", "--untracked-files=all")).toBe("");
+  expect(gitOut("log", "-1", "--format=%s")).toBe("feat: pipe-pass commit");
+  const head = gitOut("rev-parse", "HEAD");
+  expect(d.activity.map((a) => a.text)).toContain(`Uncommitted work committed → ${head.slice(0, 7)}`);
+  // The approval still matches: re-saved for the committed tree, its file list as reviewed.
+  const approval = savedApproval(e, d.review!.runId);
+  expect(approval!.head).toBe(head);
+  expect(approval!.files.map((f) => f.path)).toEqual(["tests/card.e2e.ts"]);
+  await screenshot(e.page, "pipeline-done-commits-uncommitted-work", "done");
+  evidence("pipeline-done-commits-uncommitted-work", { cardId: c.id, column: "done", newCommits: 1, clean: true });
+});
+
 test("pipeline-changes-path", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13(tr, PIPELINE_ENV);

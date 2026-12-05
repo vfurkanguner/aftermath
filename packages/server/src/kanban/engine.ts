@@ -89,6 +89,8 @@ import {
   repoFacts,
   type ChangedFile,
   changedFiles,
+  commitWorktreeChanges,
+  uncommittedPaths,
   worktreeChangeTouches,
   worktreeFingerprint,
   type WorktreeFingerprint,
@@ -129,8 +131,13 @@ import { makeReachability } from "./reachable.js";
 import {
   agentMoveGateRefusal,
   agentMoveTooDeep,
+  approvalAfterCommit,
   approvalSnapshot,
   approveRefusal,
+  COMMIT_BEFORE_DONE_COPY,
+  COMMIT_BEFORE_DONE_LINE,
+  committedBeforeDoneLine,
+  doneCommitDecision,
   DIFF_GATES_UNREAD_COPY,
   fixRunLine,
   type GateOutcome,
@@ -1371,6 +1378,48 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       );
 
     /**
+     * C0 §4 (Done means committed): run right before a card enters Done. Uncommitted work in its
+     * worktree (`uncommittedPaths`) is committed on the card's branch by the harness
+     * (`doneCommitDecision`, `commitWorktreeChanges`); the work was already reviewed by content, so
+     * the saved approval is re-saved for the committed tree when the committed change carries no
+     * product change since it (`approvalAfterCommit`). Git, so never under the project lock or in
+     * a transaction. Null: clean or committed, Done may go ahead. Else why Done is refused (fail
+     * closed: a status that cannot be read, a commit that fails).
+     */
+    const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
+      Effect.gen(function* () {
+        const orNull = <A, E>(e: Effect.Effect<A, E>) =>
+          e.pipe(
+            Effect.map((a): A | null => a),
+            Effect.catch(() => Effect.succeed(null)),
+          );
+        const uncommitted = yield* orNull(uncommittedPaths(path));
+        const decision = doneCommitDecision({ uncommitted, title, cardId });
+        if (decision.kind === "refuse") {
+          yield* log(`card ${cardId} uncommitted work unread before done`);
+          return decision.message;
+        }
+        if (decision.kind === "none") return null;
+        const head = yield* orNull(commitWorktreeChanges(path, decision.message));
+        if (head === null) {
+          yield* log(`card ${cardId} commit before done failed`);
+          return COMMIT_BEFORE_DONE_COPY;
+        }
+        yield* log(`card ${cardId} work committed before done`);
+        yield* CardActivity.add(cardId, committedBeforeDoneLine(head)).pipe(withDb);
+        const after = yield* orNull(worktreeFingerprint(path));
+        const files = yield* orNull(changedFiles(path, baseSha));
+        const approval = yield* CardRuns.approvalFor(cardId).pipe(withDb);
+        const next = approvalAfterCommit({ approval, after, files });
+        if (approval !== null && next !== null) yield* CardRuns.replaceApproval(cardId, approval, next).pipe(withDb);
+        return null;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(COMMIT_BEFORE_DONE_COPY),
+        ),
+      );
+
+    /**
      * C0 §3/§4: the finding that sends a settling suite's card to Code Review
      * (`suiteProductFinding`), or null. Reads the card's saved approval and its changes since the
      * base again; run outside the project lock and any transaction. An agent's run with no saved
@@ -1440,6 +1489,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const outcome: SuiteOutcome =
               checked !== null && "unread" in checked ? { kind: "error", message: checked.unread } : suiteOutcome;
             const gate = checked !== null && "gate" in checked ? checked.gate : null;
+            // C0 §4: a pass headed for Done commits the card's uncommitted work first (git, here,
+            // outside the project lock); a commit that cannot be made refuses Done.
+            const headedDone =
+              outcome.kind === "passed" &&
+              suiteSettleColumn({ outcome: "passed", gateStop: gate !== null && gate.kind !== "clean", productFinding }) === "done";
+            const placed = headedDone ? Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb)) : null;
+            const doneCommit =
+              placed !== null && placed.column === "test"
+                ? { refusal: yield* commitBeforeDone(run.cardId, placed.title, setup.root, setup.baseSha) }
+                : null;
             yield* withProject(
               run.projectId,
               Effect.suspend(() => {
@@ -1448,10 +1507,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 let step: PipelineStep | null = null;
                 const write = testEndWrite(run, outcome, gate, productFinding, false, (s) => {
                   step = s;
-                });
+                }, doneCommit);
                 // Pipeline: the fix the failure asked for starts once the run is forgotten, under
                 // this same lock, so no owner move can slip in between.
-                return settle(run, write, testEndWrite(run, outcome, gate, productFinding, true)).pipe(
+                return settle(run, write, testEndWrite(run, outcome, gate, productFinding, true, undefined, doneCommit)).pipe(
                   Effect.andThen(Effect.suspend(() => startStep(run, step as PipelineStep | null))),
                 );
               }),
@@ -1580,6 +1639,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       productFinding: string | null,
       retry: boolean,
       onStep: (step: PipelineStep) => void = () => undefined,
+      /**
+       * C0 §4: the commit before Done (`commitBeforeDone`), run outside the lock for a pass headed
+       * for Done: its refusal, or null when the worktree is committed. Null: none ran, so a pass
+       * never places the card in Done (fail closed).
+       */
+      doneCommit: { readonly refusal: string | null } | null = null,
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -1620,7 +1685,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* CardActivity.add(card.id, PRODUCT_CHANGED_LINE);
                 yield* logRun(run.id, "needs-review");
               } else if (card !== null) {
-                if (outcome.kind === "passed") {
+                const commitRefusal = doneCommit === null ? COMMIT_BEFORE_DONE_COPY : doneCommit.refusal;
+                if (outcome.kind === "passed" && commitRefusal !== null) {
+                  // C0 §4: Done means committed. The work could not be committed: back to In
+                  // progress for the agent (or the owner) to commit it. No fix run starts.
+                  yield* placeCard(card, "in_progress", 0);
+                  yield* Cards.setAttention(card.id, "failed", commitRefusal);
+                  yield* CardActivity.add(card.id, COMMIT_BEFORE_DONE_LINE);
+                  yield* logRun(run.id, "commit-refused");
+                } else if (outcome.kind === "passed") {
                   yield* placeCard(card, "done", 0);
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
@@ -2705,6 +2778,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
+     * C0 §4: the commit before a move into Done (`commitBeforeDone`), or null when there is no
+     * change on disk to commit (no active worktree: never ran, or its tree was removed).
+     */
+    const moveCommitBeforeDone = (card: CardRow) =>
+      Effect.gen(function* () {
+        const w = Option.getOrNull(yield* Worktrees.byCard(card.id).pipe(withDb));
+        if (w === null || w.state !== "active") return null;
+        return yield* commitBeforeDone(card.id, card.title, w.path, w.baseSha);
+      });
+
+    /**
      * C0 §3: the diff gates of a card moved into Review while the pipeline is off (no review run
      * reads them then), or null when there is no change on disk to check (no active worktree).
      * Git, so run before the project lock.
@@ -2758,6 +2842,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const checks = moveChecks({ toColumn, byAgent: agent !== undefined });
         const gateRefusal = checks.approval ? yield* agentMoveGate(cardId, toColumn) : null;
         const ownerRefusal = checks.gates && agent === undefined ? yield* ownerMoveGate(cardId) : null;
+        // C0 §4: Done means committed. A move into Done the gates let through commits the card's
+        // uncommitted work first (git, so before the lock; the same window as above); a commit
+        // that cannot be made refuses the move under the lock. An agent's move gets here only with
+        // an approval matching the worktree, so the commit takes exactly the reviewed content.
+        const commitRefusal =
+          toColumn === "done" &&
+          first.column !== "done" &&
+          gateRefusal === null &&
+          ownerRefusal === null &&
+          (agent === undefined || first.column === agent.expectFrom)
+            ? yield* moveCommitBeforeDone(first)
+            : null;
         // With the pipeline off a move into Review starts no review, so its gates are read here (the
         // same window as above; re-checked under the lock: the pipeline may have been turned on).
         // A reorder within Review never reaches `intoReview`: no git read for it (as read before the
@@ -2782,6 +2878,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* changed(card.projectId);
               }
               return yield* Effect.fail(new CardInvalid({ reason: ownerRefusal.reason }));
+            }
+            if (agent === undefined && commitRefusal !== null && toColumn !== from) {
+              return yield* Effect.fail(new CardInvalid({ reason: "uncommitted" }));
             }
             // Pipeline: the owner's move to another column hands the card a fresh set of rounds
             // (written once the move succeeded, still under the lock).
@@ -2836,6 +2935,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               }
               // C0 §3: no route around review (read before the lock, above).
               if (gateRefusal !== null) return yield* Effect.fail(new AgentMoveRefused({ message: gateRefusal }));
+              // C0 §4: Done means committed (committed before the lock, above).
+              if (commitRefusal !== null) return yield* Effect.fail(new AgentMoveRefused({ message: commitRefusal }));
               if (toColumn === "in_progress" || toColumn === "test" || toColumn === "review") {
                 const depth = (turnDepth.get(agent.callerTurnId) ?? 0) + 1;
                 // C0 §5: a review counts against the depth limit too, except an agent handing in

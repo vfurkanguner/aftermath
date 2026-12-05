@@ -739,6 +739,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "rule-file",
     /** C0 §3: refused: the card's changes could not be checked (git failed, a nested repository). */
     "diff-gates",
+    /** C0 §4: a move into Done refused: the card's uncommitted work could not be committed. */
+    "uncommitted",
   ]),
 }) {}
 
