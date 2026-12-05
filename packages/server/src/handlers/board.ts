@@ -5,6 +5,7 @@ import * as AllowedPaths from "../db/allowed-paths.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as Projects from "../db/projects.js";
 import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js";
+import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { callerOf, KanbanEngine } from "../kanban/engine.js";
@@ -224,6 +225,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           ),
           Effect.andThen(presetsOf(projectId)),
           dbBoundary("SetBoardPresets"),
+        ),
+      // Owner-only by access class (`OWNER_REMOTE`): which host env reaches sandboxed agents.
+      GetAgentEnvAllow: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(readAgentEnvAllow(projectId).pipe(Effect.provideContext(db))),
+          Effect.map((names) => ({ names: [...names] })),
+          dbBoundary("GetAgentEnvAllow"),
+        ),
+      SetAgentEnvAllow: ({ projectId, value }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeAgentEnvAllow(projectId, value).pipe(Effect.provideContext(db))),
+          Effect.map((names) => ({ names: [...names] })),
+          dbBoundary("SetAgentEnvAllow"),
         ),
     };
   }),

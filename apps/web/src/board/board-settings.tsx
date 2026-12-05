@@ -1,13 +1,18 @@
 import {
+  AGENT_ENV_ALLOW_INPUT_MAX,
+  AGENT_ENV_ALLOW_MAX,
+  AGENT_ENV_ALLOW_SUGGESTIONS,
   AGENT_RUN_DEPTH_COPY,
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
   AUTO_PIPELINE_COPY,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
+  agentEnvAllowIssue,
   type AllowedFolder,
   type BoardPresets,
   type BoardSettings as BoardSettingsData,
+  formatAgentEnvAllow,
   LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
@@ -90,7 +95,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
       </button>
     </div>
     <TestSettingsButton projectId={projectId} />
-    <AgentSettingsButton />
+    <AgentSettingsButton projectId={projectId} />
     <PipelineSettingsButton projectId={projectId} />
     <AllowedFoldersButton projectId={projectId} />
     </>
@@ -326,14 +331,71 @@ const AGENT_COPY = {
   loadFailed: "Could not load the agent settings.",
   fewer: "Shallower chains",
   more: "Deeper chains",
+  envTitle: "Extra environment for sandboxed agents (this project)",
+  envHint: `Names of the app's environment variables this project's card and review agents also get, separated by commas or spaces (up to ${AGENT_ENV_ALLOW_MAX}). Their built-in list keeps only PATH, HOME, TMPDIR, the locale, USER, the proxy variables and a few of Aftermath's own, so tools may need some of: ${AGENT_ENV_ALLOW_SUGGESTIONS.join(", ")} (write each by its full name, e.g. XDG_CONFIG_HOME; no wildcards). Credentials such as ANTHROPIC_API_KEY stay removed whatever you list. Each turn reads this when it starts.`,
+  envPlaceholder: "SHELL, TERM, NVM_DIR",
+  envSave: "Save",
+  envSaved: "Saved.",
+  envLoadFailed: "Could not load the extra environment.",
+  envTooMany: `At most ${AGENT_ENV_ALLOW_MAX} names.`,
 } as const;
 
-/** "Agents": "Let agents manage cards" and "Agent-started run depth" (across every project; saved at once). */
-function AgentSettingsButton() {
+const envInvalidName = (name: string): string =>
+  `"${name}" is not an environment variable name (letters, digits and _, not starting with a digit).`;
+
+/**
+ * "Agents": "Let agents manage cards" and "Agent-started run depth" (across every project; saved
+ * at once), and the project's extra environment for sandboxed agents (saved with its own button).
+ */
+function AgentSettingsButton({ projectId }: { projectId: string }) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState<BoardSettingsData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The env field's text (null: loading or failed), its stored form, and its own message. */
+  const [env, setEnv] = useState<string | null>(null);
+  const [envStored, setEnvStored] = useState("");
+  const [envNote, setEnvNote] = useState<{ readonly text: string; readonly alert: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setEnv(null);
+    setEnvNote(null);
+    void call((c) => c.GetAgentEnvAllow({ projectId })).then((r) => {
+      if (!live) return;
+      if (!r.ok) {
+        setEnvNote({ text: AGENT_COPY.envLoadFailed, alert: true });
+        return;
+      }
+      const text = formatAgentEnvAllow(r.value.names);
+      setEnvStored(text);
+      setEnv(text);
+    });
+    return () => {
+      live = false;
+    };
+  }, [open, projectId]);
+
+  const saveEnv = async (): Promise<void> => {
+    if (env === null) return;
+    const issue = agentEnvAllowIssue(env);
+    if (issue !== null) {
+      setEnvNote({ text: issue.kind === "too-many" ? AGENT_COPY.envTooMany : envInvalidName(issue.name), alert: true });
+      return;
+    }
+    setBusy(true);
+    const r = await call((c) => c.SetAgentEnvAllow({ projectId, value: env }));
+    setBusy(false);
+    if (!r.ok) {
+      setEnvNote({ text: actionErrorCopy(r.error), alert: true });
+      return;
+    }
+    const text = formatAgentEnvAllow(r.value.names);
+    setEnvStored(text);
+    setEnv(text);
+    setEnvNote({ text: AGENT_COPY.envSaved, alert: false });
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -376,7 +438,7 @@ function AgentSettingsButton() {
         {AGENT_COPY.open}
       </button>
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
-        <DialogContent data-testid="board-agent-settings" className="max-w-lg">
+        <DialogContent data-testid="board-agent-settings" className="max-h-[85vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{AGENT_COPY.title}</DialogTitle>
             <DialogDescription>{AGENT_COPY.intro}</DialogDescription>
@@ -428,6 +490,48 @@ function AgentSettingsButton() {
                 </button>
               </div>
               <span className="text-[11px] text-text-muted">{AGENT_COPY.depthHint}</span>
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="agent-settings-env" className="text-[12px] text-text">
+                {AGENT_COPY.envTitle}
+              </label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="agent-settings-env"
+                  data-testid="agent-settings-env"
+                  className={FIELD_CLASS}
+                  value={env ?? ""}
+                  placeholder={AGENT_COPY.envPlaceholder}
+                  maxLength={AGENT_ENV_ALLOW_INPUT_MAX}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  disabled={env === null || busy}
+                  onChange={(e) => {
+                    setEnv(e.target.value);
+                    setEnvNote(null);
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="agent-settings-env-save"
+                  disabled={env === null || busy || env.trim() === envStored}
+                  onClick={() => void saveEnv()}
+                >
+                  {AGENT_COPY.envSave}
+                </Button>
+              </div>
+              <span className="text-[11px] text-text-muted">{AGENT_COPY.envHint}</span>
+              {envNote === null ? null : (
+                <p
+                  data-testid="agent-settings-env-note"
+                  role={envNote.alert ? "alert" : "status"}
+                  className={`text-[12px] ${envNote.alert ? "text-danger" : "text-text-muted"}`}
+                >
+                  {envNote.text}
+                </p>
+              )}
             </div>
           </div>
           {error === null ? null : (
