@@ -132,6 +132,41 @@ describe("Reachability", () => {
     expect(calls.length).toBe(before);
   });
 
+  // How it could fail: an older refresh, slow on git, lands after a newer one and brings back a
+  // dependency the newer read had already seen leave Done.
+  test("an older refresh that finishes last does not overwrite a newer one", async () => {
+    let done = true;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered: () => void = () => {};
+    const inGit = new Promise<void>((resolve) => (entered = resolve));
+    const { reach } = setup({
+      cards: () =>
+        Effect.sync(() => [
+          { id: "a", column: done ? ("done" as const) : ("review" as const), dependsOn: [] },
+          { id: "b", column: "todo" as const, dependsOn: ["a"] },
+        ]),
+      // Only the first refresh reaches git (the second sees `a` in Review); it waits on the gate.
+      branchState: () =>
+        Effect.promise(() => {
+          entered();
+          return gate.then((): BranchState => "reachable");
+        }),
+    });
+    const older = Effect.runPromise(reach.refresh("p"));
+    await inGit;
+    done = false;
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(false);
+    release();
+    await older;
+    expect(reach.satisfied("b", "a")).toBe(false);
+    // A later refresh still lands.
+    done = true;
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+  });
+
   test("a dependency in another column never runs git", async () => {
     const { reach, calls } = setup({
       cards: () =>

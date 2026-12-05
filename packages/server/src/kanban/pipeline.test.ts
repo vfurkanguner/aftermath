@@ -33,10 +33,10 @@ const changes: ReviewReport = {
   summary: "fix",
   findings: [{ file: "a.ts", line: 2, severity: "major", text: "t" }],
 };
-const base = { failedMessage: null, report: null, worktreeChanged: false } as const;
+const base = { failedMessage: null, report: null, worktreeChanged: false, approvalMissing: false } as const;
 
 test("interrupted wins over everything", () => {
-  expect(reviewDecision({ outcome: "interrupted", failedMessage: "x", report: approve, worktreeChanged: true })).toEqual({
+  expect(reviewDecision({ ...base, outcome: "interrupted", failedMessage: "x", report: approve, worktreeChanged: true })).toEqual({
     kind: "interrupted",
   });
 });

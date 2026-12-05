@@ -102,8 +102,19 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
   const byProject = new Map<string, Map<string, ReadonlySet<string>>>();
   /** card id → projectId, so `satisfied` needs no project. */
   const projectOf = new Map<string, string>();
+  /**
+   * Two `refresh` calls for one project may overlap (the engine's dispatch semaphore serialises
+   * its own, but nothing here relies on that) and finish out of order. Each refresh takes a
+   * generation when it starts; its answer lands only if no refresh that started later has landed
+   * already, so an older read of the board never overwrites a newer one.
+   */
+  let nextGeneration = 0;
+  /** projectId → generation of the refresh whose answer is in the map. */
+  const landed = new Map<string, number>();
 
-  const replace = (projectId: string, met: Map<string, ReadonlySet<string>>) => {
+  const replace = (projectId: string, generation: number, met: Map<string, ReadonlySet<string>>) => {
+    if ((landed.get(projectId) ?? -1) > generation) return;
+    landed.set(projectId, generation);
     const old = byProject.get(projectId);
     if (old !== undefined) for (const cardId of old.keys()) projectOf.delete(cardId);
     if (met.size === 0) byProject.delete(projectId);
@@ -170,10 +181,13 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
 
   return {
     refresh: (projectId) =>
-      compute(projectId).pipe(
-        Effect.tap((met) => Effect.sync(() => replace(projectId, met))),
-        Effect.asVoid,
-      ),
+      Effect.suspend(() => {
+        const generation = nextGeneration++;
+        return compute(projectId).pipe(
+          Effect.tap((met) => Effect.sync(() => replace(projectId, generation, met))),
+          Effect.asVoid,
+        );
+      }),
     satisfied: (cardId, depId) => {
       const projectId = projectOf.get(cardId);
       if (projectId === undefined) return false;

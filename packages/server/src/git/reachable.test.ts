@@ -70,6 +70,25 @@ test("a start point that does not resolve is unreachable", async () => {
   expect(await state("aftermath/dep2", "aftermath/no-such-branch")).toBe("unreachable");
 });
 
+// How it could fail: `HEAD` is read as a branch name, so a root checkout on a detached HEAD
+// (mid-rebase, or a checked-out tag) reports every dependency unreachable, or the branch it left.
+test("a detached root HEAD is read as the commit it points at", async () => {
+  git(root, "worktree", "add", "-q", ".aftermath/worktrees/dep3", "-b", "aftermath/dep3");
+  commitOn(join(root, ".aftermath", "worktrees", "dep3"), "dep3.txt");
+  git(root, "checkout", "-q", "--detach");
+  try {
+    expect(await state("aftermath/dep3", "HEAD")).toBe("unreachable");
+    git(root, "merge", "-q", "--no-ff", "--no-edit", "aftermath/dep3");
+    expect(await state("aftermath/dep3", "HEAD")).toBe("reachable");
+    expect(await state("aftermath/dep3", sha("HEAD"))).toBe("reachable");
+    // The merge went to the detached commit only, not to the branch the root left.
+    expect(await state("aftermath/dep3", "main")).toBe("unreachable");
+  } finally {
+    git(root, "checkout", "-q", "main");
+  }
+  expect(await state("aftermath/dep3", "HEAD")).toBe("unreachable");
+});
+
 test("unsafe input fails", async () => {
   const bad = await Effect.runPromiseExit(branchState(root, "--upload-pack=x", baseSha, "HEAD"));
   expect(Exit.isFailure(bad)).toBe(true);
