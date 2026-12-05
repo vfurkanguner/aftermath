@@ -31,6 +31,7 @@ import {
   type Project,
   type QueuedMessage,
   type QueuePauseReason,
+  type HeartbeatSignal,
   type RateLimitSignal,
   type SubagentSignal,
   newChatSandbox,
@@ -235,7 +236,11 @@ type TerminalBody = Extract<
   EventBody,
   { readonly type: "turn-completed" | "turn-failed" | "turn-interrupted" }
 >;
-const USER_INTERRUPTED: TerminalBody = { type: "turn-interrupted", reason: "user" };
+/** A stopped turn's terminal: the owner's stop (`user`), or the board's watchdog (C1 §4). */
+const interruptedBy = (turn: { readonly interruptReason: InterruptReason }): TerminalBody => ({
+  type: "turn-interrupted",
+  reason: turn.interruptReason,
+});
 const failed = (message: string): TerminalBody => ({ type: "turn-failed", message });
 /** A typed failure; an account reason also names the account the turn ran on. */
 const failedWith = (reason: TurnFailureReason, message: string, accountId: string): TerminalBody =>
@@ -262,6 +267,20 @@ const resumeNotFound = (exit: Exit.Exit<void, AgentError>): boolean => {
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
+/**
+ * C1 §4: an agent event is the turn's activity. A tool call is open until its result; a subagent
+ * until a signal says it ended (a background one outlives its launch call's result).
+ */
+const noteActivity = (turn: RunningTurn, event: AgentEvent) => {
+  turn.lastActivityAtMs = Date.now();
+  if (event.type === "tool-call") turn.openTools.add(event.toolCallId);
+  else if (event.type === "tool-result") turn.openTools.delete(event.toolCallId);
+  else if (event.type === "subagent") {
+    if (event.state === "running") turn.openSubagents.add(event.taskId);
+    else turn.openSubagents.delete(event.taskId);
+  }
+};
+
 interface RunningTurn {
   readonly turnId: string;
   readonly agent: AgentId;
@@ -274,6 +293,14 @@ interface RunningTurn {
   readonly turnMcpServers: Readonly<Record<string, TurnMcpServer>> | undefined;
   /** Who asked to stop it, when a remote account did (remote-access Task 11): on its `turn-interrupted`. */
   interruptActor: Actor | undefined;
+  /** Why it was stopped (C1 §4: the board's watchdog, or the owner): on its `turn-interrupted`. */
+  interruptReason: InterruptReason;
+  /** C1 §4: when it started, and when the agent last showed activity (any stream event), epoch ms. */
+  readonly startedAtMs: number;
+  lastActivityAtMs: number;
+  /** C1 §4: tool calls not yet answered by their result, and subagents still running (by task id). */
+  readonly openTools: Set<string>;
+  readonly openSubagents: Set<string>;
   /** Who started it (Task 5b fix round 2): the device tools are attached by this. */
   readonly caller: TurnCaller;
   /** Final wave I1: the remote account that sent it (a chat send), whose asks are theirs to answer. */
@@ -465,9 +492,26 @@ export interface ChatServiceShape {
   /**
    * `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. True when this
    * call asked a running turn to stop; false when there was none, or it was already stopping or
-   * ending (nothing was stopped by it).
+   * ending (nothing was stopped by it). `reason` (default `user`): the board's watchdog passes its
+   * own (C1 §4), and `turnId`, so only the turn it judged is stopped.
    */
-  readonly interruptTurn: (threadId: string, actor?: Actor) => Effect.Effect<boolean>;
+  readonly interruptTurn: (
+    threadId: string,
+    actor?: Actor,
+    reason?: InterruptReason,
+    turnId?: string,
+  ) => Effect.Effect<boolean>;
+  /**
+   * C1 §4: the thread's running turn as the board's watchdog sees it (null: none). Activity is any
+   * stream event the agent sent (heartbeats and subagent signals included); `toolRunning`: a tool
+   * call has no result yet, or a subagent it started still runs.
+   */
+  readonly turnActivity: (threadId: string) => {
+    readonly turnId: string;
+    readonly startedAtMs: number;
+    readonly lastActivityAtMs: number;
+    readonly toolRunning: boolean;
+  } | null;
   /**
    * Stops one of the thread's subagents (`runId`: its sidebar line). The turn's Stop spares
    * background subagents; this ends one. A no-op when it is not running.
@@ -1073,7 +1117,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
 
       const produce: Effect.Effect<TerminalBody> = Effect.gen(function* () {
-        if (turn.interrupted) return USER_INTERRUPTED;
+        if (turn.interrupted) return interruptedBy(turn);
         // The thread's workdir: a card's worktree, or the project root.
         const workdir = yield* workdirFor(thread.projectId, threadId).pipe(withDb, Effect.option);
         if (Option.isNone(workdir)) return failed(projectMissingMessage(project.path));
@@ -1216,8 +1260,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
-                // Type narrowing only: rate-limit and subagent signals never reach a group (filtered above).
-                if (event.type === "rate-limit" || event.type === "subagent") return Effect.void;
+                // Type narrowing only: heartbeat, rate-limit and subagent signals never reach a group (filtered above).
+                if (event.type === "heartbeat" || event.type === "rate-limit" || event.type === "subagent") return Effect.void;
                 // After a terminal event nothing more from the adapter counts; after Stop's group,
                 // only the usage the interrupt's own result reports (C1 §8).
                 if (!storesAfter(event, { stopped, terminal: captured !== undefined })) return Effect.void;
@@ -1249,6 +1293,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             });
             const exit = yield* adapter.startTurn(ctx).pipe(
               Stream.takeUntil(isAgentTerminal),
+              // C1 §4: every event is the agent's activity (the board's watchdog reads it), and
+              // a tool call or subagent stays "running" until its result or its end.
+              Stream.tap((event) => Effect.sync(() => noteActivity(turn, event))),
+              // A heartbeat (an `api_retry` wait) is activity only: never stored.
+              Stream.filter((event): event is Exclude<AgentEvent, HeartbeatSignal> => event.type !== "heartbeat"),
               // A rate-limit observation goes to `rate_limits`, never to the thread. It is taken
               // out before coalescing, so it can never split a run of deltas into two rows.
               Stream.tap((event) =>
@@ -1258,11 +1307,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                       .pipe(Effect.catchCause(() => log("rate limit not stored (database)")))
                   : Effect.void,
               ),
-              Stream.filter((event): event is Exclude<AgentEvent, RateLimitSignal> => event.type !== "rate-limit"),
+              Stream.filter((event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal> => event.type !== "rate-limit"),
               // A subagent's lifecycle goes to the sidebar's lines, never to the thread.
               Stream.tap((event) => (event.type === "subagent" ? hub.noteSubagent(threadId, event) : Effect.void)),
               Stream.filter(
-                (event): event is Exclude<AgentEvent, RateLimitSignal | SubagentSignal> => event.type !== "subagent",
+                (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal> => event.type !== "subagent",
               ),
               Stream.tap(() => Effect.sync(barrier.enter)),
               // One row and one published event per window and part, not per adapter chunk.
@@ -1310,7 +1359,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // Deliberate (brief precedence): an interrupt that lands after the adapter's own
         // terminal was captured, but before it was written, still records the turn as
         // `turn-interrupted{user}`, because the owner asked to stop and the UI showed Stop.
-        if (turn.interrupted) return USER_INTERRUPTED;
+        if (turn.interrupted) return interruptedBy(turn);
         // The adapter's terminal carries a failure reason as it reported it; an account reason
         // also names the account (the adapter's own frame does not).
         const withAccount = (body: TerminalBody): TerminalBody =>
@@ -1348,7 +1397,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // A DB defect mid-turn: still try to end the turn exactly once.
           return log(`turn ${turnId} failed internally`).pipe(
             Effect.andThen(
-              writeTerminal(turn.interrupted ? USER_INTERRUPTED : failed(INTERNAL_FAILURE_MESSAGE)),
+              writeTerminal(turn.interrupted ? interruptedBy(turn) : failed(INTERNAL_FAILURE_MESSAGE)),
             ),
             Effect.catchCause(() => log(`turn ${turnId} could not be ended (database)`)),
           );
@@ -1444,6 +1493,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           interruptRequested: Deferred.makeUnsafe<void>(),
           turnMcpServers,
           interruptActor: undefined,
+          interruptReason: "user",
+          startedAtMs: Date.now(),
+          lastActivityAtMs: Date.now(),
+          openTools: new Set(),
+          openSubagents: new Set(),
           caller: callerOverride ?? (actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner"),
           // Remote final wave M1: a board run records its starter's account too, so only that
           // person (or the owner, for an owner's run) answers its asks.
@@ -1561,15 +1615,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const releaseHold = (threadId: string) =>
       Effect.sync(() => held.delete(threadId)).pipe(Effect.andThen(startUnprompted(threadId)));
 
-    const interruptTurn = (threadId: string, actor?: Actor) =>
+    const interruptTurn = (threadId: string, actor?: Actor, reason?: InterruptReason, turnId?: string) =>
       Effect.suspend(() => {
         const turn = turns.get(threadId);
         // A turn already writing its terminal is over: never let this reach the next turn.
         if (turn === undefined || turn.interrupted || turn.ending) return Effect.succeed(false);
+        // The watchdog names the turn it judged: a newer turn on the thread is never cut for it.
+        if (turnId !== undefined && turn.turnId !== turnId) return Effect.succeed(false);
         turn.interrupted = true;
         turn.interruptActor = actor;
+        turn.interruptReason = reason ?? "user";
         return Deferred.succeed(turn.interruptRequested, undefined).pipe(
-          Effect.andThen(log(`thread ${threadId} turn ${turn.turnId} interrupt requested`)),
+          Effect.andThen(log(`thread ${threadId} turn ${turn.turnId} interrupt requested (${turn.interruptReason})`)),
           Effect.andThen(
             gate
               .cancelAll(threadId)
@@ -1593,6 +1650,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           Effect.as(true),
         );
       });
+
+    const turnActivity: ChatServiceShape["turnActivity"] = (threadId) => {
+      const turn = turns.get(threadId);
+      if (turn === undefined || turn.ending) return null;
+      return {
+        turnId: turn.turnId,
+        startedAtMs: turn.startedAtMs,
+        lastActivityAtMs: turn.lastActivityAtMs,
+        toolRunning: turn.openTools.size > 0 || turn.openSubagents.size > 0,
+      };
+    };
 
     const addProject = (path: string) =>
       Effect.gen(function* () {
@@ -1852,6 +1920,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
       interruptTurn,
+      turnActivity,
       stopSubagent,
       respondToApproval: (threadId, requestId, decision, actor, actorIsOwner, answers, plan) =>
         gate.respond(threadId, requestId, decision, actor, actorIsOwner, answers, plan),

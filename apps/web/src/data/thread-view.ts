@@ -1,4 +1,4 @@
-import type { Actor, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
+import type { Actor, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
@@ -54,7 +54,7 @@ export interface TurnView {
   failureReason: TurnFailureReason | null;
   /** The account an account failure ran on. */
   failureAccountId: string | null;
-  interruptedBy: "user" | "app-restart" | null;
+  interruptedBy: InterruptReason | null;
   /** The remote account that stopped the turn; null for this Mac (or a restart). */
   interruptActor: Actor | null;
   parts: PartView[];

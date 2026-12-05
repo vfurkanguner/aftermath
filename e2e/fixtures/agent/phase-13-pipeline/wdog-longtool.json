@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "text", "text": "Running the long command." },
+    { "type": "tool", "name": "Bash", "input": { "command": "sleep 8" }, "output": "done", "holdMs": 8000 },
+    { "type": "text", "text": "Done." }
+  ]
+}

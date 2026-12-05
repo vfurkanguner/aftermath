@@ -670,11 +670,13 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
                   ),
             ),
           );
-        if (tool.raceApproval !== true) return Stream.concat(Stream.make(call), Stream.fromEffect(result));
+        // C1 §4: a long-running tool (`holdMs`): its result comes that long after the call.
+        const held = step.holdMs === undefined ? result : Effect.delay(result, Duration.millis(step.holdMs));
+        if (tool.raceApproval !== true) return Stream.concat(Stream.make(call), Stream.fromEffect(held));
         // The ask starts (and runs until it suspends) before the call is handed to the engine.
         return Stream.unwrap(
           Effect.map(Effect.forkChild(result, { startImmediately: true }), (asked) =>
-            Stream.concat(Stream.make(call), Stream.fromEffect(Fiber.join(asked))),
+            Stream.concat(Stream.make(call), Stream.fromEffect(Fiber.join(asked).pipe(Effect.delay(Duration.millis(step.holdMs ?? 0))))),
           ),
         );
       }

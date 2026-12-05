@@ -10,6 +10,7 @@ import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { callerOf, KanbanEngine } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
+import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
@@ -198,11 +199,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.as({ projectId, autoPull }),
           dbBoundary("SetBoardAutoPull"),
         ),
-      SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline, autoRounds }) =>
+      SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline, autoRounds, watchdog }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
           const invalid = boardSettingsInvalid({ maxRunning, agentRunDepth, autoRounds });
           if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
+          if (watchdogInvalid(watchdog)) return yield* Effect.fail(new CardInvalid({ reason: "watchdog" }));
           if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
           yield* engine.setAgentSettings({
             ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
@@ -211,6 +213,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           yield* engine.setPipelineSettings({
             ...(autoPipeline === undefined ? {} : { autoPipeline }),
             ...(autoRounds === undefined ? {} : { autoRounds }),
+            ...(watchdog === undefined ? {} : { watchdog }),
           });
           return { maxRunning: engine.maxRunning(), ...engine.agentSettings() };
         }).pipe(dbBoundary("SetBoardSettings")),

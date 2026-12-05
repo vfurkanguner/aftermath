@@ -321,6 +321,23 @@ export const AUTO_ROUNDS_DEFAULT = 3;
 export const AUTO_ROUNDS_MIN = 1;
 export const AUTO_ROUNDS_MAX = 10;
 export const AUTO_ROUNDS_COPY = "Automatic rounds per card";
+/**
+ * C1 §4: the watchdog's limits, in minutes (`board.watchdog`, a JSON object, across every
+ * project; the owner's only). `idleMin`: a card turn with no activity this long is stopped;
+ * the others: the longest an implement/fix, review or test-writing turn may run.
+ */
+export const BOARD_WATCHDOG_KEY = "board.watchdog";
+export const WatchdogLimits = Schema.Struct({
+  idleMin: Schema.Int,
+  implementMin: Schema.Int,
+  reviewMin: Schema.Int,
+  testMin: Schema.Int,
+});
+export type WatchdogLimits = typeof WatchdogLimits.Type;
+export const WATCHDOG_DEFAULTS: WatchdogLimits = { idleMin: 20, implementMin: 90, reviewMin: 30, testMin: 45 };
+/** Every watchdog limit lies in `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX` minutes. */
+export const WATCHDOG_MIN_MIN = 1;
+export const WATCHDOG_MIN_MAX = 1440;
 /** A card whose next automatic round would pass `board.autoRounds`: its `rounds-exhausted` line. */
 export const ROUNDS_EXHAUSTED_COPY = "Automatic rounds used up; waiting for the owner.";
 /** Resume on a Review card whose review errored, was interrupted or ran out of rounds. */
@@ -712,6 +729,8 @@ export const BoardSettings = Schema.Struct({
   autoPipeline: Schema.Boolean,
   /** "Automatic rounds per card" (`AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`). */
   autoRounds: Schema.Int,
+  /** C1 §4: the watchdog's limits (minutes). */
+  watchdog: WatchdogLimits,
 });
 export type BoardSettings = typeof BoardSettings.Type;
 
@@ -760,6 +779,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "agent-run-depth",
     /** `SetBoardSettings`: automatic rounds out of `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`. */
     "auto-rounds",
+    /** `SetBoardSettings`: a watchdog limit out of `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX` minutes. */
+    "watchdog",
     /** `SetBoardPresets`: a preset longer than `PRESET_MAX_CHARS`. */
     "preset",
     /** `SetAgentEnvAllow`: a name that is not an env name, or more than `AGENT_ENV_ALLOW_MAX`. */
@@ -1041,7 +1062,8 @@ export const BoardRpcs = RpcGroup.make(
    * Writes the given fields. Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails
    * `CardInvalid("max-running")`; `agentRunDepth` out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX`
    * fails `CardInvalid("agent-run-depth")`; `autoRounds` out of `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`
-   * fails `CardInvalid("auto-rounds")`.
+   * fails `CardInvalid("auto-rounds")`; a `watchdog` limit out of `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX`
+   * fails `CardInvalid("watchdog")`.
    */
   Rpc.make("SetBoardSettings", {
     payload: {
@@ -1050,6 +1072,7 @@ export const BoardRpcs = RpcGroup.make(
       agentRunDepth: Schema.optionalKey(Schema.Int),
       autoPipeline: Schema.optionalKey(Schema.Boolean),
       autoRounds: Schema.optionalKey(Schema.Int),
+      watchdog: Schema.optionalKey(WatchdogLimits),
     },
     success: BoardSettings,
     error: Schema.Union([CardInvalid, DbError]),

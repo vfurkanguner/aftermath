@@ -94,6 +94,8 @@ export interface StartServerOptions {
   readonly testSuiteTimeoutMs?: number | undefined;
   /** E2E only: every transient retry's wait (see `ServerConfig.testRetryDelayMs`). */
   readonly testRetryDelayMs?: number | undefined;
+  /** E2E only: the watchdog's idle limit (see `ServerConfig.testWatchdogIdleMs`). */
+  readonly testWatchdogIdleMs?: number | undefined;
   /** E2E only: "Run the pipeline automatically"'s default (see `ServerConfig.testPipelineDefault`). */
   readonly testPipelineDefault?: boolean | undefined;
   /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
@@ -423,6 +425,7 @@ export const startServer = (
         Layer.provideMerge(kanbanEngineLayer({
           suiteTimeoutMs: opts.testSuiteTimeoutMs,
           retryDelayMs: opts.testRetryDelayMs,
+          watchdogIdleMs: opts.testWatchdogIdleMs,
           dataDir: opts.dataDir,
           pipelineDefault: opts.testPipelineDefault,
         })),

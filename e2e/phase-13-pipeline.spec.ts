@@ -1842,6 +1842,68 @@ test("rate-limit-pauses-until-reset", async () => {
   });
 });
 
+// ------------------------------------------------------------ C1 §4: the watchdog stops hung turns
+
+/** Test-sized watchdog: idle after this (ticks at a quarter of it), retries after `RETRY_DELAY_MS`. */
+const WATCHDOG_IDLE_MS = 3_000;
+const WATCHDOG_ENV: Record<string, string> = {
+  ...RETRY_ENV(2_000),
+  AFTERMATH_TEST_WATCHDOG_IDLE_MS: String(WATCHDOG_IDLE_MS),
+};
+const WATCHDOG_ERROR = /^Watchdog: no progress for \d+ min; the turn was stopped\.$/;
+const STUCK_COPY = /^Stuck: no progress for \d+ min \(twice\)$/;
+
+// How it could fail: a hung turn runs forever (no tick, or the suite/turn never matched); the
+// watchdog's stop reads as the owner's Stop (`interrupted`, nothing retried); the retry is never
+// made or runs another kind; or a second hit in the chain retries again instead of giving up with
+// the stuck copy.
+test("watchdog-stops-hung-turn", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, WATCHDOG_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const title = "wdog-hang one";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The first turn hangs: stopped as idle, failed transient, retried as a `continue` (which this
+  // fixture set completes); its review hangs twice: retried once, then the card gives up.
+  await waitRuns(e, c.id, ["review:failed", "review:failed", "continue:completed", "first:failed"], PIPELINE_MS * 2);
+  const rows = runRows(e.dataDir, c.id);
+  const [review2, review1, cont, first] = rows;
+  expect(first).toMatchObject({ kind: "first", state: "failed", failureClass: "transient", retryCount: 0 });
+  expect(first!.error).toMatch(WATCHDOG_ERROR);
+  expect(cont).toMatchObject({ kind: "continue", state: "completed", retryCount: 1 });
+  expect(review1).toMatchObject({ kind: "review", state: "failed", failureClass: "transient", retryCount: 0 });
+  expect(review1!.error).toMatch(WATCHDOG_ERROR);
+  expect(review2).toMatchObject({ kind: "review", state: "failed", failureClass: "transient", retryCount: 1 });
+  // Nothing more starts after the give-up.
+  await sleep(WATCHDOG_IDLE_MS + 2_500);
+  expect(runRows(e.dataDir, c.id)).toHaveLength(4);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toMatch(STUCK_COPY);
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const drawer = await openPipelineDrawer(e, title);
+  await expect(drawer.getByTestId("drawer-last-error")).toHaveText(STUCK_COPY, { timeout: UI_MS });
+  await screenshot(e.page, "watchdog-stops-hung-turn", "stuck");
+  evidence("watchdog-stops-hung-turn", { cardId: c.id, runs: await runsOf(e, c.id), lastError: d.lastError });
+});
+
+// How it could fail: a long tool call (a Bash command that streams nothing) counts as idle and the
+// watchdog cuts a turn that is working.
+test("watchdog-spares-a-long-tool-call", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, WATCHDOG_ENV);
+  const c = await rpcCard(e.page, e.projectId, "wdog-longtool one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The tool runs 8 s with nothing streamed: well past the 3 s idle limit.
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).at(-1), { timeout: PIPELINE_MS, ...POLL })
+    .toBe("first:completed");
+  const first = runRows(e.dataDir, c.id).at(-1)!;
+  expect(first.error).toBeNull();
+  evidence("watchdog-spares-a-long-tool-call", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
 // ------------------------------------------------------------ C1 §6: no asks in card turns
 
 const CARD_QUESTION_DENY = "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.";

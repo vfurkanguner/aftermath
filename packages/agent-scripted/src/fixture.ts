@@ -71,6 +71,8 @@ const ToolStep = Schema.Struct({
    * Auto-mode approvals: a read with one goes through in Auto.
    */
   blockedPath: Schema.optionalKey(Schema.String),
+  /** C1 §4: the tool runs this long (its result comes `holdMs` after its call; nothing streams meanwhile). */
+  holdMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 const FailStep = Schema.Struct({
   type: Schema.Literal("fail"),
