@@ -469,7 +469,7 @@ export const rename = async (threadId: string, title: string): Promise<RenameRes
 
 const ACCOUNT_MOVE_REFUSED: Readonly<Record<string, string>> = {
   ThreadBusy: "Stop the running turn first, then switch the account.",
-  AccountInvalid: "This chat cannot move to that account (a card's chat keeps the card's account).",
+  AccountInvalid: "This chat cannot move to that account.",
   AccountNotFound: "That account is gone. Pick another one.",
 };
 
