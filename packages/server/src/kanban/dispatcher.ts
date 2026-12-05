@@ -8,6 +8,25 @@ import type { CardAttention } from "@aftermath/contracts";
  * re-checking it (`KanbanEngineShape.dispatch`). Spec: `docs/superpowers/specs/2026-12-05-c1-dispatcher-design.md`.
  */
 
+/** `CardRow.nonOwnerAuthor` for a non-owner whose account is not known (never expected): still a non-owner. */
+export const UNKNOWN_NON_OWNER = "remote";
+
+/** The `nonOwnerAuthor` a remote non-owner's write records: their account. */
+export const nonOwnerAuthorOf = (actor: { readonly accountId: string } | undefined): string =>
+  actor?.accountId ?? UNKNOWN_NON_OWNER;
+
+/**
+ * Who a dispatched run is started as (owner ruling "only me"): this Mac for a card only the owner
+ * wrote; the non-owner who last wrote its prompt otherwise (`remote-non-owner`: forced sandbox,
+ * asking, only they or the owner answer its asks), exactly as if they had moved it themselves.
+ */
+export const dispatchCaller = (
+  nonOwnerAuthor: string | null,
+): { readonly caller: "local" | "remote-non-owner"; readonly starterAccountId: string | undefined } =>
+  nonOwnerAuthor === null
+    ? { caller: "local", starterAccountId: undefined }
+    : { caller: "remote-non-owner", starterAccountId: nonOwnerAuthor === UNKNOWN_NON_OWNER ? undefined : nonOwnerAuthor };
+
 /** Why a Todo card is not being started. Mirrors `BoardCard.todoWaiting` in contracts. */
 export type TodoWaiting =
   | { readonly kind: "dependency"; readonly on: ReadonlyArray<{ readonly id: string; readonly title: string }> }

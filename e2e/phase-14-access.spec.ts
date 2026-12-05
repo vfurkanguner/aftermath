@@ -579,6 +579,43 @@ test("access-owner-remote", async () => {
   evidence(t, { calls: rows });
 });
 
+// C1 dispatcher (owner ruling "only me"): a Todo card whose prompt a person wrote is started by the
+// dispatcher as that person (sandboxed, asking), never as this Mac. Fails if the run starts as
+// "local": the owner's card runs in `auto`, so its Write would go through without asking.
+test("access-dispatcher-runs-non-owner-card-as-them", async () => {
+  const t = "access-dispatcher-runs-non-owner-card-as-them";
+  const r = await rig();
+  const c = await connect(r, r.c);
+  // The owner's card (mode `auto`), in Backlog: nothing starts it yet.
+  const card = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha, column: "backlog", title: "card-write task" });
+  expect(sqlite<{ a: string | null }>(r, "SELECT non_owner_author AS a FROM cards WHERE id = ?", card.id)).toEqual([{ a: null }]);
+  // C rewrites its description, then the owner moves it to Todo with auto-pull on.
+  ok(await c.call("UpdateCard", { cardId: card.id, description: "written by C" }), "C UpdateCard");
+  expect(sqlite<{ a: string | null }>(r, "SELECT non_owner_author AS a FROM cards WHERE id = ?", card.id)).toEqual([
+    { a: r.c.accountId },
+  ]);
+  // A card C makes is recorded as C's too.
+  const own = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "backlog", title: "echo from C" }), "C CreateCard");
+  expect(sqlite<{ a: string | null }>(r, "SELECT non_owner_author AS a FROM cards WHERE id = ?", own.id)).toEqual([
+    { a: r.c.accountId },
+  ]);
+  await localValue(r.a.page, "SetBoardAutoPull", { projectId: r.alpha, autoPull: true });
+  await rpcMove(r.a.page, card.id, "todo", 0);
+  // Dispatched as C: forced to ask, so the Write waits for an approval instead of going through.
+  await expect
+    .poll(
+      async () => {
+        const d = await localValue<{ card: { column: string; badge: string | null } }>(r.a.page, "GetCard", { cardId: card.id });
+        return `${d.card.column}:${d.card.badge}`;
+      },
+      { timeout: UI_MS * 6, intervals: [250] },
+    )
+    .toBe("in_progress:needs-approval");
+  const detail = await localValue<{ activity: { text: string }[] }>(r.a.page, "GetCard", { cardId: card.id });
+  expect(detail.activity.map((a) => a.text)).toContain("Started by the dispatcher");
+  evidence(t, { cardId: card.id, nonOwnerAuthor: "c", badge: "needs-approval" });
+});
+
 test("access-add-project-host-picker", async () => {
   const t = "access-add-project-host-picker";
   const r = await rig();

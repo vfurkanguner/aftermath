@@ -22,6 +22,7 @@ import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn } from "./dependencies.js";
+import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun } from "./pipeline.js";
 
 /*
@@ -279,6 +280,12 @@ export const agentToolsLayer = Layer.effectDiscard(
           }),
         );
 
+    /** C1: a remote non-owner's turn writing a card's prompt records them (`CardRow.nonOwnerAuthor`). */
+    const nonOwnerAuthorFor = (turn: TurnState): { readonly nonOwnerAuthor?: string } =>
+      turn.caller === "remote-non-owner"
+        ? { nonOwnerAuthor: nonOwnerAuthorOf(turn.starterAccountId === undefined ? undefined : { accountId: turn.starterAccountId }) }
+        : {};
+
     const listCards = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
         const caller = yield* callerOf(turn.threadId);
@@ -333,8 +340,17 @@ export const agentToolsLayer = Layer.effectDiscard(
             createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
             // Written with the card, under its lock: the dispatcher never sees it in Todo without them.
             dependsOn,
-            // Staged in Todo for this tool's own move: the dispatcher must not take it first.
-            holdFromDispatch: runsOn,
+            // Staged in Todo for this tool's own move: the dispatcher must not take it first. The id
+            // is known the moment the hold is (inside create's lock), so `ensuring` always releases it.
+            ...(runsOn
+              ? {
+                  holdFromDispatch: (id: string) => {
+                    held = id;
+                  },
+                }
+              : {}),
+            // A non-owner's turn: the dispatcher starts this card as them, never as this Mac.
+            ...nonOwnerAuthorFor(turn),
           })
           .pipe(
             Effect.map((card) => ({ card }) as const),
@@ -350,7 +366,6 @@ export const agentToolsLayer = Layer.effectDiscard(
             }),
           );
         if ("refused" in made) return refused(made.refused);
-        if (runsOn) held = made.card.id;
         // From here the card exists: nothing below may report "nothing was changed".
         const row: ToolCard = yield* afterChange(
           name,
@@ -465,6 +480,7 @@ export const agentToolsLayer = Layer.effectDiscard(
                 cardId: target.id,
                 ...(title === undefined ? {} : { title }),
                 ...(body === undefined ? {} : { description: body }),
+                ...nonOwnerAuthorFor(turn),
               })
               .pipe(
                 Effect.map(() => ({ done: true }) as const),

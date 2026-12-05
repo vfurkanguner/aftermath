@@ -113,7 +113,7 @@ import {
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
 import * as Usage from "../db/usage.js";
-import { type AccountBlock, type DispatchProject, pickNext, type TodoWaiting } from "./dispatcher.js";
+import { type AccountBlock, type DispatchProject, dispatchCaller, pickNext, type TodoWaiting } from "./dispatcher.js";
 import { makeReachability } from "./reachable.js";
 import {
   agentMoveGateRefusal,
@@ -2070,20 +2070,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (!(yield* autoPullOf(projectId))) return false;
           const bottom = (yield* Cards.neighbours(projectId, "in_progress").pipe(withDb)).length;
           yield* placeCard(card, "in_progress", bottom).pipe(withDb);
+          // Owner ruling "only me": a card a non-owner wrote runs as them, never as this Mac.
+          const starter = dispatchCaller(card.nonOwnerAuthor);
           const run = yield* insertLive(card, card.threadId === null ? "first" : "continue", "queued", {
-            caller: "local",
+            caller: starter.caller,
+            starterAccountId: starter.starterAccountId,
             reserved: false,
             fromColumn: card.column,
             fromRank: card.rank,
             startsAtMs: null,
             inherited: { depth },
           });
-          const admitted = slotFree(run) && threadIdle(run.threadId);
+          // `insertLive` published the run as queued: a promotion may have claimed it meanwhile
+          // (it is then `starting` and started); only a run still queued is admitted here.
+          const admitted = run.phase === "queued" && slotFree(run) && threadIdle(run.threadId);
           if (admitted) {
             run.phase = "starting";
             yield* logRun(run.id, "starting");
             yield* forkStart(run);
-          } else {
+          } else if (run.phase === "queued") {
             yield* logRun(run.id, "queued");
           }
           yield* CardActivity.add(card.id, CardActivity.DISPATCHER_STARTED_LINE).pipe(withDb);

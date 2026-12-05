@@ -133,11 +133,13 @@ test("dispatcher-starts-in-dependency-order", async () => {
 test("dispatcher-rapid-triggers-start-once", async () => {
   test.setTimeout(DISPATCH_MS * 4);
   const e = await setupP13(tr);
-  await setBoardSettings(e.page, { maxRunning: 1 });
+  // Two slots and three ready cards: one pass makes several picks, each re-checked under the lock.
+  await setBoardSettings(e.page, { maxRunning: 2 });
   const c = await rpcCard(e.page, e.projectId, "hang C");
-  const a = await rpcCard(e.page, e.projectId, "hang A"); // the top of Todo: picked first
+  const b = await rpcCard(e.page, e.projectId, "hang B");
+  const a = await rpcCard(e.page, e.projectId, "hang A"); // the top of Todo: picked first, then B
 
-  // Many triggers at once: the switch (twice), a dependency edit, and a card entering Todo.
+  // Many triggers at once: the switch (three times), a dependency edit, and a card entering Todo.
   const extra = await rpcCard(e.page, e.projectId, "hang Z", { column: "backlog" });
   await Promise.all([
     setAutoPull(e.page, e.projectId, true),
@@ -146,15 +148,18 @@ test("dispatcher-rapid-triggers-start-once", async () => {
     rpcMove(e.page, extra.id, "todo", 5),
     setAutoPull(e.page, e.projectId, true),
   ]);
-  await expect.poll(async () => (await runsOf(e, a.id))[0] ?? null, { timeout: DISPATCH_MS, ...POLL }).toBe("first:running");
-  // Several dispatch passes later, still exactly one run, and never more than `maxRunning`.
+  for (const id of [a.id, b.id]) {
+    await expect.poll(async () => (await runsOf(e, id))[0] ?? null, { timeout: DISPATCH_MS, ...POLL }).toBe("first:running");
+  }
+  // Several dispatch passes later, still exactly one run each, and never more than `maxRunning`.
   await sleep(START_UNDO_MS);
   expect(await runsOf(e, a.id)).toEqual(["first:running"]);
+  expect(await runsOf(e, b.id)).toEqual(["first:running"]);
   expect(await runsOf(e, c.id)).toEqual([]);
   expect(await runsOf(e, extra.id)).toEqual([]);
   const board = await boardSnapshot(e.page, e.projectId);
-  expect(board.runningAll).toBe(1);
-  expect(board.cards.filter((x) => x.column === "in_progress").map((x) => x.title)).toEqual(["hang A"]);
+  expect(board.runningAll).toBe(2);
+  expect(board.cards.filter((x) => x.column === "in_progress").map((x) => x.title)).toEqual(["hang A", "hang B"]);
   // Ready but no slot: no waiting reason.
   expect((await cardOf(e, c.id)).todoWaiting).toBeNull();
 
@@ -165,7 +170,7 @@ test("dispatcher-rapid-triggers-start-once", async () => {
   expect((await cardOf(e, c.id)).column).toBe("todo");
   expect((await cardOf(e, c.id)).todoWaiting).toEqual({ kind: "auto-pull-off" });
   expect(await runsOf(e, c.id)).toEqual([]);
-  expect((await boardSnapshot(e.page, e.projectId)).runningAll).toBe(0);
+  expect((await boardSnapshot(e.page, e.projectId)).runningAll).toBe(1);
 
-  evidence("dispatcher-rapid-triggers-start-once", { a: a.id, runsOfA: 1, runningAll: 1, offStartsNothing: true });
+  evidence("dispatcher-rapid-triggers-start-once", { a: a.id, b: b.id, runsEach: 1, runningAll: 2, offStartsNothing: true });
 });

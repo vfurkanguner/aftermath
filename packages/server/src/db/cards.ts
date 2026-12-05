@@ -48,6 +48,11 @@ export const CardRow = Schema.Struct({
    * order they were given (`kanban/dependencies.ts` checks them). A deleted card leaves every list.
    */
   dependsOn: Schema.fromJsonString(Schema.Array(Schema.String)),
+  /**
+   * C1 dispatcher (0029): the remote account of the last non-owner who wrote this card's prompt;
+   * null when only the owner did. The dispatcher starts such a card as that non-owner.
+   */
+  nonOwnerAuthor: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -75,7 +80,8 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode, account_id AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_by_run_id AS createdByRunId, created_by_thread_id AS createdByThreadId, created_by_agent AS createdByAgent,
-  auto_rounds AS autoRounds, COALESCE(depends_on, '[]') AS dependsOn, created_at AS createdAt, updated_at AS updatedAt`;
+  auto_rounds AS autoRounds, COALESCE(depends_on, '[]') AS dependsOn, non_owner_author AS nonOwnerAuthor,
+  created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -312,6 +318,9 @@ export const setAutoRounds = (id: string, n: number) =>
  * Sets the cards this card depends on (`dependsOn`; the caller has checked them with
  * `checkDependsOn` under the project lock). An empty list clears it.
  */
+export const setNonOwnerAuthor = (cardId: string, accountId: string) =>
+  write((sql) => sql`UPDATE cards SET non_owner_author = ${accountId} WHERE id = ${cardId}`);
+
 export const setDependsOn = (cardId: string, ids: ReadonlyArray<string>) =>
   write(
     (sql, now) =>

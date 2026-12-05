@@ -694,6 +694,19 @@ const cardAttentionGates = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0029 (C1 dispatcher, owner ruling "only me"): `cards.non_owner_author`, the remote account of the
+ * last non-owner who wrote the card's prompt (created it, edited its title or description, added an
+ * image, or did so through a board tool in their turn). NULL: only the owner (or the owner's
+ * agents) wrote it. The dispatcher starts such a card as that non-owner (`remote-non-owner`: forced
+ * sandbox, asking), never as this Mac. Sticky: an owner edit leaves it. Idempotent.
+ */
+const cardNonOwnerAuthorMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "non_owner_author")) yield* sql`ALTER TABLE cards ADD COLUMN non_owner_author TEXT`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -723,4 +736,5 @@ export const migrations = {
   "0026_card_run_approval": cardRunApprovalMigration,
   "0027_card_dependencies": cardDependenciesMigration,
   "0028_card_attention_gates": cardAttentionGates,
+  "0029_card_non_owner_author": cardNonOwnerAuthorMigration,
 };

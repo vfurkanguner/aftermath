@@ -10,6 +10,7 @@ import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { callerOf, KanbanEngine } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
+import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
@@ -67,7 +68,14 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       // default would be `auto`); its thread, made when a run starts, carries the card's mode.
       CreateCard: (payload) =>
         Effect.all([currentActor, isRemoteNonOwner]).pipe(
-          Effect.flatMap(([actor, nonOwner]) => board.create({ ...payload, ...(nonOwner ? { permissionMode: "ask" as const } : {}), actor })),
+          Effect.flatMap(([actor, nonOwner]) =>
+            board.create({
+              ...payload,
+              // C1: a non-owner's card is started by the dispatcher as them, never as this Mac.
+              ...(nonOwner ? { permissionMode: "ask" as const, nonOwnerAuthor: nonOwnerAuthorOf(actor) } : {}),
+              actor,
+            }),
+          ),
           dbBoundary("CreateCard"),
         ),
       GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),
@@ -80,7 +88,11 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             (nonOwner && payload.permissionMode !== undefined && payload.permissionMode !== "ask"
               ? Effect.fail(new OwnerOnlySetting({ cardId: payload.cardId }))
               : Effect.void
-            ).pipe(Effect.andThen(board.update({ ...payload, actor }))),
+            ).pipe(
+              Effect.andThen(
+                board.update({ ...payload, actor, ...(nonOwner ? { nonOwnerAuthor: nonOwnerAuthorOf(actor) } : {}) }),
+              ),
+            ),
           ),
           dbBoundary("UpdateCard"),
         ),
@@ -129,8 +141,10 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("StopCard"),
         ),
       AddCardImage: ({ cardId, attachmentId }) =>
-        currentActor.pipe(
-          Effect.flatMap((actor) => board.addImage(cardId, attachmentId, actor)),
+        Effect.all([currentActor, isRemoteNonOwner]).pipe(
+          Effect.flatMap(([actor, nonOwner]) =>
+            board.addImage(cardId, attachmentId, actor, nonOwner ? nonOwnerAuthorOf(actor) : undefined),
+          ),
           dbBoundary("AddCardImage"),
         ),
       RemoveCardImage: ({ cardId, attachmentId }) =>

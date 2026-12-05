@@ -155,9 +155,15 @@ export interface BoardServiceShape {
     readonly dependsOn?: ReadonlyArray<string> | undefined;
     /**
      * C1: an agent's create staged in Todo that it moves on itself: held from the dispatcher
-     * (`KanbanEngineShape.holdFromDispatch`) from inside this lock; the caller releases it.
+     * (`KanbanEngineShape.holdFromDispatch`) from inside this lock, then this is called with the
+     * card id (synchronously, still inside it) so the caller always knows what to release.
      */
-    readonly holdFromDispatch?: boolean | undefined;
+    readonly holdFromDispatch?: ((cardId: string) => void) | undefined;
+    /**
+     * C1 (owner ruling "only me"): the remote account of a non-owner writing this card's prompt;
+     * recorded under the same lock (`CardRow.nonOwnerAuthor`), so the dispatcher starts it as them.
+     */
+    readonly nonOwnerAuthor?: string | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   readonly update: (p: {
     readonly cardId: string;
@@ -172,6 +178,11 @@ export interface BoardServiceShape {
     readonly actor?: Actor | undefined;
     /** C1 dispatcher: replaces the card's dependencies (`checkDependsOn`; `[]` clears), checked before anything is written. */
     readonly dependsOn?: ReadonlyArray<string> | undefined;
+    /**
+     * C1 (owner ruling "only me"): the remote account of a non-owner writing this card's prompt;
+     * recorded under the same lock (`CardRow.nonOwnerAuthor`), so the dispatcher starts it as them.
+     */
+    readonly nonOwnerAuthor?: string | undefined;
   }) => Effect.Effect<
     CardDetail,
     CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid
@@ -195,6 +206,8 @@ export interface BoardServiceShape {
     cardId: string,
     attachmentId: string,
     actor?: Actor,
+    /** C1: a remote non-owner's image (it goes into the prompt): see `create`'s `nonOwnerAuthor`. */
+    nonOwnerAuthor?: string,
   ) => Effect.Effect<CardDetail, CardNotFound | CardInvalid | AttachmentRejected>;
   /** `actor`: a remote account's: an "Image removed by {name} (remote)" line. */
   readonly removeImage: (
@@ -705,7 +718,11 @@ export const boardServiceLayer = (
           }).pipe(withDb, Effect.orDie);
           if (needsRebalance(rank)) yield* placeCard(card, column, 0).pipe(withDb);
           if (dependsOn.length > 0) yield* Cards.setDependsOn(card.id, dependsOn).pipe(withDb);
-          if (p.holdFromDispatch === true) engine.holdFromDispatch(card.id);
+          if (p.holdFromDispatch !== undefined) {
+            engine.holdFromDispatch(card.id);
+            p.holdFromDispatch(card.id);
+          }
+          if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(card.id, p.nonOwnerAuthor).pipe(withDb);
           if (p.actor !== undefined) {
             yield* CardActivity.addAfter(card.id, actorActivityLine(CardActivity.createdLine(column), p.actor), p.actor).pipe(withDb);
           }
@@ -714,7 +731,7 @@ export const boardServiceLayer = (
       ).pipe(
         Effect.tap(() => engine.changed(p.projectId)),
         // C1: a card entering Todo may start by itself.
-        Effect.tap(() => (p.column === "todo" && p.holdFromDispatch !== true ? engine.requestDispatch() : Effect.void)),
+        Effect.tap(() => (p.column === "todo" && p.holdFromDispatch === undefined ? engine.requestDispatch() : Effect.void)),
         Effect.flatMap((id) => cardView(id).pipe(Effect.orDie)),
       );
 
@@ -753,6 +770,9 @@ export const boardServiceLayer = (
               const refusal = checkDependsOn({ cardId: card.id, ids: p.dependsOn, cards });
               if (refusal !== null) return yield* Effect.fail(new DependencyInvalid({ message: refusal }));
               yield* Cards.setDependsOn(card.id, p.dependsOn).pipe(withDb);
+            }
+            if (p.nonOwnerAuthor !== undefined && (p.title !== undefined || p.description !== undefined)) {
+              yield* Cards.setNonOwnerAuthor(card.id, p.nonOwnerAuthor).pipe(withDb);
             }
             yield* Cards.update(card.id, {
               ...(title === undefined ? {} : { title }),
@@ -836,7 +856,7 @@ export const boardServiceLayer = (
         yield* engine.requestDispatch();
       });
 
-    const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor) =>
+    const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor, nonOwnerAuthor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         yield* engine.withProject(
@@ -849,6 +869,7 @@ export const boardServiceLayer = (
               return yield* Effect.fail(new CardInvalid({ reason: "too-many-images" }));
             }
             if (yield* Cards.addImage(cardId, attachmentId).pipe(withDb)) {
+              if (nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(cardId, nonOwnerAuthor).pipe(withDb);
               if (actor !== undefined) {
                 yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.IMAGE_ADDED_LINE, actor), actor).pipe(withDb);
               }

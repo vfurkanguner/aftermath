@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { type DispatchInput, pickNext } from "./dispatcher.js";
+import { type DispatchInput, dispatchCaller, nonOwnerAuthorOf, pickNext, UNKNOWN_NON_OWNER } from "./dispatcher.js";
 
 type Todo = DispatchInput["projects"][number]["todo"][number];
 type Project = DispatchInput["projects"][number];
@@ -260,5 +260,19 @@ describe("pickNext", () => {
     expect(second.start).toEqual(first.start);
     expect([...second.waiting]).toEqual([...first.waiting]);
     expect(JSON.stringify(projects)).toBe(snapshot);
+  });
+});
+
+describe("dispatchCaller (owner ruling: a non-owner's prompt never runs as this Mac)", () => {
+  test("a card only the owner wrote runs as this Mac", () => {
+    expect(dispatchCaller(null)).toEqual({ caller: "local", starterAccountId: undefined });
+  });
+  test("a card a non-owner wrote runs as them", () => {
+    expect(dispatchCaller("acc-c")).toEqual({ caller: "remote-non-owner", starterAccountId: "acc-c" });
+  });
+  test("an unknown non-owner is still a non-owner", () => {
+    expect(nonOwnerAuthorOf(undefined)).toBe(UNKNOWN_NON_OWNER);
+    expect(dispatchCaller(UNKNOWN_NON_OWNER)).toEqual({ caller: "remote-non-owner", starterAccountId: undefined });
+    expect(nonOwnerAuthorOf({ accountId: "acc-c" })).toBe("acc-c");
   });
 });
