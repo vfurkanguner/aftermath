@@ -55,6 +55,7 @@ import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
+import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Queued from "../db/queued-messages.js";
 import * as Settings from "../db/settings.js";
@@ -1364,6 +1365,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             if (turn.unprompted) background.afterUnprompted(threadId, agentSpoke, registry.get(thread.agent));
             return publishEnd.pipe(
               Effect.andThen(release),
+              // A card's chat whose card moved to another account during the turn (its root chat
+              // moved, or the card chat's picker) follows it now the turn is over, before anything
+              // else may start on it.
+              Effect.andThen(
+                followCardAccount(threadId).pipe(
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`turn ${turnId} card chat not moved to its card's account`),
+                  ),
+                ),
+              ),
               // The owner's queue goes before the engine hears the thread is free: a message the
               // owner queued behind this turn is the next thing they asked for (a card run that
               // then finds the thread busy waits for the next `thread-idle`).
@@ -1404,6 +1415,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       unprompted = false,
     ) =>
       Effect.gen(function* () {
+        // A card's chat runs on its card's account, whoever sends (a board run, or the owner
+        // typing in the card chat). An unprompted turn is the agent's own work on the open
+        // session, which a move would end: it never moves the chat. A card account that cannot be
+        // used leaves the chat where it is (a board run already refused it at its start).
+        if (!unprompted) {
+          yield* followCardAccount(threadId).pipe(
+            Effect.catchTags({
+              AccountNotFound: () => log(`card chat ${threadId} not moved: its card's account is gone`),
+              AccountInvalid: () => log(`card chat ${threadId} not moved: its card's account cannot be used`),
+            }),
+          );
+        }
         const thread = yield* getThread(threadId);
         const project = yield* Projects.get(thread.projectId).pipe(withDb);
         if (Option.isNone(project)) {
@@ -1690,11 +1713,27 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* Threads.setAccount(threadId, next).pipe(withDb);
         }).pipe(Effect.ensuring(releaseHold(threadId)));
         yield* hub.workspaceChanged;
+        // The hold is gone: a card run that found the thread busy meanwhile may start now.
+        yield* publishActivity({ type: "thread-idle", threadId });
         return yield* threadView(threadId);
       });
     const setAccount: ChatServiceShape["setAccount"] = (threadId, accountId) => moveAccount(threadId, accountId, false);
     const moveCardThreadAccount: ChatServiceShape["moveCardThreadAccount"] = (threadId, accountId) =>
       moveAccount(threadId, accountId, true);
+    /**
+     * A card's chat runs on its card's account (the card is the source of truth: a root chat's
+     * move, or the card chat's own picker, sets it). A chat on another account moves there first
+     * (its transcript copied, as for any move). Nothing for any other thread.
+     */
+    const followCardAccount = (threadId: string) =>
+      Effect.gen(function* () {
+        const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
+        if (Option.isNone(card)) return;
+        const thread = yield* getThread(threadId);
+        if (thread.accountId === card.value.accountId) return;
+        yield* moveAccount(threadId, card.value.accountId, true);
+        yield* log(`card chat ${threadId} moved to its card's account`);
+      });
 
     const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
       Effect.gen(function* () {

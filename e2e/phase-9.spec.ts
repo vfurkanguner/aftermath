@@ -497,6 +497,110 @@ test("accounts-switch-follows-cards", async () => {
   evidence(t, { rootMoved: true, rootCardFollowed: true, otherChatCardKept: true, ownerCardKept: true });
 });
 
+/*
+ * Owner report 2026-12-06: a root chat's move moved its cards but not the cards' chats, so their
+ * runs kept failing on the old account's limit, and the card chat's own picker did not stick.
+ * Now every chat of the card follows at once, a chat still on another account moves to its card's
+ * before its next turn (a board run, or the owner typing in it), and the card chat's picker moves
+ * the card with all its chats. `Continue.json` echoes the options of a card's continue run.
+ */
+test("accounts-switch-moves-card-chats", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "accounts-switch-moves-card-chats";
+  const RUN_MS = 30_000;
+  const { page, dataDir, projectId } = await setup();
+  const b = await createAccount(page, "B", { shareSetup: false });
+  const c = await createAccount(page, "C", { shareSetup: false });
+  // A completed run parks its card in Review, with no review run of its own.
+  expect((await rawRpc(page, "SetBoardSettings", { autoPipeline: false })).ok).toBe(true);
+  const root = await createThread(page, projectId, "Root chat", { accountId: b.id });
+  const created = await rawRpc(page, "CreateCard", { projectId, column: "backlog", title: "echo-options follow", accountId: b.id });
+  expect(created.ok).toBe(true);
+  const cardId = (created.value as { id: string }).id;
+  dbRun(dataDir, "UPDATE cards SET created_by_thread_id = ?, created_by_agent = 'claude' WHERE id = ?", root.id, cardId);
+  const card = () =>
+    dbAll<{ accountId: string; threadId: string | null; column: string }>(
+      dataDir,
+      "SELECT account_id AS accountId, thread_id AS threadId, column_id AS \"column\" FROM cards WHERE id = ?",
+      cardId,
+    )[0]!;
+  const liveRuns = () =>
+    dbAll<{ n: number }>(dataDir, "SELECT COUNT(*) AS n FROM card_runs WHERE card_id = ? AND state IN ('pending','queued','running')", cardId)[0]!.n;
+  /** Moves the card into In progress and waits out its run (the undo window, then the turn). */
+  const runCard = async (): Promise<string | undefined> => {
+    const before = dbAll<{ n: number }>(dataDir, "SELECT COUNT(*) AS n FROM card_runs WHERE card_id = ?", cardId)[0]!.n;
+    expect((await rawRpc(page, "MoveCard", { cardId, toColumn: "in_progress", toIndex: 0 })).ok).toBe(true);
+    await expect
+      .poll(() => dbAll<{ n: number }>(dataDir, "SELECT COUNT(*) AS n FROM card_runs WHERE card_id = ?", cardId)[0]!.n, { timeout: UI_MS })
+      .toBe(before + 1);
+    await expect.poll(liveRuns, { timeout: RUN_MS }).toBe(0);
+    const [run] = dbAll<{ state: string; turnId: string | null }>(
+      dataDir,
+      "SELECT state, turn_id AS turnId FROM card_runs WHERE card_id = ? ORDER BY seq DESC LIMIT 1",
+      cardId,
+    );
+    expect(run!.state).toBe("completed");
+    return run!.turnId ?? undefined;
+  };
+
+  // The first run makes the card's chat on B.
+  const firstTurn = await runCard();
+  const cardThread = card().threadId!;
+  expect(cardThread).not.toBeNull();
+  expect(echoedOptions(dataDir, cardThread, firstTurn).configDir).toBe(b.configDir);
+  expect(threadRow(dataDir, cardThread).accountId).toBe(b.id);
+  // A review run's own chat on B, as a review run records it.
+  const review = await createThread(page, projectId, "Review chat", { accountId: b.id });
+  dbRun(
+    dataDir,
+    `INSERT INTO card_runs (id, card_id, seq, kind, state, title_snapshot, description_snapshot, content_rev, requested_at, thread_id)
+     SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, 'review', 'completed', 'echo-options follow', '', 0, ?, ? FROM card_runs WHERE card_id = ?`,
+    "e2e-review-run",
+    cardId,
+    new Date().toISOString(),
+    review.id,
+    cardId,
+  );
+
+  // The root chat moves to C: the card and every chat of it follow at once.
+  expect((await rawRpc(page, "SetThreadAccount", { threadId: root.id, accountId: c.id })).ok).toBe(true);
+  expect(card().accountId).toBe(c.id);
+  await expect.poll(() => threadRow(dataDir, cardThread).accountId, { timeout: UI_MS }).toBe(c.id);
+  await expect.poll(() => threadRow(dataDir, review.id).accountId, { timeout: UI_MS }).toBe(c.id);
+  await shot(page, t, "root-moved");
+
+  // A chat left behind on the old account (as before this fix) moves before the card's next run,
+  // which runs on C.
+  dbRun(dataDir, "UPDATE threads SET account_id = ? WHERE id = ?", b.id, cardThread);
+  const secondTurn = await runCard();
+  expect(echoedOptions(dataDir, cardThread, secondTurn).configDir).toBe(c.configDir);
+  expect(threadRow(dataDir, cardThread).accountId).toBe(c.id);
+
+  // The owner typing in the card chat: the same, on the card's account.
+  dbRun(dataDir, "UPDATE threads SET account_id = ? WHERE id = ?", b.id, cardThread);
+  expect((await echoTurn(page, dataDir, cardThread)).configDir).toBe(c.configDir);
+  expect(threadRow(dataDir, cardThread).accountId).toBe(c.id);
+  await expect.poll(liveRuns, { timeout: RUN_MS }).toBe(0);
+
+  // The card chat's own picker (here the review chat's): it sticks, and the card and its other
+  // chats move with it.
+  expect((await rawRpc(page, "SetThreadAccount", { threadId: review.id, accountId: b.id })).ok).toBe(true);
+  expect(threadRow(dataDir, review.id).accountId).toBe(b.id);
+  expect(card().accountId).toBe(b.id);
+  await expect.poll(() => threadRow(dataDir, cardThread).accountId, { timeout: UI_MS }).toBe(b.id);
+  // The root chat keeps its own account.
+  expect(threadRow(dataDir, root.id).accountId).toBe(c.id);
+  evidence(t, {
+    firstRunOn: "B",
+    rootMovedTo: "C",
+    cardChatFollowed: true,
+    reviewChatFollowed: true,
+    nextRunOn: "C",
+    ownerTurnOn: "C",
+    cardChatPickerMovedCard: true,
+  });
+});
+
 /* Settings shows who an account is logged in as, from `auth status --json` (stand-in: `.fake-identity`). */
 test("accounts-identity", async () => {
   test.setTimeout(TEST_MS);

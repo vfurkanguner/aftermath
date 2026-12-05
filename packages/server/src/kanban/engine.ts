@@ -1931,12 +1931,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return;
         }
         // The card's account follows its root chat's (`Cards.followRootAccount`): the run takes the
-        // card's account as it is now, and a chat it reuses moves there first.
+        // card's account as it is now, and a chat it reuses moves there first. A chat busy right
+        // now (a turn ending, another move) is left to the send: it moves the chat to its card's
+        // account itself, or finds it busy and queues the run.
         run.accountId = card.value.accountId;
         const onCardAccount = (threadId: string) =>
           chat.moveCardThreadAccount(threadId, card.value.accountId).pipe(
             Effect.asVoid,
-            Effect.catch(() => Effect.fail(ACCOUNT_UNAVAILABLE)),
+            Effect.catch((e) => (e._tag === "ThreadBusy" ? Effect.void : Effect.fail(ACCOUNT_UNAVAILABLE))),
           );
         if (run.kind === "test") {
           // Ruling K-R5: never a test on a tree being removed. Checked under the project lock,
