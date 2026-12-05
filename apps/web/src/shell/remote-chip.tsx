@@ -2,12 +2,15 @@ import { ACCOUNTS_COPY, pairingCopy, type RemoteConnected } from "@aftermath/con
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { onConnected } from "@/data/connection";
-import { openSettings } from "@/dock/dock-store";
+import { openSettingsTab } from "@/settings/settings-store";
+
+/** The accounts list sits in Settings › Remote access. */
+const openRemoteSettings = (): void => openSettingsTab("remote");
 
 /**
  * The host's title-bar chip (remote-access spec, "Host chrome"): `{n} connected: {names}` ("2
  * connected: you, Ayşe"), n counting devices and each account named once, the owner's own Macs as
- * "you". It opens Settings, where the accounts list is. Only this Mac's own window shows it: a remote
+ * "you". It opens Settings on Remote access, where the accounts list is. Only this Mac's own window shows it: a remote
  * window's `WatchRemoteHost` is refused (host-only), and nothing renders.
  */
 export function RemoteChip() {
@@ -31,7 +34,7 @@ export function RemoteChip() {
     <button
       type="button"
       data-testid="remote-chip"
-      onClick={openSettings}
+      onClick={openRemoteSettings}
       className="no-drag rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-text-muted outline-none hover:text-text focus-visible:ring-[3px] focus-visible:ring-ring/50"
     >
       {pairingCopy(ACCOUNTS_COPY.chip, { n: String(connected.length), names: names.join(", ") })}
