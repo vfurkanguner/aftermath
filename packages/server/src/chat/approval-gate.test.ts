@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEVICE_INSTALL_TOOL, PLAN_TOOL, type PermissionMode, QUESTION_TOOL } from "@aftermath/contracts";
+import { DEVICE_INSTALL_TOOL, PLAN_TOOL, type PermissionMode, PROGRESS_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { planAutoApprovedLine } from "../db/card-activity.js";
 import { physicalPath } from "../fs/physical-path.js";
@@ -630,6 +630,22 @@ describe("decide: no asks in card turns (C1 §6)", () => {
       allowAlways: true,
     });
     expect(decide(input("Write", { file_path: join(wt(), "x.ts") }, { cardTurn: true, forceAsk: true }))).toEqual(ownerAsk);
+  });
+
+  test("C1 §7: a card turn's progress note is never asked, in any mode or for a non-owner card", () => {
+    for (const mode of ["auto", "ask", "plan"] as const) {
+      for (const forceAsk of [false, true]) {
+        expect(decide(input(PROGRESS_TOOL, { text: "next: tests" }, { cardTurn: true, mode, forceAsk })), `${mode} ${forceAsk}`).toEqual({
+          kind: "allow",
+        });
+      }
+    }
+    // Off a card turn it is an ordinary write tool (no turn but a card's gets it anyway).
+    expect(decide(input(PROGRESS_TOOL, { text: "x" }, { cardTurn: false, mode: "ask" }))).toEqual({
+      kind: "ask",
+      reason: "ask-mode",
+      allowAlways: true,
+    });
   });
 
   test("the activity line folds whitespace and cuts a long plan", () => {

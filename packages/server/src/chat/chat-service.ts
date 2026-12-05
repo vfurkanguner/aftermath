@@ -363,6 +363,8 @@ export type TurnToolsProvider = (turn: {
   readonly caller: TurnCaller;
   /** Remote final wave M1: the remote account that started the turn (undefined: this Mac). */
   readonly starterAccountId: string | undefined;
+  /** C1 §7: the thread is a card's (its implement thread, or a review or test run's: `Threads.isCardThread`). */
+  readonly cardTurn: boolean;
 }) => ReadonlyArray<TurnToolServer>;
 
 /** Kanban agent pipeline: what a turn adds to its agent's options (see `addTurnPrompt`). */
@@ -1162,6 +1164,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               sandboxed: sandboxOn,
               caller: turn.caller,
               starterAccountId: turn.accountId,
+              cardTurn,
             });
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
