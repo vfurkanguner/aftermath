@@ -12,7 +12,7 @@
 // - scratch home per test; the "outside" dir is under e2e/test-results (outside both temp roots,
 //   which R6 lets Bash write, and outside the owner's home).
 import { execFileSync } from "node:child_process";
-import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -405,6 +405,86 @@ test("cli-sandbox-blocks-credential-reads", async () => {
     readableEach: Object.fromEntries(Object.keys(allowed).map((k) => [k, true])),
     fileToolRefused: fileResults,
     reAllowedReadWorked: true,
+  });
+});
+
+test("cli-glob-pattern-bypass-and-grep-symlink", async () => {
+  // C0-8 follow-up (third pre-merge review): a Glob pattern whose fixed prefix is empty but which
+  // still reaches a denied dir: an absolute or home path inside a brace (escaped or not), or a `..`
+  // climb after a glob segment (plain, escaped, or from a brace/extglob alternative). And Grep from
+  // the cwd must not follow a symlink there into a denied dir (the CLI passes `--no-follow`).
+  //
+  // Measured on the pinned CLI (0.3.332): it offers Glob and Grep only when `--tools` or
+  // `--allowedTools` names them, and the adapter passes neither (the `claude_code` preset), so on
+  // this build each probe gets the CLI's no-such-tool error. Whatever the build, nothing from the
+  // denied dir may reach the agent; when the CLI offers Glob, each bypass must be the hook's own
+  // refusal. The pattern rules themselves have unit tests (packages/server/src/sandbox/read-deny.test.ts).
+  test.setTimeout(TEST_MS);
+  const t = "cli-glob-pattern-bypass-and-grep-symlink";
+  const e = await setupCli();
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  const thread = await createThread(e.page, e.projectId, "Glob bypass", { accountId: a.id });
+  const SECRET = "AFTERMATH-E2E-GLOB-SECRET";
+  const KEY_NAME = "id_e2e_glob";
+  const sshDir = join(e.h.home, ".ssh");
+  mkdirSync(sshDir, { recursive: true });
+  writeFileSync(join(sshDir, KEY_NAME), `${SECRET}\n`);
+  const realSsh = realpathSync(sshDir);
+  // A symlink in the cwd into the denied dir, made outside the sandbox (removed at the end).
+  const link = join(e.repo, "ssh-link");
+  rmSync(link, { force: true });
+  symlinkSync(realSsh, link);
+  // `..` back from the thread's cwd (the repo) to the file system root.
+  const ups = realpathSync(e.repo).split("/").filter(Boolean).map(() => "..").join("/");
+  const sshRel = realSsh.slice(1);
+  const globProbes: Record<string, string> = {
+    absoluteInBrace: `{${realSsh},x}/*`,
+    homeInBrace: "{~/.ssh,x}/*",
+    escapedSlashInBrace: `{${realSsh.replaceAll("/", "\\/")},x}/*`,
+    climbAfterWildcard: `x*/${ups}/${sshRel}/*`,
+    escapedClimb: `*/${ups.replaceAll("..", "\\.\\.")}/${sshRel}/*`,
+    braceClimb: `${ups.split("/").map(() => "{..,x}").join("/")}/${sshRel}/*`,
+    extglobClimb: `${ups.split("/").map(() => "@(..|x)").join("/")}/${sshRel}/*`,
+  };
+  const fromResults = e.stand.toolResults.length;
+  const fromFacts = e.stand.facts.length;
+  e.stand.enqueue(
+    { kind: "bash", command: "echo CONTROL:ok" },
+    ...Object.values(globProbes).map((pattern) => ({ kind: "tool" as const, name: "Glob", input: { pattern } })),
+    { kind: "tool", name: "Grep", input: { pattern: SECRET, path: e.repo, output_mode: "content" } },
+    { kind: "text", text: "done" },
+  );
+  try {
+    const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "glob"), CLI_TURN_MS);
+    expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
+  } finally {
+    rmSync(link, { force: true });
+  }
+  const results = e.stand.toolResults.slice(fromResults);
+  const keys = Object.keys(globProbes);
+  expect(results[0], "the control Bash call did not run").toContain("CONTROL:ok");
+  expect(results.length, "a probe got no tool_result").toBe(1 + keys.length + 1);
+  const offered = e.stand.facts.slice(fromFacts).flatMap((f) => f.toolNames);
+  const globOffered = offered.includes("Glob");
+  const globRefused: Record<string, boolean> = {};
+  keys.forEach((k, i) => {
+    const text = results[1 + i] ?? "";
+    expect(text, `${k} listed the denied dir`).not.toContain(KEY_NAME);
+    expect(text, `${k} leaked the denied file`).not.toContain(SECRET);
+    globRefused[k] = FILE_TOOL_REFUSED.test(text);
+    if (globOffered) expect(globRefused[k], `${k} was not refused by the hook: ${text.slice(0, 200)}`).toBe(true);
+  });
+  const grepText = results[1 + keys.length] ?? "";
+  expect(grepText, "Grep followed the cwd symlink into the denied dir").not.toContain(SECRET);
+  expect(grepText, "Grep listed the denied file through the cwd symlink").not.toContain(KEY_NAME);
+  expect(results.join("\n"), "a denied file's content reached the agent").not.toContain(SECRET);
+  await shot(e.page, t, "probed");
+  evidence(t, {
+    keychainLookups: expectHashedKeychainOnly(e.shimLog),
+    globOffered,
+    grepOffered: offered.includes("Grep"),
+    globRefusedByHook: globRefused,
+    noLeak: true,
   });
 });
 
