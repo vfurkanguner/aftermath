@@ -9,6 +9,11 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0028_card_attention_gates: `cards.rule_files_accepted`. Its `cards` rebuild (the widened
+ *   attention CHECK) is left alone, as 0024's is: the re-run skips a table that already has the
+ *   new flags, and `downgradeTo0012` rebuilds `cards` to an older shape itself;
+ * - 0027_card_dependencies: `cards.depends_on`;
+ * - 0026_card_run_approval: `card_runs.approval`;
  * - 0025_card_subchats: `threads.hidden_at`, `threads.parent_thread_id` (and its index
  *   `threads_parent`);
  * - 0024_kanban_pipeline: `card_runs.thread_id` (and its index `card_runs_by_thread`),
@@ -27,8 +32,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0025_card_subchats`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 25;
+/** The newest migration this helper undoes (`0028_card_attention_gates`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 28;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -51,6 +56,16 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0028, 0027, then 0026: one plain column each (no index names them).
+  for (const [table, column] of [
+    ["cards", "rule_files_accepted"],
+    ["cards", "depends_on"],
+    ["card_runs", "approval"],
+  ] as const) {
+    if (!hasColumn(db, table, column)) continue;
+    db.exec(`ALTER TABLE "${table}" DROP COLUMN "${column}"`);
+    dropped.push(`${table}.${column}`);
+  }
   // 0025: the index first, then the columns (the foreign-key column drops once unindexed).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'threads_parent'").get() !== undefined) {
     db.exec('DROP INDEX "threads_parent"');

@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "the test turn's change\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "e2e/card.spec.ts" },
+      "output": "Wrote e2e/card.spec.ts",
+      "apply": [{ "op": "write", "path": "e2e/card.spec.ts", "text": "// the test turn's own test\n" }]
+    },
+    { "type": "text", "text": "Tests written." }
+  ]
+}

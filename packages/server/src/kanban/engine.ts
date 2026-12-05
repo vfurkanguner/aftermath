@@ -87,6 +87,7 @@ import {
   pickSlug,
   reattach,
   repoFacts,
+  type ChangedFile,
   changedFiles,
   worktreeChangeTouches,
   worktreeFingerprint,
@@ -137,6 +138,8 @@ import {
   nextRound,
   parseAutoRounds,
   pipelineStart,
+  PRODUCT_CHANGED_LINE,
+  PRODUCT_CHANGES_UNREAD_COPY,
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
   reviewDecision,
@@ -148,10 +151,10 @@ import {
   SECRET_FOUND_LINE,
   secretFixLine,
   secretResumeReport,
-  suiteNeedsApproval,
-  UNREVIEWED_TEST_COPY,
   startFailureAttention,
   stepFailureAttention,
+  suiteProductFinding,
+  suiteSettleColumn,
 } from "./pipeline.js";
 import {
   continuePrompt,
@@ -288,6 +291,15 @@ export interface TestSetup {
   readonly unsandboxed: boolean;
   /** Whether the run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
   readonly testTurn: TestTurnMode;
+  /** C0 §4: the card's worktree root and base, to read its changes again when the suite settles. */
+  readonly root: string;
+  readonly baseSha: string;
+  /**
+   * C0 §4: the card's changes since its base when this run started, before its test turn (null:
+   * could not be read; undefined: not read yet). An owner's run of an unapproved card is checked
+   * against it: its test turn may change tests only.
+   */
+  readonly atStart?: ReadonlyArray<ChangedFile> | null;
 }
 
 export interface KanbanEngineOptions {
@@ -1290,7 +1302,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * no e2e setup at all (no config file, no E2E command), `E2E_FOLDER_OUTSIDE_COPY` when the
      * project folder setting points out of the worktree.
      */
-    const testSetup = (run: LiveRun, worktree: string): Effect.Effect<TestSetup, string> =>
+    const testSetup = (run: LiveRun, worktree: string, baseSha: string): Effect.Effect<TestSetup, string> =>
       Effect.gen(function* () {
         const settings = yield* readTestSettings(run.projectId).pipe(withDb);
         // Review M5: the e2e project may sit in a folder of the worktree (a monorepo package).
@@ -1316,6 +1328,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           timeoutMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
           unsandboxed: settings.suiteUnsandboxed,
           testTurn: settings.testTurn,
+          root: worktree,
+          baseSha,
         };
       });
 
@@ -1334,20 +1348,41 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
-     * C0 §3: what a passed suite's card meets on its way to Done: the diff gates, then (for a test
-     * run an agent started) a saved approval. `unread`: the caller fails the run closed.
+     * C0 §3: what a passed suite's card meets on its way to Done: the diff gates (a secret, a rule
+     * file). Whether it needs Code Review first is `suiteProductCheck`'s (C0 §4), read before the
+     * suite. `unread`: the caller fails the run closed.
      */
     const suiteGate = (run: LiveRun): Effect.Effect<{ readonly unread: string } | { readonly gate: GateOutcome }> =>
       Effect.gen(function* () {
         const gates = yield* cardGates(run.cardId);
         if ("unread" in gates) return gates;
-        const gate = gateOutcome(gates);
-        if (gate.kind !== "clean") return { gate };
-        const hasApproval = (yield* CardRuns.approvalFor(run.cardId).pipe(withDb)) !== null;
-        return suiteNeedsApproval({ byAgent: run.byAgent !== null, hasApproval })
-          ? { gate: { kind: "unreviewed", message: UNREVIEWED_TEST_COPY } as const }
-          : { gate };
+        return { gate: gateOutcome(gates) };
       });
+
+    /** C0 §4: the card's changes since its base (git, never under the lock); null: unread. */
+    const readChangedFiles = (setup: Pick<TestSetup, "root" | "baseSha">) =>
+      changedFiles(setup.root, setup.baseSha).pipe(
+        Effect.map((f) => f as typeof f | null),
+        Effect.catch(() => Effect.succeed(null)),
+      );
+
+    /**
+     * C0 §3/§4: the finding that sends a settling suite's card to Code Review
+     * (`suiteProductFinding`), or null. Reads the card's saved approval and its changes since the
+     * base again; run outside the project lock and any transaction. An agent's run with no saved
+     * approval, an owner's whose test turn changed product code (against `setup.atStart`), a change
+     * list that cannot be read, or an approval read that fails, all fail closed.
+     */
+    const suiteProductCheck = (run: LiveRun, setup: TestSetup): Effect.Effect<string | null> =>
+      Effect.gen(function* () {
+        const approval = yield* CardRuns.approvalFor(run.cardId).pipe(withDb);
+        const files = yield* readChangedFiles(setup);
+        return suiteProductFinding({ approval, files, byAgent: run.byAgent !== null, atStart: setup.atStart ?? null });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(PRODUCT_CHANGES_UNREAD_COPY),
+        ),
+      );
 
     /**
      * The suite phase of a test run whose agent turn completed: runs the suite (no agent slot)
@@ -1368,6 +1403,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           starts,
           Effect.gen(function* () {
             yield* Deferred.await(registered);
+            // C0 §4: what the test turn changed since the card's approval, read when the turn has
+            // ended and before the suite runs: the suite's own output (a dev server's cache,
+            // reports) is not the turn's change. Git and the approval read run here, outside the
+            // project lock and the end transaction; the result is passed into the end write.
+            const productFinding = yield* suiteProductCheck(run, setup);
+            if (productFinding !== null) yield* log(`card run ${run.id} needs review before done`);
             // Ruling K-R13: the suite runs under the test-writing turn's own sandbox policy (null:
             // that turn ran unsandboxed). Unknown (never expected: the turn just ended on this
             // thread) runs nothing: a sandboxed card must never get an unsandboxed suite, unless
@@ -1401,12 +1442,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 if (runs.get(run.id) !== run || run.phase !== "suite") return Effect.void;
                 handedOver = true;
                 let step: PipelineStep | null = null;
-                const write = testEndWrite(run, outcome, gate, false, (s) => {
+                const write = testEndWrite(run, outcome, gate, productFinding, false, (s) => {
                   step = s;
                 });
                 // Pipeline: the fix the failure asked for starts once the run is forgotten, under
                 // this same lock, so no owner move can slip in between.
-                return settle(run, write, testEndWrite(run, outcome, gate, true)).pipe(
+                return settle(run, write, testEndWrite(run, outcome, gate, productFinding, true)).pipe(
                   Effect.andThen(Effect.suspend(() => startStep(run, step as PipelineStep | null))),
                 );
               }),
@@ -1452,12 +1493,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       mayStart: boolean,
     ) =>
       Effect.gen(function* () {
-        if (outcome.kind === "unreviewed") {
-          // An agent's test run with no approval: to Code Review (Retry review starts one).
-          if (card.column !== "review") yield* placeCard(card, "review", 0);
-          yield* Cards.setAttention(card.id, "review-error", outcome.message);
-          return null;
-        }
         if (outcome.kind === "rule-file") {
           if (card.column !== "review") yield* placeCard(card, "review", 0);
           yield* Cards.setAttention(card.id, "rule-file", outcome.message);
@@ -1536,6 +1571,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       outcome: SuiteOutcome,
       /** C0 §3: the diff gates' result for a passed suite (null: none read, i.e. not passed). */
       gate: GateOutcome | null,
+      /** C0 §3/§4: why the card needs Code Review before Done (`suiteProductCheck`), or null. */
+      productFinding: string | null,
       retry: boolean,
       onStep: (step: PipelineStep) => void = () => undefined,
     ) =>
@@ -1560,14 +1597,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 Option.isSome(current) && current.value.column === "test" && (!retry || liveRunOf(run.cardId) === undefined)
                   ? current.value
                   : null;
-              if (card !== null) {
-                if (outcome.kind === "passed" && gate !== null && gate.kind !== "clean") {
-                  // C0 §3: passed, but a rule file or a secret: never Done (a background retry
-                  // never starts the secret's fix).
-                  const step = yield* gateStopWrite(card, gate, !retry);
-                  if (step !== null) decided.step = step;
-                  yield* logRun(run.id, `gate:${gate.kind}`);
-                } else if (outcome.kind === "passed") {
+              const gateStop = gate !== null && gate.kind !== "clean" ? gate : null;
+              const to =
+                card === null ? null : suiteSettleColumn({ outcome: outcome.kind, gateStop: gateStop !== null, productFinding });
+              if (card !== null && to === "gate" && gateStop !== null) {
+                // C0 §3: passed, but a rule file or a secret: never Done (a background retry
+                // never starts the secret's fix).
+                const step = yield* gateStopWrite(card, gateStop, !retry);
+                if (step !== null) decided.step = step;
+                yield* logRun(run.id, `gate:${gateStop.kind}`);
+              } else if (card !== null && to === "review") {
+                // C0 §3/§4: unreviewed product code (changed after the approval, or no approval at
+                // all): to Code Review with the finding (Retry review starts the review), whatever
+                // the suite said. No fix run starts.
+                yield* placeCard(card, "review", 0);
+                yield* Cards.setAttention(card.id, "review-error", productFinding);
+                yield* CardActivity.add(card.id, PRODUCT_CHANGED_LINE);
+                yield* logRun(run.id, "needs-review");
+              } else if (card !== null) {
+                if (outcome.kind === "passed") {
                   yield* placeCard(card, "done", 0);
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
@@ -1736,8 +1784,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
-          const setup = yield* testSetup(run, worktree.path);
-          run.test = setup;
+          const setup = yield* testSetup(run, worktree.path, worktree.baseSha);
+          // C0 §4: the card's changes before its test turn (git, outside the lock), so an owner's
+          // run of an unapproved card can tell what the test turn itself changed (spec §3: the
+          // owner may skip review, never let a test turn change product code).
+          run.test = { ...setup, atStart: yield* readChangedFiles(setup) };
           // The test-writing turn, or straight to the suite (the project's "Test-writing turn";
           // `auto`: skipped when the change already touches an e2e spec). A git failure here
           // only means the turn runs.

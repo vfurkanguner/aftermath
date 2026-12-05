@@ -1,0 +1,12 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": { "command": "rm e2e/card.spec.ts" },
+      "output": "",
+      "apply": [{ "op": "delete", "path": "e2e/card.spec.ts" }]
+    },
+    { "type": "text", "text": "Removed a test." }
+  ]
+}
