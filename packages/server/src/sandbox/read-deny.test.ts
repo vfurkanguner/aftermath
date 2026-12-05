@@ -94,6 +94,65 @@ test("second review item 2: Glob checks an absolute or escaping pattern, not onl
   expect(denied("Glob", { pattern: 7 })).toBe(true);
 });
 
+test("third review: a Glob brace group with / or ~, or a .. after a glob segment, is refused", () => {
+  // A brace (or other group) that expands to an absolute or home path: the prefix is empty.
+  expect(denied("Glob", { pattern: `{${p("home/.ssh")},x}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{~/.ssh,x}/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{~,x}/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: `@(${p("home/.ssh")}|x)/*` })).toBe(true);
+  // `..` after the prefix stopped climbs out of it.
+  const ups = p("repo").split("/").filter(Boolean).map(() => "..").join("/");
+  expect(denied("Glob", { pattern: `x*/${ups}/${p("home/.ssh").slice(1)}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "*/../../home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{..,x}/{..,x}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{.,x}./{.,x}./home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{a,{b,..}}/{..,x}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "@(..|x)/@(..|x)/home/.ssh/*" })).toBe(true);
+  // Review of the fix: an escaped `.`, `/` or `~` is the plain character to the glob engine.
+  expect(denied("Glob", { pattern: "*/\\.\\./\\.\\./home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "x*/.\\./.\\./home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: `{${p("home/.ssh").replaceAll("/", "\\/")},x}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{\\~/.ssh,x}/*" })).toBe(true);
+  // Pre-merge review: a stray `]` or `)` inside a brace closes only its own kind, so the brace
+  // stays open and the `/` after it is still seen.
+  expect(denied("Glob", { pattern: `{],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: `{),${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: `{a],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{),~/.ssh}/*" })).toBe(true);
+  // ...and in the `..` check: a stray `)` (or an unclosed group) cannot end a brace early.
+  expect(denied("Glob", { pattern: "{),..}/{),..}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "@(),..)/@(),..)/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{(,..}/{(,..}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{],..}/{],..}/home/.ssh/*" })).toBe(true);
+  // A closer inside a character class is literal to the engine (ripgrep reads `{[}],x}` as the
+  // alternatives `[}]` and `x`), so it does not end the brace or extglob around it.
+  expect(denied("Glob", { pattern: `{[}],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{[}],~/.ssh}/*" })).toBe(true);
+  expect(denied("Glob", { pattern: `@([)]|${p("home/.ssh")})/*` })).toBe(true);
+  expect(denied("Glob", { pattern: `{[!}],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{[}],..}/{[}],..}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{..,[{][}]}/{..,[{][}]}/home/.ssh/*" })).toBe(true);
+  // A class holding a brace character, inside a brace that stays in the project, is fine.
+  expect(denied("Glob", { pattern: "src/{[}]x,y}/*.ts" })).toBe(false);
+  // Balanced mixed nesting still expands and stays allowed when it never makes `..`.
+  expect(denied("Glob", { pattern: "src/{a,@(b|c)}/*.ts" })).toBe(false);
+  // Character classes are matchers, like `?` and `*`: they match listed names, and no engine lists
+  // `..`, so they never climb (only literal text from braces/extglobs does).
+  expect(denied("Glob", { pattern: "x*/[.][.]/y" })).toBe(false);
+  expect(denied("Glob", { pattern: "src/[.]../x" })).toBe(false);
+  // Ordinary brace, class and wildcard patterns, and an escaped brace, stay allowed.
+  expect(denied("Glob", { pattern: "**/*.{ts,tsx}" })).toBe(false);
+  expect(denied("Glob", { pattern: "src/{a,b}/[a-z]*.ts" })).toBe(false);
+  expect(denied("Glob", { pattern: "src/\\{x/*.ts" })).toBe(false);
+  // A name holding `..` but not being `..`: Next.js catch-all and route-group dirs.
+  expect(denied("Glob", { pattern: "app/[...slug]/*.tsx" })).toBe(false);
+  expect(denied("Glob", { pattern: "**/[...slug]/**" })).toBe(false);
+  expect(denied("Glob", { pattern: "app/(marketing)/**/*.tsx" })).toBe(false);
+  expect(denied("Glob", { pattern: "**/*..bak" })).toBe(false);
+  // A leading `..` before any glob segment is still resolved and checked as before.
+  expect(denied("Glob", { pattern: "../repo/src/*.ts" })).toBe(false);
+});
+
 test("fail closed on a Read with no usable path; other tools and an empty policy are untouched", () => {
   expect(denied("Read", {})).toBe(true);
   expect(denied("Read", { file_path: 42 })).toBe(true);
