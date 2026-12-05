@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
-import { createAccount } from "./helpers/phase9";
+import { closeSettings, createAccount, openSettings } from "./helpers/phase9";
 import { p14 } from "./helpers/phase14";
 import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
 
@@ -115,7 +115,7 @@ test("appearance-themes", async () => {
   // A fresh profile starts on the default theme.
   expect(await rootTheme(page)).toBe("graphite");
   expect(await bodyBg(page)).toBe(THEMES[0].bg);
-  await page.keyboard.press("Meta+Comma");
+  await openSettings(page, "appearance");
   const section = page.getByTestId("settings-appearance");
   await expect(section).toBeVisible({ timeout: UI_MS });
   const radios = section.getByRole("radio");
@@ -196,7 +196,7 @@ test("appearance-fonts", async () => {
       [family, SAMPLE] as const,
     );
 
-  await page.keyboard.press("Meta+Comma");
+  await openSettings(page, "appearance");
   const section = page.getByTestId("settings-appearance");
   await expect(section).toBeVisible({ timeout: UI_MS });
   expect(await page.evaluate(() => document.documentElement.dataset.fontUi)).toBe("system");
@@ -342,10 +342,12 @@ test("composer-account-picker-add", async () => {
   await expect(page.getByRole("option", { name: defaultName, exact: true })).toHaveCount(1);
   await screenshot(page, t, "open");
   await add.click();
-  await expect(page.getByTestId("settings-panel")).toBeVisible({ timeout: UI_MS });
+  // Settings opens as a modal, on the Accounts tab.
+  await expect(page.getByTestId("settings-panel")).toHaveAttribute("data-tab", "accounts", { timeout: UI_MS });
+  await expect(page.getByTestId("settings-accounts")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, t, "settings");
-  // Back on the draft's tab, the non-default choice is unchanged.
-  await page.getByTestId("dock-tab").filter({ hasText: "New chat" }).first().click();
+  // Closed again, the non-default choice is unchanged.
+  await closeSettings(page);
   await expect(draft.getByTestId("account-picker")).toHaveText(chosen, { timeout: UI_MS });
   evidence(t, { defaultAccount: defaultName, chosen, addOpensSettings: true });
 });

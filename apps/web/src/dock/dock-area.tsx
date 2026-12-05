@@ -46,18 +46,21 @@ import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
 import { UsageTab } from "./usage-tab";
 import { UsagePanel } from "@/usage/usage-panel";
-import { SettingsPanel } from "@/settings/settings-panel";
 import { startPresence } from "@/shell/presence";
 import { AccountTerminalPanel } from "./account-terminal-panel";
 import { AccountTerminalTab } from "./account-terminal-tab";
 import { SettingsTab } from "./settings-tab";
+
+/** A retired panel kind: renders nothing until the restore drops it. */
+const RetiredPanel = (): null => null;
 
 const COMPONENTS = {
   [PANEL_COMPONENT]: ChatPanel,
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
   [BOARD_COMPONENT]: BoardPanel,
-  [SETTINGS_COMPONENT]: SettingsPanel,
+  // Settings is a modal now: an older layout's Settings panel restores empty and is dropped.
+  [SETTINGS_COMPONENT]: RetiredPanel,
   [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalPanel,
 };
 const TAB_COMPONENTS = {

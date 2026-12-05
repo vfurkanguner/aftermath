@@ -186,6 +186,21 @@ const addProjectEffect: CommandEffect = {
   undo: async () => undefined,
 };
 
+/** Settings is a modal (no dock tab): it opens; undo closes it with Escape. */
+const settingsModal = (page: Page) => page.getByTestId("settings-panel");
+const settingsEffect: CommandEffect = {
+  prepare: async ({ page }) => {
+    if ((await settingsModal(page).count()) > 0) await page.keyboard.press("Escape");
+    await expect(settingsModal(page)).toHaveCount(0, { timeout: UI_MS });
+  },
+  before: async () => 0,
+  check: async ({ page }) => expect(settingsModal(page)).toBeVisible({ timeout: UI_MS }),
+  undo: async ({ page }) => {
+    await page.keyboard.press("Escape");
+    await expect(settingsModal(page)).toHaveCount(0, { timeout: UI_MS });
+  },
+};
+
 const spotlightEffect: CommandEffect = {
   prepare: async () => undefined,
   before: async () => 0,
@@ -211,7 +226,7 @@ export const SHORTCUT_EFFECTS: Readonly<Record<string, CommandEffect>> = {
   terminal: panelEffect("terminal", "terminal-panel"),
   usage: panelEffect("usage", "usage-panel"),
   board: panelEffect("board", "board-panel"),
-  settings: panelEffect("settings", "settings-panel"),
+  settings: settingsEffect,
   spotlight: spotlightEffect,
   "toggle-sidebar": sideToggleEffect("sidebar", "toggle-sidebar"),
   "toggle-side-panel": sideToggleEffect("side-panel", "toggle-side-panel"),

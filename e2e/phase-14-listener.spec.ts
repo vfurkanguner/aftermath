@@ -212,7 +212,7 @@ const launchHost = async (opts: { auth?: boolean; env?: Record<string, string> }
 };
 
 const remoteSection = async (page: Page): Promise<Locator> => {
-  const panel = await openSettings(page);
+  const panel = await openSettings(page, "remote");
   const section = panel.getByTestId("settings-remote");
   await expect(section).toBeVisible({ timeout: UI_MS });
   await expect(section.getByRole("heading", { name: SECTION_TITLE })).toBeVisible();
@@ -221,7 +221,7 @@ const remoteSection = async (page: Page): Promise<Locator> => {
 
 /** Settings → Sign-in, the fake client saved, then a full Google sign-in as the owner. */
 const signInOwner = async (inst: Instance): Promise<void> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
   await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
@@ -677,7 +677,7 @@ test("remote-sign-out-closes", async () => {
   // Watch the advert: its removal (`Rmv`, after the daemon's goodbye) is the "advert gone" moment.
   const watcher = dnsSdBrowse(type.env);
   expect(await waitFor(() => watcher.present().length > 0, DISCOVERY_MS)).not.toBeNull();
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const started = Date.now();
   await panel.getByTestId("settings-sign-in").getByTestId("sign-out").click();
   // Both watched at once from the click: the listener closing, and the advert's withdrawal (its

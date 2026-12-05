@@ -620,12 +620,28 @@ export { rendererCounters, type RendererCounters };
 
 // ---------------------------------------------------------------- UI
 
-/** Opens the Settings panel with ⌘, and waits for it to be ready. */
-export async function openSettings(page: Page): Promise<Locator> {
+/** The Settings modal's tabs (apps/web/src/settings/settings-store.ts). */
+export type SettingsTab = "general" | "appearance" | "voice" | "sandbox" | "device" | "accounts" | "remote";
+
+/**
+ * Opens the Settings modal with ⌘, (on `tab` when given, clicking it in the tab list) and waits for
+ * it to be ready. Only the shown tab's sections are in the DOM.
+ */
+export async function openSettings(page: Page, tab?: SettingsTab): Promise<Locator> {
   await page.keyboard.press("Meta+Comma");
   const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
   await expect(panel).toBeVisible({ timeout: 10_000 });
+  if (tab !== undefined) {
+    await panel.locator(`[data-testid="settings-tab"][data-tab="${tab}"]`).click();
+    await expect(panel).toHaveAttribute("data-tab", tab);
+  }
   return panel;
+}
+
+/** Closes the Settings modal (Escape) and waits for it to be gone. */
+export async function closeSettings(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("settings-panel")).toHaveCount(0, { timeout: 10_000 });
 }
 
 // ---------------------------------------------------------------- usage over accounts

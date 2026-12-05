@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
 import { p14 } from "./helpers/phase14";
+import { closeSettings, openSettings } from "./helpers/phase9";
 import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
 
 /*
@@ -165,7 +166,7 @@ test("dictation-escape-cancels", async () => {
 
 test("dictation-settings-language-words", async () => {
   const { page, draft, speechLog } = await withDraft();
-  await page.keyboard.press("Meta+Comma");
+  await openSettings(page, "voice");
   const section = page.getByTestId("settings-dictation");
   await expect(section).toBeVisible({ timeout: UI_MS });
   await expect(section.getByTestId("dictation-hotkey")).toHaveText("⌥Space");
@@ -179,8 +180,8 @@ test("dictation-settings-language-words", async () => {
   await words.fill("Aftermath\nSpeechAnalyzer");
   await words.blur();
   await screenshot(page, "dictation-settings-language-words", "settings");
-  // Close Settings (⌘W, the active tab) and dictate in the draft: the choice reaches the recogniser.
-  await page.keyboard.press("Meta+KeyW");
+  // Close Settings (Escape: it is a modal) and dictate in the draft: the choice reaches the recogniser.
+  await closeSettings(page);
   await expect(section).toBeHidden({ timeout: UI_MS });
   await expect(draft.getByTestId("dictation-button")).toBeVisible({ timeout: UI_MS });
   await draft.getByTestId("dictation-button").click();
@@ -283,5 +284,8 @@ test("voice-command-open-settings", async () => {
   say("open settings");
   await speakCommand(page);
   await expect(page.getByTestId("settings-panel")).toBeVisible({ timeout: UI_MS });
+  // Opens on General; the hotkeys are on the Voice tab.
+  await expect(page.getByTestId("settings-panel")).toHaveAttribute("data-tab", "general");
+  await page.locator('[data-testid="settings-tab"][data-tab="voice"]').click();
   await expect(page.getByTestId("settings-dictation").getByTestId("dictation-command-hotkey")).toHaveText("⌥⇧Space");
 });

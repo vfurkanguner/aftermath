@@ -52,10 +52,10 @@ import {
   QUIET_FOCUS_ATTR,
   REVEAL_COMPOSER_EVENT,
   draftKey,
-  openSettings,
   setDraftEmpty,
   setDraftWorktree,
 } from "@/dock/dock-store";
+import { openSettingsTab } from "@/settings/settings-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { cn } from "@/lib/utils";
 import {
@@ -175,8 +175,8 @@ function AccountPicker({
       value={current?.id ?? REMOVED_ACCOUNT_VALUE}
       disabled={disabled}
       onValueChange={(v) => {
-        // Not an account: opens Settings, where accounts are added; the choice stays as it was.
-        if (v === ADD_ACCOUNT_VALUE) openSettings();
+        // Not an account: opens Settings on Accounts, where accounts are added; the choice stays as it was.
+        if (v === ADD_ACCOUNT_VALUE) openSettingsTab("accounts");
         else if (v !== REMOVED_ACCOUNT_VALUE) onChange(v);
       }}
     >

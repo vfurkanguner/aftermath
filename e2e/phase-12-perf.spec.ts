@@ -379,7 +379,7 @@ test.describe.serial("device packaged", () => {
     expect(on, "the packaged CLI is offered aftermath-device").toEqual(TOOL_NAMES.map(DEVICE_TOOL).sort());
     // The owner turns the setting off in Settings: the next turn is offered none.
     const page = app!.page;
-    const panel = await openSettings(page);
+    const panel = await openSettings(page, "device");
     const toggle = panel.getByTestId("device-toggle-claude");
     await expect(panel.getByText(COPY_SETTING, { exact: true }).first()).toBeVisible();
     await expect(toggle).toBeChecked();
@@ -389,7 +389,7 @@ test.describe.serial("device packaged", () => {
     expect(off, "setting off: no aftermath-device").toEqual([]);
     await toggle.click();
     await expect(toggle).toBeChecked();
-    await page.keyboard.press("Meta+KeyW");
+    await page.keyboard.press("Escape");
     const back = deviceNamesOffered((await turn(chats.A, "tools?")).facts);
     expect(back).toEqual(on);
     evidence("device-packaged-tools-off", { on, off, onAgain: back });

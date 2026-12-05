@@ -181,7 +181,7 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 
 /** Settings → Sign-in, the fake client saved, then a full Google sign-in as the owner. */
 const signInOwner = async (inst: Instance): Promise<void> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
   await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);

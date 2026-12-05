@@ -139,7 +139,7 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
   inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
 
 const signInOwner = async (inst: Instance): Promise<void> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
   await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);

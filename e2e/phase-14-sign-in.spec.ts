@@ -28,7 +28,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { openSettings, rpcDetailed } from "./helpers/phase9";
+import { closeSettings, openSettings, rpcDetailed } from "./helpers/phase9";
 import {
   BOOT_FAILED_TITLE,
   DATA_KEY_BYTES,
@@ -96,7 +96,7 @@ const madeUpClient = () => ({
 });
 
 const signInSection = async (page: Page): Promise<Locator> => {
-  const panel = await openSettings(page);
+  const panel = await openSettings(page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await expect(section).toBeVisible({ timeout: UI_MS });
   await expect(section.getByRole("heading", { name: SECTION_TITLE })).toBeVisible();
@@ -604,9 +604,8 @@ test("signin-local-use-unlocked", async () => {
   const a = track(await launchInstance("A", { env: authEnv({ SHELL: "/bin/zsh", ZDOTDIR: zdotdir }) }));
   const section = await readySignIn(a);
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
-  // Close Settings (its tab), back to the project's draft chat.
-  await a.page.keyboard.press("Meta+KeyW");
-  await expect(a.page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
+  // Close Settings (the modal), back to the project's draft chat.
+  await closeSettings(a.page);
 
   // Chat: a scripted turn answers.
   await send(a.page, "echo signed out");

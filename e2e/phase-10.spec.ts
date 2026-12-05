@@ -1857,7 +1857,7 @@ test("mcp-share-non-default", async () => {
   const def = await mcpEchoTurn(e, await defaultThread(e));
   expect(def).toBeNull();
   // Review M3: the line exists only after the account's first turn (just run).
-  const settings = await openSettings(e.page);
+  const settings = await openSettings(e.page, "accounts");
   const row = mcpShareRow(e.page, b.accountId);
   await expect(row).toHaveText(/Uses 2 MCP servers from your default account/, { timeout: UI_MS });
   await expect(row).toHaveAttribute("data-count", "2");
@@ -1895,7 +1895,7 @@ test("mcp-share-local-wins", async () => {
   const echo = await mcpEchoTurn(e, b.threadId);
   expect(echo?.names).toEqual(["beta"]);
   expect(echo?.digest).toBe(mcpDigest({ beta: shared.beta }));
-  await openSettings(e.page);
+  await openSettings(e.page, "accounts");
   await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "1", { timeout: UI_MS });
   await shot(e.page, t, "own-wins");
   await closeApp(tr, e);
@@ -1927,7 +1927,7 @@ test("mcp-share-parse-failure", async () => {
   writeSharedMcp(h.home, fakeClaudeJson());
   const e = await setupP10(tr, {}, h);
   const b = await secondAccount(e);
-  await openSettings(e.page);
+  await openSettings(e.page, "accounts");
   const row = mcpShareRow(e.page, b.accountId);
   const cases: { reason: string; write: () => void }[] = [
     { reason: "missing", write: () => removeSharedMcp(h.home) },
@@ -1979,7 +1979,7 @@ test("mcp-share-default-untouched", { tag: PERF_TAG }, async () => {
   const reads = (await mcpShareDiag(e.page)).fileReads - before;
   recordP10Perf(t, "MCP_SHARE_DEFAULT_READS", reads, MCP_SHARE_DEFAULT_READS, { hard: true, measured: { turns: MCP_DEFAULT_TURNS } });
   expect(echoes.every((x) => x === null), "a default-account turn carried an mcp option").toBe(true);
-  await openSettings(e.page);
+  await openSettings(e.page, "accounts");
   await expect(e.page.getByTestId("account-mcp-share")).toHaveCount(0);
   await shot(e.page, t, "settings-default-only");
   evidence(t, { turns: MCP_DEFAULT_TURNS, fileReads: reads, echoesWithMcp: echoes.filter((x) => x !== null).length });
@@ -2004,7 +2004,7 @@ test("mcp-share-no-leak", { tag: PERF_TAG }, async () => {
   const b = await secondAccount(e);
   const echo = await mcpEchoTurn(e, b.threadId);
   expect(echo?.names).toEqual(["secretHttp", "secretStdio"]);
-  await openSettings(e.page);
+  await openSettings(e.page, "accounts");
   await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "2", { timeout: UI_MS });
   await shot(e.page, t, "settings");
   const diag1 = JSON.stringify(await p10Diag(e.page));

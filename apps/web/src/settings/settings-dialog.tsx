@@ -1,0 +1,207 @@
+import {
+  BellIcon,
+  type LucideIcon,
+  MicIcon,
+  PaletteIcon,
+  RadioTowerIcon,
+  ShieldCheckIcon,
+  SmartphoneIcon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { useAccounts, useAppSettings } from "@/data/accounts";
+import { cn } from "@/lib/utils";
+import { PairedHostsSection } from "@/remote/paired-hosts";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { AccountsSection } from "./accounts-section";
+import { AppearanceSection } from "./appearance-section";
+import { DeviceSection } from "./device-section";
+import { DictationSection } from "./dictation-section";
+import { NotificationsSection } from "./notifications-section";
+import { PowerSection } from "./power-section";
+import { RemoteAccessSection } from "./remote-access-section";
+import { SandboxSection } from "./sandbox-section";
+import {
+  closeSettings,
+  SETTINGS_TABS,
+  type SettingsTabId,
+  selectSettingsTab,
+  useSettingsTab,
+} from "./settings-store";
+import { SignInSection } from "./sign-in-section";
+
+type TabMeta = {
+  readonly label: string;
+  readonly icon: LucideIcon;
+  /** Shown in this Mac's window only: a host's window has no such settings. */
+  readonly localOnly: boolean;
+};
+
+const TAB_META: Record<SettingsTabId, TabMeta> = {
+  general: { label: "General", icon: BellIcon, localOnly: false },
+  appearance: { label: "Appearance", icon: PaletteIcon, localOnly: false },
+  voice: { label: "Voice", icon: MicIcon, localOnly: true },
+  sandbox: { label: "Sandbox", icon: ShieldCheckIcon, localOnly: false },
+  device: { label: "Device", icon: SmartphoneIcon, localOnly: false },
+  accounts: { label: "Accounts", icon: UsersIcon, localOnly: true },
+  remote: { label: "Remote access", icon: RadioTowerIcon, localOnly: true },
+};
+
+const tabDomId = (tab: SettingsTabId): string => `settings-tab-${tab}`;
+const PANEL_DOM_ID = "settings-tabpanel";
+
+/**
+ * The Settings modal (⌘, and the sidebar's gear): a tab list on the left, the chosen tab's sections
+ * on the right. Mounted once by the app; open while `settings-store` holds a tab. It holds the shared
+ * settings and accounts watches only while open. Never shows credential contents: an account is a
+ * name, a status and link states.
+ */
+export function SettingsDialog() {
+  const requested = useSettingsTab();
+  return (
+    <Dialog open={requested !== null} onOpenChange={(open) => (open ? undefined : closeSettings())}>
+      {requested === null ? null : <SettingsBody requested={requested} />}
+    </Dialog>
+  );
+}
+
+function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
+  const settings = useAppSettings();
+  const accounts = useAccounts();
+  // A host's window shows the host's shared settings only: accounts, sign-in, remote access and
+  // pairing, this Mac's microphone and its sleep are host-only.
+  const remote = isRemoteWindow();
+  const tabs = SETTINGS_TABS.filter((t) => !remote || !TAB_META[t].localOnly);
+  const tab = tabs.includes(requested) ? requested : "general";
+  const ready = settings !== null && (remote || accounts !== null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const onListKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    const at = tabs.indexOf(tab);
+    const next =
+      e.key === "ArrowDown"
+        ? tabs[(at + 1) % tabs.length]
+        : e.key === "ArrowUp"
+          ? tabs[(at - 1 + tabs.length) % tabs.length]
+          : e.key === "Home"
+            ? tabs[0]
+            : e.key === "End"
+              ? tabs[tabs.length - 1]
+              : undefined;
+    if (next === undefined) return;
+    e.preventDefault();
+    selectSettingsTab(next);
+    listRef.current?.querySelector<HTMLElement>(`#${tabDomId(next)}`)?.focus();
+  };
+
+  const loading = <div className="py-10 text-center text-[13px] text-text-muted">Loading…</div>;
+  const content: Record<SettingsTabId, () => ReactNode> = {
+    general: () =>
+      settings === null ? (
+        loading
+      ) : (
+        <>
+          <NotificationsSection notify={settings.notify} />
+          {/* This Mac's sleep: a host's window does not keep the host awake from here. */}
+          {remote ? null : <PowerSection power={settings.power} keepingAwake={settings.keepingAwake} />}
+        </>
+      ),
+    appearance: () => <AppearanceSection />,
+    voice: () => <DictationSection />,
+    sandbox: () =>
+      settings === null ? loading : <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />,
+    device: () => (settings === null ? loading : <DeviceSection device={settings.device} />),
+    accounts: () => (
+      <>
+        <AccountsSection accounts={accounts} />
+        <SignInSection />
+      </>
+    ),
+    remote: () => (
+      <>
+        <RemoteAccessSection />
+        <PairedHostsSection />
+      </>
+    ),
+  };
+
+  return (
+    <DialogContent
+      data-testid="settings-panel"
+      data-state={ready ? "ready" : "loading"}
+      data-tab={tab}
+      aria-describedby={undefined}
+      showCloseButton={false}
+      className="flex h-[min(760px,calc(100vh-4rem))] w-[min(1040px,calc(100vw-4rem))] max-w-none gap-0 overflow-hidden rounded-xl border-border bg-bg p-0 sm:max-w-none"
+    >
+      <nav aria-label="Settings sections" className="flex w-56 shrink-0 flex-col border-r border-border bg-sidebar p-2">
+        <div
+          ref={listRef}
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Settings"
+          onKeyDown={onListKeyDown}
+          className="flex flex-col gap-0.5"
+        >
+          {tabs.map((t) => {
+            const { label, icon: Icon } = TAB_META[t];
+            const selected = t === tab;
+            return (
+              <button
+                key={t}
+                id={tabDomId(t)}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={PANEL_DOM_ID}
+                tabIndex={selected ? 0 : -1}
+                data-testid="settings-tab"
+                data-tab={t}
+                onClick={() => selectSettingsTab(t)}
+                className={cn(
+                  "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                  selected ? "bg-control text-text" : "text-text-muted hover:bg-control-hover hover:text-text",
+                )}
+              >
+                <Icon aria-hidden className="size-4 shrink-0" />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border px-5">
+          <DialogTitle className="flex min-w-0 items-center gap-2 text-[13px] font-normal">
+            <span className="text-text-muted">Settings</span>
+            <span aria-hidden className="text-text-muted">
+              /
+            </span>
+            <span className="truncate text-text">{TAB_META[tab].label}</span>
+          </DialogTitle>
+          <DialogClose
+            data-testid="settings-close"
+            aria-label="Close settings"
+            className="inline-flex size-7 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            <XIcon aria-hidden className="size-4" />
+          </DialogClose>
+        </header>
+        {/* `key`: a tab switch starts scrolled to the top. */}
+        <div
+          key={tab}
+          id={PANEL_DOM_ID}
+          role="tabpanel"
+          aria-labelledby={tabDomId(tab)}
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          <div className="mx-auto flex max-w-[720px] flex-col gap-6 px-6 py-6">
+            {content[tab]()}
+          </div>
+        </div>
+      </div>
+    </DialogContent>
+  );
+}
