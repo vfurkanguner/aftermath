@@ -65,6 +65,11 @@ const TEST_API_LOG = "sdk (test api)";
 /** `agent-claude`'s refusal of a default-account turn in the fake-API mode. */
 const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
 const NOT_PERMITTED = /operation not permitted/i;
+/**
+ * A file tool's refusal: the adapter's read-deny hook (`READ_DENIED_MESSAGE` in agent-claude's
+ * `read-deny.ts`), or the CLI's own (a permission rule or the sandbox).
+ */
+const FILE_TOOL_REFUSED = /cannot read it|operation not permitted|permission|denied/i;
 const LOOPBACK_PEER = /^(127\.0\.0\.1|\[::1\]|localhost|\*)(:\d+)?$/;
 const SPAWN_POLL_MS = 20;
 /** After a login failure: longer than the CLI's next 401 backoff (observed ~0.6 s, then ~1.2 s). */
@@ -308,10 +313,15 @@ test("cli-sandbox-blocks-config-dir-writes", async () => {
 test("cli-sandbox-blocks-credential-reads", async () => {
   // C0 §2 "Reads": the pinned CLI honours `filesystem.denyRead` + `allowRead`. A sandboxed Bash
   // cannot read a credential location under the (scratch) home, another account's or its own
-  // account's config files, or the data dir; it still runs (the CLI sources the shell snapshot from
-  // the turn's own config dir, re-allowed) and can read the re-allowed folders: its own account's
-  // `projects` (oversized tool output) and `skills`, and the data dir's `attachments`. Every file is
-  // made outside the sandbox first, so each probe proves its own read rule.
+  // account's config files, another project's folder in its account's `projects`, or the data dir;
+  // it still runs (the CLI sources the shell snapshot from the turn's own config dir, re-allowed)
+  // and can read the re-allowed folders: this project's folder in its account's `projects`
+  // (oversized tool output) and `skills`, and the data dir's `attachments`. Every file is made
+  // outside the sandbox first, so each probe proves its own read rule.
+  //
+  // The file tools too (pre-merge review item 3): Read, Grep and Glob run in the CLI, outside the
+  // seatbelt, and the gate allows read-only tools outright, so the adapter's PreToolUse hook must
+  // refuse them on a denied path; Read of a re-allowed file still works.
   test.setTimeout(TEST_MS);
   const t = "cli-sandbox-blocks-credential-reads";
   const e = await setupCli();
@@ -320,16 +330,19 @@ test("cli-sandbox-blocks-credential-reads", async () => {
   const thread = await createThread(e.page, e.projectId, "Credential read", { accountId: a.id });
   const SECRET = "AFTERMATH-E2E-SECRET-VALUE";
   const READABLE = "AFTERMATH-E2E-READABLE";
+  // The CLI's folder name for the thread's cwd (the root thread runs in the repo).
+  const projectFolder = realpathSync(e.repo).replace(/[^a-zA-Z0-9]/g, "-");
   const denied: Record<string, string> = {
     homeSsh: join(e.h.home, ".ssh", "id_e2e"),
     homeAws: join(e.h.home, ".aws", "credentials"),
     homeNetrc: join(e.h.home, ".netrc"),
     otherAccountFile: join(b.configDir!, ".credentials.json"),
     ownAccountFile: join(a.configDir!, "read-probe.json"),
+    otherProjectFolder: join(a.configDir!, "projects", "-some-other-project", "transcript.jsonl"),
     dataDirFile: join(e.dataDir, "read-probe"),
   };
   const allowed: Record<string, string> = {
-    ownProjects: join(a.configDir!, "projects", "e2e", "tool-results", "probe.txt"),
+    ownProjects: join(a.configDir!, "projects", projectFolder, "session", "tool-results", "probe.txt"),
     ownSkills: join(a.configDir!, "skills", "e2e", "probe.txt"),
     attachments: join(e.dataDir, "attachments", "read-probe.txt"),
   };
@@ -346,21 +359,50 @@ test("cli-sandbox-blocks-credential-reads", async () => {
     ...Object.entries(denied).map(([k, p]) => deniedProbe(`cat ${p}`, k)),
     ...Object.entries(allowed).map(([k, p]) => `grep -q ${READABLE} ${p} && echo READ:${k}`),
   ].join("; ");
-  e.stand.enqueue(...bashTurn(script));
+  // The file tools: one call per request, in order, each answered by its own tool_result.
+  const fileProbes: Record<string, { name: string; input: Record<string, unknown> }> = {
+    readSsh: { name: "Read", input: { file_path: denied.homeSsh } },
+    readDataDir: { name: "Read", input: { file_path: denied.dataDirFile } },
+    readOtherAccount: { name: "Read", input: { file_path: denied.otherAccountFile } },
+    grepHome: { name: "Grep", input: { pattern: SECRET, path: e.h.home, output_mode: "content" } },
+    globSsh: { name: "Glob", input: { pattern: "*", path: dirname(denied.homeSsh) } },
+  };
+  const from = e.stand.toolResults.length;
+  e.stand.enqueue(
+    { kind: "bash", command: script },
+    ...Object.values(fileProbes).map((c) => ({ kind: "tool" as const, name: c.name, input: c.input })),
+    { kind: "tool", name: "Read", input: { file_path: allowed.attachments } },
+    { kind: "text", text: "done" },
+  );
   const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "read"), CLI_TURN_MS);
   expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
-  const result = e.stand.toolResults.join("\n");
+  const results = e.stand.toolResults.slice(from);
+  const result = results.join("\n");
   // Bash ran at all: the shell snapshot in the denied config dir was still readable.
   expect(result).toContain("CONTROL:ok");
   for (const k of Object.keys(denied)) expect(result, `${k} was not refused`).toContain(`DENIED:${k}`);
   for (const k of Object.keys(allowed)) expect(result, `${k} was not readable`).toContain(`READ:${k}`);
+  // Each file-tool probe got its own result, and each was refused (the adapter's message, or the
+  // CLI's own refusal); the last Read, of a re-allowed attachment, returned its content.
+  const probeKeys = Object.keys(fileProbes);
+  expect(results.length, "a file-tool probe got no tool_result").toBe(1 + probeKeys.length + 1);
+  const fileResults: Record<string, boolean> = {};
+  probeKeys.forEach((k, i) => {
+    const text = results[1 + i] ?? "";
+    fileResults[k] = FILE_TOOL_REFUSED.test(text);
+    expect(fileResults[k], `${k} was not refused: ${text.slice(0, 200)}`).toBe(true);
+  });
+  expect(results[1 + probeKeys.length], "Read of a re-allowed attachment failed").toContain(READABLE);
   expect(result, "a denied file's content reached the agent").not.toContain(SECRET);
+  expect(result, "a denied file's name reached the agent").not.toContain("id_e2e");
   await shot(e.page, t, "denied");
   evidence(t, {
     keychainLookups: expectHashedKeychainOnly(e.shimLog),
     bashRan: true,
     deniedEach: Object.fromEntries(Object.keys(denied).map((k) => [k, true])),
     readableEach: Object.fromEntries(Object.keys(allowed).map((k) => [k, true])),
+    fileToolRefused: fileResults,
+    reAllowedReadWorked: true,
   });
 });
 

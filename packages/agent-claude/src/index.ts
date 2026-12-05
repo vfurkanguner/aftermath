@@ -48,6 +48,8 @@ import {
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapState } from "./map-messages.js";
 import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
+import { READ_DENIED_MESSAGE, READ_DENY_MATCHER, fileToolReadDenied } from "./read-deny.js";
+export { READ_DENIED_MESSAGE, READ_DENY_TOOLS, fileToolReadDenied } from "./read-deny.js";
 
 export {
   mapSdkMessage,
@@ -336,6 +338,28 @@ const makeOutsideCwdHook =
     }
     if (!outside) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
+  };
+
+/**
+ * C0 §2 "Reads": on a sandboxed thread, Read/Grep/Glob into a `denyRead` path (and not inside an
+ * `allowRead` one) are denied, past any allow rule (a hook deny holds whatever else answers). The
+ * gate allows read-only tools outright and the SDK's `denyRead` binds only sandboxed commands. A
+ * check that throws denies.
+ */
+const makeReadDenyHook =
+  (latest: () => TurnContext): HookCallback =>
+  async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const ctx = latest();
+    if (ctx.sandbox === null) return {};
+    let denied: boolean;
+    try {
+      denied = fileToolReadDenied(input.tool_name, input.tool_input, ctx.cwd, ctx.sandbox);
+    } catch {
+      denied = true;
+    }
+    if (!denied) return {};
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: READ_DENIED_MESSAGE } };
   };
 
 /** Remote final wave I4: Aftermath's own MCP servers on this turn (its per-turn and in-process servers). */
@@ -1211,6 +1235,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           // Task 5b fix round 3 (R2-1): a sandboxed chat's device install always reaches the gate,
           // past any allow rule in the owner's or the project's settings.
           { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
+          // C0 §2 "Reads": a sandboxed thread's file tools cannot read credential locations.
+          ...(ctx.sandbox === null ? [] : [{ matcher: READ_DENY_MATCHER, hooks: [makeReadDenyHook(latest)] }]),
           // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
           ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(latest)] }] : []),
         ],

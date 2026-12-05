@@ -3,7 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { READ_DENIED_HOME_PATHS, sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, cliProjectFolderName, sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -121,12 +121,15 @@ test("allowRead re-opens the turn account's shell snapshot and session env, and 
   expect(result.policy.allowRead).toEqual([
     join(own, "shell-snapshots"),
     join(own, "session-env"),
-    // Oversized tool output (`projects/<slug>/<session>/tool-results`), skills and plugins.
-    join(own, "projects"),
     join(own, "skills"),
     join(own, "plugins"),
     p("data/attachments"),
+    // Oversized tool output: only this project's folders (cwd and project root), as the CLI names them.
+    join(own, "projects", cliProjectFolderName(p("repo/src"))),
+    join(own, "projects", cliProjectFolderName(p("repo"))),
   ]);
+  // Not the account's whole `projects` dir (other projects' transcripts).
+  expect(result.policy.allowRead).not.toContain(join(own, "projects"));
   // The account's own config files (credentials, settings) are not re-opened.
   for (const file of [".credentials.json", ".claude.json", "settings.json"]) {
     expect(result.policy.allowRead.some((path) => join(own, file).startsWith(path))).toBe(false);
@@ -134,6 +137,31 @@ test("allowRead re-opens the turn account's shell snapshot and session env, and 
   // The dirs themselves stay denied, and nothing of another account is re-opened.
   expect(result.policy.denyRead).toEqual(expect.arrayContaining([own, other, p("data")]));
   expect(result.policy.allowRead.some((path) => path.startsWith(other))).toBe(false);
+});
+
+test("the CLI's project folder name: every non-alphanumeric becomes -", () => {
+  expect(cliProjectFolderName("/Volumes/Dev/my repo/.aftermath/worktrees/c0-8")).toBe(
+    "-Volumes-Dev-my-repo--aftermath-worktrees-c0-8",
+  );
+});
+
+test("a project folder name the CLI would hash (over 200 chars) re-allows the whole projects dir", () => {
+  const own = p("data/accounts/a/config");
+  const deep = p(`repo/${"d".repeat(220)}`);
+  mkdirSync(deep, { recursive: true });
+  const result = sandboxPolicyFor({
+    cwd: deep,
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [own],
+    dataDir: p("data"),
+    turnConfigDir: own,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.policy.allowRead).toContain(join(own, "projects"));
 });
 
 test("denyRead holds the credential locations of the OS account's home too, when HOME differs", () => {

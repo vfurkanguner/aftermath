@@ -323,11 +323,31 @@ export const READ_DENIED_HOME_PATHS = [
  * (`allowRead`). None holds a credential (those are the config dir's own files, which stay denied):
  * - `shell-snapshots`, `session-env`: the CLI runs them in every Bash command; unreadable, every
  *   sandboxed Bash command would fail;
- * - `projects`: the CLI saves a tool output too large to show under
- *   `projects/<slug>/<session>/tool-results` and tells the agent to read it from there;
  * - `skills`, `plugins`: the account's installed skills and plugins, whose scripts the agent runs.
+ * The account's `projects` folder is re-allowed only for this project (`projectFolderReads`).
  */
-export const TURN_CONFIG_READ_DIRS = ["shell-snapshots", "session-env", "projects", "skills", "plugins"] as const;
+export const TURN_CONFIG_READ_DIRS = ["shell-snapshots", "session-env", "skills", "plugins"] as const;
+
+/** The CLI's per-project folder under `<config>/projects` (oversized tool output, transcripts). */
+const CLI_PROJECTS_DIR = "projects";
+/** The CLI cuts a project folder name longer than this and adds a hash suffix (0.3.332: `ele=200`). */
+const CLI_PROJECT_NAME_MAX = 200;
+/** The CLI's project folder name for a path (0.3.332 `w`/`eU`): every non-alphanumeric is `-`. */
+export const cliProjectFolderName = (path: string): string => path.replace(/[^a-zA-Z0-9]/g, "-");
+
+/**
+ * The turn account's `projects/<folder>` dirs of this project only, not its other projects'
+ * transcripts: the CLI saves a tool output too large to show under
+ * `projects/<folder>/<session>/tool-results` and tells the agent to read it from there. The folder
+ * is named after the cwd, or (the CLI may override it) the project root: every spelling of both is
+ * re-allowed. A name over `CLI_PROJECT_NAME_MAX` gets a hash suffix we do not reproduce, so then
+ * the whole `projects` dir is re-allowed instead (tool output must stay readable).
+ */
+const projectFolderReads = (configDir: string, paths: ReadonlyArray<string>): string[] => {
+  const names = dedupe(withRealpaths(paths).map(cliProjectFolderName));
+  if (names.some((name) => name.length > CLI_PROJECT_NAME_MAX)) return [join(configDir, CLI_PROJECTS_DIR)];
+  return names.map((name) => join(configDir, CLI_PROJECTS_DIR, name));
+};
 
 /** R9-7: the system-wide persistence locations, likewise. */
 export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
@@ -462,7 +482,8 @@ export type SandboxPolicyResult =
  *   every account config dir and the data dir, each with its realpath when that differs.
  * - `allowRead`: re-opened inside `denyRead`: the turn's own `TURN_CONFIG_READ_DIRS` (the CLI runs
  *   them in every Bash command) and `<dataDir>/attachments` (a video attachment reaches the agent
- *   only as a path there, for its tools), each with its realpath when that differs.
+ *   only as a path there, for its tools), each with its realpath when that differs; then this
+ *   project's folders in the turn account's `projects` (`projectFolderReads`).
  *
  * Every entry is checked again here, every turn, uncached except the cwd (R9-3). A failure is
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
@@ -504,12 +525,13 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
   );
   const turnDir = input.turnConfigDir;
-  const allowRead = dedupe(
-    withRealpaths([
+  const allowRead = dedupe([
+    ...withRealpaths([
       ...(turnDir === null ? [] : TURN_CONFIG_READ_DIRS.map((rel) => join(turnDir, rel))),
       join(input.dataDir, ATTACHMENTS_DIR),
     ]),
-  );
+    ...(turnDir === null ? [] : projectFolderReads(turnDir, [input.cwd, ...input.projectRoots])),
+  ]);
 
   const tempSet = new Set<string>(tempRoots);
   const ownerEntries = new Set<string>(input.prefs.extraWritePaths);
