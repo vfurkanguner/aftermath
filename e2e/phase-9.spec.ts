@@ -200,6 +200,8 @@ const shot = (page: Page, t: string, step: string): Promise<void> => screenshot(
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 const real = (p: string): string => realpathSync(p);
+/** The dock's account-terminal tabs: counted by tab, since dockview unmounts a hidden panel. */
+const accountTerminalTabs = (page: Page) => page.locator('[data-testid="dock-tab"][data-kind="account-terminal"]');
 
 /** Opens a thread's panel from its sidebar row (in the active group: an earlier one becomes a hidden tab). */
 async function openThread(page: Page, title: string): Promise<void> {
@@ -738,17 +740,17 @@ test("accounts-add-opens-login", async () => {
   const again = await openSettings(page, "accounts");
   await again.getByTestId(`account-check-${second.id}`).click();
   await expect(again.getByTestId(`account-status-${second.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
-  const terminals = await page.locator('[data-testid="terminal-panel"]').count();
+  const terminals = await accountTerminalTabs(page).count();
   await again.getByTestId(`account-login-${second.id}`).click();
   await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toBeVisible();
   await shot(page, t, "relogin-confirm");
   await again.getByTestId(`account-login-cancel-${second.id}`).click();
   await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toHaveCount(0);
-  expect(await page.locator('[data-testid="terminal-panel"]').count()).toBe(terminals);
+  expect(await accountTerminalTabs(page).count()).toBe(terminals);
   // Confirming does open the login terminal.
   await again.getByTestId(`account-login-${second.id}`).click();
   await again.getByTestId(`account-login-confirm-yes-${second.id}`).click();
-  await expect.poll(async () => page.locator('[data-testid="terminal-panel"]').count(), { timeout: UI_MS }).toBe(terminals + 1);
+  await expect.poll(async () => accountTerminalTabs(page).count(), { timeout: UI_MS }).toBe(terminals + 1);
   evidence(t, { createdByForm: true, loginTerminalOnNewDir: true, envKeyNames: keys, reloginAsks: true, cancelOpensNothing: true, replaceOpensTerminal: true });
 });
 
