@@ -289,6 +289,9 @@ const ACCOUNT_WATCH_RESTART_MS = 1_000;
 const ACCOUNT_WATCH_RESTART_MAX_MS = 30_000;
 /** The card's account is removed (or not of its agent's kind): no thread is made for it. */
 const ACCOUNT_UNAVAILABLE = "The card's account is not available.";
+/** The typed reason of a start failure's copy, so its run classifies `login`, not `permanent`. */
+const startFailureReason = (message: string): TurnFailureReason | null =>
+  message === ACCOUNT_UNAVAILABLE ? "account-removed" : null;
 /** Shown (from memory) while a run's end could not be saved yet. */
 export const UNSAVED_END_MESSAGE = "The run ended, but its result could not be saved.";
 /** Shown (from memory) when the undo window closed but the run could not be queued or started. */
@@ -1124,13 +1127,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
      * sends the full first prompt.
      */
-    const failRun = (run: LiveRun, message: string) =>
+    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | null = null) =>
       withProject(
         run.projectId,
         settle(
           run,
           Effect.gen(function* () {
-            const failureClass = yield* failureClassOf(run.accountId, message, null).pipe(withDb);
+            const failureClass = yield* failureClassOf(run.accountId, message, reason).pipe(withDb);
             const ok = yield* CardRuns.setState(run.id, ["pending", "queued", "running"], "failed", {
               error: message,
               failureClass,
@@ -2268,7 +2271,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* changed(run.projectId);
         if (outcome === "requeue") yield* promote;
       }).pipe(
-        Effect.catch((message: string) => failRun(run, message).pipe(Effect.andThen(promote))),
+        Effect.catch((message: string) => failRun(run, message, startFailureReason(message)).pipe(Effect.andThen(promote))),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)

@@ -616,6 +616,12 @@ describe("decide: no asks in card turns (C1 §6)", () => {
     expect(decide(input(PLAN_TOOL, { plan: "x" }, { cardTurn: true, mode: "plan" }))).toEqual(ownerAsk);
   });
 
+  test("a remote non-owner's (forceAsk) card turn still stops at its plan, in every mode", () => {
+    for (const mode of ["auto", "ask", "plan"] as const) {
+      expect(decide(input(PLAN_TOOL, { plan: "x" }, { cardTurn: true, forceAsk: true, mode }))).toEqual(ownerAsk);
+    }
+  });
+
   test("owner chats are unchanged: questions and plans ask", () => {
     for (const mode of ["auto", "ask", "plan"] as const) {
       expect(decide(input(QUESTION_TOOL, question, { cardTurn: false, mode }))).toEqual(ownerAsk);

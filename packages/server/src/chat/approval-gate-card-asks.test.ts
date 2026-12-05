@@ -34,6 +34,7 @@ const CARD: TurnGate = { sandboxed: false, forceAsk: false, cardTurn: true, writ
 let seq = 0;
 const run = (
   ask: Omit<ToolAsk, "toolCallId">,
+  opts: { readonly breakActivity?: boolean } = {},
 ): Promise<{ readonly result: ApproveOutcome; readonly requests: number; readonly activity: ReadonlyArray<string> }> => {
   const layer = approvalGateLayer.pipe(
     Layer.provideMerge(threadHubLayer),
@@ -59,9 +60,12 @@ const run = (
       });
       yield* Cards.setThread(card.id, threadId);
       yield* gate.beginTurn(threadId, "turn-1");
+      const sql = yield* SqlClient.SqlClient;
+      // The activity write fails (its table is gone); restored before reading it back.
+      if (opts.breakActivity === true) yield* sql`ALTER TABLE card_activity RENAME TO card_activity_gone`;
       // No answer is ever given: a request would hang the test (it times out).
       const result = yield* gate.approve(threadId, "turn-1", { toolCallId: "c-1", ...ask }, { ...CARD, projectRoot: join(R, "proj") });
-      const sql = yield* SqlClient.SqlClient;
+      if (opts.breakActivity === true) yield* sql`ALTER TABLE card_activity_gone RENAME TO card_activity`;
       const events = yield* Events.after(threadId, 0, 1000).pipe(Effect.provideService(SqlClient.SqlClient, sql));
       const activity = yield* CardActivity.list(card.id, 10);
       return {
@@ -85,4 +89,9 @@ test("a card turn's plan is approved at once and recorded on the card's activity
     requests: 0,
     activity: ["Plan approved automatically: 1. Write the test 2. Make it pass"],
   });
+});
+
+test("a card turn's plan is still approved when its activity line cannot be written", async () => {
+  const out = await run({ toolName: PLAN_TOOL, input: { plan: "1. Ship it" } }, { breakActivity: true });
+  expect(out).toEqual({ result: "allow", requests: 0, activity: [] });
 });
