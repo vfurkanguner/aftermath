@@ -553,6 +553,20 @@ export function dbAll<T>(dataDir: string, sql: string, ...params: (string | numb
   }
 }
 
+/**
+ * Writes one row of the live app's `settings` table (a setting with no RPC yet, such as a
+ * project's `agentEnvAllow.<projectId>`); the server reads it afresh at each turn's start.
+ */
+export function dbSetSetting(dataDir: string, key: string, value: string): void {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  } finally {
+    db.close();
+  }
+}
+
 // ---------------------------------------------------------------- diagnostics
 
 export type Timing = { count: number; p50Ms: number; p95Ms: number; maxMs: number };

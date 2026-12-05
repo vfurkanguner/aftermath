@@ -31,6 +31,7 @@ import {
   createAccount,
   createThread,
   dbAll,
+  dbSetSetting,
   DIAGNOSTICS_ENV,
   deniedProbe,
   expectHashedKeychainOnly,
@@ -535,6 +536,95 @@ test("cli-child-env-routing-keys-absent", async () => {
   expect(e.stand.requests()).toBeGreaterThan(0);
   await shot(e.page, t, "env");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), probedKeys: Object.keys(ROUTING_PROBE_ENV), absentInChild: Object.keys(ROUTING_PROBE_ENV).filter((k) => !e.childEnvKeys.has(k)), childHasConfigDir: true });
+});
+
+/**
+ * C0 trust §2: fake secrets and an unlisted key in the server env, plus the keys the allowlist
+ * keeps. Values are fake and never recorded; only names (and set/unset) are compared.
+ */
+const ENV_SECRET_PROBES = {
+  GITHUB_TOKEN: "ghp_aftermathE2EfakeTokenNotReal000000000000",
+  NPM_TOKEN: "npm_aftermathE2EfakeTokenNotReal",
+  OPENAI_API_KEY: "sk-proj-aftermath-e2e-fake",
+  SSH_AUTH_SOCK: "/nonexistent/aftermath-e2e-agent.sock",
+  E2E_UNLISTED_PROBE: "1",
+} as const;
+const ENV_KEPT_PROBES = {
+  PLAYWRIGHT_BROWSERS_PATH: "/nonexistent/aftermath-e2e-browsers",
+  DISABLE_TELEMETRY: "1",
+  DISABLE_ERROR_REPORTING: "1",
+  E2E_ALLOWED_PROBE: "1",
+} as const;
+/** The project's own extra allow (`agentEnvAllow.<projectId>`): names only. */
+const AGENT_ENV_ALLOW = "E2E_ALLOWED_PROBE";
+const ENV_PROBE_KEYS = [...Object.keys(ENV_SECRET_PROBES), ...Object.keys(ENV_KEPT_PROBES)];
+/** A Bash call that reports which probe keys its env has (`SET:K` / `UNSET:K`), never a value. */
+const envProbeCommand = `for k in ${ENV_PROBE_KEYS.join(" ")}; do if printenv "$k" >/dev/null; then echo "SET:$k"; else echo "UNSET:$k"; fi; done`;
+/** The probe's tool result as key → set, or null when no result of the probe arrived. */
+const envProbeResult = (toolResults: ReadonlyArray<string>): Map<string, boolean> | null => {
+  const text = toolResults.find((r) => /^(UN)?SET:/m.test(r));
+  if (text === undefined) return null;
+  const seen = new Map<string, boolean>();
+  for (const line of text.split("\n")) {
+    const m = /^(UNSET|SET):([A-Za-z_][A-Za-z0-9_]*)$/.exec(line.trim());
+    if (m !== null) seen.set(m[2]!, m[1] === "SET");
+  }
+  return seen;
+};
+
+test("cli-card-env-allowlisted", async () => {
+  // C0 trust §2: a sandboxed card's agent inherits only the allowlist (the sandboxed suite's keys,
+  // the owner's pass-through switches, the proxy variables, the adapter's own) plus the project's
+  // `agentEnvAllow`: tokens, sockets and unlisted keys in the server env never reach it.
+  test.setTimeout(TEST_MS);
+  const t = "cli-card-env-allowlisted";
+  const e = await setupCli({ ...ENV_SECRET_PROBES, ...ENV_KEPT_PROBES });
+  const serverKeys = envKeysOf(await appServerPid(e.page));
+  for (const k of ENV_PROBE_KEYS) expect(serverKeys, `premise: ${k} in the server env`).toContain(k);
+  dbSetSetting(e.dataDir, `agentEnvAllow.${e.projectId}`, AGENT_ENV_ALLOW);
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  e.stand.enqueue(...bashTurn(envProbeCommand));
+  const c = await rpcCard(e.page, e.projectId, "env allowlist probe", { accountId: a.id });
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitCard(e.page, c.id, (x) => x.card.column === "review" && x.card.threadId !== null);
+  const probe = envProbeResult(e.stand.toolResults);
+  expect(probe, "the card's Bash probe ran").not.toBeNull();
+  // The agent's own commands: no secret, no unlisted key; the kept and project-allowed keys pass.
+  for (const k of Object.keys(ENV_SECRET_PROBES)) expect(probe!.get(k), `${k} in the card agent's Bash`).toBe(false);
+  for (const k of Object.keys(ENV_KEPT_PROBES)) expect(probe!.get(k), `${k} in the card agent's Bash`).toBe(true);
+  // The CLI child itself (names only).
+  expect(e.childEnvKeys.size).toBeGreaterThan(0);
+  for (const k of Object.keys(ENV_SECRET_PROBES)) expect(e.childEnvKeys.has(k), `${k} reached the card's CLI`).toBe(false);
+  for (const k of [...Object.keys(ENV_KEPT_PROBES), "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "PATH", "HOME", "CLAUDE_CONFIG_DIR"]) {
+    expect(e.childEnvKeys.has(k), `${k} kept for the card's CLI`).toBe(true);
+  }
+  await shot(e.page, t, "card");
+  evidence(t, {
+    keychainLookups: expectHashedKeychainOnly(e.shimLog),
+    absentInChild: Object.keys(ENV_SECRET_PROBES).filter((k) => !e.childEnvKeys.has(k)),
+    keptInChild: Object.keys(ENV_KEPT_PROBES).filter((k) => e.childEnvKeys.has(k)),
+    agentEnvAllow: AGENT_ENV_ALLOW,
+  });
+});
+
+test("cli-owner-chat-env-denylist", async () => {
+  // C0 trust §2: an owner chat keeps the denylist: the owner's own env (tokens included) passes,
+  // only credential and routing keys are stripped (`cli-child-env-routing-keys-absent`).
+  test.setTimeout(TEST_MS);
+  const t = "cli-owner-chat-env-denylist";
+  const e = await setupCli({ ...ENV_SECRET_PROBES, ...ENV_KEPT_PROBES });
+  dbSetSetting(e.dataDir, `agentEnvAllow.${e.projectId}`, AGENT_ENV_ALLOW);
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  const thread = await createThread(e.page, e.projectId, "Owner env probe", { accountId: a.id });
+  e.stand.enqueue(...bashTurn(envProbeCommand));
+  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "probe the env"), CLI_TURN_MS);
+  expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
+  for (const k of ENV_PROBE_KEYS) expect(e.childEnvKeys.has(k), `${k} passes to an owner chat's CLI`).toBe(true);
+  const probe = envProbeResult(e.stand.toolResults);
+  expect(probe, "the owner chat's Bash probe ran").not.toBeNull();
+  for (const k of ["GITHUB_TOKEN", "NPM_TOKEN", "E2E_UNLISTED_PROBE"]) expect(probe!.get(k), `${k} in the owner chat's Bash`).toBe(true);
+  await shot(e.page, t, "chat");
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), presentInChild: ENV_PROBE_KEYS.filter((k) => e.childEnvKeys.has(k)) });
 });
 
 test("cli-sandbox-worktree-commit", async () => {

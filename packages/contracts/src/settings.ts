@@ -50,6 +50,23 @@ export const SANDBOX_DEFAULTS: SandboxPrefs = { extraWritePaths: [] };
 export const newChatSandbox = (prefs: SandboxPrefs): SandboxMode => prefs.newChats ?? NEW_CHAT_SANDBOX_DEFAULT;
 
 /**
+ * C0 trust §2: a project's extra env names its sandboxed card and review agents inherit from the
+ * server env on top of the built-in allowlist (`agentEnvAllow.<projectId>`: names separated by
+ * commas or whitespace). Default none. A credential or routing name the adapter always strips
+ * stays stripped whatever this lists.
+ */
+export const AGENT_ENV_ALLOW_KEY_PREFIX = "agentEnvAllow";
+export const AGENT_ENV_ALLOW_DEFAULT: ReadonlyArray<string> = [];
+export const AGENT_ENV_ALLOW_MAX = 64;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** The stored `agentEnvAllow` value as env names: invalid names dropped, duplicates once. */
+export const parseAgentEnvAllow = (raw: string | undefined): ReadonlyArray<string> =>
+  raw === undefined
+    ? AGENT_ENV_ALLOW_DEFAULT
+    : [...new Set(raw.split(/[\s,]+/).filter((name) => ENV_NAME.test(name)))].slice(0, AGENT_ENV_ALLOW_MAX);
+
+/**
  * Plan 2026-11-30-device-panel: "Let Claude use the device" (default on). Off, no turn gets the
  * `aftermath-device` server and its tools refuse in a turn that started before; the Device tab
  * stays usable by hand.
