@@ -4,7 +4,8 @@ import { expect, test } from "vite-plus/test";
 import {
   agentMoveGateRefusal,
   agentMoveTooDeep,
-  moveIsGated,
+  moveChecks,
+  ownerMoveGateRefusal,
   secretResumeReport,
   suiteNeedsApproval,
   UNREVIEWED_TEST_COPY,
@@ -386,14 +387,41 @@ test("withoutAcceptedRuleFiles: exactly the contents the owner let through pass"
   expect(withoutAcceptedRuleFiles(gates, []).ruleFiles).toEqual(["AGENTS.md", "CLAUDE.md"]);
 });
 
-// C0-5 review, finding 2 (ruling): agent moves are gated, the owner's are the owner's review; an
-// agent's test run still needs an approval before its suite places the card in Done.
-test("moveIsGated: agent moves into Test or Done only", () => {
-  expect(moveIsGated({ toColumn: "done", byAgent: true })).toBe(true);
-  expect(moveIsGated({ toColumn: "test", byAgent: true })).toBe(true);
-  expect(moveIsGated({ toColumn: "review", byAgent: true })).toBe(false);
-  expect(moveIsGated({ toColumn: "done", byAgent: false })).toBe(false);
-  expect(moveIsGated({ toColumn: "test", byAgent: false })).toBe(false);
+// C0-5 review: every move into Test or Done passes the diff gates (the owner's too); the saved-
+// approval check is an agent's. How it could fail: the owner drags a card with a committed token
+// straight to Done and nothing looks.
+test("moveChecks: gates on every move into Test or Done, approval on an agent's", () => {
+  expect(moveChecks({ toColumn: "done", byAgent: true })).toEqual({ gates: true, approval: true });
+  expect(moveChecks({ toColumn: "test", byAgent: true })).toEqual({ gates: true, approval: true });
+  expect(moveChecks({ toColumn: "done", byAgent: false })).toEqual({ gates: true, approval: false });
+  expect(moveChecks({ toColumn: "test", byAgent: false })).toEqual({ gates: true, approval: false });
+  expect(moveChecks({ toColumn: "review", byAgent: true })).toEqual({ gates: false, approval: false });
+  expect(moveChecks({ toColumn: "in_progress", byAgent: false })).toEqual({ gates: false, approval: false });
+});
+
+test("ownerMoveGateRefusal: a secret or an unaccepted rule file refuses, and flags the card", () => {
+  expect(ownerMoveGateRefusal(gatesOf([], [hit]))).toEqual({
+    reason: "secret-found",
+    attention: "secret-found",
+    message: secretFoundCopy([hit]),
+  });
+  expect(ownerMoveGateRefusal(gatesOf(["CLAUDE.md"], []))).toEqual({
+    reason: "rule-file",
+    attention: "rule-file",
+    message: ruleFileCopy(["CLAUDE.md"]),
+  });
+  expect(ownerMoveGateRefusal({ unread: DIFF_GATES_UNREAD_COPY })).toEqual({
+    reason: "diff-gates",
+    attention: null,
+    message: DIFF_GATES_UNREAD_COPY,
+  });
+  expect(ownerMoveGateRefusal(clean)).toBeNull();
+});
+
+// C0-5 review: the go-ahead is an explicit action (Retry review on the stop), never a move back.
+test("Retry review is offered on a rule-file stop, as the owner's go-ahead", () => {
+  expect(retryReviewAllowed({ attention: "rule-file", hasThread: true, newest: { kind: "review", state: "failed" } })).toBe(true);
+  expect(retryReviewAllowed({ attention: "rule-file", hasThread: false, newest: null })).toBe(false);
 });
 
 test("suiteNeedsApproval: an agent-started test run with no approval never reaches Done", () => {

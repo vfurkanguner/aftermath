@@ -146,6 +146,8 @@ export const retryReviewAllowed = (p: {
   readonly newest: { readonly kind: string; readonly state: string } | null;
 }): boolean => {
   if (p.attention === "review-error" || p.attention === "interrupted" || p.attention === "rounds-exhausted") return true;
+  // C0 §3: "Let rule files through & review": the owner's explicit go-ahead, then the review.
+  if (p.attention === "rule-file") return p.hasThread;
   if (p.attention !== null || !p.hasThread || p.newest === null) return false;
   return p.newest.kind !== "review" || p.newest.state === "cancelled";
 };
@@ -300,14 +302,37 @@ export const agentMoveGateRefusal = (p: {
 };
 
 /**
- * C0 §3, ruling (C0-5 review): which moves into Test (e2e) or Done pass the move gates. An agent's
- * always. The owner's never: the owner is the human reviewer the gates stand in for, so an owner
- * move is the owner's own review (and, out of a `rule-file` stop, lets those rule files through).
- * An unreviewed change still never reaches Done on an agent's route: an agent-started test run
- * needs a saved approval before its suite may place the card in Done (`suiteNeedsApproval`).
+ * C0 §3: what a move into Test (e2e) or Done must pass. Every move (the owner's too) passes the
+ * diff gates: no secret, no rule file the owner has not let through. The saved-approval check
+ * applies to an agent's move; whether an owner's move needs one too is the owner's call, still
+ * open (see spec §3), so the owner can still close a card by hand.
  */
-export const moveIsGated = (p: { readonly toColumn: BoardColumn; readonly byAgent: boolean }): boolean =>
-  p.byAgent && (p.toColumn === "test" || p.toColumn === "done");
+export const moveChecks = (p: {
+  readonly toColumn: BoardColumn;
+  readonly byAgent: boolean;
+}): { readonly gates: boolean; readonly approval: boolean } => {
+  const into = p.toColumn === "test" || p.toColumn === "done";
+  return { gates: into, approval: into && p.byAgent };
+};
+
+/**
+ * An owner's move into Test (e2e) or Done, refused by the diff gates: the move error's reason, and
+ * the attention and message the card is flagged with so the owner sees what was found (none for
+ * an unreadable change: the move error says it). Null: the gates pass.
+ */
+export const ownerMoveGateRefusal = (
+  gates: GatesRead,
+):
+  | { readonly reason: "secret-found" | "rule-file"; readonly attention: "secret-found" | "rule-file"; readonly message: string }
+  | { readonly reason: "diff-gates"; readonly attention: null; readonly message: string }
+  | null => {
+  if ("unread" in gates) return { reason: "diff-gates", attention: null, message: gates.unread };
+  if (gates.secrets.length > 0) {
+    return { reason: "secret-found", attention: "secret-found", message: secretFoundCopy(gates.secrets) };
+  }
+  if (gates.ruleFiles.length > 0) return { reason: "rule-file", attention: "rule-file", message: ruleFileCopy(gates.ruleFiles) };
+  return null;
+};
 
 /** A passed suite of an agent-started test run with no saved approval: back to Code Review. */
 export const UNREVIEWED_TEST_COPY =

@@ -951,8 +951,8 @@ test("gate-secret-on-review-entry", async () => {
   evidence("gate-secret-on-review-entry", { cardId: c.id, runs: await runsOf(e, c.id), masked: "ghp_…" });
 });
 
-// How it could fail: a card that edits CLAUDE.md is reviewed and passes on; or, once stopped, the
-// owner's go-ahead is not kept and the suite stops it again forever (C0-5 review, finding 1).
+// How it could fail: a card that edits CLAUDE.md is reviewed and passes on; the owner's move skips
+// the gate; or, once let through, the suite stops it again forever.
 test("gate-rule-file-stops-then-owner-lets-through", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
@@ -964,17 +964,25 @@ test("gate-rule-file-stops-then-owner-lets-through", async () => {
   expect(stopped.card.column).toBe("review");
   expect(stopped.lastError).toBe(RULE_FILE_COPY);
   expect(stopped.activity.map((a) => a.text)).toContain("Rule files changed → waiting for the owner");
+  // The owner's own move on is gated too: no go-ahead yet.
+  const moved = await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "test", toIndex: 0 });
+  expect(moved.ok).toBe(false);
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("review");
+  // The explicit go-ahead: "Let rule files through & review" (Retry review on the stop).
+  const drawer = await openPipelineDrawer(e, "pipe-rulefile one");
+  await expect(drawer.getByTestId("drawer-retry-review")).toHaveText("Let rule files through & review", { timeout: UI_MS });
   await screenshot(e.page, "gate-rule-file", "stopped");
-  // The owner moves it on: that is the owner's go-ahead for CLAUDE.md as it is. The suite passes
-  // and the card reaches Done (the test turn rewrites CLAUDE.md with the same content).
-  await rpcMove(e.page, c.id, "test", 0);
+  const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
+  expect(resumed.ok).toBe(true);
+  // The review runs over the whole change and approves; the suite passes; the gate lets the same
+  // CLAUDE.md through (the test turn rewrites it with the same content), and the card is Done.
   await expect
     .poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: TEST_RUN_MS * 2, ...POLL })
     .toBe("done");
   const done = await pipelineDetail(e, c.id);
   expect(done.activity.map((a) => a.text)).toContain("Rule files let through by the owner");
-  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:failed", "first:completed"]);
-  evidence("gate-rule-file", { cardId: c.id, stopped: RULE_FILE_COPY, afterOwnerMove: "done" });
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:completed", "review:failed", "first:completed"]);
+  evidence("gate-rule-file", { cardId: c.id, stopped: RULE_FILE_COPY, ownerMoveRefused: true, afterGoAhead: "done" });
 });
 
 // How it could fail: the suite passes and places a card with a secret in Done; or Resume sends a
@@ -1000,6 +1008,10 @@ test("gate-secret-before-done-and-resume", async () => {
   expect(d.lastError).not.toContain(SECRET_BODY);
   expect(d.activity.map((a) => a.text)).toContain("Secret found → back to In progress");
   await screenshot(e.page, "gate-secret-before-done", "stopped");
+  // The owner's own move straight to Done is refused too: the token is still there.
+  const toDone = await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "done", toIndex: 0 });
+  expect(toDone.ok).toBe(false);
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("in_progress");
   // Resume: the agent is told where the secret is.
   const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
   expect(resumed.ok).toBe(true);

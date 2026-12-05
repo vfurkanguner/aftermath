@@ -293,6 +293,11 @@ export const AUTO_ROUNDS_COPY = "Automatic rounds per card";
 export const ROUNDS_EXHAUSTED_COPY = "Automatic rounds used up; waiting for the owner.";
 /** Resume on a Review card whose review errored, was interrupted or ran out of rounds. */
 export const RETRY_REVIEW_COPY = "Retry review";
+/**
+ * C0 §3: Retry review on a `rule-file` stop: the owner's explicit go-ahead for the card's rule
+ * files as they are now, then the review of the whole change (none while the pipeline is off).
+ */
+export const LET_RULE_FILES_THROUGH_COPY = "Let rule files through & review";
 /** A review turn that ended without calling `board_submit_review`: the card's `review-error`. */
 export const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
 /** Spec decision 2: a review that changed the worktree (its `HEAD` or `git status`) is discarded. */
@@ -674,6 +679,12 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "auto-rounds",
     /** `SetBoardPresets`: a preset longer than `PRESET_MAX_CHARS`. */
     "preset",
+    /** C0 §3: a move into Test (e2e) or Done refused: the card's changes add a secret. */
+    "secret-found",
+    /** C0 §3: refused: the card changes rule files the owner has not let through. */
+    "rule-file",
+    /** C0 §3: refused: the card's changes could not be checked (git failed, a nested repository). */
+    "diff-gates",
   ]),
 }) {}
 
