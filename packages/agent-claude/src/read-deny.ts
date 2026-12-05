@@ -94,16 +94,53 @@ const globPrefix = (pattern: string): string => {
 };
 
 /**
- * True when a segment's `{…}` and `(…)` groups nest properly: every closer matches the innermost
- * open group of its own kind and none is left open. Only then does `expansions` (one depth
- * counter) find the right closer; a stray `)` inside a brace (`{),..}`) would otherwise end it.
+ * Two readings of a glob, and a pattern is refused if either finds an escape (pre-merge review,
+ * 2026-12-05): engines differ, and a hook that guesses one reading leaves the other open.
+ * - "plain": every `{ } ( ) [ ]` is group syntax (a class's `[` and `]` count as a group too).
+ * - "classes": a closed character class `[…]` is one literal unit, so a `}` or `)` in it does not
+ *   close a brace or extglob (`{[}],x}` is the alternatives `[}]` and `x`, as ripgrep reads it). A
+ *   `]` right after `[`, `[!` or `[^` is the class's first member; an unclosed `[` is literal.
  */
-const groupsBalanced = (segment: string): boolean => {
+type Reading = "plain" | "classes";
+const READINGS: readonly Reading[] = ["plain", "classes"];
+
+/**
+ * Per character of `s`: true where it is syntax under `reading`; false for a `\` and the character
+ * it escapes, and (reading "classes") for every character of a closed class, brackets included.
+ */
+const syntaxMask = (s: string, reading: Reading): boolean[] => {
+  const mask: boolean[] = Array.from({ length: s.length }, () => true);
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\") {
+      mask[i] = false;
+      if (i + 1 < s.length) mask[i + 1] = false;
+      i++;
+      continue;
+    }
+    if (reading !== "classes" || s[i] !== "[") continue;
+    let j = i + 1;
+    if (s[j] === "!" || s[j] === "^") j++;
+    if (s[j] === "]") j++;
+    while (j < s.length && s[j] !== "]") j += s[j] === "\\" ? 2 : 1;
+    if (j >= s.length) continue; // unclosed: a literal `[`
+    for (let k = i; k <= j; k++) mask[k] = false;
+    i = j;
+  }
+  return mask;
+};
+
+/**
+ * True when a segment's `{…}` and `(…)` groups nest properly under `reading`: every closer matches
+ * the innermost open group of its own kind and none is left open. Only then does `expansions` (one
+ * depth counter) find the right closer; a stray `)` inside a brace (`{),..}`) would otherwise end it.
+ */
+const groupsBalanced = (segment: string, reading: Reading): boolean => {
+  const mask = syntaxMask(segment, reading);
   const open: string[] = [];
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i] as string;
-    if (c === "\\") i++;
-    else if (c === "{" || c === "(") open.push(c);
+    if (!mask[i]) continue;
+    if (c === "{" || c === "(") open.push(c);
     else if (c === "}" || c === ")") {
       if (open.pop() !== (c === "}" ? "{" : "(")) return false;
     }
@@ -114,18 +151,19 @@ const groupsBalanced = (segment: string): boolean => {
 /**
  * The literal strings a glob segment's `{a,b}` braces and `@(a|b)` extglobs expand to (other glob
  * syntax kept as is, backslashes dropped); null past `limit` expansions (refused: fail closed).
- * Call it only on a segment whose groups balance (`groupsBalanced`).
+ * Call it only on a segment whose groups balance (`groupsBalanced`) under the same `reading`.
  */
 const EXPANSION_LIMIT = 1024;
 const EXTGLOB_LEADS = new Set(["@", "!", "+", "*", "?"]);
-const expansions = (segment: string, limit = EXPANSION_LIMIT): string[] | null => {
+const expansions = (segment: string, reading: Reading, limit = EXPANSION_LIMIT): string[] | null => {
+  const mask = syntaxMask(segment, reading);
   let open = -1;
   let close = -1;
   let depth = 0;
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i] as string;
-    if (c === "\\") i++;
-    else if (c === "{" || c === "(") {
+    if (!mask[i]) continue;
+    if (c === "{" || c === "(") {
       if (depth === 0) open = i;
       depth++;
     } else if ((c === "}" || c === ")") && depth > 0) {
@@ -143,8 +181,8 @@ const expansions = (segment: string, limit = EXPANSION_LIMIT): string[] | null =
   depth = 0;
   for (let i = open + 1; i < close; i++) {
     const c = segment[i] as string;
-    if (c === "\\") i++;
-    else if (c === "{" || c === "(") depth++;
+    if (!mask[i]) continue;
+    if (c === "{" || c === "(") depth++;
     else if (c === "}" || c === ")") depth--;
     else if (c === separator && depth === 0) {
       alternatives.push(segment.slice(start, i));
@@ -157,7 +195,7 @@ const expansions = (segment: string, limit = EXPANSION_LIMIT): string[] | null =
   const after = segment.slice(close + 1);
   const out: string[] = [];
   for (const alternative of alternatives) {
-    const more = expansions(before + alternative + after, limit - out.length);
+    const more = expansions(before + alternative + after, reading, limit - out.length);
     if (more === null || out.length + more.length > limit) return null;
     out.push(...more);
   }
@@ -177,6 +215,8 @@ const expansions = (segment: string, limit = EXPANSION_LIMIT): string[] | null =
  * Each group kind keeps its own depth (pre-merge review, 2026-12-05): a `]` or `)` closes only its
  * own kind, so a stray one inside a brace (`{],/Users/me/.ssh}/*`) leaves the brace open and the
  * `/` after it is still seen. An opener never closed counts as open to the end (fail closed).
+ * Both checks run under both readings (see `Reading`), so a closer hidden in a class
+ * (`{[}],/Users/me/.ssh}/*`, `@([)]|/abs)/*`) does not end its group either.
  *
  * Character classes and wildcards are not expanded: `[.][.]`, `?.` or `*` match names the engine
  * lists while it walks the tree, and no glob engine lists `..` (readdir does not return it), so a
@@ -191,30 +231,41 @@ const GROUP_OPENER: ReadonlyMap<string, string> = new Map([
 ]);
 const GROUP_OPEN: ReadonlySet<string> = new Set(GROUP_OPENER.values());
 const ESCAPE_REFUSED = new Set([".", SEP, "~"]);
-const globEscapes = (pattern: string): boolean => {
+/** A `/` or `~` inside an open group under `reading` (a class is a group only in "plain"). */
+const slashInGroup = (pattern: string, reading: Reading): boolean => {
+  const mask = syntaxMask(pattern, reading);
   const depth = new Map([...GROUP_OPEN].map((open) => [open, 0]));
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i] as string;
-    if (c === "\\") {
-      if (ESCAPE_REFUSED.has(pattern[i + 1] as string)) return true;
-      i++;
-      continue;
-    }
+    if (!mask[i]) continue;
     const opener = GROUP_OPENER.get(c);
     if (GROUP_OPEN.has(c)) depth.set(c, (depth.get(c) ?? 0) + 1);
     else if (opener !== undefined) depth.set(opener, Math.max(0, (depth.get(opener) ?? 0) - 1));
     else if ((c === SEP || c === "~") && [...depth.values()].some((d) => d > 0)) return true;
   }
+  return false;
+};
+
+/** A segment that is, or expands to, exactly `..` under `reading`. */
+const climbs = (segment: string, reading: Reading): boolean => {
+  // Mismatched or unclosed groups: how an engine splits them is unclear, so any `..` in such a
+  // segment is refused (fail closed: `{),..}`, `@(),..)`).
+  if (!groupsBalanced(segment, reading)) return segment.includes("..");
+  const literal = expansions(segment, reading);
+  return literal === null || literal.includes("..");
+};
+
+const globEscapes = (pattern: string): boolean => {
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] !== "\\") continue;
+    if (ESCAPE_REFUSED.has(pattern[i + 1] as string)) return true;
+    i++;
+  }
+  if (READINGS.some((reading) => slashInGroup(pattern, reading))) return true;
   const segments = pattern.split(SEP);
   const firstGlob = segments.findIndex((s) => GLOB_CHARS.test(s));
   if (firstGlob === -1) return false;
-  return segments.slice(firstGlob).some((segment) => {
-    // Mismatched or unclosed groups: how an engine splits them is unclear, so any `..` in such a
-    // segment is refused (fail closed: `{),..}`, `@(),..)`).
-    if (!groupsBalanced(segment)) return segment.includes("..");
-    const literal = expansions(segment);
-    return literal === null || literal.includes("..");
-  });
+  return segments.slice(firstGlob).some((segment) => READINGS.some((reading) => climbs(segment, reading)));
 };
 
 /**

@@ -124,6 +124,16 @@ test("third review: a Glob brace group with / or ~, or a .. after a glob segment
   expect(denied("Glob", { pattern: "@(),..)/@(),..)/home/.ssh/*" })).toBe(true);
   expect(denied("Glob", { pattern: "{(,..}/{(,..}/home/.ssh/*" })).toBe(true);
   expect(denied("Glob", { pattern: "{],..}/{],..}/home/.ssh/*" })).toBe(true);
+  // A closer inside a character class is literal to the engine (ripgrep reads `{[}],x}` as the
+  // alternatives `[}]` and `x`), so it does not end the brace or extglob around it.
+  expect(denied("Glob", { pattern: `{[}],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{[}],~/.ssh}/*" })).toBe(true);
+  expect(denied("Glob", { pattern: `@([)]|${p("home/.ssh")})/*` })).toBe(true);
+  expect(denied("Glob", { pattern: `{[!}],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{[}],..}/{[}],..}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{..,[{][}]}/{..,[{][}]}/home/.ssh/*" })).toBe(true);
+  // A class holding a brace character, inside a brace that stays in the project, is fine.
+  expect(denied("Glob", { pattern: "src/{[}]x,y}/*.ts" })).toBe(false);
   // Balanced mixed nesting still expands and stays allowed when it never makes `..`.
   expect(denied("Glob", { pattern: "src/{a,@(b|c)}/*.ts" })).toBe(false);
   // Character classes are matchers, like `?` and `*`: they match listed names, and no engine lists
