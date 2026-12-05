@@ -2835,10 +2835,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           return;
         }
-        // C1 §5: a failure the Mac's sleep caused, reported after the wake: no backoff.
+        // C1 §5: a failure the Mac's sleep caused, reported after the wake: no backoff. Once per
+        // chain and wake: a run that was itself a retry let go after the wake (its `not_before`
+        // at or past the wake) failing again is a real outage, so it backs off as usual.
         const failedAtMs = Date.now();
+        const wokeRetry = power.resumeAtMs !== null && ended.notBeforeMs !== null && ended.notBeforeMs >= power.resumeAtMs;
         const notBefore =
-          power.resumeAtMs !== null && failedWhileAsleep(failedAtMs, power) ? Math.min(step.notBefore, failedAtMs) : step.notBefore;
+          power.resumeAtMs !== null && !wokeRetry && failedWhileAsleep(failedAtMs, power)
+            ? Math.min(step.notBefore, failedAtMs)
+            : step.notBefore;
         const run = yield* insertLive(card, kind, "queued", {
           caller: ended.caller,
           starterAccountId: ended.starterAccountId,
