@@ -1094,6 +1094,50 @@ test("agent-review-move-depth-limit", async () => {
   });
 });
 
+test("agent-review-move-own-chat-past-depth", async () => {
+  test.setTimeout(CHAIN_MS * 2);
+  // C0-3 follow-ups, depth limit 1. The owner starts A (depth 0); A's agent creates B in In
+  // progress (depth 1), so B's turn is past the limit. In that one turn B:
+  //  1. moves a card that never ran into Review: it starts no review, so the depth limit does not
+  //     apply (no "ask the owner" refusal) and it takes no start slot;
+  //  2. parks its own card in Backlog: its run ends, the turn goes on;
+  //  3. moves its own card into Review with no live run on it: the card is still its own (the turn
+  //     runs in the card's chat), so the hand-in is allowed and requests the review.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { autoPipeline: true, agentRunDepth: 1 })).ok).toBe(true);
+  const fresh = await rpcCard(e.page, e.projectId, "ownrev-fresh card");
+
+  const a = await rpcCard(e.page, e.projectId, "ownrev-a parent", { description: fresh.id });
+  await rpcMove(e.page, a.id, "in_progress", 0);
+  await expect.poll(() => cardByTitle(e, "ownrev-b child")?.id ?? null, { timeout: CHAIN_MS, ...POLL }).not.toBeNull();
+  const b = cardByTitle(e, "ownrev-b child")!;
+  const bThread = await threadOf(e, b.id);
+  await lastTurnEnded(e, bThread, CHAIN_MS);
+  expect(runRows(e, b.id)[0]!.depth).toBe(1);
+
+  const moves = boardCalls(e, bThread).filter((x) => x.name === toolName("board_move_card"));
+  expect(moves.map((x) => x.isError)).toEqual([false, false, false]);
+  // 1. The never-ran card: moved, nothing started.
+  expect(JSON.parse(moves[0]!.output).start).toBeNull();
+  // 2. Its own card parked: its run ended.
+  expect(JSON.parse(moves[1]!.output).runEnded).toBe(COPY_RUN_ENDED);
+  // 3. Its own card handed in with no live run: a review started.
+  expect(JSON.parse(moves[2]!.output).start).not.toBeNull();
+
+  await waitColumn(e.page, "ownrev-fresh card", "review");
+  await waitColumn(e.page, "ownrev-b child", "review", TURN_MS);
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  expect(runRows(e, fresh.id)).toEqual([]);
+  await expect.poll(() => runRows(e, b.id).map((r) => r.kind), { timeout: TURN_MS, ...POLL }).toEqual(["first", "review"]);
+  await screenshot(e.page, "agent-review-move-own-chat-past-depth", "fresh-and-own-in-review");
+  evidence("agent-review-move-own-chat-past-depth", {
+    agentRunDepth: 1,
+    freshCard: { column: "review", start: null, runs: [] },
+    ownCard: { parked: COPY_RUN_ENDED, column: "review", runs: ["first", "review"] },
+  });
+});
+
 // ---------------------------------------------------------------- WatchAgentStarts (Task 4 re-review 1–3)
 
 type SeenStart = { at: number; projectId: string; runId: string; title: string; undoRemainingMs: number };

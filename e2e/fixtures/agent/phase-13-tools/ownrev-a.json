@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "ownrev-b child", "column": "in_progress", "body": "{{promptLast}}" }
+    },
+    { "type": "text", "text": "Made the child card." }
+  ]
+}

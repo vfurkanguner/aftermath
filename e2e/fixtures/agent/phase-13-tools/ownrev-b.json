@@ -1,0 +1,24 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": { "cardId": "{{promptLast}}", "column": "review" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": { "column": "backlog" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": { "column": "review" }
+    },
+    { "type": "text", "text": "Parked my card, then handed it in." }
+  ]
+}

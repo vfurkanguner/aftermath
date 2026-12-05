@@ -23,7 +23,7 @@ import { BoardService } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn } from "./dependencies.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
-import { createStartsRun, moveStartsRun } from "./pipeline.js";
+import { createStartsRun, moveStartsRun, reviewWouldStart } from "./pipeline.js";
 
 /*
  * Agent card tools (spec "Agent card tools", owner 2026-11-30: "Ajana kendi yönetimini verelim").
@@ -434,8 +434,10 @@ export const agentToolsLayer = Layer.effectDiscard(
         // What the agent decided on: its `fromColumn`, else what this turn last saw (review I3).
         const expectFrom = fromColumn ?? turn.seen.get(target.id);
         if (expectFrom === undefined) return refused(LIST_FIRST);
-        // C0 §5: a move into Review requests a review run, so it takes a start slot too.
-        if (moveStartsRun(column) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
+        // C0 §5: a move into Review that requests a review run takes a start slot too; one that
+        // starts nothing (the pipeline off, or the card never ran) takes none and is never capped.
+        const reviewStarts = reviewWouldStart({ autoPipeline: engine.agentSettings().autoPipeline, cardThreadId: target.threadId });
+        if (moveStartsRun(column, reviewStarts) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
         const moved = yield* agentMove(caller, turn, target, column, expectFrom);
         if (!("refused" in moved) && moved.start !== null) keepStart(slot);
         if ("refused" in moved) {
@@ -571,7 +573,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_move_card",
           description:
-            `Moves any card of this project's board to any column, done included (omit cardId for this turn's own card). A card whose run belongs to another turn, or that the owner started, cannot be moved while that run is live. A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run, and a move into review starts its review, after the owner's undo window (the owner can Undo it); one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs. Moving this turn's own card ends this turn's run: finish your reply after it.`,
+            `Moves any card of this project's board to any column, done included (omit cardId for this turn's own card). A card whose run belongs to another turn, or that the owner started, cannot be moved while that run is live. A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run, and a move into review starts its review when the automatic pipeline is on and the card has run before, after the owner's undo window (the owner can Undo it); one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs. Moving this turn's own card ends this turn's run: finish your reply after it.`,
           params: [
             CARD_ID_PARAM,
             { ...COLUMN_PARAM, required: true },
