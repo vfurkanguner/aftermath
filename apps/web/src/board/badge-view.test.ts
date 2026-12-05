@@ -1,6 +1,6 @@
 import { CardBadge } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { BADGE_LAMP, badgeText, failedTone, resumable, toBadge } from "./badge-view";
+import { BADGE_LAMP, badgeText, failedTone, resumable, toBadge, todoWaitingText } from "./badge-view";
 
 const text = (badge: Parameters<typeof badgeText>[0]["badge"], over: Partial<Parameters<typeof badgeText>[0]> = {}) =>
   badgeText({ badge, queuePosition: null, liveKind: null, testing: false, ...over });
@@ -62,5 +62,34 @@ describe("badge-view: one mapping for the board card and the sidebar row", () =>
     expect(toBadge("nope")).toBeNull();
     expect(toBadge(null)).toBeNull();
     expect(toBadge(undefined)).toBeNull();
+  });
+});
+
+describe("todoWaitingText: why a Todo card waits", () => {
+  const a = { id: "a", title: "A", done: false };
+  test("one dependency, not Done yet", () => {
+    expect(todoWaitingText({ kind: "dependency", on: [a] })).toBe("Waiting on A");
+  });
+  test("one dependency, Done but its code not found", () => {
+    expect(todoWaitingText({ kind: "dependency", on: [{ ...a, done: true }] })).toBe(
+      "Waiting on A — not found in this card's branch",
+    );
+  });
+  test("several dependencies", () => {
+    const on = [a, { id: "b", title: "B", done: true }, { id: "c", title: "C", done: false }];
+    expect(todoWaitingText({ kind: "dependency", on })).toBe("Waiting on A and 2 more");
+  });
+  test("rate limit, as local HH:MM", () => {
+    const resetsAt = new Date(2026, 11, 5, 9, 7).toISOString();
+    expect(todoWaitingText({ kind: "rate-limit", resetsAt })).toBe("Rate limit until 09:07");
+  });
+  test("login and depth", () => {
+    expect(todoWaitingText({ kind: "login" })).toBe("Account needs login");
+    expect(todoWaitingText({ kind: "depth" })).toBe("Too deep: created by a nested agent");
+  });
+  test("attention, auto-pull off and nothing show no line", () => {
+    expect(todoWaitingText({ kind: "attention" })).toBeNull();
+    expect(todoWaitingText({ kind: "auto-pull-off" })).toBeNull();
+    expect(todoWaitingText(null)).toBeNull();
   });
 });

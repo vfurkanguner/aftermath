@@ -94,6 +94,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         testsPassed={card.testsPassed}
         liveKind={card.liveKind}
         testing={card.column === "test"}
+        todoWaiting={card.column === "todo" ? card.todoWaiting : null}
       />
     </>
   );

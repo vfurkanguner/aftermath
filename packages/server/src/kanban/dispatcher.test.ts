@@ -106,6 +106,7 @@ const input = (over: Partial<DispatchInput> = {}): DispatchInput => ({
   projects: [],
   satisfied: () => true,
   titleOf: (id) => `Title ${id}`,
+  isDone: () => false,
   accountBlock: () => null,
   ...over,
 });
@@ -199,8 +200,8 @@ describe("pickNext", () => {
     expect(out.waiting.get("a")).toEqual({
       kind: "dependency",
       on: [
-        { id: "x", title: "Title x" },
-        { id: "z", title: "Title z" },
+        { id: "x", title: "Title x", done: false },
+        { id: "z", title: "Title z", done: false },
       ],
     });
   });

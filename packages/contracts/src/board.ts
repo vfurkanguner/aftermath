@@ -471,7 +471,8 @@ export type CardRunKind = typeof CardRunKind.Type;
 export const TodoWaiting = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("dependency"),
-    on: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String })),
+    /** `done`: the dependency is Done, but its code is not found in this card's branch (or the root checkout). */
+    on: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String, done: Schema.Boolean })),
   }),
   Schema.Struct({ kind: Schema.Literal("rate-limit"), resetsAt: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("login") }),

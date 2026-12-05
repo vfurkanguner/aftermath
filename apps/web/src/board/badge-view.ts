@@ -83,6 +83,38 @@ export const resumable = (column: string, badge: Badge | null): boolean =>
       badge === "secret-found")) ||
   (column === "test" && (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error"));
 
+/** `HH:MM`, local time, 24 h; the raw value when it is not a date. */
+export const clockTime = (iso: string): string => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
+/**
+ * Why a Todo card waits, in words (C1 dispatcher), or null when the board shows nothing for it:
+ * `attention` already has its own badge, and `auto-pull-off` would sit on every Todo card.
+ */
+export const todoWaitingText = (waiting: BoardCard["todoWaiting"]): string | null => {
+  if (waiting === null) return null;
+  switch (waiting.kind) {
+    case "dependency": {
+      const first = waiting.on[0];
+      if (first === undefined) return null;
+      if (waiting.on.length > 1) return `Waiting on ${first.title} and ${waiting.on.length - 1} more`;
+      return first.done ? `Waiting on ${first.title} — not found in this card's branch` : `Waiting on ${first.title}`;
+    }
+    case "rate-limit":
+      return `Rate limit until ${clockTime(waiting.resetsAt)}`;
+    case "login":
+      return "Account needs login";
+    case "depth":
+      return "Too deep: created by a nested agent";
+    case "attention":
+    case "auto-pull-off":
+      return null;
+  }
+};
+
 export const RESUME = "Resume";
 export const RUN_TESTS_AGAIN = "Run tests again";
 

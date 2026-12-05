@@ -98,7 +98,11 @@ export const startStillAllowed = (c: StartCheck): boolean => {
 
 /** Why a Todo card is not being started. Mirrors `BoardCard.todoWaiting` in contracts. */
 export type TodoWaiting =
-  | { readonly kind: "dependency"; readonly on: ReadonlyArray<{ readonly id: string; readonly title: string }> }
+  | {
+      readonly kind: "dependency";
+      /** `done`: the dependency is Done but its code is not found where this card starts. */
+      readonly on: ReadonlyArray<{ readonly id: string; readonly title: string; readonly done: boolean }>;
+    }
   | { readonly kind: "rate-limit"; readonly resetsAt: string }
   | { readonly kind: "login" }
   | { readonly kind: "attention" }
@@ -132,6 +136,8 @@ export interface DispatchInput {
   readonly projects: ReadonlyArray<DispatchProject>;
   readonly satisfied: (cardId: string, depId: string) => boolean;
   readonly titleOf: (cardId: string) => string;
+  /** Whether the card is in Done (a dependency there is unmet only because its code is not found). */
+  readonly isDone: (cardId: string) => boolean;
   readonly accountBlock: (accountId: string) => AccountBlock | null;
 }
 
@@ -159,7 +165,7 @@ const waitingFor = (todo: DispatchTodo, input: DispatchInput): TodoWaiting | nul
   if (todo.attention !== null) return { kind: "attention" };
   if (todo.overDepth) return { kind: "depth" };
   const unmet = todo.dependsOn.filter((dep) => !input.satisfied(todo.id, dep));
-  if (unmet.length > 0) return { kind: "dependency", on: unmet.map((id) => ({ id, title: input.titleOf(id) })) };
+  if (unmet.length > 0) return { kind: "dependency", on: unmet.map((id) => ({ id, title: input.titleOf(id), done: input.isDone(id) })) };
   return accountWaiting(input.accountBlock(todo.accountId), input.nowMs);
 };
 

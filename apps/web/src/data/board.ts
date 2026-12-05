@@ -606,11 +606,22 @@ const ACTION_ERROR_FALLBACK = "Something went wrong.";
 
 /** The fixed copy for a failed card action (drawer, menu, resume). */
 export const actionErrorCopy = (error: unknown): string =>
+  dependencyErrorCopy(error) ??
   accountErrorCopy(error) ??
   ownerOnlyCopy(error) ??
   (isTerminalOpen(error) ? TERMINAL_OPEN_COPY : undefined) ??
   ACTION_ERROR_COPY[tagOf(error) ?? ""] ??
   ACTION_ERROR_FALLBACK;
+
+/** `DependencyInvalid` carries its own words (a loop names the cards by title). */
+const dependencyErrorCopy = (error: unknown): string | undefined =>
+  tagOf(error) === "DependencyInvalid" &&
+  typeof error === "object" &&
+  error !== null &&
+  "message" in error &&
+  typeof error.message === "string"
+    ? error.message
+    : undefined;
 
 /** A worktree removal or recreation refused because the card's chat still has a terminal open. */
 export const TERMINAL_OPEN_COPY = "Close this chat's terminals (side panel) first";
@@ -931,6 +942,22 @@ export const setMaxRunning = async (projectId: string, maxRunning: number): Prom
   const entry = entries.get(projectId);
   if (entry !== undefined) setMeta(entry, { ...entry.meta, maxRunning: r.value.maxRunning });
   return true;
+};
+
+/** `GetBoardAutoPull`: the project's "Auto-pull from Todo" switch; null when it could not be read. */
+export const getAutoPull = async (projectId: string): Promise<boolean | null> => {
+  const r = await call((c) => c.GetBoardAutoPull({ projectId }));
+  return r.ok ? r.value.autoPull : null;
+};
+
+/** `SetBoardAutoPull`: the value now stored, or null (the error is shown as a toast). */
+export const setAutoPull = async (projectId: string, autoPull: boolean): Promise<boolean | null> => {
+  const r = await call((c) => c.SetBoardAutoPull({ projectId, autoPull }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return null;
+  }
+  return r.value.autoPull;
 };
 
 /** `GetBoardPresets`: the stored presets (empty = the default applies) and the defaults. */

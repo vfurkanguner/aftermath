@@ -99,7 +99,7 @@ test("dispatcher-starts-in-dependency-order", async () => {
   expect(await activityOf(e, a.id)).toContain(DISPATCHER_LINE);
   await expect
     .poll(async () => (await cardOf(e, b.id)).todoWaiting, { timeout: DISPATCH_MS, ...POLL })
-    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A" }] });
+    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A", done: false }] });
   expect((await cardOf(e, b.id)).column).toBe("todo");
 
   // A commits, and its branch is merged into the root's HEAD (where B's worktree will branch from).
@@ -115,8 +115,11 @@ test("dispatcher-starts-in-dependency-order", async () => {
   await expect.poll(async () => (await runsOf(e, b.id))[0] ?? null, { timeout: DISPATCH_MS, ...POLL }).toMatch(/^first:/);
   expect((await cardOf(e, b.id)).todoWaiting).toBeNull();
   expect(await activityOf(e, b.id)).toContain(DISPATCHER_LINE);
+  // B's run is recorded before its worktree is made (`first:starting`): wait for the worktree.
+  await expect
+    .poll(async () => (await pipelineDetail(e, b.id)).worktree, { timeout: DISPATCH_MS, ...POLL })
+    .not.toBeNull();
   const bTree = (await pipelineDetail(e, b.id)).worktree;
-  expect(bTree).not.toBeNull();
   git(e.repo, "merge-base", "--is-ancestor", worktree.branch, bTree!.branch);
 
   await screenshot(e.page, "dispatcher-starts-in-dependency-order", "board");

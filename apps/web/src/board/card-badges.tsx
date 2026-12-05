@@ -1,9 +1,10 @@
 import { type BoardCard, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
+import { LockIcon } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { resumeCard } from "@/data/board";
 import { cn } from "@/lib/utils";
-import { BADGE_LAMP, badgeText, failedTone, RESUME, RUN_TESTS_AGAIN } from "./badge-view";
+import { BADGE_LAMP, badgeText, failedTone, RESUME, RUN_TESTS_AGAIN, todoWaitingText } from "./badge-view";
 import { passedMeta } from "./card-tests";
 
 /**
@@ -49,6 +50,7 @@ export const CardBadges = memo(function CardBadges({
   testsPassed = null,
   liveKind = null,
   testing = false,
+  todoWaiting = null,
 }: {
   badge: BoardCard["badge"];
   queuePosition: number | null;
@@ -62,8 +64,12 @@ export const CardBadges = memo(function CardBadges({
   liveKind?: BoardCard["liveKind"];
   /** The card is in Test (e2e): a start there is a test request (`Testing…`), not an agent's. */
   testing?: boolean;
+  /** A Todo card's reason for not being started by the dispatcher (C1). */
+  todoWaiting?: BoardCard["todoWaiting"];
 }) {
-  if (badge === null && permissionMode === "auto" && imageCount === 0 && testsPassed === null) return null;
+  const waitingText = todoWaitingText(todoWaiting);
+  if (badge === null && permissionMode === "auto" && imageCount === 0 && testsPassed === null && waitingText === null)
+    return null;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
       {badge !== null ? (
@@ -85,6 +91,18 @@ export const CardBadges = memo(function CardBadges({
       {badge === "failed" && failureReason === "account-login-required" ? (
         <span data-testid="card-account-badge" className={cn(STATE_CLASS, "text-danger")}>
           {ACCOUNT_NEEDS_LOGIN}
+        </span>
+      ) : null}
+      {waitingText !== null && todoWaiting !== null ? (
+        <span
+          data-testid="card-todo-waiting"
+          data-kind={todoWaiting.kind}
+          className={cn(STATE_CLASS, "h-auto min-h-5 leading-snug", todoWaiting.kind !== "dependency" && "text-warn")}
+        >
+          {todoWaiting.kind === "dependency" ? (
+            <LockIcon data-testid="card-dependency-lock" className="size-3 shrink-0" aria-hidden="true" />
+          ) : null}
+          {waitingText}
         </span>
       ) : null}
       {testsPassed !== null ? (
