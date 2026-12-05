@@ -84,6 +84,7 @@ import {
   pickSlug,
   reattach,
   repoFacts,
+  type ChangedFile,
   changedFiles,
   worktreeChangeTouches,
   worktreeFingerprint,
@@ -272,6 +273,12 @@ export interface TestSetup {
   /** C0 §4: the card's worktree root and base, to read its changes again when the suite settles. */
   readonly root: string;
   readonly baseSha: string;
+  /**
+   * C0 §4: the card's changes since its base when this run started, before its test turn (null:
+   * could not be read; undefined: not read yet). An owner's run of an unapproved card is checked
+   * against it: its test turn may change tests only.
+   */
+  readonly atStart?: ReadonlyArray<ChangedFile> | null;
 }
 
 export interface KanbanEngineOptions {
@@ -1308,21 +1315,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return { gate: gateOutcome(gates) };
       });
 
+    /** C0 §4: the card's changes since its base (git, never under the lock); null: unread. */
+    const readChangedFiles = (setup: Pick<TestSetup, "root" | "baseSha">) =>
+      changedFiles(setup.root, setup.baseSha).pipe(
+        Effect.map((f) => f as typeof f | null),
+        Effect.catch(() => Effect.succeed(null)),
+      );
+
     /**
      * C0 §3/§4: the finding that sends a settling suite's card to Code Review
      * (`suiteProductFinding`), or null. Reads the card's saved approval and its changes since the
-     * base again; run outside the project lock and any transaction. No saved approval (with product
-     * changes, or a run an agent started), a change list that cannot be read, or an approval read
-     * that fails, all fail closed.
+     * base again; run outside the project lock and any transaction. An agent's run with no saved
+     * approval, an owner's whose test turn changed product code (against `setup.atStart`), a change
+     * list that cannot be read, or an approval read that fails, all fail closed.
      */
     const suiteProductCheck = (run: LiveRun, setup: TestSetup): Effect.Effect<string | null> =>
       Effect.gen(function* () {
         const approval = yield* CardRuns.approvalFor(run.cardId).pipe(withDb);
-        const files = yield* changedFiles(setup.root, setup.baseSha).pipe(
-          Effect.map((f) => f as typeof f | null),
-          Effect.catch(() => Effect.succeed(null)),
-        );
-        return suiteProductFinding({ approval, files, byAgent: run.byAgent !== null });
+        const files = yield* readChangedFiles(setup);
+        return suiteProductFinding({ approval, files, byAgent: run.byAgent !== null, atStart: setup.atStart ?? null });
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(PRODUCT_CHANGES_UNREAD_COPY),
@@ -1730,7 +1741,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
           const setup = yield* testSetup(run, worktree.path, worktree.baseSha);
-          run.test = setup;
+          // C0 §4: the card's changes before its test turn (git, outside the lock), so an owner's
+          // run of an unapproved card can tell what the test turn itself changed (spec §3: the
+          // owner may skip review, never let a test turn change product code).
+          run.test = { ...setup, atStart: yield* readChangedFiles(setup) };
           // The test-writing turn, or straight to the suite (the project's "Test-writing turn";
           // `auto`: skipped when the change already touches an e2e spec). A git failure here
           // only means the turn runs.

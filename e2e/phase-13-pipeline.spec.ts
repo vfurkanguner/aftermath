@@ -34,7 +34,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
+import { boardSnapshot, card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { createThread, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import {
@@ -49,6 +49,7 @@ import {
   START_UNDO_MS,
   TEST_RUN_MS,
   UI_MS,
+  waitColumn,
   WINDOW_MIN,
   WINDOW_WIDE,
 } from "./helpers/phase13";
@@ -595,25 +596,86 @@ test("pipeline-test-turn-product-change", async () => {
   });
 });
 
-// Pre-merge review (fail closed): a card with no saved approval (here moved straight into Test,
-// never reviewed) whose code changed reached Done on a passing suite.
+// Pre-merge reviews: no saved approval. An agent never skips review (an agent-started test run
+// with no approval goes to Code Review); the owner's own move is exempt from the approval
+// requirement (spec §3, fc44b0ce), yet its test turn may still change tests only (§4).
 const NO_APPROVAL_COPY = "no saved approval for this card's code: review it before testing";
+const testTurnChangedFinding = (paths: string[]) => `the test turn changed product code: ${paths.join(", ")}`;
 
-test("pipeline-test-without-approval", async () => {
+// How it could fail: an agent creates a card straight in Test (e2e), its test turn writes product
+// code, the suite passes, and the card reaches Done with nothing ever reviewed.
+test("pipeline-test-without-approval-agent", async () => {
   test.setTimeout(TEST_RUN_MS * 2);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
-  // No implement run, no review: the test turn writes card.txt (product) and e2e/card.spec.ts.
+  // A chat agent creates "pipe-prodchange agent" in Test (e2e) (`pipe-agenttest`).
+  const chat = await createThread(e.page, e.projectId, "agent starts a test run");
+  expect((await rawRpc(e.page, "SetThreadSandbox", { threadId: chat.id, sandbox: "off" })).ok).toBe(true);
+  const turn = await sendRpc(e.page, chat.id, "pipe-agenttest please");
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  const createdId = async () =>
+    (await boardSnapshot(e.page, e.projectId)).cards.find((x) => x.title === "pipe-prodchange agent")?.id ?? null;
+  await expect.poll(createdId, { timeout: UI_MS, ...POLL_FAST }).not.toBeNull();
+  const created = (await createdId())!;
+  // Its test turn writes card.txt (product) and e2e/card.spec.ts; the suite passes.
+  await waitRuns(e, created, ["test:completed"], TEST_RUN_MS * 2);
+  await expect(card(e.page, "pipe-prodchange agent")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, created);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe(NO_APPROVAL_COPY);
+  expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  expect(d.review).toBeNull();
+  await screenshot(e.page, "pipeline-test-without-approval-agent", "in-review");
+  evidence("pipeline-test-without-approval-agent", { cardId: created, column: "review", badge: "review-error", runs: await runsOf(e, created) });
+});
+
+// How it could fail: the owner's own move of an unreviewed card into Test is stopped anyway
+// (spec §3 exempts it), so the owner can never ship an urgent fix or a card stuck in review.
+test("pipeline-test-without-approval-owner-done", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The pipeline is off: the implement run writes card.txt (product) and parks in Review, unreviewed.
+  await setBoardSettings(e.page, { autoPipeline: false });
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve owner");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS, ...POLL }).toBe("review");
+  // Its test turn then writes only a test (`pipe-pass`: tests/card.e2e.ts).
+  expect((await rawRpc(e.page, "UpdateCard", { cardId: c.id, title: "pipe-pass owner" })).ok).toBe(true);
+  // The owner's own move into Test (e2e): no approval needed; the suite passes; Done.
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "pipe-pass owner", "done", TEST_RUN_MS * 2);
+  const d = await pipelineDetail(e, c.id);
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "first:completed"]);
+  expect(d.review).toBeNull();
+  expect(d.activity.map((a) => a.text)).not.toContain(PRODUCT_CHANGED_LINE);
+  expect(readFileSync(join(d.worktree!.path, "card.txt"), "utf8")).toBe("the card's change\n");
+  await screenshot(e.page, "pipeline-test-without-approval-owner-done", "done");
+  evidence("pipeline-test-without-approval-owner-done", { cardId: c.id, column: "done", reviewed: false, runs: await runsOf(e, c.id) });
+});
+
+// How it could fail: with the approval waived, the owner's test turn edits product code and the
+// passing suite carries that unreviewed edit to Done.
+test("pipeline-test-without-approval-owner-test-turn-changes", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // No implement run, no review: the owner moves it into Test, and the test turn writes card.txt
+  // (product) and e2e/card.spec.ts.
   const c = await rpcCard(e.page, e.projectId, "pipe-prodchange direct");
   await rpcMove(e.page, c.id, "test", 0);
   await waitRuns(e, c.id, ["test:completed"], TEST_RUN_MS * 2);
   await expect(card(e.page, "pipe-prodchange direct")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
-  expect(d.lastError).toBe(NO_APPROVAL_COPY);
+  expect(d.lastError).toBe(testTurnChangedFinding(["card.txt"]));
   expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
   expect(d.review).toBeNull();
-  await screenshot(e.page, "pipeline-test-without-approval", "back-in-review");
-  evidence("pipeline-test-without-approval", { cardId: c.id, column: "review", badge: "review-error", runs: await runsOf(e, c.id) });
+  await screenshot(e.page, "pipeline-test-without-approval-owner-test-turn-changes", "in-review");
+  evidence("pipeline-test-without-approval-owner-test-turn-changes", {
+    cardId: c.id,
+    column: "review",
+    badge: "review-error",
+    runs: await runsOf(e, c.id),
+  });
 });
 
 test("pipeline-test-turn-deletes-test", async () => {

@@ -348,13 +348,17 @@ export const secretResumeReport = (lastError: string | null): ReviewReport => ({
 });
 /*
  * C0 §4: review integrity at the suite's settle. One rule decides whether a card leaving Test
- * (e2e) needs Code Review first (`suiteProductFinding`), whoever started the test run and
- * whatever its suite said. The diff gates above (a secret, a rule file) still win on a pass.
+ * (e2e) needs Code Review first (`suiteProductFinding`), whatever its suite said. The diff gates
+ * above (a secret, a rule file) still win on a pass.
  */
 
 /** C0 §4: product code changed after the card's approval (a test turn, a setup run): the paths. */
 export const productChangedFinding = (paths: ReadonlyArray<string>): string =>
   `product code changed after the review approved it: ${named(paths)}`;
+
+/** C0 §4: an unapproved card's test turn changed product code (since the run started): the paths. */
+export const testTurnChangedFinding = (paths: ReadonlyArray<string>): string =>
+  `the test turn changed product code: ${named(paths)}`;
 
 /** Card activity of a suite settle that sent the card to Code Review (exact copy). */
 export const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
@@ -363,35 +367,40 @@ export const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
 export const PRODUCT_CHANGES_UNREAD_COPY = "the card's changes could not be checked against its approval.";
 
 /**
- * C0 §4: a card in Test (e2e) with no saved approval (moved or created straight into Test, its
- * newest review asked for changes or failed, or the saved row does not decode) and either product
- * changes since its base or a test run an agent started.
+ * C0 §3/§4: a test run an agent started (`board_create_card` / `board_move_card` into Test) on a
+ * card with no saved approval (never reviewed, its newest review asked for changes or failed, or
+ * the saved row does not decode): an agent never skips review.
  */
 export const NO_APPROVAL_COPY = "no saved approval for this card's code: review it before testing";
 
 /**
  * C0 §3/§4: the finding that sends a card in Test (e2e) to Code Review when its suite settles, or
- * null to settle by the suite's outcome. Taken from the card's saved approval and its changed
- * files, read when the test turn ended and before the suite ran (the suite's own output, a dev
- * server's cache, is not the card's change; both reads outside the lock). Fails closed:
- * - a change list that could not be read;
- * - no saved approval, when the card has product changes since its base, or an agent started the
- *   run (`board_create_card` / `board_move_card` into Test: an agent never skips review). An
- *   owner's or the pipeline's run of a card whose changes are tests only has no product code for
- *   a review to approve, so its suite decides;
- * - an approval, and product changes since it (a test deleted since it counts).
+ * null to settle by the suite's outcome. Taken from the card's changed files, read when the test
+ * turn ended and before the suite ran (the suite's own output, a dev server's cache, is not the
+ * card's change; every read outside the lock). Fails closed on a change list that could not be
+ * read. Then:
+ * - an approval: product changes since it (a test deleted since it counts) go to Review;
+ * - no approval, a run an agent started: Review (`NO_APPROVAL_COPY`);
+ * - no approval, the owner's own run (spec §3: the owner may skip review): the suite decides,
+ *   unless the test turn itself changed product code, compared with `atStart`, the change list
+ *   read when the run started (before its test turn). One that could not be read fails closed.
  */
 export const suiteProductFinding = (p: {
   readonly approval: SavedApproval | null;
   readonly files: ReadonlyArray<ChangedFile> | null;
   readonly byAgent: boolean;
+  /** The card's change list when its test run started (before the test turn); null: unread. */
+  readonly atStart: ReadonlyArray<ChangedFile> | null;
 }): string | null => {
   if (p.files === null) return PRODUCT_CHANGES_UNREAD_COPY;
-  if (p.approval === null) {
-    return p.byAgent || productChangesSince({ files: [] }, p.files).length > 0 ? NO_APPROVAL_COPY : null;
+  if (p.approval !== null) {
+    const paths = productChangesSince(p.approval, p.files);
+    return paths.length === 0 ? null : productChangedFinding(paths);
   }
-  const paths = productChangesSince(p.approval, p.files);
-  return paths.length === 0 ? null : productChangedFinding(paths);
+  if (p.byAgent) return NO_APPROVAL_COPY;
+  if (p.atStart === null) return PRODUCT_CHANGES_UNREAD_COPY;
+  const paths = productChangesSince({ files: p.atStart }, p.files);
+  return paths.length === 0 ? null : testTurnChangedFinding(paths);
 };
 
 /**
