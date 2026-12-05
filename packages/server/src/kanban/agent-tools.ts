@@ -65,6 +65,11 @@ const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
 
 const ok = (value: unknown): TurnToolResult => ({ text: JSON.stringify(value), isError: false });
 const refused = (text: string): TurnToolResult => ({ text, isError: true });
+/**
+ * A dependency refusal returned on its own, as a sentence like the other refusals: the spec's
+ * loop text ("that would make a dependency loop: …") is a fragment that also follows "but ".
+ */
+const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 const stringArg = (input: Readonly<Record<string, unknown>>, key: string): string | undefined => {
   const value = input[key];
@@ -290,7 +295,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (dependsOn !== undefined && dependsOn.length > 0) {
           const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
           const refusal = checkDependsOn({ cardId: null, ids: dependsOn, cards });
-          if (refusal !== null) return refused(refusal);
+          if (refusal !== null) return refused(sentence(refusal));
         }
         const runsOn = startsRun(column);
         // At the cap the card is still made, unstarted: then nothing runs and nothing is asked.
@@ -349,7 +354,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         const depsRefused =
           dependsOn === undefined || dependsOn.length === 0 ? null : yield* setDeps(name, row.id, dependsOn);
         if (depsRefused === null && dependsOn !== undefined) row = { ...row, dependsOn };
-        const depsNote = depsRefused === null ? {} : { dependsOnNotSet: depsRefused };
+        const depsNote = depsRefused === null ? {} : { dependsOnNotSet: sentence(depsRefused) };
         if (!runsOn) {
           yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, row)}`);
           saw(turn, row);
@@ -429,7 +434,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (dependsOn !== undefined) {
           const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
           const refusal = checkDependsOn({ cardId: target.id, ids: dependsOn, cards });
-          if (refusal !== null) return refused(refusal);
+          if (refusal !== null) return refused(sentence(refusal));
         }
         const edits = title !== undefined || body !== undefined;
         const updated = !edits
@@ -456,7 +461,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (dependsOn !== undefined) {
           const depsRefused = yield* setDeps(name, target.id, dependsOn);
           // Only a race with another change can refuse it here: say what did change.
-          if (depsRefused !== null) return refused(edits ? `The card was edited, but ${depsRefused}` : depsRefused);
+          if (depsRefused !== null) return refused(edits ? `The card was edited, but ${depsRefused}` : sentence(depsRefused));
           yield* addActivity(
             name,
             target.id,
@@ -503,7 +508,7 @@ export const agentToolsLayer = Layer.effectDiscard(
       required: false,
     } as const;
 
-    const serverFor =(threadId: string, turnId: string, caller: TurnCaller, starterAccountId: string | undefined): TurnToolServer => {
+    const serverFor = (threadId: string, turnId: string, caller: TurnCaller, starterAccountId: string | undefined): TurnToolServer => {
       const turn: TurnState = { threadId, turnId, caller, starterAccountId, seen: new Map(), starts: 0 };
       const tools: TurnTool[] = [
         {

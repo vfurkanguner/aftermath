@@ -947,7 +947,7 @@ test("agent-deps", async () => {
   await lastTurnEnded(e, threadId);
   const calls = boardCalls(e, threadId);
   expect(calls.map((c) => c.isError)).toEqual([false, false, true, true, false, false]);
-  expect(calls[2]!.output).toBe("that would make a dependency loop: deps-a → deps-b → deps-a");
+  expect(calls[2]!.output).toBe("That would make a dependency loop: deps-a → deps-b → deps-a");
   expect(calls[3]!.output).toContain("no-such-card");
   const a = cardByTitle(e, "deps-a")!;
   const b = cardByTitle(e, "deps-b")!;
