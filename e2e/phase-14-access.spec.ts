@@ -118,6 +118,8 @@ const OWNER_REMOTE: Record<string, unknown> = {
   ListHostDirectory: {},
   GetBoardSettings: {},
   SetBoardSettings: {},
+  // C1 dispatcher: turning auto-pull on starts runs by itself: the owner's alone.
+  SetBoardAutoPull: { projectId: NO_ID, autoPull: false },
   WatchSettings: {},
   UpdateSettings: {},
   // Task 12: the device panel is `project`-classed now (the `device-*` tests below). Making and

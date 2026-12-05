@@ -292,8 +292,10 @@ export const agentToolsLayer = Layer.effectDiscard(
         return ok({ cards: cards.map((c) => cardView(c, turn.threadId)) });
       });
 
-    const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
-      Effect.gen(function* () {
+    const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) => {
+      /** C1: the card staged in Todo, held from the dispatcher until this tool's own move is done. */
+      let held: string | null = null;
+      return Effect.gen(function* () {
         const name = "board_create_card";
         const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
@@ -331,6 +333,8 @@ export const agentToolsLayer = Layer.effectDiscard(
             createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
             // Written with the card, under its lock: the dispatcher never sees it in Todo without them.
             dependsOn,
+            // Staged in Todo for this tool's own move: the dispatcher must not take it first.
+            holdFromDispatch: runsOn,
           })
           .pipe(
             Effect.map((card) => ({ card }) as const),
@@ -346,6 +350,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             }),
           );
         if ("refused" in made) return refused(made.refused);
+        if (runsOn) held = made.card.id;
         // From here the card exists: nothing below may report "nothing was changed".
         const row: ToolCard = yield* afterChange(
           name,
@@ -392,7 +397,12 @@ export const agentToolsLayer = Layer.effectDiscard(
           return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused });
         }
         return ok({ card: cardView(now, turn.threadId), start: moved.start });
-      }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
+      }).pipe(
+        Effect.ensuring(releaseUnused(turn, slot)),
+        // Moved, refused or failed: the dispatcher may look at the card again (still in Todo or not).
+        Effect.ensuring(Effect.suspend(() => (held === null ? Effect.void : engine.releaseFromDispatch(held)))),
+      );
+    };
 
     const moveCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
       Effect.gen(function* () {

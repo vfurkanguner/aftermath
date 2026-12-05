@@ -584,6 +584,14 @@ export interface KanbanEngineShape {
   readonly autoPullOf: (projectId: string) => Effect.Effect<boolean>;
   /** Writes the switch; turning it on dispatches at once. */
   readonly setAutoPull: (projectId: string, on: boolean) => Effect.Effect<void>;
+  /**
+   * The dispatcher leaves this card alone until `releaseFromDispatch`: an agent's
+   * `board_create_card` into In progress or Test (e2e) stages it in Todo, then moves it itself.
+   * Called under the project lock that makes the card, so no dispatch ever sees it unheld.
+   */
+  readonly holdFromDispatch: (cardId: string) => void;
+  /** Ends the hold (the agent's move is done, or failed) and dispatches. */
+  readonly releaseFromDispatch: (cardId: string) => Effect.Effect<void>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -1980,6 +1988,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const dispatchLock = yield* Semaphore.make(1);
     /** A background dispatch is waiting for the lock: further requests ride on it. */
     let dispatchWaiting = false;
+    /** Cards staged in Todo by an agent's create that it moves on itself (`holdFromDispatch`). */
+    const heldFromDispatch = new Set<string>();
 
     /** Git runs here only, outside every lock (`dispatchOnce` calls it before taking any). */
     const reachability = makeReachability({
@@ -2055,6 +2065,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (Option.isNone(row)) return false;
           const card = row.value;
           if (card.projectId !== projectId || card.column !== "todo" || card.attention !== null) return false;
+          if (heldFromDispatch.has(card.id)) return false;
           if (liveRunOf(card.id) !== undefined || !slotFree()) return false;
           if (!(yield* autoPullOf(projectId))) return false;
           const bottom = (yield* Cards.neighbours(projectId, "in_progress").pipe(withDb)).length;
@@ -2097,7 +2108,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           continue;
         }
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
-        const todo = cards.filter((c) => c.column === "todo");
+        const todo = cards.filter((c) => c.column === "todo" && !heldFromDispatch.has(c.id));
         if (todo.length === 0) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
@@ -3780,6 +3791,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       },
       autoPullOf,
       setAutoPull,
+      holdFromDispatch: (cardId) => {
+        heldFromDispatch.add(cardId);
+      },
+      releaseFromDispatch: (cardId) =>
+        Effect.suspend(() => (heldFromDispatch.delete(cardId) ? requestDispatch() : Effect.void)),
       stats: () => {
         let pending = 0;
         let queued = 0;

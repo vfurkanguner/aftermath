@@ -153,6 +153,11 @@ export interface BoardServiceShape {
      * the dispatcher never sees it in Todo without them. Refused (`DependencyInvalid`): nothing is made.
      */
     readonly dependsOn?: ReadonlyArray<string> | undefined;
+    /**
+     * C1: an agent's create staged in Todo that it moves on itself: held from the dispatcher
+     * (`KanbanEngineShape.holdFromDispatch`) from inside this lock; the caller releases it.
+     */
+    readonly holdFromDispatch?: boolean | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   readonly update: (p: {
     readonly cardId: string;
@@ -700,6 +705,7 @@ export const boardServiceLayer = (
           }).pipe(withDb, Effect.orDie);
           if (needsRebalance(rank)) yield* placeCard(card, column, 0).pipe(withDb);
           if (dependsOn.length > 0) yield* Cards.setDependsOn(card.id, dependsOn).pipe(withDb);
+          if (p.holdFromDispatch === true) engine.holdFromDispatch(card.id);
           if (p.actor !== undefined) {
             yield* CardActivity.addAfter(card.id, actorActivityLine(CardActivity.createdLine(column), p.actor), p.actor).pipe(withDb);
           }
@@ -708,7 +714,7 @@ export const boardServiceLayer = (
       ).pipe(
         Effect.tap(() => engine.changed(p.projectId)),
         // C1: a card entering Todo may start by itself.
-        Effect.tap(() => (p.column === "todo" ? engine.requestDispatch() : Effect.void)),
+        Effect.tap(() => (p.column === "todo" && p.holdFromDispatch !== true ? engine.requestDispatch() : Effect.void)),
         Effect.flatMap((id) => cardView(id).pipe(Effect.orDie)),
       );
 
