@@ -3,6 +3,8 @@ import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
 import {
   agentMoveTooDeep,
+  approvalSnapshot,
+  approveRefusal,
   boardSettingsInvalid,
   createStartsRun,
   fixRunLine,
@@ -11,6 +13,7 @@ import {
   parseAutoRounds,
   PIPELINE_STEP_FAILED_COPY,
   pipelineStart,
+  REVIEW_APPROVAL_UNSAVED_COPY,
   REVIEW_APPROVED_LINE,
   REVIEW_FAILED_COPY,
   retryReviewAllowed,
@@ -20,6 +23,7 @@ import {
   stepFailureAttention,
 } from "./pipeline.js";
 import { reviewFixPrompt, reviewPrompt } from "./prompt.js";
+import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 
 /** Kanban agent pipeline (Task 3): what a review run's end decides. */
 
@@ -66,6 +70,49 @@ test("reviewPrompt: the card first, the base diff, the verdict instruction last"
 test("approve and changes pass the report through", () => {
   expect(reviewDecision({ ...base, outcome: "completed", report: approve })).toEqual({ kind: "approve", report: approve });
   expect(reviewDecision({ ...base, outcome: "completed", report: changes })).toEqual({ kind: "changes", report: changes });
+});
+
+// C0 §4: an approve must leave a saved approval behind. How it could fail: the change list could
+// not be read at the turn's end, nothing is saved, and the card still moves on as approved.
+test("an approve with no saved approval is an error, never an approve", () => {
+  expect(reviewDecision({ ...base, outcome: "completed", report: approve, approvalMissing: true })).toEqual({
+    kind: "error",
+    message: REVIEW_APPROVAL_UNSAVED_COPY,
+  });
+  // A changes verdict saves nothing, so it never needs one.
+  expect(reviewDecision({ ...base, outcome: "completed", report: changes, approvalMissing: true })).toEqual({
+    kind: "changes",
+    report: changes,
+  });
+  // The earlier reasons still win.
+  expect(
+    reviewDecision({ ...base, outcome: "completed", report: approve, worktreeChanged: true, approvalMissing: true }),
+  ).toEqual({ kind: "error", message: REVIEW_CHANGED_WORKTREE_COPY });
+});
+
+const file = (path: string, sha256: string | null = "f".repeat(64), untracked = false) => ({ path, sha256, untracked });
+const fingerprint = { head: "a".repeat(40), treeSha256: "b".repeat(64) };
+
+// C0 §4: the engine refuses an approve of nothing. How it could fail: an implement run that
+// changed no file is approved and walks through Test to Done with nothing reviewed.
+test("approveRefusal: an approve needs a change it could read", () => {
+  expect(approveRefusal("approve", [])).toBe(VERDICT_APPROVE_EMPTY_DIFF);
+  // The change list could not be read: refused (fail closed), and the agent may call again.
+  expect(approveRefusal("approve", null)).toBe(REVIEW_NOT_RECORDED_COPY);
+  expect(approveRefusal("approve", [file("src/a.ts")])).toBeNull();
+  // A deletion alone is a change.
+  expect(approveRefusal("approve", [file("old.ts", null)])).toBeNull();
+  // A changes verdict is never refused for the diff.
+  expect(approveRefusal("changes", [])).toBeNull();
+  expect(approveRefusal("changes", null)).toBeNull();
+});
+
+test("approvalSnapshot: the fingerprint and the change list, or none", () => {
+  const files = [file("src/a.ts"), file("gone.ts", null), file("new.txt", "c".repeat(64), true)];
+  expect(approvalSnapshot(fingerprint, files)).toEqual({ head: fingerprint.head, treeSha256: fingerprint.treeSha256, files });
+  expect(approvalSnapshot(null, files)).toBeNull();
+  expect(approvalSnapshot(fingerprint, null)).toBeNull();
+  expect(approvalSnapshot(fingerprint, [])).toBeNull();
 });
 
 test("a review that fails to start gives review-error, only while the card is in Review", () => {

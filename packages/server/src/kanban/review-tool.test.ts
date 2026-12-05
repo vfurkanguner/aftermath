@@ -8,6 +8,9 @@ import {
   parseReviewInput,
   reviewToolServer,
   submitRefusal,
+  VERDICT_APPROVE_EMPTY_DIFF,
+  VERDICT_APPROVE_WITH_BLOCKERS,
+  VERDICT_CHANGES_WITHOUT_FINDINGS,
 } from "./review-tool.js";
 
 /** Kanban agent pipeline (Task 3): the review run's verdict tool. */
@@ -25,6 +28,7 @@ test("parseReviewInput refuses what the agent must correct", () => {
   refusedWith({ verdict: "approve", summary: "   " });
   refusedWith({ verdict: "approve" });
   refusedWith({ verdict: "approve", summary: "x".repeat(REVIEW_TEXT_MAX + 1) });
+  refusedWith({ verdict: "changes", summary: "s", findings: "[]" });
   refusedWith({ verdict: "changes", summary: "s", findings: "not json" });
   refusedWith({ verdict: "changes", summary: "s", findings: '{"text":"a"}' });
   refusedWith({ verdict: "changes", summary: "s", findings: '[{"severity":"major"}]' });
@@ -62,6 +66,44 @@ test("parseReviewInput accepts a verdict, with findings defaulting to none", () 
   expect(
     parseReviewInput({ verdict: "changes", summary: "s", findings: '[{"line":"7","severity":"nit","text":"t","extra":1}]' }),
   ).toEqual({ verdict: "changes", summary: "s", findings: [{ line: 7, severity: "nit", text: "t" }] });
+});
+
+// C0 §4: a verdict must agree with its findings. How it could fail: a reviewer approves while
+// listing a blocker, and the pipeline moves the card on to Test as if nothing were wrong.
+test("parseReviewInput refuses a verdict its findings contradict", () => {
+  const one = (severity: string) => JSON.stringify([{ file: "a.ts", line: 1, severity, text: "t" }]);
+  expect(parseReviewInput({ verdict: "approve", summary: "s", findings: one("blocker") })).toBe(VERDICT_APPROVE_WITH_BLOCKERS);
+  expect(parseReviewInput({ verdict: "approve", summary: "s", findings: one("major") })).toBe(VERDICT_APPROVE_WITH_BLOCKERS);
+  const mixed = JSON.stringify([
+    { severity: "nit", text: "n" },
+    { severity: "major", text: "m" },
+  ]);
+  expect(parseReviewInput({ verdict: "approve", summary: "s", findings: mixed })).toBe(VERDICT_APPROVE_WITH_BLOCKERS);
+  // Minor and nit findings ride along with an approve.
+  const light = JSON.stringify([
+    { severity: "minor", text: "m" },
+    { severity: "nit", text: "n" },
+  ]);
+  expect(parseReviewInput({ verdict: "approve", summary: "s", findings: light })).toEqual({
+    verdict: "approve",
+    summary: "s",
+    findings: [
+      { severity: "minor", text: "m" },
+      { severity: "nit", text: "n" },
+    ],
+  });
+  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: "[]" })).toBe(VERDICT_CHANGES_WITHOUT_FINDINGS);
+  expect(parseReviewInput({ verdict: "changes", summary: "s" })).toBe(VERDICT_CHANGES_WITHOUT_FINDINGS);
+  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: one("nit") })).toEqual({
+    verdict: "changes",
+    summary: "s",
+    findings: [{ file: "a.ts", line: 1, severity: "nit", text: "t" }],
+  });
+  expect(VERDICT_APPROVE_WITH_BLOCKERS).toBe(
+    "approve cannot carry blocker or major findings: use changes, or downgrade findings you accept.",
+  );
+  expect(VERDICT_CHANGES_WITHOUT_FINDINGS).toBe("changes needs at least one finding saying what to change.");
+  expect(VERDICT_APPROVE_EMPTY_DIFF).toBe("nothing to approve: the card has no changes since its base.");
 });
 
 test("submitRefusal guards the first valid call of the run's own turn", () => {

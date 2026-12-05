@@ -84,6 +84,7 @@ import {
   pickSlug,
   reattach,
   repoFacts,
+  changedFiles,
   worktreeChangeTouches,
   worktreeFingerprint,
   type WorktreeFingerprint,
@@ -108,6 +109,8 @@ import {
 import { openSuitePids } from "./suite-pids.js";
 import {
   agentMoveTooDeep,
+  approvalSnapshot,
+  approveRefusal,
   fixRunLine,
   nextRound,
   parseAutoRounds,
@@ -275,6 +278,11 @@ export interface LiveReview {
   guard: WorktreeFingerprint | null;
   /** Set at the turn's end: the worktree differs from `guard` (or could not be read). */
   worktreeChanged: boolean;
+  /**
+   * C0 §4: set at the turn's end of an approve (git, outside the lock): what the approve covers,
+   * saved on the run with its end. Null until then, or when it could not be taken.
+   */
+  approval: CardRuns.SavedApproval | null;
 }
 
 /** What a pipeline `fix` run is prompted with: the review's findings, or the failed suite's report. */
@@ -1580,7 +1588,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 (yield* CardRuns.setState(run.id, "queued", "queued", { threadId: thread.id }));
               if (!recorded) return false;
               run.threadId = thread.id;
-              run.review = { baseSha: worktree.baseSha, worktreePath: worktree.path, report: null, guard: null, worktreeChanged: false };
+              run.review = { baseSha: worktree.baseSha, worktreePath: worktree.path, report: null, guard: null, worktreeChanged: false, approval: null };
               reviewThreads.set(thread.id, run.id);
               pastReviewThreads.add(thread.id);
               return true;
@@ -2777,10 +2785,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 : (activity.message ?? null),
           report: run.review?.report ?? null,
           worktreeChanged: run.review?.worktreeChanged ?? false,
+          approvalMissing: (run.review?.approval ?? null) === null,
         });
         if (decision.kind === "approve" || decision.kind === "changes") {
           const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
           if (!ok) return null;
+          // C0 §4: the approval is saved with the run's end, in the same transaction (no git here:
+          // it was taken at the turn's end, outside the lock).
+          if (decision.kind === "approve" && run.review !== null) yield* CardRuns.setApproval(run.id, run.review.approval);
           if (mayTouchCard && current.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
           yield* logRun(run.id, `completed:${decision.kind}`);
           // Pipeline off (or a background retry, which never starts a run): the verdict is
@@ -2912,6 +2924,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           review.worktreeChanged =
             before === null || after === null || before.head !== after.head || before.treeSha256 !== after.treeSha256;
           if (review.worktreeChanged) yield* log(`card run ${tracked.id} review worktree changed`);
+          // C0 §4: an approve saves what it approved (`reviewEndSteps` writes it with the run's
+          // end). The change list is git too, so it is read here, before the lock; one that
+          // cannot be read leaves no approval, and the approve ends as an error (fail closed).
+          if (!review.worktreeChanged && review.report?.verdict === "approve") {
+            const files = yield* changedFiles(review.worktreePath, review.baseSha).pipe(
+              Effect.map((f) => f as typeof f | null),
+              Effect.catch(() => Effect.succeed(null)),
+            );
+            review.approval = approvalSnapshot(after, files);
+            if (review.approval === null) yield* log(`card run ${tracked.id} review approval not taken`);
+          }
         }
         if (projectId === undefined) {
           // Not a run's turn (an owner turn outside a run): only the board signal needs it.
@@ -3022,50 +3045,76 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       }),
     );
 
+    /** Why `board_submit_review` from `turnId` is refused whatever it says (see `submitRefusal`), or null. */
+    const reviewRefusal = (run: LiveRun, turnId: string) =>
+      submitRefusal({
+        live: runs.get(run.id) === run && run.phase === "running",
+        sameTurn: run.turnId === turnId,
+        submitted: (run.review?.report ?? null) !== null,
+      });
+
+    /** Stores a checked verdict on the review run's row, under the project lock. */
+    const recordReview = (run: LiveRun, turnId: string, report: ReviewReport): Effect.Effect<TurnToolResult> =>
+      withProject(
+        run.projectId,
+        Effect.gen(function* () {
+          const refusal = reviewRefusal(run, turnId);
+          if (refusal !== null) return { text: refusal, isError: true };
+          const review = run.review;
+          // The row must be this review run (setReviewReport itself does not check the kind).
+          const row = yield* CardRuns.get(run.id).pipe(withDb);
+          if (review === null || Option.isNone(row) || row.value.kind !== "review" || row.value.state !== "running") {
+            return { text: NOT_LIVE_COPY, isError: true };
+          }
+          yield* CardRuns.setReviewReport(run.id, report).pipe(withDb);
+          review.report = report;
+          yield* logRun(run.id, `review submitted:${report.verdict}`);
+          yield* CardActivity.add(run.cardId, CardActivity.reviewSubmittedLine(report.verdict)).pipe(
+            withDb,
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review line not recorded`),
+            ),
+          );
+          return { text: REVIEW_RECORDED_COPY, isError: false };
+        }),
+      ).pipe(
+        Effect.tap(() => changed(run.projectId)),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card run ${run.id} review not recorded (database)`).pipe(
+                Effect.as({ text: REVIEW_NOT_RECORDED_COPY, isError: true }),
+              ),
+        ),
+      );
+
     /**
      * Pipeline: `board_submit_review` for the turn of a live review run's own thread (whatever
      * "Let agents manage cards" says). The run is the one the server was built for; the verdict is
      * accepted once, from that run's own turn while it runs, and stored on its row.
+     * C0 §4: an approve also needs a change since the card's base. The change list is git, so it
+     * is read here, before the project lock; a refusal records nothing (the card stays in Review)
+     * and the reviewer reads it as a tool error. A call refused anyway (a verdict already in, the
+     * run over, another turn) skips the git read, so that refusal still comes first.
      */
     const submitReview =
       (run: LiveRun, turnId: string) =>
       (report: ReviewReport): Effect.Effect<TurnToolResult> =>
-        withProject(
-          run.projectId,
-          Effect.gen(function* () {
-            const refusal = submitRefusal({
-              live: runs.get(run.id) === run && run.phase === "running",
-              sameTurn: run.turnId === turnId,
-              submitted: (run.review?.report ?? null) !== null,
-            });
-            if (refusal !== null) return { text: refusal, isError: true };
-            const review = run.review;
-            // The row must be this review run (setReviewReport itself does not check the kind).
-            const row = yield* CardRuns.get(run.id).pipe(withDb);
-            if (review === null || Option.isNone(row) || row.value.kind !== "review" || row.value.state !== "running") {
-              return { text: NOT_LIVE_COPY, isError: true };
-            }
-            yield* CardRuns.setReviewReport(run.id, report).pipe(withDb);
-            review.report = report;
-            yield* logRun(run.id, `review submitted:${report.verdict}`);
-            yield* CardActivity.add(run.cardId, CardActivity.reviewSubmittedLine(report.verdict)).pipe(
-              withDb,
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review line not recorded`),
-              ),
+        Effect.gen(function* () {
+          const review = run.review;
+          if (report.verdict === "approve" && review !== null && reviewRefusal(run, turnId) === null) {
+            const files = yield* changedFiles(review.worktreePath, review.baseSha).pipe(
+              Effect.map((f) => f as typeof f | null),
+              Effect.catch(() => Effect.succeed(null)),
             );
-            return { text: REVIEW_RECORDED_COPY, isError: false };
-          }),
-        ).pipe(
-          Effect.tap(() => changed(run.projectId)),
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : log(`card run ${run.id} review not recorded (database)`).pipe(
-                  Effect.as({ text: REVIEW_NOT_RECORDED_COPY, isError: true }),
-                ),
-          ),
-        );
+            const refusal = approveRefusal(report.verdict, files);
+            if (refusal !== null) {
+              yield* logRun(run.id, files === null ? "review refused:diff-unreadable" : "review refused:empty-diff");
+              return { text: refusal, isError: true };
+            }
+          }
+          return yield* recordReview(run, turnId, report);
+        });
     chat.addTurnTools(({ threadId, turnId }) => {
       const run = runs.get(reviewThreads.get(threadId) ?? "");
       return run === undefined || run.kind !== "review" ? [] : [reviewToolServer(submitReview(run, turnId))];

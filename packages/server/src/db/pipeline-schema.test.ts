@@ -298,6 +298,69 @@ test("0024 keeps rows from 0023", async () => {
   expect(out.violations).toEqual([]);
 });
 
+// C0 §4: the approval is saved on the review run's row, not only in memory. How it could fail:
+// the app restarts between the approve and the suite's end, and the approval is gone.
+test("0026 adds card_runs.approval, nullable", async () => {
+  const dir = freshDir();
+  const columns = await boot(
+    dir,
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql<{ readonly name: string; readonly notnull: number }>`SELECT name, "notnull" FROM pragma_table_info('card_runs')`,
+    ).pipe(Effect.orDie),
+  );
+  expect(columns.find((c) => c.name === "approval")).toEqual({ name: "approval", notnull: 0 });
+  expect(Object.keys(migrations)).toContain("0026_card_run_approval");
+});
+
+test("a saved approval survives reopening the database", async () => {
+  const dir = freshDir();
+  const approval = {
+    head: "a".repeat(40),
+    treeSha256: "b".repeat(64),
+    files: [
+      { path: "src/a.ts", sha256: "c".repeat(64), untracked: false },
+      { path: "old.ts", sha256: null, untracked: false },
+      { path: "notes.txt", sha256: "d".repeat(64), untracked: true },
+    ],
+  };
+  const before = await boot(
+    dir,
+    Effect.gen(function* () {
+      const { cardId } = yield* seedCard(dir);
+      const none = yield* CardRuns.approvalFor(cardId);
+      yield* insertRun("run-first", cardId, "first");
+      yield* insertRun("run-review", cardId, "review");
+      const unsaved = yield* CardRuns.approvalFor(cardId);
+      yield* CardRuns.setApproval("run-review", approval);
+      return { cardId, none, unsaved };
+    }),
+  );
+  expect(before.none).toBeNull();
+  expect(before.unsaved).toBeNull();
+  // A fresh process: a new connection on the same file.
+  const after = await boot(
+    dir,
+    Effect.gen(function* () {
+      const saved = yield* CardRuns.approvalFor(before.cardId);
+      // A newer review that did not approve: the card has no approval any more.
+      yield* insertRun("run-review-2", before.cardId, "review");
+      const superseded = yield* CardRuns.approvalFor(before.cardId);
+      // Cleared on its own row.
+      yield* CardRuns.setApproval("run-review", null);
+      yield* CardRuns.setApproval("run-review-2", approval);
+      const second = yield* CardRuns.approvalFor(before.cardId);
+      // A row this build cannot decode reads as none.
+      yield* sqlRun(`UPDATE card_runs SET approval = '{"head":1}' WHERE id = 'run-review-2'`);
+      const garbled = yield* CardRuns.approvalFor(before.cardId);
+      return { saved, superseded, second, garbled };
+    }),
+  );
+  expect(after.saved).toEqual(approval);
+  expect(after.superseded).toBeNull();
+  expect(after.second).toEqual(approval);
+  expect(after.garbled).toBeNull();
+});
+
 test("0024 is idempotent", async () => {
   const dir = freshDir();
   await bootBefore0024(dir, seedOld(dir));

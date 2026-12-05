@@ -351,6 +351,50 @@ const latestReviewOf = SqlSchema.findOneOption({
     ),
 });
 
+/** One path an approval covered (the shape of `git/worktree.ts`' `ChangedFile`). */
+const SavedApprovalFile = Schema.Struct({
+  path: Schema.String,
+  /** sha256 of the file as approved; null: deleted. */
+  sha256: Schema.NullOr(Schema.String),
+  untracked: Schema.Boolean,
+});
+
+/**
+ * C0 §4: what an approve verdict approved, saved on its review run (0026 `approval`): the
+ * worktree fingerprint (`worktreeFingerprint`) and the changed files since the card's base
+ * (`changedFiles`), taken outside the project lock at the review turn's end.
+ */
+export const SavedApproval = Schema.Struct({
+  head: Schema.String,
+  treeSha256: Schema.String,
+  files: Schema.Array(SavedApprovalFile),
+});
+export type SavedApproval = typeof SavedApproval.Type;
+
+const decodeApproval = Schema.decodeUnknownOption(Schema.fromJsonString(SavedApproval));
+
+/** Saves (or, with null, clears) a review run's approval; written with the run's end. */
+export const setApproval = (runId: string, approval: SavedApproval | null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const json = approval === null ? null : JSON.stringify(approval);
+    yield* sql`UPDATE card_runs SET approval = ${json} WHERE id = ${runId}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/**
+ * The card's current approval: the one saved on its newest review run. Null when the card never
+ * had a review, or its newest review did not approve (a later review supersedes an earlier
+ * approve), or the row does not decode (written by a newer build): fail closed.
+ */
+export const approvalFor = (cardId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly approval: string | null }>`
+      SELECT approval FROM card_runs WHERE card_id = ${cardId} AND kind = 'review' ORDER BY seq DESC LIMIT 1`;
+    const raw = rows[0]?.approval ?? null;
+    return raw === null ? null : Option.getOrNull(decodeApproval(raw));
+  }).pipe(Effect.orDie);
+
 /**
  * The card's newest review run and its report, or none when the card never had a review. The
  * report is none while the review has not submitted one, or when it does not decode (written by a
