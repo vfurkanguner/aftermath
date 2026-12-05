@@ -733,6 +733,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let writableRoots: ReadonlyArray<string> = [];
       /** Auto-mode approvals: never offered as a remembered folder (the credential roots, the data dir). */
       let forbiddenRoots: ReadonlyArray<string> = [];
+      /** C0 §1: a card's (or its review's or test's) thread: rule-file writes are refused (set with `configRoots`). */
+      let cardTurn = false;
       let terminalWritten = false;
       let released = false;
       /** Set once the agent wrote text, reasoning or a tool call in this turn. */
@@ -796,6 +798,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const turnGate = (): TurnGate => ({
         sandboxed: sandboxOn,
         forceAsk: nonOwnerTurn,
+        cardTurn,
         configRoots,
         deniedDirs,
         ownMcpServers,
@@ -1086,6 +1089,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           ? []
           : [...tempWriteRoots(), ...withoutProjectClaudeConfig(settings.get().sandbox.extraWritePaths)];
         forbiddenRoots = [...accounts.configDirs(), opts.dataDir];
+        cardTurn = yield* Threads.isCardThread(threadId).pipe(withDb);
         // Fills the hook's in-memory copy (`AllowedPaths.cachedPaths`), which every hook call reads
         // afresh: `add`/`remove` drop it at once, and a missing copy counts as no folder (every
         // outside write goes to the gate, which reads the table on every ask and refills it).
@@ -1095,6 +1099,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const outsideScope = () => ({
           deniedDirs,
           projectRoot: project.path,
+          configRoots,
           rememberedFolders: AllowedPaths.cachedPaths(project.id) ?? [],
           writableRoots: thread.permissionMode === "auto" ? writableRoots : [],
         });
@@ -1104,7 +1109,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
          * C0 trust §2: a sandboxed card or review turn (and a remote non-owner's) inherits an
          * allowlisted env plus the project's `agentEnvAllow`; an owner chat keeps the denylist.
          */
-        const allowlisted = sandboxOn && (nonOwnerTurn || (yield* Threads.isCardThread(threadId).pipe(withDb)));
+        const allowlisted = sandboxOn && (nonOwnerTurn || cardTurn);
         const agentEnvAllow = allowlisted
           ? parseAgentEnvAllow(
               Option.getOrUndefined(

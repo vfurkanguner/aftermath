@@ -480,3 +480,90 @@ describe("decide: path classes", () => {
     });
   }
 });
+
+describe("decide: rule files (C0 §1)", () => {
+  const wt = () => p("proj/.aftermath/worktrees/a");
+  const gateInput = (cwd: string, target: string, cardTurn: boolean, toolName = "Write"): DecideInput => ({
+    mode: "auto",
+    toolName,
+    input: { file_path: target },
+    cwd,
+    excluded: [],
+    deniedDirs: [p("proj/.aftermath")],
+    alwaysAllowed: [],
+    sandboxed: true,
+    forceAsk: false,
+    cardTurn,
+    configRoots: [cwd, p("proj")],
+    writableRoots: [p("tmpx"), p("extra")],
+    rememberedFolders: [p("rem")],
+    projectRoot: p("proj"),
+  });
+  const ruleTargets = (): ReadonlyArray<readonly [string, string]> => [
+    ["cwd .claude/settings.json", join(wt(), ".claude/settings.json")],
+    ["cwd .mcp.json", join(wt(), ".mcp.json")],
+    ["cwd CLAUDE.md", join(wt(), "CLAUDE.md")],
+    ["cwd sub/AGENTS.md", join(wt(), "sub/AGENTS.md")],
+    ["cwd .Claude/x", join(wt(), ".Claude/x")],
+    ["cwd CLAUDE.local.md", join(wt(), "CLAUDE.local.md")],
+    ["cwd .github/workflows/ci.yml", join(wt(), ".github/workflows/ci.yml")],
+    ["project root CLAUDE.md from another cwd", p("proj/CLAUDE.md")],
+  ];
+
+  test("card turn: every rule file is denied with the owner-chat message", () => {
+    for (const [name, target] of ruleTargets()) {
+      const decision = decide(gateInput(wt(), target, true));
+      expect(decision.kind, name).toBe("deny");
+      expect(decision.kind === "deny" ? decision.message : undefined, name).toBe(
+        `${physicalPath(target)} is a rule file; rules change only in an owner chat.`,
+      );
+    }
+  });
+
+  test("card turn: Edit and NotebookEdit are denied too", () => {
+    expect(decide(gateInput(wt(), join(wt(), "CLAUDE.md"), true, "Edit")).kind).toBe("deny");
+    const notebook = { ...gateInput(wt(), "", true, "NotebookEdit"), input: { notebook_path: join(wt(), "AGENTS.md") } };
+    expect(decide(notebook).kind).toBe("deny");
+  });
+
+  test("owner turn: every rule file asks, never rememberable", () => {
+    for (const [name, target] of ruleTargets()) {
+      expect(decide(gateInput(wt(), target, false)), name).toEqual({
+        kind: "ask",
+        reason: "outside-cwd",
+        path: physicalPath(target),
+        allowAlways: false,
+      });
+    }
+  });
+
+  test("owner root thread: CLAUDE.md in its own cwd asks", () => {
+    expect(decide(gateInput(p("proj"), p("proj/CLAUDE.md"), false))).toEqual({
+      kind: "ask",
+      reason: "outside-cwd",
+      path: p("proj/CLAUDE.md"),
+      allowAlways: false,
+    });
+  });
+
+  test("ordinary files inside the cwd still go through", () => {
+    expect(decide(gateInput(wt(), join(wt(), "src/a.ts"), true))).toEqual({ kind: "allow" });
+    expect(decide(gateInput(wt(), join(wt(), "src/claude.ts"), true))).toEqual({ kind: "allow" });
+    expect(decide(gateInput(wt(), join(wt(), "README.md"), false))).toEqual({ kind: "allow" });
+  });
+
+  test("own-cwd .aftermath worktree paths are unchanged", () => {
+    // The card worktree lies in `.aftermath/`: its own files stay inside, a sibling's stay guarded.
+    expect(decide(gateInput(wt(), join(wt(), "x.ts"), true))).toEqual({ kind: "allow" });
+    expect(decide(gateInput(wt(), p("proj/.aftermath/worktrees/b/x"), true))).toEqual({
+      kind: "ask",
+      reason: "outside-cwd",
+      path: p("proj/.aftermath/worktrees/b/x"),
+      allowAlways: false,
+    });
+  });
+
+  test("reads of rule files are not refused", () => {
+    expect(decide(gateInput(wt(), join(wt(), "CLAUDE.md"), true, "Read"))).toEqual({ kind: "allow" });
+  });
+});

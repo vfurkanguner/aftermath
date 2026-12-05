@@ -65,6 +65,30 @@ test("turn time: an entry saved before the check that points into .claude is ref
   expect(withoutProjectClaudeConfig([p("repo/.mcp.json")])).toEqual([]);
 });
 
+test("C0 §1: denyWrite holds the top-level rule files under the cwd and each project root", () => {
+  const result = sandboxPolicyFor({
+    cwd: p("repo/.aftermath/worktrees/a"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [],
+    dataDir: p("data"),
+    turnConfigDir: null,
+    projectRoots: [p("repo"), p("repo/.aftermath/worktrees/b")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const roots = [p("repo/.aftermath/worktrees/a"), p("repo"), p("repo/.aftermath/worktrees/b")];
+  const names = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows"];
+  expect(result.policy.denyWrite).toEqual(
+    expect.arrayContaining(roots.flatMap((root) => names.map((name) => join(root, name)))),
+  );
+  // The cwd itself stays writable.
+  expect(result.policy.denyWrite).not.toContain(p("repo/.aftermath/worktrees/a"));
+  expect(new Set(result.policy.denyWrite).size).toBe(result.policy.denyWrite.length);
+});
+
 test("C0 §2 Reads: denyRead holds every credential location, each account config dir and the data dir", () => {
   const accountA = p("data/accounts/a/config");
   const accountB = p("elsewhere/b-config");

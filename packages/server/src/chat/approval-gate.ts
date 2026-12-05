@@ -22,7 +22,7 @@ import { Context, Deferred, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Threads from "../db/threads.js";
-import { PROJECT_CLAUDE_DENIED } from "../sandbox/policy.js";
+import { PROJECT_CLAUDE_DENIED, isRuleFile } from "../sandbox/policy.js";
 import { rememberableFolder } from "./allowed-folders.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
@@ -38,8 +38,11 @@ const UNKNOWN_PATH = "(unknown path)";
 
 export type Decision =
   | { readonly kind: "allow" }
-  /** Round 5: refused outright, nobody asked (a non-owner's write to the project's Claude config). */
-  | { readonly kind: "deny" }
+  /**
+   * Round 5: refused outright, nobody asked (a non-owner's write to the project's Claude config).
+   * C0 §1: `message` is what the agent reads instead of a bare refusal (a card turn's rule file).
+   */
+  | { readonly kind: "deny"; readonly message?: string }
   /** `allowAlways` false only on a non-owner's turn (fix round 3): its answers are never remembered. */
   | { readonly kind: "ask"; readonly reason: "ask-mode"; readonly allowAlways: boolean }
   /**
@@ -111,12 +114,23 @@ export interface DecideInput {
    * plugin's, an agent's frontmatter server that loaded anyway) is refused unasked. Absent: none.
    */
   readonly ownMcpServers?: ReadonlyArray<string> | undefined;
+  /**
+   * C0 §1: a card's (or its review's or test's) turn. A write tool aimed at a rule file
+   * (`isRuleFile`) is refused unasked, with `ruleFileDenyMessage`; an owner's turn asks instead.
+   */
+  readonly cardTurn?: boolean | undefined;
 }
+
+/** C0 §1: what a card turn reads when it tries to write a rule file. */
+export const ruleFileDenyMessage = (path: string): string =>
+  `${path} is a rule file; rules change only in an owner chat.`;
 
 /** The running turn's own facts the gate decides by (fix round 3, R2-2): fixed at the turn's start. */
 export interface TurnGate {
   readonly sandboxed: boolean;
   readonly forceAsk: boolean;
+  /** C0 §1: see `DecideInput.cardTurn`. */
+  readonly cardTurn: boolean;
   /** Round 5: see `DecideInput.configRoots`. */
   readonly configRoots?: ReadonlyArray<string>;
   /** Final wave I3: see `DecideInput.deniedDirs`. */
@@ -241,6 +255,8 @@ export interface PathScope {
   readonly rememberedFolders: ReadonlyArray<string>;
   /** `DecideInput.projectRoot`. */
   readonly projectRoot?: string;
+  /** `DecideInput.configRoots`: roots whose rule files (`isRuleFile`) are guarded, as the cwd's and the project's. */
+  readonly configRoots?: ReadonlyArray<string>;
 }
 
 /** A directory's physical path, or its spelled one when it cannot be resolved (not made yet). */
@@ -290,9 +306,16 @@ const isStillPhysical = (dir: string): boolean => {
  * `writesDeniedDir`'s own-cwd rule), inside the cwd, remembered (a stored folder no longer physical
  * is ignored), project, writable, outside. A remembered or writable match whose path below that root
  * holds Claude config or any `.aftermath` (`holdsGuardedEntry`) is guarded instead.
+ * C0 §1: before `inside`, a path is guarded, with `ruleFile` set, when it is a rule file
+ * (`isRuleFile`) relative to the cwd, the project root or any `configRoots` entry; and guarded when
+ * its part below the cwd runs through `.claude`, `.mcp.json` or `.aftermath` (`holdsGuardedEntry`:
+ * measured from the cwd, so a card worktree's own place in `.aftermath/` stays exempt).
  * Never throws: a path that cannot be resolved is `unknown`.
  */
-export const classifyTarget = (scope: PathScope, target: unknown): { readonly cls: PathClass; readonly path: string } => {
+export const classifyTarget = (
+  scope: PathScope,
+  target: unknown,
+): { readonly cls: PathClass; readonly path: string; readonly ruleFile?: true } => {
   if (typeof target !== "string" || target === "") return { cls: "unknown", path: UNKNOWN_PATH };
   try {
     const realCwd = physicalPath(scope.cwd);
@@ -303,6 +326,12 @@ export const classifyTarget = (scope: PathScope, target: unknown): { readonly cl
     const remembered = scope.rememberedFolders.filter(isStillPhysical);
     const writable = scope.writableRoots.map(realOrSpelled);
     const project = scope.projectRoot === undefined ? undefined : realOrSpelled(scope.projectRoot);
+    const ruleRoots = [realCwd, ...(project === undefined ? [] : [project]), ...(scope.configRoots ?? []).map(realOrSpelled)];
+    // Case-folded containment, as a guard: `.Claude/x` and `claude.md` are the same files on a
+    // case-insensitive volume, and over-matching only asks (or refuses a card turn) more.
+    const isRule = (real: string): boolean =>
+      ruleRoots.some((root) => isInsideExcluded(root, real) && isRuleFile(relative(root, real)));
+    let ruleFile = false;
     const classOf = (real: string): PathClass => {
       // Case variants err toward asking. The guard matches case-folded (`isInsideExcluded`), so
       // `.AFTERMATH/...` is still guarded; the own-cwd exemption needs the target inside the cwd
@@ -311,8 +340,12 @@ export const classifyTarget = (scope: PathScope, target: unknown): { readonly cl
       const isGuarded = guarded.some(
         (dir) => isInsideExcluded(dir, real) && !(isInsideExcluded(dir, realCwd) && isInsideDir(realCwd, real)),
       );
+      if (isRule(real)) {
+        ruleFile = true;
+        return "guarded";
+      }
       if (isGuarded) return "guarded";
-      if (isInsideDir(realCwd, real)) return "inside";
+      if (isInsideDir(realCwd, real)) return holdsGuardedEntry(realCwd, real) ? "guarded" : "inside";
       const rememberedBy = remembered.filter((dir) => isInsideDir(dir, real));
       if (rememberedBy.length > 0) return rememberedBy.some((dir) => holdsGuardedEntry(dir, real)) ? "guarded" : "remembered";
       // Case-folded, as a guard: over-matching the project only asks more.
@@ -326,7 +359,8 @@ export const classifyTarget = (scope: PathScope, target: unknown): { readonly cl
       const cls = classOf(real);
       if (best === undefined || CLASS_ORDER.indexOf(cls) < CLASS_ORDER.indexOf(best.cls)) best = { cls, path: real };
     }
-    return best ?? { cls: "unknown", path: target };
+    if (best === undefined) return { cls: "unknown", path: target };
+    return ruleFile ? { ...best, ruleFile: true } : best;
   } catch {
     // Anything we cannot resolve is unknown: the owner decides.
     return { cls: "unknown", path: target };
@@ -341,6 +375,7 @@ const scopeOf = (d: DecideInput): PathScope => ({
   writableRoots: d.writableRoots ?? [],
   rememberedFolders: d.rememberedFolders ?? [],
   ...(d.projectRoot === undefined ? {} : { projectRoot: d.projectRoot }),
+  ...(d.configRoots === undefined ? {} : { configRoots: d.configRoots }),
 });
 
 /**
@@ -368,6 +403,7 @@ export const isOutsideCwd = (
         writableRoots: scope.writableRoots ?? [],
         rememberedFolders: scope.rememberedFolders ?? [],
         ...(scope.projectRoot === undefined ? {} : { projectRoot: scope.projectRoot }),
+        ...(scope.configRoots === undefined ? {} : { configRoots: scope.configRoots }),
       },
       writeTarget(input),
     );
@@ -554,12 +590,25 @@ export const forceAskDenies = (d: ForceAskDenyInput): boolean =>
   // Final wave I3: `.aftermath/` (its card worktrees' scripts run as a suite's commands).
   writesDeniedDir(d.cwd, d.toolName, d.input, d.deniedDirs ?? []);
 
+/**
+ * C0 §1: a card turn's write tool aimed at a rule file (`classifyTarget`'s `ruleFile`): refused,
+ * nobody asked, with the path the agent reads in `ruleFileDenyMessage`. Undefined otherwise.
+ */
+const cardRuleFileDeny = (d: DecideInput): Decision | undefined => {
+  if (d.cardTurn !== true || !WRITE_TOOLS.includes(d.toolName)) return undefined;
+  const hit = classifyTarget(scopeOf(d), writeTarget(d.input));
+  return hit.ruleFile === true ? { kind: "deny", message: ruleFileDenyMessage(hit.path) } : undefined;
+};
+
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
     return { kind: "ask", reason: "device-install", path: installPath(d.input), allowAlways: false };
   }
+  // C0 §1: before any mode, ask or always-list: rules change only in an owner chat.
+  const ruleDeny = cardRuleFileDeny(d);
+  if (ruleDeny !== undefined) return ruleDeny;
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
   if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   // So is a plan Claude hands over: only the owner can say "go".
@@ -707,6 +756,7 @@ export const approvalGateLayer = Layer.effect(
           blockedPath: ask.blockedPath,
           sandboxed: turnGate.sandboxed,
           forceAsk: turnGate.forceAsk,
+          cardTurn: turnGate.cardTurn,
           ...(owner
             ? {
                 writableRoots: turnGate.writableRoots,
@@ -716,7 +766,9 @@ export const approvalGateLayer = Layer.effect(
             : {}),
         });
         if (decided.kind === "allow") return "allow" as ApproveOutcome;
-        if (decided.kind === "deny") return "deny" as ApproveOutcome;
+        if (decided.kind === "deny") {
+          return (decided.message === undefined ? "deny" : { denyMessage: decided.message }) as ApproveOutcome;
+        }
         // "Always allow this folder": the folder it would remember, or no offer at all when that
         // folder is a dangerous one (`rememberableFolder`).
         const folderAsk = decided.reason === "outside-cwd" && decided.allowAlways === "folder";
