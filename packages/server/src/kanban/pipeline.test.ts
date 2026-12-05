@@ -41,6 +41,7 @@ import {
   REVIEW_FAILED_COPY,
   retryReviewAllowed,
   reviewDecision,
+  reviewWouldStart,
   roundsExhaustedLine,
   RULE_FILE_LINE,
   ruleFileCopy,
@@ -277,27 +278,41 @@ test("reviewFixPrompt: every reviewer field is data; a finding's file cannot bre
 
 /** C0 \u00a75: Review obeys the start and depth caps. */
 
-test("a move into Review takes a start slot: past the per-turn cap it is refused", () => {
-  // `moveCard` refuses with ASK_OWNER_TO_START_MORE_COPY once `AGENT_STARTS_PER_TURN_MAX` starts
-  // are taken, for every column this predicate counts.
-  expect(moveStartsRun("review")).toBe(true);
-  expect(moveStartsRun("in_progress")).toBe(true);
-  expect(moveStartsRun("test")).toBe(true);
-  for (const c of ["backlog", "todo", "done"] as const) expect(moveStartsRun(c)).toBe(false);
+test("a move into Review counts as a start (takes a slot) only when it requests a review", () => {
+  // `moveCard` reserves a slot for, and so refuses at the per-turn cap, exactly these moves.
+  expect(moveStartsRun("review", true)).toBe(true);
+  expect(moveStartsRun("review", false)).toBe(false);
+  for (const reviewStarts of [true, false]) {
+    expect(moveStartsRun("in_progress", reviewStarts)).toBe(true);
+    expect(moveStartsRun("test", reviewStarts)).toBe(true);
+    for (const c of ["backlog", "todo", "done"] as const) expect(moveStartsRun(c, reviewStarts)).toBe(false);
+  }
 });
 
-test("an agent at the depth limit moving another card into Review starts no review", () => {
-  expect(agentMoveTooDeep({ toColumn: "review", depth: 3, agentRunDepth: 2, ownCard: false })).toBe(true);
-  // Within the limit it is allowed, as are In progress and Test (e2e).
-  expect(agentMoveTooDeep({ toColumn: "review", depth: 2, agentRunDepth: 2, ownCard: false })).toBe(false);
-  expect(agentMoveTooDeep({ toColumn: "in_progress", depth: 3, agentRunDepth: 2, ownCard: false })).toBe(true);
-  expect(agentMoveTooDeep({ toColumn: "test", depth: 3, agentRunDepth: 2, ownCard: true })).toBe(true);
+test("a review starts only with the pipeline on and a card that ran", () => {
+  expect(reviewWouldStart({ autoPipeline: true, cardThreadId: "t1" })).toBe(true);
+  expect(reviewWouldStart({ autoPipeline: true, cardThreadId: null })).toBe(false);
+  expect(reviewWouldStart({ autoPipeline: false, cardThreadId: "t1" })).toBe(false);
+});
+
+test("past the depth limit, a move of another card into Review that starts a review is too deep", () => {
+  const base = { depth: 3, agentRunDepth: 2, ownCard: false, reviewStarts: true };
+  expect(agentMoveTooDeep({ ...base, toColumn: "review" })).toBe(true);
+  // Within the limit it is allowed.
+  expect(agentMoveTooDeep({ ...base, toColumn: "review", depth: 2 })).toBe(false);
+  // In progress and Test (e2e) are too deep past the limit, own card or not.
+  expect(agentMoveTooDeep({ ...base, toColumn: "in_progress" })).toBe(true);
+  expect(agentMoveTooDeep({ ...base, toColumn: "test", ownCard: true })).toBe(true);
   // Columns that start nothing never hit the limit.
-  expect(agentMoveTooDeep({ toColumn: "done", depth: 9, agentRunDepth: 1, ownCard: false })).toBe(false);
+  expect(agentMoveTooDeep({ ...base, toColumn: "done", depth: 9, agentRunDepth: 1 })).toBe(false);
+});
+
+test("past the depth limit, a move into Review that starts no review is never too deep", () => {
+  expect(agentMoveTooDeep({ toColumn: "review", depth: 3, agentRunDepth: 2, ownCard: false, reviewStarts: false })).toBe(false);
 });
 
 test("an agent past the depth limit still hands its own card in to Review", () => {
-  expect(agentMoveTooDeep({ toColumn: "review", depth: 3, agentRunDepth: 2, ownCard: true })).toBe(false);
+  expect(agentMoveTooDeep({ toColumn: "review", depth: 3, agentRunDepth: 2, ownCard: true, reviewStarts: true })).toBe(false);
 });
 
 test("creating a card in Review behaves as before: made there, no run staged", () => {

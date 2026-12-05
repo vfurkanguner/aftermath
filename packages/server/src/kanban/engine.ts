@@ -143,6 +143,7 @@ import {
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
   reviewDecision,
+  reviewWouldStart,
   roundsExhaustedLine,
   moveChecks,
   ownerMoveGateRefusal,
@@ -2214,7 +2215,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             attention: c.attention,
             accountId: c.accountId,
             dependsOn: c.dependsOn,
-            overDepth: agentMoveTooDeep({ toColumn: "in_progress", depth, agentRunDepth, ownCard: false }),
+            overDepth: agentMoveTooDeep({ toColumn: "in_progress", depth, agentRunDepth, ownCard: false, reviewStarts: false }),
           });
         }
         inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
@@ -2470,7 +2471,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /**
      * Pipeline: a card in Review gets a `review` run (called under the project lock, the card
      * already placed). Null, and nothing starts, while "Run the pipeline automatically" is off or
-     * the card never ran (no thread: nothing to review, Review Focus 3), or a run is live. With
+     * the card never ran (no thread: nothing to review, Review Focus 3; `reviewWouldStart`), or a
+     * run is live. With
      * `window`, the same undo window as a move into In progress; Undo only cancels the review (the
      * card stays in Review). Without (Retry review), admitted at once like `resume`. Its
      * `threadId` is the card's own thread until its start makes the review thread, so it waits for
@@ -2488,7 +2490,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       },
     ): Effect.Effect<StartInfo | null> =>
       Effect.gen(function* () {
-        if (!autoPipeline || card.threadId === null || liveRunOf(card.id) !== undefined) return null;
+        if (!reviewWouldStart({ autoPipeline, cardThreadId: card.threadId }) || liveRunOf(card.id) !== undefined) return null;
         const common = {
           caller: p.caller,
           starterAccountId: p.starterAccountId,
@@ -2831,11 +2833,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (toColumn === "in_progress" || toColumn === "test" || toColumn === "review") {
                 const depth = (turnDepth.get(agent.callerTurnId) ?? 0) + 1;
                 // C0 §5: a review counts against the depth limit too, except an agent handing in
-                // its own card (its run's turn, or a turn in one of the card's chats).
+                // its own card (its run's turn, or a turn in one of the card's chats). A move into
+                // Review that requests no review (`requestReview` below) starts nothing to limit.
+                const reviewStarts = reviewWouldStart({ autoPipeline, cardThreadId: card.threadId });
+                // The card's chats are read only when the answer matters (past the limit).
                 const ownCard =
                   toColumn === "review" &&
+                  reviewStarts &&
+                  depth > agentRunDepth &&
                   (self || (yield* Threads.cardThreadIds(cardId).pipe(withDb)).includes(agent.callerThreadId));
-                if (agentMoveTooDeep({ toColumn, depth, agentRunDepth, ownCard })) {
+                if (agentMoveTooDeep({ toColumn, depth, agentRunDepth, ownCard, reviewStarts })) {
                   return yield* Effect.fail(new AgentMoveRefused({ message: ASK_OWNER_TO_CONTINUE_COPY }));
                 }
                 if (toColumn !== "review") agentStart = { depth, label: agent.label };

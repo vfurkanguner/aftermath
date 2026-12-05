@@ -48,26 +48,36 @@ export const pipelineStart = (ended: { readonly depth: number; readonly byAgent:
 export const createStartsRun = (column: BoardColumn): boolean => column === "in_progress" || column === "test";
 
 /**
- * C0 §5: `board_move_card`'s columns that start a run, each counted against the per-turn start
- * cap. A move into Review requests a review run, so Review counts here (unlike a create).
+ * Pipeline: whether a card placed in Review gets a review run (`requestReview`): only while "Run
+ * the pipeline automatically" is on and the card has run (it has a thread: something to review).
  */
-export const moveStartsRun = (column: BoardColumn): boolean =>
-  column === "in_progress" || column === "test" || column === "review";
+export const reviewWouldStart = (p: { readonly autoPipeline: boolean; readonly cardThreadId: string | null }): boolean =>
+  p.autoPipeline && p.cardThreadId !== null;
+
+/**
+ * C0 §5: whether a `board_move_card` into `column` starts a run, counted against the per-turn
+ * start cap. In progress and Test (e2e) always do; Review only when it requests a review
+ * (`reviewStarts`, see `reviewWouldStart`): a move into Review that starts nothing takes no slot.
+ */
+export const moveStartsRun = (column: BoardColumn, reviewStarts: boolean): boolean =>
+  column === "in_progress" || column === "test" || (column === "review" && reviewStarts);
 
 /**
  * C0 §5: an agent's move past `board.agentRunDepth`: refused when it would start a run (In
- * progress, Test (e2e), or a review). An agent moving its own card into Review is the exception:
- * it hands in its own work, which always stays allowed.
+ * progress, Test (e2e), or a review that `reviewStarts`). An agent moving its own card into
+ * Review is the exception: it hands in its own work, which always stays allowed. A move into
+ * Review that starts no review (the pipeline off, or the card never ran) is never too deep.
  */
 export const agentMoveTooDeep = (p: {
   readonly toColumn: BoardColumn;
   readonly depth: number;
   readonly agentRunDepth: number;
   readonly ownCard: boolean;
+  readonly reviewStarts: boolean;
 }): boolean => {
   if (p.depth <= p.agentRunDepth) return false;
   if (p.toColumn === "in_progress" || p.toColumn === "test") return true;
-  return p.toColumn === "review" && !p.ownCard;
+  return p.toColumn === "review" && p.reviewStarts && !p.ownCard;
 };
 
 /** `board.autoRounds` as stored: an integer in `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`, else the default. */
