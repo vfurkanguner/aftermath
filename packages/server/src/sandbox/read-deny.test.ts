@@ -105,10 +105,23 @@ test("third review: a Glob brace group with / or ~, or a .. after a glob segment
   expect(denied("Glob", { pattern: `x*/${ups}/${p("home/.ssh").slice(1)}/*` })).toBe(true);
   expect(denied("Glob", { pattern: "*/../../home/.ssh/*" })).toBe(true);
   expect(denied("Glob", { pattern: "{..,x}/{..,x}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{.,x}./{.,x}./home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "{a,{b,..}}/{..,x}/home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "@(..|x)/@(..|x)/home/.ssh/*" })).toBe(true);
+  // Review of the fix: an escaped `.`, `/` or `~` is the plain character to the glob engine.
+  expect(denied("Glob", { pattern: "*/\\.\\./\\.\\./home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: "x*/.\\./.\\./home/.ssh/*" })).toBe(true);
+  expect(denied("Glob", { pattern: `{${p("home/.ssh").replaceAll("/", "\\/")},x}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{\\~/.ssh,x}/*" })).toBe(true);
   // Ordinary brace, class and wildcard patterns, and an escaped brace, stay allowed.
   expect(denied("Glob", { pattern: "**/*.{ts,tsx}" })).toBe(false);
   expect(denied("Glob", { pattern: "src/{a,b}/[a-z]*.ts" })).toBe(false);
   expect(denied("Glob", { pattern: "src/\\{x/*.ts" })).toBe(false);
+  // A name holding `..` but not being `..`: Next.js catch-all and route-group dirs.
+  expect(denied("Glob", { pattern: "app/[...slug]/*.tsx" })).toBe(false);
+  expect(denied("Glob", { pattern: "**/[...slug]/**" })).toBe(false);
+  expect(denied("Glob", { pattern: "app/(marketing)/**/*.tsx" })).toBe(false);
+  expect(denied("Glob", { pattern: "**/*..bak" })).toBe(false);
   // A leading `..` before any glob segment is still resolved and checked as before.
   expect(denied("Glob", { pattern: "../repo/src/*.ts" })).toBe(false);
 });

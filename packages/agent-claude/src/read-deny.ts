@@ -76,8 +76,11 @@ const expandHome = (raw: string): string[] | null => {
 
 const absoluteFrom = (base: string, raw: string): string => (isAbsolute(raw) ? resolve(raw) : resolve(base, raw));
 
-/** A glob's fixed directory prefix: its segments before the first one holding a glob character. */
-const GLOB_CHARS = /[*?[\]{}]/;
+/**
+ * A glob's fixed directory prefix: its segments before the first one holding a glob character
+ * (extglob parentheses included: `@(..|x)` is not a literal name).
+ */
+const GLOB_CHARS = /[*?[\]{}()]/;
 const globPrefix = (pattern: string): string => {
   const segments = pattern.split(SEP);
   const fixed: string[] = [];
@@ -91,21 +94,76 @@ const globPrefix = (pattern: string): string => {
 };
 
 /**
+ * The literal strings a glob segment's `{a,b}` braces and `@(a|b)` extglobs expand to (other glob
+ * syntax kept as is, backslashes dropped); null past `limit` expansions (refused: fail closed).
+ */
+const EXPANSION_LIMIT = 1024;
+const EXTGLOB_LEADS = new Set(["@", "!", "+", "*", "?"]);
+const expansions = (segment: string, limit = EXPANSION_LIMIT): string[] | null => {
+  let open = -1;
+  let close = -1;
+  let depth = 0;
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i] as string;
+    if (c === "\\") i++;
+    else if (c === "{" || c === "(") {
+      if (depth === 0) open = i;
+      depth++;
+    } else if ((c === "}" || c === ")") && depth > 0) {
+      depth--;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (open === -1 || close === -1) return [segment.replace(/\\(.)/g, "$1")];
+  const separator = segment[open] === "{" ? "," : "|";
+  const alternatives: string[] = [];
+  let start = open + 1;
+  depth = 0;
+  for (let i = open + 1; i < close; i++) {
+    const c = segment[i] as string;
+    if (c === "\\") i++;
+    else if (c === "{" || c === "(") depth++;
+    else if (c === "}" || c === ")") depth--;
+    else if (c === separator && depth === 0) {
+      alternatives.push(segment.slice(start, i));
+      start = i + 1;
+    }
+  }
+  alternatives.push(segment.slice(start, close));
+  const lead = segment[open] === "(" && open > 0 && EXTGLOB_LEADS.has(segment[open - 1] as string) ? open - 1 : open;
+  const before = segment.slice(0, lead);
+  const after = segment.slice(close + 1);
+  const out: string[] = [];
+  for (const alternative of alternatives) {
+    const more = expansions(before + alternative + after, limit - out.length);
+    if (more === null || out.length + more.length > limit) return null;
+    out.push(...more);
+  }
+  return out;
+};
+
+/**
  * Third pre-merge review: a Glob pattern whose reach `globPrefix` cannot see, refused outright.
+ * - A `\` before `.`, `/` or `~`: glob engines read it as the plain character, so `\.\.` is a `..`
+ *   and `{\/Users\/me,x}` an absolute path that the checks below would not see.
  * - A `/` or `~` inside a `{…}`, `(…)` or `[…]` group: `{/Users/me/.ssh,x}/*` expands to an
  *   absolute (or home) path, but its first segment is a glob one, so the prefix is empty (the cwd).
- * - A segment holding `..` at or after the first glob segment: `x*` + `/../../../Users/me/.ssh/*`,
- *   or `{..,x}/{..,x}/home/.ssh/*`, climbs out of the prefix after it stopped. (A file name with
- *   `..` in it, after a wildcard, is refused too: fail closed.)
- * A `\` escapes the next character, as in the glob itself.
+ * - A segment at or after the first glob segment that is, or expands to, exactly `..`:
+ *   `x*` + `/../../../Users/me/.ssh/*` or `{..,x}/{..,x}/home/.ssh/*` climbs out of the prefix after
+ *   it stopped. A name merely holding `..` (Next.js `[...slug]`) is fine.
  */
 const GROUP_OPEN = new Set(["{", "(", "["]);
 const GROUP_CLOSE = new Set(["}", ")", "]"]);
+const ESCAPE_REFUSED = new Set([".", SEP, "~"]);
 const globEscapes = (pattern: string): boolean => {
   let depth = 0;
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i] as string;
     if (c === "\\") {
+      if (ESCAPE_REFUSED.has(pattern[i + 1] as string)) return true;
       i++;
       continue;
     }
@@ -115,7 +173,11 @@ const globEscapes = (pattern: string): boolean => {
   }
   const segments = pattern.split(SEP);
   const firstGlob = segments.findIndex((s) => GLOB_CHARS.test(s));
-  return firstGlob !== -1 && segments.slice(firstGlob).some((s) => s.includes(".."));
+  if (firstGlob === -1) return false;
+  return segments.slice(firstGlob).some((segment) => {
+    const literal = expansions(segment);
+    return literal === null || literal.includes("..");
+  });
 };
 
 /**
