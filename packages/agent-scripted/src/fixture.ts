@@ -75,6 +75,11 @@ const ToolStep = Schema.Struct({
 const FailStep = Schema.Struct({
   type: Schema.Literal("fail"),
   message: Schema.String,
+  /**
+   * C1 §2: only the first turn (of any thread, this server) to reach a `fail` step with this key
+   * fails; every later one goes on past it (a transient error that a retry gets through).
+   */
+  once: Schema.optionalKey(Schema.String),
 });
 /** The adapter stream itself FAILS here (an `AgentError`, as a crashed CLI would), not a `turn-failed` event. */
 const CrashStep = Schema.Struct({

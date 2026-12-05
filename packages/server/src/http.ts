@@ -92,6 +92,8 @@ export interface StartServerOptions {
   readonly testSearchDelayMs?: number | undefined;
   /** E2E only: replaces the test run timeout (see `ServerConfig.testSuiteTimeoutMs`). */
   readonly testSuiteTimeoutMs?: number | undefined;
+  /** E2E only: every transient retry's wait (see `ServerConfig.testRetryDelayMs`). */
+  readonly testRetryDelayMs?: number | undefined;
   /** E2E only: "Run the pipeline automatically"'s default (see `ServerConfig.testPipelineDefault`). */
   readonly testPipelineDefault?: boolean | undefined;
   /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
@@ -420,6 +422,7 @@ export const startServer = (
         Layer.provideMerge(boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs })),
         Layer.provideMerge(kanbanEngineLayer({
           suiteTimeoutMs: opts.testSuiteTimeoutMs,
+          retryDelayMs: opts.testRetryDelayMs,
           dataDir: opts.dataDir,
           pipelineDefault: opts.testPipelineDefault,
         })),

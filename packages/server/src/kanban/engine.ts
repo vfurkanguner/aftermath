@@ -117,6 +117,7 @@ import {
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
 import { accountRateLimit, classifyFailure, type FailureClass } from "./failure-class.js";
+import { type RetryDecision, retryAllowed, retryDecision, retryKind, retryWaiting, runColumn } from "./retry.js";
 import * as Usage from "../db/usage.js";
 import {
   type AccountBlock,
@@ -331,6 +332,8 @@ export interface KanbanEngineOptions {
    * `ServerConfig.testPipelineDefault`); absent: `AUTO_PIPELINE_DEFAULT`.
    */
   readonly pipelineDefault?: boolean | undefined;
+  /** E2E only (`ServerConfig.testRetryDelayMs`): replaces every transient retry's wait (C1 §2). */
+  readonly retryDelayMs?: number | undefined;
 }
 
 /** A review run's own state (pipeline), set when its start made its thread. */
@@ -367,7 +370,18 @@ type PipelineStep =
    * C0 §3: the diff gates found a secret; the card is already in In progress (placed in the
    * stop's transaction), and a fix run gets the synthetic report. Undo puts `secret-found` back.
    */
-  | SecretFixStep;
+  | SecretFixStep
+  /**
+   * C1 §2: the run failed transient (or overloaded) with retries left, the card still in its
+   * column with no other live run; its end set no attention. A queued run of the same kind
+   * waits for `notBefore`. `error` is the failed run's, for the card if the retry cannot be made.
+   */
+  | RetryStep;
+interface RetryStep {
+  readonly kind: "retry";
+  readonly notBefore: number;
+  readonly error: string;
+}
 
 /** Under the data dir: one folder per test run with its kept report and screenshots. */
 export const TEST_REPORTS_DIR = "test-reports";
@@ -433,6 +447,13 @@ export interface LiveRun {
   readonly starterAccountId: string | undefined;
   /** The label of the agent whose board-tool move requested it (its toast names no one else); null: the owner. */
   readonly byAgent: string | null;
+  /** C1 §2: retries its chain already spent (`card_runs.retry_count`); 0 for a fresh run. */
+  readonly retryCount: number;
+  /**
+   * C1 §2: a queued retry's `card_runs.not_before` (epoch ms): `promoteQueue` and `queuedIdle`
+   * skip it until then; null: no wait.
+   */
+  notBeforeMs: number | null;
 }
 
 /**
@@ -489,9 +510,12 @@ export interface KanbanEngineShape {
   /**
    * Why a queued run of the card is not being started, or null: `account-login` while its
    * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`); `test-run` for a
-   * test run while another test run of its project runs.
+   * test run while another test run of its project runs; `retry` (C1 §2) for a retry waiting for
+   * its `not_before` (`retryAtOf`).
    */
-  readonly waitingForOf: (cardId: string) => "account-login" | "test-run" | null;
+  readonly waitingForOf: (cardId: string) => "account-login" | "test-run" | "retry" | null;
+  /** C1 §2: when the card's queued retry may start (ISO), while it waits; else null. */
+  readonly retryAtOf: (cardId: string) => string | null;
   /** Starts what can start now (queued runs, waiting tests): after a removal ends, say. */
   readonly promoteQueued: Effect.Effect<void>;
   /** A suite of the card still runs or is still being killed (its tree is not dead yet). */
@@ -813,15 +837,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
 
     /**
      * Queued runs that could start right now: a new request must not overtake them. A `test` run
-     * is not an agent start (it never takes an agent slot from the queue).
+     * is not an agent start (it never takes an agent slot from the queue). A retry waiting for its
+     * `not_before` (C1 §2) holds no slot.
      */
     const queuedIdle = (except?: LiveRun) => {
+      const nowMs = Date.now();
       let n = 0;
       for (const run of runs.values()) {
         if (
           run !== except &&
           run.kind !== "test" &&
           run.phase === "queued" &&
+          !retryWaiting(run.notBeforeMs, nowMs) &&
           threadIdle(run.threadId) &&
           !accountBlocked(run.accountId)
         ) {
@@ -954,6 +981,30 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
     /** Suite (e2e command) results and gate stops are never retried (C1 §2): always permanent. */
     const NOT_RETRIED: FailureClass = "permanent";
+
+    /**
+     * C1 §2: what a failed run's end does about its class, inside its end transaction (the run is
+     * still in memory). Only a first write (a background `settle` retry never starts a run), for a
+     * kind that is retried, while the card is still in the run's column with no other live run;
+     * otherwise nothing (today's failure).
+     */
+    const retryPlan = (
+      run: LiveRun,
+      cls: FailureClass,
+      error: string,
+      current: Option.Option<CardRow>,
+      background: boolean,
+    ): RetryDecision => {
+      if (background || retryKind(run.kind) === null) return { kind: "none" };
+      let other = false;
+      for (const r of runs.values()) if (r.cardId === run.cardId && r !== run) other = true;
+      if (!retryAllowed(Option.getOrNull(current), runColumn(run.kind), other)) return { kind: "none" };
+      const nowMs = Date.now();
+      const decision = retryDecision({ cls, retryCount: run.retryCount, nowMs, error });
+      return decision.kind === "retry" && opts.retryDelayMs !== undefined
+        ? { kind: "retry", notBefore: nowMs + opts.retryDelayMs }
+        : decision;
+    };
 
     /**
      * Ends a run that failed before or at its start: `failed` with the fixed copy, attention
@@ -1782,27 +1833,47 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* forkSuite(run);
           return;
         }
+        const decided: { retry: RetryStep | null } = { retry: null };
+        // The first write only: a background `settle` retry never starts a run (`retryPlan`).
+        let background = false;
+        const write = Effect.gen(function* () {
+          const failed = activity.outcome === "failed";
+          const message = failed ? (activity.message ?? GENERIC_START_FAILURE) : null;
+          const failureClass = failed
+            ? yield* failureClassOf(run.accountId, message, activity.reason ?? null).pipe(withDb)
+            : undefined;
+          const ok = yield* CardRuns.setState(run.id, "running", failed ? "failed" : "interrupted", {
+            endedAt: now(),
+            error: message ?? USER_INTERRUPT_REASON,
+            ...(failureClass === undefined ? {} : { failureClass }),
+          }).pipe(withDb);
+          if (!ok) return;
+          const card = yield* Cards.get(run.cardId).pipe(withDb);
+          // C1 §2: a transient test-writing failure is retried (a new test run) after a wait.
+          const plan =
+            failed && failureClass !== undefined && message !== null
+              ? retryPlan(run, failureClass, message, card, background)
+              : ({ kind: "none" } as const);
+          if (plan.kind === "retry" && message !== null) {
+            decided.retry = { kind: "retry", notBefore: plan.notBefore, error: message };
+            yield* logRun(run.id, "failed:retry");
+            return;
+          }
+          if (Option.isSome(card) && card.value.column === "test") {
+            const shown = plan.kind === "give-up" ? plan.message : message;
+            yield* Cards.setAttention(run.cardId, failed ? "test-error" : "interrupted", shown).pipe(withDb);
+          }
+          yield* logRun(run.id, plan.kind === "give-up" ? "failed:gave-up" : failed ? "failed" : "interrupted");
+        });
         yield* settle(
           run,
-          Effect.gen(function* () {
-            const failed = activity.outcome === "failed";
-            const message = failed ? (activity.message ?? GENERIC_START_FAILURE) : null;
-            const failureClass = failed
-              ? yield* failureClassOf(run.accountId, message, activity.reason ?? null).pipe(withDb)
-              : undefined;
-            const ok = yield* CardRuns.setState(run.id, "running", failed ? "failed" : "interrupted", {
-              endedAt: now(),
-              error: message ?? USER_INTERRUPT_REASON,
-              ...(failureClass === undefined ? {} : { failureClass }),
-            }).pipe(withDb);
-            if (!ok) return;
-            const card = yield* Cards.get(run.cardId).pipe(withDb);
-            if (Option.isSome(card) && card.value.column === "test") {
-              yield* Cards.setAttention(run.cardId, failed ? "test-error" : "interrupted", message).pipe(withDb);
-            }
-            yield* logRun(run.id, failed ? "failed" : "interrupted");
+          write,
+          Effect.suspend(() => {
+            background = true;
+            return write;
           }),
         );
+        if (decided.retry !== null) yield* startRetry(run, decided.retry);
       });
 
     /**
@@ -2101,17 +2172,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         for (const list of tests.values()) list.sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0));
         const claimed: LiveRun[] = [];
+        // C1 §2: a retry waiting for its `not_before` is passed over (its timer promotes again).
+        const nowMs = Date.now();
         while (usedSlots() < maxRunning) {
           let best: LiveRun | undefined;
           for (const list of queues.values()) {
             const head = list.find(
-              (r) => r.phase === "queued" && runs.get(r.id) === r && threadIdle(r.threadId) && !accountBlocked(r.accountId),
+              (r) =>
+                r.phase === "queued" &&
+                runs.get(r.id) === r &&
+                !retryWaiting(r.notBeforeMs, nowMs) &&
+                threadIdle(r.threadId) &&
+                !accountBlocked(r.accountId),
             );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
           for (const [projectId, list] of tests) {
             if (activeTests.has(projectId)) continue;
-            const head = list.find((r) => r.phase === "queued" && runs.get(r.id) === r && threadIdle(r.threadId));
+            const head = list.find(
+              (r) => r.phase === "queued" && runs.get(r.id) === r && !retryWaiting(r.notBeforeMs, nowMs) && threadIdle(r.threadId),
+            );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
           if (best === undefined) break;
@@ -2499,11 +2579,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         caller: TurnCaller;
         /** Remote final wave M1: the remote account that started it (absent: this Mac). */
         starterAccountId?: string | undefined;
+        /** C1 §2: a retry: its chain's count (the failed run's + 1) and its `not_before`. */
+        retry?: { readonly count: number; readonly notBeforeMs: number };
       },
     ) =>
       Effect.gen(function* () {
         const requestedAt = now();
         const depth = opts.agent?.depth ?? opts.inherited?.depth ?? 0;
+        const retryCount = opts.retry?.count ?? 0;
+        const notBeforeMs = opts.retry?.notBeforeMs ?? null;
         const snapshot = opts.snapshot ?? {
           title: card.title,
           description: card.description,
@@ -2522,6 +2606,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           requestedAt,
           startsAt: opts.startsAtMs === null ? null : new Date(opts.startsAtMs).toISOString(),
           depth,
+          retryCount,
+          notBefore: notBeforeMs,
         }).pipe(withDb);
         if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
         unsaved.delete(card.id);
@@ -2545,6 +2631,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           byAgent: opts.agent?.label ?? null,
           caller: opts.caller,
           starterAccountId: opts.starterAccountId,
+          retryCount,
+          notBeforeMs,
         };
         runs.set(run.id, run);
         return run;
@@ -2675,9 +2763,66 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * attention by where it now is (`stepFailureAttention`: a test failure gets its `tests-failed`
      * back), never idle with no Resume.
      */
+    /** The attention a failed run of `kind` leaves on its card (the column's own failure badge). */
+    const failedAttentionOf = (kind: CardRunKind): CardAttention =>
+      kind === "review" ? "review-error" : kind === "test" || kind === "setup" ? "test-error" : "failed";
+
+    /**
+     * C1 §2: the failed run's retry, under the project lock after `settle` (so `ended` is
+     * forgotten): a `queued` run of the same kind (`retryKind`) carrying the chain's count + 1 and
+     * `not_before`, made only while the card is still in the run's column with no other live run
+     * (`retryAllowed`). It spends no auto round, sets no attention, and keeps the ended run's
+     * caller and depth; a fix keeps its prompt source. A timer promotes once `not_before` passes.
+     * When it cannot be made, the card gets the failure the end skipped (never idle with no Resume).
+     */
+    const startRetry = (ended: LiveRun, step: RetryStep): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const current = yield* Cards.get(ended.cardId).pipe(withDb);
+        const kind = retryKind(ended.kind);
+        const card = Option.getOrNull(current);
+        if (kind === null || card === null || !retryAllowed(card, runColumn(ended.kind), liveRunOf(ended.cardId) !== undefined)) {
+          if (card !== null && liveRunOf(ended.cardId) === undefined && card.column === runColumn(ended.kind)) {
+            yield* Cards.setAttention(ended.cardId, failedAttentionOf(ended.kind), step.error).pipe(withDb);
+          }
+          return;
+        }
+        const run = yield* insertLive(card, kind, "queued", {
+          caller: ended.caller,
+          starterAccountId: ended.starterAccountId,
+          reserved: false,
+          fromColumn: null,
+          fromRank: null,
+          startsAtMs: null,
+          inherited: { depth: ended.depth },
+          retry: { count: ended.retryCount + 1, notBeforeMs: step.notBefore },
+        });
+        if (kind === "fix") run.fix = ended.fix;
+        yield* logRun(run.id, `queued:retry:${run.retryCount}`);
+        yield* Effect.sleep(Duration.millis(Math.max(0, step.notBefore - Date.now()))).pipe(
+          Effect.andThen(changed(run.projectId)),
+          Effect.andThen(promote),
+          Effect.forkIn(scope),
+        );
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card run ${ended.id} retry not queued`).pipe(
+                Effect.andThen(
+                  liveRunOf(ended.cardId) !== undefined
+                    ? Effect.void
+                    : Cards.setAttention(ended.cardId, failedAttentionOf(ended.kind), step.error).pipe(withDb),
+                ),
+                Effect.catchCause(() => Effect.void),
+              ),
+        ),
+      );
+
     const startStep = (ended: LiveRun, step: PipelineStep | null): Effect.Effect<void> =>
       step === null
         ? Effect.void
+        : step.kind === "retry"
+        ? startRetry(ended, step)
         : Effect.gen(function* () {
             const current = yield* Cards.get(ended.cardId).pipe(withDb);
             if (Option.isNone(current) || liveRunOf(ended.cardId) !== undefined) return;
@@ -3369,6 +3514,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 return ok;
               });
             }
+            if (live !== undefined && live.phase === "queued" && live.retryCount > 0) {
+              // C1 §2: Stop cancels a retry still waiting; the card shows `interrupted` (Resume).
+              return Effect.gen(function* () {
+                const ok = yield* CardRuns.setState(live.id, ["pending", "queued"], "cancelled", { endedAt: now() }).pipe(
+                  withDb,
+                );
+                yield* forget(live);
+                if (ok) {
+                  yield* Cards.setAttention(cardId, "interrupted", null).pipe(withDb);
+                  yield* logRun(live.id, "cancelled:retry");
+                }
+                yield* changed(live.projectId);
+                return ok;
+              });
+            }
             // It ends as `interrupted` through the turn's own end.
             return live !== undefined && live.phase === "running" && live.threadId !== null
               ? chat.interruptTurn(live.threadId, actor)
@@ -3649,8 +3809,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             endedAt,
           });
           if (!ok) return null;
-          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "review-error", decision.message);
-          yield* logRun(run.id, "failed:review-error");
+          // C1 §2: a transient failure gets a new review run after a wait, with no attention.
+          const plan = retryPlan(run, failureClass, decision.message, current, retry);
+          if (plan.kind === "retry") {
+            yield* logRun(run.id, "failed:retry");
+            const step: PipelineStep = { kind: "retry", notBefore: plan.notBefore, error: decision.message };
+            return step;
+          }
+          const message = plan.kind === "give-up" ? plan.message : decision.message;
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "review-error", message);
+          yield* logRun(run.id, plan.kind === "give-up" ? "failed:gave-up" : "failed:review-error");
         } else {
           const ok = yield* CardRuns.setState(run.id, "running", "interrupted", {
             error: USER_INTERRUPT_REASON,
@@ -3698,8 +3866,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const failureClass = yield* failureClassOf(run.accountId, message, activity.reason ?? null);
           const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, failureClass, endedAt });
           if (!ok) return null;
-          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "failed", message);
-          yield* logRun(run.id, "failed");
+          // C1 §2: a transient failure is retried after a wait (same kind), with no attention;
+          // after the chain's last retry the card says it gave up.
+          const plan = retryPlan(run, failureClass, message, current, retry);
+          if (plan.kind === "retry") {
+            yield* logRun(run.id, "failed:retry");
+            const step: PipelineStep = { kind: "retry", notBefore: plan.notBefore, error: message };
+            return step;
+          }
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "failed", plan.kind === "give-up" ? plan.message : message);
+          yield* logRun(run.id, plan.kind === "give-up" ? "failed:gave-up" : "failed");
         } else {
           const ok = yield* CardRuns.setState(run.id, "running", "interrupted", {
             error: USER_INTERRUPT_REASON,
@@ -4065,11 +4241,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       waitingForOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;
+        if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
           const active = activeTests.get(run.projectId);
           return active !== undefined && active !== run ? "test-run" : null;
         }
         return accountBlocked(run.accountId) ? "account-login" : null;
+      },
+      retryAtOf: (cardId) => {
+        const run = liveRunOf(cardId);
+        if (run === undefined || run.phase !== "queued" || !retryWaiting(run.notBeforeMs, Date.now())) return null;
+        return new Date(run.notBeforeMs as number).toISOString();
       },
       promoteQueued: promote,
       suiteRunningOf: (cardId) => {

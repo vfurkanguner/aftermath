@@ -1,6 +1,6 @@
 import { CardBadge } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { BADGE_LAMP, badgeText, failedTone, resumable, toBadge, todoWaitingText } from "./badge-view";
+import { BADGE_LAMP, badgeText, clockTime, failedTone, resumable, retryText, toBadge, todoWaitingText } from "./badge-view";
 
 const text = (badge: Parameters<typeof badgeText>[0]["badge"], over: Partial<Parameters<typeof badgeText>[0]> = {}) =>
   badgeText({ badge, queuePosition: null, liveKind: null, testing: false, ...over });
@@ -91,5 +91,18 @@ describe("todoWaitingText: why a Todo card waits", () => {
     expect(todoWaitingText({ kind: "attention" })).toBeNull();
     expect(todoWaitingText({ kind: "auto-pull-off" })).toBeNull();
     expect(todoWaitingText(null)).toBeNull();
+  });
+});
+
+describe("retryText: a failed run's retry waiting (C1 §2)", () => {
+  test("Retrying at HH:MM, local time", () => {
+    const at = "2026-12-05T21:07:00.000Z";
+    expect(retryText("retry", at)).toBe(`Retrying at ${clockTime(at)}`);
+    expect(retryText("retry", at)).toMatch(/^Retrying at \d\d:\d\d$/);
+  });
+  test("nothing for any other wait, or with no time", () => {
+    expect(retryText("account-login", "2026-12-05T21:07:00.000Z")).toBeNull();
+    expect(retryText("retry", null)).toBeNull();
+    expect(retryText(null, null)).toBeNull();
   });
 });

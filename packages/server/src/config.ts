@@ -112,6 +112,11 @@ export interface ServerConfig {
    */
   readonly testSuiteTimeoutMs: number | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_RETRY_DELAY_MS`, honoured only with the scripted agent): every
+   * transient retry's wait (C1 §2), so a test sees a retry in seconds. Always `undefined` when packaged.
+   */
+  readonly testRetryDelayMs: number | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_PIPELINE_DEFAULT=off`): "Run the pipeline automatically" defaults to
    * off while unset, so board specs written before the pipeline keep their behaviour. Anything
    * else leaves the shipped default. Always `undefined` when packaged.
@@ -233,6 +238,7 @@ export const readConfig = (
       testAccountCli: undefined,
       testSearchDelayMs: undefined,
       testSuiteTimeoutMs: undefined,
+      testRetryDelayMs: undefined,
       testPipelineDefault: undefined,
       testNewChatSandbox: undefined,
       testDeviceSet: undefined,
@@ -275,6 +281,7 @@ export const readConfig = (
     testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
+    testRetryDelayMs: testPositiveMs(env, env.AFTERMATH_TEST_RETRY_DELAY_MS),
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),

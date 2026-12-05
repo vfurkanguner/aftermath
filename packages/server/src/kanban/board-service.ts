@@ -393,6 +393,7 @@ export const boardServiceLayer = (
         badge,
         failureReason: badge === "failed" ? (failureReasons.get(card.id) ?? null) : null,
         waitingFor: badge === "queued" ? engine.waitingForOf(card.id) : null,
+        retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         queuePosition: state.queuePosition,
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
@@ -414,6 +415,8 @@ export const boardServiceLayer = (
       for (const card of cards) {
         if (card.column !== "in_progress" && card.column !== "review") continue;
         if (badgeOf(card, engine.liveRunOf(card.id)) !== "queued") continue;
+        // C1 §2: a retry waiting for its time is not in line ("Retrying at HH:MM" instead).
+        if (engine.waitingForOf(card.id) === "retry") continue;
         n += 1;
         positions.set(card.id, n);
       }
