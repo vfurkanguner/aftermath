@@ -234,7 +234,7 @@ export const previousStarted = (cardId: string, runId: string) =>
   previousStartedOf({ cardId, runId }).pipe(Effect.orDie);
 
 /** Newest first. */
-export const listForCard =(cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
+export const listForCard = (cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
 
 /**
  * Every pending, queued or running run: by project, then column order, then rank, then run id

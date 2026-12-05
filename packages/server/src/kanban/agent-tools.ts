@@ -67,7 +67,7 @@ const NOT_STARTED = "The card was made, but its run could not be started.";
 const STAGING_COLUMN: BoardColumn = "todo";
 const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
 
-const ok =(value: unknown): TurnToolResult => ({ text: JSON.stringify(value), isError: false });
+const ok = (value: unknown): TurnToolResult => ({ text: JSON.stringify(value), isError: false });
 const refused = (text: string): TurnToolResult => ({ text, isError: true });
 /**
  * A dependency refusal returned on its own, as a sentence like the other refusals: the spec's
