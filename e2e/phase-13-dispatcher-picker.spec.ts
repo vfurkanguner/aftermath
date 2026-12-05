@@ -72,6 +72,7 @@ const inputFor = (
     // Non-git projects: a dependency is satisfied once it is Done.
     satisfied: (_cardId, depId) => sim.column.get(depId) === "done",
     titleOf: (id) => `Card ${id}`,
+    isDone: (id) => sim.column.get(id) === "done",
     accountBlock,
   };
 };
@@ -104,12 +105,12 @@ test.describe("C1 dispatcher picker", () => {
 
     const first = tick(sim, cards);
     expect(first.start).toEqual(["A"]);
-    expect(first.waiting.get("B")).toEqual({ kind: "dependency", on: [{ id: "A", title: "Card A" }] });
+    expect(first.waiting.get("B")).toEqual({ kind: "dependency", on: [{ id: "A", title: "Card A", done: false }] });
     expect(first.waiting.get("C")).toEqual({
       kind: "dependency",
       on: [
-        { id: "A", title: "Card A" },
-        { id: "B", title: "Card B" },
+        { id: "A", title: "Card A", done: false },
+        { id: "B", title: "Card B", done: false },
       ],
     });
 
@@ -121,7 +122,7 @@ test.describe("C1 dispatcher picker", () => {
     sim.column.set("A", "done");
     const second = tick(sim, cards);
     expect(second.start).toEqual(["B"]);
-    expect(second.waiting.get("C")).toEqual({ kind: "dependency", on: [{ id: "B", title: "Card B" }] });
+    expect(second.waiting.get("C")).toEqual({ kind: "dependency", on: [{ id: "B", title: "Card B", done: false }] });
 
     sim.column.set("B", "done");
     expect(tick(sim, cards).start).toEqual(["C"]);

@@ -44,6 +44,7 @@ import { cn } from "@/lib/utils";
 import { CardReview } from "./card-review";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
+import { DependsOnField } from "./depends-on";
 import { activityShown, runsError } from "./drawer-errors";
 
 /** Title and description edits are saved this long after the last keystroke (and on blur and close). */
@@ -627,11 +628,18 @@ export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; 
   }, [flush, onClose]);
 
   const update = useCallback(
-    async (patch: { agent?: AgentInfo["id"]; model?: string; permissionMode?: PermissionMode; accountId?: string }) => {
+    async (patch: {
+      agent?: AgentInfo["id"];
+      model?: string;
+      permissionMode?: PermissionMode;
+      accountId?: string;
+      dependsOn?: ReadonlyArray<string>;
+    }): Promise<boolean> => {
       setActionError(null);
       const r = await call((c) => c.UpdateCard({ cardId, ...patch }));
       if (r.ok) takeDetail(r.value);
       else if (alive.current) setActionError(actionErrorCopy(r.error));
+      return r.ok;
     },
     [cardId, takeDetail],
   );
@@ -940,6 +948,15 @@ export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; 
             <h4 className="text-xs font-medium text-text-muted">Agent</h4>
             <AgentFields card={live ?? shown} agents={agents} onChange={(p) => void update(p)} />
           </section>
+        ) : null}
+
+        {live !== undefined ? (
+          <DependsOnField
+            projectId={projectId}
+            cardId={cardId}
+            dependsOn={live.dependsOn}
+            onChange={(dependsOn) => update({ dependsOn })}
+          />
         ) : null}
 
         {worktree !== null && live !== undefined ? (

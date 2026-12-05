@@ -93,6 +93,7 @@ const tick = async (board: Board, reach: ReturnType<typeof reachabilityFor>, fre
     projects: [{ id: "p", autoPull: board.autoPull, lastDispatchedAt: null, todo }],
     satisfied: reach.satisfied,
     titleOf: (id) => id.toUpperCase(),
+    isDone: (id) => board.cards.get(id)?.column === "done",
     accountBlock: () => null,
   });
 };
@@ -114,7 +115,7 @@ test.describe("dispatcher: a dependency's code must be reachable from where the 
     // A still running: B waits on A.
     let pick = await tick(board, reach);
     expect(pick.start).toEqual([]);
-    expect(pick.waiting.get("b")).toEqual({ kind: "dependency", on: [{ id: "a", title: "A" }] });
+    expect(pick.waiting.get("b")).toEqual({ kind: "dependency", on: [{ id: "a", title: "A", done: false }] });
 
     // A Done but its branch has no commits beyond its base: proves nothing, B still waits.
     setColumn(board, "a", "done");
@@ -126,7 +127,8 @@ test.describe("dispatcher: a dependency's code must be reachable from where the 
     commitIn(board, "a", "feature-a.txt");
     pick = await tick(board, reach);
     expect(pick.start).toEqual([]);
-    expect(pick.waiting.get("b")?.kind).toBe("dependency");
+    // Done, but its code is not found where B starts: the badge says so.
+    expect(pick.waiting.get("b")).toEqual({ kind: "dependency", on: [{ id: "a", title: "A", done: true }] });
 
     // Merged into the root's HEAD: B starts.
     git(board.root, "merge", "-q", "--no-ff", "--no-edit", "aftermath/a");
@@ -151,7 +153,7 @@ test.describe("dispatcher: a dependency's code must be reachable from where the 
     // D (no worktree) branches from HEAD, which has A: it starts. C re-attaches its old branch: waits.
     let pick = await tick(board, reach);
     expect(pick.start).toEqual(["d"]);
-    expect(pick.waiting.get("c")).toEqual({ kind: "dependency", on: [{ id: "a", title: "A" }] });
+    expect(pick.waiting.get("c")).toEqual({ kind: "dependency", on: [{ id: "a", title: "A", done: true }] });
 
     // C's branch takes in main: now C's start point has A's code.
     git(worktreeDir(board, "c"), "merge", "-q", "--no-edit", "main");

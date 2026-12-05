@@ -20,6 +20,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   type BoardMeta,
   type DropIndicator,
+  getAutoPull,
   getBoardCard,
   getDropIndicator,
   getShownLists,
@@ -27,12 +28,14 @@ import {
   moveCard,
   previewPlacement,
   retryBoard,
+  setAutoPull,
   setDropIndicator,
   shownPosition,
   useBoardCard,
 } from "@/data/board";
 import { RunLamp } from "@/components/run-lamp";
 import { useProject } from "@/data/store";
+import { Switch } from "@/settings/controls";
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
@@ -291,6 +294,49 @@ function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging:
   return null;
 }
 
+const AUTO_PULL_COPY = "Auto-pull from Todo";
+
+/**
+ * "Auto-pull from Todo" (C1 dispatcher): on, Todo cards start by themselves, in order, when a
+ * slot is free and their dependencies are in. Read when the board opens; off until it is known.
+ */
+function AutoPullToggle({ projectId }: { projectId: string }) {
+  const [autoPull, setValue] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setValue(null);
+    void getAutoPull(projectId).then((v) => {
+      if (alive) setValue(v);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+  const onChange = useCallback(
+    (next: boolean) => {
+      setBusy(true);
+      void setAutoPull(projectId, next).then((v) => {
+        setBusy(false);
+        if (v !== null) setValue(v);
+      });
+    },
+    [projectId],
+  );
+  return (
+    <label className="flex shrink-0 items-center gap-2 text-[12px] text-text-muted">
+      <span aria-hidden="true">{AUTO_PULL_COPY}</span>
+      <Switch
+        testId="board-auto-pull"
+        label={AUTO_PULL_COPY}
+        checked={autoPull === true}
+        disabled={autoPull === null || busy}
+        onChange={onChange}
+      />
+    </label>
+  );
+}
+
 function BoardHeader({
   projectId,
   meta,
@@ -330,6 +376,7 @@ function BoardHeader({
         ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <OrphanWorktrees projectId={projectId} />
+          <AutoPullToggle projectId={projectId} />
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
         </div>
       </div>

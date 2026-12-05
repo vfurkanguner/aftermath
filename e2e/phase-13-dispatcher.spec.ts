@@ -99,7 +99,7 @@ test("dispatcher-starts-in-dependency-order", async () => {
   expect(await activityOf(e, a.id)).toContain(DISPATCHER_LINE);
   await expect
     .poll(async () => (await cardOf(e, b.id)).todoWaiting, { timeout: DISPATCH_MS, ...POLL })
-    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A" }] });
+    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A", done: false }] });
   expect((await cardOf(e, b.id)).column).toBe("todo");
 
   // A commits, and its branch is merged into the root's HEAD (where B's worktree will branch from).

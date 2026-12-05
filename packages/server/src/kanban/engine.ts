@@ -2123,6 +2123,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const projects = yield* Projects.list().pipe(withDb);
       const inputs: DispatchProject[] = [];
       const titles = new Map<string, string>();
+      const doneCards = new Set<string>();
       const depths = new Map<string, number>();
       /** Each Todo card's `dependsOn` as the picker sees it (re-checked at its start). */
       const pickedDeps = new Map<string, ReadonlyArray<string>>();
@@ -2138,7 +2139,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
         }
-        for (const c of cards) titles.set(c.id, c.title);
+        for (const c of cards) {
+          titles.set(c.id, c.title);
+          if (c.column === "done") doneCards.add(c.id);
+        }
         if (todo.some((c) => c.dependsOn.length > 0)) {
           const key = reachabilityKey(todo, cards);
           const last = lastRefresh.get(project.id);
@@ -2172,6 +2176,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         projects: inputs,
         satisfied: reachability.satisfied,
         titleOf: (id) => titles.get(id) ?? id,
+        isDone: (id) => doneCards.has(id),
         accountBlock,
       });
       for (const project of inputs) {
