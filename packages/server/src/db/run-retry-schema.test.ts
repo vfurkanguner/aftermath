@@ -84,6 +84,23 @@ test("a fresh run has no class, no retries spent and no wait", async () => {
   expect(run.failureClass).toBeNull();
   expect(run.retryCount).toBe(0);
   expect(run.notBefore).toBeNull();
+  expect(run.rateLimitStreak).toBe(0);
+});
+
+test("0033: insert carries a rate-limit requeue's streak (a restart reads it back)", async () => {
+  const dir = freshDir();
+  await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      yield* CardRuns.insert({ ...baseRun("r1", cardId), state: "queued", rateLimitStreak: 7, notBefore: 1 });
+    }),
+  );
+  const back = Option.getOrThrow(await boot(dir, CardRuns.get("r1")));
+  expect(back.rateLimitStreak).toBe(7);
+  expect(back.retryCount).toBe(0);
+  // What the restart-resume reads (it carries the streak into the requeued run).
+  expect(Option.getOrThrow(await boot(dir, CardRuns.restarted("r1"))).rateLimitStreak).toBe(7);
 });
 
 test("setState writes the failure class with `failed`; insert carries a chain's count and wait", async () => {
@@ -140,4 +157,10 @@ test("0030 adds the columns to a database 0029 left, keeping its runs (default 0
   expect(row.failureClass).toBeNull();
   expect(row.retryCount).toBe(0);
   expect(row.notBefore).toBeNull();
+  expect(row.rateLimitStreak).toBe(0);
+});
+
+test("0033 runs right after 0032 (no gap)", () => {
+  const keys = Object.keys(migrations);
+  expect(keys[keys.indexOf("0032_run_resume") + 1]).toBe("0033_run_rate_limit_streak");
 });

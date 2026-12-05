@@ -113,6 +113,23 @@ describe("limitResetFromText", () => {
     expect(limitResetFromText("resets 17:30 (UTC)", NOW)).toBe(Date.parse("2026-12-05T17:30:00.000Z"));
   });
 
+  it("a dated reset (weekly limit) is that day's time, this year or next", () => {
+    expect(limitResetFromText("You've hit your weekly limit · resets Dec 9, 4pm (Europe/Istanbul)", NOW)).toBe(
+      Date.parse("2026-12-09T13:00:00.000Z"),
+    );
+    expect(limitResetFromText("resets Dec 9 at 4:30pm (UTC)", NOW)).toBe(Date.parse("2026-12-09T16:30:00.000Z"));
+    expect(limitResetFromText("resets December 5, 17:00 (UTC)", NOW)).toBe(Date.parse("2026-12-05T17:00:00.000Z"));
+    expect(limitResetFromText("resets Jan 2, 9am (America/New_York)", NOW)).toBe(Date.parse("2027-01-02T14:00:00.000Z"));
+    // Already past today: next year's.
+    expect(limitResetFromText("resets Dec 5, 9am (UTC)", NOW)).toBe(Date.parse("2027-12-05T09:00:00.000Z"));
+  });
+
+  it("null for a dated reset with an invalid date", () => {
+    expect(limitResetFromText("resets Dec 32, 4pm (UTC)", NOW)).toBeNull();
+    expect(limitResetFromText("resets Feb 30, 4pm (UTC)", NOW)).toBeNull();
+    expect(limitResetFromText("resets Foo 9, 4pm (UTC)", NOW)).toBeNull();
+  });
+
   it("null when there is no reset time or the zone is unknown", () => {
     expect(limitResetFromText("You've hit your 5-hour limit", NOW)).toBeNull();
     expect(limitResetFromText("resets 12:40am (Mars/Olympus)", NOW)).toBeNull();

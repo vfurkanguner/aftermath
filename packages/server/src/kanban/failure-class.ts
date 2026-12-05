@@ -66,8 +66,21 @@ export const classifyFailure = (
   return "permanent";
 };
 
-// "resets 12:40am (Europe/Istanbul)", "resets 5pm (UTC)", "resets 17:30 (UTC)".
-const RESET_TEXT = /\bresets (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*\(([^)\s]+)\)/i;
+// "resets 12:40am (Europe/Istanbul)", "resets 5pm (UTC)", "resets 17:30 (UTC)", and with a date
+// (a weekly limit): "resets Dec 9, 4pm (Europe/Istanbul)", "resets Dec 9 at 4:30pm (UTC)".
+const RESET_TEXT =
+  /\bresets (?:([a-z]{3,9})\.? (\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*\(([^)\s]+)\)/i;
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** The month index (0-11) of an English month name or its 3-letter (or "Sept") abbreviation; else -1. */
+const monthIndex = (name: string) => {
+  const lower = name.toLowerCase();
+  const index = MONTHS.indexOf(lower.slice(0, 3));
+  if (index === -1) return -1;
+  const full = new Date(Date.UTC(2000, index, 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+  return lower.length === 3 || full.toLowerCase().startsWith(lower) ? index : -1;
+};
 
 /** The zone's offset from UTC at `atMs` (ms; positive east of UTC). Throws on an unknown zone. */
 const zoneOffsetMs = (timeZone: string, atMs: number) => {
@@ -96,13 +109,23 @@ const zonedToUtc = (timeZone: string, y: number, m: number, d: number, hour: num
 /**
  * C1 §3: when the CLI's subscription-limit text says the limit resets ("resets 12:40am
  * (Europe/Istanbul)"), the next occurrence of that wall-clock time in that zone after `nowMs`.
- * Null when the text names no time, the time is invalid, or the zone is unknown (the caller then
- * waits 30 min). Used only when the account's `RateLimitStatus` has no future `resetsAt`.
+ * With a date ("resets Dec 9, 4pm (…)", a weekly limit) it is that day's time this year, else
+ * next year's. Null when the text names no time, the date or time is invalid, or the zone is
+ * unknown (the caller then waits 30 min). Used only when the account's `RateLimitStatus` has no
+ * future `resetsAt`.
  */
 export const limitResetFromText = (text: string | null, nowMs: number): number | null => {
   const match = text === null ? null : RESET_TEXT.exec(text);
   if (match === null) return null;
-  const [, h, min, meridiem, timeZone] = match as unknown as [string, string, string | undefined, string | undefined, string];
+  const [, monthName, dayText, h, min, meridiem, timeZone] = match as unknown as [
+    string,
+    string | undefined,
+    string | undefined,
+    string,
+    string | undefined,
+    string | undefined,
+    string,
+  ];
   let hour = Number(h);
   const minute = min === undefined ? 0 : Number(min);
   if (minute > 59) return null;
@@ -110,11 +133,22 @@ export const limitResetFromText = (text: string | null, nowMs: number): number |
     if (hour < 1 || hour > 12) return null;
     hour = (hour % 12) + (meridiem.toLowerCase() === "pm" ? 12 : 0);
   } else if (hour > 23) return null;
+  const month = monthName === undefined ? null : monthIndex(monthName);
+  if (month === -1) return null;
+  const day = Number(dayText);
   try {
-    const today = nowMs + zoneOffsetMs(timeZone, nowMs);
-    const d = new Date(today);
+    const today = new Date(nowMs + zoneOffsetMs(timeZone, nowMs));
+    if (month !== null) {
+      for (let year = today.getUTCFullYear(); year <= today.getUTCFullYear() + 1; year += 1) {
+        // Dec 32 or Feb 30 rolls over in Date.UTC: not a real date.
+        if (new Date(Date.UTC(year, month, day)).getUTCDate() !== day) continue;
+        const at = zonedToUtc(timeZone, year, month, day, hour, minute);
+        if (at > nowMs) return at;
+      }
+      return null;
+    }
     for (let days = 0; days <= 1; days += 1) {
-      const at = zonedToUtc(timeZone, d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + days, hour, minute);
+      const at = zonedToUtc(timeZone, today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + days, hour, minute);
       if (at > nowMs) return at;
     }
     return null;
