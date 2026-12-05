@@ -586,6 +586,7 @@ const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "secret-found": "The card's changes add a secret: remove it first. The card says where.",
   "rule-file": "The card changes rule files: let them through from the card first.",
   "diff-gates": "The card's changes could not be checked for rule files and secrets.",
+  uncommitted: "Commit your work before Done: the card's uncommitted changes could not be committed.",
 };
 /** After a lost `MoveCard` reply, the card as the server has it decides what the owner is told. */
 const MOVE_LOST_SAVED = "The move was saved.";

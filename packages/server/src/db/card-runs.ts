@@ -396,6 +396,24 @@ export const approvalFor = (cardId: string) =>
   }).pipe(Effect.orDie);
 
 /**
+ * C0 §4 (Done means committed): re-saves the card's current approval (the one on its newest review
+ * run, `approvalFor`) as `next`, only while that approval is still `expected` (same head and tree
+ * hash): a review that landed meanwhile is never overwritten. True when it was written.
+ */
+export const replaceApproval = (cardId: string, expected: Pick<SavedApproval, "head" | "treeSha256">, next: SavedApproval) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly approval: string | null }>`
+      SELECT id, approval FROM card_runs WHERE card_id = ${cardId} AND kind = 'review' ORDER BY seq DESC LIMIT 1`;
+    const row = rows[0];
+    if (row === undefined || row.approval === null) return false;
+    const current = Option.getOrNull(decodeApproval(row.approval));
+    if (current === null || current.head !== expected.head || current.treeSha256 !== expected.treeSha256) return false;
+    yield* sql`UPDATE card_runs SET approval = ${JSON.stringify(next)} WHERE id = ${row.id} AND approval = ${row.approval}`;
+    return true;
+  }).pipe(Effect.orDie);
+
+/**
  * The card's newest review run and its report, or none when the card never had a review. The
  * report is none while the review has not submitted one, or when it does not decode (written by a
  * newer build).

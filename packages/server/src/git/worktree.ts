@@ -27,6 +27,8 @@ import { projectGitDir, worktreeGitDir } from "./project-git-dir.js";
  * - append one `/.aftermath/` line to `<git-common-dir>/info/exclude`;
  * - `git worktree add [-f] <path> aftermath/<slug>` (Recreate, re-entry after a removal);
  * - `git worktree remove [--force] <path>` and `git branch -d aftermath/<slug>`;
+ * - in a card worktree on its own `aftermath/<slug>` branch only, before the card enters Done:
+ *   `git add -A` and `git commit` of its uncommitted work (C0 §4, `commitWorktreeChanges`);
  * - for a card tree a removal stopped part-way only: write back its own `.git` link file, and
  *   `ls-files -d` | `checkout-index -u --stdin` against that worktree's admin dir (restores
  *   deleted tracked files, never overwrites one).
@@ -2008,4 +2010,78 @@ export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerp
     // Each part is hashed on its own and the digests joined, so no part can spell another.
     const treeSha256 = sha256Hex(`${status}\n${diff}\n${files.digest("hex")}\n`);
     return { head, treeSha256 };
+  });
+
+/**
+ * C0 §4 (Done means committed): the paths `git status` shows against `HEAD` — staged or not,
+ * deleted, and every untracked file one by one (`.gitignore` and `info/exclude` respected, so the
+ * card's own `.aftermath/` output is not one). Empty: nothing a commit would take.
+ */
+export const uncommittedPaths = (path: string): Effect.Effect<ReadonlyArray<string>, WorktreeError> =>
+  Effect.gen(function* () {
+    const { dir, env } = yield* checkedWorktree(path);
+    const records = yield* gitRecords(
+      dir,
+      ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"],
+      env,
+    );
+    // Each record is `XY <path>` (no second path: renames are off).
+    return records.filter((r) => r.length > 3).map((r) => r.slice(3));
+  });
+
+/** The commit identity when the owner's git config has none (`commitWorktreeChanges`). */
+export const HARNESS_COMMITTER = { name: "Aftermath", email: "noreply@aftermath.local" } as const;
+
+/**
+ * C0 §4 (Done means committed): commits everything `uncommittedPaths` shows on the card's own
+ * branch (`aftermath/<slug>`, checked: never another branch or a detached HEAD) with `message`,
+ * and returns the new `HEAD`. `git add -A` takes exactly what the diff gates see: tracked changes
+ * and untracked files git does not ignore. An untracked nested repository (which no gate can read)
+ * refuses. No hook runs (`core.hooksPath=/dev/null` and `--no-verify`), no signing program
+ * (`commit.gpgsign=false`), and every filter driver is emptied (`safeEnv`): no repo-configured
+ * program runs. Identity comes from the owner's git config, else `HARNESS_COMMITTER`.
+ */
+export const commitWorktreeChanges = (path: string, message: string): Effect.Effect<string, WorktreeError> =>
+  Effect.gen(function* () {
+    if (message.trim() === "" || message.includes("\0")) return yield* fail("unsafe-input", "commit-message");
+    if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
+    const paths = makeResolver();
+    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const dir = yield* checkedPath(paths, layout, path);
+    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+    const { ownerEnv } = yield* safeEnv([layout.realRoot]);
+    const opts = { notEngine: true } as const;
+    const branch = (yield* runGit(dir, ["symbolic-ref", "-q", "HEAD"], ownerEnv, { ...opts, readOnly: true }).pipe(
+      Effect.catch(toWorktreeError),
+    )).trim();
+    if (!branch.startsWith(BRANCH_REF_PREFIX) || !isSafeBranchName(branch.slice(BRANCH_REF_PREFIX.length))) {
+      return yield* fail("unsafe-input", "not-card-branch");
+    }
+    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], ownerEnv);
+    if (untracked.some((p) => p.endsWith("/"))) return yield* fail("unsafe-input", "nested-repo");
+    yield* runGit(dir, ["add", "-A", "--", "."], ownerEnv, { ...opts, timeoutMs: TREE_DIFF_TIMEOUT_MS }).pipe(
+      Effect.catch(toWorktreeError),
+    );
+    // The owner's identity when git has one; else the harness's own, so a home with no git
+    // identity (a fresh machine, a scratch test home) still gets the commit.
+    const configured = (key: string) =>
+      runGit(dir, ["config", "--get", key], ownerEnv, { ...opts, readOnly: true }).pipe(
+        Effect.map((out) => out.trim() !== ""),
+        Effect.catchIf((e: GitRunError) => isExit(e) && e.exitCode === EXIT_CONFIG_NONE, () => Effect.succeed(false)),
+        Effect.catch(toWorktreeError),
+      );
+    const identity = [
+      ...((yield* configured("user.name")) ? [] : ["-c", `user.name=${HARNESS_COMMITTER.name}`]),
+      ...((yield* configured("user.email")) ? [] : ["-c", `user.email=${HARNESS_COMMITTER.email}`]),
+    ];
+    yield* runGit(dir, [...identity, "-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-F", "-"], ownerEnv, {
+      ...opts,
+      input: Buffer.from(message, "utf8"),
+      timeoutMs: TREE_DIFF_TIMEOUT_MS,
+    }).pipe(Effect.catch(toWorktreeError));
+    const head = (yield* runGit(dir, ["rev-parse", "--verify", "HEAD^{commit}"], ownerEnv, { ...opts, readOnly: true }).pipe(
+      Effect.catch(toWorktreeError),
+    )).trim();
+    if (!FULL_SHA.test(head)) return yield* fail("git-error", "bad-head");
+    return head;
   });

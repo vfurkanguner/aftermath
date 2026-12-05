@@ -599,3 +599,96 @@ export const suiteSettleColumn = (p: {
   if (p.productFinding !== null) return "review";
   return p.outcome === "passed" ? "done" : p.outcome === "failed" ? "in_progress" : "test";
 };
+
+/*
+ * C0 §4: Done means committed. A card never enters Done with uncommitted work in its worktree:
+ * the harness commits it first (git, outside the project lock), or Done is refused.
+ */
+
+/** Done refused: the card's uncommitted work could not be committed (or its status read). */
+export const COMMIT_BEFORE_DONE_COPY =
+  "Commit your work before Done: the card's worktree has uncommitted changes the harness could not commit.";
+
+/** Card activity of a passed suite whose card could not be committed (exact copy). */
+export const COMMIT_BEFORE_DONE_LINE = "Uncommitted work → back to In progress";
+
+/** Card activity of the harness's commit before Done (exact copy, with the short sha). */
+export const committedBeforeDoneLine = (head: string): string => `Uncommitted work committed → ${head.slice(0, 7)}`;
+
+/** The title's subject line: whitespace runs (newlines included) as one space, at most this long. */
+const COMMIT_SUBJECT_MAX = 72;
+const CONVENTIONAL_PREFIX = /^(feat|fix|docs|test|tests|refactor|perf|chore|build|ci|style|revert)(\([^)]*\))?!?:\s/i;
+
+/**
+ * The conventional-commit type for a card title: a title already in `type: …` form keeps its own;
+ * else a word saying what kind of change it is (fix, docs, test, refactor), else `feat`.
+ */
+export const commitType = (title: string): string => {
+  const own = CONVENTIONAL_PREFIX.exec(title);
+  if (own !== null) return own[1]!.toLowerCase();
+  if (/\b(fix|fixes|fixed|bug|broken|crash|regression|error)\b/i.test(title)) return "fix";
+  if (/\b(docs?|readme|spec|documentation)\b/i.test(title)) return "docs";
+  if (/\b(tests?|e2e|coverage)\b/i.test(title)) return "test";
+  if (/\b(refactor|rename|cleanup|clean up|simplify)\b/i.test(title)) return "refactor";
+  return "feat";
+};
+
+/**
+ * The harness's commit message before Done: `<type>: <card title>` (a title already in that form
+ * as it is), a line saying why the harness made it, and the attribution trailers.
+ */
+export const doneCommitMessage = (title: string, cardId: string): string => {
+  const flat = title.replace(/\s+/g, " ").trim() || "card work";
+  const subject = CONVENTIONAL_PREFIX.test(flat) ? flat : `${commitType(flat)}: ${flat}`;
+  const cut = subject.length <= COMMIT_SUBJECT_MAX ? subject : `${subject.slice(0, COMMIT_SUBJECT_MAX - 1).trimEnd()}…`;
+  return [
+    cut,
+    "",
+    "Committed by Aftermath before Done: the card's run left this work uncommitted.",
+    "",
+    `Aftermath-Card: ${cardId}`,
+    "Co-Authored-By: Aftermath <noreply@aftermath.local>",
+    "",
+  ].join("\n");
+};
+
+export type DoneCommit =
+  | { readonly kind: "none" }
+  | { readonly kind: "commit"; readonly message: string }
+  | { readonly kind: "refuse"; readonly message: string };
+
+/**
+ * What entering Done needs, from the worktree's uncommitted paths (`uncommittedPaths`; null: they
+ * could not be read): nothing (clean), a commit (the harness commits the work: it was already
+ * reviewed by content, so committing changes nothing reviewed), or a refusal (fail closed).
+ */
+export const doneCommitDecision = (p: {
+  readonly uncommitted: ReadonlyArray<string> | null;
+  readonly title: string;
+  readonly cardId: string;
+}): DoneCommit => {
+  if (p.uncommitted === null) return { kind: "refuse", message: COMMIT_BEFORE_DONE_COPY };
+  if (p.uncommitted.length === 0) return { kind: "none" };
+  return { kind: "commit", message: doneCommitMessage(p.title, p.cardId) };
+};
+
+/**
+ * The approval to save after the harness's commit before Done, or null to leave it as it is. The
+ * commit moves `HEAD` and empties `git diff HEAD`, so the saved fingerprint no longer matches the
+ * same content. It is re-saved for the committed tree (`after`) when the card's changes since its
+ * base, read after the commit (`files`), carry no product change since the approval: the same
+ * test as the suite's settle (`productChangesSince`: tests added after the review are allowed, a
+ * changed product file or a deleted test is not). The approved file list is kept as reviewed.
+ * Unreviewed product code is never made to look approved, and any read that failed (null), or no
+ * approval at all, leaves it alone.
+ */
+export const approvalAfterCommit = (p: {
+  readonly approval: SavedApproval | null;
+  readonly after: WorktreeFingerprint | null;
+  readonly files: ReadonlyArray<ChangedFile> | null;
+}): SavedApproval | null => {
+  const { approval, after, files } = p;
+  if (approval === null || after === null || files === null) return null;
+  if (productChangesSince(approval, files).length > 0) return null;
+  return { head: after.head, treeSha256: after.treeSha256, files: approval.files };
+};
