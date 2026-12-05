@@ -113,7 +113,17 @@ import {
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
 import * as Usage from "../db/usage.js";
-import { type AccountBlock, type DispatchProject, dispatchCaller, pickNext, type TodoWaiting } from "./dispatcher.js";
+import {
+  type AccountBlock,
+  type DispatchProject,
+  dispatchCaller,
+  pickNext,
+  reachabilityKey,
+  type RefreshStamp,
+  refreshDue,
+  startStillAllowed,
+  type TodoWaiting,
+} from "./dispatcher.js";
 import { makeReachability } from "./reachable.js";
 import {
   agentMoveGateRefusal,
@@ -1988,6 +1998,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const dispatchLock = yield* Semaphore.make(1);
     /** A background dispatch is waiting for the lock: further requests ride on it. */
     let dispatchWaiting = false;
+    /** Per project: when git last ran for reachability, and the dependency picture it ran for. */
+    const lastRefresh = new Map<string, RefreshStamp>();
     /** Cards staged in Todo by an agent's create that it moves on itself (`holdFromDispatch`). */
     const heldFromDispatch = new Set<string>();
 
@@ -2057,17 +2069,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * no live run, auto-pull still on, and a slot free. Placed at the bottom of In progress (it never
      * jumps queued work), a `first`/`continue` run with no undo window. True when it started (or queued).
      */
-    const dispatchStart = (cardId: string, projectId: string, depth: number) =>
+    const dispatchStart = (cardId: string, projectId: string, depth: number, pickedDependsOn: ReadonlyArray<string>) =>
       withProject(
         projectId,
         Effect.gen(function* () {
           const row = yield* Cards.get(cardId).pipe(withDb);
-          if (Option.isNone(row)) return false;
+          const allowed = startStillAllowed({
+            card: Option.getOrNull(row),
+            projectId,
+            pickedDependsOn,
+            held: heldFromDispatch.has(cardId),
+            hasLiveRun: liveRunOf(cardId) !== undefined,
+            slotFree: slotFree(),
+            autoPull: yield* autoPullOf(projectId),
+            satisfied: reachability.satisfied,
+          });
+          if (!allowed || Option.isNone(row)) return false;
           const card = row.value;
-          if (card.projectId !== projectId || card.column !== "todo" || card.attention !== null) return false;
-          if (heldFromDispatch.has(card.id)) return false;
-          if (liveRunOf(card.id) !== undefined || !slotFree()) return false;
-          if (!(yield* autoPullOf(projectId))) return false;
           const bottom = (yield* Cards.neighbours(projectId, "in_progress").pipe(withDb)).length;
           yield* placeCard(card, "in_progress", bottom).pipe(withDb);
           // Owner ruling "only me": a card a non-owner wrote runs as them, never as this Mac.
@@ -2106,6 +2124,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const inputs: DispatchProject[] = [];
       const titles = new Map<string, string>();
       const depths = new Map<string, number>();
+      /** Each Todo card's `dependsOn` as the picker sees it (re-checked at its start). */
+      const pickedDeps = new Map<string, ReadonlyArray<string>>();
       const projectOfCard = new Map<string, string>();
       for (const project of projects) {
         if (!(yield* autoPullOf(project.id))) {
@@ -2119,11 +2139,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           continue;
         }
         for (const c of cards) titles.set(c.id, c.title);
-        if (todo.some((c) => c.dependsOn.length > 0)) yield* reachability.refresh(project.id);
+        if (todo.some((c) => c.dependsOn.length > 0)) {
+          const key = reachabilityKey(todo, cards);
+          const last = lastRefresh.get(project.id);
+          if (refreshDue(last, key, nowMs)) {
+            yield* reachability.refresh(project.id);
+            lastRefresh.set(project.id, { atMs: nowMs, key });
+          }
+        }
         const entries = [];
         for (const c of todo) {
           const depth = yield* startDepthOf(c);
           depths.set(c.id, depth);
+          pickedDeps.set(c.id, c.dependsOn);
           projectOfCard.set(c.id, project.id);
           entries.push({
             id: c.id,
@@ -2159,7 +2187,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       for (const cardId of pick.start) {
         const projectId = projectOfCard.get(cardId);
         if (projectId === undefined) continue;
-        const started = yield* dispatchStart(cardId, projectId, depths.get(cardId) ?? 0);
+        const started = yield* dispatchStart(cardId, projectId, depths.get(cardId) ?? 0, pickedDeps.get(cardId) ?? []);
         if (!started) continue;
         lastDispatchedAt.set(projectId, Date.now());
         yield* changed(projectId);

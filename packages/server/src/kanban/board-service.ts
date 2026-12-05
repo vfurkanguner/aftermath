@@ -703,26 +703,39 @@ export const boardServiceLayer = (
           }
           const ranks = yield* Cards.neighbours(p.projectId, column).pipe(withDb);
           const rank = rankAt(ranks, 0);
-          const card = yield* Cards.insert({
-            id,
-            projectId: p.projectId,
-            column,
-            rank,
-            title,
-            description,
-            agent,
-            model,
-            permissionMode: p.permissionMode ?? DEFAULT_PERMISSION_MODE,
-            accountId,
-            ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
-          }).pipe(withDb, Effect.orDie);
+          // One transaction: the card never exists (even after a crash) without its dependencies
+          // and its non-owner author, which the dispatcher reads.
+          const card = yield* SqlClient.SqlClient.pipe(
+            Effect.flatMap((sql) =>
+              sql.withTransaction(
+              Effect.gen(function* () {
+                const inserted = yield* Cards.insert({
+                  id,
+                  projectId: p.projectId,
+                  column,
+                  rank,
+                  title,
+                  description,
+                  agent,
+                  model,
+                  permissionMode: p.permissionMode ?? DEFAULT_PERMISSION_MODE,
+                  accountId,
+                  ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
+                });
+                if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
+                if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
+                return inserted;
+              }),
+              ),
+            ),
+            withDb,
+            Effect.orDie,
+          );
           if (needsRebalance(rank)) yield* placeCard(card, column, 0).pipe(withDb);
-          if (dependsOn.length > 0) yield* Cards.setDependsOn(card.id, dependsOn).pipe(withDb);
           if (p.holdFromDispatch !== undefined) {
             engine.holdFromDispatch(card.id);
             p.holdFromDispatch(card.id);
           }
-          if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(card.id, p.nonOwnerAuthor).pipe(withDb);
           if (p.actor !== undefined) {
             yield* CardActivity.addAfter(card.id, actorActivityLine(CardActivity.createdLine(column), p.actor), p.actor).pipe(withDb);
           }

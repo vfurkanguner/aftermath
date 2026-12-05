@@ -27,6 +27,75 @@ export const dispatchCaller = (
     ? { caller: "local", starterAccountId: undefined }
     : { caller: "remote-non-owner", starterAccountId: nonOwnerAuthor === UNKNOWN_NON_OWNER ? undefined : nonOwnerAuthor };
 
+/** `Reachability.refresh` runs git at most this often per project while nothing it depends on changed. */
+export const REFRESH_MIN_INTERVAL_MS = 10_000;
+
+/** When a project's reachability was last refreshed, and for which dependency picture. */
+export interface RefreshStamp {
+  readonly atMs: number;
+  readonly key: string;
+}
+
+/**
+ * The dependency picture a refresh answers for: every Todo card's dependency list, and the column of
+ * every card they name. A dependency changing column (Done, or out of it), a new dependent, or an
+ * edited list changes it; a run ending elsewhere does not.
+ */
+export const reachabilityKey = (
+  todo: ReadonlyArray<{ readonly id: string; readonly dependsOn: ReadonlyArray<string> }>,
+  cards: ReadonlyArray<{ readonly id: string; readonly column: string }>,
+): string => {
+  const columnOf = new Map(cards.map((c) => [c.id, c.column]));
+  const parts: string[] = [];
+  for (const t of todo) {
+    if (t.dependsOn.length === 0) continue;
+    parts.push(`${t.id}<${t.dependsOn.map((d) => `${d}=${columnOf.get(d) ?? "gone"}`).join(",")}`);
+  }
+  return parts.sort().join(";");
+};
+
+/** Refresh when never done, when the picture changed, or once `REFRESH_MIN_INTERVAL_MS` passed (merges outside Aftermath). */
+export const refreshDue = (last: RefreshStamp | undefined, key: string, nowMs: number): boolean =>
+  last === undefined || last.key !== key || nowMs - last.atMs >= REFRESH_MIN_INTERVAL_MS;
+
+/** What `startStillAllowed` re-reads under the project lock (all in memory or one row). */
+export interface StartCheck {
+  /** The card as read under the lock; null when it is gone. */
+  readonly card: {
+    readonly id: string;
+    readonly projectId: string;
+    readonly column: string;
+    readonly attention: CardAttention | null;
+    readonly dependsOn: ReadonlyArray<string>;
+  } | null;
+  readonly projectId: string;
+  /** The card's `dependsOn` as the picker saw it. */
+  readonly pickedDependsOn: ReadonlyArray<string>;
+  readonly held: boolean;
+  readonly hasLiveRun: boolean;
+  readonly slotFree: boolean;
+  readonly autoPull: boolean;
+  /** `Reachability.satisfied`: the last refresh's answer. */
+  readonly satisfied: (cardId: string, depId: string) => boolean;
+}
+
+const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
+
+/**
+ * Whether a pick may still start, re-checked under the project lock just before the start: the
+ * card is still in this project's Todo, needs no attention, is not held, has no live run, a slot is
+ * free, auto-pull is still on, its dependencies are the ones the picker saw (an edit since then
+ * waits for the next pass) and every one of them is still satisfied.
+ */
+export const startStillAllowed = (c: StartCheck): boolean => {
+  const card = c.card;
+  if (card === null || card.projectId !== c.projectId || card.column !== "todo" || card.attention !== null) return false;
+  if (c.held || c.hasLiveRun || !c.slotFree || !c.autoPull) return false;
+  if (!sameList(card.dependsOn, c.pickedDependsOn)) return false;
+  return card.dependsOn.every((dep) => c.satisfied(card.id, dep));
+};
+
 /** Why a Todo card is not being started. Mirrors `BoardCard.todoWaiting` in contracts. */
 export type TodoWaiting =
   | { readonly kind: "dependency"; readonly on: ReadonlyArray<{ readonly id: string; readonly title: string }> }

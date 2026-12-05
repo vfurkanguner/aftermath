@@ -1,5 +1,81 @@
 import { describe, expect, test } from "vite-plus/test";
-import { type DispatchInput, dispatchCaller, nonOwnerAuthorOf, pickNext, UNKNOWN_NON_OWNER } from "./dispatcher.js";
+import {
+  type DispatchInput,
+  dispatchCaller,
+  nonOwnerAuthorOf,
+  pickNext,
+  REFRESH_MIN_INTERVAL_MS,
+  reachabilityKey,
+  refreshDue,
+  type StartCheck,
+  startStillAllowed,
+  UNKNOWN_NON_OWNER,
+} from "./dispatcher.js";
+
+describe("startStillAllowed (the re-check under the project lock)", () => {
+  const base: StartCheck = {
+    card: { id: "b", projectId: "p", column: "todo", attention: null, dependsOn: ["a"] },
+    projectId: "p",
+    pickedDependsOn: ["a"],
+    held: false,
+    hasLiveRun: false,
+    slotFree: true,
+    autoPull: true,
+    satisfied: () => true,
+  };
+  test("a pick nothing changed for starts", () => {
+    expect(startStillAllowed(base)).toBe(true);
+  });
+  test("gone, moved, another project, or needing attention: not started", () => {
+    expect(startStillAllowed({ ...base, card: null })).toBe(false);
+    expect(startStillAllowed({ ...base, card: { ...base.card!, column: "backlog" } })).toBe(false);
+    expect(startStillAllowed({ ...base, card: { ...base.card!, projectId: "q" } })).toBe(false);
+    expect(startStillAllowed({ ...base, card: { ...base.card!, attention: "failed" } })).toBe(false);
+  });
+  test("held, already running, no slot, or auto-pull turned off: not started", () => {
+    expect(startStillAllowed({ ...base, held: true })).toBe(false);
+    expect(startStillAllowed({ ...base, hasLiveRun: true })).toBe(false);
+    expect(startStillAllowed({ ...base, slotFree: false })).toBe(false);
+    expect(startStillAllowed({ ...base, autoPull: false })).toBe(false);
+  });
+  test("a dependency added after the pick: not started (the next pass decides)", () => {
+    expect(startStillAllowed({ ...base, card: { ...base.card!, dependsOn: ["a", "c"] } })).toBe(false);
+    // Even when the picker saw no dependency at all.
+    expect(startStillAllowed({ ...base, pickedDependsOn: [], card: { ...base.card!, dependsOn: ["a"] } })).toBe(false);
+  });
+  test("a dependency no longer satisfied: not started", () => {
+    expect(startStillAllowed({ ...base, satisfied: (_card, dep) => dep !== "a" })).toBe(false);
+  });
+  test("no dependencies: reachability is not consulted", () => {
+    const card = { ...base.card!, dependsOn: [] };
+    expect(startStillAllowed({ ...base, card, pickedDependsOn: [], satisfied: () => false })).toBe(true);
+  });
+});
+
+describe("refresh throttle", () => {
+  const todo = [
+    { id: "b", dependsOn: ["a"] },
+    { id: "c", dependsOn: [] },
+  ];
+  const cards = [
+    { id: "a", column: "in_progress" },
+    { id: "b", column: "todo" },
+    { id: "c", column: "todo" },
+  ];
+  test("the key changes when a dependency changes column, or a list changes; not otherwise", () => {
+    const key = reachabilityKey(todo, cards);
+    expect(reachabilityKey(todo, cards.map((c) => (c.id === "c" ? { ...c, column: "in_progress" } : c)))).toBe(key);
+    expect(reachabilityKey(todo, cards.map((c) => (c.id === "a" ? { ...c, column: "done" } : c)))).not.toBe(key);
+    expect(reachabilityKey(todo, cards.filter((c) => c.id !== "a"))).not.toBe(key);
+    expect(reachabilityKey([...todo, { id: "d", dependsOn: ["a"] }], cards)).not.toBe(key);
+  });
+  test("due when never run, when the key changed, or after the interval", () => {
+    expect(refreshDue(undefined, "k", 0)).toBe(true);
+    expect(refreshDue({ atMs: 1_000, key: "k" }, "k", 1_000 + REFRESH_MIN_INTERVAL_MS - 1)).toBe(false);
+    expect(refreshDue({ atMs: 1_000, key: "k" }, "k2", 1_001)).toBe(true);
+    expect(refreshDue({ atMs: 1_000, key: "k" }, "k", 1_000 + REFRESH_MIN_INTERVAL_MS)).toBe(true);
+  });
+});
 
 type Todo = DispatchInput["projects"][number]["todo"][number];
 type Project = DispatchInput["projects"][number];
