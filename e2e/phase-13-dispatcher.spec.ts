@@ -115,8 +115,11 @@ test("dispatcher-starts-in-dependency-order", async () => {
   await expect.poll(async () => (await runsOf(e, b.id))[0] ?? null, { timeout: DISPATCH_MS, ...POLL }).toMatch(/^first:/);
   expect((await cardOf(e, b.id)).todoWaiting).toBeNull();
   expect(await activityOf(e, b.id)).toContain(DISPATCHER_LINE);
+  // B's run is recorded before its worktree is made (`first:starting`): wait for the worktree.
+  await expect
+    .poll(async () => (await pipelineDetail(e, b.id)).worktree, { timeout: DISPATCH_MS, ...POLL })
+    .not.toBeNull();
   const bTree = (await pipelineDetail(e, b.id)).worktree;
-  expect(bTree).not.toBeNull();
   git(e.repo, "merge-base", "--is-ancestor", worktree.branch, bTree!.branch);
 
   await screenshot(e.page, "dispatcher-starts-in-dependency-order", "board");
