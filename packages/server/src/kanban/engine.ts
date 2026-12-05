@@ -36,6 +36,7 @@ import {
   CardNotFound,
   type CardRunKind,
   type RateLimitStatus,
+  type TurnFailureReason,
   E2E_FOLDER_OUTSIDE_COPY,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
@@ -115,6 +116,7 @@ import {
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
+import { accountRateLimit, classifyFailure, type FailureClass } from "./failure-class.js";
 import * as Usage from "../db/usage.js";
 import {
   type AccountBlock,
@@ -931,6 +933,29 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
+     * C1 §1: the class of a run failing now, written with its `failed` (`card_runs.failure_class`).
+     * Reads the account's rate-limit rows (the same rule as `accountBlocks`); a refused read
+     * classifies from the text and reason alone. Null account: no rate-limit status is read.
+     */
+    const failureClassOf = (accountId: string | null, text: string | null, reason: TurnFailureReason | null) =>
+      Effect.gen(function* () {
+        const nowMs = Date.now();
+        const limits =
+          accountId === null
+            ? []
+            : yield* Usage.rateLimits(accountId).pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.failCause(cause)
+                    : Effect.succeed<ReadonlyArray<RateLimitStatus>>([]),
+                ),
+              );
+        return classifyFailure(text, reason, accountRateLimit(limits, nowMs), nowMs);
+      });
+    /** Suite (e2e command) results and gate stops are never retried (C1 §2): always permanent. */
+    const NOT_RETRIED: FailureClass = "permanent";
+
+    /**
      * Ends a run that failed before or at its start: `failed` with the fixed copy, attention
      * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
      * sends the full first prompt.
@@ -941,8 +966,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         settle(
           run,
           Effect.gen(function* () {
+            const failureClass = yield* failureClassOf(run.accountId, message, null).pipe(withDb);
             const ok = yield* CardRuns.setState(run.id, ["pending", "queued", "running"], "failed", {
               error: message,
+              failureClass,
               endedAt: now(),
               ...(run.turnId === null ? { startedAt: null } : {}),
             }).pipe(withDb);
@@ -1591,6 +1618,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   Effect.gen(function* () {
                     const ok = yield* CardRuns.setState(run.id, ["pending", "queued"], "failed", {
                       error: outcome.message,
+                      failureClass: NOT_RETRIED,
                       endedAt: now(),
                       ...(run.turnId === null ? { startedAt: null } : {}),
                     });
@@ -1658,7 +1686,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               const error = outcome.kind === "passed" ? null : outcome.kind === "failed" ? TESTS_FAILED_COPY : outcome.message;
               const ok = yield* CardRuns.setState(run.id, "running", outcome.kind === "passed" ? "completed" : "failed", {
                 endedAt,
-                ...(error === null ? {} : { error }),
+                ...(error === null ? {} : { error, failureClass: NOT_RETRIED }),
               });
               if (!ok) return false;
               if (outcome.kind !== "error") yield* CardRuns.setTestReport(run.id, outcome.report);
@@ -1759,9 +1787,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.gen(function* () {
             const failed = activity.outcome === "failed";
             const message = failed ? (activity.message ?? GENERIC_START_FAILURE) : null;
+            const failureClass = failed
+              ? yield* failureClassOf(run.accountId, message, activity.reason ?? null).pipe(withDb)
+              : undefined;
             const ok = yield* CardRuns.setState(run.id, "running", failed ? "failed" : "interrupted", {
               endedAt: now(),
               error: message ?? USER_INTERRUPT_REASON,
+              ...(failureClass === undefined ? {} : { failureClass }),
             }).pipe(withDb);
             if (!ok) return;
             const card = yield* Cards.get(run.cardId).pipe(withDb);
@@ -2408,6 +2440,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* log(`card run ${run.id} window close not saved (database)`);
                 yield* CardRuns.setState(run.id, ["pending", "queued"], "failed", {
                   error: WINDOW_FAILED_MESSAGE,
+                  failureClass: classifyFailure(WINDOW_FAILED_MESSAGE, null, null, Date.now()),
                   endedAt: now(),
                 }).pipe(
                   withDb,
@@ -3529,7 +3562,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             activity.reason === "account-login-required"
               ? ACCOUNT_LOGIN_LAST_ERROR
               : (activity.message ?? GENERIC_START_FAILURE);
-          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt });
+          const failureClass = yield* failureClassOf(run.accountId, message, activity.reason ?? null);
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, failureClass, endedAt });
           if (!ok) return;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "test-error", message);
           yield* logRun(run.id, "failed");
@@ -3602,7 +3636,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* logRun(run.id, "rounds-exhausted");
           return null;
         } else if (decision.kind === "error") {
-          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: decision.message, endedAt });
+          // A failed turn is classified by its own message; a turn that ended with no verdict
+          // (decision.message is the review copy) has no reason and classifies permanent.
+          const failureClass = yield* failureClassOf(
+            run.accountId,
+            decision.message,
+            activity.outcome === "failed" ? (activity.reason ?? null) : null,
+          );
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", {
+            error: decision.message,
+            failureClass,
+            endedAt,
+          });
           if (!ok) return null;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "review-error", decision.message);
           yield* logRun(run.id, "failed:review-error");
@@ -3650,7 +3695,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             activity.reason === "account-login-required"
               ? ACCOUNT_LOGIN_LAST_ERROR
               : (activity.message ?? GENERIC_START_FAILURE);
-          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt });
+          const failureClass = yield* failureClassOf(run.accountId, message, activity.reason ?? null);
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, failureClass, endedAt });
           if (!ok) return null;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "failed", message);
           yield* logRun(run.id, "failed");
@@ -3774,7 +3820,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // recorded on that run, and on the card when nothing else runs there now.
               if (moved !== undefined && activity.outcome === "failed") {
                 const message = activity.message ?? GENERIC_START_FAILURE;
-                yield* CardRuns.setState(moved.runId, ["completed", "cancelled"], "failed", { error: message }).pipe(withDb);
+                // Its run already ended at the move (nothing retries it): classified for the record.
+                const failureClass = yield* failureClassOf(null, message, activity.reason ?? null).pipe(withDb);
+                yield* CardRuns.setState(moved.runId, ["completed", "cancelled"], "failed", { error: message, failureClass }).pipe(
+                  withDb,
+                );
                 if (liveRunOf(moved.cardId) === undefined) {
                   yield* Cards.setAttention(moved.cardId, "failed", message).pipe(withDb);
                 }

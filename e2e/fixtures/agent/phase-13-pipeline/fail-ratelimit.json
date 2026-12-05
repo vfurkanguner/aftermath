@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "text", "text": "Starting." },
+    { "type": "fail", "message": "API Error: 429 rate_limit_error" }
+  ]
+}

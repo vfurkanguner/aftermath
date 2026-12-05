@@ -707,6 +707,22 @@ const cardNonOwnerAuthorMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "non_owner_author")) yield* sql`ALTER TABLE cards ADD COLUMN non_owner_author TEXT`;
 });
 
+/**
+ * 0030 (C1 unattended §1–§3): on `card_runs`, `failure_class` (why a failed run failed:
+ * `kanban/failure-class.ts`; NULL for every other run and for runs failed before 0030),
+ * `retry_count` (retries spent in the run's retry chain, carried across it; 0 for a fresh run) and
+ * `not_before` (epoch ms before which a queued retry must not start; NULL: start when a slot frees).
+ * Idempotent.
+ */
+const runRetryMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("failure_class")) yield* sql`ALTER TABLE card_runs ADD COLUMN failure_class TEXT`;
+  if (!has("retry_count")) yield* sql`ALTER TABLE card_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`;
+  if (!has("not_before")) yield* sql`ALTER TABLE card_runs ADD COLUMN not_before INTEGER`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -737,4 +753,5 @@ export const migrations = {
   "0027_card_dependencies": cardDependenciesMigration,
   "0028_card_attention_gates": cardAttentionGates,
   "0029_card_non_owner_author": cardNonOwnerAuthorMigration,
+  "0030_run_retry": runRetryMigration,
 };

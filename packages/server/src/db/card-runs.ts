@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState, ReviewReport, TestReport } from "@aftermath/contracts";
+import type { FailureClass } from "../kanban/failure-class.js";
 
 /** A run as stored. The snapshots are what the run sent; `fromColumn`/`fromRank` is where Undo returns the card. */
 export const CardRunRow = Schema.Struct({
@@ -27,6 +28,15 @@ export const CardRunRow = Schema.Struct({
    * thread in `cards.thread_id`); null for every other kind.
    */
   threadId: Schema.NullOr(Schema.String),
+  /**
+   * 0030: why a failed run failed (`kanban/failure-class.ts`'s `FailureClass`); null for every
+   * other run. Read as a string: a class written by a newer build never fails the row.
+   */
+  failureClass: Schema.NullOr(Schema.String),
+  /** 0030: retries spent in this run's retry chain (carried across the chain); 0 for a fresh run. */
+  retryCount: Schema.Int,
+  /** 0030: epoch ms before which this queued run must not start; null: no wait. */
+  notBefore: Schema.NullOr(Schema.Number),
 });
 export type CardRunRow = typeof CardRunRow.Type;
 
@@ -43,7 +53,8 @@ const COLUMNS = `r.id AS id, r.card_id AS cardId, r.seq AS seq, r.kind AS kind, 
   r.from_column AS fromColumn, r.from_rank AS fromRank, r.title_snapshot AS titleSnapshot,
   r.description_snapshot AS descriptionSnapshot, r.content_rev AS contentRev, r.turn_id AS turnId,
   r.error AS error, r.requested_at AS requestedAt, r.starts_at AS startsAt,
-  r.started_at AS startedAt, r.ended_at AS endedAt, r.depth AS depth, r.thread_id AS threadId`;
+  r.started_at AS startedAt, r.ended_at AS endedAt, r.depth AS depth, r.thread_id AS threadId,
+  r.failure_class AS failureClass, r.retry_count AS retryCount, r.not_before AS notBefore`;
 
 /** The states `card_runs_live` covers. The literal list must match that index's predicate. */
 const LIVE_STATES = "('pending','queued','running')";
@@ -111,14 +122,19 @@ export const insert = (r: {
   readonly startsAt?: string | null;
   /** Default 0 (an owner-started run). */
   readonly depth?: number;
+  /** Default 0 (a fresh chain); a retry carries its chain's count. */
+  readonly retryCount?: number;
+  /** Default null (no wait). */
+  readonly notBefore?: number | null;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const requestedAt = r.requestedAt ?? new Date().toISOString();
     yield* sql`INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot,
-        description_snapshot, content_rev, requested_at, starts_at, depth)
+        description_snapshot, content_rev, requested_at, starts_at, depth, retry_count, not_before)
       SELECT ${r.id}, ${r.cardId}, COALESCE(MAX(seq), 0) + 1, ${r.kind}, ${r.state}, ${r.fromColumn}, ${r.fromRank},
-        ${r.titleSnapshot}, ${r.descriptionSnapshot}, ${r.contentRev}, ${requestedAt}, ${r.startsAt ?? null}, ${r.depth ?? 0}
+        ${r.titleSnapshot}, ${r.descriptionSnapshot}, ${r.contentRev}, ${requestedAt}, ${r.startsAt ?? null}, ${r.depth ?? 0},
+        ${r.retryCount ?? 0}, ${r.notBefore ?? null}
       FROM card_runs WHERE card_id = ${r.cardId}`;
     return yield* Effect.fromOption(yield* byId(r.id));
   }).pipe(Effect.orDie);
@@ -138,6 +154,10 @@ export interface RunFields {
   readonly contentRev?: number;
   /** A review run's own thread (`thread_id`), written when the run starts. */
   readonly threadId?: string | null;
+  /** 0030: written with every `failed` (C1 §1). */
+  readonly failureClass?: FailureClass | null;
+  readonly retryCount?: number;
+  readonly notBefore?: number | null;
 }
 const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
   ["turnId", "turn_id"],
@@ -149,6 +169,9 @@ const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
   ["descriptionSnapshot", "description_snapshot"],
   ["contentRev", "content_rev"],
   ["threadId", "thread_id"],
+  ["failureClass", "failure_class"],
+  ["retryCount", "retry_count"],
+  ["notBefore", "not_before"],
 ];
 
 /**
