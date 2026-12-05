@@ -267,6 +267,8 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 const logRun = (runId: string, state: string) => log(`card run ${runId} ${state}`);
 /** C1: the dispatcher's fallback tick (rate limits resetting, merges made outside Aftermath). */
 const DISPATCH_TICK_MS = 60_000;
+/** C1 §4: a watchdog tick this much later than due means the Mac slept. */
+const WATCHDOG_SLEEP_GAP_MS = 60_000;
 const logWorktree = (what: string) => log(`worktree ${what}`);
 
 /** A broadcast to every board (slots or the limit changed). */
@@ -841,6 +843,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     let autoRounds = parseAutoRounds(yield* Settings.get(BOARD_AUTO_ROUNDS_KEY).pipe(withDb));
     /** C1 §5: the desktop's last `suspend` and the wake after it (`onPower`). */
     let power: PowerWindow = { suspendAtMs: null, resumeAtMs: null };
+    /**
+     * C1 §4: when the watchdog last ticked, and when a sleep was last taken off the running turns'
+     * clocks (by the tick seeing a gap, or by the desktop's `resume`): a sleep is shifted once.
+     */
+    let lastWatchdogTickMs = Date.now();
+    let sleepShiftedAtMs = 0;
     let watchdog = parseWatchdogLimits(yield* Settings.get(BOARD_WATCHDOG_KEY).pipe(withDb));
     /** C1 §4: the watchdog's limits in ms (the e2e idle override replaces the setting's idle). */
     const watchdogLimits = () => {
@@ -3816,6 +3824,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return;
         }
         power = { suspendAtMs: power.suspendAtMs, resumeAtMs: nowMs };
+        // C1 §4: a turn that lived through the sleep is not idle for it (unless the watchdog's own
+        // tick already saw the gap and shifted it).
+        if (power.suspendAtMs !== null && sleepShiftedAtMs < power.suspendAtMs) {
+          chat.shiftTurnClocks(nowMs - power.suspendAtMs);
+        }
+        sleepShiftedAtMs = nowMs;
+        lastWatchdogTickMs = nowMs;
         const projects = new Set<string>();
         const queued = [...runs.values()].filter((run) => run.phase === "queued");
         const wake = new Set(
@@ -4642,6 +4657,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const watchdogTick = Effect.gen(function* () {
       const nowMs = Date.now();
+      // The tick's own timer slept with the Mac: the gap is sleep, never a turn's idle time.
+      const gap = nowMs - lastWatchdogTickMs;
+      lastWatchdogTickMs = nowMs;
+      if (gap > watchdogTickMs * 2 + WATCHDOG_SLEEP_GAP_MS) {
+        chat.shiftTurnClocks(gap - watchdogTickMs);
+        sleepShiftedAtMs = nowMs;
+        yield* log(`watchdog: ${Math.round(gap / 1000)} s gap (sleep); turn clocks shifted`);
+        return;
+      }
       const limits = watchdogLimits();
       for (const run of [...runs.values()]) {
         if (run.phase !== "running" || run.threadId === null || run.turnId === null) continue;

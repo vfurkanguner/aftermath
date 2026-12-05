@@ -296,7 +296,7 @@ interface RunningTurn {
   /** Why it was stopped (C1 §4: the board's watchdog, or the owner): on its `turn-interrupted`. */
   interruptReason: InterruptReason;
   /** C1 §4: when it started, and when the agent last showed activity (any stream event), epoch ms. */
-  readonly startedAtMs: number;
+  startedAtMs: number;
   lastActivityAtMs: number;
   /** C1 §4: tool calls not yet answered by their result, and subagents still running (by task id). */
   readonly openTools: Set<string>;
@@ -506,6 +506,11 @@ export interface ChatServiceShape {
    * stream event the agent sent (heartbeats and subagent signals included); `toolRunning`: a tool
    * call has no result yet, or a subagent it started still runs.
    */
+  /**
+   * C1 §4: the Mac slept `sleptMs` (the board saw it wake): every running turn's clocks move on by
+   * it, so the watchdog never counts the sleep as the turn's idle or running time.
+   */
+  readonly shiftTurnClocks: (sleptMs: number) => void;
   readonly turnActivity: (threadId: string) => {
     readonly turnId: string;
     readonly startedAtMs: number;
@@ -1651,6 +1656,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         );
       });
 
+    const shiftTurnClocks: ChatServiceShape["shiftTurnClocks"] = (sleptMs) => {
+      if (!(sleptMs > 0)) return;
+      for (const turn of turns.values()) {
+        turn.startedAtMs += sleptMs;
+        turn.lastActivityAtMs += sleptMs;
+      }
+    };
+
     const turnActivity: ChatServiceShape["turnActivity"] = (threadId) => {
       const turn = turns.get(threadId);
       if (turn === undefined || turn.ending) return null;
@@ -1921,6 +1934,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       interruptTurn,
       turnActivity,
+      shiftTurnClocks,
       stopSubagent,
       respondToApproval: (threadId, requestId, decision, actor, actorIsOwner, answers, plan) =>
         gate.respond(threadId, requestId, decision, actor, actorIsOwner, answers, plan),
