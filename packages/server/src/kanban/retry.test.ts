@@ -2,6 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   giveUpMessage,
   OVERLOADED_RETRY_MS,
+  RATE_LIMIT_FALLBACK_MS,
+  RATE_LIMIT_GRACE_MS,
+  RATE_LIMIT_MAX_REQUEUES,
+  rateLimitDecision,
+  rateLimitNotBefore,
   RETRY_SCHEDULE_MS,
   retryAllowed,
   retryDecision,
@@ -60,6 +65,51 @@ describe("retryDecision", () => {
 
   it("an unknown class (null) is never retried", () => {
     expect(retryDecision({ cls: null, retryCount: 0, nowMs: NOW, error: "e" })).toEqual({ kind: "none" });
+  });
+});
+
+describe("rateLimitNotBefore", () => {
+  it("a future reset: 60 s after it", () => {
+    expect(RATE_LIMIT_GRACE_MS).toBe(60_000);
+    expect(rateLimitNotBefore(NOW + 3_600_000, NOW)).toBe(NOW + 3_600_000 + 60_000);
+    expect(rateLimitNotBefore(new Date(NOW + 60_000).toISOString(), NOW)).toBe(NOW + 120_000);
+  });
+
+  it("a past, missing or unparsable reset: 30 min from now", () => {
+    expect(RATE_LIMIT_FALLBACK_MS).toBe(30 * 60_000);
+    expect(rateLimitNotBefore(NOW - 1, NOW)).toBe(NOW + 30 * 60_000);
+    expect(rateLimitNotBefore(NOW, NOW)).toBe(NOW + 30 * 60_000);
+    expect(rateLimitNotBefore(null, NOW)).toBe(NOW + 30 * 60_000);
+    expect(rateLimitNotBefore("soon", NOW)).toBe(NOW + 30 * 60_000);
+    expect(rateLimitNotBefore(Number.NaN, NOW)).toBe(NOW + 30 * 60_000);
+  });
+});
+
+describe("rateLimitDecision", () => {
+  it("requeues until the reset, 12 times per chain", () => {
+    expect(RATE_LIMIT_MAX_REQUEUES).toBe(12);
+    for (const streak of [0, 1, 11]) {
+      expect(rateLimitDecision({ streak, resetsAt: NOW + 600_000, nowMs: NOW, error: "e" })).toEqual({
+        kind: "retry",
+        notBefore: NOW + 660_000,
+        rateLimit: true,
+      });
+    }
+  });
+
+  it("an unknown reset: 30 min", () => {
+    expect(rateLimitDecision({ streak: 0, resetsAt: null, nowMs: NOW, error: "e" })).toEqual({
+      kind: "retry",
+      notBefore: NOW + 30 * 60_000,
+      rateLimit: true,
+    });
+  });
+
+  it("the 13th consecutive rate limit gives up", () => {
+    expect(rateLimitDecision({ streak: 12, resetsAt: NOW + 600_000, nowMs: NOW, error: "You've hit your limit" })).toEqual({
+      kind: "give-up",
+      message: "Gave up after 12 retries: You've hit your limit",
+    });
   });
 });
 

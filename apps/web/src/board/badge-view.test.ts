@@ -100,9 +100,14 @@ describe("retryText: a failed run's retry waiting (C1 §2)", () => {
     expect(retryText("retry", at)).toBe(`Retrying at ${clockTime(at)}`);
     expect(retryText("retry", at)).toMatch(/^Retrying at \d\d:\d\d$/);
   });
+  test("C1 §3: a rate-limited account: Rate limit until HH:MM", () => {
+    const at = "2026-12-05T21:41:00.000Z";
+    expect(retryText("rate-limit", at)).toBe(`Rate limit until ${clockTime(at)}`);
+  });
   test("nothing for any other wait, or with no time", () => {
     expect(retryText("account-login", "2026-12-05T21:07:00.000Z")).toBeNull();
     expect(retryText("retry", null)).toBeNull();
+    expect(retryText("rate-limit", null)).toBeNull();
     expect(retryText(null, null)).toBeNull();
   });
 });

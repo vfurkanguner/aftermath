@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "text", "text": "Starting." },
+    { "type": "fail", "message": "You've hit your 5-hour limit · resets 12:40am (Europe/Istanbul)" }
+  ]
+}

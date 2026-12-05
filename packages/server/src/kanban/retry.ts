@@ -12,8 +12,16 @@ export const RETRY_SCHEDULE_MS: ReadonlyArray<number> = [30_000, 120_000, 600_00
 /** An overload (the CLI already retried it): one retry, after 2 min. */
 export const OVERLOADED_RETRY_MS = 120_000;
 
+/** C1 §3: a rate-limited run waits this long past the reset. */
+export const RATE_LIMIT_GRACE_MS = 60_000;
+/** C1 §3: the wait when the reset is unknown or already past. */
+export const RATE_LIMIT_FALLBACK_MS = 30 * 60_000;
+/** C1 §3: consecutive rate-limit requeues per chain; the next rate limit gives up. */
+export const RATE_LIMIT_MAX_REQUEUES = 12;
+
 export type RetryDecision =
-  | { readonly kind: "retry"; readonly notBefore: number }
+  /** `rateLimit`: a C1 §3 requeue (spends no `retry_count`; counted in the chain's streak). */
+  | { readonly kind: "retry"; readonly notBefore: number; readonly rateLimit?: boolean }
   | { readonly kind: "give-up"; readonly message: string }
   | { readonly kind: "none" };
 
@@ -45,6 +53,31 @@ export const retryDecision = (p: {
   }
   return { kind: "none" };
 };
+
+/**
+ * C1 §3: when a rate-limited run may start again: 60 s after a future reset (epoch ms or ISO);
+ * a past, missing or unparsable reset waits 30 min.
+ */
+export const rateLimitNotBefore = (resetsAt: number | string | null, nowMs: number): number => {
+  const resets = typeof resetsAt === "string" ? Date.parse(resetsAt) : resetsAt;
+  return resets !== null && Number.isFinite(resets) && resets > nowMs
+    ? resets + RATE_LIMIT_GRACE_MS
+    : nowMs + RATE_LIMIT_FALLBACK_MS;
+};
+
+/**
+ * C1 §3: a rate-limit failure requeues the run until the reset, `streak` being the consecutive
+ * rate-limit requeues its chain already made; after `RATE_LIMIT_MAX_REQUEUES` it gives up.
+ */
+export const rateLimitDecision = (p: {
+  readonly streak: number;
+  readonly resetsAt: number | string | null;
+  readonly nowMs: number;
+  readonly error: string;
+}): RetryDecision =>
+  p.streak >= RATE_LIMIT_MAX_REQUEUES
+    ? { kind: "give-up", message: giveUpMessage(p.streak, p.error) }
+    : { kind: "retry", notBefore: rateLimitNotBefore(p.resetsAt, p.nowMs), rateLimit: true };
 
 /**
  * The kind of a failed run's retry: the same run kind (an implement run continues on its thread;

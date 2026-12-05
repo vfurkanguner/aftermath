@@ -20,7 +20,9 @@ export interface RateLimitView {
 
 // Every pattern is anchored to the CLI's own error shape or matched as a whole word. Never a bare
 // `network` or `5\d\d`: a failing test's output ("FAIL network.spec.ts:503") is permanent.
-const RATE_LIMIT_TEXT = [/^API Error: 429\b/, /\brate_limit_error\b/, /\busage limit\b/i];
+// The CLI's subscription limit: "You've hit your 5-hour limit · resets 12:40am (Europe/Istanbul)"
+// (2026-12-05 23:00): the whole phrase on one line, never a bare `limit`.
+const RATE_LIMIT_TEXT = [/^API Error: 429\b/, /\brate_limit_error\b/, /\busage limit\b/i, /\bhit your [^\n]*?\blimit\b/i];
 const OVERLOADED_TEXT = [/^API Error: 529\b/, /\boverloaded_error\b/];
 const TRANSIENT_TEXT = [
   /^API Error: (?:5\d\d\b|Connection\b)/,
@@ -62,6 +64,63 @@ export const classifyFailure = (
   if (matches(t, OVERLOADED_TEXT)) return "overloaded";
   if (matches(t, TRANSIENT_TEXT)) return "transient";
   return "permanent";
+};
+
+// "resets 12:40am (Europe/Istanbul)", "resets 5pm (UTC)", "resets 17:30 (UTC)".
+const RESET_TEXT = /\bresets (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*\(([^)\s]+)\)/i;
+
+/** The zone's offset from UTC at `atMs` (ms; positive east of UTC). Throws on an unknown zone. */
+const zoneOffsetMs = (timeZone: string, atMs: number) => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(atMs);
+  const n = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  const wall = Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second"));
+  return wall - Math.floor(atMs / 1000) * 1000;
+};
+
+/** The epoch ms of a wall-clock time in `timeZone` (DST-safe: the offset is re-read at the guess). */
+const zonedToUtc = (timeZone: string, y: number, m: number, d: number, hour: number, minute: number) => {
+  const wall = Date.UTC(y, m, d, hour, minute);
+  const guess = wall - zoneOffsetMs(timeZone, wall);
+  return wall - zoneOffsetMs(timeZone, guess);
+};
+
+/**
+ * C1 §3: when the CLI's subscription-limit text says the limit resets ("resets 12:40am
+ * (Europe/Istanbul)"), the next occurrence of that wall-clock time in that zone after `nowMs`.
+ * Null when the text names no time, the time is invalid, or the zone is unknown (the caller then
+ * waits 30 min). Used only when the account's `RateLimitStatus` has no future `resetsAt`.
+ */
+export const limitResetFromText = (text: string | null, nowMs: number): number | null => {
+  const match = text === null ? null : RESET_TEXT.exec(text);
+  if (match === null) return null;
+  const [, h, min, meridiem, timeZone] = match as unknown as [string, string, string | undefined, string | undefined, string];
+  let hour = Number(h);
+  const minute = min === undefined ? 0 : Number(min);
+  if (minute > 59) return null;
+  if (meridiem !== undefined) {
+    if (hour < 1 || hour > 12) return null;
+    hour = (hour % 12) + (meridiem.toLowerCase() === "pm" ? 12 : 0);
+  } else if (hour > 23) return null;
+  try {
+    const today = nowMs + zoneOffsetMs(timeZone, nowMs);
+    const d = new Date(today);
+    for (let days = 0; days <= 1; days += 1) {
+      const at = zonedToUtc(timeZone, d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + days, hour, minute);
+      if (at > nowMs) return at;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 };
 
 /**

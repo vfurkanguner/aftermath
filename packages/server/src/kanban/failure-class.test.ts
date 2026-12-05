@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { accountRateLimit, classifyFailure, FAILURE_CLASSES } from "./failure-class.js";
+import { accountRateLimit, classifyFailure, FAILURE_CLASSES, limitResetFromText } from "./failure-class.js";
 
 const NOW = Date.parse("2026-12-05T12:00:00.000Z");
 const FUTURE = "2026-12-05T13:00:00.000Z";
@@ -54,6 +54,14 @@ describe("classifyFailure", () => {
     expect(text("FAIL limits.spec.ts:429")).toBe("permanent");
   });
 
+  it("rate-limit: the CLI's subscription limit message (2026-12-05 23:00)", () => {
+    expect(text("You've hit your 5-hour limit · resets 12:40am (Europe/Istanbul)")).toBe("rate-limit");
+    expect(text("you've HIT YOUR weekly LIMIT")).toBe("rate-limit");
+    expect(text("Claude Code: You've hit your Opus limit")).toBe("rate-limit");
+    expect(text("hit your\nlimit")).toBe("permanent");
+    expect(text("did not hit your limits.spec.ts")).toBe("permanent");
+  });
+
   it("rate-limit: the account is rejected until a future resetsAt", () => {
     expect(classifyFailure("Something broke", null, { status: "rejected", resetsAt: FUTURE }, NOW)).toBe("rate-limit");
     expect(classifyFailure(null, null, { status: "rejected", resetsAt: FUTURE }, NOW)).toBe("rate-limit");
@@ -85,6 +93,32 @@ describe("classifyFailure", () => {
     expect(classifyFailure("", null, null, NOW)).toBe("permanent");
     expect(classifyFailure("Sandbox unavailable", "sandbox-unavailable", null, NOW)).toBe("permanent");
     expect(text("Tests failed")).toBe("permanent");
+  });
+});
+
+describe("limitResetFromText", () => {
+  it("the next 12:40am in Europe/Istanbul (UTC+3) for the real message", () => {
+    const at2300Istanbul = Date.parse("2026-12-05T20:00:00.000Z");
+    expect(limitResetFromText("You've hit your 5-hour limit · resets 12:40am (Europe/Istanbul)", at2300Istanbul)).toBe(
+      Date.parse("2026-12-05T21:40:00.000Z"),
+    );
+  });
+
+  it("later today, or tomorrow once the time has passed", () => {
+    // NOW is 15:00 in Istanbul.
+    expect(limitResetFromText("resets 5pm (Europe/Istanbul)", NOW)).toBe(Date.parse("2026-12-05T14:00:00.000Z"));
+    expect(limitResetFromText("resets 3pm (Europe/Istanbul)", NOW)).toBe(Date.parse("2026-12-06T12:00:00.000Z"));
+    expect(limitResetFromText("resets 12pm (Europe/Istanbul)", NOW)).toBe(Date.parse("2026-12-06T09:00:00.000Z"));
+    expect(limitResetFromText("resets 9:15am (America/New_York)", NOW)).toBe(Date.parse("2026-12-05T14:15:00.000Z"));
+    expect(limitResetFromText("resets 17:30 (UTC)", NOW)).toBe(Date.parse("2026-12-05T17:30:00.000Z"));
+  });
+
+  it("null when there is no reset time or the zone is unknown", () => {
+    expect(limitResetFromText("You've hit your 5-hour limit", NOW)).toBeNull();
+    expect(limitResetFromText("resets 12:40am (Mars/Olympus)", NOW)).toBeNull();
+    expect(limitResetFromText("resets 13pm (UTC)", NOW)).toBeNull();
+    expect(limitResetFromText("resets 9:75am (UTC)", NOW)).toBeNull();
+    expect(limitResetFromText(null, NOW)).toBeNull();
   });
 });
 
