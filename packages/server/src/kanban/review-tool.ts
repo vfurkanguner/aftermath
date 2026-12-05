@@ -30,6 +30,16 @@ const FINDINGS_NOT_ARRAY = "findings must be a JSON array of finding objects.";
 const FINDINGS_TOO_MANY = `findings has too many items: at most ${REVIEW_FINDINGS_MAX}. Merge or drop the least important.`;
 const findingInvalid = (i: number, why: string) => `findings[${i}]: ${why}`;
 
+/** C0 §4: an approve may not list what would stop a merge. */
+export const VERDICT_APPROVE_WITH_BLOCKERS =
+  "approve cannot carry blocker or major findings: use changes, or downgrade findings you accept.";
+/** C0 §4: a changes verdict must say what to change. */
+export const VERDICT_CHANGES_WITHOUT_FINDINGS = "changes needs at least one finding saying what to change.";
+/** C0 §4 (the engine's check, `approveRefusal`): there is no change to approve. */
+export const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base.";
+/** The severities an approve cannot carry. */
+const BLOCKING_SEVERITIES: ReadonlyArray<ReviewSeverity> = ["blocker", "major"];
+
 /** Already holds a verdict: the run's first valid call is the one that counts. */
 export const ALREADY_SUBMITTED_COPY = "A verdict was already submitted for this review; it cannot be changed. Finish your reply.";
 /** The review run is over (or not running): nothing is recorded. */
@@ -100,6 +110,11 @@ export const parseReviewInput = (input: Readonly<Record<string, unknown>>): Revi
     if (typeof finding === "string") return finding;
     findings.push(finding);
   }
+  // C0 §4: the verdict must agree with its findings.
+  if (verdict === "approve" && findings.some((f) => BLOCKING_SEVERITIES.includes(f.severity))) {
+    return VERDICT_APPROVE_WITH_BLOCKERS;
+  }
+  if (verdict === "changes" && findings.length === 0) return VERDICT_CHANGES_WITHOUT_FINDINGS;
   return { verdict: verdict as ReviewReport["verdict"], summary, findings };
 };
 
@@ -121,7 +136,8 @@ export const reviewToolServer = (submit: (report: ReviewReport) => Effect.Effect
       params: [
         {
           name: "verdict",
-          description: '"approve" if you would merge this change as it is; "changes" if it needs fixing first.',
+          description:
+            '"approve" if you would merge this change as it is (no blocker or major findings); "changes" if it needs fixing first (at least one finding).',
           required: true,
           values: VERDICTS,
         },

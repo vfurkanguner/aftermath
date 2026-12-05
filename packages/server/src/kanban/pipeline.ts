@@ -14,6 +14,9 @@ import {
   TESTS_FAILED_COPY,
 } from "@aftermath/contracts";
 import { Option } from "effect";
+import type { SavedApproval } from "../db/card-runs.js";
+import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
+import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 
 /*
  * Kanban agent pipeline: the pure decisions the engine takes at a pipeline run's end. No I/O.
@@ -151,19 +154,57 @@ export type ReviewDecision =
   | { readonly kind: "error"; readonly message: string }
   | { readonly kind: "interrupted" };
 
+/** C0 §4: an approve whose approval could not be taken (the change list or fingerprint unread). */
+export const REVIEW_APPROVAL_UNSAVED_COPY = "The approval could not be saved: the card's changes could not be read.";
+
 /**
  * A review turn's end, in order: stopped; failed (its message); a changed worktree; no verdict;
- * the verdict.
+ * an approve with no approval to save (C0 §4, fail closed); the verdict.
  */
 export const reviewDecision = (p: {
   readonly outcome: "completed" | "failed" | "interrupted";
   readonly failedMessage: string | null;
   readonly report: ReviewReport | null;
   readonly worktreeChanged: boolean;
+  /** No `SavedApproval` was taken at the turn's end; an approve then counts as an error. */
+  readonly approvalMissing?: boolean;
 }): ReviewDecision => {
   if (p.outcome === "interrupted") return { kind: "interrupted" };
   if (p.outcome === "failed") return { kind: "error", message: p.failedMessage ?? REVIEW_FAILED_COPY };
   if (p.worktreeChanged) return { kind: "error", message: REVIEW_CHANGED_WORKTREE_COPY };
   if (p.report === null) return { kind: "error", message: REVIEW_NO_VERDICT_COPY };
-  return p.report.verdict === "approve" ? { kind: "approve", report: p.report } : { kind: "changes", report: p.report };
+  if (p.report.verdict === "approve") {
+    return p.approvalMissing === true
+      ? { kind: "error", message: REVIEW_APPROVAL_UNSAVED_COPY }
+      : { kind: "approve", report: p.report };
+  }
+  return { kind: "changes", report: p.report };
 };
+
+/**
+ * C0 §4: the engine's refusal of a verdict before it is recorded (a tool error the reviewer can
+ * act on), or null to record it. An approve needs a change: none since the card's base is
+ * `VERDICT_APPROVE_EMPTY_DIFF`; a change list that could not be read (`null`) is refused too
+ * (fail closed), as a verdict not recorded, which the reviewer may submit again.
+ */
+export const approveRefusal = (
+  verdict: ReviewReport["verdict"],
+  files: ReadonlyArray<ChangedFile> | null,
+): string | null => {
+  if (verdict !== "approve") return null;
+  if (files === null) return REVIEW_NOT_RECORDED_COPY;
+  return files.length === 0 ? VERDICT_APPROVE_EMPTY_DIFF : null;
+};
+
+/**
+ * C0 §4: the approval an approve saves on its run: the worktree's fingerprint at the review
+ * turn's end and the files changed since the card's base. None when either could not be read, or
+ * nothing changed (there is nothing to approve).
+ */
+export const approvalSnapshot = (
+  fingerprint: WorktreeFingerprint | null,
+  files: ReadonlyArray<ChangedFile> | null,
+): SavedApproval | null =>
+  fingerprint === null || files === null || files.length === 0
+    ? null
+    : { head: fingerprint.head, treeSha256: fingerprint.treeSha256, files };

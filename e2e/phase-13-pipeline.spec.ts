@@ -29,8 +29,10 @@
 // - the owner's move or reply does not cancel the pending step, or leaves the rounds counted;
 // - a verdict that lands after the switch was turned off still moves the card.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { card, dragCard, rpcCard, rpcDetailed, rpcMove, threadsOf, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
@@ -474,6 +476,67 @@ test("pipeline-review-changed-modified-file", async () => {
     statusUnchanged: true,
     runs: await runsOf(e, c.id),
   });
+});
+
+// C0-2 (trust spec §4): consistent verdicts and a saved approval.
+const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base.";
+type SavedApprovalRow = { head: string; treeSha256: string; files: { path: string; sha256: string | null; untracked: boolean }[] };
+/** The approval saved on a run's row (0026 `card_runs.approval`), read with a connection of its own. */
+const savedApproval = (e: { dataDir: string }, runId: string): SavedApprovalRow | null => {
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT approval FROM card_runs WHERE id = ?").get(runId) as { approval: string | null } | undefined;
+    return row?.approval == null ? null : (JSON.parse(row.approval) as SavedApprovalRow);
+  } finally {
+    db.close();
+  }
+};
+
+// How it could fail: the implement run changed nothing, the reviewer approves anyway, and the
+// card walks on through Test to Done with nothing reviewed.
+test("pipeline-review-approve-empty-diff", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-nochange one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The approve is refused as a tool error; nothing is recorded, so the review ends with no
+  // verdict and the card stays in Review.
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await expect(card(e.page, "pipe-nochange one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.review?.report).toBeNull();
+  expect(d.review?.error).toBe(REVIEW_NO_VERDICT_COPY);
+  const results = storedEvents(e.dataDir, d.review!.threadId!).filter((ev) => ev.type === "tool-result");
+  expect(results.map((r) => [r.body.isError, String(r.body.output)])).toEqual([[true, VERDICT_APPROVE_EMPTY_DIFF]]);
+  expect(savedApproval(e, d.review!.runId)).toBeNull();
+  evidence("pipeline-review-approve-empty-diff", { cardId: c.id, refused: true, runs: await runsOf(e, c.id) });
+});
+
+// How it could fail: the approval lives only in memory (`run.review`), so an app restart between
+// the approve and the suite's end leaves the card with nothing to check its tree against.
+test("pipeline-review-approval-saved", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve saved");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, APPROVED_RUNS);
+  const d = await pipelineDetail(e, c.id);
+  const runId = d.review!.runId;
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: d.worktree!.path }).toString().trim();
+  const approval = savedApproval(e, runId);
+  expect(approval).not.toBeNull();
+  expect(approval!.head).toBe(head);
+  expect(approval!.treeSha256).toMatch(/^[0-9a-f]{64}$/);
+  // The implement run's one change: an untracked file, with its content hash.
+  const cardText = "the card's change\n";
+  expect(approval!.files).toEqual([
+    { path: "card.txt", sha256: createHash("sha256").update(cardText).digest("hex"), untracked: true },
+  ]);
+  // A fresh process reads the same approval back.
+  e = await relaunchP13(tr, e);
+  expect(savedApproval(e, runId)).toEqual(approval);
+  evidence("pipeline-review-approval-saved", { cardId: c.id, files: approval!.files.length, survivesRelaunch: true });
 });
 
 // ------------------------------------------------------------ Task 5: automatic moves, rounds

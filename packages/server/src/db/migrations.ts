@@ -613,6 +613,18 @@ const cardSubchatsMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0026 (C0 trust §4, saved approval): `card_runs.approval`, the JSON of `CardRuns.SavedApproval`
+ * (the worktree fingerprint and changed files a review run approved; NULL: none). Kept in the DB
+ * because the approve and the suite that later checks it are different runs, and an app restart
+ * may fall between them. Idempotent.
+ */
+const cardRunApprovalMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "approval")) yield* sql`ALTER TABLE card_runs ADD COLUMN approval TEXT`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -639,4 +651,5 @@ export const migrations = {
   "0023_thread_pins": threadPinsMigration,
   "0024_kanban_pipeline": kanbanPipeline,
   "0025_card_subchats": cardSubchatsMigration,
+  "0026_card_run_approval": cardRunApprovalMigration,
 };
