@@ -613,6 +613,17 @@ const cardSubchatsMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0027 (C1 dispatcher: card dependencies; 0026 is C0-2's): `cards.depends_on`, the JSON array of
+ * the ids of the cards (same project, at most 10, no loops) this card waits on. NULL reads as no
+ * dependencies, so existing rows need no backfill. Idempotent.
+ */
+const cardDependenciesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "depends_on")) yield* sql`ALTER TABLE cards ADD COLUMN depends_on TEXT`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -639,4 +650,5 @@ export const migrations = {
   "0023_thread_pins": threadPinsMigration,
   "0024_kanban_pipeline": kanbanPipeline,
   "0025_card_subchats": cardSubchatsMigration,
+  "0027_card_dependencies": cardDependenciesMigration,
 };

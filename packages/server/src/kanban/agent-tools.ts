@@ -21,6 +21,7 @@ import type { CardRow } from "../db/cards.js";
 import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
+import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn } from "./dependencies.js";
 import { createStartsRun, moveStartsRun } from "./pipeline.js";
 
 /*
@@ -44,7 +45,8 @@ const NO_CARD = "No card with that id on this project's board.";
 const COLUMN_NOT_ALLOWED = "That move is not allowed from the card's column.";
 const CARD_RUNNING = "The card's agent is running; it can be moved once its turn ends (or by the owner).";
 const TOOL_FAILED = "The board tool failed; nothing was changed.";
-const NOTHING_TO_EDIT = "Give a title or a body to change.";
+const NOTHING_TO_EDIT = "Give a title, a body or dependsOn to change.";
+const DEPENDENCIES_NOT_SET = "The card's dependencies could not be saved.";
 const TITLE_INVALID = "The title must be 1 to 200 characters.";
 const BODY_TOO_LARGE = "The body is too large.";
 const TOO_MANY_CARDS = "The board is full.";
@@ -74,6 +76,18 @@ const columnArg = (input: Readonly<Record<string, unknown>>): BoardColumn | null
   return (COLUMN_VALUES as ReadonlyArray<string>).includes(raw) ? (raw as BoardColumn) : null;
 };
 const UNKNOWN_COLUMN = `Unknown column. Columns: ${BOARD_COLUMNS.join(", ")}.`;
+const DEPENDS_ON_INVALID = "dependsOn must be card ids separated by commas.";
+/**
+ * The `dependsOn` argument (C1 dispatcher): absent → undefined; else the ids (`[]` clears) or the
+ * refusal text. A JSON array of strings is taken too, in case an agent sends one.
+ */
+const dependsOnArg = (input: Readonly<Record<string, unknown>>): ReadonlyArray<string> | string | undefined => {
+  const raw = input.dependsOn;
+  if (raw === undefined) return undefined;
+  if (typeof raw === "string") return parseDependsOn(raw);
+  if (Array.isArray(raw) && raw.every((v) => typeof v === "string")) return parseDependsOn(raw.join(","));
+  return DEPENDS_ON_INVALID;
+};
 
 const cardView = (card: CardRow, callerThreadId: string) => ({
   id: card.id,
@@ -81,6 +95,7 @@ const cardView = (card: CardRow, callerThreadId: string) => ({
   column: card.column,
   thisCard: card.threadId === callerThreadId,
   createdByYou: card.createdByThreadId === callerThreadId,
+  dependsOn: card.dependsOn,
 });
 
 export const agentToolsLayer = Layer.effectDiscard(
@@ -198,6 +213,24 @@ export const agentToolsLayer = Layer.effectDiscard(
       afterChange(name, Cards.get(card.id).pipe(withDb, Effect.map(Option.getOrElse(() => card))), card);
 
     /**
+     * Sets the card's dependencies (checked again under the project lock): null when set, else the
+     * refusal text. A defect is logged and reported as not set, never as "nothing was changed".
+     */
+    const setDeps = (name: string, cardId: string, ids: ReadonlyArray<string>): Effect.Effect<string | null> =>
+      board.setDependsOn(cardId, ids).pipe(
+        Effect.as(null),
+        Effect.catchTags({
+          DependencyInvalid: (e) => Effect.succeed(e.message),
+          CardNotFound: () => Effect.succeed(NO_CARD),
+        }),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`board tool ${name} dependencies not set`).pipe(Effect.as(DEPENDENCIES_NOT_SET)),
+        ),
+      ) as Effect.Effect<string | null>;
+
+    /**
      * The engine's move for an agent, its refusals as tool error texts. `expectFrom`: the column
      * the agent believes the card is in; the engine refuses the move when the card is no longer
      * there (the compare-and-set).
@@ -250,6 +283,15 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
+        // Checked before the card is made, so a bad list changes nothing; `setDependsOn` below
+        // checks it again under the project lock.
+        const dependsOn = dependsOnArg(input);
+        if (typeof dependsOn === "string") return refused(dependsOn);
+        if (dependsOn !== undefined && dependsOn.length > 0) {
+          const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
+          const refusal = checkDependsOn({ cardId: null, ids: dependsOn, cards });
+          if (refusal !== null) return refused(refusal);
+        }
         const runsOn = startsRun(column);
         // At the cap the card is still made, unstarted: then nothing runs and nothing is asked.
         const reserved = runsOn && reserveStart(turn, slot);
@@ -284,7 +326,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           );
         if ("refused" in made) return refused(made.refused);
         // From here the card exists: nothing below may report "nothing was changed".
-        const row: CardRow = yield* afterChange(
+        let row: CardRow = yield* afterChange(
           name,
           Cards.get(made.card.id).pipe(withDb, Effect.map(Option.getOrNull)),
           null,
@@ -299,13 +341,19 @@ export const agentToolsLayer = Layer.effectDiscard(
                 title: made.card.title,
                 threadId: null,
                 createdByThreadId: turn.threadId,
-              } as CardRow),
+                dependsOn: [],
+              } as unknown as CardRow),
           ),
         );
+        // Before any start: the card's dependencies are in place by the time it can run.
+        const depsRefused =
+          dependsOn === undefined || dependsOn.length === 0 ? null : yield* setDeps(name, row.id, dependsOn);
+        if (depsRefused === null && dependsOn !== undefined) row = { ...row, dependsOn };
+        const depsNote = depsRefused === null ? {} : { dependsOnNotSet: depsRefused };
         if (!runsOn) {
           yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, row)}`);
           saw(turn, row);
-          return ok({ card: cardView(row, turn.threadId), start: null });
+          return ok({ card: cardView(row, turn.threadId), start: null, ...depsNote });
         }
         // In progress / Test (e2e): the engine's start path, as a move from where it was made. The
         // card exists already: a defect here is "made, not started", never "nothing was changed".
@@ -325,9 +373,9 @@ export const agentToolsLayer = Layer.effectDiscard(
         yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[now.column]} ${byLine(caller, row)}`);
         saw(turn, now);
         if ("refused" in moved) {
-          return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused });
+          return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused, ...depsNote });
         }
-        return ok({ card: cardView(now, turn.threadId), start: moved.start });
+        return ok({ card: cardView(now, turn.threadId), start: moved.start, ...depsNote });
       }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
 
     const moveCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
@@ -374,25 +422,47 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (typeof target === "string") return refused(target);
         const title = stringArg(input, "title");
         const body = typeof input.body === "string" ? input.body : undefined;
-        if (title === undefined && body === undefined) return refused(NOTHING_TO_EDIT);
-        const updated = yield* board
-          .update({
-            cardId: target.id,
-            ...(title === undefined ? {} : { title }),
-            ...(body === undefined ? {} : { description: body }),
-          })
-          .pipe(
-            Effect.map(() => ({ done: true }) as const),
-            Effect.catchTags({
-              CardInvalid: (e) => Effect.succeed({ refused: e.reason === "title" ? TITLE_INVALID : BODY_TOO_LARGE } as const),
-              CardNotFound: () => Effect.succeed({ refused: NO_CARD } as const),
-              CardLocked: () => Effect.succeed({ refused: TOOL_FAILED } as const),
-              AccountNotFound: () => Effect.succeed({ refused: TOOL_FAILED } as const),
-              AccountInvalid: () => Effect.succeed({ refused: TOOL_FAILED } as const),
-            }),
-          );
+        const dependsOn = dependsOnArg(input);
+        if (typeof dependsOn === "string") return refused(dependsOn);
+        if (title === undefined && body === undefined && dependsOn === undefined) return refused(NOTHING_TO_EDIT);
+        // The list is checked before anything is written, so a bad one changes nothing.
+        if (dependsOn !== undefined) {
+          const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
+          const refusal = checkDependsOn({ cardId: target.id, ids: dependsOn, cards });
+          if (refusal !== null) return refused(refusal);
+        }
+        const edits = title !== undefined || body !== undefined;
+        const updated = !edits
+          ? ({ done: true } as const)
+          : yield* board
+              .update({
+                cardId: target.id,
+                ...(title === undefined ? {} : { title }),
+                ...(body === undefined ? {} : { description: body }),
+              })
+              .pipe(
+                Effect.map(() => ({ done: true }) as const),
+                Effect.catchTags({
+                  CardInvalid: (e) =>
+                    Effect.succeed({ refused: e.reason === "title" ? TITLE_INVALID : BODY_TOO_LARGE } as const),
+                  CardNotFound: () => Effect.succeed({ refused: NO_CARD } as const),
+                  CardLocked: () => Effect.succeed({ refused: TOOL_FAILED } as const),
+                  AccountNotFound: () => Effect.succeed({ refused: TOOL_FAILED } as const),
+                  AccountInvalid: () => Effect.succeed({ refused: TOOL_FAILED } as const),
+                }),
+              );
         if ("refused" in updated) return refused(updated.refused);
-        yield* addActivity(name, target.id, `Edited ${byLine(caller, target)}`);
+        if (edits) yield* addActivity(name, target.id, `Edited ${byLine(caller, target)}`);
+        if (dependsOn !== undefined) {
+          const depsRefused = yield* setDeps(name, target.id, dependsOn);
+          // Only a race with another change can refuse it here: say what did change.
+          if (depsRefused !== null) return refused(edits ? `The card was edited, but ${depsRefused}` : depsRefused);
+          yield* addActivity(
+            name,
+            target.id,
+            `${dependsOn.length === 0 ? "Dependencies cleared" : "Dependencies changed"} ${byLine(caller, target)}`,
+          );
+        }
         const now = yield* readBack(name, target);
         saw(turn, now);
         return ok({ card: cardView(now, turn.threadId) });
@@ -427,8 +497,13 @@ export const agentToolsLayer = Layer.effectDiscard(
       description: "The card's id (from board_list_cards). Omit it for this turn's own card.",
       required: false,
     } as const;
+    const DEPENDS_ON_PARAM = {
+      name: "dependsOn",
+      description: `Ids of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done.`,
+      required: false,
+    } as const;
 
-    const serverFor = (threadId: string, turnId: string, caller: TurnCaller, starterAccountId: string | undefined): TurnToolServer => {
+    const serverFor =(threadId: string, turnId: string, caller: TurnCaller, starterAccountId: string | undefined): TurnToolServer => {
       const turn: TurnState = { threadId, turnId, caller, starterAccountId, seen: new Map(), starts: 0 };
       const tools: TurnTool[] = [
         {
@@ -446,6 +521,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             { name: "title", description: "The card's title.", required: true },
             { name: "body", description: "The card's description (its task).", required: false },
             { ...COLUMN_PARAM, required: true },
+            { ...DEPENDS_ON_PARAM, description: `${DEPENDS_ON_PARAM.description} Default: none.` },
           ],
           call: guarded("board_create_card", (input) => createCard(turn, input)),
         },
@@ -468,11 +544,16 @@ export const agentToolsLayer = Layer.effectDiscard(
         },
         {
           name: "board_update_card",
-          description: "Changes the title or the body of any card of this project's board (omit cardId for this turn's own card).",
+          description:
+            "Changes the title, the body or the dependencies of any card of this project's board (omit cardId for this turn's own card).",
           params: [
             CARD_ID_PARAM,
             { name: "title", description: "The new title.", required: false },
             { name: "body", description: "The new description.", required: false },
+            {
+              ...DEPENDS_ON_PARAM,
+              description: `${DEPENDS_ON_PARAM.description} Replaces the card's list; an empty string clears it. Omit it to leave the list alone.`,
+            },
           ],
           call: guarded("board_update_card", (input) => updateCard(turn, input)),
         },

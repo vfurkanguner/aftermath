@@ -43,6 +43,11 @@ export const CardRow = Schema.Struct({
    * the owner last moved, resumed, retried or replied; bounded by `board.autoRounds`.
    */
   autoRounds: Schema.Int,
+  /**
+   * C1 dispatcher (0027): the ids of the cards of the same project this card waits on, in the
+   * order they were given (`kanban/dependencies.ts` checks them). A deleted card leaves every list.
+   */
+  dependsOn: Schema.fromJsonString(Schema.Array(Schema.String)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -70,7 +75,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode, account_id AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_by_run_id AS createdByRunId, created_by_thread_id AS createdByThreadId, created_by_agent AS createdByAgent,
-  auto_rounds AS autoRounds, created_at AS createdAt, updated_at AS updatedAt`;
+  auto_rounds AS autoRounds, COALESCE(depends_on, '[]') AS dependsOn, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -277,8 +282,36 @@ export const setAttention = (id: string, attention: CardAttention | null, lastEr
 export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);
 
-/** The card's runs and image links cascade; its thread and worktree row survive (SET NULL). */
-export const remove = (id: string) => write((sql) => sql`DELETE FROM cards WHERE id = ${id}`);
+/**
+ * Sets the cards this card depends on (`dependsOn`; the caller has checked them with
+ * `checkDependsOn` under the project lock). An empty list clears it.
+ */
+export const setDependsOn = (cardId: string, ids: ReadonlyArray<string>) =>
+  write(
+    (sql, now) =>
+      sql`UPDATE cards SET depends_on = ${ids.length === 0 ? null : JSON.stringify(ids)}, updated_at = ${now}
+        WHERE id = ${cardId}`,
+  );
+
+/**
+ * The card's runs and image links cascade; its thread and worktree row survive (SET NULL). It
+ * also leaves every other card's `depends_on` (a card waiting on it becomes pickable), in the
+ * same transaction.
+ */
+export const remove = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE cards SET depends_on = (
+            SELECT CASE WHEN COUNT(*) = 0 THEN NULL ELSE json_group_array(d.value) END
+            FROM (SELECT value FROM json_each(cards.depends_on) WHERE value <> ${id} ORDER BY key) d)
+          WHERE depends_on IS NOT NULL
+            AND EXISTS (SELECT 1 FROM json_each(cards.depends_on) WHERE value = ${id})`;
+        yield* sql`DELETE FROM cards WHERE id = ${id}`;
+      }),
+    );
+  }).pipe(Effect.orDie);
 export { remove as delete };
 
 /** The ranks of one column, in order: what a new rank is generated between. */

@@ -91,6 +91,7 @@ import { type CardChatState, type CardState } from "./card-states.js";
 import { decorateWithCardStates } from "./card-states-stream.js";
 import { currentProjectScope } from "../remote/caller.js";
 import { needsRebalance, rankAt } from "./ranks.js";
+import { checkDependsOn, DependencyInvalid } from "./dependencies.js";
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -165,6 +166,15 @@ export interface BoardServiceShape {
    * {name} (remote)" line with the card's title as read under the project lock.
    */
   readonly remove: (cardId: string, actor?: Actor) => Effect.Effect<void, CardNotFound | CardBusy>;
+  /**
+   * C1 dispatcher: replaces the cards `cardId` depends on, checked under the project lock
+   * (`checkDependsOn`: same board, at most 10, no loop). Fails `DependencyInvalid` with the
+   * refusal text (a loop names the cards by title); `[]` clears.
+   */
+  readonly setDependsOn: (
+    cardId: string,
+    ids: ReadonlyArray<string>,
+  ) => Effect.Effect<void, CardNotFound | DependencyInvalid>;
   /** `actor`: a remote account's (remote-access Task 11): an "Image added by {name} (remote)" line. */
   readonly addImage: (
     cardId: string,
@@ -360,6 +370,7 @@ export const boardServiceLayer = (
         testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
         liveKind: state.liveKind,
         createdBy: card.createdByAgent === null ? null : agentLabel(card.createdByAgent),
+        dependsOn: card.dependsOn,
         updatedAt: card.updatedAt,
       };
     };
@@ -760,6 +771,22 @@ export const boardServiceLayer = (
                 actor,
               }).pipe(withDb);
             }
+          }),
+        );
+        yield* engine.changed(first.projectId);
+      });
+
+    const setDependsOn: BoardServiceShape["setDependsOn"] = (cardId, ids) =>
+      Effect.gen(function* () {
+        const first = yield* getCard(cardId);
+        yield* engine.withProject(
+          first.projectId,
+          Effect.gen(function* () {
+            const card = yield* getCard(cardId);
+            const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
+            const refusal = checkDependsOn({ cardId, ids, cards });
+            if (refusal !== null) return yield* Effect.fail(new DependencyInvalid({ message: refusal }));
+            yield* Cards.setDependsOn(cardId, ids).pipe(withDb);
           }),
         );
         yield* engine.changed(first.projectId);
@@ -1259,6 +1286,7 @@ export const boardServiceLayer = (
       create,
       update,
       remove,
+      setDependsOn,
       addImage,
       removeImage,
       removeWorktree: removeWorktree_,
