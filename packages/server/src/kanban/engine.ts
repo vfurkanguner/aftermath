@@ -146,10 +146,19 @@ import {
   roundsExhaustedLine,
   moveChecks,
   ownerMoveGateRefusal,
-  RULE_FILE_LINE,
+  ownerRefusalFlagsCard,
   RULE_FILES_ACCEPTED_LINE,
-  SECRET_FOUND_LINE,
-  secretFixLine,
+  type GateStop,
+  type GateStopOutcome,
+  gateStop,
+  resumeReadsRuleFiles,
+  reviewMoveGateStop,
+  reviewStartGateStop,
+  ruleFileResume,
+  secretFixFailureAttention,
+  secretFixStart,
+  type SecretFixStep,
+  secretFixStep,
   secretResumeReport,
   startFailureAttention,
   stepFailureAttention,
@@ -348,13 +357,7 @@ type PipelineStep =
    * C0 §3: the diff gates found a secret; the card is already in In progress (placed in the
    * stop's transaction), and a fix run gets the synthetic report. Undo puts `secret-found` back.
    */
-  | {
-      readonly kind: "secret-fix";
-      readonly report: ReviewReport;
-      readonly message: string;
-      readonly round: number;
-      readonly limit: number;
-    };
+  | SecretFixStep;
 
 /** Under the data dir: one folder per test run with its kept report and screenshots. */
 export const TEST_REPORTS_DIR = "test-reports";
@@ -1487,35 +1490,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * on, a round is left and `mayStart` (never a background retry), the secret's fix step, which
      * the caller starts after `settle`.
      */
-    const gateStopWrite = (
-      card: CardRow,
-      outcome: Exclude<GateOutcome, { readonly kind: "clean" }>,
-      mayStart: boolean,
-    ) =>
+    const gateStopWrite = (card: CardRow, outcome: GateStopOutcome, mayStart: boolean) =>
       Effect.gen(function* () {
-        if (outcome.kind === "rule-file") {
-          if (card.column !== "review") yield* placeCard(card, "review", 0);
-          yield* Cards.setAttention(card.id, "rule-file", outcome.message);
-          yield* CardActivity.add(card.id, RULE_FILE_LINE);
-          return null;
-        }
-        if (card.column !== "in_progress") yield* placeCard(card, "in_progress", 0);
-        yield* Cards.setAttention(card.id, "secret-found", outcome.message);
-        const next = autoPipeline && mayStart ? nextRound(card.autoRounds, autoRounds) : null;
-        if (next !== null && next.kind === "fix") {
-          yield* Cards.setAutoRounds(card.id, next.round);
-          const step: PipelineStep = {
-            kind: "secret-fix",
-            report: outcome.report,
-            message: outcome.message,
-            round: next.round,
-            limit: autoRounds,
-          };
-          return step;
-        }
-        yield* CardActivity.add(card.id, SECRET_FOUND_LINE);
-        if (next !== null) yield* CardActivity.add(card.id, roundsExhaustedLine());
-        return null;
+        const stop = gateStop({ outcome, autoPipeline, mayStart, usedRounds: card.autoRounds, limit: autoRounds });
+        yield* applyGateStop(card, stop);
+        for (const line of stop.activity) yield* CardActivity.add(card.id, line);
+        const step: PipelineStep | null = secretFixStep(stop, outcome, autoRounds);
+        return step;
+      });
+
+    /**
+     * A `GateStop`'s card writes (column, attention, a secret fix's round), inside the caller's
+     * transaction or lock. Its activity lines are the caller's to add (a move adds them after its
+     * own "moved" line).
+     */
+    const applyGateStop = (card: CardRow, stop: GateStop) =>
+      Effect.gen(function* () {
+        if (card.column !== stop.column) yield* placeCard(card, stop.column, 0);
+        yield* Cards.setAttention(card.id, stop.attention, stop.message);
+        if (stop.fixRound !== null) yield* Cards.setAutoRounds(card.id, stop.fixRound);
       });
 
     /**
@@ -1523,7 +1516,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * (`failed`, the gate's message) before any review turn, and the card is stopped
      * (`gateStopWrite`) while it is still in Review; a secret's fix starts after `settle`.
      */
-    const stopAtGate = (run: LiveRun, outcome: Exclude<GateOutcome, { readonly kind: "clean" }>) =>
+    const stopAtGate = (run: LiveRun, outcome: GateStopOutcome) =>
       withProject(
         run.projectId,
         Effect.gen(function* () {
@@ -1544,8 +1537,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     if (!ok) return null;
                     yield* logRun(run.id, `gate:${outcome.kind}`);
                     const current = yield* Cards.get(run.cardId);
-                    if (Option.isNone(current) || current.value.column !== "review") return null;
-                    return yield* gateStopWrite(current.value, outcome, true);
+                    if (Option.isNone(current)) return null;
+                    const card = current.value;
+                    const stop = reviewStartGateStop({
+                      column: card.column,
+                      outcome,
+                      autoPipeline,
+                      usedRounds: card.autoRounds,
+                      limit: autoRounds,
+                    });
+                    if (stop === null) return null;
+                    yield* applyGateStop(card, stop);
+                    for (const line of stop.activity) yield* CardActivity.add(card.id, line);
+                    return secretFixStep(stop, outcome, autoRounds);
                   }),
                 )
                 .pipe(Effect.orDie);
@@ -2574,17 +2578,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return;
             }
             if (step.kind === "secret-fix") {
-              if (card.column !== "in_progress") return;
+              const start = secretFixStart(step, card.column);
+              if (start === null) return;
               // Undo of this fix puts `secret-found` back (the card stays in In progress).
               yield* requestFix(
-                { ...card, attention: "secret-found", lastError: step.message },
-                { cause: "review", report: step.report },
+                { ...card, ...start.undoAttention },
+                start.source,
                 ended.caller,
                 ended.starterAccountId,
                 inherited,
               );
               yield* logRun(ended.id, "pipeline:fix:secret");
-              yield* CardActivity.addAfter(card.id, secretFixLine(step.round, step.limit)).pipe(withDb);
+              yield* CardActivity.addAfter(card.id, start.line).pipe(withDb);
               return;
             }
             if (step.source.cause === "review") {
@@ -2623,7 +2628,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                               if (Option.isNone(latest) || liveRunOf(ended.cardId) !== undefined) return Effect.void;
                               // A secret's fix that did not start: the finding stays on the card.
                               if (step.kind === "secret-fix") {
-                                return Cards.setAttention(ended.cardId, "secret-found", step.message).pipe(withDb);
+                                const { attention, message } = secretFixFailureAttention(step);
+                                return Cards.setAttention(ended.cardId, attention, message).pipe(withDb);
                               }
                               const { attention, message } = stepFailureAttention(
                                 step.kind === "fix" ? step.source.cause : null,
@@ -2691,6 +2697,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
+     * C0 §3: the diff gates of a card moved into Review while the pipeline is off (no review run
+     * reads them then), or null when there is no change on disk to check (no active worktree).
+     * Git, so run before the project lock.
+     */
+    const reviewMoveGates = (cardId: string) =>
+      Effect.gen(function* () {
+        const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+        if (w === null || w.state !== "active") return null;
+        return yield* cardGates(cardId, w);
+      });
+
+    /**
      * C0 §3: the rule files (path and content hash) the owner lets through with "Let rule files
      * through & review" on a `rule-file` stop; null when they cannot be read (nothing is recorded).
      */
@@ -2719,9 +2737,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // C0 §3 (`moveChecks`): every move into Test (e2e) or Done passes the diff gates; an agent's
         // also needs an approval of the worktree as it is now (In progress → Done included). Read
         // before the lock (git); refused under it, after the compare-and-set.
+        //
+        // The window: the worktree fingerprint and the gates describe the worktree as it was when
+        // read, not as it is when the lock is taken. A write landing in between (a turn still live
+        // on the card, which a move out of its column then stops; or the owner letting rule files
+        // through) is not seen by this move. Accepted because git work under the project lock would
+        // stall every board operation of the project for as long as git takes, and because nothing
+        // written in the window reaches Done unchecked on the pipeline's own path: a review run reads
+        // the gates again at its start, a passed suite reads them again before Done, and an agent's
+        // later move needs an approval whose fingerprint matches the worktree then. What remains is
+        // a move by the owner, who sees the card and can move it back.
         const checks = moveChecks({ toColumn, byAgent: agent !== undefined });
         const gateRefusal = checks.approval ? yield* agentMoveGate(cardId, toColumn) : null;
         const ownerRefusal = checks.gates && agent === undefined ? yield* ownerMoveGate(cardId) : null;
+        // With the pipeline off a move into Review starts no review, so its gates are read here (the
+        // same window as above; re-checked under the lock: the pipeline may have been turned on).
+        const reviewGates = toColumn === "review" && !autoPipeline ? yield* reviewMoveGates(cardId) : null;
+        /** The activity lines of a gate stop on a move into Review (added after the move's own line). */
+        let gateLines: ReadonlyArray<string> = [];
         const outcome = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
@@ -2730,8 +2763,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const from = card.column;
             movedFrom = from;
             if (ownerRefusal !== null && toColumn !== from) {
-              // The card shows what was found (its badge and message); the move error says why.
-              if (ownerRefusal.attention !== null) {
+              // The card shows what was found (its badge and message); the move error says why. Not
+              // over a live run: its own end decides the card's attention.
+              if (ownerRefusal.attention !== null && ownerRefusalFlagsCard(ownerRefusal, live !== undefined)) {
                 yield* Cards.setAttention(card.id, ownerRefusal.attention, ownerRefusal.message).pipe(withDb);
                 yield* changed(card.projectId);
               }
@@ -2808,15 +2842,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // depth limit only an agent's move of its own card gets here (checked above).
             const reviewAgent =
               agent === undefined ? undefined : { depth: (turnDepth.get(agent.callerTurnId) ?? 0) + 1, label: agent.label };
-            // Read again once placed: the review run records the card as it is now.
+            // Read again once placed: the review run records the card as it is now. With the
+            // pipeline off no review starts, and the gates read before the lock stop the card here
+            // instead (a secret back to In progress, a rule file in Review, each with its badge).
             const intoReview = () =>
               getCard(cardId).pipe(
                 Effect.flatMap((placed) =>
-                  requestReview(placed, {
-                    window: true,
-                    caller: startCaller,
-                    starterAccountId: startAccountId,
-                    agent: reviewAgent,
+                  Effect.gen(function* () {
+                    const stop = reviewMoveGateStop({ autoPipeline, gates: reviewGates });
+                    if (stop !== null && liveRunOf(placed.id) === undefined) {
+                      yield* applyGateStop(placed, stop).pipe(withDb);
+                      gateLines = stop.activity;
+                      return null;
+                    }
+                    return yield* requestReview(placed, {
+                      window: true,
+                      caller: startCaller,
+                      starterAccountId: startAccountId,
+                      agent: reviewAgent,
+                    });
                   }),
                 ),
               );
@@ -2923,6 +2967,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (actor !== undefined && movedFrom !== undefined && movedFrom !== toColumn) {
           yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.movedLine(toColumn), actor), actor).pipe(withDb);
         }
+        for (const line of gateLines) yield* CardActivity.addAfter(cardId, line).pipe(withDb);
         // Card sub-chats: a card moved into Done ends its threads' turns and processes (forked;
         // re-checked under the lock, so a card that left Done meanwhile is left alone).
         if (toColumn === "done" && movedFrom !== undefined && movedFrom !== "done") {
@@ -3012,8 +3057,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         let resetRounds = false;
         // C0 §3: Retry review on a `rule-file` stop is the owner's explicit go-ahead for the rule
         // files as they are now (read before the lock: git), then the review runs over the whole change.
-        const accepting =
-          first.column === "review" && first.attention === "rule-file" ? yield* ownerRuleFiles(cardId) : null;
+        const accepting = resumeReadsRuleFiles(first) ? yield* ownerRuleFiles(cardId) : null;
         const start = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
@@ -3040,12 +3084,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 newest: Option.isSome(newest) ? { kind: newest.value.kind, state: newest.value.state } : null,
               });
               if (!allowed) return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
-              if (card.attention === "rule-file") {
-                // Unreadable: nothing is let through (fail closed).
-                if (accepting === null) return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
-                yield* Cards.setRuleFilesAccepted(card.id, accepting).pipe(withDb);
+              const ruleFiles = ruleFileResume({ attention: card.attention, accepting, autoPipeline });
+              // Unreadable: nothing is let through (fail closed).
+              if (ruleFiles.kind === "unread") return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
+              if (ruleFiles.kind === "accept") {
+                yield* Cards.setRuleFilesAccepted(card.id, ruleFiles.files).pipe(withDb);
                 yield* CardActivity.add(card.id, RULE_FILES_ACCEPTED_LINE).pipe(withDb);
-                if (!autoPipeline) {
+                if (!ruleFiles.review) {
                   // No review to run: the go-ahead alone; the owner moves the card on.
                   yield* Cards.setAttention(card.id, null, null).pipe(withDb);
                   return null;

@@ -6,6 +6,18 @@ import {
   agentMoveTooDeep,
   moveChecks,
   ownerMoveGateRefusal,
+  ownerRefusalFlagsCard,
+  type GateStopOutcome,
+  gateStop,
+  resumeReadsRuleFiles,
+  reviewMoveGateStop,
+  reviewStartGateStop,
+  ruleFileResume,
+  secretFixFailureAttention,
+  secretFixStart,
+  type SecretFixStep,
+  secretFixStep,
+  secretReport,
   secretResumeReport,
   approvalSnapshot,
   approveRefusal,
@@ -573,4 +585,151 @@ test("a passed suite's diff gate stop wins over the product finding", () => {
 test("a long product change list names the first paths and counts the rest", () => {
   const paths = Array.from({ length: 7 }, (_, i) => `src/f${i}.ts`);
   expect(productChangedFinding(paths)).toBe(`product code changed after the review approved it: ${paths.slice(0, 5).join(", ")} and 2 more`);
+});
+
+/** C0-5 follow-ups: the gate wiring's decisions, unit-tested (until now only e2e covered them). */
+
+const secretOutcome = gateOutcome(gatesOf([], [hit])) as GateStopOutcome;
+const ruleOutcome = gateOutcome(gatesOf(["CLAUDE.md"], [])) as GateStopOutcome;
+const stopOf = (outcome: GateStopOutcome, over: Partial<Parameters<typeof gateStop>[0]> = {}) =>
+  gateStop({ outcome, autoPipeline: true, mayStart: true, usedRounds: 0, limit: 3, ...over });
+
+// How it could fail: a rule file bounces the card to In progress, where the owner has no
+// "Let rule files through"; or a stop counts a round it never runs.
+test("gateStop: a rule file stops the card in Review with no fix", () => {
+  expect(stopOf(ruleOutcome)).toEqual({
+    column: "review",
+    attention: "rule-file",
+    message: ruleFileCopy(["CLAUDE.md"]),
+    activity: [RULE_FILE_LINE],
+    fixRound: null,
+  });
+  // The pipeline off, or no round asked for: a rule file is the same stop.
+  expect(stopOf(ruleOutcome, { autoPipeline: false, mayStart: false })).toEqual(stopOf(ruleOutcome));
+});
+
+test("gateStop: a secret with the pipeline on and a round left counts the round for its fix", () => {
+  const stop = stopOf(secretOutcome, { usedRounds: 1 });
+  expect(stop).toEqual({
+    column: "in_progress",
+    attention: "secret-found",
+    message: secretFoundCopy([hit]),
+    // The fix's own line comes with the fix (secretFixStart), not with the stop.
+    activity: [],
+    fixRound: 2,
+  });
+  expect(secretFixStep(stop, secretOutcome, 3)).toEqual({
+    kind: "secret-fix",
+    report: secretReport([hit]),
+    message: secretFoundCopy([hit]),
+    round: 2,
+    limit: 3,
+  });
+});
+
+// How it could fail: a background retry (mayStart false), or the pipeline off, starts a fix run.
+test("gateStop: a secret with no fix to start leaves the card in In progress for Resume", () => {
+  for (const over of [{ autoPipeline: false }, { mayStart: false }]) {
+    const stop = stopOf(secretOutcome, over);
+    expect(stop).toMatchObject({ column: "in_progress", attention: "secret-found", fixRound: null });
+    expect(stop.activity).toEqual([SECRET_FOUND_LINE]);
+    expect(secretFixStep(stop, secretOutcome, 3)).toBeNull();
+  }
+  const exhausted = stopOf(secretOutcome, { usedRounds: 3 });
+  expect(exhausted.fixRound).toBeNull();
+  expect(exhausted.activity).toEqual([SECRET_FOUND_LINE, roundsExhaustedLine()]);
+});
+
+test("secretFixStep: only a secret's stop with a counted round has a fix", () => {
+  expect(secretFixStep(stopOf(ruleOutcome), ruleOutcome, 3)).toBeNull();
+  // A stop that counted a round, but for an outcome that is no secret: never a fix.
+  expect(secretFixStep({ ...stopOf(ruleOutcome), fixRound: 1 }, ruleOutcome, 3)).toBeNull();
+});
+
+// stopAtGate. How it could fail: the owner moves the card out of Review while the review run's
+// start reads git, and the gate's stop drags it back.
+test("reviewStartGateStop: the card is stopped only while it is still in Review", () => {
+  const p = { outcome: secretOutcome, autoPipeline: true, usedRounds: 0, limit: 3 };
+  expect(reviewStartGateStop({ ...p, column: "review" })).toEqual(stopOf(secretOutcome));
+  for (const column of ["todo", "in_progress", "test", "done", null] as const) {
+    expect(reviewStartGateStop({ ...p, column })).toBeNull();
+  }
+  // A review run's start is never a background retry: its secret's fix may start.
+  expect(reviewStartGateStop({ ...p, column: "review" })?.fixRound).toBe(1);
+  expect(reviewStartGateStop({ ...p, outcome: ruleOutcome, column: "review" })).toEqual(stopOf(ruleOutcome));
+});
+
+// Follow-up 1. How it could fail: with the pipeline off, a card adding a secret sits in Review with
+// no badge until someone tries to move it on.
+test("reviewMoveGateStop: with the pipeline off, a move into Review runs the gates itself", () => {
+  expect(reviewMoveGateStop({ autoPipeline: false, gates: gatesOf([], [hit]) })).toEqual({
+    column: "in_progress",
+    attention: "secret-found",
+    message: secretFoundCopy([hit]),
+    activity: [SECRET_FOUND_LINE],
+    fixRound: null,
+  });
+  expect(reviewMoveGateStop({ autoPipeline: false, gates: gatesOf(["CLAUDE.md"], []) })).toEqual({
+    column: "review",
+    attention: "rule-file",
+    message: ruleFileCopy(["CLAUDE.md"]),
+    activity: [RULE_FILE_LINE],
+    fixRound: null,
+  });
+});
+
+test("reviewMoveGateStop: nothing to stop with the pipeline on, a clean or unread change, or no worktree", () => {
+  // The pipeline on: its review run reads the gates at its start.
+  expect(reviewMoveGateStop({ autoPipeline: true, gates: gatesOf([], [hit]) })).toBeNull();
+  expect(reviewMoveGateStop({ autoPipeline: false, gates: clean })).toBeNull();
+  expect(reviewMoveGateStop({ autoPipeline: false, gates: null })).toBeNull();
+  // Unread: the move is not refused (Review is no exit); Test (e2e) and Done still are.
+  expect(reviewMoveGateStop({ autoPipeline: false, gates: { unread: DIFF_GATES_UNREAD_COPY } })).toBeNull();
+});
+
+// The secret's fix step. How it could fail: Undo of the fix leaves the card with no badge and no
+// Resume; or the fix starts on a card the owner already moved.
+test("secretFixStart: a review-caused fix on the In progress card, Undo puts the finding back", () => {
+  const step = secretFixStep(stopOf(secretOutcome, { usedRounds: 1 }), secretOutcome, 3) as SecretFixStep;
+  expect(secretFixStart(step, "in_progress")).toEqual({
+    undoAttention: { attention: "secret-found", lastError: secretFoundCopy([hit]) },
+    source: { cause: "review", report: secretReport([hit]) },
+    line: secretFixLine(2, 3),
+  });
+  for (const column of ["todo", "review", "test", "done"] as const) expect(secretFixStart(step, column)).toBeNull();
+  // A fix that did not start: the finding stays on the card (never a generic step failure).
+  expect(secretFixFailureAttention(step)).toEqual({ attention: "secret-found", message: secretFoundCopy([hit]) });
+});
+
+// Follow-up 2. How it could fail: "Secret found" over a running card, wrong once the run ends.
+test("ownerRefusalFlagsCard: a refused owner move flags the card only with no run live", () => {
+  const refusal = ownerMoveGateRefusal(gatesOf([], [hit]));
+  if (refusal === null) throw new Error("expected a refusal");
+  expect(ownerRefusalFlagsCard(refusal, false)).toBe(true);
+  expect(ownerRefusalFlagsCard(refusal, true)).toBe(false);
+  // An unreadable change never flags the card: the move error says it.
+  const unread = ownerMoveGateRefusal({ unread: DIFF_GATES_UNREAD_COPY });
+  if (unread === null) throw new Error("expected a refusal");
+  expect(ownerRefusalFlagsCard(unread, false)).toBe(false);
+});
+
+// The rule-file resume. How it could fail: an unreadable worktree records an empty go-ahead; or
+// the go-ahead with the pipeline off starts a review that will never run.
+test("ruleFileResume: the owner's go-ahead on a rule-file stop", () => {
+  const files = [{ path: "CLAUDE.md", sha256: "a".repeat(64) }];
+  expect(resumeReadsRuleFiles({ column: "review", attention: "rule-file" })).toBe(true);
+  expect(resumeReadsRuleFiles({ column: "review", attention: "review-error" })).toBe(false);
+  expect(resumeReadsRuleFiles({ column: "in_progress", attention: "rule-file" })).toBe(false);
+  expect(ruleFileResume({ attention: "review-error", accepting: files, autoPipeline: true })).toEqual({ kind: "none" });
+  expect(ruleFileResume({ attention: "rule-file", accepting: null, autoPipeline: true })).toEqual({ kind: "unread" });
+  expect(ruleFileResume({ attention: "rule-file", accepting: files, autoPipeline: true })).toEqual({
+    kind: "accept",
+    files,
+    review: true,
+  });
+  expect(ruleFileResume({ attention: "rule-file", accepting: files, autoPipeline: false })).toEqual({
+    kind: "accept",
+    files,
+    review: false,
+  });
 });

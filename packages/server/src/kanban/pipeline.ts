@@ -17,7 +17,13 @@ import {
 import { Option } from "effect";
 import type { SavedApproval } from "../db/card-runs.js";
 import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
-import { DIFF_GATES_UNREAD_COPY, type DiffGates, type GatesRead, type SecretHit } from "./diff-gates.js";
+import {
+  DIFF_GATES_UNREAD_COPY,
+  type DiffGates,
+  type GatesRead,
+  type RuleFileState,
+  type SecretHit,
+} from "./diff-gates.js";
 import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 import { productChangesSince } from "./test-paths.js";
 
@@ -334,6 +340,169 @@ export const ownerMoveGateRefusal = (
   }
   if (gates.ruleFiles.length > 0) return { reason: "rule-file", attention: "rule-file", message: ruleFileCopy(gates.ruleFiles) };
   return null;
+};
+
+/**
+ * Whether an owner's move refused by the gates flags the card (`ownerMoveGateRefusal`'s attention).
+ * Not while a run is live on it: that run's own end decides the card's attention, and a badge
+ * saying "Secret found" over a running card would be wrong once the run ends; the move error alone
+ * says why it was refused.
+ */
+export const ownerRefusalFlagsCard = (
+  refusal: { readonly attention: "secret-found" | "rule-file" | null },
+  runLive: boolean,
+): boolean => refusal.attention !== null && !runLive;
+
+/** A gate's stop: the outcomes that are not `clean`. */
+export type GateStopOutcome = Exclude<GateOutcome, { readonly kind: "clean" }>;
+
+/**
+ * What a diff gate's stop does to a card (the engine's `gateStopWrite` applies it in one
+ * transaction): the column it ends in (placed there when not already), its attention and message,
+ * the activity lines, and the round a secret's fix counts (null: no fix starts).
+ */
+export interface GateStop {
+  readonly column: "review" | "in_progress";
+  readonly attention: "rule-file" | "secret-found";
+  readonly message: string;
+  readonly activity: ReadonlyArray<string>;
+  readonly fixRound: number | null;
+}
+
+/**
+ * C0 §3: a gate's stop. A rule file: Review with `rule-file`, for the owner. A secret: In
+ * progress with `secret-found`; while the pipeline is on, the stop `mayStart` (never a background
+ * retry) and a round is left, the secret's fix counts that round (its own line comes with the fix);
+ * else the stop's line, and the rounds-exhausted line when none was left.
+ */
+export const gateStop = (p: {
+  readonly outcome: GateStopOutcome;
+  readonly autoPipeline: boolean;
+  readonly mayStart: boolean;
+  readonly usedRounds: number;
+  readonly limit: number;
+}): GateStop => {
+  const { outcome } = p;
+  if (outcome.kind === "rule-file") {
+    return { column: "review", attention: "rule-file", message: outcome.message, activity: [RULE_FILE_LINE], fixRound: null };
+  }
+  const next = p.autoPipeline && p.mayStart ? nextRound(p.usedRounds, p.limit) : null;
+  if (next !== null && next.kind === "fix") {
+    return { column: "in_progress", attention: "secret-found", message: outcome.message, activity: [], fixRound: next.round };
+  }
+  return {
+    column: "in_progress",
+    attention: "secret-found",
+    message: outcome.message,
+    activity: next === null ? [SECRET_FOUND_LINE] : [SECRET_FOUND_LINE, roundsExhaustedLine()],
+    fixRound: null,
+  };
+};
+
+/**
+ * C0 §3 (`stopAtGate`): a review run whose card failed the gates at its start. The run itself
+ * always ends `failed` with the gate's message; the card is stopped only while it is still in
+ * Review (the owner may have moved it during the start's git work), and such a stop may start a
+ * secret's fix. Null: the card is left alone.
+ */
+export const reviewStartGateStop = (p: {
+  readonly column: BoardColumn | null;
+  readonly outcome: GateStopOutcome;
+  readonly autoPipeline: boolean;
+  readonly usedRounds: number;
+  readonly limit: number;
+}): GateStop | null =>
+  p.column !== "review"
+    ? null
+    : gateStop({ outcome: p.outcome, autoPipeline: p.autoPipeline, mayStart: true, usedRounds: p.usedRounds, limit: p.limit });
+
+/**
+ * C0 §3: a move into Review while the pipeline is off starts no review run, so the gates are run on
+ * the move itself: a secret puts the card back in In progress with `secret-found` (Resume sends what
+ * was found), a rule file leaves it in Review with `rule-file` (the owner lets them through from the
+ * card). No fix ever starts (the pipeline is off). Null: nothing to stop: the pipeline is on (its
+ * review run reads the gates), no change was read (no active worktree), the read failed (the gates
+ * still refuse the card on its way to Test (e2e) or Done), or the change is clean.
+ */
+export const reviewMoveGateStop = (p: {
+  readonly autoPipeline: boolean;
+  readonly gates: GatesRead | null;
+}): GateStop | null => {
+  if (p.autoPipeline || p.gates === null || "unread" in p.gates) return null;
+  const outcome = gateOutcome(p.gates);
+  return outcome.kind === "clean"
+    ? null
+    : gateStop({ outcome, autoPipeline: false, mayStart: false, usedRounds: 0, limit: 0 });
+};
+
+/** The pipeline step a secret's stop starts: a fix run on the card's implement thread. */
+export interface SecretFixStep {
+  readonly kind: "secret-fix";
+  readonly report: ReviewReport;
+  readonly message: string;
+  readonly round: number;
+  readonly limit: number;
+}
+
+/** The secret's fix step of a stop that counted a round (`GateStop.fixRound`), or null. */
+export const secretFixStep = (stop: GateStop, outcome: GateStopOutcome, limit: number): SecretFixStep | null =>
+  stop.fixRound === null || outcome.kind !== "secret"
+    ? null
+    : { kind: "secret-fix", report: outcome.report, message: outcome.message, round: stop.fixRound, limit };
+
+/**
+ * How a secret's fix step starts: only while the card is still in In progress (where the stop put
+ * it), as a `review`-caused fix with the synthetic report. Undo of the fix puts `secret-found`
+ * back (`undoAttention`; the card stays in In progress). Null: the card moved, nothing starts.
+ */
+export const secretFixStart = (
+  step: SecretFixStep,
+  column: BoardColumn,
+): {
+  readonly undoAttention: { readonly attention: "secret-found"; readonly lastError: string };
+  readonly source: { readonly cause: "review"; readonly report: ReviewReport };
+  readonly line: string;
+} | null =>
+  column !== "in_progress"
+    ? null
+    : {
+        undoAttention: { attention: "secret-found", lastError: step.message },
+        source: { cause: "review", report: step.report },
+        line: secretFixLine(step.round, step.limit),
+      };
+
+/** A secret's fix step that failed to start (no run live): the finding stays on the card. */
+export const secretFixFailureAttention = (
+  step: SecretFixStep,
+): { readonly attention: "secret-found"; readonly message: string } => ({
+  attention: "secret-found",
+  message: step.message,
+});
+
+/** Whether Resume reads the card's rule files first (git, before the lock): a `rule-file` stop in Review. */
+export const resumeReadsRuleFiles = (p: { readonly column: BoardColumn; readonly attention: string | null }): boolean =>
+  p.column === "review" && p.attention === "rule-file";
+
+/**
+ * C0 §3: Retry review on a card in Review ("Let rule files through & review" on a `rule-file`
+ * stop). `none`: no `rule-file` stop, the usual Retry review. `unread`: the rule files could not be
+ * read, so nothing is let through (fail closed). `accept`: those files (path and hash, as they are
+ * now) are recorded as the owner's go-ahead; then the review runs (`review`) while the pipeline is
+ * on, else the go-ahead alone clears the stop and the owner moves the card on.
+ */
+export type RuleFileResume =
+  | { readonly kind: "none" }
+  | { readonly kind: "unread" }
+  | { readonly kind: "accept"; readonly files: ReadonlyArray<RuleFileState>; readonly review: boolean };
+
+export const ruleFileResume = (p: {
+  readonly attention: string | null;
+  readonly accepting: ReadonlyArray<RuleFileState> | null;
+  readonly autoPipeline: boolean;
+}): RuleFileResume => {
+  if (p.attention !== "rule-file") return { kind: "none" };
+  if (p.accepting === null) return { kind: "unread" };
+  return { kind: "accept", files: p.accepting, review: p.autoPipeline };
 };
 
 /**
