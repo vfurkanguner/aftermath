@@ -66,10 +66,11 @@ const TEST_API_LOG = "sdk (test api)";
 const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
 const NOT_PERMITTED = /operation not permitted/i;
 /**
- * A file tool's refusal: the adapter's read-deny hook (`READ_DENIED_MESSAGE` in agent-claude's
- * `read-deny.ts`), or the CLI's own (a permission rule or the sandbox).
+ * A file tool's refusal by the adapter's read-deny hook: its `READ_DENIED_MESSAGE` (agent-claude's
+ * `read-deny.ts`), which the pinned CLI hands back as `PreToolUse:Read hook error: <message>`. Only
+ * the hook's own words count, so a refusal from anywhere else (or a generic error) does not pass.
  */
-const FILE_TOOL_REFUSED = /cannot read it|operation not permitted|permission|denied/i;
+const FILE_TOOL_REFUSED = /PreToolUse:\w+ hook error: This location holds credentials or Aftermath's own data, so this sandboxed chat cannot read it\./;
 const LOOPBACK_PEER = /^(127\.0\.0\.1|\[::1\]|localhost|\*)(:\d+)?$/;
 const SPAWN_POLL_MS = 20;
 /** After a login failure: longer than the CLI's next 401 backoff (observed ~0.6 s, then ~1.2 s). */

@@ -60,6 +60,40 @@ test("Grep or Glob into, or rooted above, a denied path is refused", () => {
   expect(denied("Glob", { pattern: "**/*", path: R })).toBe(true);
 });
 
+test("second review item 1: a ~ path is the home dir, not a folder named ~ in the cwd", () => {
+  const saved = process.env.HOME;
+  process.env.HOME = p("home");
+  try {
+    expect(denied("Read", { file_path: "~/.ssh/id_rsa" })).toBe(true);
+    expect(denied("Grep", { pattern: "BEGIN", path: "~/.ssh" })).toBe(true);
+    // A search of the whole home walks into ~/.ssh.
+    expect(denied("Grep", { pattern: "BEGIN", path: "~" })).toBe(true);
+    expect(denied("Glob", { pattern: "*", path: "~" })).toBe(true);
+    // `~user` cannot be resolved here: refused.
+    expect(denied("Read", { file_path: "~root/.ssh/id_rsa" })).toBe(true);
+    // A home file outside every denied path stays readable.
+    expect(denied("Read", { file_path: "~/notes.txt" })).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.HOME;
+    else process.env.HOME = saved;
+  }
+});
+
+test("second review item 2: Glob checks an absolute or escaping pattern, not only path", () => {
+  expect(denied("Glob", { pattern: `${p("home/.ssh")}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: p("home/.ssh/id_rsa") })).toBe(true);
+  expect(denied("Glob", { pattern: `${p("data")}/**/*.db`, path: p("repo/src") })).toBe(true);
+  expect(denied("Glob", { pattern: "../home/.ssh/*" })).toBe(true);
+  // Rooted above a denied path: the whole temp root, or the file system root.
+  expect(denied("Glob", { pattern: `${R}/**/id_rsa` })).toBe(true);
+  expect(denied("Glob", { pattern: "/**/id_rsa" })).toBe(true);
+  // A pattern that stays in the project, or reaches a re-allowed dir, is fine.
+  expect(denied("Glob", { pattern: "src/**/*.ts" })).toBe(false);
+  expect(denied("Glob", { pattern: `${p("data/attachments")}/*.mp4` })).toBe(false);
+  // A Glob whose pattern is not a string is refused.
+  expect(denied("Glob", { pattern: 7 })).toBe(true);
+});
+
 test("fail closed on a Read with no usable path; other tools and an empty policy are untouched", () => {
   expect(denied("Read", {})).toBe(true);
   expect(denied("Read", { file_path: 42 })).toBe(true);

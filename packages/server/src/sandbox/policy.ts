@@ -530,6 +530,11 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const allowRead = dedupe([
     ...withRealpaths([
       ...(turnDir === null ? [] : TURN_CONFIG_READ_DIRS.map((rel) => join(turnDir, rel))),
+      // The whole attachments dir, not this thread's files only (second pre-merge review item 3):
+      // files sit flat in it as `<fileName>` with the thread kept only in the DB, so this thread's
+      // set needs a query of every earlier turn's rows, and this turn's own files are bound to the
+      // thread (`bindForTurn`) after the policy is built. One read rule per file would also grow
+      // the seatbelt profile every turn. The dir holds only media the owner attached, no credentials.
       join(input.dataDir, ATTACHMENTS_DIR),
     ]),
     ...(turnDir === null ? [] : projectFolderReads(turnDir, [input.cwd, ...input.projectRoots])),
