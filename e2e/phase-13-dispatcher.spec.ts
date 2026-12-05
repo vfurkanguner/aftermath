@@ -40,6 +40,8 @@ type DispatchCard = {
 
 const cardOf = async (e: Parameters<typeof pipelineDetail>[0], id: string) =>
   (await pipelineDetail(e, id)).card as unknown as DispatchCard;
+const depsOf = async (e: Parameters<typeof pipelineDetail>[0], id: string) =>
+  ((await pipelineDetail(e, id)).card as unknown as { dependsOn: string[] }).dependsOn;
 const runsOf = async (e: Parameters<typeof pipelineDetail>[0], id: string) =>
   (await pipelineDetail(e, id)).runs.map((r) => `${r.kind}:${r.state}`);
 const activityOf = async (e: Parameters<typeof pipelineDetail>[0], id: string) =>
@@ -130,6 +132,63 @@ test("dispatcher-starts-in-dependency-order", async () => {
     inProgressOrder: ["fail X", "hang A"],
     bWaitedOn: [a.id],
     bStartedAfterMerge: true,
+  });
+});
+
+// D4 follow-ups: the owner's `UpdateCard` writes the dependency list with the edit in one
+// transaction, and the same list again (order aside) is not written at all.
+// How it could fail: a reordered-but-equal list is rewritten (the stored order changes); a refused
+// list still lands the title; a title + cleared list lands only half, or never wakes the dispatcher.
+test("dispatcher-owner-dependency-update", async () => {
+  test.setTimeout(DISPATCH_MS * 4);
+  const e = await setupP13(tr);
+  await setBoardSettings(e.page, { maxRunning: 1 });
+  // A and X never leave Backlog: B waits on both until its list is cleared.
+  const a = await rpcCard(e.page, e.projectId, "hang A", { column: "backlog" });
+  const x = await rpcCard(e.page, e.projectId, "hang X", { column: "backlog" });
+  const created = await rawRpc(e.page, "CreateCard", {
+    projectId: e.projectId,
+    column: "todo",
+    title: "echo B",
+    dependsOn: [a.id, x.id],
+  });
+  if (!created.ok) throw new Error(`CreateCard failed: ${created.tag}`);
+  const b = created.value as { id: string };
+  await setAutoPull(e.page, e.projectId, true);
+  await expect
+    .poll(async () => (await cardOf(e, b.id)).todoWaiting, { timeout: DISPATCH_MS, ...POLL })
+    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A" }, { id: x.id, title: "hang X" }] });
+
+  // The same ids in another order: nothing is written, so the stored order stays as created.
+  const same = await rawRpc(e.page, "UpdateCard", { cardId: b.id, dependsOn: [x.id, a.id] });
+  expect(same.ok).toBe(true);
+  expect(await depsOf(e, b.id)).toEqual([a.id, x.id]);
+
+  // A refused list (the card itself) changes nothing, the title included.
+  const refused = await rawRpc(e.page, "UpdateCard", { cardId: b.id, title: "echo B2", dependsOn: [b.id] });
+  expect(refused.ok).toBe(false);
+  expect(refused.ok ? null : refused.tag).toBe("DependencyInvalid");
+  const kept = await cardOf(e, b.id);
+  expect(kept.title).toBe("echo B");
+  expect(await depsOf(e, b.id)).toEqual([a.id, x.id]);
+  expect(await runsOf(e, b.id)).toEqual([]);
+
+  // A new title and a cleared list land together, and the dispatcher starts B at once.
+  const cleared = await rawRpc(e.page, "UpdateCard", { cardId: b.id, title: "echo B3", dependsOn: [] });
+  expect(cleared.ok).toBe(true);
+  expect((await cardOf(e, b.id)).title).toBe("echo B3");
+  expect(await depsOf(e, b.id)).toEqual([]);
+  await expect.poll(async () => (await runsOf(e, b.id))[0] ?? null, { timeout: DISPATCH_MS, ...POLL }).toMatch(/^first:/);
+  expect(await activityOf(e, b.id)).toContain(DISPATCHER_LINE);
+  expect((await cardOf(e, a.id)).column).toBe("backlog");
+  expect((await cardOf(e, x.id)).column).toBe("backlog");
+
+  await screenshot(e.page, "dispatcher-owner-dependency-update", "board");
+  evidence("dispatcher-owner-dependency-update", {
+    b: b.id,
+    reorderedKeptOrder: [a.id, x.id],
+    refusedTag: "DependencyInvalid",
+    clearedStarted: true,
   });
 });
 

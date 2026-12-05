@@ -21,7 +21,7 @@ import type { CardRow } from "../db/cards.js";
 import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
-import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn } from "./dependencies.js";
+import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun, reviewWouldStart } from "./pipeline.js";
 
@@ -93,13 +93,6 @@ const dependsOnArg = (input: Readonly<Record<string, unknown>>): ReadonlyArray<s
   if (typeof raw === "string") return parseDependsOn(raw);
   if (Array.isArray(raw) && raw.every((v) => typeof v === "string")) return parseDependsOn(raw.join(","));
   return DEPENDS_ON_INVALID;
-};
-
-/** Whether two id lists hold the same ids, in any order. */
-const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean => {
-  const left = new Set(a);
-  const right = new Set(b);
-  return left.size === right.size && [...left].every((id) => right.has(id));
 };
 
 /**

@@ -2203,8 +2203,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const key = reachabilityKey(todo, cards);
           const last = lastRefresh.get(project.id);
           if (refreshDue(last, key, nowMs)) {
-            yield* reachability.refresh(project.id);
-            lastRefresh.set(project.id, { atMs: nowMs, key });
+            // A failed git call is not stamped: the next dispatch retries it.
+            if (yield* reachability.refresh(project.id)) lastRefresh.set(project.id, { atMs: nowMs, key });
+            else lastRefresh.delete(project.id);
           }
         }
         const entries = [];

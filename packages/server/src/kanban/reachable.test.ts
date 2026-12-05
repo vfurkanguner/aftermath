@@ -101,9 +101,14 @@ describe("Reachability", () => {
       branchState: (_r, branch) =>
         branch === "aftermath/e" ? Effect.die("boom") : Effect.succeed<BranchState>("reachable"),
     });
-    await Effect.runPromise(reach.refresh("p"));
+    expect(await Effect.runPromise(reach.refresh("p"))).toBe(false);
     expect(reach.satisfied("b", "a")).toBe(true);
     expect(reach.satisfied("b", "e")).toBe(false);
+  });
+
+  test("a refresh whose git calls all answered reports complete", async () => {
+    const { reach } = setup();
+    expect(await Effect.runPromise(reach.refresh("p"))).toBe(true);
   });
 
   test("a refresh replaces the project's map; auto-pull off clears it and runs no git", async () => {

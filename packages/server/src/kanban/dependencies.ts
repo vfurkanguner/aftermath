@@ -48,6 +48,13 @@ export const findCycle = (
   return walk(cardId, [cardId]);
 };
 
+/** Whether two id lists hold the same ids, in any order: the same list again changes nothing. */
+export const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean => {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((id) => right.has(id));
+};
+
 /** The refusal for a loop, the cards named by title. */
 export const cycleMessage = (titles: ReadonlyArray<string>): string =>
   `that would make a dependency loop: ${titles.join(" → ")}`;

@@ -198,6 +198,40 @@ test.describe("dispatcher: a dependency's code must be reachable from where the 
     expect(pick.waiting.get("b")).toEqual({ kind: "auto-pull-off" });
   });
 
+  // D4 follow-up: a refresh whose git call failed says so (false), so the engine does not stamp the
+  // project as refreshed and retries on its next dispatch; once git answers, the card starts.
+  // How it could fail: a failed git call reports success (the stale "unmet" answer is trusted until
+  // something on the board changes), or the retry never turns the dependency met.
+  test("a failed git call reports an incomplete refresh; the next refresh that reaches git completes it", async () => {
+    board.cards.set("a", { id: "a", column: "done", dependsOn: [] });
+    board.cards.set("b", { id: "b", column: "todo", dependsOn: ["a"] });
+    addWorktree(board, "a");
+    commitIn(board, "a", "feature-a.txt");
+    git(board.root, "merge", "-q", "--no-ff", "--no-edit", "aftermath/a");
+    // Git fails: the project's checkout is not where it was (moved, unmounted).
+    let root = join(board.root, "moved-away");
+    const reach = makeReachability({
+      autoPull: () => Effect.sync(() => board.autoPull),
+      root: () => Effect.sync(() => root),
+      cards: () => Effect.sync(() => [...board.cards.values()]),
+      worktrees: () => Effect.sync(() => [...board.worktrees.values()]),
+    });
+
+    expect(await Effect.runPromise(reach.refresh("p"))).toBe(false);
+    expect(reach.satisfied("b", "a")).toBe(false);
+
+    // Same board, git reachable again: the retry completes and B's dependency is met.
+    root = board.root;
+    expect(await Effect.runPromise(reach.refresh("p"))).toBe(true);
+    expect(reach.satisfied("b", "a")).toBe(true);
+    const pick = await tick(board, reach);
+    expect(pick.start).toEqual(["b"]);
+
+    // A refresh with nothing to ask git (no dependency waits) is complete too.
+    board.cards.delete("b");
+    expect(await Effect.runPromise(reach.refresh("p"))).toBe(true);
+  });
+
   test("a chain runs in order: each card starts only after the previous one's code is merged", async () => {
     board.cards.set("a", { id: "a", column: "todo", dependsOn: [] });
     board.cards.set("b", { id: "b", column: "todo", dependsOn: ["a"] });

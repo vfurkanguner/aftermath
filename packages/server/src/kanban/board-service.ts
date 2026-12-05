@@ -91,7 +91,7 @@ import { type CardChatState, type CardState } from "./card-states.js";
 import { decorateWithCardStates } from "./card-states-stream.js";
 import { currentProjectScope } from "../remote/caller.js";
 import { needsRebalance, rankAt } from "./ranks.js";
-import { checkDependsOn, DependencyInvalid } from "./dependencies.js";
+import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -751,6 +751,7 @@ export const boardServiceLayer = (
     const update: BoardServiceShape["update"] = (p) =>
       Effect.gen(function* () {
         const first = yield* getCard(p.cardId);
+        let dependsOnChanged = false;
         yield* engine.withProject(
           first.projectId,
           Effect.gen(function* () {
@@ -778,23 +779,38 @@ export const boardServiceLayer = (
               accountChanges || nextAgent !== card.agent
                 ? yield* cardAccount(nextAgent, p.accountId ?? card.accountId)
                 : undefined;
-            if (p.dependsOn !== undefined) {
+            // The same list again (order aside) changes nothing: no write, no dispatch (as agent-tools).
+            const dependsOn = p.dependsOn !== undefined && !sameIds(p.dependsOn, card.dependsOn) ? p.dependsOn : undefined;
+            if (dependsOn !== undefined) {
               const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
-              const refusal = checkDependsOn({ cardId: card.id, ids: p.dependsOn, cards });
+              const refusal = checkDependsOn({ cardId: card.id, ids: dependsOn, cards });
               if (refusal !== null) return yield* Effect.fail(new DependencyInvalid({ message: refusal }));
-              yield* Cards.setDependsOn(card.id, p.dependsOn).pipe(withDb);
             }
-            if (p.nonOwnerAuthor !== undefined && (p.title !== undefined || p.description !== undefined)) {
-              yield* Cards.setNonOwnerAuthor(card.id, p.nonOwnerAuthor).pipe(withDb);
-            }
-            yield* Cards.update(card.id, {
-              ...(title === undefined ? {} : { title }),
-              ...(description === undefined ? {} : { description }),
-              ...(p.agent === undefined ? {} : { agent: p.agent }),
-              ...(p.model === undefined ? {} : { model: p.model }),
-              ...(p.permissionMode === undefined ? {} : { permissionMode: p.permissionMode }),
-              ...(accountId === undefined ? {} : { accountId }),
-            }).pipe(withDb);
+            // One transaction: the dispatcher never reads the new dependencies or non-owner author
+            // without the edit they came with (even after a crash).
+            yield* SqlClient.SqlClient.pipe(
+              Effect.flatMap((sql) =>
+                sql.withTransaction(
+                  Effect.gen(function* () {
+                    if (dependsOn !== undefined) yield* Cards.setDependsOn(card.id, dependsOn);
+                    if (p.nonOwnerAuthor !== undefined && (p.title !== undefined || p.description !== undefined)) {
+                      yield* Cards.setNonOwnerAuthor(card.id, p.nonOwnerAuthor);
+                    }
+                    yield* Cards.update(card.id, {
+                      ...(title === undefined ? {} : { title }),
+                      ...(description === undefined ? {} : { description }),
+                      ...(p.agent === undefined ? {} : { agent: p.agent }),
+                      ...(p.model === undefined ? {} : { model: p.model }),
+                      ...(p.permissionMode === undefined ? {} : { permissionMode: p.permissionMode }),
+                      ...(accountId === undefined ? {} : { accountId }),
+                    });
+                  }),
+                ),
+              ),
+              withDb,
+              Effect.orDie,
+            );
+            dependsOnChanged = dependsOn !== undefined;
             if (p.permissionMode !== undefined && card.threadId !== null) {
               yield* chat.setPermissionMode(card.threadId, p.permissionMode).pipe(Effect.catch(() => Effect.void));
             }
@@ -805,7 +821,7 @@ export const boardServiceLayer = (
         );
         yield* engine.changed(first.projectId);
         // C1: fewer dependencies may let the card start now.
-        if (p.dependsOn !== undefined) yield* engine.requestDispatch();
+        if (dependsOnChanged) yield* engine.requestDispatch();
         return yield* detail(p.cardId);
       });
 

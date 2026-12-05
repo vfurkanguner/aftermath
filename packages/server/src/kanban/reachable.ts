@@ -77,8 +77,10 @@ export interface ReachabilityShape {
   /**
    * Recomputes the project's answers (git runs here) and replaces its part of the map. A project
    * with auto-pull off gets no git call and an empty map. Never call it under the project lock.
+   * Succeeds with false when a git call failed (that dependency counts as unmet), so the caller
+   * retries on its next pass instead of trusting the answer until something changes.
    */
-  readonly refresh: (projectId: string) => Effect.Effect<void>;
+  readonly refresh: (projectId: string) => Effect.Effect<boolean>;
   /** The last refresh's answer; false for anything it never saw. */
   readonly satisfied: (cardId: string, depId: string) => boolean;
 }
@@ -125,10 +127,12 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
   const compute = (projectId: string) =>
     Effect.gen(function* () {
       const met = new Map<string, ReadonlySet<string>>();
-      if (!(yield* source.autoPull(projectId))) return met;
+      /** False once a git call failed: the answer is incomplete. */
+      let complete = true;
+      if (!(yield* source.autoPull(projectId))) return { met, complete };
       const cards = yield* source.cards(projectId);
       const waiting = cards.filter((c) => c.dependsOn.length > 0);
-      if (waiting.length === 0) return met;
+      if (waiting.length === 0) return { met, complete };
       const root = yield* source.root(projectId);
       const byId = new Map(cards.map((c) => [c.id, c]));
       const worktrees = newestByCard(yield* source.worktrees(projectId));
@@ -148,6 +152,7 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
                       ? Effect.failCause(cause as Cause.Cause<never>)
                       : Effect.logWarning("dependency reachability unknown").pipe(
                           Effect.annotateLogs({ projectId, cause: Cause.pretty(cause) }),
+                          Effect.tap(() => Effect.sync(() => (complete = false))),
                           Effect.as(null),
                         ),
                   ),
@@ -176,7 +181,7 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
         }
         met.set(card.id, ok);
       }
-      return met;
+      return { met, complete };
     });
 
   return {
@@ -184,8 +189,8 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
       Effect.suspend(() => {
         const generation = nextGeneration++;
         return compute(projectId).pipe(
-          Effect.tap((met) => Effect.sync(() => replace(projectId, generation, met))),
-          Effect.asVoid,
+          Effect.tap(({ met }) => Effect.sync(() => replace(projectId, generation, met))),
+          Effect.map(({ complete }) => complete),
         );
       }),
     satisfied: (cardId, depId) => {

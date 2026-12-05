@@ -5,7 +5,21 @@ import {
   DEPENDS_ON_MAX,
   findCycle,
   parseDependsOn,
+  sameIds,
 } from "./dependencies.js";
+
+describe("sameIds", () => {
+  test("the same ids in another order are the same list", () => {
+    expect(sameIds(["a", "b"], ["b", "a"])).toBe(true);
+    expect(sameIds([], [])).toBe(true);
+  });
+
+  test("a different, longer or shorter list is not", () => {
+    expect(sameIds(["a"], ["b"])).toBe(false);
+    expect(sameIds(["a"], ["a", "b"])).toBe(false);
+    expect(sameIds(["a", "b"], [])).toBe(false);
+  });
+});
 
 describe("parseDependsOn", () => {
   test("splits on commas and spaces, trims and drops repeats", () => {
