@@ -806,7 +806,12 @@ export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; 
   const canRunTests =
     live?.column === "test" &&
     (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
-  const canStop = badge === "running" || badge === "needs-approval" || badge === "reviewing";
+  // C1 §2: a retry waiting for its time is stopped (cancelled) too.
+  const canStop =
+    badge === "running" ||
+    badge === "needs-approval" ||
+    badge === "reviewing" ||
+    (badge === "queued" && live?.waitingFor === "retry");
   const retryRemoval = worktree?.state === "removal-failed";
   const canRemoveWorktree = (live?.column === "done" && worktree?.state === "active") || retryRemoval;
 

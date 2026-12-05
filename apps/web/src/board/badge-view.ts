@@ -115,6 +115,10 @@ export const todoWaitingText = (waiting: BoardCard["todoWaiting"]): string | nul
   }
 };
 
+/** C1 §2: a failed run's retry waiting for its time (`BoardCard.retryAt`), or null. */
+export const retryText = (waitingFor: BoardCard["waitingFor"], retryAt: string | null): string | null =>
+  waitingFor === "retry" && retryAt !== null ? `Retrying at ${clockTime(retryAt)}` : null;
+
 export const RESUME = "Resume";
 export const RUN_TESTS_AGAIN = "Run tests again";
 

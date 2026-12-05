@@ -1575,69 +1575,161 @@ test("rule-file-write-asks-in-owner-chat", async () => {
 
 // ------------------------------------------------------------ C1 §1: every failed run is classified
 
-/** The card's newest run as stored, with the 0030 retry columns. */
-type RunRetryRow = { state: string; error: string | null; failureClass: string | null; retryCount: number; notBefore: number | null };
-const newestRunRow = (dataDir: string, cardId: string): RunRetryRow | null => {
+/** The card's runs as stored (newest first), with the 0030 retry columns. */
+type RunRetryRow = {
+  kind: string;
+  state: string;
+  error: string | null;
+  failureClass: string | null;
+  retryCount: number;
+  notBefore: number | null;
+};
+const runRows = (dataDir: string, cardId: string): RunRetryRow[] => {
   const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
   try {
-    const row = db
+    return db
       .prepare(
-        `SELECT state, error, failure_class AS failureClass, retry_count AS retryCount, not_before AS notBefore
-         FROM card_runs WHERE card_id = ? ORDER BY seq DESC LIMIT 1`,
+        `SELECT kind, state, error, failure_class AS failureClass, retry_count AS retryCount, not_before AS notBefore
+         FROM card_runs WHERE card_id = ? ORDER BY seq DESC`,
       )
-      .get(cardId) as RunRetryRow | undefined;
-    return row ?? null;
+      .all(cardId) as RunRetryRow[];
   } finally {
     db.close();
   }
 };
 
-/** Card title (its first word picks the scripted fixture) → the agent's error and its class. */
+/**
+ * Card title (its first word picks the scripted fixture) → the agent's error, its class, and the
+ * retry C1 §2 queues for it (transient: after 30 s; overloaded: after 2 min; else none).
+ */
 const FAILURE_CASES = [
-  { title: "fail-asleep one", error: "API Error: Connection lost while your computer was asleep", cls: "transient" },
-  { title: "fail-overloaded one", error: "API Error: 529 overloaded_error", cls: "overloaded" },
-  { title: "fail-ratelimit one", error: "API Error: 429 rate_limit_error", cls: "rate-limit" },
+  { title: "fail-asleep one", error: "API Error: Connection lost while your computer was asleep", cls: "transient", retryMs: 30_000 },
+  { title: "fail-overloaded one", error: "API Error: 529 overloaded_error", cls: "overloaded", retryMs: 120_000 },
+  { title: "fail-ratelimit one", error: "API Error: 429 rate_limit_error", cls: "rate-limit", retryMs: null },
   // A failing test's output names a "network" spec and a 503: never transient.
-  { title: "fail-testoutput one", error: "FAIL network.spec.ts:503", cls: "permanent" },
+  { title: "fail-testoutput one", error: "FAIL network.spec.ts:503", cls: "permanent", retryMs: null },
 ] as const;
 
 // How it could fail: the engine's failure path writes `failed` without the class (a site missed),
 // or 0030 never ran (the columns are missing); a test's output with "network" and "503" in it reads
-// as transient; or the classification changes what the owner sees (badge, last error) before the
-// retry tasks land.
+// as transient; a transient or overloaded failure flags the card instead of queueing its retry (or
+// queues it with the wrong wait), or a permanent one is retried.
 test("failed-run-is-classified", async () => {
   test.setTimeout(PIPELINE_MS);
   const e = await setupP13(tr, PIPELINE_ENV);
   await setWindowSize(e, WINDOW_WIDE);
-  const cards: { id: string; title: string; error: string; cls: string }[] = [];
+  const cards: { id: string; title: string; error: string; cls: string; retryMs: number | null }[] = [];
   for (const [i, f] of FAILURE_CASES.entries()) {
     const c = await rpcCard(e.page, e.projectId, f.title);
     await rpcMove(e.page, c.id, "in_progress", i);
     cards.push({ id: c.id, ...f });
   }
   for (const c of cards) {
-    await waitRuns(e, c.id, ["first:failed"], PIPELINE_MS);
-    // The owner sees the same as before: the card stays in In progress, flagged `failed`, with the
-    // agent's own error.
-    await expect(card(e.page, c.title)).toHaveAttribute("data-badge", "failed", { timeout: UI_MS });
+    const failed = { kind: "first", state: "failed", error: c.error, failureClass: c.cls, retryCount: 0, notBefore: null };
+    if (c.retryMs === null) {
+      await waitRuns(e, c.id, ["first:failed"], PIPELINE_MS);
+      // The owner sees the same as before: the card stays in In progress, flagged `failed`, with
+      // the agent's own error.
+      await expect(card(e.page, c.title)).toHaveAttribute("data-badge", "failed", { timeout: UI_MS });
+      const d = await pipelineDetail(e, c.id);
+      expect(d.card.column).toBe("in_progress");
+      expect(d.lastError).toBe(c.error);
+      expect(runRows(e.dataDir, c.id)).toEqual([failed]);
+      continue;
+    }
+    // C1 §2: retried: a queued `continue` waits for its time; no attention on the card.
+    await waitRuns(e, c.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+    const [retry, first] = runRows(e.dataDir, c.id);
+    expect(first).toEqual(failed);
+    expect(retry).toMatchObject({ kind: "continue", state: "queued", failureClass: null, retryCount: 1 });
+    expect(retry!.notBefore! - Date.now()).toBeGreaterThan(c.retryMs - 25_000);
+    expect(retry!.notBefore! - Date.now()).toBeLessThanOrEqual(c.retryMs);
     const d = await pipelineDetail(e, c.id);
     expect(d.card.column).toBe("in_progress");
-    expect(d.lastError).toBe(c.error);
-    // Stored on the run: the class, no retry spent, no wait.
-    expect(newestRunRow(e.dataDir, c.id)).toEqual({
-      state: "failed",
-      error: c.error,
-      failureClass: c.cls,
-      retryCount: 0,
-      notBefore: null,
-    });
+    expect(d.lastError).toBeNull();
+    await expect(card(e.page, c.title)).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
   }
   const drawer = await openPipelineDrawer(e, "fail-testoutput one");
   await expect(drawer.getByTestId("drawer-last-error")).toHaveText("FAIL network.spec.ts:503", { timeout: UI_MS });
   await screenshot(e.page, "failed-run-is-classified", "failed");
   evidence("failed-run-is-classified", {
-    classes: Object.fromEntries(cards.map((c) => [c.title.split(" ")[0], newestRunRow(e.dataDir, c.id)?.failureClass ?? null])),
+    classes: Object.fromEntries(
+      cards.map((c) => [c.title.split(" ")[0], runRows(e.dataDir, c.id).find((r) => r.state === "failed")?.failureClass ?? null]),
+    ),
   });
+});
+
+// ------------------------------------------------------------ C1 §2: transient failures are retried
+
+/** Test-sized retry waits (only beside the scripted agent): every retry's `not_before` is now + this. */
+const RETRY_ENV = (delayMs: number): Record<string, string> => ({
+  ...PIPELINE_ENV,
+  AFTERMATH_TEST_RETRY_DELAY_MS: String(delayMs),
+});
+const RETRY_DELAY_MS = 4_000;
+
+// How it could fail: the retry starts at once (not_before ignored) or never (no timer, or the
+// waiting retry is skipped for good); it runs another kind (a `first` re-sending the whole task), or
+// flags the card on the way; the chain's count is not carried; or the card never reaches Done.
+test("transient-failure-retried", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, RETRY_ENV(RETRY_DELAY_MS));
+  await setWindowSize(e, WINDOW_WIDE);
+  const title = "retry-asleep one";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The first turn dies with the sleep disconnect: a `continue` retry waits, the card says when.
+  await waitRuns(e, c.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  const failedAt = Date.now();
+  const [retry] = runRows(e.dataDir, c.id);
+  expect(retry).toMatchObject({ kind: "continue", state: "queued", retryCount: 1 });
+  expect(retry!.notBefore).not.toBeNull();
+  const waiting = card(e.page, title).getByTestId("card-waiting-for");
+  await expect(waiting).toHaveAttribute("data-kind", "retry", { timeout: UI_MS });
+  await expect(waiting).toHaveText(/^Retrying at \d\d:\d\d$/);
+  await screenshot(e.page, "transient-failure-retried", "waiting");
+  // Never before its time.
+  const d0 = await pipelineDetail(e, c.id);
+  if (Date.now() < retry!.notBefore!) expect(d0.runs[0]!.state).toBe("queued");
+  expect(d0.lastError).toBeNull();
+  // Then it runs, and the card goes the whole way: Review → Test (e2e) → Done, with no attention.
+  await expect
+    .poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: TEST_RUN_MS * 2, ...POLL })
+    .toBe("done");
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:completed", "continue:completed", "first:failed"]);
+  const rows = runRows(e.dataDir, c.id);
+  const ran = rows.find((r) => r.kind === "continue")!;
+  expect(ran.retryCount).toBe(1);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.lastError).toBeNull();
+  expect(d.autoRounds).toBe(0);
+  await screenshot(e.page, "transient-failure-retried", "done");
+  evidence("transient-failure-retried", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    waitedMs: retry!.notBefore! - failedAt,
+    column: "done",
+  });
+});
+
+// How it could fail: the owner's move leaves the waiting retry live, so it starts anyway once its
+// time comes (on a card the owner put back in To do); or the move is refused while a retry waits.
+test("retry-cancelled-by-owner-move", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const delayMs = 8_000;
+  const e = await setupP13(tr, RETRY_ENV(delayMs));
+  // Its fixture always fails: a retry that ran would fail too, and show as a new run.
+  const c = await rpcCard(e.page, e.projectId, "fail-asleep moved");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  await rpcMove(e.page, c.id, "todo", 0);
+  await waitRuns(e, c.id, ["continue:cancelled", "first:failed"], UI_MS);
+  // Past the retry's time: nothing started.
+  await sleep(delayMs + 2_000);
+  expect(await runsOf(e, c.id)).toEqual(["continue:cancelled", "first:failed"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("todo");
+  evidence("retry-cancelled-by-owner-move", { cardId: c.id, runs: await runsOf(e, c.id), column: "todo" });
 });
 
 // ------------------------------------------------------------ C1 §6: no asks in card turns

@@ -1219,8 +1219,11 @@ test("remove-worktree", async () => {
   // 2: a dirty worktree needs the second confirm; then a stale folder blocks re-entry until moved away.
   const dirtyCard = await startRpc(page, projectId, "echo dirty", inReview);
   const dirtyWt = dirtyCard.worktree!.path;
-  writeFileSync(join(dirtyWt, "scratch.txt"), "untracked\n");
   await rpcMove(page, dirtyCard.card.id, "done", 0);
+  await expect.poll(async () => (await cardDetail(page, dirtyCard.card.id)).card.column, { timeout: UI_TIMEOUT_MS }).toBe("done");
+  // Made dirty only once in Done: the move into Done commits any uncommitted work (C0 §4), so a
+  // file written before it would be committed and the tree clean again.
+  writeFileSync(join(dirtyWt, "scratch.txt"), "untracked\n");
   drawer = await openDrawer(page, cardById(page, dirtyCard.card.id));
   await drawer.getByTestId("drawer-remove-worktree").click();
   await page.getByTestId("drawer-remove-dialog-confirm").click();

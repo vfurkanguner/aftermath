@@ -91,6 +91,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         imageCount={card.imageCount}
         failureReason={card.failureReason}
         waitingFor={card.waitingFor}
+        retryAt={card.retryAt}
         testsPassed={card.testsPassed}
         liveKind={card.liveKind}
         testing={card.column === "test"}

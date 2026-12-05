@@ -491,6 +491,8 @@ const fillFrames = (
 export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOptions = {}): AgentAdapter => {
   const running = new Map<string, Deferred.Deferred<void>>();
 
+  /** C1 §2: the `once` keys of `fail` steps that already failed a turn (they pass from then on). */
+  const failedOnce = new Set<string>();
   /** Phase 13 `barrier` steps by name: how many turns arrived, and the gate they wait on. */
   const barriers = new Map<string, { arrived: number; readonly gate: Deferred.Deferred<void> }>();
   const arriveAt = (name: string, count: number, timeoutMs: number): Effect.Effect<void> =>
@@ -682,6 +684,10 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         );
       }
       case "fail":
+        if (step.once !== undefined) {
+          if (failedOnce.has(step.once)) return Stream.empty;
+          failedOnce.add(step.once);
+        }
         return Stream.make({ type: "turn-failed", message: step.message } as AgentEvent);
       case "crash":
         return Stream.fail(new AgentError({ message: step.message }));

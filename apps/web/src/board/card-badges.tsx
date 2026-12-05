@@ -4,7 +4,7 @@ import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { resumeCard } from "@/data/board";
 import { cn } from "@/lib/utils";
-import { BADGE_LAMP, badgeText, failedTone, RESUME, RUN_TESTS_AGAIN, todoWaitingText } from "./badge-view";
+import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText } from "./badge-view";
 import { passedMeta } from "./card-tests";
 
 /**
@@ -47,6 +47,7 @@ export const CardBadges = memo(function CardBadges({
   imageCount,
   failureReason,
   waitingFor,
+  retryAt = null,
   testsPassed = null,
   liveKind = null,
   testing = false,
@@ -58,6 +59,8 @@ export const CardBadges = memo(function CardBadges({
   imageCount: number;
   failureReason: BoardCard["failureReason"];
   waitingFor: BoardCard["waitingFor"];
+  /** With `waitingFor: "retry"`: when the retry starts (C1 §2). */
+  retryAt?: BoardCard["retryAt"];
   /** A Done card's passing suite run: "Tests passed", the count and the duration. */
   testsPassed?: BoardCard["testsPassed"];
   /** The live run's kind: a starting `setup` run is not a test. */
@@ -68,6 +71,7 @@ export const CardBadges = memo(function CardBadges({
   todoWaiting?: BoardCard["todoWaiting"];
 }) {
   const waitingText = todoWaitingText(todoWaiting);
+  const retrying = badge === "queued" ? retryText(waitingFor, retryAt) : null;
   if (badge === null && permissionMode === "auto" && imageCount === 0 && testsPassed === null && waitingText === null)
     return null;
   return (
@@ -86,6 +90,11 @@ export const CardBadges = memo(function CardBadges({
       {badge === "queued" && waitingFor === "test-run" ? (
         <span data-testid="card-waiting-for" data-kind="test-run" className={STATE_CLASS}>
           {WAITING_FOR_TEST_RUN_COPY}
+        </span>
+      ) : null}
+      {retrying !== null ? (
+        <span data-testid="card-waiting-for" data-kind="retry" className={STATE_CLASS}>
+          {retrying}
         </span>
       ) : null}
       {badge === "failed" && failureReason === "account-login-required" ? (
