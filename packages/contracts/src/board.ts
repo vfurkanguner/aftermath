@@ -482,6 +482,11 @@ export const BoardCard = Schema.Struct({
   liveKind: Schema.NullOr(CardRunKind),
   /** The label of the agent (e.g. "Claude") that created this card with the board tools; null for the owner's. */
   createdBy: Schema.NullOr(Schema.String),
+  /**
+   * C1 dispatcher: the ids of the cards of this board this card waits on (at most 10, no loops);
+   * the dispatcher starts it from Todo only once each is satisfied. A deleted card leaves the list.
+   */
+  dependsOn: Schema.Array(Schema.String),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;

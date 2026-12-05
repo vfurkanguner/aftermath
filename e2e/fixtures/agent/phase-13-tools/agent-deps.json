@@ -1,0 +1,51 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "deps-a", "column": "todo" },
+      "saveAs": "a"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "deps-b", "column": "todo", "dependsOn": "{{saved.a.card.id}}" },
+      "saveAs": "b"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_update_card",
+      "input": { "cardId": "{{saved.a.card.id}}", "dependsOn": "{{saved.b.card.id}}" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_update_card",
+      "input": { "cardId": "{{saved.b.card.id}}", "dependsOn": "no-such-card" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "deps-c",
+        "column": "todo",
+        "dependsOn": "{{saved.a.card.id}}, {{saved.b.card.id}}"
+      },
+      "saveAs": "c"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_update_card",
+      "input": { "cardId": "{{saved.b.card.id}}", "dependsOn": "" }
+    },
+    {
+      "type": "text",
+      "text": "Dependencies set."
+    }
+  ]
+}

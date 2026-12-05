@@ -1,0 +1,85 @@
+/*
+ * Card dependencies (C1 dispatcher, Task 1): a card may wait on up to `DEPENDS_ON_MAX` other
+ * cards of its own project. The dispatcher starts a Todo card only once every card it depends on
+ * is satisfied. These are the pure rules; `Cards.setDependsOn` stores the list and
+ * `BoardService.setDependsOn` checks it under the project lock.
+ */
+
+import { Data } from "effect";
+
+/** `BoardService.setDependsOn` refused the list: `message` is the text to show (or return to an agent). */
+export class DependencyInvalid extends Data.TaggedError("DependencyInvalid")<{
+  readonly message: string;
+}> {}
+
+/** At most this many dependencies per card. */
+export const DEPENDS_ON_MAX = 10;
+
+const TOO_MANY = `A card can depend on at most ${DEPENDS_ON_MAX} cards.`;
+
+/**
+ * A `dependsOn` tool argument: card ids separated by commas and/or spaces. Repeats are dropped,
+ * order kept; `""` clears the list. More than `DEPENDS_ON_MAX` ids: the error text.
+ */
+export const parseDependsOn = (raw: string): ReadonlyArray<string> | string => {
+  const ids = [...new Set(raw.split(/[\s,]+/).filter((s) => s !== ""))];
+  return ids.length > DEPENDS_ON_MAX ? TOO_MANY : ids;
+};
+
+/**
+ * The loop `cardId` would close if its dependencies became `next` (its current ones in `graph`
+ * are ignored), as the path of ids from `cardId` back to itself; null when there is none. A card
+ * depending on itself is `[cardId, cardId]`. Loops elsewhere in `graph` that do not pass through
+ * `cardId` are not its concern and never hang the walk.
+ */
+export const findCycle = (
+  graph: ReadonlyMap<string, ReadonlyArray<string>>,
+  cardId: string,
+  next: ReadonlyArray<string>,
+): ReadonlyArray<string> | null => {
+  const depsOf = (id: string) => (id === cardId ? next : (graph.get(id) ?? []));
+  const visited = new Set<string>();
+  const walk = (id: string, path: ReadonlyArray<string>): ReadonlyArray<string> | null => {
+    for (const dep of depsOf(id)) {
+      if (dep === cardId) return [...path, dep];
+      if (visited.has(dep)) continue;
+      visited.add(dep);
+      const found = walk(dep, [...path, dep]);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  return walk(cardId, [cardId]);
+};
+
+/** The refusal for a loop, the cards named by title. */
+export const cycleMessage = (titles: ReadonlyArray<string>): string =>
+  `that would make a dependency loop: ${titles.join(" → ")}`;
+
+/**
+ * Whether `cardId` (null: a card not made yet, which nothing can depend on) may depend on `ids`,
+ * given every card of its project: each id must be one of `cards`, and no loop. Null when it may;
+ * else the refusal text. The count is `parseDependsOn`'s to check.
+ */
+export const checkDependsOn = (p: {
+  readonly cardId: string | null;
+  readonly ids: ReadonlyArray<string>;
+  readonly cards: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly dependsOn: ReadonlyArray<string>;
+  }>;
+}): string | null => {
+  if (p.ids.length > DEPENDS_ON_MAX) return TOO_MANY;
+  const byId = new Map(p.cards.map((c) => [c.id, c] as const));
+  const missing = p.ids.filter((id) => !byId.has(id) && id !== p.cardId);
+  if (missing.length > 0) return `No card with id ${missing.join(", ")} on this project's board.`;
+  if (p.cardId === null) return null;
+  const cycle = findCycle(
+    new Map(p.cards.map((c) => [c.id, c.dependsOn] as const)),
+    p.cardId,
+    p.ids,
+  );
+  if (cycle === null) return null;
+  return cycleMessage(cycle.map((id) => byId.get(id)?.title ?? id));
+};

@@ -935,6 +935,38 @@ test("agent-tools-activity", async () => {
   evidence("agent-tools-activity", { child: childLines, parent: parentLines });
 });
 
+test("agent-deps", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // C1 dispatcher Task 1: `dependsOn` on board_create_card / board_update_card. A creates A, then
+  // B depending on A; A depending on B is a loop (refused, titles named); an unknown id is
+  // refused; C depends on A and B; B's list is cleared. Deleting A drops it from C's list.
+  const e = await setupTools();
+  const parent = await rpcCard(e.page, e.projectId, "agent-deps parent");
+  await rpcMove(e.page, parent.id, "in_progress", 0);
+  const threadId = await threadOf(e, parent.id);
+  await lastTurnEnded(e, threadId);
+  const calls = boardCalls(e, threadId);
+  expect(calls.map((c) => c.isError)).toEqual([false, false, true, true, false, false]);
+  expect(calls[2]!.output).toBe("That would make a dependency loop: deps-a → deps-b → deps-a");
+  expect(calls[3]!.output).toContain("no-such-card");
+  const a = cardByTitle(e, "deps-a")!;
+  const b = cardByTitle(e, "deps-b")!;
+  const c = cardByTitle(e, "deps-c")!;
+  expect(JSON.parse(calls[1]!.output).card.dependsOn).toEqual([a.id]);
+  const depsOf = async (id: string) => ((await cardDetail(e.page, id)) as { card: { dependsOn: string[] } }).card.dependsOn;
+  expect(await depsOf(a.id)).toEqual([]);
+  expect(await depsOf(b.id)).toEqual([]);
+  expect(await depsOf(c.id)).toEqual([a.id, b.id]);
+  const childLines = (await detailOf(e, b.id)).activity.map((l) => l.text);
+  expect(childLines).toEqual([
+    "Created in To do by Claude (card “agent-deps parent”)",
+    "Dependencies cleared by Claude (card “agent-deps parent”)",
+  ]);
+  expect((await rawRpc(e.page, "DeleteCard", { cardId: a.id })).ok, "DeleteCard").toBe(true);
+  expect(await depsOf(c.id)).toEqual([b.id]);
+  evidence("agent-deps", { results: calls.map((x) => x.isError), loop: calls[2]!.output });
+});
+
 test("agent-create-activity-column", async () => {
   test.setTimeout(TEST_RUN_MS);
   // Task 4 re-review leftover: a created card's "Created in …" line names the column the card is
