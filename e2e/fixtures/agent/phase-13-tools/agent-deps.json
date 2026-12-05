@@ -44,6 +44,18 @@
       "input": { "cardId": "{{saved.b.card.id}}", "dependsOn": "" }
     },
     {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_update_card",
+      "input": { "cardId": "{{saved.c.card.id}}", "dependsOn": "{{saved.b.card.id}}, {{saved.a.card.id}}" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_update_card",
+      "input": { "cardId": "{{saved.b.card.id}}", "dependsOn": "" }
+    },
+    {
       "type": "text",
       "text": "Dependencies set."
     }
