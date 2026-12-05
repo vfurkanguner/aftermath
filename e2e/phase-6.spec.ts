@@ -585,13 +585,21 @@ test("concurrency-queues-fourth", async () => {
   await expect(card(page, "hang d")).toHaveAttribute("data-queue-position", "2", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "concurrency-queues-fourth", "reordered");
 
+  const aRunId = (await cardDetail(page, ids["hang a"]!)).runs[0]!.id;
   await dragCard(page, "hang a", "review", 0);
   await expect(page.getByTestId("confirm-dialog")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "concurrency-queues-fourth", "confirm");
   await page.getByTestId("confirm-dialog-confirm").click();
   await waitColumn(page, "hang a", "review", UI_TIMEOUT_MS);
-  const aRuns = (await cardDetail(page, ids["hang a"]!)).runs;
-  expect(aRuns[0]?.state).toBe("stopped");
+  // The board places a moved card before the server's reply, so the column can read Review while
+  // the move (which stops the run) is still under way: wait for the run itself, by its id (a
+  // review the move requests is listed above it).
+  await expect
+    .poll(async () => (await cardDetail(page, ids["hang a"]!)).runs.find((r) => r.id === aRunId)?.state, {
+      timeout: UI_TIMEOUT_MS,
+    })
+    .toBe("stopped");
+  const aRuns = (await cardDetail(page, ids["hang a"]!)).runs.filter((r) => r.id === aRunId);
   await waitBadge(page, "hang e", "running");
   await expect(card(page, "hang d")).toHaveAttribute("data-badge", "queued");
   await expect(card(page, "hang d")).toHaveAttribute("data-queue-position", "1");

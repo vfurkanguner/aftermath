@@ -158,7 +158,7 @@ test("dispatcher-owner-dependency-update", async () => {
   await setAutoPull(e.page, e.projectId, true);
   await expect
     .poll(async () => (await cardOf(e, b.id)).todoWaiting, { timeout: DISPATCH_MS, ...POLL })
-    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A" }, { id: x.id, title: "hang X" }] });
+    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A", done: false }, { id: x.id, title: "hang X", done: false }] });
 
   // The same ids in another order: nothing is written, so the stored order stays as created.
   const same = await rawRpc(e.page, "UpdateCard", { cardId: b.id, dependsOn: [x.id, a.id] });
