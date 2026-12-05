@@ -1,0 +1,168 @@
+import { Effect } from "effect";
+import { describe, expect, test } from "vite-plus/test";
+import type { BranchState } from "../git/worktree.js";
+import { dependencySatisfied, makeReachability, type ReachabilitySource } from "./reachable.js";
+
+/** C1 dispatcher Task 2: when a dependency counts as met for the card that waits on it. */
+
+const wt = { branch: "aftermath/dep", baseSha: "a".repeat(40) };
+
+describe("dependencySatisfied", () => {
+  test("Done + reachable → true", () => {
+    expect(dependencySatisfied({ column: "done", worktree: wt, state: "reachable" }, false)).toBe(true);
+    expect(dependencySatisfied({ column: "done", worktree: wt, state: "reachable" }, true)).toBe(true);
+  });
+  test("Done + no-commits → false", () => {
+    expect(dependencySatisfied({ column: "done", worktree: wt, state: "no-commits" }, false)).toBe(false);
+  });
+  test("Done + unreachable → false", () => {
+    expect(dependencySatisfied({ column: "done", worktree: wt, state: "unreachable" }, false)).toBe(false);
+  });
+  test("Done + gone + dependent without worktree → true", () => {
+    expect(dependencySatisfied({ column: "done", worktree: wt, state: "gone" }, false)).toBe(true);
+  });
+  test("Done + gone + dependent with worktree → false", () => {
+    expect(dependencySatisfied({ column: "done", worktree: wt, state: "gone" }, true)).toBe(false);
+  });
+  test("Done + no worktree → true", () => {
+    expect(dependencySatisfied({ column: "done", worktree: null, state: null }, true)).toBe(true);
+  });
+  test("Done + worktree whose state is unknown (git failed) → false", () => {
+    expect(dependencySatisfied({ column: "done", worktree: wt, state: null }, false)).toBe(false);
+  });
+  test("In progress + reachable → false", () => {
+    expect(dependencySatisfied({ column: "in_progress", worktree: wt, state: "reachable" }, false)).toBe(false);
+  });
+});
+
+describe("Reachability", () => {
+  const row = (cardId: string, branch: string, createdAt = "2026-12-05T00:00:00.000Z") => ({
+    cardId,
+    branch,
+    baseSha: "b".repeat(40),
+    state: "active" as const,
+    createdAt,
+  });
+
+  const setup = (over: Partial<ReachabilitySource> = {}) => {
+    const calls: Array<{ branch: string; into: string }> = [];
+    const states = new Map<string, BranchState>([
+      ["aftermath/a@HEAD", "reachable"],
+      ["aftermath/a@aftermath/c", "unreachable"],
+      ["aftermath/e@HEAD", "no-commits"],
+    ]);
+    const source: ReachabilitySource = {
+      autoPull: () => Effect.succeed(true),
+      root: () => Effect.succeed("/repo"),
+      cards: () =>
+        Effect.succeed([
+          { id: "a", column: "done", dependsOn: [] },
+          { id: "b", column: "todo", dependsOn: ["a", "n", "e"] },
+          { id: "c", column: "todo", dependsOn: ["a"] },
+          { id: "e", column: "done", dependsOn: [] },
+          { id: "n", column: "done", dependsOn: [] },
+          { id: "x", column: "todo", dependsOn: ["missing"] },
+        ]),
+      worktrees: () => Effect.succeed([row("a", "aftermath/a"), row("c", "aftermath/c"), row("e", "aftermath/e")]),
+      branchState: (_root, branch, _base, into) =>
+        Effect.sync(() => {
+          calls.push({ branch, into });
+          return states.get(`${branch}@${into}`) ?? "unreachable";
+        }),
+      ...over,
+    };
+    return { reach: makeReachability(source), calls };
+  };
+
+  test("nothing is satisfied before a refresh", () => {
+    const { reach } = setup();
+    expect(reach.satisfied("b", "a")).toBe(false);
+  });
+
+  test("the start point is HEAD without a worktree, else the dependent's own branch", async () => {
+    const { reach, calls } = setup();
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+    expect(reach.satisfied("c", "a")).toBe(false);
+    expect(calls).toContainEqual({ branch: "aftermath/a", into: "HEAD" });
+    expect(calls).toContainEqual({ branch: "aftermath/a", into: "aftermath/c" });
+  });
+
+  test("Done with no worktree is met; no commits is not; a deleted dependency is not", async () => {
+    const { reach } = setup();
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "n")).toBe(true);
+    expect(reach.satisfied("b", "e")).toBe(false);
+    expect(reach.satisfied("x", "missing")).toBe(false);
+  });
+
+  test("a git failure leaves that dependency unmet, the rest are still computed", async () => {
+    const { reach } = setup({
+      branchState: (_r, branch) =>
+        branch === "aftermath/e" ? Effect.die("boom") : Effect.succeed<BranchState>("reachable"),
+    });
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+    expect(reach.satisfied("b", "e")).toBe(false);
+  });
+
+  test("a refresh replaces the project's map; auto-pull off clears it and runs no git", async () => {
+    let on = true;
+    let done = true;
+    const { reach, calls } = setup({
+      autoPull: () => Effect.sync(() => on),
+      cards: () =>
+        Effect.sync(() => [
+          { id: "a", column: done ? ("done" as const) : ("review" as const), dependsOn: [] },
+          { id: "b", column: "todo" as const, dependsOn: ["a"] },
+        ]),
+    });
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+    done = false;
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(false);
+    done = true;
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+    on = false;
+    const before = calls.length;
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(false);
+    expect(calls.length).toBe(before);
+  });
+
+  test("a dependency in another column never runs git", async () => {
+    const { reach, calls } = setup({
+      cards: () =>
+        Effect.succeed([
+          { id: "a", column: "in_progress", dependsOn: [] },
+          { id: "b", column: "todo", dependsOn: ["a"] },
+        ]),
+    });
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  test("a project without a root (non-git) meets Done dependencies with no worktree only", async () => {
+    const { reach, calls } = setup({ root: () => Effect.succeed(null) });
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "n")).toBe(true);
+    expect(reach.satisfied("b", "a")).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  test("the newest worktree row of a card is the one read", async () => {
+    const { reach, calls } = setup({
+      worktrees: () =>
+        Effect.succeed([
+          row("a", "aftermath/a-old", "2026-12-01T00:00:00.000Z"),
+          row("a", "aftermath/a", "2026-12-04T00:00:00.000Z"),
+        ]),
+    });
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+    expect(calls.some((c) => c.branch === "aftermath/a-old")).toBe(false);
+  });
+});
