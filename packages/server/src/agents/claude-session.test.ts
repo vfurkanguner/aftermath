@@ -4,7 +4,7 @@ import { makeClaudeAdapter, type ClaudeAdapterOptions } from "@aftermath/agent-c
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { Effect, Stream } from "effect";
+import { Effect, Fiber, Stream } from "effect";
 import { reviewToolServer, submitRefusal } from "../kanban/review-tool.js";
 import { expect, test } from "vite-plus/test";
 
@@ -802,4 +802,56 @@ test("plan mode switched between turns is set on the open child, never a new one
   expect(cli.children).toHaveLength(1);
   expect(cli.children[0]?.modes).toEqual(["default"]);
   expect(cli.children[0]?.closed()).toBe(false);
+});
+
+/** C1 §8: an adapter whose `endProcessTree` records each call and whether the child was still open then. */
+const withTreeEnd = (cli: ReturnType<typeof makeFakeCli>) => {
+  const ended: Array<{ threadId: string; childOpen: boolean }> = [];
+  const adapter = makeClaudeAdapter({
+    query: cli.query,
+    endProcessTree: async (threadId) => {
+      ended.push({ threadId, childOpen: cli.children[0]?.closed() === false });
+    },
+  });
+  return { adapter, ended };
+};
+
+/** A turn that never ends on its own (the CLI streams text, then hangs), cut from outside. */
+const cutTurn = async (adapter: ReturnType<typeof makeClaudeAdapter>, cli: ReturnType<typeof makeFakeCli>, over: Partial<TurnContext>) => {
+  const fiber = Effect.runFork(Stream.runCollect(adapter.startTurn(ctxFor(over))));
+  await childAt(cli);
+  await Effect.runPromise(Fiber.interrupt(fiber));
+  await flush();
+};
+
+test("a card turn cut from outside ends its process tree while the child still runs, then closes the session", async () => {
+  const cli = makeFakeCli((child) => child.emit(text("working")));
+  const { adapter, ended } = withTreeEnd(cli);
+  await cutTurn(adapter, cli, { cardTurn: true });
+  expect(ended).toEqual([{ threadId: THREAD, childOpen: true }]);
+  expect(cli.children[0]?.closed()).toBe(true);
+});
+
+test("a card turn that ends on its own result keeps its session and its tree", async () => {
+  const cli = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "done")));
+  const { adapter, ended } = withTreeEnd(cli);
+  const events = await collect(adapter.startTurn(ctxFor({ cardTurn: true })));
+  expect(events.at(-1)?.type).toBe("turn-completed");
+  expect(ended).toEqual([]);
+  expect(cli.children[0]?.closed()).toBe(false);
+});
+
+test("an owner chat's cut turn closes its child as before, without a tree end", async () => {
+  const cli = makeFakeCli((child) => child.emit(text("working")));
+  const { adapter, ended } = withTreeEnd(cli);
+  await cutTurn(adapter, cli, {});
+  expect(ended).toEqual([]);
+  expect(cli.children[0]?.closed()).toBe(true);
+});
+
+test("a tree end that rejects still closes the card turn's session", async () => {
+  const cli = makeFakeCli((child) => child.emit(text("working")));
+  const adapter = makeClaudeAdapter({ query: cli.query, endProcessTree: () => Promise.reject(new Error("ps gone")) });
+  await cutTurn(adapter, cli, { cardTurn: true });
+  expect(cli.children[0]?.closed()).toBe(true);
 });

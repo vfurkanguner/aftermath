@@ -7,6 +7,7 @@ import { checkDataDir, type Launch, readConfig, ServerStartError } from "./confi
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
 import type { ShellPortShape } from "./notify/shell-port.js";
+import { logUnhandledRejections } from "./rejections.js";
 
 const encodeReady = Schema.encodeSync(SERVER_READY);
 
@@ -175,6 +176,8 @@ export const runEntry = (launch: Launch & LaunchSecrets, report: Report, shellPo
       .finally(() => process.exit(EXIT_FAILED));
   };
   const fail = (message: string): void => exitAfterReport({ type: "failed", message });
+  // Before anything runs: a stray rejection is logged, never the end of the server (C1 §8).
+  logUnhandledRejections();
   let stopping = false;
   const booting = Effect.runPromise(boot(process.env, launch, shellPort));
   for (const signal of SHUTDOWN_SIGNALS) {

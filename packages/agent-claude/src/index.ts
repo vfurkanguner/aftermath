@@ -408,6 +408,13 @@ export interface ClaudeAdapterOptions {
   /** Called when that child has exited. */
   readonly onChildExited?: (pid: number) => void;
   /**
+   * C1 §8: ends a thread's agent process tree (its `claude` child and everything below it).
+   * Called when a card turn (`TurnContext.cardTurn`) fails or is cut from outside, before the
+   * session closes; resolves once every process in the tree was signalled (a SIGKILL for what
+   * is left may follow later). Never called when the turn ended on its own result.
+   */
+  readonly endProcessTree?: (threadId: string) => Promise<void>;
+  /**
    * The fake-API tier (server test mode, never packaged): the real CLI against a loopback
    * stand-in with the fake key. Default-account turns are refused (the owner's Keychain item).
    */
@@ -1167,16 +1174,31 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             : Stream.fail(error),
         ),
         Stream.onExit((exit) =>
-          Effect.sync(() => {
-            // An account or sandbox reason: one attempt only, so the CLI's own retry loop (a 401
-            // is retried with backoff) is ended now, not after the SDK's grace (R9-2).
-            if (state.failedWith !== null) child.killNow();
-            // The engine stopped pulling (its terminal arrived, or it cut the turn).
-            detach(s, turn);
+          Effect.suspend(() => {
             // Stopped from outside (fiber interrupted), failed, or ended on an account/sandbox
             // reason: the child goes (the next turn starts a new one). A turn that ended on its
             // own result leaves the session open for the next turn and its background work.
-            if (!Exit.isSuccess(exit) || state.failedWith !== null) closeSession(s);
+            const closing = !Exit.isSuccess(exit) || state.failedWith !== null;
+            // C1 §8: a card turn's whole tree goes with it. The tree is walked while the child
+            // still runs (once it exits, what it spawned is reparented to launchd and cannot be
+            // found), so the session closes only after every process in it was signalled.
+            const endTree = closing && ctx.cardTurn === true ? opts.endProcessTree : undefined;
+            // An account or sandbox reason: one attempt only, so the CLI's own retry loop (a 401
+            // is retried with backoff) is ended now, not after the SDK's grace (R9-2). The tree
+            // end signals the child itself.
+            if (state.failedWith !== null && endTree === undefined) child.killNow();
+            // The engine stopped pulling (its terminal arrived, or it cut the turn).
+            detach(s, turn);
+            if (!closing) return Effect.void;
+            if (endTree === undefined) return Effect.sync(() => closeSession(s));
+            return Effect.promise(() =>
+              Promise.resolve()
+                .then(() => endTree(ctx.threadId))
+                .catch((cause: unknown) => {
+                  const name = cause instanceof Error ? cause.name : typeof cause;
+                  console.error(`[server] agent claude: process tree not ended (${name})`);
+                }),
+            ).pipe(Effect.ensuring(Effect.sync(() => closeSession(s))));
           }),
         ),
       );

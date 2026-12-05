@@ -125,6 +125,14 @@ export const coalesceAgentGroups =
     );
   };
 
+/**
+ * Whether the engine still stores an adapter event: nothing after the turn's terminal, and after
+ * Stop's group only the usage the interrupt's own result reports (C1 §8: those tokens were spent,
+ * so the turn's cost is recorded, while its text after Stop is not).
+ */
+export const storesAfter = (event: AgentEvent, ended: { readonly stopped: boolean; readonly terminal: boolean }): boolean =>
+  !ended.terminal && (!ended.stopped || event.type === "usage");
+
 /** `coalesceAgentGroups` flattened back to events: one stored row per window and part. */
 export const coalesceAgentEvents =
   (windowMs: number = DELTA_COALESCE_MS, maxChars: number = DELTA_COALESCE_MAX_CHARS) =>
