@@ -4,10 +4,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { call } from "@/data/connection";
 import { Row, Section } from "./controls";
 
-const LABEL = "Keep the Mac awake";
+export const KEEP_AWAKE_LABEL = "Keep the Mac awake";
+const LABEL = KEEP_AWAKE_LABEL;
 const HINT =
   "So Claude and card runs keep going when you step away. The display may still sleep, and closing the lid on battery still puts the Mac to sleep.";
-const MODE_LABEL: Readonly<Record<KeepAwakeMode, string>> = {
+/** What closing the lid does whatever the mode (macOS does not let an app stop it). */
+export const KEEP_AWAKE_LID_NOTE = "Closing the lid on battery still puts the Mac to sleep.";
+export const KEEP_AWAKE_MODE_LABEL: Readonly<Record<KeepAwakeMode, string>> = {
   "while-working": "While Claude is working",
   always: "Always, while Aftermath is open",
   off: "Never",
@@ -34,7 +37,7 @@ export function PowerSection({ power, keepingAwake }: { readonly power: PowerPre
             <SelectContent>
               {KEEP_AWAKE_MODES.map((m) => (
                 <SelectItem key={m} value={m} data-testid={`keep-awake-${m}`}>
-                  {MODE_LABEL[m]}
+                  {KEEP_AWAKE_MODE_LABEL[m]}
                 </SelectItem>
               ))}
             </SelectContent>

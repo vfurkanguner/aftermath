@@ -17,7 +17,7 @@ import {
   SquarePenIcon,
   Trash2Icon,
 } from "lucide-react";
-import type { Thread } from "@aftermath/contracts";
+import { KEEP_AWAKE_MODES, type KeepAwakeMode, type Thread } from "@aftermath/contracts";
 import {
   Fragment,
   type KeyboardEvent,
@@ -53,9 +53,14 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { call } from "@/data/connection";
+import { KEEP_AWAKE_LABEL, KEEP_AWAKE_LID_NOTE, KEEP_AWAKE_MODE_LABEL } from "@/settings/power-section";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
@@ -81,30 +86,55 @@ import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
 
 /**
- * A quiet cup beside the server status while the Mac is kept awake (Settings › Power); a click
- * opens Settings. Nothing while it may sleep, or on a host's window (its settings are the host's).
+ * The cup beside the server status: Settings › Power's "Keep the Mac awake", changed right here
+ * from its menu (owner request 2026-12-05). Lit while the Mac is kept awake, dim while it may
+ * sleep. Nothing on a host's window (its settings are the host's).
  */
 function KeepAwakeMark() {
   const settings = useAppSettings();
-  if (settings?.keepingAwake !== true || isRemoteWindow()) return null;
+  if (settings === null || isRemoteWindow()) return null;
+  const awake = settings.keepingAwake === true;
+  const mode = settings.power.keepAwake;
+  const hint = !awake
+    ? "Not keeping the Mac awake"
+    : mode === "always"
+      ? "Keeping the Mac awake while Aftermath is open"
+      : "Keeping the Mac awake while Claude works";
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          data-testid="keep-awake-mark"
-          variant="ghost"
-          size="icon"
-          aria-label="Keeping the Mac awake"
-          onClick={openSettings}
-          className="size-8 shrink-0 text-text-muted"
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              data-testid="keep-awake-mark"
+              data-awake={awake}
+              variant="ghost"
+              size="icon"
+              aria-label={KEEP_AWAKE_LABEL}
+              className={cn("size-8 shrink-0", awake ? "text-text-muted" : "text-text-muted/40")}
+            >
+              <CoffeeIcon className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top">{hint}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent side="top" align="start" className="w-72">
+        <DropdownMenuLabel>{KEEP_AWAKE_LABEL}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={mode}
+          onValueChange={(v) => void call((c) => c.UpdateSettings({ power: { keepAwake: v as KeepAwakeMode } }))}
         >
-          <CoffeeIcon className="size-4" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="top">
-        {settings.power.keepAwake === "always" ? "Keeping the Mac awake while Aftermath is open" : "Keeping the Mac awake while Claude works"}
-      </TooltipContent>
-    </Tooltip>
+          {KEEP_AWAKE_MODES.map((m) => (
+            <DropdownMenuRadioItem key={m} value={m} data-testid={`keep-awake-menu-${m}`}>
+              {KEEP_AWAKE_MODE_LABEL[m]}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <div className="px-2 py-1.5 text-[11px] text-text-muted">{KEEP_AWAKE_LID_NOTE}</div>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

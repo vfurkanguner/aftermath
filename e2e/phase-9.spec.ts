@@ -1656,12 +1656,13 @@ test("keep-awake-modes", async () => {
   const mark = page.getByTestId("keep-awake-mark");
   await expect(settings.getByTestId("keep-awake-mode")).toHaveText("While Claude is working");
   await expect(now).toHaveText("Not keeping the Mac awake now");
-  await expect(mark).toHaveCount(0);
+  // The cup is always there: dim while the Mac may sleep, lit while it is kept awake.
+  await expect(mark).toHaveAttribute("data-awake", "false");
   // A turn runs: awake.
   const thread = await createThread(page, projectId, "Awake chat");
   const turnId = await sendRpc(page, thread.id, "hang");
   await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
-  await expect(mark).toBeVisible();
+  await expect(mark).toHaveAttribute("data-awake", "true");
   await shot(page, t, "working");
   // It stops: still awake for the grace (two minutes), so a queued turn does not find it asleep.
   await rawRpc(page, "InterruptTurn", { threadId: thread.id });
@@ -1672,13 +1673,18 @@ test("keep-awake-modes", async () => {
   await settings.getByTestId("keep-awake-mode").click();
   await page.getByTestId("keep-awake-off").click();
   await expect(now).toHaveText("Not keeping the Mac awake now", { timeout: UI_MS });
-  await expect(mark).toHaveCount(0);
-  await settings.getByTestId("keep-awake-mode").click();
-  await page.getByTestId("keep-awake-always").click();
-  await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
-  await expect(mark).toBeVisible();
+  await expect(mark).toHaveAttribute("data-awake", "false");
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  // The cup changes the setting itself, from its menu (owner request 2026-12-05): no Settings.
+  await mark.click();
+  await expect(page.getByTestId("keep-awake-menu-off")).toHaveAttribute("data-state", "checked");
+  await shot(page, t, "cup-menu");
+  await page.getByTestId("keep-awake-menu-always").click();
+  await expect(mark).toHaveAttribute("data-awake", "true", { timeout: UI_MS });
+  await expect(settings).toBeHidden();
   await shot(page, t, "always");
-  evidence(t, { whileWorking: true, grace: true, off: true, always: true });
+  evidence(t, { whileWorking: true, grace: true, off: true, always: true, cupMenuSetsIt: true });
 });
 
 test("notify-approval-by-toolcall", async () => {
