@@ -355,7 +355,7 @@ function BoardHeader({
   }, [meta.needsApproval, meta.firstNeedsApproval, onReveal]);
   return (
     <header className="shrink-0 px-4 pt-3 pb-2">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h2 data-testid="board-title" className="min-w-0 truncate text-[14px] font-medium text-text">
           {project?.name ?? "Board"}
         </h2>
@@ -374,7 +374,7 @@ function BoardHeader({
             {needsApprovalText(meta.needsApproval)}
           </button>
         ) : null}
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           <OrphanWorktrees projectId={projectId} />
           <AutoPullToggle projectId={projectId} />
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
