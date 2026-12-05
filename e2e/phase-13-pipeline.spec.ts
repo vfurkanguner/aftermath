@@ -1,3 +1,4 @@
+// Regression set for the C0 trust gates and the C1 dispatcher: this spec runs whole after either changes.
 // Kanban agent pipeline: per-column prompt presets appended to a run's system prompt.
 //
 // How this can fail (written before the code):

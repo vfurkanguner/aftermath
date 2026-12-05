@@ -550,6 +550,7 @@ test("keyboard-drag", async () => {
 });
 
 test("concurrency-queues-fourth", async () => {
+  // Also guards the C1 dispatcher: `maxRunning` queueing must hold with auto-pull wired in.
   test.setTimeout(LONG_TEST_MS);
   const { page, projectId } = await setup();
   const titles = ["hang a", "hang b", "hang c", "hang d", "hang e"];
