@@ -1,0 +1,102 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileToolReadDenied } from "@aftermath/agent-claude";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { physicalPath } from "../fs/physical-path.js";
+
+/**
+ * C0 §2 "Reads", the file tools: on a sandboxed thread, Read/Grep/Glob into a `denyRead` path
+ * (not re-allowed) are refused, as is a search whose root holds one. Real dirs under one temp root.
+ */
+
+let R = "";
+const p = (rel: string): string => join(R, rel);
+let policy = { denyRead: [] as string[], allowRead: [] as string[] };
+
+beforeAll(() => {
+  R = physicalPath(mkdtempSync(join(tmpdir(), "read-deny-")));
+  for (const dir of ["home/.ssh", "data/attachments", "data/accounts/a/config/projects", "repo/src"]) mkdirSync(p(dir), { recursive: true });
+  writeFileSync(p("home/.ssh/id_rsa"), "x");
+  symlinkSync(p("home/.ssh"), p("repo/ssh-link"));
+  policy = {
+    denyRead: [p("home/.ssh"), p("data")],
+    allowRead: [p("data/attachments"), p("data/accounts/a/config/projects")],
+  };
+});
+
+afterAll(() => {
+  if (R !== "") rmSync(R, { recursive: true, force: true });
+});
+
+const denied = (tool: string, input: unknown) => fileToolReadDenied(tool, input, p("repo"), policy);
+
+test("Read of a denied file, or a case variant of it, is refused", () => {
+  expect(denied("Read", { file_path: p("home/.ssh/id_rsa") })).toBe(true);
+  expect(denied("Read", { file_path: p("home/.SSH/id_rsa") })).toBe(true);
+  expect(denied("Read", { file_path: p("data/state.db") })).toBe(true);
+});
+
+test("Read through a symlink, or a relative path, into a denied dir is refused", () => {
+  expect(denied("Read", { file_path: p("repo/ssh-link/id_rsa") })).toBe(true);
+  expect(denied("Read", { file_path: "../home/.ssh/id_rsa" })).toBe(true);
+});
+
+test("allowRead re-opens its paths inside a denied dir", () => {
+  expect(denied("Read", { file_path: p("data/attachments/clip.mp4") })).toBe(false);
+  expect(denied("Grep", { pattern: "x", path: p("data/accounts/a/config/projects") })).toBe(false);
+});
+
+test("project files stay readable and searchable", () => {
+  expect(denied("Read", { file_path: p("repo/src/a.ts") })).toBe(false);
+  expect(denied("Grep", { pattern: "x" })).toBe(false);
+  expect(denied("Glob", { pattern: "**/*.ts", path: p("repo/src") })).toBe(false);
+});
+
+test("Grep or Glob into, or rooted above, a denied path is refused", () => {
+  expect(denied("Grep", { pattern: "BEGIN", path: p("home/.ssh") })).toBe(true);
+  expect(denied("Glob", { pattern: "*", path: p("home/.ssh") })).toBe(true);
+  expect(denied("Grep", { pattern: "BEGIN", path: p("home") })).toBe(true);
+  expect(denied("Glob", { pattern: "**/*", path: R })).toBe(true);
+});
+
+test("second review item 1: a ~ path is the home dir, not a folder named ~ in the cwd", () => {
+  const saved = process.env.HOME;
+  process.env.HOME = p("home");
+  try {
+    expect(denied("Read", { file_path: "~/.ssh/id_rsa" })).toBe(true);
+    expect(denied("Grep", { pattern: "BEGIN", path: "~/.ssh" })).toBe(true);
+    // A search of the whole home walks into ~/.ssh.
+    expect(denied("Grep", { pattern: "BEGIN", path: "~" })).toBe(true);
+    expect(denied("Glob", { pattern: "*", path: "~" })).toBe(true);
+    // `~user` cannot be resolved here: refused.
+    expect(denied("Read", { file_path: "~root/.ssh/id_rsa" })).toBe(true);
+    // A home file outside every denied path stays readable.
+    expect(denied("Read", { file_path: "~/notes.txt" })).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.HOME;
+    else process.env.HOME = saved;
+  }
+});
+
+test("second review item 2: Glob checks an absolute or escaping pattern, not only path", () => {
+  expect(denied("Glob", { pattern: `${p("home/.ssh")}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: p("home/.ssh/id_rsa") })).toBe(true);
+  expect(denied("Glob", { pattern: `${p("data")}/**/*.db`, path: p("repo/src") })).toBe(true);
+  expect(denied("Glob", { pattern: "../home/.ssh/*" })).toBe(true);
+  // Rooted above a denied path: the whole temp root, or the file system root.
+  expect(denied("Glob", { pattern: `${R}/**/id_rsa` })).toBe(true);
+  expect(denied("Glob", { pattern: "/**/id_rsa" })).toBe(true);
+  // A pattern that stays in the project, or reaches a re-allowed dir, is fine.
+  expect(denied("Glob", { pattern: "src/**/*.ts" })).toBe(false);
+  expect(denied("Glob", { pattern: `${p("data/attachments")}/*.mp4` })).toBe(false);
+  // A Glob whose pattern is not a string is refused.
+  expect(denied("Glob", { pattern: 7 })).toBe(true);
+});
+
+test("fail closed on a Read with no usable path; other tools and an empty policy are untouched", () => {
+  expect(denied("Read", {})).toBe(true);
+  expect(denied("Read", { file_path: 42 })).toBe(true);
+  expect(denied("Bash", { command: `cat ${p("home/.ssh/id_rsa")}` })).toBe(false);
+  expect(fileToolReadDenied("Read", { file_path: p("home/.ssh/id_rsa") }, p("repo"), { denyRead: [], allowRead: [] })).toBe(false);
+});

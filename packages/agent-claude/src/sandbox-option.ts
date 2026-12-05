@@ -43,7 +43,9 @@ export const sandboxPathShapeIssue = (
  */
 export const policyIsSound = (policy: SandboxPolicy): boolean =>
   policy.allowWrite.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT) &&
-  policy.denyWrite.every((p) => sandboxPathShapeIssue(p) === null);
+  policy.denyWrite.every((p) => sandboxPathShapeIssue(p) === null) &&
+  policy.denyRead.every((p) => sandboxPathShapeIssue(p) === null) &&
+  policy.allowRead.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT);
 
 /**
  * The SDK option for a thread (spec §10.6 rulings 6 and 8). Unsandboxed passes `enabled: false`
@@ -58,6 +60,14 @@ export const sandboxOption = (policy: SandboxPolicy | null): SandboxSettings =>
         failIfUnavailable: true,
         allowUnsandboxedCommands: false,
         autoAllowBashIfSandboxed: false,
-        filesystem: { allowWrite: [...policy.allowWrite], denyWrite: [...policy.denyWrite] },
+        // C0 §2 "Reads": `denyRead` reaches the CLI's seatbelt, so a sandboxed Bash cannot read
+        // credential locations either (spike on card C0-8).
+        filesystem: {
+          allowWrite: [...policy.allowWrite],
+          denyWrite: [...policy.denyWrite],
+          denyRead: [...policy.denyRead],
+          // What the CLI and the agent's tools must still read inside a denied dir.
+          allowRead: [...policy.allowRead],
+        },
         network: { allowedDomains: [...SANDBOX_NETWORK.allowedDomains], allowLocalBinding: SANDBOX_NETWORK.allowLocalBinding },
       };

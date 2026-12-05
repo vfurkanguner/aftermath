@@ -3,6 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
 import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
+import { ATTACHMENTS_DIR } from "../config.js";
 import { childPathDirs } from "../login-path.js";
 
 /**
@@ -298,6 +299,58 @@ export const PROTECTED_HOME_DIRS = [
   ".npmrc",
   ".netrc",
 ] as const;
+/**
+ * C0 §2 "Reads": credential locations under a home (`$HOME` and the OS account's) that a
+ * sandboxed command may not read, beside every account config dir and the data dir. Passed to the
+ * SDK sandbox as `filesystem.denyRead` (spike on card C0-8: the CLI's seatbelt honours it for Bash).
+ */
+export const READ_DENIED_HOME_PATHS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".config/gh",
+  ".netrc",
+  ".npmrc",
+  ".docker/config.json",
+  "Library/Keychains",
+  CLAUDE_STATE_FILE,
+] as const;
+
+/**
+ * The folders of the turn's own account config dir (`CLAUDE_CONFIG_DIR`) a sandboxed Bash must
+ * still read. They sit inside a `denyRead` account config dir, so they are re-allowed
+ * (`allowRead`). None holds a credential (those are the config dir's own files, which stay denied):
+ * - `shell-snapshots`, `session-env`: the CLI runs them in every Bash command; unreadable, every
+ *   sandboxed Bash command would fail;
+ * - `skills`, `plugins`: the account's installed skills and plugins, whose scripts the agent runs.
+ * The account's `projects` folder is re-allowed only for this project (`projectFolderReads`).
+ */
+export const TURN_CONFIG_READ_DIRS = ["shell-snapshots", "session-env", "skills", "plugins"] as const;
+
+/** The CLI's per-project folder under `<config>/projects` (oversized tool output, transcripts). */
+const CLI_PROJECTS_DIR = "projects";
+/** The CLI cuts a project folder name longer than this and adds a hash suffix (0.3.332: `ele=200`). */
+const CLI_PROJECT_NAME_MAX = 200;
+/** The CLI's project folder name for a path (0.3.332 `w`/`eU`): every non-alphanumeric is `-`. */
+export const cliProjectFolderName = (path: string): string => path.replace(/[^a-zA-Z0-9]/g, "-");
+
+/**
+ * The turn account's `projects/<folder>` dirs of this project only, not its other projects'
+ * transcripts: the CLI saves a tool output too large to show under
+ * `projects/<folder>/<session>/tool-results` and tells the agent to read it from there. The folder
+ * is named after the cwd, or (the CLI may override it) the project root: every spelling of both is
+ * re-allowed. A name over `CLI_PROJECT_NAME_MAX` gets a hash suffix we do not reproduce, so then
+ * the whole `projects` dir is re-allowed instead (tool output must stay readable).
+ */
+const projectFolderReads = (configDir: string, paths: ReadonlyArray<string>): string[] => {
+  const names = dedupe(withRealpaths(paths).map(cliProjectFolderName));
+  // Both spellings of each, as every other entry: the seatbelt matches the real path, and a config
+  // dir under `/var/folders` is `/private/var/folders` to it.
+  if (names.some((name) => name.length > CLI_PROJECT_NAME_MAX)) return withRealpaths([join(configDir, CLI_PROJECTS_DIR)]);
+  return withRealpaths(names.map((name) => join(configDir, CLI_PROJECTS_DIR, name)));
+};
+
 /** R9-7: the system-wide persistence locations, likewise. */
 export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
 
@@ -397,6 +450,11 @@ export interface SandboxPolicyInput {
   /** R9-1: the Aftermath data dir, denied likewise. */
   readonly dataDir: string;
   /**
+   * The turn's own account config dir (its `CLAUDE_CONFIG_DIR`), or null for the default account
+   * (`~/.claude`, which `denyRead` does not hold): its `TURN_CONFIG_READ_DIRS` are re-allowed.
+   */
+  readonly turnConfigDir: string | null;
+  /**
    * Review P9-I2: the project roots whose `PROJECT_CLAUDE_DENIED` files are denied (the project
    * root and every worktree of the project); the cwd is always added.
    */
@@ -405,7 +463,7 @@ export interface SandboxPolicyInput {
 
 /** Which policy entry failed its turn-time check (R9-3), and why. */
 export interface SandboxPolicyIssue {
-  readonly list: "allowWrite" | "denyWrite";
+  readonly list: "allowWrite" | "denyWrite" | "denyRead" | "allowRead";
   readonly index: number;
   readonly issue: SandboxPathIssue;
 }
@@ -422,6 +480,12 @@ export type SandboxPolicyResult =
  *   data dir (R9-1: a writable config lets a command plant hooks or MCP servers that run
  *   unsandboxed next turn), then `PROJECT_CLAUDE_DENIED` under the cwd and every project root
  *   (review P9-I2), each with its realpath when that differs.
+ * - `denyRead` (C0 §2 "Reads"): `READ_DENIED_HOME_PATHS` under `home` and the OS account's home,
+ *   every account config dir and the data dir, each with its realpath when that differs.
+ * - `allowRead`: re-opened inside `denyRead`: the turn's own `TURN_CONFIG_READ_DIRS` (the CLI runs
+ *   them in every Bash command) and `<dataDir>/attachments` (a video attachment reaches the agent
+ *   only as a path there, for its tools), each with its realpath when that differs; then this
+ *   project's folders in the turn account's `projects` (`projectFolderReads`).
  *
  * Every entry is checked again here, every turn, uncached except the cwd (R9-3). A failure is
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
@@ -458,6 +522,23 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     PROJECT_CLAUDE_DENIED.map((rel) => join(root, rel)),
   );
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
+  const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
+  const denyRead = dedupe(
+    withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
+  );
+  const turnDir = input.turnConfigDir;
+  const allowRead = dedupe([
+    ...withRealpaths([
+      ...(turnDir === null ? [] : TURN_CONFIG_READ_DIRS.map((rel) => join(turnDir, rel))),
+      // The whole attachments dir, not this thread's files only (second pre-merge review item 3):
+      // files sit flat in it as `<fileName>` with the thread kept only in the DB, so this thread's
+      // set needs a query of every earlier turn's rows, and this turn's own files are bound to the
+      // thread (`bindForTurn`) after the policy is built. One read rule per file would also grow
+      // the seatbelt profile every turn. The dir holds only media the owner attached, no credentials.
+      join(input.dataDir, ATTACHMENTS_DIR),
+    ]),
+    ...(turnDir === null ? [] : projectFolderReads(turnDir, [input.cwd, ...input.projectRoots])),
+  ]);
 
   const tempSet = new Set<string>(tempRoots);
   const ownerEntries = new Set<string>(input.prefs.extraWritePaths);
@@ -509,5 +590,14 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     const shape = sandboxPathShapeIssue(path);
     if (shape !== null) return { ok: false, issue: { list: "denyWrite", index, issue: shape } };
   }
-  return { ok: true, policy: { allowWrite, denyWrite } };
+  for (const [list, paths] of [
+    ["denyRead", denyRead],
+    ["allowRead", allowRead],
+  ] as const) {
+    for (const [index, path] of paths.entries()) {
+      const shape = sandboxPathShapeIssue(path);
+      if (shape !== null) return { ok: false, issue: { list, index, issue: shape } };
+    }
+  }
+  return { ok: true, policy: { allowWrite, denyWrite, denyRead, allowRead } };
 };

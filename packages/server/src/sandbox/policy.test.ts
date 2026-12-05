@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, cliProjectFolderName, sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -51,6 +51,7 @@ const policyFor = (extraWritePaths: ReadonlyArray<string>) =>
     home,
     accountConfigDirs: [],
     dataDir: p("data"),
+    turnConfigDir: null,
     projectRoots: [p("repo")],
   });
 
@@ -62,6 +63,153 @@ test("turn time: an entry saved before the check that points into .claude is ref
   // The same entry is skipped for the Auto-mode approval gate's writable roots.
   expect(withoutProjectClaudeConfig(extra)).toEqual([p("repo/src")]);
   expect(withoutProjectClaudeConfig([p("repo/.mcp.json")])).toEqual([]);
+});
+
+test("C0 §2 Reads: denyRead holds every credential location, each account config dir and the data dir", () => {
+  const accountA = p("data/accounts/a/config");
+  const accountB = p("elsewhere/b-config");
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [accountA, accountB],
+    dataDir: p("data"),
+    turnConfigDir: null,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const expected = [
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".config/gh",
+    ".netrc",
+    ".npmrc",
+    ".docker/config.json",
+    "Library/Keychains",
+    ".claude.json",
+  ].map((rel) => join(home, rel));
+  expect(result.policy.denyRead).toEqual(expect.arrayContaining([...expected, accountA, accountB, p("data")]));
+  // Reads of the project itself stay open.
+  expect(result.policy.denyRead).not.toContain(p("repo"));
+  expect(result.policy.denyRead).not.toContain(p("repo/src"));
+  expect(new Set(result.policy.denyRead).size).toBe(result.policy.denyRead.length);
+  // No turn account dir (the default account): only the attachments dir is re-allowed.
+  expect(result.policy.allowRead).toEqual([p("data/attachments")]);
+});
+
+test("allowRead re-opens the turn account's shell snapshot and session env, and the attachments dir", () => {
+  const own = p("data/accounts/a/config");
+  const other = p("data/accounts/b/config");
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [own, other],
+    dataDir: p("data"),
+    turnConfigDir: own,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.policy.allowRead).toEqual([
+    join(own, "shell-snapshots"),
+    join(own, "session-env"),
+    join(own, "skills"),
+    join(own, "plugins"),
+    p("data/attachments"),
+    // Oversized tool output: only this project's folders (cwd and project root), as the CLI names them.
+    join(own, "projects", cliProjectFolderName(p("repo/src"))),
+    join(own, "projects", cliProjectFolderName(p("repo"))),
+  ]);
+  // Not the account's whole `projects` dir (other projects' transcripts).
+  expect(result.policy.allowRead).not.toContain(join(own, "projects"));
+  // The account's own config files (credentials, settings) are not re-opened.
+  for (const file of [".credentials.json", ".claude.json", "settings.json"]) {
+    expect(result.policy.allowRead.some((path) => join(own, file).startsWith(path))).toBe(false);
+  }
+  // The dirs themselves stay denied, and nothing of another account is re-opened.
+  expect(result.policy.denyRead).toEqual(expect.arrayContaining([own, other, p("data")]));
+  expect(result.policy.allowRead.some((path) => path.startsWith(other))).toBe(false);
+});
+
+test("this project's folder is re-allowed by its real path when the config dir is reached through a symlink", () => {
+  // e2e failure: an account config dir under `/var/folders` is `/private/var/folders` to the
+  // seatbelt, so the project folder entry needs the realpath spelling too.
+  const real = p("data/accounts/linked/config");
+  mkdirSync(real, { recursive: true });
+  const link = p("cfg-link");
+  symlinkSync(real, link);
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [link],
+    dataDir: p("data"),
+    turnConfigDir: link,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const name = cliProjectFolderName(p("repo/src"));
+  expect(result.policy.allowRead).toEqual(
+    expect.arrayContaining([join(link, "projects", name), join(real, "projects", name), join(real, "skills")]),
+  );
+});
+
+test("the CLI's project folder name: every non-alphanumeric becomes -", () => {
+  expect(cliProjectFolderName("/Volumes/Dev/my repo/.aftermath/worktrees/c0-8")).toBe(
+    "-Volumes-Dev-my-repo--aftermath-worktrees-c0-8",
+  );
+});
+
+test("a project folder name the CLI would hash (over 200 chars) re-allows the whole projects dir", () => {
+  const own = p("data/accounts/a/config");
+  const deep = p(`repo/${"d".repeat(220)}`);
+  mkdirSync(deep, { recursive: true });
+  const result = sandboxPolicyFor({
+    cwd: deep,
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [own],
+    dataDir: p("data"),
+    turnConfigDir: own,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.policy.allowRead).toContain(join(own, "projects"));
+});
+
+test("denyRead holds the credential locations of the OS account's home too, when HOME differs", () => {
+  // `home` is a scratch dir under the temp root; the OS account's real home is another.
+  const accountHome = userInfo().homedir;
+  expect(accountHome).not.toBe(home);
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [],
+    dataDir: p("data"),
+    turnConfigDir: null,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  for (const h of [home, accountHome]) {
+    expect(result.policy.denyRead).toEqual(expect.arrayContaining(READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))));
+  }
 });
 
 test("a folder merely named like .claude is ok", () => {

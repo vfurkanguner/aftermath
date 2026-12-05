@@ -327,12 +327,20 @@ const OTHER_BROWSER_RULE =
  * later rule wins in SBPL, so the denials come last), and none of `ESCAPE_RULES`' ways out. The
  * same write policy the thread's agent runs under; ports, the network and WebKit's launch stay
  * open (Fix round 1's experiments).
+ *
+ * C0 §2 "Reads": no reads inside the policy's `denyRead` (credential locations, account config
+ * dirs, the data dir) except inside its `allowRead`, which comes after so it wins, as the agent's
+ * own Bash sandbox does: a test the agent wrote cannot read `~/.ssh` in the Test column either.
  */
 export const seatbeltProfile = (policy: SandboxPolicy): string => {
   const subpaths = (paths: ReadonlyArray<string>) => paths.map((p) => `(subpath ${sbplString(p)})`).join(" ");
   return [
     "(version 1)",
     "(allow default)",
+    ...(policy.denyRead.length === 0 ? [] : [`(deny file-read* ${subpaths(policy.denyRead)})`]),
+    ...(policy.denyRead.length === 0 || policy.allowRead.length === 0
+      ? []
+      : [`(allow file-read* ${subpaths(policy.allowRead)})`]),
     "(deny file-write*)",
     `(allow file-write* ${subpaths(policy.allowWrite)} ${DEVICE_WRITES})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
