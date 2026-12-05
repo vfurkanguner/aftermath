@@ -913,3 +913,110 @@ test("pipeline-restart-interrupts", async () => {
   await expect(drawer.getByTestId("drawer-retry-review")).toBeVisible({ timeout: UI_MS });
   evidence("pipeline-restart-interrupts", { cardId: c.id, runs: await runsOf(e, c.id), badge: "interrupted" });
 });
+
+// C0-7 follow-up: the project's `agentEnvAllow` list, set in Board › Agents instead of the DB.
+// How it can fail:
+// - the field never loads or never saves (the route is missing or unwired);
+// - an invalid name (a wildcard such as `XDG_*`) or a 65th name is stored, or a refusal still
+//   overwrites the stored list;
+// - the value is stored raw instead of canonical (duplicates, mixed separators), so what the owner
+//   sees differs from what a turn gets;
+// - an emptied field leaves the row behind;
+// - the help text does not name the env vars the allowlist drops.
+const agentEnvAllowRow = (dataDir: string, projectId: string): string | null => {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(`agentEnvAllow.${projectId}`) as { value: string } | undefined;
+    return row?.value ?? null;
+  } finally {
+    db.close();
+  }
+};
+const AGENT_ENV_ALLOW_MAX = 64;
+const AGENT_ENV_SUGGESTED = ["SHELL", "TERM", "XDG_*", "DEVELOPER_DIR", "SDKROOT", "VOLTA_HOME", "NVM_DIR", "PNPM_HOME", "MISE_*", "COREPACK_HOME"];
+
+test("agent-env-allow-setting", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const dialog = e.page.getByTestId("board-agent-settings");
+  const field = dialog.getByTestId("agent-settings-env");
+  const save = dialog.getByTestId("agent-settings-env-save");
+  const note = dialog.getByTestId("agent-settings-env-note");
+  const open = async () => {
+    await e.page.getByTestId("board-agent-settings-open").click();
+    await expect(dialog).toBeVisible({ timeout: UI_MS });
+    await expect(field).toBeEnabled({ timeout: UI_MS });
+  };
+
+  // Nothing stored: an empty field, Save off until it changes; the help names what tools may need.
+  await open();
+  await expect(field).toHaveValue("");
+  await expect(save).toBeDisabled();
+  await expect(dialog).toContainText("Extra environment for sandboxed agents (this project)");
+  for (const name of AGENT_ENV_SUGGESTED) await expect(dialog).toContainText(name);
+  await expect(dialog).toContainText("no wildcards");
+
+  // A wildcard is not an env name: refused in the dialog, nothing stored.
+  await field.fill("SHELL, XDG_*");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(note).toHaveAttribute("role", "alert");
+  await expect(note).toContainText('"XDG_*" is not an environment variable name');
+  expect(agentEnvAllowRow(e.dataDir, e.projectId)).toBeNull();
+
+  // Mixed separators and a duplicate: stored and shown in canonical form.
+  await field.fill(" SHELL TERM,SHELL ,NVM_DIR ");
+  await expect(note).toHaveCount(0);
+  await save.click();
+  await expect(note).toHaveText("Saved.", { timeout: UI_MS });
+  await expect(note).toHaveAttribute("role", "status");
+  await expect(field).toHaveValue("SHELL, TERM, NVM_DIR");
+  await expect(save).toBeDisabled();
+  expect(agentEnvAllowRow(e.dataDir, e.projectId)).toBe("SHELL, TERM, NVM_DIR");
+  await screenshot(e.page, "agent-env-allow-setting", "saved");
+
+  // Reopened: the stored list loads again.
+  await e.page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  await open();
+  await expect(field).toHaveValue("SHELL, TERM, NVM_DIR");
+
+  // The route refuses an invalid name and a 65th name the same way, writing nothing.
+  const read = await rpcDetailed(e.page, "GetAgentEnvAllow", { projectId: e.projectId });
+  expect(read.ok ? read.value : null).toEqual({ names: ["SHELL", "TERM", "NVM_DIR"] });
+  const invalid = await rpcDetailed(e.page, "SetAgentEnvAllow", { projectId: e.projectId, value: "TERM 9LIVES" });
+  expect(invalid.ok ? null : invalid.tag).toBe("CardInvalid");
+  expect(invalid.ok ? null : invalid.error?.reason).toBe("agent-env-allow");
+  const many = Array.from({ length: AGENT_ENV_ALLOW_MAX + 1 }, (_, i) => `E2E_N${i}`).join(",");
+  const tooMany = await rpcDetailed(e.page, "SetAgentEnvAllow", { projectId: e.projectId, value: many });
+  expect(tooMany.ok ? null : tooMany.tag).toBe("CardInvalid");
+  expect(tooMany.ok ? null : tooMany.error?.reason).toBe("agent-env-allow");
+  expect(agentEnvAllowRow(e.dataDir, e.projectId)).toBe("SHELL, TERM, NVM_DIR");
+  // Exactly the cap is fine (duplicates do not count).
+  const atCap = Array.from({ length: AGENT_ENV_ALLOW_MAX }, (_, i) => `E2E_N${i}`);
+  const capped = await rpcDetailed(e.page, "SetAgentEnvAllow", { projectId: e.projectId, value: [...atCap, "E2E_N0"].join(" ") });
+  expect(capped.ok ? (capped.value as { names: string[] }).names : null).toEqual(atCap);
+  const unknown = await rpcDetailed(e.page, "GetAgentEnvAllow", { projectId: "no-such-project" });
+  expect(unknown.ok).toBe(false);
+
+  // Emptied in the dialog: the row is deleted (none again).
+  await e.page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  await open();
+  await expect(field).toHaveValue(atCap.join(", "));
+  await field.fill("");
+  await save.click();
+  await expect(note).toHaveText("Saved.", { timeout: UI_MS });
+  await expect(field).toHaveValue("");
+  expect(agentEnvAllowRow(e.dataDir, e.projectId)).toBeNull();
+
+  evidence("agent-env-allow-setting", {
+    invalidRefusedInDialog: true,
+    canonical: "SHELL, TERM, NVM_DIR",
+    routeInvalid: invalid.ok ? "ok" : invalid.tag,
+    routeTooMany: tooMany.ok ? "ok" : tooMany.tag,
+    atCap: AGENT_ENV_ALLOW_MAX,
+    clearedRowDeleted: true,
+  });
+});
