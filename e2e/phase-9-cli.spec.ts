@@ -1060,6 +1060,107 @@ test("cli-login-required-no-fallback", async () => {
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), reason: end.body.reason, requestsBeforeFailure: seen, requestsAfterFailure: afterEnd, quietMs: AFTER_FAILURE_QUIET_MS, claudeChildrenLeft: claudeLeft, transcriptsOnA: 0 });
 });
 
+/** C1 §8: the background command the card's agent leaves running; its argv is unique to this test. */
+const TREE_MARKER = /^(\S*\/)?sleep 613\.37$/;
+/** How long the background command gets to show up below the card's `claude` (the premise). */
+const TREE_PREMISE_MS = 15_000;
+/** The sweep's SIGTERM, then its SIGKILL after the 2 s grace: everything gone well within this. */
+const TREE_GONE_MS = 10_000;
+
+const pidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("cli-card-failed-turn-ends-process-tree", async () => {
+  // C1 §8: a card turn that fails takes its agent's whole process tree with it. The card's agent
+  // starts a background Bash (`sleep`, below the `claude` child's shell); the next API request is
+  // a 401, so the turn ends on `account-login-required`. Before C1 only the `claude` child was
+  // signalled, and anything it had spawned could outlive the run; now the thread's tree is walked
+  // while the child still runs and every process in it goes.
+  test.setTimeout(TEST_MS);
+  const t = "cli-card-failed-turn-ends-process-tree";
+  const e = await setupCli();
+  const server = await appServerPid(e.page);
+  const markers = () => descendantsOf(server, psAll()).filter((r) => TREE_MARKER.test(r.command));
+  /** Whether a `claude` process stands between `pid` and the server. */
+  const belowClaude = (pid: number): boolean => {
+    const rows = new Map(psAll().map((r) => [r.pid, r]));
+    for (let row = rows.get(rows.get(pid)?.ppid ?? -1); row !== undefined && row.pid !== server; row = rows.get(row.ppid)) {
+      if (isClaude(row.command)) return true;
+    }
+    return false;
+  };
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  let started = false;
+  let failing = false;
+  let aliveBeforeFailure: number[] = [];
+  let underClaude = false;
+  /** Holds the request until the background job shows up (or the premise time runs out), then arms the 401. */
+  const failAfterPremise = async (): Promise<{ kind: "bash"; command: string }> => {
+    const deadline = Date.now() + TREE_PREMISE_MS;
+    while (Date.now() < deadline) {
+      const rows = markers();
+      if (rows.length > 0) {
+        aliveBeforeFailure = rows.map((r) => r.pid);
+        underClaude = rows.every((r) => belowClaude(r.pid));
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // Every request from here on is a 401: the CLI's next call fails the turn on the login.
+    e.stand.failAll(401);
+    return { kind: "bash", command: "true" };
+  };
+  e.stand.respond((facts) => {
+    if (!facts.toolNames.includes("Bash")) return undefined;
+    if (!started && facts.toolResults === 0) {
+      started = true;
+      return { kind: "tool", name: "Bash", input: { command: "sleep 613.37; true", description: "Start a long background job", run_in_background: true } };
+    }
+    if (started && !failing && facts.toolResults > 0) {
+      failing = true;
+      return failAfterPremise();
+    }
+    return undefined;
+  });
+  const c = await rpcCard(e.page, e.projectId, "process tree probe", { accountId: a.id });
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const d = await waitCard(e.page, c.id, (x) => x.card.threadId !== null);
+  const end = await waitTurnEnd(e.dataDir, d.card.threadId!, undefined, CLI_TURN_MS);
+  let goneMs: number | null = null;
+  const failedAt = Date.now();
+  try {
+    expect(end.type).toBe("turn-failed");
+    expect(end.body.reason).toBe("account-login-required");
+    expect(aliveBeforeFailure.length, "premise: the background job never ran below the card's agent").toBeGreaterThan(0);
+    expect(underClaude, "premise: the background job is a descendant of the card's claude").toBe(true);
+    await expect
+      .poll(() => aliveBeforeFailure.filter(pidAlive).length, { timeout: TREE_GONE_MS, intervals: [100] })
+      .toBe(0);
+    goneMs = Date.now() - failedAt;
+    expect(markers(), "a process of the failed card turn's tree outlived it").toEqual([]);
+    await expect
+      .poll(() => descendantsOf(server, psAll()).filter((r) => isClaude(r.command)).length, { timeout: TREE_GONE_MS, message: "the card's claude outlived the failure" })
+      .toBe(0);
+  } finally {
+    e.stand.disarm();
+    for (const pid of aliveBeforeFailure) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // gone, as it should be
+      }
+    }
+  }
+  await shot(e.page, t, "tree-gone");
+  evidence(t, { reason: end.body.reason, backgroundJobsBefore: aliveBeforeFailure.length, belowClaude: underClaude, goneWithinMs: goneMs, left: 0 });
+});
+
 test("cli-default-account-refused", async () => {
   test.setTimeout(TEST_MS);
   const t = "cli-default-account-refused";
