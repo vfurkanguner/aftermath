@@ -84,6 +84,7 @@ import {
   coalesceAgentGroups,
   makeToolCallLedger,
   makeWriteBarrier,
+  storesAfter,
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
@@ -1197,14 +1198,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(turn.unprompted ? { unprompted: true } : {}),
               // A board run's turn takes its background subagents' results itself.
               ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
+              // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
+              ...(cardTurn ? { cardTurn: true } : {}),
             };
 
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
                 // Type narrowing only: rate-limit and subagent signals never reach a group (filtered above).
                 if (event.type === "rate-limit" || event.type === "subagent") return Effect.void;
-                // After Stop's group or a terminal event, nothing more from the adapter counts.
-                if (stopped || captured !== undefined) return Effect.void;
+                // After a terminal event nothing more from the adapter counts; after Stop's group,
+                // only the usage the interrupt's own result reports (C1 §8).
+                if (!storesAfter(event, { stopped, terminal: captured !== undefined })) return Effect.void;
                 if (isAgentTerminal(event)) {
                   captured = event;
                   return Effect.void;

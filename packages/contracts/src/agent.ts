@@ -198,6 +198,12 @@ export interface TurnContext {
    * as an unprompted turn.
    */
   readonly holdForBackground?: boolean;
+  /**
+   * C1 §8: a card's thread (its implementation, review or test turns). When such a turn fails or
+   * is cut from outside, the adapter ends the agent's whole process tree (its Bash children and
+   * background tasks), not only its own child. Absent: an owner chat.
+   */
+  readonly cardTurn?: boolean;
 }
 
 /** What an adapter reports between turns (`AgentAdapter.onBackground`). */

@@ -161,11 +161,18 @@ const descendantsOf = (table: ReadonlyMap<number, ProcRow>, roots: ReadonlyArray
  * shows it with the start time the first walk saw; children it spawned during the grace are found
  * by walking that fresh table down from the verified processes.
  */
-export const sweepThread = async (threadId: string, graceMs: number = AGENT_KILL_GRACE_MS): Promise<number> => {
+export const sweepThread = async (
+  threadId: string,
+  graceMs: number = AGENT_KILL_GRACE_MS,
+  onSignalled?: () => void,
+): Promise<number> => {
   // The roots are the snapshot taken here: a turn recorded for this thread after the sweep began
   // (the owner wrote in the chat during the grace) is never ours to touch.
   const roots = agentPidsOf(threadId).slice();
-  if (roots.length === 0) return 0;
+  if (roots.length === 0) {
+    onSignalled?.();
+    return 0;
+  }
   const rootsStillLive = (): number[] => {
     const now = new Set(agentPidsOf(threadId));
     return roots.filter((pid) => now.has(pid));
@@ -181,6 +188,7 @@ export const sweepThread = async (threadId: string, graceMs: number = AGENT_KILL
     sendSignal(pid, SIGTERM);
     signalled.add(pid);
   }
+  onSignalled?.();
 
   let pending = [...signalled];
   const deadline = Date.now() + graceMs;
@@ -206,6 +214,21 @@ export const sweepThread = async (threadId: string, graceMs: number = AGENT_KILL
   log(`thread sweep ${threadId}: signalled ${signalled.size} process(es), ${killed} after the grace`);
   return signalled.size;
 };
+
+/**
+ * C1 §8: the Claude adapter's `endProcessTree`, for a card turn that failed or was cut. Starts a
+ * `sweepThread` and resolves once its SIGTERM wave went out (the tree was walked while the
+ * `claude` child still ran); the SIGKILL for what is left after the grace runs on its own. Never
+ * rejects: a failed sweep is logged.
+ */
+export const endThreadTree = (threadId: string, graceMs: number = AGENT_KILL_GRACE_MS): Promise<void> =>
+  new Promise((resolve) => {
+    sweepThread(threadId, graceMs, resolve).catch((cause: unknown) => {
+      const name = cause instanceof Error ? cause.name : typeof cause;
+      log(`thread sweep ${threadId}: failed (${name})`);
+      resolve();
+    });
+  });
 
 /** How long a swept orphaned `claude` gets between SIGTERM and SIGKILL. */
 const SWEEP_TERM_GRACE_MS = 1_000;

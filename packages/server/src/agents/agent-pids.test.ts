@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { afterEach, expect, test } from "vite-plus/test";
 import { processTable } from "../kanban/suite-pids.js";
-import { agentChildHooks, agentPidsOf, sweepThread } from "./agent-pids.js";
+import { agentChildHooks, agentPidsOf, endThreadTree, sweepThread } from "./agent-pids.js";
 
 /** Card sub-chats (Task 3): agent pids per thread and the thread sweep. Real child processes. */
 
@@ -65,6 +65,23 @@ test("sweep-kills-claude-and-descendants", async () => {
   expect(signalled).toBeGreaterThanOrEqual(2);
   expect(isAlive(child.pid)).toBe(false);
   expect(isAlive(grandchild)).toBe(false);
+});
+
+test("end-thread-tree-resolves-once-the-tree-is-signalled-and-the-grandchild-goes", async () => {
+  // C1 §8: a failed card turn. The tree is walked while the `claude` stand-in still runs; once
+  // `endThreadTree` resolves the adapter closes the session, and nothing below it survives.
+  const child = spawnRecorded("t-end");
+  const grandchild = await grandchildOf(child.pid);
+  extraPids.push(grandchild);
+
+  await endThreadTree("t-end", 300);
+  // Resolved after the SIGTERM wave, before the grace: the walk did not wait for it.
+  for (let attempt = 0; attempt < 20 && (isAlive(child.pid) || isAlive(grandchild)); attempt += 1) await sleep(25);
+
+  expect(isAlive(child.pid)).toBe(false);
+  expect(isAlive(grandchild)).toBe(false);
+  // A thread with no live child: resolves at once, nothing signalled.
+  await endThreadTree("t-none", 300);
 });
 
 test("sweep-leaves-other-threads", async () => {

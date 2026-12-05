@@ -18,7 +18,7 @@ import type {
 } from "@aftermath/contracts";
 import { Context, Effect, Layer } from "effect";
 import { ownMcpNames, resolveSharedMcp } from "../accounts/mcp-share.js";
-import { agentChildHooks } from "./agent-pids.js";
+import { agentChildHooks, endThreadTree } from "./agent-pids.js";
 
 /** At most this many turns' credential sources wait to be taken (oldest dropped first). */
 const CREDENTIAL_SOURCES_MAX = 256;
@@ -103,10 +103,10 @@ export const agentRegistryLayer = (
       }
       const claude =
         testApi !== undefined
-          ? makeClaudeAdapter({ ...agentChildHooks, testApi, onCredentialSource, sharedMcpServers })
+          ? makeClaudeAdapter({ ...agentChildHooks, endProcessTree: endThreadTree, testApi, onCredentialSource, sharedMcpServers })
           : scriptedAgentDir === undefined
             ? // Every `claude` child goes into `<dataDir>/agent-pids` (opened and swept at boot).
-              makeClaudeAdapter({ ...agentChildHooks, onCredentialSource, sharedMcpServers })
+              makeClaudeAdapter({ ...agentChildHooks, endProcessTree: endThreadTree, onCredentialSource, sharedMcpServers })
             : // E2E only: SDK-frame fixtures replay raw SDK messages through the Claude mapping;
               // `echoOptions` runs the adapter's real option code with a capturing `query()`.
               makeScriptedAdapter(scriptedAgentDir, {
