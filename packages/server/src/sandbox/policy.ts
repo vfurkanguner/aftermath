@@ -51,6 +51,13 @@ const SEP = "/";
  */
 export const PROJECT_CLAUDE_DENIED = [".claude", ".mcp.json"] as const;
 
+/**
+ * C0 §1: the other rule files a sandboxed command may not write, at the top of the cwd and of every
+ * project root (`denyWrite`). Deeper ones (`sub/AGENTS.md`) are left to the approval gate and the
+ * diff gates (`isRuleFile`): the sandbox takes fixed paths, not patterns.
+ */
+const TOP_LEVEL_RULE_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows"] as const;
+
 /** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
 const TOP_LEVEL_DEPTH = 1;
 
@@ -498,8 +505,8 @@ export type SandboxPolicyResult =
  *   under `home`, then the owner's extra paths; de-duplicated, order kept.
  * - `denyWrite`: `excluded`, then `~/.claude`, `~/.claude.json`, every account config dir and the
  *   data dir (R9-1: a writable config lets a command plant hooks or MCP servers that run
- *   unsandboxed next turn), then `PROJECT_CLAUDE_DENIED` under the cwd and every project root
- *   (review P9-I2), each with its realpath when that differs.
+ *   unsandboxed next turn), then `PROJECT_CLAUDE_DENIED` and `TOP_LEVEL_RULE_FILES` (C0 §1) under
+ *   the cwd and every project root (review P9-I2), each with its realpath when that differs.
  * - `denyRead` (C0 §2 "Reads"): `READ_DENIED_HOME_PATHS` under `home` and the OS account's home,
  *   every account config dir and the data dir, each with its realpath when that differs.
  * - `allowRead`: re-opened inside `denyRead`: the turn's own `TURN_CONFIG_READ_DIRS` (the CLI runs
@@ -539,7 +546,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     ...input.prefs.extraWritePaths,
   ]);
   const projectClaude = dedupe([input.cwd, ...input.projectRoots]).flatMap((root) =>
-    PROJECT_CLAUDE_DENIED.map((rel) => join(root, rel)),
+    [...PROJECT_CLAUDE_DENIED, ...TOP_LEVEL_RULE_FILES].map((rel) => join(root, rel)),
   );
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];

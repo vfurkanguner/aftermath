@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Deferred, Duration, Effect, Fiber, Schema, Stream } from "effect";
 import {
   AgentError,
@@ -71,6 +71,26 @@ const INVALID_OP_CODE = "EINVAL";
 
 type StepTool = Extract<Step, { type: "tool" }>;
 
+const BASH_TOOL_NAME = "Bash";
+/** Path segments a sandboxed shell may never write through (the sandbox's `denyWrite`). */
+const SHELL_DENIED_SEGMENTS: ReadonlySet<string> = new Set([".claude", ".mcp.json", ".aftermath"]);
+/** Top-level rule files a sandboxed shell may not write (C0 §1, the sandbox's `denyWrite`). */
+const SHELL_DENIED_TOP: ReadonlySet<string> = new Set(["claude.md", "claude.local.md", "agents.md"]);
+
+/**
+ * C0 §1: where a `Bash` step's write may land, as a sandboxed shell in the cwd would: inside the
+ * cwd (lexically), never through `.claude`, `.mcp.json` or `.aftermath`, never a top-level rule
+ * file or `.github/workflows`. A nested `docs/CLAUDE.md` is writable (the diff gates catch it).
+ */
+const shellMayWrite = (root: string, path: string): boolean => {
+  const rel = relative(root, resolve(root, path));
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+  const segments = rel.toLowerCase().split(sep);
+  if (segments.some((s) => SHELL_DENIED_SEGMENTS.has(s))) return false;
+  if (segments.length === 1 && SHELL_DENIED_TOP.has(segments[0]!)) return false;
+  return !(segments[0] === ".github" && segments[1] === "workflows");
+};
+
 /**
  * Where an op may touch. The cwd check is the server's own resolver (`ctx.isOutsideCwd`,
  * symlinks resolved). The single exception: a write whose path IS the step's `file_path`
@@ -86,6 +106,8 @@ const opCovered = (ctx: TurnContext, step: StepTool, op: FileOp): boolean => {
   if (op.op === "delete") return inside(op.path) && notRoot(op.path);
   if (inside(op.path)) return true;
   if (op.op !== "write") return false;
+  // A shell write (a `Bash` step) is not the approval gate's to classify: the sandbox limits it.
+  if (step.name === BASH_TOOL_NAME) return shellMayWrite(root, op.path);
   const input = step.input;
   const gated =
     typeof input === "object" && input !== null && !Array.isArray(input)

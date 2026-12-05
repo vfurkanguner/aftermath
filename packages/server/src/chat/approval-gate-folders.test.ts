@@ -32,7 +32,7 @@ afterAll(() => {
   if (R !== "") rmSync(R, { recursive: true, force: true });
 });
 
-const OWNER: TurnGate = { sandboxed: false, forceAsk: false, writableRoots: [], projectRoot: "", forbiddenRoots: [] };
+const OWNER: TurnGate = { sandboxed: false, forceAsk: false, cardTurn: false, writableRoots: [], projectRoot: "", forbiddenRoots: [] };
 const NON_OWNER: TurnGate = { ...OWNER, forceAsk: true, sandboxed: true, accountId: "acct-1" };
 
 interface Harness {
