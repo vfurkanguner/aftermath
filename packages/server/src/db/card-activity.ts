@@ -38,6 +38,16 @@ export const REVIEW_STARTED_LINE = "Review started";
 export const reviewSubmittedLine = (verdict: "approve" | "changes"): string =>
   verdict === "approve" ? "Review approved" : "Review asked for changes";
 
+/** Longest plan an activity line keeps, in characters (the rest is cut with "…"). */
+const PLAN_LINE_MAX = 500;
+/** C1 §6: a card turn's plan (`ExitPlanMode`) approved with nobody asked, whitespace folded. */
+export const planAutoApprovedLine = (plan: string): string => {
+  const flat = plan.replace(/\s+/g, " ").trim();
+  if (flat === "") return "Plan approved automatically";
+  const cut = flat.length > PLAN_LINE_MAX ? `${flat.slice(0, PLAN_LINE_MAX - 1)}…` : flat;
+  return `Plan approved automatically: ${cut}`;
+};
+
 /** A row as read: `actor` is the stored JSON, or null. */
 const ActivityRow = Schema.Struct({
   at: Schema.String,

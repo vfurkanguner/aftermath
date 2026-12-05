@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEVICE_INSTALL_TOOL, type PermissionMode } from "@aftermath/contracts";
+import { DEVICE_INSTALL_TOOL, PLAN_TOOL, type PermissionMode, QUESTION_TOOL } from "@aftermath/contracts";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { planAutoApprovedLine } from "../db/card-activity.js";
 import { physicalPath } from "../fs/physical-path.js";
-import { type Decision, type DecideInput, decide } from "./approval-gate.js";
+import { CARD_QUESTION_DENY_MESSAGE, type Decision, type DecideInput, decide } from "./approval-gate.js";
 
 /**
  * Auto-mode approvals (Task 3): `decide()` over every path class, tool kind, mode and sandbox
@@ -565,5 +566,77 @@ describe("decide: rule files (C0 §1)", () => {
 
   test("reads of rule files are not refused", () => {
     expect(decide(gateInput(wt(), join(wt(), "CLAUDE.md"), true, "Read"))).toEqual({ kind: "allow" });
+  });
+});
+
+describe("decide: no asks in card turns (C1 §6)", () => {
+  const wt = () => p("proj/.aftermath/worktrees/a");
+  const input = (toolName: string, toolInput: unknown, o: { cardTurn: boolean; mode?: PermissionMode; forceAsk?: boolean }): DecideInput => ({
+    mode: o.mode ?? "auto",
+    toolName,
+    input: toolInput,
+    cwd: wt(),
+    excluded: [],
+    deniedDirs: [p("proj/.aftermath")],
+    alwaysAllowed: [],
+    sandboxed: true,
+    forceAsk: o.forceAsk ?? false,
+    cardTurn: o.cardTurn,
+    configRoots: [wt(), p("proj")],
+    projectRoot: p("proj"),
+  });
+  const question = { questions: [{ question: "Which?", options: [] }] };
+  const ownerAsk: Decision = { kind: "ask", reason: "ask-mode", allowAlways: false };
+
+  test("a card turn's question is denied with the spec's message, in every mode and for a non-owner card", () => {
+    expect(CARD_QUESTION_DENY_MESSAGE).toBe(
+      "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.",
+    );
+    for (const mode of ["auto", "ask", "plan"] as const) {
+      for (const forceAsk of [false, true]) {
+        expect(decide(input(QUESTION_TOOL, question, { cardTurn: true, mode, forceAsk })), `${mode} ${forceAsk}`).toEqual({
+          kind: "deny",
+          message: CARD_QUESTION_DENY_MESSAGE,
+        });
+      }
+    }
+  });
+
+  test("a card turn's plan goes through in auto and ask mode, with the plan for the activity", () => {
+    for (const mode of ["auto", "ask"] as const) {
+      expect(decide(input(PLAN_TOOL, { plan: "  1. do it\n2. test it " }, { cardTurn: true, mode }))).toEqual({
+        kind: "allow",
+        plan: "1. do it\n2. test it",
+      });
+    }
+    expect(decide(input(PLAN_TOOL, {}, { cardTurn: true }))).toEqual({ kind: "allow", plan: "" });
+  });
+
+  test("a plan-mode card turn still stops at its plan", () => {
+    expect(decide(input(PLAN_TOOL, { plan: "x" }, { cardTurn: true, mode: "plan" }))).toEqual(ownerAsk);
+  });
+
+  test("owner chats are unchanged: questions and plans ask", () => {
+    for (const mode of ["auto", "ask", "plan"] as const) {
+      expect(decide(input(QUESTION_TOOL, question, { cardTurn: false, mode }))).toEqual(ownerAsk);
+      expect(decide(input(PLAN_TOOL, { plan: "x" }, { cardTurn: false, mode }))).toEqual(ownerAsk);
+    }
+  });
+
+  test("ask-mode and forceAsk card writes still ask", () => {
+    expect(decide(input("Bash", { command: "ls" }, { cardTurn: true, mode: "ask" }))).toEqual({
+      kind: "ask",
+      reason: "ask-mode",
+      allowAlways: true,
+    });
+    expect(decide(input("Write", { file_path: join(wt(), "x.ts") }, { cardTurn: true, forceAsk: true }))).toEqual(ownerAsk);
+  });
+
+  test("the activity line folds whitespace and cuts a long plan", () => {
+    expect(planAutoApprovedLine("")).toBe("Plan approved automatically");
+    expect(planAutoApprovedLine("1. a\n\n2. b")).toBe("Plan approved automatically: 1. a 2. b");
+    const line = planAutoApprovedLine("x".repeat(900));
+    expect(line.endsWith("…")).toBe(true);
+    expect(line.length).toBe("Plan approved automatically: ".length + 500);
   });
 });

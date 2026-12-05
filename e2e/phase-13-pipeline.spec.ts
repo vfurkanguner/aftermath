@@ -1487,3 +1487,35 @@ test("rule-file-write-asks-in-owner-chat", async () => {
   expect(existsSync(target)).toBe(false);
   evidence("rule-file-write-asks-in-owner-chat", { threadId: chat.id, reason: "outside-cwd", allowAlways: false, landed: false });
 });
+
+// ------------------------------------------------------------ C1 §6: no asks in card turns
+
+const CARD_QUESTION_DENY = "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.";
+
+// How it could fail: a card turn's AskUserQuestion opens a question card and the run waits forever
+// (needs-approval overnight); or the refusal is a bare "denied" the agent cannot act on; or its plan
+// (ExitPlanMode) waits for the owner too, and the auto-approved plan leaves no trace on the card.
+test("card-turn-question-denied-and-plan-auto-approved", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  const title = "pipe-noask card";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOfCard(e, c.id);
+  await waitTurnEnd(e.dataDir, threadId, undefined, PIPELINE_TURN_MS * 2);
+  const events = storedEvents(e.dataDir, threadId);
+  expect(events.filter((ev) => ev.type === "approval-request")).toHaveLength(0);
+  const results = events.filter((ev) => ev.type === "tool-result");
+  expect(results.map((ev) => ev.body.isError === true)).toEqual([true, false, false]);
+  expect(results[0]!.body.output).toBe(CARD_QUESTION_DENY);
+  expect(events.some((ev) => ev.type === "turn-completed")).toBe(true);
+  const tree = realpathSync((await pipelineDetail(e, c.id)).worktree!.path);
+  expect(existsSync(join(tree, "src/noask.ts"))).toBe(true);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: PIPELINE_TURN_MS, ...POLL }).toBe("review");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.activity.map((a) => a.text)).toContain("Plan approved automatically: 1. Pick date-fns 2. Write src/noask.ts");
+  await expect(card(e.page, title)).toBeVisible({ timeout: UI_MS });
+  await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "needs-approval");
+  await screenshot(e.page, "card-turn-question-denied-and-plan-auto-approved", "review");
+  evidence("card-turn-question-denied-and-plan-auto-approved", { cardId: c.id, asked: 0, questionDenied: true, planAutoApproved: true });
+});

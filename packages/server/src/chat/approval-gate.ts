@@ -21,6 +21,7 @@ import {
 import { Context, Deferred, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
+import * as CardActivity from "../db/card-activity.js";
 import * as Threads from "../db/threads.js";
 import { PROJECT_CLAUDE_DENIED, isRuleFile } from "../sandbox/policy.js";
 import { rememberableFolder } from "./allowed-folders.js";
@@ -37,7 +38,8 @@ export { READ_ONLY_TOOLS };
 const UNKNOWN_PATH = "(unknown path)";
 
 export type Decision =
-  | { readonly kind: "allow" }
+  /** `plan`: C1 §6, a card turn's plan (`ExitPlanMode`) approved with nobody asked ("" when it has none). */
+  | { readonly kind: "allow"; readonly plan?: string }
   /**
    * Round 5: refused outright, nobody asked (a non-owner's write to the project's Claude config).
    * C0 §1: `message` is what the agent reads instead of a bare refusal (a card turn's rule file).
@@ -124,6 +126,16 @@ export interface DecideInput {
 /** C0 §1: what a card turn reads when it tries to write a rule file. */
 export const ruleFileDenyMessage = (path: string): string =>
   `${path} is a rule file; rules change only in an owner chat.`;
+
+/** C1 §6: what a card turn reads when it asks a question (`AskUserQuestion`): nobody is there to answer. */
+export const CARD_QUESTION_DENY_MESSAGE =
+  "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.";
+
+/** The plan an `ExitPlanMode` call hands over (its `plan` field), or "". */
+export const planText = (input: unknown): string => {
+  const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).plan : undefined;
+  return typeof raw === "string" ? raw.trim() : "";
+};
 
 /** The running turn's own facts the gate decides by (fix round 3, R2-2): fixed at the turn's start. */
 export interface TurnGate {
@@ -609,6 +621,10 @@ export const decide = (d: DecideInput): Decision => {
   // C0 §1: before any mode, ask or always-list: rules change only in an owner chat.
   const ruleDeny = cardRuleFileDeny(d);
   if (ruleDeny !== undefined) return ruleDeny;
+  // C1 §6: a card turn never waits on a human. Its question is refused with what to do instead;
+  // its plan goes through, unless the turn runs in plan mode (the owner's explicit choice).
+  if (d.cardTurn === true && d.toolName === QUESTION_TOOL) return { kind: "deny", message: CARD_QUESTION_DENY_MESSAGE };
+  if (d.cardTurn === true && d.toolName === PLAN_TOOL && d.mode !== "plan") return { kind: "allow", plan: planText(d.input) };
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
   if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   // So is a plan Claude hands over: only the owner can say "go".
@@ -765,7 +781,16 @@ export const approvalGateLayer = Layer.effect(
               }
             : {}),
         });
-        if (decided.kind === "allow") return "allow" as ApproveOutcome;
+        if (decided.kind === "allow") {
+          // C1 §6: a card turn's plan went through with nobody asked: it goes on the card's activity.
+          if (decided.plan !== undefined) {
+            const card = yield* Threads.activeCardOf(threadId).pipe(Effect.provideContext(db));
+            if (Option.isSome(card)) {
+              yield* CardActivity.addAfter(card.value, CardActivity.planAutoApprovedLine(decided.plan)).pipe(Effect.provideContext(db));
+            }
+          }
+          return "allow" as ApproveOutcome;
+        }
         if (decided.kind === "deny") {
           return (decided.message === undefined ? "deny" : { denyMessage: decided.message }) as ApproveOutcome;
         }
