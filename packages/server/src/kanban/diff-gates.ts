@@ -1,6 +1,6 @@
 import type { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { changedFiles, scanAddedLines } from "../git/worktree.js";
+import { changedFiles, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
 
 /*
@@ -19,9 +19,17 @@ export interface SecretHit {
   readonly masked: string;
 }
 
+/** A rule file as the card left it: its path and content hash (null: deleted). */
+export interface RuleFileState {
+  readonly path: string;
+  readonly sha256: string | null;
+}
+
 export interface DiffGates {
   /** Rule files the card changed, sorted, each once. */
   readonly ruleFiles: ReadonlyArray<string>;
+  /** The same rule files with their content hashes, in the same order. */
+  readonly ruleFileStates: ReadonlyArray<RuleFileState>;
   /** Secrets in its added lines, in diff order; at most `SECRET_HITS_MAX`. */
   readonly secrets: ReadonlyArray<SecretHit>;
 }
@@ -71,7 +79,12 @@ export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string
 export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {
     const files = yield* changedFiles(worktreePath, baseSha);
-    const ruleFiles = [...new Set(files.map((f) => f.path).filter(isRuleFile))].sort();
+    const ruleFileStates = files
+      .filter((f) => isRuleFile(f.path))
+      .map((f) => ({ path: f.path, sha256: f.sha256 }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+      .filter((f, i, all) => i === 0 || all[i - 1]!.path !== f.path);
+    const ruleFiles = ruleFileStates.map((f) => f.path);
     const secrets: SecretHit[] = [];
     yield* scanAddedLines(worktreePath, baseSha, ({ file, line, text }) => {
       if (secrets.length >= SECRET_HITS_MAX) return;
@@ -80,5 +93,36 @@ export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Ef
         secrets.push({ file, line, kind: hit.kind, masked: hit.masked });
       }
     });
-    return { ruleFiles, secrets };
+    return { ruleFiles, ruleFileStates, secrets };
   });
+
+/** The gates could not be read (git failed): fail closed, nothing moves on. */
+export const DIFF_GATES_UNREAD_COPY = "The card's changes could not be checked for rule files and secrets.";
+
+/** The gates' refusal when the worktree holds an untracked nested git repository. */
+export const nestedRepoCopy = (paths: ReadonlyArray<string>): string =>
+  `The card's changes could not be checked for rule files and secrets: ${paths.join(", ")} is a nested git repository. Remove it, or list it in .gitignore.`;
+
+/** `checkDiffGates`, or why it could not be read (a nested repository named, else the generic copy). */
+export type GatesRead = DiffGates | { readonly unread: string };
+
+/** `checkDiffGates` that never fails: an unreadable change becomes its refusal text (fail closed). */
+export const readDiffGates = (worktreePath: string, baseSha: string): Effect.Effect<GatesRead> =>
+  untrackedNestedRepos(worktreePath).pipe(
+    Effect.flatMap(
+      (nested): Effect.Effect<GatesRead, WorktreeError> =>
+        nested.length > 0 ? Effect.succeed({ unread: nestedRepoCopy(nested) }) : checkDiffGates(worktreePath, baseSha),
+    ),
+    Effect.catch(() => Effect.succeed({ unread: DIFF_GATES_UNREAD_COPY })),
+  );
+
+/**
+ * C0 §3: the gates without the rule files the owner let through (`Cards.ruleFilesAccepted`): a
+ * rule file whose path and content hash the owner accepted no longer stops the card. Any other
+ * content (an edit since, a new rule file) still does.
+ */
+export const withoutAcceptedRuleFiles = (gates: DiffGates, accepted: ReadonlyArray<RuleFileState>): DiffGates => {
+  const ok = new Set(accepted.map((f) => `${f.path}\0${f.sha256 ?? "-"}`));
+  const ruleFileStates = gates.ruleFileStates.filter((f) => !ok.has(`${f.path}\0${f.sha256 ?? "-"}`));
+  return { ...gates, ruleFileStates, ruleFiles: ruleFileStates.map((f) => f.path) };
+};

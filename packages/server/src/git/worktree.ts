@@ -1835,6 +1835,18 @@ const scanText = (dir: string, rel: string): Effect.Effect<string | null, Worktr
     Effect.flatMap((r) => ("text" in r ? Effect.succeed(r.text) : fail("unsafe-input", `unscannable-file:${r.unreadable}`))),
   );
 
+/**
+ * C0 §3: the untracked nested git repositories in the worktree (`git ls-files --others` lists one
+ * as `dir/`), as `dir/`. Their content is another repository's, which no diff of the card covers:
+ * the gates name them rather than failing with no reason.
+ */
+export const untrackedNestedRepos = (worktreePath: string): Effect.Effect<ReadonlyArray<string>, WorktreeError> =>
+  Effect.gen(function* () {
+    const { dir, env } = yield* checkedWorktree(worktreePath);
+    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
+    return untracked.filter((p) => p.endsWith("/"));
+  });
+
 /** git's C-quoted path (`"a\tb"`, octal bytes) as the path; an unquoted one as is. */
 const unquoteGitPath = (raw: string): string => {
   if (!raw.startsWith('"') || !raw.endsWith('"') || raw.length < 2) return raw;
@@ -1908,7 +1920,8 @@ export const scanAddedLines = (
       if (raw.startsWith("diff --git ")) {
         file = null;
       } else if (raw.startsWith("+++ ")) {
-        const name = unquoteGitPath(raw.slice(4));
+        // git ends an unquoted name that holds a space with a TAB (diff.c `name_b_tab`).
+        const name = unquoteGitPath(raw.slice(4).replace(/\t$/, ""));
         file = name.startsWith("b/") ? name.slice(2) : null;
       } else {
         const hunk = HUNK_HEADER.exec(raw);

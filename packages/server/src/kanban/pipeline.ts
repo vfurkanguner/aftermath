@@ -17,7 +17,7 @@ import {
 import { Option } from "effect";
 import type { SavedApproval } from "../db/card-runs.js";
 import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
-import type { DiffGates, SecretHit } from "./diff-gates.js";
+import { DIFF_GATES_UNREAD_COPY, type DiffGates, type GatesRead, type SecretHit } from "./diff-gates.js";
 import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 
 /*
@@ -216,13 +216,13 @@ export const approvalSnapshot = (
  * outside the project lock; these take their result.
  */
 
-/** The gates could not be read (git failed): fail closed, nothing moves on. */
-export const DIFF_GATES_UNREAD_COPY = "The card's changes could not be checked for rule files and secrets.";
+export { DIFF_GATES_UNREAD_COPY };
 /** An agent's move into Test (e2e) or Done with no approval of the card's current changes. */
 export const MOVE_NEEDS_APPROVAL_COPY =
   "The card's current changes have no approved review: move it to Code Review, and the pipeline takes it on from there.";
 /** Card activity of a gate's stop (exact copy). */
 export const RULE_FILE_LINE = "Rule files changed → waiting for the owner";
+export const RULE_FILES_ACCEPTED_LINE = "Rule files let through by the owner";
 export const SECRET_FOUND_LINE = "Secret found → back to In progress";
 export const secretFixLine = (round: number, limit: number): string => `Secret found → fix run ${round}/${limit}`;
 
@@ -257,7 +257,9 @@ export const secretReport = (hits: ReadonlyArray<SecretHit>): ReviewReport => ({
 export type GateOutcome =
   | { readonly kind: "clean" }
   | { readonly kind: "secret"; readonly report: ReviewReport; readonly message: string }
-  | { readonly kind: "rule-file"; readonly message: string };
+  | { readonly kind: "rule-file"; readonly message: string }
+  /** An agent-started test run with no saved approval (`suiteNeedsApproval`): never `gateOutcome`'s. */
+  | { readonly kind: "unreviewed"; readonly message: string };
 
 /**
  * What the gates' result does to a card entering Review, or leaving the suite for Done. A secret
@@ -282,11 +284,13 @@ export const agentMoveGateRefusal = (p: {
   readonly toColumn: BoardColumn;
   readonly hasWorktree: boolean;
   readonly fingerprint: WorktreeFingerprint | null;
-  readonly gates: DiffGates | null;
+  /** The gates (owner-accepted rule files already taken out), or why they could not be read. */
+  readonly gates: GatesRead | null;
   readonly approval: SavedApproval | null;
 }): string | null => {
   if (p.toColumn !== "test" && p.toColumn !== "done") return null;
   if (!p.hasWorktree) return null;
+  if (p.gates !== null && "unread" in p.gates) return p.gates.unread;
   if (p.fingerprint === null || p.gates === null) return DIFF_GATES_UNREAD_COPY;
   if (p.gates.secrets.length > 0) return secretFoundCopy(p.gates.secrets);
   if (p.gates.ruleFiles.length > 0) return ruleFileCopy(p.gates.ruleFiles);
@@ -294,3 +298,36 @@ export const agentMoveGateRefusal = (p: {
   const matches = p.approval.head === p.fingerprint.head && p.approval.treeSha256 === p.fingerprint.treeSha256;
   return matches ? null : MOVE_NEEDS_APPROVAL_COPY;
 };
+
+/**
+ * C0 §3, ruling (C0-5 review): which moves into Test (e2e) or Done pass the move gates. An agent's
+ * always. The owner's never: the owner is the human reviewer the gates stand in for, so an owner
+ * move is the owner's own review (and, out of a `rule-file` stop, lets those rule files through).
+ * An unreviewed change still never reaches Done on an agent's route: an agent-started test run
+ * needs a saved approval before its suite may place the card in Done (`suiteNeedsApproval`).
+ */
+export const moveIsGated = (p: { readonly toColumn: BoardColumn; readonly byAgent: boolean }): boolean =>
+  p.byAgent && (p.toColumn === "test" || p.toColumn === "done");
+
+/** A passed suite of an agent-started test run with no saved approval: back to Code Review. */
+export const UNREVIEWED_TEST_COPY =
+  "An agent put this card in Test (e2e) with no approved review: it goes to Code Review before Done.";
+
+/**
+ * Whether a passed suite may place the card in Done as far as review goes: a test run an agent
+ * started (`board_create_card` or `board_move_card` into Test) needs the card's saved approval;
+ * one the owner or the pipeline (after an approve) started does not.
+ */
+export const suiteNeedsApproval = (p: { readonly byAgent: boolean; readonly hasApproval: boolean }): boolean =>
+  p.byAgent && !p.hasApproval;
+
+/**
+ * Resume of a `secret-found` card (the pipeline off, or its rounds used up): the agent is told what
+ * the gate found, as a `changes` report whose summary is the card's stored message (where, which
+ * kind, masked), so `reviewFixPrompt` fences it as data.
+ */
+export const secretResumeReport = (lastError: string | null): ReviewReport => ({
+  verdict: "changes",
+  summary: `${lastError ?? "The card's changes add a secret."} Remove each one from the change (read it from the environment or a config the owner provides instead), and commit.`,
+  findings: [],
+});

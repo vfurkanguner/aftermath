@@ -432,3 +432,33 @@ test("0028 keeps every card row, its children and its dependencies", async () =>
   expect(out.dependsOn).toEqual([{ d: '["x"]' }]);
   expect(out.violations).toEqual([]);
 });
+
+// C0-5 review, finding 1: the owner's go-ahead on rule files outlives the process. How it could
+// fail: an app restart between the owner's move and the suite's end loses it, and the card stops.
+test("0028 stores the rule files the owner let through", async () => {
+  const dir = freshDir();
+  const files = [
+    { path: "CLAUDE.md", sha256: "a".repeat(64) },
+    { path: "AGENTS.md", sha256: null },
+  ];
+  const cardId = await boot(
+    dir,
+    Effect.gen(function* () {
+      const { cardId } = yield* seedCard(dir);
+      expect(yield* Cards.ruleFilesAccepted(cardId)).toEqual([]);
+      yield* Cards.setRuleFilesAccepted(cardId, files);
+      return cardId;
+    }),
+  );
+  const after = await boot(
+    dir,
+    Effect.gen(function* () {
+      const saved = yield* Cards.ruleFilesAccepted(cardId);
+      yield* sqlRun(`UPDATE cards SET rule_files_accepted = '[{"path":1}]' WHERE id = ?`, [cardId]);
+      return { saved, garbled: yield* Cards.ruleFilesAccepted(cardId) };
+    }),
+  );
+  expect(after.saved).toEqual(files);
+  // A row this build cannot read accepts nothing (fail closed).
+  expect(after.garbled).toEqual([]);
+});

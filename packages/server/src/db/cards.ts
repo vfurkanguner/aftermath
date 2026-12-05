@@ -278,6 +278,32 @@ export const setAttention = (id: string, attention: CardAttention | null, lastEr
       sql`UPDATE cards SET attention = ${attention}, last_error = ${lastError}, updated_at = ${now} WHERE id = ${id}`,
   );
 
+/** One rule file the owner let through (0028 `rule_files_accepted`): path and content hash. */
+const AcceptedRuleFiles = Schema.Array(Schema.Struct({ path: Schema.String, sha256: Schema.NullOr(Schema.String) }));
+export type AcceptedRuleFiles = typeof AcceptedRuleFiles.Type;
+const decodeAccepted = Schema.decodeUnknownOption(Schema.fromJsonString(AcceptedRuleFiles));
+
+/**
+ * C0 §3: records the rule files (path and content hash) the owner let through by moving the card
+ * on from a `rule-file` stop; later gates skip exactly these contents.
+ */
+export const setRuleFilesAccepted = (id: string, files: AcceptedRuleFiles) =>
+  write(
+    (sql, now) =>
+      sql`UPDATE cards SET rule_files_accepted = ${JSON.stringify(files)}, updated_at = ${now} WHERE id = ${id}`,
+  );
+
+/** The rule files the owner let through; none when never set or unreadable (fail closed). */
+export const ruleFilesAccepted = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly raw: string | null }>`SELECT rule_files_accepted AS raw FROM cards WHERE id = ${id}`;
+    const raw = rows[0]?.raw ?? null;
+    if (raw === null) return [] as AcceptedRuleFiles;
+    const decoded = decodeAccepted(raw);
+    return decoded._tag === "Some" ? decoded.value : ([] as AcceptedRuleFiles);
+  }).pipe(Effect.orDie);
+
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);

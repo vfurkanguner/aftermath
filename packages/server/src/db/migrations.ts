@@ -644,9 +644,11 @@ const ATTENTIONS_0024 = "'interrupted','failed','tests-failed','test-error','rev
  * cannot change a CHECK in place, so `cards` is rebuilt with 0024's pattern (its children saved
  * in temp tables first, since dropping `cards` cascades). The new table is the stored DDL with
  * only the CHECK widened, so every column added since (0027's `depends_on`) is kept as it is.
- * Idempotent: a table that already has the new flags is left alone.
+ * Then `cards.rule_files_accepted`: the JSON array of the rule files (path and content hash) the
+ * owner let through by moving the card on from a `rule-file` stop (NULL: none).
+ * Idempotent: a table that already has the new flags is not rebuilt, and the column is added once.
  */
-const cardAttentionGates = Effect.gen(function* () {
+const widenAttentionCheck = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const cardsSql = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'`;
   const ddl = cardsSql[0]?.sql ?? "";
@@ -681,6 +683,15 @@ const cardAttentionGates = Effect.gen(function* () {
   yield* sql`DROP TABLE m28_card_activity`;
   yield* sql`DROP TABLE m28_worktree_cards`;
   for (const statement of CARD_SEARCH_TRIGGERS) yield* sql.unsafe(statement);
+});
+
+const cardAttentionGates = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* widenAttentionCheck;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "rule_files_accepted")) {
+    yield* sql`ALTER TABLE cards ADD COLUMN rule_files_accepted TEXT`;
+  }
 });
 
 export const migrations = {

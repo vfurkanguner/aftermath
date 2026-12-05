@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
-import { checkDiffGates, findSecrets, maskSecret } from "./diff-gates.js";
+import { checkDiffGates, DIFF_GATES_UNREAD_COPY, findSecrets, maskSecret, nestedRepoCopy, readDiffGates } from "./diff-gates.js";
 
 /** C0 §3: the rule-file and secret gates over a card's change since its base. */
 
@@ -59,7 +59,7 @@ test("findSecrets: a bare prefix or a pattern is no hit", () => {
 
 test("a clean change passes both gates", async () => {
   writeFileSync(join(tree, "src.ts"), "export const a = 1;\n");
-  expect(await gates()).toEqual({ ruleFiles: [], secrets: [] });
+  expect(await gates()).toEqual({ ruleFiles: [], ruleFileStates: [], secrets: [] });
 });
 
 test("a committed GitHub token is found with its line, masked", async () => {
@@ -98,6 +98,11 @@ test("a deleted AGENTS.md and a renamed CLAUDE.md are rule files", async () => {
   renameSync(join(tree, "CLAUDE.md"), join(tree, "RULES.md"));
   const got = await gates();
   expect(got.ruleFiles).toEqual(["AGENTS.md", "CLAUDE.md"]);
+  // Both deletions from the card's point of view: no content left to hash.
+  expect(got.ruleFileStates).toEqual([
+    { path: "AGENTS.md", sha256: null },
+    { path: "CLAUDE.md", sha256: null },
+  ]);
 });
 
 test("a nested, case-varied rule file is listed", async () => {
@@ -117,4 +122,29 @@ test("a text file marked binary by .gitattributes is still scanned", async () =>
   writeFileSync(join(tree, "hidden.txt"), `plain\n${ghp}\n`);
   const got = await gates();
   expect(got.secrets).toContainEqual({ file: "hidden.txt", line: 2, kind: "GitHub token", masked: "ghp_…" });
+});
+
+// C0-5 review, finding 4: git ends a `+++ b/<name>` holding a space with a TAB.
+test("a secret in a file whose name has a space is reported at that path", async () => {
+  writeFileSync(join(tree, "my config.ts"), "base\n");
+  git(tree, "add", "my config.ts");
+  git(tree, "commit", "-q", "-m", "spaced");
+  writeFileSync(join(tree, "my config.ts"), `base\n${ghp}\n`);
+  const got = await gates();
+  expect(got.secrets).toContainEqual({ file: "my config.ts", line: 2, kind: "GitHub token", masked: "ghp_…" });
+});
+
+// C0-5 review, finding 5: an untracked nested repository is named, not a bare "could not check".
+test("an untracked nested repository is named in the refusal", async () => {
+  const nested = join(tree, "vendor", "lib");
+  mkdirSync(nested, { recursive: true });
+  git(nested, "init", "-q");
+  writeFileSync(join(nested, "a.txt"), "x\n");
+  const got = await Effect.runPromise(readDiffGates(tree, baseSha));
+  expect(got).toEqual({ unread: nestedRepoCopy(["vendor/lib/"]) });
+  rmSync(join(tree, "vendor"), { recursive: true, force: true });
+  // Gone again: the gates read as before.
+  expect("unread" in (await Effect.runPromise(readDiffGates(tree, baseSha)))).toBe(false);
+  // A path that is no worktree at all: the generic copy (fail closed).
+  expect(await Effect.runPromise(readDiffGates(join(root, "nowhere"), baseSha))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
 });

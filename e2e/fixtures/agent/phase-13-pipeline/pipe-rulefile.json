@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "CLAUDE.md" },
+      "output": "Wrote CLAUDE.md",
+      "apply": [{ "op": "write", "path": "CLAUDE.md", "text": "# Rules\n\nThe card's own rule.\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "tests/card.e2e.ts" },
+      "output": "Wrote tests/card.e2e.ts",
+      "apply": [{ "op": "write", "path": "tests/card.e2e.ts", "text": "import { test } from \"@e2e-dev/web\";\nimport { expect } from \"e2e\";\n\ntest(\"the card's button is there\", async ({ app, screen }) => {\n  await app.open(\"/\");\n  await expect(screen.getByRole(\"button\", { name: \"Count\" })).toBeVisible();\n});\n" }]
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}

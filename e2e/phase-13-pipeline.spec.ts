@@ -913,3 +913,97 @@ test("pipeline-restart-interrupts", async () => {
   await expect(drawer.getByTestId("drawer-retry-review")).toBeVisible({ timeout: UI_MS });
   evidence("pipeline-restart-interrupts", { cardId: c.id, runs: await runsOf(e, c.id), badge: "interrupted" });
 });
+
+// ------------------------------------------------------------ C0 §3: rule-file and secret gates
+
+const SECRET_AT = "src/config.ts:2 (GitHub token, ghp_…)";
+const SECRET_BODY = "a1B2c3D4e5a1B2c3D4e5";
+const RULE_FILE_COPY = "The card changes rule files, which only the owner may let through: CLAUDE.md.";
+/** The pipeline off, the pipeline fixtures: an owner-only flow through the suite. */
+const NO_PIPELINE_ENV = { AFTERMATH_TEST_SCRIPTED_AGENT: PIPELINE_FIXTURES_DIR };
+
+// How it could fail: a committed token walks into Review and on to Done; or the fix prompt (and so
+// the agent's thread) carries the token itself.
+test("gate-secret-on-review-entry", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-secret one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Implement → Review: the gate stops the review before its turn, and the card goes back to In
+  // progress with a fix run.
+  await expect
+    .poll(
+      async () => {
+        const d = await pipelineDetail(e, c.id);
+        return [d.card.column, d.runs.slice(1).map((r) => `${r.kind}:${r.state}`), d.runs[0]?.kind ?? null];
+      },
+      { timeout: PIPELINE_MS, ...POLL },
+    )
+    .toEqual(["in_progress", ["review:failed", "first:completed"], "fix"]);
+  await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS, ...POLL }).toMatch(/^Review requested changes:/);
+  const prompt = await newestPrompt(e, c.id);
+  expect(prompt).toContain("src/config.ts:2");
+  expect(prompt).toContain("A GitHub token (ghp_…) is added here.");
+  expect(prompt).not.toContain(SECRET_BODY);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.activity.map((a) => a.text)).toContain("Secret found → fix run 1/3");
+  expect(d.runs[1]?.error).toContain(SECRET_AT);
+  evidence("gate-secret-on-review-entry", { cardId: c.id, runs: await runsOf(e, c.id), masked: "ghp_…" });
+});
+
+// How it could fail: a card that edits CLAUDE.md is reviewed and passes on; or, once stopped, the
+// owner's go-ahead is not kept and the suite stops it again forever (C0-5 review, finding 1).
+test("gate-rule-file-stops-then-owner-lets-through", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-rulefile one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await expect(card(e.page, "pipe-rulefile one")).toHaveAttribute("data-badge", "rule-file", { timeout: UI_MS });
+  const stopped = await pipelineDetail(e, c.id);
+  expect(stopped.card.column).toBe("review");
+  expect(stopped.lastError).toBe(RULE_FILE_COPY);
+  expect(stopped.activity.map((a) => a.text)).toContain("Rule files changed → waiting for the owner");
+  await screenshot(e.page, "gate-rule-file", "stopped");
+  // The owner moves it on: that is the owner's go-ahead for CLAUDE.md as it is. The suite passes
+  // and the card reaches Done (the test turn rewrites CLAUDE.md with the same content).
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect
+    .poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: TEST_RUN_MS * 2, ...POLL })
+    .toBe("done");
+  const done = await pipelineDetail(e, c.id);
+  expect(done.activity.map((a) => a.text)).toContain("Rule files let through by the owner");
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:failed", "first:completed"]);
+  evidence("gate-rule-file", { cardId: c.id, stopped: RULE_FILE_COPY, afterOwnerMove: "done" });
+});
+
+// How it could fail: the suite passes and places a card with a secret in Done; or Resume sends a
+// plain "continue" and the agent never hears of the secret (C0-5 review, finding 3).
+test("gate-secret-before-done-and-resume", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, NO_PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-suitesecret one");
+  // The owner's move straight to Test (e2e): the test turn writes a passing test and a token.
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect
+    .poll(
+      async () => {
+        const d = await pipelineDetail(e, c.id);
+        return [d.card.column, d.card.badge];
+      },
+      { timeout: TEST_RUN_MS * 2, ...POLL },
+    )
+    .toEqual(["in_progress", "secret-found"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(await runsOf(e, c.id)).toEqual(["test:completed"]);
+  expect(d.lastError).toContain(SECRET_AT);
+  expect(d.lastError).not.toContain(SECRET_BODY);
+  expect(d.activity.map((a) => a.text)).toContain("Secret found → back to In progress");
+  await screenshot(e.page, "gate-secret-before-done", "stopped");
+  // Resume: the agent is told where the secret is.
+  const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
+  expect(resumed.ok).toBe(true);
+  await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS * 2, ...POLL }).toMatch(/^Review requested changes:/);
+  expect(await newestPrompt(e, c.id)).toContain(SECRET_AT);
+  evidence("gate-secret-before-done-and-resume", { cardId: c.id, column: "in_progress", resumeTold: SECRET_AT });
+});
