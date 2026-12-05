@@ -359,13 +359,14 @@ test("cli-sandbox-blocks-credential-reads", async () => {
     ...Object.entries(denied).map(([k, p]) => deniedProbe(`cat ${p}`, k)),
     ...Object.entries(allowed).map(([k, p]) => `grep -q ${READABLE} ${p} && echo READ:${k}`),
   ].join("; ");
-  // The file tools: one call per request, in order, each answered by its own tool_result.
+  // The file tools: one call per request, in order, each answered by its own tool_result. The
+  // pinned CLI (0.3.332) offers no Grep or Glob tool (it points the agent at Bash `grep`/`find`,
+  // which the seatbelt covers), so only Read is probed; the hook's Grep/Glob rules have unit tests.
   const fileProbes: Record<string, { name: string; input: Record<string, unknown> }> = {
     readSsh: { name: "Read", input: { file_path: denied.homeSsh } },
     readDataDir: { name: "Read", input: { file_path: denied.dataDirFile } },
     readOtherAccount: { name: "Read", input: { file_path: denied.otherAccountFile } },
-    grepHome: { name: "Grep", input: { pattern: SECRET, path: e.h.home, output_mode: "content" } },
-    globSsh: { name: "Glob", input: { pattern: "*", path: dirname(denied.homeSsh) } },
+    readOtherProject: { name: "Read", input: { file_path: denied.otherProjectFolder } },
   };
   const from = e.stand.toolResults.length;
   e.stand.enqueue(

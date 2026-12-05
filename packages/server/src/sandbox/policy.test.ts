@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
@@ -137,6 +137,32 @@ test("allowRead re-opens the turn account's shell snapshot and session env, and 
   // The dirs themselves stay denied, and nothing of another account is re-opened.
   expect(result.policy.denyRead).toEqual(expect.arrayContaining([own, other, p("data")]));
   expect(result.policy.allowRead.some((path) => path.startsWith(other))).toBe(false);
+});
+
+test("this project's folder is re-allowed by its real path when the config dir is reached through a symlink", () => {
+  // e2e failure: an account config dir under `/var/folders` is `/private/var/folders` to the
+  // seatbelt, so the project folder entry needs the realpath spelling too.
+  const real = p("data/accounts/linked/config");
+  mkdirSync(real, { recursive: true });
+  const link = p("cfg-link");
+  symlinkSync(real, link);
+  const result = sandboxPolicyFor({
+    cwd: p("repo/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [link],
+    dataDir: p("data"),
+    turnConfigDir: link,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const name = cliProjectFolderName(p("repo/src"));
+  expect(result.policy.allowRead).toEqual(
+    expect.arrayContaining([join(link, "projects", name), join(real, "projects", name), join(real, "skills")]),
+  );
 });
 
 test("the CLI's project folder name: every non-alphanumeric becomes -", () => {

@@ -345,8 +345,10 @@ export const cliProjectFolderName = (path: string): string => path.replace(/[^a-
  */
 const projectFolderReads = (configDir: string, paths: ReadonlyArray<string>): string[] => {
   const names = dedupe(withRealpaths(paths).map(cliProjectFolderName));
-  if (names.some((name) => name.length > CLI_PROJECT_NAME_MAX)) return [join(configDir, CLI_PROJECTS_DIR)];
-  return names.map((name) => join(configDir, CLI_PROJECTS_DIR, name));
+  // Both spellings of each, as every other entry: the seatbelt matches the real path, and a config
+  // dir under `/var/folders` is `/private/var/folders` to it.
+  if (names.some((name) => name.length > CLI_PROJECT_NAME_MAX)) return withRealpaths([join(configDir, CLI_PROJECTS_DIR)]);
+  return withRealpaths(names.map((name) => join(configDir, CLI_PROJECTS_DIR, name)));
 };
 
 /** R9-7: the system-wide persistence locations, likewise. */
