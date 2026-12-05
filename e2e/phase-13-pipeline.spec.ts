@@ -1294,6 +1294,56 @@ test("gate-secret-before-done-and-resume", async () => {
   evidence("gate-secret-before-done-and-resume", { cardId: c.id, column: "in_progress", resumeTold: SECRET_AT });
 });
 
+// C0-5 follow-up 1. How it could fail: with the pipeline off no review run starts, so a card that
+// adds a secret (or changes a rule file) sits in Review with no badge until someone moves it on.
+test("gate-on-review-move-pipeline-off", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  const secret = await rpcCard(e.page, e.projectId, "pipe-secret off");
+  const rule = await rpcCard(e.page, e.projectId, "pipe-rulefile off");
+  await rpcMove(e.page, secret.id, "in_progress", 0);
+  await rpcMove(e.page, rule.id, "in_progress", 1);
+  await waitRuns(e, secret.id, ["first:completed"]);
+  await waitRuns(e, rule.id, ["first:completed"]);
+  /** The activity before the move: the gate's line must be the one line the move adds after it. */
+  const before = async (id: string) => (await pipelineDetail(e, id)).activity.map((a) => a.text);
+  const secretBefore = await before(secret.id);
+  const ruleBefore = await before(rule.id);
+
+  // A secret: the move into Review lands the card back in In progress, flagged, with no run.
+  await rpcMove(e.page, secret.id, "review", 0);
+  const s = await pipelineDetail(e, secret.id);
+  expect([s.card.column, s.card.badge]).toEqual(["in_progress", "secret-found"]);
+  expect(s.lastError).toContain(SECRET_AT);
+  expect(s.lastError).not.toContain(SECRET_BODY);
+  expect(s.activity.map((a) => a.text)).toEqual([...secretBefore, "Secret found → back to In progress"]);
+  expect(await runsOf(e, secret.id)).toEqual(["first:completed"]);
+  await expect(card(e.page, "pipe-secret off")).toHaveAttribute("data-badge", "secret-found", { timeout: UI_MS });
+
+  // A rule file: the card stays in Review, flagged, and the owner's go-ahead is offered.
+  await rpcMove(e.page, rule.id, "review", 0);
+  const r = await pipelineDetail(e, rule.id);
+  expect([r.card.column, r.card.badge]).toEqual(["review", "rule-file"]);
+  expect(r.lastError).toBe(RULE_FILE_COPY);
+  expect(r.activity.map((a) => a.text)).toEqual([...ruleBefore, "Rule files changed → waiting for the owner"]);
+  expect(await runsOf(e, rule.id)).toEqual(["first:completed"]);
+  await expect(card(e.page, "pipe-rulefile off")).toHaveAttribute("data-badge", "rule-file", { timeout: UI_MS });
+  const drawer = await openPipelineDrawer(e, "pipe-rulefile off");
+  await expect(drawer.getByTestId("drawer-retry-review")).toHaveText("Let rule files through & review", { timeout: UI_MS });
+  await screenshot(e.page, "gate-on-review-move-pipeline-off", "stopped");
+
+  // A reorder within Review is no entry: the stop stays as it is, nothing is added.
+  await rpcMove(e.page, rule.id, "review", 0);
+  const again = await pipelineDetail(e, rule.id);
+  expect(again.activity.map((a) => a.text)).toEqual(r.activity.map((a) => a.text));
+  expect(again.card.badge).toBe("rule-file");
+
+  evidence("gate-on-review-move-pipeline-off", {
+    secret: { cardId: secret.id, column: s.card.column, badge: s.card.badge, runs: await runsOf(e, secret.id) },
+    rule: { cardId: rule.id, column: r.card.column, badge: r.card.badge, runs: await runsOf(e, rule.id) },
+  });
+});
+
 // ------------------------------------------------------------ C0 §1: rule files in the approval gate
 
 /** The `pipe-rulewrite` fixture's rule-file targets, in step order, and its one ordinary file. */

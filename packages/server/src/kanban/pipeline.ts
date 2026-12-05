@@ -343,15 +343,15 @@ export const ownerMoveGateRefusal = (
 };
 
 /**
- * Whether an owner's move refused by the gates flags the card (`ownerMoveGateRefusal`'s attention).
- * Not while a run is live on it: that run's own end decides the card's attention, and a badge
- * saying "Secret found" over a running card would be wrong once the run ends; the move error alone
- * says why it was refused.
+ * The attention an owner's move refused by the gates flags the card with (`ownerMoveGateRefusal`'s),
+ * or null to leave the card alone. Not while a run is live on it: that run's own end decides the
+ * card's attention, and a badge saying "Secret found" over a running card would be wrong once the
+ * run ends; the move error alone says why it was refused. Never for an unreadable change either.
  */
-export const ownerRefusalFlagsCard = (
+export const ownerRefusalAttention = (
   refusal: { readonly attention: "secret-found" | "rule-file" | null },
   runLive: boolean,
-): boolean => refusal.attention !== null && !runLive;
+): "secret-found" | "rule-file" | null => (runLive ? null : refusal.attention);
 
 /** A gate's stop: the outcomes that are not `clean`. */
 export type GateStopOutcome = Exclude<GateOutcome, { readonly kind: "clean" }>;

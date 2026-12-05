@@ -146,7 +146,7 @@ import {
   roundsExhaustedLine,
   moveChecks,
   ownerMoveGateRefusal,
-  ownerRefusalFlagsCard,
+  ownerRefusalAttention,
   RULE_FILES_ACCEPTED_LINE,
   type GateStop,
   type GateStopOutcome,
@@ -2752,7 +2752,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const ownerRefusal = checks.gates && agent === undefined ? yield* ownerMoveGate(cardId) : null;
         // With the pipeline off a move into Review starts no review, so its gates are read here (the
         // same window as above; re-checked under the lock: the pipeline may have been turned on).
-        const reviewGates = toColumn === "review" && !autoPipeline ? yield* reviewMoveGates(cardId) : null;
+        // A reorder within Review never reaches `intoReview`: no git read for it (as read before the
+        // lock; a card that entered Review meanwhile is a reorder under the lock too).
+        const reviewGates =
+          toColumn === "review" && first.column !== "review" && !autoPipeline ? yield* reviewMoveGates(cardId) : null;
         /** The activity lines of a gate stop on a move into Review (added after the move's own line). */
         let gateLines: ReadonlyArray<string> = [];
         const outcome = yield* withProject(
@@ -2765,8 +2768,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (ownerRefusal !== null && toColumn !== from) {
               // The card shows what was found (its badge and message); the move error says why. Not
               // over a live run: its own end decides the card's attention.
-              if (ownerRefusal.attention !== null && ownerRefusalFlagsCard(ownerRefusal, live !== undefined)) {
-                yield* Cards.setAttention(card.id, ownerRefusal.attention, ownerRefusal.message).pipe(withDb);
+              const flag = ownerRefusalAttention(ownerRefusal, live !== undefined);
+              if (flag !== null) {
+                yield* Cards.setAttention(card.id, flag, ownerRefusal.message).pipe(withDb);
                 yield* changed(card.projectId);
               }
               return yield* Effect.fail(new CardInvalid({ reason: ownerRefusal.reason }));

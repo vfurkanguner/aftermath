@@ -6,7 +6,7 @@ import {
   agentMoveTooDeep,
   moveChecks,
   ownerMoveGateRefusal,
-  ownerRefusalFlagsCard,
+  ownerRefusalAttention,
   type GateStopOutcome,
   gateStop,
   resumeReadsRuleFiles,
@@ -702,15 +702,18 @@ test("secretFixStart: a review-caused fix on the In progress card, Undo puts the
 });
 
 // Follow-up 2. How it could fail: "Secret found" over a running card, wrong once the run ends.
-test("ownerRefusalFlagsCard: a refused owner move flags the card only with no run live", () => {
+test("ownerRefusalAttention: a refused owner move flags the card only with no run live", () => {
   const refusal = ownerMoveGateRefusal(gatesOf([], [hit]));
   if (refusal === null) throw new Error("expected a refusal");
-  expect(ownerRefusalFlagsCard(refusal, false)).toBe(true);
-  expect(ownerRefusalFlagsCard(refusal, true)).toBe(false);
+  expect(ownerRefusalAttention(refusal, false)).toBe("secret-found");
+  expect(ownerRefusalAttention(refusal, true)).toBeNull();
+  const rule = ownerMoveGateRefusal(gatesOf(["CLAUDE.md"], []));
+  if (rule === null) throw new Error("expected a refusal");
+  expect(ownerRefusalAttention(rule, false)).toBe("rule-file");
   // An unreadable change never flags the card: the move error says it.
   const unread = ownerMoveGateRefusal({ unread: DIFF_GATES_UNREAD_COPY });
   if (unread === null) throw new Error("expected a refusal");
-  expect(ownerRefusalFlagsCard(unread, false)).toBe(false);
+  expect(ownerRefusalAttention(unread, false)).toBeNull();
 });
 
 // The rule-file resume. How it could fail: an unreadable worktree records an empty go-ahead; or
