@@ -193,7 +193,7 @@ import {
   setupPrompt,
   testFailurePrompt,
   testPrompt,
-  withProgress,
+  runPromptText,
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
@@ -1422,7 +1422,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
                     ? firstPrompt(card.value)
                     : continuePrompt(card.value, lastStarted.value);
-          // C1 §7: every run but an e2e set-up starts with the card's progress note and, when the
+          // C1 §7: every run but an e2e set-up starts with the card's progress note (never a review:
+          // the implementer's claims stay out of the independent review) and, when the
           // previous run failed, its failure class and error; not when the prompt itself is that
           // failure's report (a review's or suite's fix, a Resume after failed tests or a secret).
           const bodyReportsFailure =
@@ -1432,9 +1433,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const text =
             run.kind === "setup"
               ? body
-              : withProgress(
+              : runPromptText(
+                  run.kind,
                   body,
-                  yield* Cards.progress(run.cardId).pipe(withDb),
+                  run.kind === "review" ? null : yield* Cards.progress(run.cardId).pipe(withDb),
                   bodyReportsFailure
                     ? null
                     : Option.getOrNull(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb)),
