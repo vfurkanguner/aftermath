@@ -1,0 +1,36 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "AskUserQuestion",
+      "input": {
+        "questions": [
+          {
+            "question": "Which date library should we use?",
+            "header": "Library",
+            "multiSelect": false,
+            "options": [
+              { "label": "date-fns", "description": "Small" },
+              { "label": "luxon", "description": "Time zones" }
+            ]
+          }
+        ]
+      },
+      "output": "(no answers)"
+    },
+    {
+      "type": "tool",
+      "name": "ExitPlanMode",
+      "input": { "plan": "1. Pick date-fns\n2. Write src/noask.ts" },
+      "output": "Plan approved"
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/noask.ts" },
+      "output": "Wrote src/noask.ts",
+      "apply": [{ "op": "write", "path": "src/noask.ts", "text": "export const lib = \"date-fns\";\n" }]
+    },
+    { "type": "text", "text": "Done. Assumed date-fns: nobody was there to ask." }
+  ]
+}
