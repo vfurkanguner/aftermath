@@ -19,6 +19,7 @@ import type { SavedApproval } from "../db/card-runs.js";
 import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
 import { DIFF_GATES_UNREAD_COPY, type DiffGates, type GatesRead, type SecretHit } from "./diff-gates.js";
 import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
+import { productChangesSince } from "./test-paths.js";
 
 /*
  * Kanban agent pipeline: the pure decisions the engine takes at a pipeline run's end. No I/O.
@@ -262,9 +263,7 @@ export const secretReport = (hits: ReadonlyArray<SecretHit>): ReviewReport => ({
 export type GateOutcome =
   | { readonly kind: "clean" }
   | { readonly kind: "secret"; readonly report: ReviewReport; readonly message: string }
-  | { readonly kind: "rule-file"; readonly message: string }
-  /** An agent-started test run with no saved approval (`suiteNeedsApproval`): never `gateOutcome`'s. */
-  | { readonly kind: "unreviewed"; readonly message: string };
+  | { readonly kind: "rule-file"; readonly message: string };
 
 /**
  * What the gates' result does to a card entering Review, or leaving the suite for Done. A secret
@@ -337,18 +336,6 @@ export const ownerMoveGateRefusal = (
   return null;
 };
 
-/** A passed suite of an agent-started test run with no saved approval: back to Code Review. */
-export const UNREVIEWED_TEST_COPY =
-  "An agent put this card in Test (e2e) with no approved review: it goes to Code Review before Done.";
-
-/**
- * Whether a passed suite may place the card in Done as far as review goes: a test run an agent
- * started (`board_create_card` or `board_move_card` into Test) needs the card's saved approval;
- * one the owner or the pipeline (after an approve) started does not.
- */
-export const suiteNeedsApproval = (p: { readonly byAgent: boolean; readonly hasApproval: boolean }): boolean =>
-  p.byAgent && !p.hasApproval;
-
 /**
  * Resume of a `secret-found` card (the pipeline off, or its rounds used up): the agent is told what
  * the gate found, as a `changes` report whose summary is the card's stored message (where, which
@@ -359,3 +346,67 @@ export const secretResumeReport = (lastError: string | null): ReviewReport => ({
   summary: `${lastError ?? "The card's changes add a secret."} Remove each one from the change (read it from the environment or a config the owner provides instead), and commit.`,
   findings: [],
 });
+/*
+ * C0 §4: review integrity at the suite's settle. One rule decides whether a card leaving Test
+ * (e2e) needs Code Review first (`suiteProductFinding`), whoever started the test run and
+ * whatever its suite said. The diff gates above (a secret, a rule file) still win on a pass.
+ */
+
+/** C0 §4: product code changed after the card's approval (a test turn, a setup run): the paths. */
+export const productChangedFinding = (paths: ReadonlyArray<string>): string =>
+  `product code changed after the review approved it: ${named(paths)}`;
+
+/** Card activity of a suite settle that sent the card to Code Review (exact copy). */
+export const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
+
+/** C0 §4: the card's changes could not be read once its test turn ended (fail closed). */
+export const PRODUCT_CHANGES_UNREAD_COPY = "the card's changes could not be checked against its approval.";
+
+/**
+ * C0 §4: a card in Test (e2e) with no saved approval (moved or created straight into Test, its
+ * newest review asked for changes or failed, or the saved row does not decode) and either product
+ * changes since its base or a test run an agent started.
+ */
+export const NO_APPROVAL_COPY = "no saved approval for this card's code: review it before testing";
+
+/**
+ * C0 §3/§4: the finding that sends a card in Test (e2e) to Code Review when its suite settles, or
+ * null to settle by the suite's outcome. Taken from the card's saved approval and its changed
+ * files, read when the test turn ended and before the suite ran (the suite's own output, a dev
+ * server's cache, is not the card's change; both reads outside the lock). Fails closed:
+ * - a change list that could not be read;
+ * - no saved approval, when the card has product changes since its base, or an agent started the
+ *   run (`board_create_card` / `board_move_card` into Test: an agent never skips review). An
+ *   owner's or the pipeline's run of a card whose changes are tests only has no product code for
+ *   a review to approve, so its suite decides;
+ * - an approval, and product changes since it (a test deleted since it counts).
+ */
+export const suiteProductFinding = (p: {
+  readonly approval: SavedApproval | null;
+  readonly files: ReadonlyArray<ChangedFile> | null;
+  readonly byAgent: boolean;
+}): string | null => {
+  if (p.files === null) return PRODUCT_CHANGES_UNREAD_COPY;
+  if (p.approval === null) {
+    return p.byAgent || productChangesSince({ files: [] }, p.files).length > 0 ? NO_APPROVAL_COPY : null;
+  }
+  const paths = productChangesSince(p.approval, p.files);
+  return paths.length === 0 ? null : productChangedFinding(paths);
+};
+
+/**
+ * Where a card still in Test (e2e) goes when its suite settles: a passed suite stopped by a diff
+ * gate goes where the gate says (`gateStopWrite`); else a product finding (`suiteProductFinding`)
+ * sends it to Code Review whatever the suite said (passing tests do not make unreviewed code
+ * reviewed); else Done on a pass, In progress on a failure, and it stays in Test on an error.
+ */
+export const suiteSettleColumn = (p: {
+  readonly outcome: "passed" | "failed" | "error";
+  /** A passed suite's diff gate stopped it (a secret or a rule file). */
+  readonly gateStop: boolean;
+  readonly productFinding: string | null;
+}): "gate" | "review" | "done" | "in_progress" | "test" => {
+  if (p.outcome === "passed" && p.gateStop) return "gate";
+  if (p.productFinding !== null) return "review";
+  return p.outcome === "passed" ? "done" : p.outcome === "failed" ? "in_progress" : "test";
+};

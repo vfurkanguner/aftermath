@@ -7,8 +7,6 @@ import {
   moveChecks,
   ownerMoveGateRefusal,
   secretResumeReport,
-  suiteNeedsApproval,
-  UNREVIEWED_TEST_COPY,
   approvalSnapshot,
   approveRefusal,
   boardSettingsInvalid,
@@ -19,9 +17,13 @@ import {
   MOVE_NEEDS_APPROVAL_COPY,
   moveStartsRun,
   nextRound,
+  NO_APPROVAL_COPY,
   parseAutoRounds,
   PIPELINE_STEP_FAILED_COPY,
   pipelineStart,
+  PRODUCT_CHANGED_LINE,
+  PRODUCT_CHANGES_UNREAD_COPY,
+  productChangedFinding,
   REVIEW_APPROVAL_UNSAVED_COPY,
   REVIEW_APPROVED_LINE,
   REVIEW_FAILED_COPY,
@@ -35,6 +37,8 @@ import {
   secretFoundCopy,
   startFailureAttention,
   stepFailureAttention,
+  suiteProductFinding,
+  suiteSettleColumn,
 } from "./pipeline.js";
 import { nestedRepoCopy, withoutAcceptedRuleFiles } from "./diff-gates.js";
 import { reviewFixPrompt, reviewPrompt } from "./prompt.js";
@@ -424,14 +428,6 @@ test("Retry review is offered on a rule-file stop, as the owner's go-ahead", () 
   expect(retryReviewAllowed({ attention: "rule-file", hasThread: false, newest: null })).toBe(false);
 });
 
-test("suiteNeedsApproval: an agent-started test run with no approval never reaches Done", () => {
-  expect(suiteNeedsApproval({ byAgent: true, hasApproval: false })).toBe(true);
-  expect(suiteNeedsApproval({ byAgent: true, hasApproval: true })).toBe(false);
-  // The owner's or the pipeline's (after an approve) test run.
-  expect(suiteNeedsApproval({ byAgent: false, hasApproval: false })).toBe(false);
-  expect(UNREVIEWED_TEST_COPY).toContain("Code Review");
-});
-
 // C0-5 review, finding 3: Resume of a secret-found card. How it could fail: the agent gets a plain
 // "continue" and never hears about the secret.
 test("secretResumeReport: Resume tells the agent where the secret is, fenced as data", () => {
@@ -441,4 +437,115 @@ test("secretResumeReport: Resume tells the agent where the secret is, fenced as 
   expect(text).toContain("src/config.ts:2 (GitHub token, ghp_…)");
   expect(text).toContain("Remove each one");
   expect(reviewFixPrompt(secretResumeReport(null))).toContain("add a secret");
+});
+
+/** C0 §3/§4 (Task 4): one rule for a card leaving Test (e2e) with unreviewed product code. */
+const approved = {
+  head: "h",
+  treeSha256: "t",
+  files: [
+    { path: "src/a.ts", sha256: "a1", untracked: false },
+    { path: "e2e/x.spec.ts", sha256: "x1", untracked: true },
+  ],
+};
+const owner = { byAgent: false } as const;
+const agent = { byAgent: true } as const;
+const settle = (outcome: "passed" | "failed" | "error", productFinding: string | null, gateStop = false) =>
+  suiteSettleColumn({ outcome, gateStop, productFinding });
+const testsOnly = [
+  { path: "tests/card.e2e.ts", sha256: "t1", untracked: true },
+  { path: "e2e/x.spec.ts", sha256: "x1", untracked: true },
+];
+
+test("product code edited after the approval sends the card to Review, whatever the suite said", () => {
+  const finding = suiteProductFinding({
+    ...owner,
+    approval: approved,
+    files: [
+      { path: "src/a.ts", sha256: "a2", untracked: false },
+      { path: "e2e/x.spec.ts", sha256: "x1", untracked: true },
+      { path: "e2e.config.ts", sha256: "c1", untracked: false },
+    ],
+  });
+  expect(finding).toBe("product code changed after the review approved it: e2e.config.ts, src/a.ts");
+  expect(settle("passed", finding)).toBe("review");
+  expect(settle("failed", finding)).toBe("review");
+  expect(settle("error", finding)).toBe("review");
+});
+
+// Pre-merge review, finding 3: the copy names no culprit, since the app's own setup run can
+// write e2e.config.ts too, not only the test turn.
+test("the finding names the change, not the test turn", () => {
+  const finding = productChangedFinding(["e2e.config.ts"]);
+  expect(finding).toBe("product code changed after the review approved it: e2e.config.ts");
+  expect(finding).not.toContain("test turn");
+  expect(PRODUCT_CHANGED_LINE).toBe("Unreviewed product code → Code Review");
+});
+
+test("a test deleted since the approval sends the card to Review", () => {
+  const finding = suiteProductFinding({ ...owner, approval: approved, files: [{ path: "src/a.ts", sha256: "a1", untracked: false }] });
+  expect(finding).toBe("product code changed after the review approved it: e2e/x.spec.ts");
+  expect(settle("passed", finding)).toBe("review");
+});
+
+test("only tests changed since the approval: the suite decides (an agent's run too)", () => {
+  const files = [
+    { path: "src/a.ts", sha256: "a1", untracked: false },
+    { path: "e2e/x.spec.ts", sha256: "x2", untracked: true },
+    { path: "src/a.test.ts", sha256: "n1", untracked: true },
+  ];
+  expect(suiteProductFinding({ ...owner, approval: approved, files })).toBeNull();
+  expect(suiteProductFinding({ ...agent, approval: approved, files })).toBeNull();
+  expect(settle("passed", null)).toBe("done");
+  expect(settle("failed", null)).toBe("in_progress");
+  expect(settle("error", null)).toBe("test");
+});
+
+// Pre-merge review: no saved approval failed open (the suite decided), so a card moved straight
+// into Test, or whose newest review asked for changes, reached Done with code nobody approved.
+test("no saved approval with product changes fails closed to Review, owner's run or agent's", () => {
+  const files = [{ path: "src/a.ts", sha256: "a2", untracked: false }];
+  for (const by of [owner, agent]) {
+    const finding = suiteProductFinding({ ...by, approval: null, files });
+    expect(finding).toBe(NO_APPROVAL_COPY);
+    expect(settle("passed", finding)).toBe("review");
+    expect(settle("failed", finding)).toBe("review");
+  }
+  expect(NO_APPROVAL_COPY).toBe("no saved approval for this card's code: review it before testing");
+  // A deleted test is a product change too.
+  expect(suiteProductFinding({ ...owner, approval: null, files: [{ path: "e2e/x.spec.ts", sha256: null, untracked: false }] })).toBe(
+    NO_APPROVAL_COPY,
+  );
+});
+
+// C0-5's rule, kept: an agent never skips review, even on a card whose changes are tests only.
+test("no saved approval and a run an agent started: Review, even with tests-only changes", () => {
+  expect(suiteProductFinding({ ...agent, approval: null, files: testsOnly })).toBe(NO_APPROVAL_COPY);
+  expect(suiteProductFinding({ ...agent, approval: null, files: [] })).toBe(NO_APPROVAL_COPY);
+});
+
+test("no saved approval, the owner's or the pipeline's run, tests only: no product code to approve, the suite decides", () => {
+  expect(suiteProductFinding({ ...owner, approval: null, files: testsOnly })).toBeNull();
+  expect(suiteProductFinding({ ...owner, approval: null, files: [] })).toBeNull();
+  expect(settle("passed", suiteProductFinding({ ...owner, approval: null, files: testsOnly }))).toBe("done");
+});
+
+test("a change list that cannot be read fails closed to Review, with or without an approval", () => {
+  expect(suiteProductFinding({ ...owner, approval: null, files: null })).toBe(PRODUCT_CHANGES_UNREAD_COPY);
+  expect(suiteProductFinding({ ...owner, approval: approved, files: null })).toBe(PRODUCT_CHANGES_UNREAD_COPY);
+  expect(settle("passed", PRODUCT_CHANGES_UNREAD_COPY)).toBe("review");
+});
+
+// The diff gates (C0 §3) still win on a pass: a secret goes to In progress with its fix, a rule
+// file stops for the owner; a failed or errored suite meets no gate (none was read).
+test("a passed suite's diff gate stop wins over the product finding", () => {
+  expect(settle("passed", NO_APPROVAL_COPY, true)).toBe("gate");
+  expect(settle("passed", null, true)).toBe("gate");
+  expect(settle("failed", NO_APPROVAL_COPY, true)).toBe("review");
+  expect(settle("failed", null, true)).toBe("in_progress");
+});
+
+test("a long product change list names the first paths and counts the rest", () => {
+  const paths = Array.from({ length: 7 }, (_, i) => `src/f${i}.ts`);
+  expect(productChangedFinding(paths)).toBe(`product code changed after the review approved it: ${paths.slice(0, 5).join(", ")} and 2 more`);
 });
