@@ -261,27 +261,62 @@ export const live = () => liveRows(undefined).pipe(Effect.orDie);
 
 /**
  * Boot only: no run survives a restart. Turns every live run into `interrupted`
- * (`error = "app-restart"`) and flags its card, in one transaction. Returns the runs' ids (the
- * engine may requeue them once it is built, C1 §5).
+ * (`error = "app-restart"`) and flags its card, in one transaction. A run the owner had already
+ * pressed Stop on (`stop_requested_at` set, the app died before its turn's end was recorded) ends
+ * as that stop (`error = "user"`), so it is never resumed. Returns the runs (the engine may requeue
+ * the `app-restart` ones once it is built, C1 §5), each with whether it was still `pending` (in its
+ * undo window).
  */
 export const interruptAllLive = (at: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
+        const before = yield* sql.unsafe<{ readonly id: string; readonly state: string }>(
+          `SELECT id, state FROM card_runs WHERE state IN ${LIVE_STATES} ORDER BY rowid`,
+        );
         yield* sql.unsafe(
           `UPDATE cards SET attention = 'interrupted', updated_at = ?
            WHERE id IN (SELECT card_id FROM card_runs WHERE state IN ${LIVE_STATES})`,
           [at],
         );
-        const rows = yield* sql.unsafe<{ readonly id: string }>(
-          `UPDATE card_runs SET state = 'interrupted', error = 'app-restart', ended_at = ?
-           WHERE state IN ${LIVE_STATES} RETURNING id`,
+        yield* sql.unsafe(
+          `UPDATE card_runs SET state = 'interrupted', ended_at = ?,
+             error = CASE WHEN stop_requested_at IS NULL THEN 'app-restart' ELSE 'user' END
+           WHERE state IN ${LIVE_STATES}`,
           [at],
         );
-        return rows.map((row) => row.id);
+        return before.map((row): InterruptedAtBoot => ({ id: row.id, pending: row.state === "pending" }));
       }),
     );
+  }).pipe(Effect.orDie);
+
+/** A run boot interrupted: `pending` when it was still in its undo window (C1 §5 follow-up). */
+export interface InterruptedAtBoot {
+  readonly id: string;
+  readonly pending: boolean;
+}
+
+/**
+ * The owner pressed Stop on this running run: recorded before its turn is interrupted, so a crash
+ * before the turn's end is recorded never resumes it (`interruptAllLive`). Returns whether the run
+ * was still running.
+ */
+export const markStopRequested = (id: string, atMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe(
+      `UPDATE card_runs SET stop_requested_at = ? WHERE id = ? AND state = 'running' RETURNING id`,
+      [atMs, id],
+    );
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
+
+/** Takes back `markStopRequested` when the interrupt stopped nothing (the run keeps running). */
+export const clearStopRequested = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.unsafe(`UPDATE card_runs SET stop_requested_at = NULL WHERE id = ? AND state = 'running'`, [id]);
   }).pipe(Effect.orDie);
 
 /** A run a restart interrupted, as the engine's restart-resume reads it (C1 §5). */
@@ -301,6 +336,9 @@ export const RestartedRun = Schema.Struct({
   caller: Schema.NullOr(Schema.String),
   starterAccountId: Schema.NullOr(Schema.String),
   resumedAt: Schema.NullOr(Schema.Number),
+  /** Where Undo returns the card: a run resumed in its undo window gets it back. */
+  fromColumn: Schema.NullOr(BoardColumn),
+  fromRank: Schema.NullOr(Schema.String),
 });
 export type RestartedRun = typeof RestartedRun.Type;
 
@@ -310,7 +348,8 @@ const restartedById = SqlSchema.findOneOption({
   execute: (id) =>
     query(
       `SELECT id, card_id AS cardId, kind, state, error, depth, retry_count AS retryCount, not_before AS notBefore, caller,
-         rate_limit_streak AS rateLimitStreak, starter_account_id AS starterAccountId, resumed_at AS resumedAt
+         rate_limit_streak AS rateLimitStreak, starter_account_id AS starterAccountId, resumed_at AS resumedAt,
+         from_column AS fromColumn, from_rank AS fromRank
        FROM card_runs WHERE id = ?`,
       [id],
     ),

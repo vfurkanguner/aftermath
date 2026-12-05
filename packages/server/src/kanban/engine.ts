@@ -737,11 +737,19 @@ export interface KanbanEngineShape {
   readonly releaseFromDispatch: (cardId: string) => Effect.Effect<void>;
   /**
    * C1 §5, boot only, once the engine is built: requeues the runs `recoverCardRuns` interrupted
-   * (same kind via `restartKind`, same caller, `retry_count` kept) when `board.resumeAfterRestart`
-   * is on, unless a restart-resume made the run less than 10 min ago (crash loop: it stays
-   * `interrupted`). A card no longer in the run's column, or already busy, is left as it is.
+   * (same kind via `restartKind`, same caller, `retry_count` and rate-limit streak kept) when
+   * `board.resumeAfterRestart` is on, unless a restart-resume made the run less than 10 min ago
+   * (crash loop: it stays `interrupted`). A card no longer in the run's column, or already busy, is
+   * left as it is. An owner-started run that was still in its undo window gets a full window again.
+   * A run the owner had pressed Stop on ended as `user`, not `app-restart`: never resumed.
    */
-  readonly resumeAfterRestart: (runIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly resumeAfterRestart: (runs: ReadonlyArray<CardRuns.InterruptedAtBoot>) => Effect.Effect<void>;
+  /**
+   * C1 §5 follow-up: `ChatService.interruptTurn`, with the stop written first on a running card run
+   * that owns the thread (a crash before the turn's end is recorded never resumes it). The board's
+   * Stop and a chat's Stop both go through here.
+   */
+  readonly interruptWithStopIntent: (threadId: string, actor?: Actor) => Effect.Effect<boolean>;
   /**
    * C1 §5: the desktop's `powerMonitor` `suspend`/`resume`. On the wake, a waiting retry whose
    * failure fell in the suspend window starts now (`not_before = now`); the queue is promoted
@@ -2799,7 +2807,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         /**
          * C1 §2: a retry: its chain's count (the failed run's + 1) and its `not_before`. C1 §3: a
          * rate-limit requeue keeps the count and carries the streak + 1. C1 §5: a restart-resume
-         * keeps the interrupted run's count (and a `not_before` still ahead), streak 0.
+         * keeps the interrupted run's count, streak (and a `not_before` still ahead).
          */
         retry?: {
           readonly count: number;
@@ -3762,13 +3770,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return start;
       });
 
-    const resumeAfterRestart: KanbanEngineShape["resumeAfterRestart"] = (runIds) =>
+    const resumeAfterRestart: KanbanEngineShape["resumeAfterRestart"] = (interrupted) =>
       Effect.gen(function* () {
-        if (runIds.length === 0) return;
+        if (interrupted.length === 0) return;
         const on = parseFlag(yield* Settings.get(BOARD_RESUME_AFTER_RESTART_KEY).pipe(withDb), RESUME_AFTER_RESTART_DEFAULT);
+        const pending = new Set(interrupted.filter((r) => r.pending).map((r) => r.id));
         const rows = new Map<string, CardRuns.RestartedRun>();
         let unknownCaller = 0;
-        for (const id of runIds) {
+        for (const { id } of interrupted) {
           const row = Option.getOrNull(yield* CardRuns.restarted(id).pipe(withDb));
           if (row === null || row.state !== "interrupted" || row.error !== "app-restart") continue;
           // Who started a run from before 0032 is unknown: never resumed as anyone (owner's Resume).
@@ -3796,13 +3805,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               const card = Option.getOrNull(yield* Cards.get(row.cardId).pipe(withDb));
               // Same rule as a retry: still in the run's column, nothing else live on it.
               if (card === null || !retryAllowed(card, runColumn(row.kind), liveRunOf(card.id) !== undefined)) return false;
-              const run = yield* insertLive(card, kind, "queued", {
+              // An owner-started run (depth 0, a pipeline step of an owner's chain included) the
+              // restart caught in its undo window gets a full window again (its Undo still returns
+              // the card to where it came from). An agent's run (depth >= 1) is queued at once: its
+              // window toast named the agent, which is gone with the old process.
+              const windowed = pending.has(row.id) && row.depth === 0;
+              const run = yield* insertLive(card, kind, windowed ? "window" : "queued", {
                 caller,
                 starterAccountId: row.starterAccountId ?? undefined,
                 reserved: false,
-                fromColumn: null,
-                fromRank: null,
-                startsAtMs: null,
+                fromColumn: windowed ? row.fromColumn : null,
+                fromRank: windowed ? row.fromRank : null,
+                startsAtMs: windowed ? Date.now() + START_UNDO_MS : null,
                 inherited: { depth: row.depth },
                 // A wait still ahead (a retry's backoff, a rate limit's reset) is kept, and so is the
                 // chain's rate-limit streak (a restart never resets the 12-requeue cap).
@@ -3813,7 +3827,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 },
                 resumedAtMs: nowMs,
               });
-              yield* logRun(run.id, `queued:resumed-after-restart:${row.id}`);
+              if (windowed) {
+                yield* forkUndo(run);
+                yield* logRun(run.id, `pending:resumed-after-restart:${row.id}`);
+              } else {
+                yield* logRun(run.id, `queued:resumed-after-restart:${row.id}`);
+              }
               const waitUntil = run.notBeforeMs;
               if (waitUntil !== null) {
                 yield* Effect.sleep(Duration.millis(Math.max(0, waitUntil - Date.now()) + TIMER_MARGIN_MS)).pipe(
@@ -3831,7 +3850,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
         }
         yield* log(
-          `resumed ${resumed} of ${runIds.length} card run(s) after restart` +
+          `resumed ${resumed} of ${interrupted.length} card run(s) after restart` +
             ` (${decision.interrupted.length} crash-loop/off/kind, ${unknownCaller} unknown caller)`,
         );
         for (const projectId of projects) yield* changed(projectId);
@@ -3889,6 +3908,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("power event not handled"))),
       );
 
+    /**
+     * Stops the thread's turn. When a running card run owns that thread, the stop is written on the
+     * run first (`stop_requested_at`): if the app dies before the turn's end is recorded, the next
+     * boot ends the run as the stop (`user`) instead of resuming paid work that was stopped. When
+     * the interrupt stops nothing, the mark is taken back.
+     */
+    const interruptWithStopIntent: KanbanEngineShape["interruptWithStopIntent"] = (threadId, actor) =>
+      Effect.gen(function* () {
+        let marked: string | null = null;
+        for (const run of runs.values()) {
+          if (run.phase !== "running" || run.threadId !== threadId) continue;
+          if (yield* CardRuns.markStopRequested(run.id, Date.now()).pipe(withDb)) marked = run.id;
+          break;
+        }
+        const stopped = yield* chat.interruptTurn(threadId, actor);
+        if (!stopped && marked !== null) yield* CardRuns.clearStopRequested(marked).pipe(withDb);
+        return stopped;
+      });
+
     const stop: KanbanEngineShape["stop"] = (cardId, actor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
@@ -3935,9 +3973,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 return ok;
               });
             }
-            // It ends as `interrupted` through the turn's own end.
+            // It ends as `interrupted` through the turn's own end (the stop intent recorded first).
             return live !== undefined && live.phase === "running" && live.threadId !== null
-              ? chat.interruptTurn(live.threadId, actor)
+              ? interruptWithStopIntent(live.threadId, actor)
               : Effect.succeed(false);
           }),
         );
@@ -4832,6 +4870,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       autoPullOf,
       setAutoPull,
       resumeAfterRestart,
+      interruptWithStopIntent,
       onPower,
       holdFromDispatch: (cardId) => {
         heldFromDispatch.add(cardId);

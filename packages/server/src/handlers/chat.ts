@@ -141,7 +141,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       SendQueuedNow: ({ threadId }) =>
         Effect.flatMap(queueCaller, (caller) => chat.sendQueuedNow(threadId, caller)).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
-        currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
+        currentActor.pipe(Effect.flatMap((actor) => board.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
       // Whoever may stop the thread's turn may stop one of its subagents.
       StopSubagent: ({ threadId, runId }) => chat.stopSubagent(threadId, runId).pipe(dbBoundary("StopSubagent")),
       RespondToApproval: ({ threadId, requestId, decision, answers, mode, feedback }) =>

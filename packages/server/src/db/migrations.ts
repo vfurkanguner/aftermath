@@ -764,6 +764,19 @@ const runRateLimitStreakMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0034 (C1 §5 follow-up): `card_runs.stop_requested_at`, epoch ms the owner pressed Stop on the
+ * running run, written before its turn is interrupted. A boot that finds it set ends the run as the
+ * owner's stop (`user`), never as `app-restart`, so it is not resumed. Idempotent.
+ */
+const runStopMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "stop_requested_at")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN stop_requested_at INTEGER`;
+  }
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -798,4 +811,5 @@ export const migrations = {
   "0031_card_progress": cardProgressMigration,
   "0032_run_resume": runResumeMigration,
   "0033_run_rate_limit_streak": runRateLimitStreakMigration,
+  "0034_run_stop": runStopMigration,
 };

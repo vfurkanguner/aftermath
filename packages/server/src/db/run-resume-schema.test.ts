@@ -61,6 +61,54 @@ test("0032 runs right after 0031 (no gap)", () => {
   expect(keys[keys.indexOf("0031_card_progress") + 1]).toBe("0032_run_resume");
 });
 
+test("0034 runs right after 0033 (no gap)", () => {
+  const keys = Object.keys(migrations);
+  expect(keys[keys.indexOf("0033_run_rate_limit_streak") + 1]).toBe("0034_run_stop");
+});
+
+test("a run the owner pressed Stop on ends as the owner's stop at boot, never app-restart", async () => {
+  const dir = freshDir();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      yield* CardRuns.insert({ ...baseRun("stopped", cardId), caller: "local" });
+      const marked = yield* CardRuns.markStopRequested("stopped", 1_765_000_000_000);
+      const runs = yield* CardRuns.interruptAllLive("2026-12-06T00:00:00.000Z");
+      const row = yield* CardRuns.restarted("stopped");
+      const markedAfter = yield* CardRuns.markStopRequested("stopped", 1_765_000_000_001);
+      return { marked, runs, row, markedAfter };
+    }),
+  );
+  expect(out.marked).toBe(true);
+  expect(out.runs).toEqual([{ id: "stopped", pending: false }]);
+  expect(Option.getOrThrow(out.row)).toMatchObject({ state: "interrupted", error: "user" });
+  // Only a running run takes the mark.
+  expect(out.markedAfter).toBe(false);
+});
+
+test("boot reports which runs were still in their undo window; streak and Undo target read back", async () => {
+  const dir = freshDir();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      yield* CardRuns.insert({ ...baseRun("win", cardId), state: "pending", fromColumn: "todo", fromRank: "a1" });
+      yield* CardRuns.insert({ ...baseRun("q", cardId), state: "queued", rateLimitStreak: 4 });
+      const runs = yield* CardRuns.interruptAllLive("2026-12-06T00:00:00.000Z");
+      const win = yield* CardRuns.restarted("win");
+      const q = yield* CardRuns.restarted("q");
+      return { runs, win, q };
+    }),
+  );
+  expect(out.runs).toEqual([
+    { id: "win", pending: true },
+    { id: "q", pending: false },
+  ]);
+  expect(Option.getOrThrow(out.win)).toMatchObject({ error: "app-restart", fromColumn: "todo", fromRank: "a1" });
+  expect(Option.getOrThrow(out.q)).toMatchObject({ error: "app-restart", rateLimitStreak: 4 });
+});
+
 test("boot interrupts live runs and returns their ids; the restart fields read back", async () => {
   const dir = freshDir();
   const out = await boot(
@@ -83,7 +131,7 @@ test("boot interrupts live runs and returns their ids; the restart fields read b
       return { ids, live, card };
     }),
   );
-  expect(out.ids).toEqual(["live"]);
+  expect(out.ids).toEqual([{ id: "live", pending: false }]);
   expect(Option.getOrThrow(out.live)).toEqual({
     id: "live",
     cardId: "card-1",
@@ -97,6 +145,8 @@ test("boot interrupts live runs and returns their ids; the restart fields read b
     caller: "remote-non-owner",
     starterAccountId: "acc-remote",
     resumedAt: 1_765_000_000_000,
+    fromColumn: null,
+    fromRank: null,
   });
   expect(Option.getOrThrow(out.card).attention).toBe("interrupted");
 });

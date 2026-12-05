@@ -8,7 +8,9 @@ import type { FailureClass } from "./failure-class.js";
  * Restart: boot (`recover.ts`) still marks every live run `interrupted` (`error = 'app-restart'`)
  * before the engine exists; once it is built, the engine requeues those runs with `resumeOnBoot`
  * when `board.resumeAfterRestart` is on. A run that was itself made by such a resume less than
- * `RESUME_LOOP_MS` ago is left `interrupted`, so a crash loop stops after one resume.
+ * `RESUME_LOOP_MS` ago is left `interrupted`, so a crash loop stops after one resume. A run the
+ * owner had pressed Stop on (`card_runs.stop_requested_at`) is ended by boot as `user`, not
+ * `app-restart`, and never reaches here.
  *
  * Sleep: the desktop posts `power` `suspend`/`resume`; on the wake, a waiting retry whose failure
  * fell in the suspend window (`failedWhileAsleep`) starts now instead of after its backoff.

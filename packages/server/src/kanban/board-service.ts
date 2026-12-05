@@ -210,6 +210,11 @@ export interface BoardServiceShape {
     accountId: string,
   ) => Effect.Effect<Thread, NotFound | ThreadBusy | AccountNotFound | AccountInvalid>;
   /**
+   * `InterruptTurn`: a chat's Stop. On a card run's thread the stop is written on the run first, so
+   * a crash before the turn's end is recorded never resumes it (`KanbanEngine.interruptWithStopIntent`).
+   */
+  readonly interruptTurn: (threadId: string, actor?: Actor) => Effect.Effect<boolean>;
+  /**
    * C1 dispatcher: replaces the cards `cardId` depends on, checked under the project lock
    * (`checkDependsOn`: same board, at most 10, no loop). Fails `DependencyInvalid` with the
    * refusal text (a loop names the cards by title); `[]` clears.
@@ -1472,6 +1477,7 @@ export const boardServiceLayer = (
       remove,
       followRootAccount,
       setChatAccount,
+      interruptTurn: engine.interruptWithStopIntent,
       setDependsOn,
       setProgress,
       addImage,
