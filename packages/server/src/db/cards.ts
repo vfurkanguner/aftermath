@@ -401,6 +401,23 @@ export const ruleFilesAccepted = (id: string) =>
     return decoded._tag === "Some" ? decoded.value : ([] as AcceptedRuleFiles);
   }).pipe(Effect.orDie);
 
+/**
+ * C1 unattended §7 (0031): sets the card's progress note (`board_set_progress`; the caller has
+ * checked its length). An empty note clears it. `updated_at` moves, so an open drawer re-reads.
+ */
+export const setProgress = (id: string, text: string) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET progress = ${text === "" ? null : text}, updated_at = ${now} WHERE id = ${id}`,
+  );
+
+/** The card's progress note; null when none was written or the card is gone. */
+export const progress = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly progress: string | null }>`SELECT progress FROM cards WHERE id = ${id}`;
+    return rows[0]?.progress ?? null;
+  }).pipe(Effect.orDie);
+
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);

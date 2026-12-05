@@ -213,6 +213,8 @@ export type CardDetailView = {
   worktree: { branch: string; path: string; baseRef: string | null; baseSha: string; baseDirty: boolean; state: string } | null;
   runs: { id: string; kind: string; state: string; error: string | null; turnId: string | null }[];
   lastError: string | null;
+  /** C1 §7: the card's progress note (`board_set_progress`); null: none. */
+  progress: string | null;
   editedSinceLastRun: boolean;
 };
 

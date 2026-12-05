@@ -1812,3 +1812,46 @@ test("card-turn-question-denied-and-plan-auto-approved", async () => {
   await screenshot(e.page, "card-turn-question-denied-and-plan-auto-approved", "review");
   evidence("card-turn-question-denied-and-plan-auto-approved", { cardId: c.id, asked: 0, questionDenied: true, planAutoApproved: true });
 });
+
+// ------------------------------------------------------------ C1 §7: progress note per card
+
+const PROGRESS_HEADING = "Progress so far (written by earlier runs):";
+const PROGRESS_NOTE = "Decided: date-fns.\nDone: src/date.ts.\nNext: tests.";
+
+// How it could fail: `board_set_progress` exists only while "Let agents manage cards" is on (off by
+// default), so a card turn cannot keep a note; a turn writes another card's note; the note is stored
+// but the next run's prompt never carries it (or carries it after the task, not first); the previous
+// run's failure is lost on the way (here, to C1 §2's automatic retry); or the owner never sees the
+// note in the drawer.
+test("progress-note-carries-to-the-next-run", async () => {
+  test.setTimeout(PIPELINE_MS);
+  // The pipeline off; C1 §2's retry of the transient failure is run 2, after a test-sized wait.
+  const e = await setupP13(tr, { ...NO_PIPELINE_ENV, AFTERMATH_TEST_RETRY_DELAY_MS: String(RETRY_DELAY_MS) });
+  // The card tools off: the progress tool must not hang on them.
+  await setBoardSettings(e.page, { agentsManageCards: false });
+  const settings = await rawRpc(e.page, "GetBoardSettings", {});
+  expect(settings.ok && (settings.value as { agentsManageCards: boolean }).agentsManageCards).toBe(false);
+  const title = "pipe-progress one";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Run 1 writes the note and dies with the sleep disconnect (transient): the `continue` retry runs
+  // (its prompt picks the `Continue` fixture past the progress prefix) and completes.
+  await waitRuns(e, c.id, ["continue:completed", "first:failed"], PIPELINE_MS);
+  const threadId = await threadOfCard(e, c.id);
+  const firstTurn = storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "tool-result").slice(0, 2);
+  expect(firstTurn.map((ev) => ev.body.isError === true)).toEqual([false, true]);
+  expect(String(firstTurn[1]!.body.output)).toBe("A turn writes only its own card's progress note.");
+  expect((await pipelineDetail(e, c.id)).progress).toBe(PROGRESS_NOTE);
+  // Run 2: its prompt starts with the note under the heading, then the failure, then the task.
+  expect(prompts(e, threadId)).toHaveLength(2);
+  const first = prompts(e, threadId)[0]!;
+  const second = prompts(e, threadId)[1]!;
+  expect(first.startsWith(title)).toBe(true);
+  expect(second.startsWith(`${PROGRESS_HEADING}\n${PROGRESS_NOTE}\n\nThe last run failed (transient).`)).toBe(true);
+  expect(second).toContain("API Error: Connection lost while your computer was asleep");
+  expect(second.endsWith("Continue the task.")).toBe(true);
+  const drawer = await openPipelineDrawer(e, title);
+  await expect(drawer.getByTestId("drawer-progress-text")).toHaveText(PROGRESS_NOTE, { timeout: UI_MS });
+  await screenshot(e.page, "progress-note-carries-to-the-next-run", "drawer");
+  evidence("progress-note-carries-to-the-next-run", { cardId: c.id, noteChars: PROGRESS_NOTE.length, secondPromptStartsWithNote: true });
+});

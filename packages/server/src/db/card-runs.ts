@@ -214,6 +214,25 @@ export const latest = (cardId: string) => latestOf(cardId).pipe(Effect.orDie);
  */
 export const latestStarted = (cardId: string) => latestStartedOf(cardId).pipe(Effect.orDie);
 
+const previousStartedOf = SqlSchema.findOneOption({
+  Request: Schema.Struct({ cardId: Schema.String, runId: Schema.String }),
+  Result: CardRunRow,
+  execute: ({ cardId, runId }) =>
+    query(
+      `SELECT ${COLUMNS} FROM card_runs r WHERE r.card_id = ? AND r.id <> ? AND r.started_at IS NOT NULL
+         AND r.state NOT IN ${LIVE_STATES}
+       ORDER BY r.seq DESC LIMIT 1`,
+      [cardId, runId],
+    ),
+});
+
+/**
+ * C1 unattended §7: the card's newest run, any kind, that started and ended, other than `runId`
+ * (the run about to start): the run whose failure the next prompt reports.
+ */
+export const previousStarted = (cardId: string, runId: string) =>
+  previousStartedOf({ cardId, runId }).pipe(Effect.orDie);
+
 /** Newest first. */
 export const listForCard = (cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
 

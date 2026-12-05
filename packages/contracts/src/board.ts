@@ -86,8 +86,27 @@ export const AGENT_RUN_DEPTH_MIN = 1;
 export const AGENT_RUN_DEPTH_MAX = 10;
 /** The in-process MCP server of the agent card tools, and its tools (spec "Agent card tools"). */
 export const AGENT_BOARD_SERVER_NAME = "aftermath-board";
-export const BOARD_TOOL_NAMES = ["board_list_cards", "board_create_card", "board_move_card", "board_update_card"] as const;
+export const BOARD_TOOL_NAMES = [
+  "board_list_cards",
+  "board_create_card",
+  "board_move_card",
+  "board_update_card",
+  "board_set_progress",
+] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
+/**
+ * C1 unattended §7: the card's progress note tool. Every card turn gets it (on `aftermath-board`),
+ * whatever "Let agents manage cards" says; a review turn never does.
+ */
+export const PROGRESS_TOOL_NAME = "board_set_progress";
+/** Its full tool name, as the approval gate sees it. */
+export const PROGRESS_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PROGRESS_TOOL_NAME}`;
+/** The note's longest length, in characters (migration 0031 `cards.progress`). */
+export const CARD_PROGRESS_MAX = 4000;
+/** Spec copy: the heading the note goes under at the start of every run's prompt. */
+export const PROGRESS_HEADING = "Progress so far (written by earlier runs):";
+/** How the prompt's previous-run failure line starts (after the note, or first when there is none). */
+export const PROGRESS_LAST_FAILED = "The last run failed";
 /** Spec copy: an agent move that would start a run deeper than `board.agentRunDepth`. */
 export const ASK_OWNER_TO_CONTINUE_COPY = "Ask the owner to continue";
 /**
@@ -628,6 +647,8 @@ export const CardDetail = Schema.Struct({
   /** Newest first, at most `CARD_RUNS_SHOWN`. */
   runs: Schema.Array(CardRunSummary),
   lastError: Schema.NullOr(Schema.String),
+  /** C1 unattended §7: the progress note the card's runs keep (`board_set_progress`); null: none. */
+  progress: Schema.NullOr(Schema.String),
   editedSinceLastRun: Schema.Boolean,
   /** The report of the card's newest test run that got one (pass or fail), else null. */
   testReport: Schema.NullOr(TestReport),

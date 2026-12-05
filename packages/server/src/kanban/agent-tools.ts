@@ -4,6 +4,8 @@ import {
   ASK_OWNER_TO_START_MORE_COPY,
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
+  CARD_PROGRESS_MAX,
+  PROGRESS_TOOL_NAME,
   type BoardColumn,
   type BoardToolName,
   type TurnTool,
@@ -24,6 +26,7 @@ import { KanbanEngine } from "./engine.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun, reviewWouldStart } from "./pipeline.js";
+import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
 
 /*
  * Agent card tools (spec "Agent card tools", owner 2026-11-30: "Ajana kendi yönetimini verelim").
@@ -507,15 +510,42 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /**
+     * C1 unattended §7: replaces the turn's own card's progress note. Who may is checked on every
+     * call (`progressRefusal`), so a turn that became a review's, or lost its card, is refused.
+     */
+    const setProgress = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const own = Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb));
+        const refusal = progressRefusal({
+          reviewThread: engine.isReviewThread(turn.threadId),
+          ownCardId: own?.id ?? null,
+          cardId: input.cardId,
+          text: input.text,
+        });
+        if (refusal !== null || own === null) return refused(refusal ?? PROGRESS_NO_CARD);
+        const text = (input.text as string).trim();
+        const saved = yield* board.setProgress(own.id, text).pipe(
+          Effect.as(true),
+          Effect.catchTag("CardNotFound", () => Effect.succeed(false)),
+        );
+        if (!saved) return refused(PROGRESS_NO_CARD);
+        return ok({ saved: true, characters: charCount(text) });
+      });
+
+    /**
      * A handler that never fails: a defect before any change is a tool error, logged by tool name
      * only. The setting is checked on every call (review M3): turning it off reaches turns that
-     * started before.
+     * started before. `always`: the tool does not hang on the setting (`board_set_progress`).
      */
     const guarded =
-      (name: BoardToolName, run: (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult, unknown>) =>
+      (
+        name: BoardToolName,
+        run: (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult, unknown>,
+        always = false,
+      ) =>
       (input: Readonly<Record<string, unknown>>): Effect.Effect<TurnToolResult> =>
         Effect.suspend(() =>
-          engine.agentSettings().agentsManageCards ? run(input) : Effect.succeed(refused(TOOLS_OFF)),
+          always || engine.agentSettings().agentsManageCards ? run(input) : Effect.succeed(refused(TOOLS_OFF)),
         ).pipe(
           Effect.tap((r) => log(`board tool ${name} ${r.isError ? "refused" : "ok"}`)),
           Effect.catchCause((cause) =>
@@ -541,9 +571,23 @@ export const agentToolsLayer = Layer.effectDiscard(
       required: false,
     } as const;
 
-    const serverFor = (threadId: string, turnId: string, caller: TurnCaller, starterAccountId: string | undefined): TurnToolServer => {
+    const serverFor = (
+      threadId: string,
+      turnId: string,
+      caller: TurnCaller,
+      starterAccountId: string | undefined,
+      has: { readonly manage: boolean; readonly progress: boolean },
+    ): TurnToolServer => {
       const turn: TurnState = { threadId, turnId, caller, starterAccountId, seen: new Map(), starts: 0 };
-      const tools: TurnTool[] = [
+      const progressTools: TurnTool[] = [
+        {
+          name: PROGRESS_TOOL_NAME,
+          description: `Replaces this card's progress note: what earlier runs decided, what is done and what comes next. Every later run of this card (after a retry, a restart, a review or a failed test) starts with it. Update it before you end your turn. At most ${CARD_PROGRESS_MAX} characters; an empty text clears it.`,
+          params: [{ name: "text", description: "The whole note (it replaces the previous one).", required: true }],
+          call: guarded(PROGRESS_TOOL_NAME, (input) => setProgress(turn, input), true),
+        },
+      ];
+      const manageTools: TurnTool[] = [
         {
           name: "board_list_cards",
           description:
@@ -596,17 +640,19 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded("board_update_card", (input) => updateCard(turn, input)),
         },
       ];
+      const tools = [...(has.manage ? manageTools : []), ...(has.progress ? progressTools : [])];
       return { name: AGENT_BOARD_SERVER_NAME, tools };
     };
 
-    // Asked when each turn starts: the setting off, and no turn gets the server at all.
-    // Only turns in a project with a board get them (final review B-M1).
+    // Asked when each turn starts. Only turns in a project with a board get any (final review B-M1).
     // A review run's turn never gets them (pipeline): the reviewer only reads, so it can neither
-    // make cards nor start runs.
-    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId }) =>
-      engine.agentSettings().agentsManageCards && board.hasBoard(projectId) && !engine.isReviewThread(threadId)
-        ? [serverFor(threadId, turnId, caller, starterAccountId)]
-        : [],
-    );
+    // make cards nor start runs, nor write the card's progress note.
+    // The card tools need the setting; C1 §7: a card's turn gets `board_set_progress` regardless.
+    // Neither, and the turn gets no server at all.
+    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn }) => {
+      if (!board.hasBoard(projectId) || engine.isReviewThread(threadId)) return [];
+      const has = { manage: engine.agentSettings().agentsManageCards, progress: cardTurn };
+      return has.manage || has.progress ? [serverFor(threadId, turnId, caller, starterAccountId, has)] : [];
+    });
   }),
 );

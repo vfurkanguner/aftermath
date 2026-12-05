@@ -24,6 +24,7 @@ export const DEFAULT_PRESETS: Readonly<Record<PresetKind, string>> = {
   implement: [
     "You are working on a board card in its own git worktree. Work only inside this worktree, and keep the change scoped to what the card asks for.",
     "When you are done, commit your work with a clear commit message, then summarise what changed and how you verified it.",
+    "Before you end your turn, update the card's progress note with board_set_progress: the decisions you made, what is done, and what comes next.",
   ].join("\n"),
   review: [
     "You are an independent reviewer of this card's change: you did not write it. Read the full diff before you judge it.",

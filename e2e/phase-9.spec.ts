@@ -1785,7 +1785,9 @@ test("keep-awake-modes", async () => {
   await page.getByTestId("keep-awake-off").click();
   await expect(now).toHaveText("Not keeping the Mac awake now", { timeout: UI_MS });
   await expect(mark).toHaveAttribute("data-awake", "false");
+  // Settings is a dock tab, not a dialog (Escape does not close it): close its tab.
   await page.keyboard.press("Escape");
+  await page.locator('[data-testid="dock-tab"][data-panel-id="settings"]').getByTestId("dock-tab-close").click();
   await expect(settings).toBeHidden();
   // The cup changes the setting itself, from its menu (owner request 2026-12-05): no Settings.
   await mark.click();

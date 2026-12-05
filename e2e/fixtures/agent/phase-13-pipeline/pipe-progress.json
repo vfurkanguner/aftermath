@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_set_progress",
+      "input": { "text": "Decided: date-fns.\nDone: src/date.ts.\nNext: tests." }
+    },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_set_progress", "input": { "text": "x", "cardId": "another-card" } },
+    { "type": "text", "text": "Starting." },
+    { "type": "fail", "message": "API Error: Connection lost while your computer was asleep" }
+  ]
+}

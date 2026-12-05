@@ -12,6 +12,8 @@ import {
   clampPct,
   differenceUsage,
   primaryModel,
+  PROGRESS_HEADING,
+  PROGRESS_LAST_FAILED,
 } from "@aftermath/contracts";
 import type {
   AgentAdapter,
@@ -46,12 +48,29 @@ const info: AgentInfo = { id: "claude", label: "Claude", models: CLAUDE_MODELS, 
 const toError = (cause: unknown): AgentError =>
   new AgentError({ message: cause instanceof Error ? cause.message : String(cause) });
 
-/** The first whitespace-separated word picks the fixture; missing file falls back to echo. */
-const pickFixturePath = (dir: string, text: string): string => {
+/** The fixture a word names, when there is one. */
+const fixtureFor = (dir: string, text: string): string | undefined => {
   const word = text.trim().split(/\s+/)[0] ?? "";
-  if (/^[A-Za-z0-9_-]+$/.test(word)) {
-    const candidate = join(dir, `${word}.json`);
-    if (existsSync(candidate)) return candidate;
+  if (!/^[A-Za-z0-9_-]+$/.test(word)) return undefined;
+  const candidate = join(dir, `${word}.json`);
+  return existsSync(candidate) ? candidate : undefined;
+};
+
+/**
+ * The first whitespace-separated word picks the fixture; missing file falls back to echo. C1 §7:
+ * a card run's prompt may start with the card's progress note and the previous run's failure
+ * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`); then the first later paragraph whose first word
+ * names a fixture picks it (the card's own prompt follows that prefix), so a card keeps its fixture.
+ */
+const pickFixturePath = (dir: string, text: string): string => {
+  const trimmed = text.trim();
+  const direct = fixtureFor(dir, trimmed);
+  if (direct !== undefined) return direct;
+  if (trimmed.startsWith(PROGRESS_HEADING) || trimmed.startsWith(PROGRESS_LAST_FAILED)) {
+    for (const paragraph of trimmed.split(/\n\s*\n/).slice(1)) {
+      const found = fixtureFor(dir, paragraph);
+      if (found !== undefined) return found;
+    }
   }
   return join(dir, `${FALLBACK_FIXTURE}.json`);
 };

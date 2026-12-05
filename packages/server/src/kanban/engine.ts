@@ -193,6 +193,7 @@ import {
   setupPrompt,
   testFailurePrompt,
   testPrompt,
+  withProgress,
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
@@ -1402,7 +1403,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Never told the task (no started run, or only a reply on a never-told thread): the
           // task itself, not an "edited" notice. A review gets the card and the diff to read; a
           // pipeline fix the review's findings or the failed suite's report.
-          const text =
+          const body =
             run.kind === "review" && run.review !== null
               ? reviewPrompt(card.value, run.review.baseSha)
               : run.kind === "fix" && run.fix !== null
@@ -1421,6 +1422,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
                     ? firstPrompt(card.value)
                     : continuePrompt(card.value, lastStarted.value);
+          // C1 §7: every run but an e2e set-up starts with the card's progress note and, when the
+          // previous run failed, its failure class and error; not when the prompt itself is that
+          // failure's report (a review's or suite's fix, a Resume after failed tests or a secret).
+          const bodyReportsFailure =
+            (run.kind === "fix" && run.fix !== null) ||
+            Option.isSome(failedReport) ||
+            (run.kind === "resume" && run.clearedAttention?.attention === "secret-found");
+          const text =
+            run.kind === "setup"
+              ? body
+              : withProgress(
+                  body,
+                  yield* Cards.progress(run.cardId).pipe(withDb),
+                  bodyReportsFailure
+                    ? null
+                    : Option.getOrNull(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb)),
+                );
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
           const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
           // A review's thread is not the implementer's: the card's unsent images stay unsent.

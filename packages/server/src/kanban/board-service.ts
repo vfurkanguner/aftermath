@@ -217,6 +217,11 @@ export interface BoardServiceShape {
     cardId: string,
     ids: ReadonlyArray<string>,
   ) => Effect.Effect<void, CardNotFound | DependencyInvalid>;
+  /**
+   * C1 unattended §7: replaces the card's progress note (`board_set_progress` checked who may and
+   * its length); "" clears it. The board hears of it, so an open drawer re-reads.
+   */
+  readonly setProgress: (cardId: string, text: string) => Effect.Effect<void, CardNotFound>;
   /** `actor`: a remote account's (remote-access Task 11): an "Image added by {name} (remote)" line. */
   readonly addImage: (
     cardId: string,
@@ -664,6 +669,7 @@ export const boardServiceLayer = (
             endedAt: r.endedAt,
           })),
           lastError: card.lastError,
+          progress: yield* Cards.progress(cardId).pipe(withDb),
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
           testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
           activity: yield* CardActivity.list(cardId, CARD_ACTIVITY_SHOWN).pipe(withDb),
@@ -904,6 +910,13 @@ export const boardServiceLayer = (
         yield* engine.changed(first.projectId);
         // C1: fewer dependencies may let the card start now.
         yield* engine.requestDispatch();
+      });
+
+    const setProgress: BoardServiceShape["setProgress"] = (cardId, text) =>
+      Effect.gen(function* () {
+        const card = yield* getCard(cardId);
+        yield* Cards.setProgress(cardId, text).pipe(withDb);
+        yield* engine.changed(card.projectId);
       });
 
     const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor, nonOwnerAuthor) =>
@@ -1456,6 +1469,7 @@ export const boardServiceLayer = (
       followRootAccount,
       setChatAccount,
       setDependsOn,
+      setProgress,
       addImage,
       removeImage,
       removeWorktree: removeWorktree_,
