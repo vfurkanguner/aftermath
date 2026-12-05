@@ -113,6 +113,16 @@ test("third review: a Glob brace group with / or ~, or a .. after a glob segment
   expect(denied("Glob", { pattern: "x*/.\\./.\\./home/.ssh/*" })).toBe(true);
   expect(denied("Glob", { pattern: `{${p("home/.ssh").replaceAll("/", "\\/")},x}/*` })).toBe(true);
   expect(denied("Glob", { pattern: "{\\~/.ssh,x}/*" })).toBe(true);
+  // Pre-merge review: a stray `]` or `)` inside a brace closes only its own kind, so the brace
+  // stays open and the `/` after it is still seen.
+  expect(denied("Glob", { pattern: `{],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: `{),${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: `{a],${p("home/.ssh")}}/*` })).toBe(true);
+  expect(denied("Glob", { pattern: "{),~/.ssh}/*" })).toBe(true);
+  // Character classes are matchers, like `?` and `*`: they match listed names, and no engine lists
+  // `..`, so they never climb (only literal text from braces/extglobs does).
+  expect(denied("Glob", { pattern: "x*/[.][.]/y" })).toBe(false);
+  expect(denied("Glob", { pattern: "src/[.]../x" })).toBe(false);
   // Ordinary brace, class and wildcard patterns, and an escaped brace, stay allowed.
   expect(denied("Glob", { pattern: "**/*.{ts,tsx}" })).toBe(false);
   expect(denied("Glob", { pattern: "src/{a,b}/[a-z]*.ts" })).toBe(false);

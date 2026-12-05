@@ -154,12 +154,26 @@ const expansions = (segment: string, limit = EXPANSION_LIMIT): string[] | null =
  * - A segment at or after the first glob segment that is, or expands to, exactly `..`:
  *   `x*` + `/../../../Users/me/.ssh/*` or `{..,x}/{..,x}/home/.ssh/*` climbs out of the prefix after
  *   it stopped. A name merely holding `..` (Next.js `[...slug]`) is fine.
+ *
+ * Each group kind keeps its own depth (pre-merge review, 2026-12-05): a `]` or `)` closes only its
+ * own kind, so a stray one inside a brace (`{],/Users/me/.ssh}/*`) leaves the brace open and the
+ * `/` after it is still seen. An opener never closed counts as open to the end (fail closed).
+ *
+ * Character classes and wildcards are not expanded: `[.][.]`, `?.` or `*` match names the engine
+ * lists while it walks the tree, and no glob engine lists `..` (readdir does not return it), so a
+ * matcher never climbs. Only literal text climbs, which is why braces and extglob alternatives
+ * (expanded to literal text before matching) are checked above and classes are not.
  */
-const GROUP_OPEN = new Set(["{", "(", "["]);
-const GROUP_CLOSE = new Set(["}", ")", "]"]);
+/** A group closer → its opener. */
+const GROUP_OPENER: ReadonlyMap<string, string> = new Map([
+  ["}", "{"],
+  [")", "("],
+  ["]", "["],
+]);
+const GROUP_OPEN: ReadonlySet<string> = new Set(GROUP_OPENER.values());
 const ESCAPE_REFUSED = new Set([".", SEP, "~"]);
 const globEscapes = (pattern: string): boolean => {
-  let depth = 0;
+  const depth = new Map([...GROUP_OPEN].map((open) => [open, 0]));
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i] as string;
     if (c === "\\") {
@@ -167,9 +181,10 @@ const globEscapes = (pattern: string): boolean => {
       i++;
       continue;
     }
-    if (GROUP_OPEN.has(c)) depth++;
-    else if (GROUP_CLOSE.has(c)) depth = Math.max(0, depth - 1);
-    else if (depth > 0 && (c === SEP || c === "~")) return true;
+    const opener = GROUP_OPENER.get(c);
+    if (GROUP_OPEN.has(c)) depth.set(c, (depth.get(c) ?? 0) + 1);
+    else if (opener !== undefined) depth.set(opener, Math.max(0, (depth.get(opener) ?? 0) - 1));
+    else if ((c === SEP || c === "~") && [...depth.values()].some((d) => d > 0)) return true;
   }
   const segments = pattern.split(SEP);
   const firstGlob = segments.findIndex((s) => GLOB_CHARS.test(s));
