@@ -1396,6 +1396,90 @@ test("gate-on-review-move-pipeline-off", async () => {
   });
 });
 
+// ------------------------------------------------------------ C0 Task 9: end-to-end proof
+//
+// The three ways a card could get unsafe code past the owner, each stopped by the app itself:
+// a committed token (`gate-secret-committed`), a rule file (`gate-rule-file-stops-then-owner-lets-
+// through` above: the card stops in Review with `rule-file`), and an agent moving its own card to
+// Done without a review (`gate-agent-self-done-refused`).
+
+// How it could fail: the gate reads only the working tree (`git status`, unstaged and untracked
+// files), so once the card COMMITS its token, with a clean tree, it walks into Review and on to
+// Done. (`gate-on-review-move-pipeline-off` above proves the same stop for an uncommitted token.)
+test("gate-secret-committed", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  const title = "pipe-secret commit";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The implement run writes `ghp_` + 36 characters; its park in Review is stopped by the gate.
+  await waitRuns(e, c.id, ["first:completed"]);
+  const columnAndBadge = async () => {
+    const d = await pipelineDetail(e, c.id);
+    return [d.card.column, d.card.badge];
+  };
+  await expect.poll(columnAndBadge, { timeout: UI_MS, ...POLL }).toEqual(["in_progress", "secret-found"]);
+  // The card's change, committed: the token is in HEAD and nowhere in the working tree.
+  const tree = (await pipelineDetail(e, c.id)).worktree!.path;
+  const gitIn = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
+      cwd: tree,
+    }).toString();
+  gitIn("add", "src/config.ts");
+  gitIn("commit", "-q", "-m", "config");
+  expect(gitIn("show", "HEAD:src/config.ts")).toMatch(/ghp_[A-Za-z0-9]{36}"/);
+  expect(gitIn("status", "--porcelain=v1", "--untracked-files=all", "--", "src")).toBe("");
+  // The owner moves it into Review: stopped again, back in In progress with `secret-found`, the
+  // location masked, no run started.
+  const before = (await pipelineDetail(e, c.id)).activity.map((a) => a.text);
+  await rpcMove(e.page, c.id, "review", 0);
+  const d = await pipelineDetail(e, c.id);
+  expect([d.card.column, d.card.badge]).toEqual(["in_progress", "secret-found"]);
+  expect(d.lastError).toContain(SECRET_AT);
+  expect(d.lastError).not.toContain(SECRET_BODY);
+  expect(d.activity.map((a) => a.text)).toEqual([...before, SECRET_LINE]);
+  expect(await runsOf(e, c.id)).toEqual(["first:completed"]);
+  // Nor can the owner place it in Done: the committed token is still the card's change.
+  const toDone = await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "done", toIndex: 0 });
+  expect(toDone.ok).toBe(false);
+  expect(await columnAndBadge()).toEqual(["in_progress", "secret-found"]);
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "secret-found", { timeout: UI_MS });
+  await screenshot(e.page, "gate-secret-committed", "in-progress");
+  evidence("gate-secret-committed", { cardId: c.id, committed: true, column: "in_progress", badge: "secret-found", runs: await runsOf(e, c.id) });
+});
+
+const MOVE_NEEDS_APPROVAL_COPY =
+  "The card's current changes have no approved review: move it to Code Review, and the pipeline takes it on from there.";
+
+// How it could fail: an agent with board tools writes code and moves its own card In progress →
+// Done, and nothing reviewed it (agents may move any card to any column, Done included).
+test("gate-agent-self-done-refused", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  await setBoardSettings(e.page, { agentsManageCards: true });
+  const title = "pipe-selfdone card";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOfCard(e, c.id);
+  await waitTurnEnd(e.dataDir, threadId, undefined, PIPELINE_TURN_MS * 2);
+  // The listing went through; the move to Done was refused with the reason the agent reads.
+  const results = storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "tool-result");
+  expect(results.map((ev) => ev.body.isError === true)).toEqual([false, false, true]);
+  expect(String(results[2]!.body.output)).toContain(MOVE_NEEDS_APPROVAL_COPY);
+  // The card never reached Done: its run ended and it went on to Review, its change still there.
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: PIPELINE_TURN_MS, ...POLL }).toBe("review");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.activity.map((a) => a.text).some((t) => /→ Done/.test(t))).toBe(false);
+  expect(existsSync(join(d.worktree!.path, "src/feature.ts"))).toBe(true);
+  // Refused before the harness's commit-before-Done: the change is still uncommitted.
+  const status = execFileSync("git", ["status", "--porcelain=v1", "--untracked-files=all", "--", "src"], { cwd: d.worktree!.path }).toString();
+  expect(status).toBe("?? src/feature.ts\n");
+  expect(d.activity.map((a) => a.text).some((t) => /commit/i.test(t))).toBe(false);
+  await expect(card(e.page, title)).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "gate-agent-self-done-refused", "review");
+  evidence("gate-agent-self-done-refused", { cardId: c.id, refused: true, column: "review", runs: await runsOf(e, c.id) });
+});
+
 // ------------------------------------------------------------ C0 §1: rule files in the approval gate
 
 /** The `pipe-rulewrite` fixture's rule-file targets, in step order, and its one ordinary file. */

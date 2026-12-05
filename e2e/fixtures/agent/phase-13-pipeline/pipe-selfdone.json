@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/feature.ts" },
+      "output": "Wrote src/feature.ts",
+      "apply": [{ "op": "write", "path": "src/feature.ts", "text": "export const feature = () => 42;\n" }]
+    },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "done" } },
+    { "type": "text", "text": "Moved this card to Done." }
+  ]
+}
