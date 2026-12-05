@@ -512,10 +512,11 @@ export const BoardCard = Schema.Struct({
    * account needs login, so its queued runs wait until the account's status changes (shown as
    * "Waiting for account login"). `test-run`: a Test card's run waits because another test run
    * of the project is running (one per project; `WAITING_FOR_TEST_RUN_COPY`). `retry` (C1 §2): a
-   * failed run's retry waits until `retryAt` ("Retrying at HH:MM"). Null otherwise.
+   * failed run's retry waits until `retryAt` ("Retrying at HH:MM"). `rate-limit` (C1 §3): the
+   * card's account is rate limited until `retryAt` ("Rate limit until HH:MM"). Null otherwise.
    */
-  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run", "retry"])),
-  /** With `waitingFor: "retry"` only: when the retry may start (ISO); null otherwise. */
+  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run", "retry", "rate-limit"])),
+  /** With `waitingFor: "retry"` or `"rate-limit"` only: when the run may start (ISO); null otherwise. */
   retryAt: Schema.NullOr(Schema.String),
   /** 1-based; only with the `queued` badge. */
   queuePosition: Schema.NullOr(PositiveInt),

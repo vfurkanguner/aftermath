@@ -431,8 +431,10 @@ export const boardServiceLayer = (
       for (const card of cards) {
         if (card.column !== "in_progress" && card.column !== "review") continue;
         if (badgeOf(card, engine.liveRunOf(card.id)) !== "queued") continue;
-        // C1 §2: a retry waiting for its time is not in line ("Retrying at HH:MM" instead).
-        if (engine.waitingForOf(card.id) === "retry") continue;
+        // C1 §2/§3: a retry waiting for its time, or a run of a rate-limited account, is not in
+        // line ("Retrying at HH:MM" / "Rate limit until HH:MM" instead).
+        const waiting = engine.waitingForOf(card.id);
+        if (waiting === "retry" || waiting === "rate-limit") continue;
         n += 1;
         positions.set(card.id, n);
       }
