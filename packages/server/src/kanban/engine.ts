@@ -295,6 +295,11 @@ const SLUG_ATTEMPTS = 3;
 /** Background re-writes of a run end the DB refused; backoff n × this. */
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_RETRY_MS = 1_000;
+/**
+ * C1 §2/§3: a wake-up timer (a retry's `not_before`, a rate limit lifting) sleeps this much past
+ * its time: a timer firing a few ms early would find the run still waiting and promote nothing.
+ */
+const TIMER_MARGIN_MS = 250;
 /** A reply on a thread no run ever started on: every card field counts as unsent. */
 const NEVER_SENT_REV = -1;
 /**
@@ -1027,7 +1032,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // C1 §3: the status's future reset, else the CLI's "resets 12:40am (Europe/Istanbul)".
           const fromStatus = limit?.resetsAt == null ? Number.NaN : Date.parse(limit.resetsAt);
           const reset = fromStatus > nowMs ? fromStatus : limitResetFromText(text, nowMs);
-          limitResets.set(accountId, reset);
+          // An unknown reset never replaces a known future one (two runs failing close together).
+          const known = limitResets.get(accountId);
+          if (reset !== null || known == null || known <= nowMs) limitResets.set(accountId, reset);
           yield* noteLimited(accountId, rateLimitNotBefore(reset, nowMs));
         }
         return cls;
@@ -1042,7 +1049,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const nowMs = Date.now();
         if (untilMs <= nowMs || untilMs <= (accountLimitedUntil(accountId, nowMs) ?? 0)) return Effect.void;
         limitedUntil.set(accountId, untilMs);
-        return Effect.sleep(Duration.millis(untilMs - nowMs)).pipe(
+        return Effect.sleep(Duration.millis(untilMs - nowMs + TIMER_MARGIN_MS)).pipe(
           Effect.andThen(PubSub.publish(signals, ALL_PROJECTS)),
           Effect.andThen(Effect.suspend(() => promote)),
           Effect.forkIn(scope),
@@ -1072,7 +1079,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const nowMs = Date.now();
       if (cls === "rate-limit") {
         // C1 §3: requeued until the reset (never the e2e retry delay: the reset is the point).
-        const resetsAt = limitResets.get(run.accountId) ?? null;
+        const known = limitResets.get(run.accountId) ?? null;
+        const resetsAt = known !== null && known > nowMs ? known : null;
         return rateLimitDecision({ streak: run.rateLimitStreak, resetsAt, nowMs, error });
       }
       const decision = retryDecision({ cls, retryCount: run.retryCount, nowMs, error });
@@ -2275,7 +2283,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           for (const [projectId, list] of tests) {
             if (activeTests.has(projectId)) continue;
             const head = list.find(
-              (r) => r.phase === "queued" && runs.get(r.id) === r && !retryWaiting(r.notBeforeMs, nowMs) && threadIdle(r.threadId),
+              (r) =>
+                r.phase === "queued" &&
+                runs.get(r.id) === r &&
+                !retryWaiting(r.notBeforeMs, nowMs) &&
+                threadIdle(r.threadId) &&
+                // C1 §3: a test run's agent writes tests on the card's account (login stays exempt).
+                !accountLimited(r.accountId),
             );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
@@ -2892,7 +2906,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           run.id,
           step.rateLimit ? `queued:rate-limit:${run.rateLimitStreak}` : `queued:retry:${run.retryCount}`,
         );
-        yield* Effect.sleep(Duration.millis(Math.max(0, step.notBefore - Date.now()))).pipe(
+        yield* Effect.sleep(Duration.millis(Math.max(0, step.notBefore - Date.now()) + TIMER_MARGIN_MS)).pipe(
           Effect.andThen(changed(run.projectId)),
           Effect.andThen(promote),
           Effect.forkIn(scope),
@@ -4342,7 +4356,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
           const active = activeTests.get(run.projectId);
-          return active !== undefined && active !== run ? "test-run" : null;
+          if (active !== undefined && active !== run) return "test-run";
+          return accountLimited(run.accountId) ? "rate-limit" : null;
         }
         if (accountNeedsLogin(run.accountId)) return "account-login";
         return accountLimitedUntil(run.accountId) !== null ? "rate-limit" : null;
@@ -4352,7 +4367,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run === undefined || run.phase !== "queued") return null;
         const nowMs = Date.now();
         if (retryWaiting(run.notBeforeMs, nowMs)) return new Date(run.notBeforeMs as number).toISOString();
-        const until = run.kind === "test" ? null : accountLimitedUntil(run.accountId, nowMs);
+        const until = accountLimitedUntil(run.accountId, nowMs);
         return until === null ? null : new Date(until).toISOString();
       },
       promoteQueued: promote,
