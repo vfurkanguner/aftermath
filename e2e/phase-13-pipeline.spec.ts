@@ -1487,3 +1487,70 @@ test("rule-file-write-asks-in-owner-chat", async () => {
   expect(existsSync(target)).toBe(false);
   evidence("rule-file-write-asks-in-owner-chat", { threadId: chat.id, reason: "outside-cwd", allowAlways: false, landed: false });
 });
+
+// ------------------------------------------------------------ C1 §1: every failed run is classified
+
+/** The card's newest run as stored, with the 0030 retry columns. */
+type RunRetryRow = { state: string; error: string | null; failureClass: string | null; retryCount: number; notBefore: number | null };
+const newestRunRow = (dataDir: string, cardId: string): RunRetryRow | null => {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        `SELECT state, error, failure_class AS failureClass, retry_count AS retryCount, not_before AS notBefore
+         FROM card_runs WHERE card_id = ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(cardId) as RunRetryRow | undefined;
+    return row ?? null;
+  } finally {
+    db.close();
+  }
+};
+
+/** Card title (its first word picks the scripted fixture) → the agent's error and its class. */
+const FAILURE_CASES = [
+  { title: "fail-asleep one", error: "API Error: Connection lost while your computer was asleep", cls: "transient" },
+  { title: "fail-overloaded one", error: "API Error: 529 overloaded_error", cls: "overloaded" },
+  { title: "fail-ratelimit one", error: "API Error: 429 rate_limit_error", cls: "rate-limit" },
+  // A failing test's output names a "network" spec and a 503: never transient.
+  { title: "fail-testoutput one", error: "FAIL network.spec.ts:503", cls: "permanent" },
+] as const;
+
+// How it could fail: the engine's failure path writes `failed` without the class (a site missed),
+// or 0030 never ran (the columns are missing); a test's output with "network" and "503" in it reads
+// as transient; or the classification changes what the owner sees (badge, last error) before the
+// retry tasks land.
+test("failed-run-is-classified", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const cards: { id: string; title: string; error: string; cls: string }[] = [];
+  for (const [i, f] of FAILURE_CASES.entries()) {
+    const c = await rpcCard(e.page, e.projectId, f.title);
+    await rpcMove(e.page, c.id, "in_progress", i);
+    cards.push({ id: c.id, ...f });
+  }
+  for (const c of cards) {
+    await waitRuns(e, c.id, ["first:failed"], PIPELINE_MS);
+    // The owner sees the same as before: the card stays in In progress, flagged `failed`, with the
+    // agent's own error.
+    await expect(card(e.page, c.title)).toHaveAttribute("data-badge", "failed", { timeout: UI_MS });
+    const d = await pipelineDetail(e, c.id);
+    expect(d.card.column).toBe("in_progress");
+    expect(d.lastError).toBe(c.error);
+    // Stored on the run: the class, no retry spent, no wait.
+    expect(newestRunRow(e.dataDir, c.id)).toEqual({
+      state: "failed",
+      error: c.error,
+      failureClass: c.cls,
+      retryCount: 0,
+      notBefore: null,
+    });
+  }
+  const drawer = await openPipelineDrawer(e, "fail-testoutput one");
+  await expect(drawer.getByTestId("drawer-last-error")).toHaveText("FAIL network.spec.ts:503", { timeout: UI_MS });
+  await screenshot(e.page, "failed-run-is-classified", "failed");
+  evidence("failed-run-is-classified", {
+    classes: Object.fromEntries(cards.map((c) => [c.title.split(" ")[0], newestRunRow(e.dataDir, c.id)?.failureClass ?? null])),
+  });
+});
