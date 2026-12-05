@@ -1776,7 +1776,8 @@ const PROGRESS_NOTE = "Decided: date-fns.\nDone: src/date.ts.\nNext: tests.";
 test("progress-note-carries-to-the-next-run", async () => {
   test.setTimeout(PIPELINE_MS);
   const e = await setupP13(tr, NO_PIPELINE_ENV);
-  // The card tools stay off: the progress tool must not hang on them.
+  // The card tools off: the progress tool must not hang on them.
+  await setBoardSettings(e.page, { agentsManageCards: false });
   const settings = await rawRpc(e.page, "GetBoardSettings", {});
   expect(settings.ok && (settings.value as { agentsManageCards: boolean }).agentsManageCards).toBe(false);
   const title = "pipe-progress one";
