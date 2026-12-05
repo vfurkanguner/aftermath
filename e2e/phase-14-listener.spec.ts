@@ -644,7 +644,8 @@ test("remote-port-persisted", async () => {
   expect(off.hostId).toBe(first.hostId);
   expect(off.port).toBe(first.port);
   await screenshot(inst.page, t, "off");
-  await toggle.click();
+  // serverPid closed the Settings modal (it covers the status line): reopen it.
+  await (await remoteSection(inst.page)).getByTestId("remote-access-switch").click();
   const again = await remoteHost(inst.page, (h) => h.on);
   expect(again.port).toBe(first.port);
   expect(again.hostId).toBe(first.hostId);
