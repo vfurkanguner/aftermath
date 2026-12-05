@@ -12,6 +12,7 @@ import {
   type CardRunSummary,
   type CardWorktree,
   type PermissionMode,
+  LET_RULE_FILES_THROUGH_COPY,
   RETRY_REVIEW_COPY,
   mediaKindOf,
 } from "@aftermath/contracts";
@@ -788,10 +789,12 @@ export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; 
       badge === "failed" ||
       badge === "tests-failed" ||
       badge === "test-error" ||
-      badge === "rounds-exhausted");
+      badge === "rounds-exhausted" ||
+      badge === "secret-found");
   // Review: the review run is started again (the server's Resume on a Review card).
   const canRetryReview =
-    live?.column === "review" && (badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted");
+    live?.column === "review" &&
+    (badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted" || badge === "rule-file");
   const canRunTests =
     live?.column === "test" &&
     (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
@@ -1025,7 +1028,7 @@ export function CardDrawer({ projectId, cardId, onClose }: { projectId: string; 
               disabled={busy}
               onClick={() => void runAction(() => resumeCard(cardId))}
             >
-              {RETRY_REVIEW_COPY}
+              {badge === "rule-file" ? LET_RULE_FILES_THROUGH_COPY : RETRY_REVIEW_COPY}
             </Button>
           ) : null}
           {canRunTests ? (

@@ -581,6 +581,12 @@ const MOVE_ERROR_COPY: Readonly<Record<string, string>> = {
   Disconnected: "The connection dropped. The move may not have been saved; checking once it is back.",
 };
 const MOVE_ERROR_FALLBACK = "Could not move the card.";
+/** C0 §3: a move into Test (e2e) or Done the diff gates refused (`CardInvalid` reasons). */
+const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
+  "secret-found": "The card's changes add a secret: remove it first. The card says where.",
+  "rule-file": "The card changes rule files: let them through from the card first.",
+  "diff-gates": "The card's changes could not be checked for rule files and secrets.",
+};
 /** After a lost `MoveCard` reply, the card as the server has it decides what the owner is told. */
 const MOVE_LOST_SAVED = "The move was saved.";
 const MOVE_LOST_NOT_SAVED = "The move was not saved.";
@@ -783,7 +789,7 @@ export const moveCard = async (
     return { ok: false, tag, reason };
   }
   if (tag === "CardBusy" && reason === "running" && opts.onBusyRunning !== undefined) opts.onBusyRunning();
-  else pushNoticeToast(MOVE_ERROR_COPY[tag] ?? MOVE_ERROR_FALLBACK);
+  else pushNoticeToast((tag === "CardInvalid" ? MOVE_GATE_COPY[reason ?? ""] : undefined) ?? MOVE_ERROR_COPY[tag] ?? MOVE_ERROR_FALLBACK);
   if (mine) entry.placements.delete(cardId);
   syncShown(entry);
   maybeDrop(entry);

@@ -2,12 +2,21 @@ import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
 import {
+  agentMoveGateRefusal,
   agentMoveTooDeep,
+  moveChecks,
+  ownerMoveGateRefusal,
+  secretResumeReport,
+  suiteNeedsApproval,
+  UNREVIEWED_TEST_COPY,
   approvalSnapshot,
   approveRefusal,
   boardSettingsInvalid,
   createStartsRun,
+  DIFF_GATES_UNREAD_COPY,
   fixRunLine,
+  gateOutcome,
+  MOVE_NEEDS_APPROVAL_COPY,
   moveStartsRun,
   nextRound,
   parseAutoRounds,
@@ -19,9 +28,15 @@ import {
   retryReviewAllowed,
   reviewDecision,
   roundsExhaustedLine,
+  RULE_FILE_LINE,
+  ruleFileCopy,
+  SECRET_FOUND_LINE,
+  secretFixLine,
+  secretFoundCopy,
   startFailureAttention,
   stepFailureAttention,
 } from "./pipeline.js";
+import { nestedRepoCopy, withoutAcceptedRuleFiles } from "./diff-gates.js";
 import { reviewFixPrompt, reviewPrompt } from "./prompt.js";
 import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 
@@ -272,4 +287,158 @@ test("creating a card in Review behaves as before: made there, no run staged", (
   expect(createStartsRun("review")).toBe(false);
   expect(createStartsRun("in_progress")).toBe(true);
   expect(createStartsRun("test")).toBe(true);
+});
+
+/** C0 §3: rule-file and secret gates on every route to Review, Test (e2e) and Done. */
+
+const hit = { file: "src/config.ts", line: 2, kind: "GitHub token", masked: "ghp_…" } as const;
+const gatesOf = (ruleFiles: ReadonlyArray<string>, secrets: ReadonlyArray<typeof hit>) => ({
+  ruleFiles,
+  ruleFileStates: ruleFiles.map((path) => ({ path, sha256: "e".repeat(64) })),
+  secrets,
+});
+const clean = gatesOf([], []);
+
+// How it could fail: a committed token walks on to Done; or the report leaks the secret itself.
+test("gateOutcome: a secret sends the card to a fix with a blocker per hit, masked", () => {
+  const got = gateOutcome(gatesOf(["CLAUDE.md"], [hit]));
+  expect(got.kind).toBe("secret");
+  if (got.kind !== "secret") return;
+  expect(got.report.verdict).toBe("changes");
+  expect(got.report.findings).toEqual([
+    { file: "src/config.ts", line: 2, severity: "blocker", text: "A GitHub token (ghp_…) is added here." },
+  ]);
+  expect(got.message).toBe("The card's changes add a secret: src/config.ts:2 (GitHub token, ghp_…).");
+  // The fix prompt carries the report as data, like a reviewer's.
+  expect(reviewFixPrompt(got.report)).toContain("src/config.ts:2");
+});
+
+test("gateOutcome: a rule file alone stops the card for the owner, naming the paths", () => {
+  expect(gateOutcome(gatesOf(["AGENTS.md", "CLAUDE.md"], []))).toEqual({
+    kind: "rule-file",
+    message: "The card changes rule files, which only the owner may let through: AGENTS.md, CLAUDE.md.",
+  });
+  expect(gateOutcome(clean)).toEqual({ kind: "clean" });
+  // Many paths: the first few, then a count.
+  const many = Array.from({ length: 7 }, (_, i) => `d${i}/CLAUDE.md`);
+  expect(ruleFileCopy(many)).toContain("and 2 more.");
+});
+
+const approval = { head: fingerprint.head, treeSha256: fingerprint.treeSha256, files: [file("src/a.ts")] };
+const moveTo = (toColumn: "test" | "done" | "review" | "todo", over: Partial<Parameters<typeof agentMoveGateRefusal>[0]> = {}) =>
+  agentMoveGateRefusal({ toColumn, hasWorktree: true, fingerprint, gates: clean, approval, ...over });
+
+// Review Focus: an agent moving its own card In progress → Done skips nothing.
+test("an agent's move into Test or Done with no matching approval is refused", () => {
+  for (const to of ["test", "done"] as const) {
+    expect(moveTo(to, { approval: null })).toBe(MOVE_NEEDS_APPROVAL_COPY);
+    // Changed since the approve (a new commit, or an edit to the tree).
+    expect(moveTo(to, { approval: { ...approval, head: "c".repeat(40) } })).toBe(MOVE_NEEDS_APPROVAL_COPY);
+    expect(moveTo(to, { approval: { ...approval, treeSha256: "d".repeat(64) } })).toBe(MOVE_NEEDS_APPROVAL_COPY);
+  }
+});
+
+test("an agent's move into Test or Done with a matching approval and clean gates is allowed", () => {
+  expect(moveTo("done")).toBeNull();
+  expect(moveTo("test")).toBeNull();
+});
+
+test("an agent's move into Test or Done: gates first, unread fails closed", () => {
+  expect(moveTo("done", { gates: gatesOf([], [hit]) })).toBe(secretFoundCopy([hit]));
+  expect(moveTo("done", { gates: gatesOf(["CLAUDE.md"], []) })).toBe(ruleFileCopy(["CLAUDE.md"]));
+  expect(moveTo("test", { gates: null })).toBe(DIFF_GATES_UNREAD_COPY);
+  expect(moveTo("test", { fingerprint: null })).toBe(DIFF_GATES_UNREAD_COPY);
+  // An unreadable change says why (a nested repository, say).
+  expect(moveTo("done", { gates: { unread: nestedRepoCopy(["vendor/lib/"]) } })).toBe(nestedRepoCopy(["vendor/lib/"]));
+});
+
+test("other moves, and a card that never ran, are not gated here", () => {
+  expect(moveTo("review", { approval: null })).toBeNull();
+  expect(moveTo("todo", { approval: null })).toBeNull();
+  expect(moveTo("done", { hasWorktree: false, approval: null, fingerprint: null, gates: null })).toBeNull();
+});
+
+test("activity lines of the gates", () => {
+  expect(RULE_FILE_LINE).toBe("Rule files changed → waiting for the owner");
+  expect(SECRET_FOUND_LINE).toBe("Secret found → back to In progress");
+  expect(secretFixLine(1, 3)).toBe("Secret found → fix run 1/3");
+});
+
+// C0-5 review, finding 1: the owner's go-ahead on rule files. How it could fail: the owner moves a
+// rule-file card on, the suite passes, and the gate stops it again, forever.
+test("withoutAcceptedRuleFiles: exactly the contents the owner let through pass", () => {
+  const gates = {
+    ruleFiles: ["AGENTS.md", "CLAUDE.md"],
+    ruleFileStates: [
+      { path: "AGENTS.md", sha256: null },
+      { path: "CLAUDE.md", sha256: "a".repeat(64) },
+    ],
+    secrets: [],
+  };
+  // Accepted as they are: nothing stops the card.
+  expect(gateOutcome(withoutAcceptedRuleFiles(gates, gates.ruleFileStates))).toEqual({ kind: "clean" });
+  // CLAUDE.md edited since the go-ahead: it stops again; the deleted AGENTS.md stays accepted.
+  const edited = withoutAcceptedRuleFiles(gates, [
+    { path: "AGENTS.md", sha256: null },
+    { path: "CLAUDE.md", sha256: "b".repeat(64) },
+  ]);
+  expect(edited.ruleFiles).toEqual(["CLAUDE.md"]);
+  // Nothing accepted: as found.
+  expect(withoutAcceptedRuleFiles(gates, []).ruleFiles).toEqual(["AGENTS.md", "CLAUDE.md"]);
+});
+
+// C0-5 review: every move into Test or Done passes the diff gates (the owner's too); the saved-
+// approval check is an agent's. How it could fail: the owner drags a card with a committed token
+// straight to Done and nothing looks.
+test("moveChecks: gates on every move into Test or Done, approval on an agent's", () => {
+  expect(moveChecks({ toColumn: "done", byAgent: true })).toEqual({ gates: true, approval: true });
+  expect(moveChecks({ toColumn: "test", byAgent: true })).toEqual({ gates: true, approval: true });
+  expect(moveChecks({ toColumn: "done", byAgent: false })).toEqual({ gates: true, approval: false });
+  expect(moveChecks({ toColumn: "test", byAgent: false })).toEqual({ gates: true, approval: false });
+  expect(moveChecks({ toColumn: "review", byAgent: true })).toEqual({ gates: false, approval: false });
+  expect(moveChecks({ toColumn: "in_progress", byAgent: false })).toEqual({ gates: false, approval: false });
+});
+
+test("ownerMoveGateRefusal: a secret or an unaccepted rule file refuses, and flags the card", () => {
+  expect(ownerMoveGateRefusal(gatesOf([], [hit]))).toEqual({
+    reason: "secret-found",
+    attention: "secret-found",
+    message: secretFoundCopy([hit]),
+  });
+  expect(ownerMoveGateRefusal(gatesOf(["CLAUDE.md"], []))).toEqual({
+    reason: "rule-file",
+    attention: "rule-file",
+    message: ruleFileCopy(["CLAUDE.md"]),
+  });
+  expect(ownerMoveGateRefusal({ unread: DIFF_GATES_UNREAD_COPY })).toEqual({
+    reason: "diff-gates",
+    attention: null,
+    message: DIFF_GATES_UNREAD_COPY,
+  });
+  expect(ownerMoveGateRefusal(clean)).toBeNull();
+});
+
+// C0-5 review: the go-ahead is an explicit action (Retry review on the stop), never a move back.
+test("Retry review is offered on a rule-file stop, as the owner's go-ahead", () => {
+  expect(retryReviewAllowed({ attention: "rule-file", hasThread: true, newest: { kind: "review", state: "failed" } })).toBe(true);
+  expect(retryReviewAllowed({ attention: "rule-file", hasThread: false, newest: null })).toBe(false);
+});
+
+test("suiteNeedsApproval: an agent-started test run with no approval never reaches Done", () => {
+  expect(suiteNeedsApproval({ byAgent: true, hasApproval: false })).toBe(true);
+  expect(suiteNeedsApproval({ byAgent: true, hasApproval: true })).toBe(false);
+  // The owner's or the pipeline's (after an approve) test run.
+  expect(suiteNeedsApproval({ byAgent: false, hasApproval: false })).toBe(false);
+  expect(UNREVIEWED_TEST_COPY).toContain("Code Review");
+});
+
+// C0-5 review, finding 3: Resume of a secret-found card. How it could fail: the agent gets a plain
+// "continue" and never hears about the secret.
+test("secretResumeReport: Resume tells the agent where the secret is, fenced as data", () => {
+  const message = secretFoundCopy([hit]);
+  const text = reviewFixPrompt(secretResumeReport(message));
+  expect(text.startsWith("Review requested changes:")).toBe(true);
+  expect(text).toContain("src/config.ts:2 (GitHub token, ghp_…)");
+  expect(text).toContain("Remove each one");
+  expect(reviewFixPrompt(secretResumeReport(null))).toContain("add a secret");
 });

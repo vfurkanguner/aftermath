@@ -19,6 +19,8 @@ describe("badge-view: one mapping for the board card and the sidebar row", () =>
     ["reviewing", "running", "Reviewing"],
     ["review-error", "failed", "Review error"],
     ["rounds-exhausted", "needs-you", "Rounds used up"],
+    ["rule-file", "needs-you", "Rule files changed"],
+    ["secret-found", "failed", "Secret found"],
   ];
   test("every badge has a row", () => {
     expect(rows.map((r) => r[0]).sort()).toEqual([...CardBadge.literals].sort());
@@ -36,7 +38,13 @@ describe("badge-view: one mapping for the board card and the sidebar row", () =>
     expect(text("running", { liveKind: "review", testing: true })).toBe("Running");
   });
   test("failed tone", () => {
-    expect(rows.filter(([b]) => failedTone(b)).map(([b]) => b)).toEqual(["failed", "tests-failed", "test-error", "review-error"]);
+    expect(rows.filter(([b]) => failedTone(b)).map(([b]) => b)).toEqual([
+      "failed",
+      "tests-failed",
+      "test-error",
+      "review-error",
+      "secret-found",
+    ]);
     expect(failedTone(null)).toBe(false);
   });
   test("the board's actions", () => {
@@ -45,6 +53,9 @@ describe("badge-view: one mapping for the board card and the sidebar row", () =>
     expect(resumable("test", "test-error")).toBe(true);
     expect(resumable("test", null)).toBe(true);
     expect(resumable("review", "review-error")).toBe(false);
+    // C0 §3: a secret's card resumes in In progress; a rule file waits in Review for the owner.
+    expect(resumable("in_progress", "secret-found")).toBe(true);
+    expect(resumable("review", "rule-file")).toBe(false);
   });
   test("toBadge", () => {
     expect(toBadge("reviewing")).toBe("reviewing");

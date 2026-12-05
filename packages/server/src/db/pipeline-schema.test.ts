@@ -381,3 +381,84 @@ test("0024 is idempotent", async () => {
   expect(out.counts).toEqual(first);
   expect(Option.getOrThrow(out.card).autoRounds).toBe(2);
 });
+
+// C0 §3: the diff gates' attention flags are stored. How it could fail: the CHECK still refuses
+// them, so a gate's stop cannot be written and the card moves on as if nothing was found.
+test("0028 accepts rule-file and secret-found", async () => {
+  const dir = freshDir();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      const { cardId } = yield* seedCard(dir);
+      yield* Cards.setAttention(cardId, "rule-file", "CLAUDE.md");
+      const first = yield* Cards.get(cardId);
+      yield* Cards.setAttention(cardId, "secret-found", "a.ts:2");
+      const second = yield* Cards.get(cardId);
+      return { first, second };
+    }),
+  );
+  expect(Option.getOrThrow(out.first).attention).toBe("rule-file");
+  expect(Option.getOrThrow(out.second).attention).toBe("secret-found");
+  expect(Object.keys(migrations)).toContain("0028_card_attention_gates");
+});
+
+test("0028 keeps every card row, its children and its dependencies", async () => {
+  const dir = freshDir();
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0028"));
+  const pragmas = Layer.effectDiscard(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`PRAGMA foreign_keys = ON`));
+  const connected = Layer.provideMerge(pragmas, SqliteClient.layer({ filename: join(dir, DB_FILE) }));
+  const layer = Layer.provideMerge(SqliteMigrator.layer({ loader: Migrator.fromRecord(earlier) }), connected);
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* seedOld(dir);
+      yield* sqlRun(`UPDATE cards SET depends_on = '["x"]', auto_rounds = 2 WHERE id = 'card-old'`);
+    }).pipe(Effect.provide(layer), Effect.scoped, Effect.orDie),
+  );
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      return {
+        counts: yield* counts,
+        card: yield* Cards.get("card-old"),
+        dependsOn: yield* sqlRun(`SELECT depends_on AS d FROM cards WHERE id = 'card-old'`),
+        violations: yield* sqlRun("PRAGMA foreign_key_check"),
+      };
+    }),
+  );
+  expect(out.counts).toMatchObject({ cards: 1, runs: 1, attachments: 1, activity: 1, worktreeCards: 1, triggers: 3 });
+  const card = Option.getOrThrow(out.card);
+  expect(card.attention).toBe("tests-failed");
+  expect(card.autoRounds).toBe(2);
+  expect(out.dependsOn).toEqual([{ d: '["x"]' }]);
+  expect(out.violations).toEqual([]);
+});
+
+// C0-5 review, finding 1: the owner's go-ahead on rule files outlives the process. How it could
+// fail: an app restart between the owner's move and the suite's end loses it, and the card stops.
+test("0028 stores the rule files the owner let through", async () => {
+  const dir = freshDir();
+  const files = [
+    { path: "CLAUDE.md", sha256: "a".repeat(64) },
+    { path: "AGENTS.md", sha256: null },
+  ];
+  const cardId = await boot(
+    dir,
+    Effect.gen(function* () {
+      const { cardId } = yield* seedCard(dir);
+      expect(yield* Cards.ruleFilesAccepted(cardId)).toEqual([]);
+      yield* Cards.setRuleFilesAccepted(cardId, files);
+      return cardId;
+    }),
+  );
+  const after = await boot(
+    dir,
+    Effect.gen(function* () {
+      const saved = yield* Cards.ruleFilesAccepted(cardId);
+      yield* sqlRun(`UPDATE cards SET rule_files_accepted = '[{"path":1}]' WHERE id = ?`, [cardId]);
+      return { saved, garbled: yield* Cards.ruleFilesAccepted(cardId) };
+    }),
+  );
+  expect(after.saved).toEqual(files);
+  // A row this build cannot read accepts nothing (fail closed).
+  expect(after.garbled).toEqual([]);
+});

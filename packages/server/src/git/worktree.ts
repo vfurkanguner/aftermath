@@ -1786,6 +1786,181 @@ export const changedFiles = (
     return out;
   });
 
+/** One line the card added since its base: its file (as git spells it), 1-based line, text. */
+export interface AddedLine {
+  readonly file: string;
+  readonly line: number;
+  readonly text: string;
+}
+
+/** C0 §3: an untracked (or git-binary) file larger than this is not scanned. */
+export const SCAN_FILE_MAX_BYTES = 1024 * 1024;
+/** Bytes looked at for a NUL, git's own binary test. */
+const BINARY_SNIFF_BYTES = 8_000;
+
+/**
+ * The text of `rel` in the worktree `dir` for a scan, or null when there is nothing to scan: gone,
+ * a symlink (never followed), larger than `SCAN_FILE_MAX_BYTES`, or binary (a NUL in its first
+ * bytes). A path leading out of the worktree, a directory or an unreadable file fails closed.
+ */
+const scanText = (dir: string, rel: string): Effect.Effect<string | null, WorktreeError> =>
+  Effect.promise(async (): Promise<{ readonly text: string | null } | { readonly unreadable: string }> => {
+    if (rel === "" || isAbsolute(rel) || rel.split("/").includes("..")) return { unreadable: "unsafe-path" };
+    if (rel.endsWith("/")) return { unreadable: "nested-repo" };
+    const abs = join(dir, rel);
+    try {
+      const parent = await realpath(dirname(abs));
+      const root = await realpath(dir);
+      if (parent !== root && !parent.startsWith(root + sep)) return { unreadable: "outside" };
+      const stat = await lstat(abs);
+      if (stat.isSymbolicLink()) return { text: null };
+      if (!stat.isFile()) return { unreadable: "not-a-file" };
+      if (stat.size > SCAN_FILE_MAX_BYTES) return { text: null };
+      const handle = await open(abs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      try {
+        const opened = await handle.stat();
+        if (!opened.isFile()) return { unreadable: "not-a-file" };
+        if (opened.size > SCAN_FILE_MAX_BYTES) return { text: null };
+        const bytes = await handle.readFile();
+        if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return { text: null };
+        return { text: bytes.toString("utf8") };
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      const code = errnoCode(error);
+      return code === "ENOENT" || code === "ENOTDIR" ? { text: null } : { unreadable: "unreadable" };
+    }
+  }).pipe(
+    Effect.flatMap((r) => ("text" in r ? Effect.succeed(r.text) : fail("unsafe-input", `unscannable-file:${r.unreadable}`))),
+  );
+
+/**
+ * C0 §3: the untracked nested git repositories in the worktree (`git ls-files --others` lists one
+ * as `dir/`), as `dir/`. Their content is another repository's, which no diff of the card covers:
+ * the gates name them rather than failing with no reason.
+ */
+export const untrackedNestedRepos = (worktreePath: string): Effect.Effect<ReadonlyArray<string>, WorktreeError> =>
+  Effect.gen(function* () {
+    const { dir, env } = yield* checkedWorktree(worktreePath);
+    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
+    return untracked.filter((p) => p.endsWith("/"));
+  });
+
+/** git's C-quoted path (`"a\tb"`, octal bytes) as the path; an unquoted one as is. */
+const unquoteGitPath = (raw: string): string => {
+  if (!raw.startsWith('"') || !raw.endsWith('"') || raw.length < 2) return raw;
+  const body = raw.slice(1, -1);
+  const bytes: number[] = [];
+  const named: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!;
+    if (ch !== "\\") {
+      bytes.push(...Buffer.from(ch, "utf8"));
+      continue;
+    }
+    const next = body[i + 1] ?? "";
+    if (/[0-7]/.test(next)) {
+      bytes.push(Number.parseInt(body.slice(i + 1, i + 4), 8) & 0xff);
+      i += 3;
+    } else {
+      bytes.push(named[next] ?? next.charCodeAt(0));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+};
+
+/** A `--unified=0` hunk header: the new side's first line and line count. */
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/**
+ * C0 §3: hands `onLine` every line the card added against its branch point (`branchPoint` of
+ * `baseSha`): the `+` lines of `git diff --unified=0` (committed, staged or not), with their
+ * new-file line numbers, then every line of each untracked file and of each changed file git
+ * calls binary (a `-diff` attribute must not hide text), when it is at most `SCAN_FILE_MAX_BYTES`
+ * and has no NUL. The diff is parsed as it streams, so its size is no limit. Lines already at
+ * the base are never handed over.
+ */
+export const scanAddedLines = (
+  worktreePath: string,
+  baseSha: string,
+  onLine: (line: AddedLine) => void,
+): Effect.Effect<void, WorktreeError> =>
+  Effect.gen(function* () {
+    const base = yield* branchPoint(worktreePath, baseSha);
+    const { dir, env } = yield* checkedWorktree(worktreePath);
+    const diffFlags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
+    // `-` `-` in `--numstat`: a file git will not show as text. Each record: `added\tdeleted\tpath`.
+    const numstat = yield* gitRecords(dir, ["diff", "--numstat", "-z", ...diffFlags, base, "--"], env);
+    const binary = numstat
+      .map((r) => /^-\t-\t([\s\S]*)$/.exec(r)?.[1])
+      .filter((p): p is string => p !== undefined && p !== "");
+    let file: string | null = null;
+    let line = 0;
+    let oldLeft = 0;
+    let newLeft = 0;
+    const onDiffLine = (raw: string) => {
+      if (newLeft > 0 || oldLeft > 0) {
+        if (raw.startsWith("+") && newLeft > 0) {
+          if (file !== null) onLine({ file, line, text: raw.slice(1) });
+          line += 1;
+          newLeft -= 1;
+          return;
+        }
+        if (raw.startsWith("-") && oldLeft > 0) {
+          oldLeft -= 1;
+          return;
+        }
+        // `\ No newline at end of file`: no line of either side.
+        if (raw.startsWith("\\")) return;
+      }
+      oldLeft = 0;
+      newLeft = 0;
+      if (raw.startsWith("diff --git ")) {
+        file = null;
+      } else if (raw.startsWith("+++ ")) {
+        // git ends an unquoted name that holds a space with a TAB (diff.c `name_b_tab`).
+        const name = unquoteGitPath(raw.slice(4).replace(/\t$/, ""));
+        file = name.startsWith("b/") ? name.slice(2) : null;
+      } else {
+        const hunk = HUNK_HEADER.exec(raw);
+        if (hunk !== null) {
+          oldLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
+          newLeft = hunk[4] === undefined ? 1 : Number(hunk[4]);
+          line = Number(hunk[3]);
+        }
+      }
+    };
+    let rest: Buffer = Buffer.alloc(0);
+    yield* runGit(
+      dir,
+      ["diff", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", ...diffFlags, base, "--"],
+      env,
+      {
+        readOnly: true,
+        notEngine: true,
+        timeoutMs: TREE_DIFF_TIMEOUT_MS,
+        onStdout: (chunk) => {
+          const buf = rest.length === 0 ? chunk : Buffer.concat([rest, chunk]);
+          let start = 0;
+          for (let i = buf.indexOf(10, start); i !== -1; i = buf.indexOf(10, start)) {
+            onDiffLine(buf.subarray(start, i).toString("utf8"));
+            start = i + 1;
+          }
+          rest = Buffer.from(buf.subarray(start));
+        },
+      },
+    ).pipe(Effect.catch(toWorktreeError));
+    if (rest.length > 0) onDiffLine(rest.toString("utf8"));
+    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
+    for (const rel of [...binary, ...untracked]) {
+      const text = yield* scanText(dir, rel);
+      if (text === null) continue;
+      text.split("\n").forEach((t, i) => onLine({ file: rel, line: i + 1, text: t }));
+    }
+  });
+
 /**
  * Spec decision 2, C0 §4: a fingerprint of the worktree, compared before and after a review
  * run and saved with an approval. It covers `HEAD`, `git status --porcelain=v1 -z` (untracked

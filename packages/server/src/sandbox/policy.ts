@@ -404,6 +404,26 @@ const inProjectClaudeConfig = (path: string): boolean =>
     .split(SEP)
     .some((segment) => PROJECT_CLAUDE_NAMES.has(segment));
 
+/** C0 §1: rule-file basenames, matched at any depth (case-folded). */
+const RULE_FILE_NAMES: ReadonlySet<string> = new Set(["claude.md", "claude.local.md", "agents.md"]);
+
+/**
+ * C0 §1: a path (relative to a worktree or project root, `/`-separated as git spells it) that is a
+ * rule file: inside a `.claude` directory or a `.mcp.json` at any depth, a `CLAUDE.md`,
+ * `CLAUDE.local.md` or `AGENTS.md` at any depth, or under `.github/workflows`. Case-folded, as on
+ * a case-insensitive volume `.Claude/x` and `claude.md` are the same files. The one predicate
+ * `chat/`, `sandbox/` and `kanban/` share.
+ */
+export const isRuleFile = (relPath: string): boolean => {
+  const segments = fold(relPath)
+    .split(/[\\/]+/)
+    .filter((s) => s !== "" && s !== ".");
+  if (segments.length === 0) return false;
+  if (segments.some((s) => PROJECT_CLAUDE_NAMES.has(s))) return true;
+  if (RULE_FILE_NAMES.has(segments[segments.length - 1]!)) return true;
+  return segments.some((s, i) => s === ".github" && segments[i + 1] === "workflows");
+};
+
 /**
  * The owner's extra write paths without any that is, or lies inside, a `.claude` directory or a
  * `.mcp.json` (an entry saved before `validateExtraWritePath` refused them): the Auto-mode
