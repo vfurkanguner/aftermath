@@ -3609,6 +3609,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (review.approval === null) yield* log(`card run ${tracked.id} review approval not taken`);
           }
         }
+        // C0 §3: with the pipeline off, a completed implement-thread run parks its card in Review
+        // with no review run to read the gates, so they are read here (git, before the lock, the
+        // same window as a move's) and stop the card under it, below.
+        const parkGates =
+          tracked !== undefined &&
+          activity.outcome === "completed" &&
+          !autoPipeline &&
+          tracked.kind !== "review" &&
+          tracked.kind !== "setup" &&
+          tracked.kind !== "test"
+            ? yield* reviewMoveGates(tracked.cardId)
+            : null;
         if (projectId === undefined) {
           // Not a run's turn (an owner turn outside a run): only the board signal needs it.
           const card = yield* Cards.byThread(activity.threadId).pipe(withDb);
@@ -3652,6 +3664,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               yield* Effect.gen(function* () {
                 const card = yield* Cards.get(run.cardId).pipe(withDb);
                 if (Option.isNone(card) || card.value.column !== "review") return;
+                // The pipeline off: the gates read before the lock stop the parked card (a secret
+                // back to In progress, a rule file in Review, each with its badge).
+                const stop = reviewMoveGateStop({ autoPipeline, gates: parkGates });
+                if (stop !== null && liveRunOf(run.cardId) === undefined) {
+                  yield* applyGateStop(card.value, stop).pipe(withDb);
+                  for (const line of stop.activity) yield* CardActivity.add(run.cardId, line).pipe(withDb);
+                  yield* logRun(run.id, `gate:park:${stop.attention}`);
+                  return;
+                }
                 yield* requestReview(card.value, {
                   window: true,
                   caller: run.caller,

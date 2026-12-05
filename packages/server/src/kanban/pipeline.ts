@@ -417,8 +417,9 @@ export const reviewStartGateStop = (p: {
     : gateStop({ outcome: p.outcome, autoPipeline: p.autoPipeline, mayStart: true, usedRounds: p.usedRounds, limit: p.limit });
 
 /**
- * C0 §3: a move into Review while the pipeline is off starts no review run, so the gates are run on
- * the move itself: a secret puts the card back in In progress with `secret-found` (Resume sends what
+ * C0 §3: a card entering Review while the pipeline is off (a move, or a completed run parking it
+ * there) gets no review run, so the gates are run on that entry itself: a secret puts the card back
+ * in In progress with `secret-found` (Resume sends what
  * was found), a rule file leaves it in Review with `rule-file` (the owner lets them through from the
  * card). No fix ever starts (the pipeline is off). Null: nothing to stop: the pipeline is on (its
  * review run reads the gates), no change was read (no active worktree), the read failed (the gates
