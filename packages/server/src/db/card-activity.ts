@@ -30,6 +30,8 @@ export const WORKTREE_RECREATED_LINE = "Worktree recreated";
 /** The lines of a card image added or removed. */
 export const IMAGE_ADDED_LINE = "Image added";
 export const IMAGE_REMOVED_LINE = "Image removed";
+/** C1 dispatcher: it moved the card from Todo to In progress and requested its run. */
+export const DISPATCHER_STARTED_LINE = "Started by the dispatcher";
 /** Kanban agent pipeline: a review run started on the card. */
 export const REVIEW_STARTED_LINE = "Review started";
 /** The reviewer's `board_submit_review` verdict. */

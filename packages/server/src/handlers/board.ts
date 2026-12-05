@@ -171,6 +171,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("RemoveOrphanWorktree"),
         ),
       GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), ...engine.agentSettings() })),
+      GetBoardAutoPull: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(engine.autoPullOf(projectId)),
+          Effect.map((autoPull) => ({ projectId, autoPull })),
+          dbBoundary("GetBoardAutoPull"),
+        ),
+      // Owner-only by access class (`OWNER_REMOTE`): on, Todo cards start by themselves.
+      SetBoardAutoPull: ({ projectId, autoPull }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(engine.setAutoPull(projectId, autoPull)),
+          Effect.as({ projectId, autoPull }),
+          dbBoundary("SetBoardAutoPull"),
+        ),
       SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline, autoRounds }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.

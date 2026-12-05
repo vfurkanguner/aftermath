@@ -301,8 +301,8 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
-        // Checked before the card is made, so a bad list changes nothing; `setDependsOn` below
-        // checks it again under the project lock.
+        // Checked before the card is made, so a bad list changes nothing; `create` checks it again
+        // under the project lock and writes it with the card.
         const dependsOn = dependsOnArg(input);
         if (typeof dependsOn === "string") return refused(dependsOn);
         if (dependsOn !== undefined && dependsOn.length > 0) {
@@ -329,10 +329,13 @@ export const agentToolsLayer = Layer.effectDiscard(
             permissionMode: turn.caller === "remote-non-owner" || caller.thread.permissionMode === "plan" ? "ask" : caller.thread.permissionMode,
             accountId: caller.thread.accountId,
             createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
+            // Written with the card, under its lock: the dispatcher never sees it in Todo without them.
+            dependsOn,
           })
           .pipe(
             Effect.map((card) => ({ card }) as const),
             Effect.catchTags({
+              DependencyInvalid: (e) => Effect.succeed({ refused: sentence(e.message) } as const),
               CardInvalid: (e) =>
                 Effect.succeed({
                   refused: e.reason === "title" ? TITLE_INVALID : e.reason === "too-many-cards" ? TOO_MANY_CARDS : BODY_TOO_LARGE,
@@ -344,7 +347,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           );
         if ("refused" in made) return refused(made.refused);
         // From here the card exists: nothing below may report "nothing was changed".
-        let row: ToolCard = yield* afterChange(
+        const row: ToolCard = yield* afterChange(
           name,
           Cards.get(made.card.id).pipe(withDb, Effect.map(Option.getOrNull)),
           null,
@@ -359,19 +362,14 @@ export const agentToolsLayer = Layer.effectDiscard(
                 title: made.card.title,
                 threadId: null,
                 createdByThreadId: turn.threadId,
-                dependsOn: [],
+                dependsOn: dependsOn ?? [],
               } satisfies ToolCard),
           ),
         );
-        // Before any start: the card's dependencies are in place by the time it can run.
-        const depsRefused =
-          dependsOn === undefined || dependsOn.length === 0 ? null : yield* setDeps(name, row.id, dependsOn);
-        if (depsRefused === null && dependsOn !== undefined) row = { ...row, dependsOn };
-        const depsNote = depsRefused === null ? {} : { dependsOnNotSet: sentence(depsRefused) };
         if (!runsOn) {
           yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, row)}`);
           saw(turn, row);
-          return ok({ card: cardView(row, turn.threadId), start: null, ...depsNote });
+          return ok({ card: cardView(row, turn.threadId), start: null });
         }
         // In progress / Test (e2e): the engine's start path, as a move from where it was made. The
         // card exists already: a defect here is "made, not started", never "nothing was changed".
@@ -391,9 +389,9 @@ export const agentToolsLayer = Layer.effectDiscard(
         yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[now.column]} ${byLine(caller, row)}`);
         saw(turn, now);
         if ("refused" in moved) {
-          return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused, ...depsNote });
+          return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused });
         }
-        return ok({ card: cardView(now, turn.threadId), start: moved.start, ...depsNote });
+        return ok({ card: cardView(now, turn.threadId), start: moved.start });
       }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
 
     const moveCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>

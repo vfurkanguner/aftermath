@@ -265,6 +265,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   DeleteCard: project("card"),
   GetBoardSettings: OWNER_REMOTE,
   SetBoardSettings: OWNER_REMOTE,
+  // C1 dispatcher: anyone on the board sees the switch; turning it on starts runs by itself: the owner's.
+  GetBoardAutoPull: project("project"),
+  SetBoardAutoPull: OWNER_REMOTE,
   GetTestSettings: project("project"),
   SetUpE2e: project("card"),
   OpenTestReport: project("card"),

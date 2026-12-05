@@ -9,6 +9,8 @@ import {
   AGENT_RUN_DEPTH_MIN,
   AGENTS_MANAGE_CARDS_DEFAULT,
   AUTO_PIPELINE_DEFAULT,
+  AUTO_PULL_DEFAULT,
+  BOARD_AUTO_PULL_KEY_PREFIX,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
   BOARD_AUTO_PIPELINE_KEY,
@@ -33,6 +35,7 @@ import {
   CardInvalid,
   CardNotFound,
   type CardRunKind,
+  type RateLimitStatus,
   E2E_FOLDER_OUTSIDE_COPY,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
@@ -101,6 +104,7 @@ import {
   detectConfig,
   doctorCommand,
   e2eMcpServer,
+  projectKey,
   readTestSettings,
   safeProjectFolder,
   suiteSandboxPolicy,
@@ -108,6 +112,9 @@ import {
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
+import * as Usage from "../db/usage.js";
+import { type AccountBlock, type DispatchProject, pickNext, type TodoWaiting } from "./dispatcher.js";
+import { makeReachability } from "./reachable.js";
 import {
   agentMoveGateRefusal,
   agentMoveTooDeep,
@@ -154,8 +161,10 @@ import { slugify } from "./slug.js";
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
  * action (a move into In progress, Review or Test, Resume or Retry, the owner's reply, the e2e
  * set-up button) or a pipeline step (a completed implement run -> review; a verdict or a suite
- * outcome -> test or fix), or from a queue promotion of a run requested in THIS process. Every
- * start sits behind the server-side undo window. Boot interrupts every unfinished run
+ * outcome -> test or fix), or from a queue promotion of a run requested in THIS process, or from
+ * the C1 dispatcher (a Todo card of a project whose owner turned "Auto-pull from Todo" on; no undo
+ * window: the switch is the owner's go-ahead). Every other start sits behind the server-side undo
+ * window. Boot interrupts every unfinished run
  * (`recoverCardRuns`) and this engine starts with no live run, so nothing a previous process
  * requested can ever start and a card caught mid-pipeline shows `interrupted`.
  *
@@ -190,6 +199,8 @@ import { slugify } from "./slug.js";
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 const logRun = (runId: string, state: string) => log(`card run ${runId} ${state}`);
+/** C1: the dispatcher's fallback tick (rate limits resetting, merges made outside Aftermath). */
+const DISPATCH_TICK_MS = 60_000;
 const logWorktree = (what: string) => log(`worktree ${what}`);
 
 /** A broadcast to every board (slots or the limit changed). */
@@ -558,6 +569,21 @@ export interface KanbanEngineShape {
     readonly autoPipeline?: boolean;
     readonly autoRounds?: number;
   }) => Effect.Effect<void, CardInvalid>;
+  /**
+   * C1 dispatcher: starts Todo cards of auto-pull projects while slots are free (rank order, their
+   * dependencies' code reachable; see `dispatcher.ts`). Idempotent; its own semaphore, so overlapping
+   * calls never pick the same card; never called from inside `promote` (it runs after it returns).
+   * Each start: no undo window, the bottom of In progress, "Started by the dispatcher".
+   */
+  readonly dispatch: () => Effect.Effect<void>;
+  /** `dispatch` in the background (coalesced: one more pass at most while one runs). Never waits. */
+  readonly requestDispatch: () => Effect.Effect<void>;
+  /** Why a Todo card of an auto-pull project is not being started (the last dispatch's answer), or null. */
+  readonly todoWaitingOf: (cardId: string) => TodoWaiting | null;
+  /** The project's "Auto-pull from Todo" (`board.autoPull.<projectId>`, default off). */
+  readonly autoPullOf: (projectId: string) => Effect.Effect<boolean>;
+  /** Writes the switch; turning it on dispatches at once. */
+  readonly setAutoPull: (projectId: string, on: boolean) => Effect.Effect<void>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -1866,7 +1892,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * failure ends it as `test-error`, which the owner retries.
      * Claiming is synchronous, so no run is claimed twice.
      */
-    const promote: Effect.Effect<void> = Semaphore.withPermit(
+    const promoteQueue: Effect.Effect<void> = Semaphore.withPermit(
       promoteLock,
       Effect.gen(function* () {
         if (usedSlots() >= maxRunning) return;
@@ -1921,6 +1947,239 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
       }),
     ).pipe(Effect.catchCause(() => log("card queue promotion failed (database)")));
+
+    /**
+     * Every promotion is followed by a dispatch (C1): queued runs fill the slots first, then Todo
+     * cards take what is left. The dispatch is requested only once `promoteQueue` has returned (its
+     * permit released), in the background: a caller holding a project lock never waits on it.
+     */
+    const promote: Effect.Effect<void> = promoteQueue.pipe(Effect.andThen(Effect.suspend(() => requestDispatch())));
+
+    // ---------------------------------------------------------------- C1 dispatcher
+
+    /** `board.autoPull.<projectId>`, read once per project, then kept in step by `setAutoPull`. */
+    const autoPullCache = new Map<string, boolean>();
+    const autoPullOf = (projectId: string): Effect.Effect<boolean> =>
+      Effect.suspend(() => {
+        const cached = autoPullCache.get(projectId);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return Settings.get(projectKey(BOARD_AUTO_PULL_KEY_PREFIX, projectId)).pipe(
+          withDb,
+          Effect.map((raw) => parseFlag(raw, AUTO_PULL_DEFAULT)),
+          Effect.tap((on) => Effect.sync(() => autoPullCache.set(projectId, on))),
+          // Unreadable: off this time (fail closed), read again next time.
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(false),
+          ),
+        );
+      });
+    /** The last dispatch's waiting reasons, per auto-pull project (card id → why). */
+    const todoWaiting = new Map<string, ReadonlyMap<string, TodoWaiting>>();
+    /** Epoch ms of each project's last dispatched start (across projects, the longest idle goes first). */
+    const lastDispatchedAt = new Map<string, number>();
+    const dispatchLock = yield* Semaphore.make(1);
+    /** A background dispatch is waiting for the lock: further requests ride on it. */
+    let dispatchWaiting = false;
+
+    /** Git runs here only, outside every lock (`dispatchOnce` calls it before taking any). */
+    const reachability = makeReachability({
+      autoPull: autoPullOf,
+      root: (projectId) =>
+        Projects.get(projectId).pipe(
+          withDb,
+          Effect.flatMap((project) =>
+            Option.isNone(project)
+              ? Effect.succeed(null)
+              : // R9-8: never a git command on a project whose `.git` could redirect it elsewhere.
+                requireProjectGitDir(project.value.path).pipe(
+                  Effect.as(project.value.path as string | null),
+                  Effect.catch(() => Effect.succeed(null)),
+                ),
+          ),
+        ),
+      cards: (projectId) => Cards.listByProject(projectId).pipe(withDb),
+      worktrees: (projectId) => Worktrees.listByProject(projectId).pipe(withDb),
+    });
+
+    /**
+     * A card an agent made with the board tools starts at its creating run's depth + 1, as the
+     * agent's own move would; past `agentRunDepth` the dispatcher leaves it (C0 §5 caps hold).
+     */
+    const startDepthOf = (card: CardRow) =>
+      Effect.gen(function* () {
+        if (card.createdByAgent === null) return 0;
+        if (card.createdByRunId === null) return 1;
+        const run = yield* CardRuns.get(card.createdByRunId).pipe(withDb);
+        // The creating run is gone (deleted with its card): counted as deep as allowed + 1 (fail closed).
+        return Option.isSome(run) ? run.value.depth + 1 : agentRunDepth + 1;
+      });
+
+    /** Account blocks: needs login (memory), or a rejected rate limit until a future `resetsAt` (DB). */
+    const accountBlocks = (nowMs: number) =>
+      Effect.gen(function* () {
+        const limits = yield* Usage.rateLimits().pipe(
+          withDb,
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed<ReadonlyArray<RateLimitStatus>>([]),
+          ),
+        );
+        const limitedUntil = new Map<string, string>();
+        for (const limit of limits) {
+          if (limit.status !== "rejected" || limit.resetsAt === null) continue;
+          const resets = Date.parse(limit.resetsAt);
+          if (Number.isNaN(resets) || resets <= nowMs) continue;
+          const seen = limitedUntil.get(limit.accountId);
+          if (seen === undefined || Date.parse(seen) < resets) limitedUntil.set(limit.accountId, limit.resetsAt);
+        }
+        return (accountId: string): AccountBlock | null => {
+          if (accountBlocked(accountId)) return { kind: "login" };
+          const resetsAt = limitedUntil.get(accountId);
+          return resetsAt === undefined ? null : { kind: "rate-limit", resetsAt };
+        };
+      });
+
+    /** What `waiting` says, comparable: a board is signalled only when its cards' reasons changed. */
+    const waitingKey = (waiting: ReadonlyMap<string, TodoWaiting>) =>
+      JSON.stringify([...waiting.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
+    /**
+     * Starts one pick, under the project lock, after re-checking it: still in Todo, no attention,
+     * no live run, auto-pull still on, and a slot free. Placed at the bottom of In progress (it never
+     * jumps queued work), a `first`/`continue` run with no undo window. True when it started (or queued).
+     */
+    const dispatchStart = (cardId: string, projectId: string, depth: number) =>
+      withProject(
+        projectId,
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId).pipe(withDb);
+          if (Option.isNone(row)) return false;
+          const card = row.value;
+          if (card.projectId !== projectId || card.column !== "todo" || card.attention !== null) return false;
+          if (liveRunOf(card.id) !== undefined || !slotFree()) return false;
+          if (!(yield* autoPullOf(projectId))) return false;
+          const bottom = (yield* Cards.neighbours(projectId, "in_progress").pipe(withDb)).length;
+          yield* placeCard(card, "in_progress", bottom).pipe(withDb);
+          const run = yield* insertLive(card, card.threadId === null ? "first" : "continue", "queued", {
+            caller: "local",
+            reserved: false,
+            fromColumn: card.column,
+            fromRank: card.rank,
+            startsAtMs: null,
+            inherited: { depth },
+          });
+          const admitted = slotFree(run) && threadIdle(run.threadId);
+          if (admitted) {
+            run.phase = "starting";
+            yield* logRun(run.id, "starting");
+            yield* forkStart(run);
+          } else {
+            yield* logRun(run.id, "queued");
+          }
+          yield* CardActivity.add(card.id, CardActivity.DISPATCHER_STARTED_LINE).pipe(withDb);
+          return true;
+        }),
+      );
+
+    /**
+     * One pass: read settings and the DB, refresh reachability (git, no lock held), pick, then start
+     * each pick under its project's lock. Only auto-pull projects with Todo cards are looked at.
+     */
+    const dispatchOnce = Effect.gen(function* () {
+      const nowMs = Date.now();
+      const projects = yield* Projects.list().pipe(withDb);
+      const inputs: DispatchProject[] = [];
+      const titles = new Map<string, string>();
+      const depths = new Map<string, number>();
+      const projectOfCard = new Map<string, string>();
+      for (const project of projects) {
+        if (!(yield* autoPullOf(project.id))) {
+          if (todoWaiting.delete(project.id)) yield* changed(project.id);
+          continue;
+        }
+        const cards = yield* Cards.listByProject(project.id).pipe(withDb);
+        const todo = cards.filter((c) => c.column === "todo");
+        if (todo.length === 0) {
+          if (todoWaiting.delete(project.id)) yield* changed(project.id);
+          continue;
+        }
+        for (const c of cards) titles.set(c.id, c.title);
+        if (todo.some((c) => c.dependsOn.length > 0)) yield* reachability.refresh(project.id);
+        const entries = [];
+        for (const c of todo) {
+          const depth = yield* startDepthOf(c);
+          depths.set(c.id, depth);
+          projectOfCard.set(c.id, project.id);
+          entries.push({
+            id: c.id,
+            title: c.title,
+            attention: c.attention,
+            accountId: c.accountId,
+            dependsOn: c.dependsOn,
+            overDepth: agentMoveTooDeep({ toColumn: "in_progress", depth, agentRunDepth, ownCard: false }),
+          });
+        }
+        inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
+      }
+      if (inputs.length === 0) return;
+      const accountBlock = yield* accountBlocks(nowMs);
+      const pick = pickNext({
+        freeSlots: maxRunning - usedSlots() - queuedIdle(),
+        nowMs,
+        projects: inputs,
+        satisfied: reachability.satisfied,
+        titleOf: (id) => titles.get(id) ?? id,
+        accountBlock,
+      });
+      for (const project of inputs) {
+        const waiting = new Map<string, TodoWaiting>();
+        for (const todo of project.todo) {
+          const why = pick.waiting.get(todo.id);
+          if (why !== undefined) waiting.set(todo.id, why);
+        }
+        const before = todoWaiting.get(project.id);
+        todoWaiting.set(project.id, waiting);
+        if (before === undefined || waitingKey(before) !== waitingKey(waiting)) yield* changed(project.id);
+      }
+      for (const cardId of pick.start) {
+        const projectId = projectOfCard.get(cardId);
+        if (projectId === undefined) continue;
+        const started = yield* dispatchStart(cardId, projectId, depths.get(cardId) ?? 0);
+        if (!started) continue;
+        lastDispatchedAt.set(projectId, Date.now());
+        yield* changed(projectId);
+      }
+    });
+
+    const dispatch = (): Effect.Effect<void> =>
+      Semaphore.withPermit(
+        dispatchLock,
+        Effect.suspend(() => {
+          dispatchWaiting = false;
+          return dispatchOnce;
+        }),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("card dispatch failed"),
+        ),
+      );
+
+    const requestDispatch = (): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        if (dispatchWaiting) return Effect.void;
+        dispatchWaiting = true;
+        return dispatch().pipe(Effect.forkIn(scope), Effect.asVoid);
+      });
+
+    const setAutoPull = (projectId: string, on: boolean) =>
+      Effect.gen(function* () {
+        yield* Settings.set(projectKey(BOARD_AUTO_PULL_KEY_PREFIX, projectId), on ? "true" : "false").pipe(
+          withDb,
+          Effect.orDie,
+        );
+        autoPullCache.set(projectId, on);
+        yield* changed(projectId);
+        if (on) yield* requestDispatch();
+      });
 
     /** The undo window closed: start (a reserved slot, idle thread) or queue. */
     const windowClosed = (runId: string) =>
@@ -2590,6 +2849,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* PubSub.publish(agentStartHub, opened);
         }
         if (outcome.freed) yield* promote;
+        // C1: a card entering Todo may start; one reaching Done may unblock its dependents.
+        if (toColumn === "todo" || toColumn === "done") yield* requestDispatch();
         return outcome.start;
       });
 
@@ -3424,6 +3685,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       );
     yield* Effect.forkScoped(watchAccounts());
 
+    // C1: a dispatch every minute (a rate limit's reset, a merge made outside Aftermath).
+    yield* Effect.forkScoped(
+      Effect.forever(Effect.sleep(Duration.millis(DISPATCH_TICK_MS)).pipe(Effect.andThen(Effect.suspend(() => requestDispatch())))),
+    );
+
     // Card sub-chats: every board change re-applies the card threads' visibility (Done hides,
     // leaving Done shows). Subscribed here, before any signal can be published to it.
     const cardThreadSignals = yield* PubSub.subscribe(signals);
@@ -3503,6 +3769,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       isReviewThread: (threadId) => reviewThreads.has(threadId) || pastReviewThreads.has(threadId),
       setAgentSettings,
       setPipelineSettings,
+      dispatch,
+      requestDispatch,
+      todoWaitingOf: (cardId) => {
+        for (const waiting of todoWaiting.values()) {
+          const why = waiting.get(cardId);
+          if (why !== undefined) return why;
+        }
+        return null;
+      },
+      autoPullOf,
+      setAutoPull,
       stats: () => {
         let pending = 0;
         let queued = 0;

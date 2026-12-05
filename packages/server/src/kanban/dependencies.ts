@@ -5,12 +5,8 @@
  * `BoardService.setDependsOn` checks it under the project lock.
  */
 
-import { Data } from "effect";
-
 /** `BoardService.setDependsOn` refused the list: `message` is the text to show (or return to an agent). */
-export class DependencyInvalid extends Data.TaggedError("DependencyInvalid")<{
-  readonly message: string;
-}> {}
+export { DependencyInvalid } from "@aftermath/contracts";
 
 /** At most this many dependencies per card. */
 export const DEPENDS_ON_MAX = 10;

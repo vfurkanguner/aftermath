@@ -74,6 +74,13 @@ export const AGENT_RUN_DEPTH_DEFAULT = 3;
 /** Setting "Let agents manage cards" (`board.agentsManageCards`), default on. */
 export const BOARD_AGENTS_MANAGE_CARDS_KEY = "board.agentsManageCards";
 export const AGENTS_MANAGE_CARDS_DEFAULT = true;
+/**
+ * C1 dispatcher: "Auto-pull from Todo", per project (`board.autoPull.<projectId>`), default off.
+ * On: Todo cards start by themselves, in rank order, when a slot is free and their dependencies'
+ * code is reachable.
+ */
+export const BOARD_AUTO_PULL_KEY_PREFIX = "board.autoPull";
+export const AUTO_PULL_DEFAULT = false;
 /** "Agent-started run depth"'s bounds. */
 export const AGENT_RUN_DEPTH_MIN = 1;
 export const AGENT_RUN_DEPTH_MAX = 10;
@@ -453,6 +460,31 @@ export const CardRunKind = Schema.Literals([
 ]);
 export type CardRunKind = typeof CardRunKind.Type;
 
+/**
+ * C1 dispatcher: why a Todo card is not being started (`BoardCard.todoWaiting`). `dependency`: a
+ * card it depends on is not Done, or its code is not yet reachable from where this card starts.
+ * `rate-limit`: its account's rate limit is rejected until `resetsAt` (ISO). `login`: its account
+ * needs login. `attention`: it needs the owner (failed, secret found, …). `auto-pull-off`: the
+ * project's "Auto-pull from Todo" is off. `depth`: an agent run already at `board.agentRunDepth`
+ * created it.
+ */
+export const TodoWaiting = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("dependency"),
+    on: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String })),
+  }),
+  Schema.Struct({ kind: Schema.Literal("rate-limit"), resetsAt: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("login") }),
+  Schema.Struct({ kind: Schema.Literal("attention") }),
+  Schema.Struct({ kind: Schema.Literal("auto-pull-off") }),
+  Schema.Struct({ kind: Schema.Literal("depth") }),
+]);
+export type TodoWaiting = typeof TodoWaiting.Type;
+
+/** `GetBoardAutoPull` / `SetBoardAutoPull`. */
+export const BoardAutoPull = Schema.Struct({ projectId: Schema.String, autoPull: Schema.Boolean });
+export type BoardAutoPull = typeof BoardAutoPull.Type;
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -504,6 +536,11 @@ export const BoardCard = Schema.Struct({
    * the dispatcher starts it from Todo only once each is satisfied. A deleted card leaves the list.
    */
   dependsOn: Schema.Array(Schema.String),
+  /**
+   * C1 dispatcher: in Todo only, why the dispatcher is not starting this card; null when it would
+   * start it as soon as a slot is free (and outside Todo).
+   */
+  todoWaiting: Schema.NullOr(TodoWaiting),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
@@ -663,6 +700,14 @@ export class CardLocked extends Schema.TaggedError<CardLocked>()("CardLocked", {
 }) {}
 
 /**
+ * C1 dispatcher: a `dependsOn` list refused (another board's card, more than 10, the card itself,
+ * or a loop: `"that would make a dependency loop: A → B → A"`, by title). `message` is the text to show.
+ */
+export class DependencyInvalid extends Schema.TaggedError<DependencyInvalid>()("DependencyInvalid", {
+  message: Schema.String,
+}) {}
+
+/**
  * `column`: a `MoveCard` into a column the board's state machine does not allow from the card's
  * current state. An unknown column never reaches the engine (the schema rejects it), and
  * `CreateCard` only takes backlog/todo; git preconditions fail as `WorktreeError`, not this.
@@ -790,9 +835,11 @@ export const BoardRpcs = RpcGroup.make(
       permissionMode: Schema.optionalKey(CardPermissionMode),
       /** Default: the settings' default account of the card's agent. */
       accountId: Schema.optionalKey(Schema.String),
+      /** C1 dispatcher: the cards it depends on, written with it; refused: `DependencyInvalid`, nothing made. */
+      dependsOn: Schema.optionalKey(Schema.Array(Schema.String)),
     },
     success: BoardCard,
-    error: Schema.Union([NotFound, CardInvalid, AccountNotFound, AccountInvalid, DbError]),
+    error: Schema.Union([NotFound, CardInvalid, AccountNotFound, AccountInvalid, DependencyInvalid, DbError]),
   }),
   Rpc.make("GetCard", {
     payload: { cardId: Schema.String },
@@ -813,10 +860,21 @@ export const BoardRpcs = RpcGroup.make(
       agent: Schema.optionalKey(AgentId),
       model: Schema.optionalKey(Schema.String),
       accountId: Schema.optionalKey(Schema.String),
+      /** C1 dispatcher: replaces the cards it depends on (`[]` clears); refused: `DependencyInvalid`, nothing written. */
+      dependsOn: Schema.optionalKey(Schema.Array(Schema.String)),
     },
     success: CardDetail,
     /** `OwnerOnlySetting` (Task 5b fix round 4): a remote non-owner's `permissionMode: "auto"`. */
-    error: Schema.Union([CardNotFound, CardLocked, CardInvalid, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
+    error: Schema.Union([
+      CardNotFound,
+      CardLocked,
+      CardInvalid,
+      AccountNotFound,
+      AccountInvalid,
+      OwnerOnlySetting,
+      DependencyInvalid,
+      DbError,
+    ]),
   }),
   /**
    * `toIndex` is the position in the target column's list with the moved card left out,
@@ -930,6 +988,21 @@ export const BoardRpcs = RpcGroup.make(
     error: Schema.Union([CardNotFound, CardBusy, DbError]),
   }),
   Rpc.make("GetBoardSettings", { payload: {}, success: BoardSettings, error: DbError }),
+  /** C1 dispatcher: the project's "Auto-pull from Todo" switch (default off). */
+  Rpc.make("GetBoardAutoPull", {
+    payload: { projectId: Schema.String },
+    success: BoardAutoPull,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Turns the project's "Auto-pull from Todo" on or off. On: the dispatcher runs at once and starts
+   * what it can (no undo window, at the bottom of In progress). The owner's only.
+   */
+  Rpc.make("SetBoardAutoPull", {
+    payload: { projectId: Schema.String, autoPull: Schema.Boolean },
+    success: BoardAutoPull,
+    error: Schema.Union([NotFound, DbError]),
+  }),
   /**
    * Writes the given fields. Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails
    * `CardInvalid("max-running")`; `agentRunDepth` out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX`

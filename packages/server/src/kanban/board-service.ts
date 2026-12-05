@@ -148,7 +148,12 @@ export interface BoardServiceShape {
     readonly accountId?: string | undefined;
     /** A remote account's create (remote-access Task 11): a "Created in {column} by {name} (remote)" line. */
     readonly actor?: Actor | undefined;
-  }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid>;
+    /**
+     * C1 dispatcher: the cards it depends on, written under the same project lock as the card, so
+     * the dispatcher never sees it in Todo without them. Refused (`DependencyInvalid`): nothing is made.
+     */
+    readonly dependsOn?: ReadonlyArray<string> | undefined;
+  }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   readonly update: (p: {
     readonly cardId: string;
     readonly title?: string;
@@ -160,7 +165,12 @@ export interface BoardServiceShape {
     readonly accountId?: string | undefined;
     /** A remote account's edit (remote-access Task 11): an "Edited by {name} (remote)" line. */
     readonly actor?: Actor | undefined;
-  }) => Effect.Effect<CardDetail, CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid>;
+    /** C1 dispatcher: replaces the card's dependencies (`checkDependsOn`; `[]` clears), checked before anything is written. */
+    readonly dependsOn?: ReadonlyArray<string> | undefined;
+  }) => Effect.Effect<
+    CardDetail,
+    CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid
+  >;
   /**
    * `actor`: a remote account's delete (remote-access Task 11): a `remote_activity` "Deleted by
    * {name} (remote)" line with the card's title as read under the project lock.
@@ -342,6 +352,8 @@ export const boardServiceLayer = (
       nowMs: number,
       failureReasons: ReadonlyMap<string, TurnFailureReason>,
       testsPassed: ReadonlyMap<string, BoardCard["testsPassed"]>,
+      /** The project's "Auto-pull from Todo". */
+      autoPull: boolean,
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
       const state = cardState(card, live, queuePosition);
@@ -371,6 +383,8 @@ export const boardServiceLayer = (
         liveKind: state.liveKind,
         createdBy: card.createdByAgent === null ? null : agentLabel(card.createdByAgent),
         dependsOn: card.dependsOn,
+        todoWaiting:
+          card.column !== "todo" ? null : autoPull ? engine.todoWaitingOf(card.id) : { kind: "auto-pull-off" },
         updatedAt: card.updatedAt,
       };
     };
@@ -422,12 +436,13 @@ export const boardServiceLayer = (
         const reasons = yield* failureReasonsOf(cards);
         const passed = yield* CardRuns.passedTestSummaries(projectId).pipe(withDb);
         const nowMs = Date.now();
+        const autoPull = yield* engine.autoPullOf(projectId);
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
           runningAll: engine.usedSlots(),
           cards: cards.map((c) =>
-            toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs, reasons, passed),
+            toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs, reasons, passed, autoPull),
           ),
         };
         return board;
@@ -539,7 +554,8 @@ export const boardServiceLayer = (
         const position = queuePositions(cards).get(cardId) ?? null;
         const reasons = yield* failureReasonsOf([card]);
         const passed = card.column === "done" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
-        return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now(), reasons, passed);
+        const autoPull = yield* engine.autoPullOf(card.projectId);
+        return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now(), reasons, passed, autoPull);
       });
 
     /**
@@ -660,10 +676,17 @@ export const boardServiceLayer = (
           if (column === "in_progress" || column === "test") {
             return yield* Effect.fail(new CardInvalid({ reason: "column" }));
           }
+          const id = randomUUID();
+          const dependsOn = p.dependsOn ?? [];
+          if (dependsOn.length > 0) {
+            const cards = yield* Cards.listByProject(p.projectId).pipe(withDb);
+            const refusal = checkDependsOn({ cardId: id, ids: dependsOn, cards });
+            if (refusal !== null) return yield* Effect.fail(new DependencyInvalid({ message: refusal }));
+          }
           const ranks = yield* Cards.neighbours(p.projectId, column).pipe(withDb);
           const rank = rankAt(ranks, 0);
           const card = yield* Cards.insert({
-            id: randomUUID(),
+            id,
             projectId: p.projectId,
             column,
             rank,
@@ -676,6 +699,7 @@ export const boardServiceLayer = (
             ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
           }).pipe(withDb, Effect.orDie);
           if (needsRebalance(rank)) yield* placeCard(card, column, 0).pipe(withDb);
+          if (dependsOn.length > 0) yield* Cards.setDependsOn(card.id, dependsOn).pipe(withDb);
           if (p.actor !== undefined) {
             yield* CardActivity.addAfter(card.id, actorActivityLine(CardActivity.createdLine(column), p.actor), p.actor).pipe(withDb);
           }
@@ -683,6 +707,8 @@ export const boardServiceLayer = (
         }),
       ).pipe(
         Effect.tap(() => engine.changed(p.projectId)),
+        // C1: a card entering Todo may start by itself.
+        Effect.tap(() => (p.column === "todo" ? engine.requestDispatch() : Effect.void)),
         Effect.flatMap((id) => cardView(id).pipe(Effect.orDie)),
       );
 
@@ -716,6 +742,12 @@ export const boardServiceLayer = (
               accountChanges || nextAgent !== card.agent
                 ? yield* cardAccount(nextAgent, p.accountId ?? card.accountId)
                 : undefined;
+            if (p.dependsOn !== undefined) {
+              const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
+              const refusal = checkDependsOn({ cardId: card.id, ids: p.dependsOn, cards });
+              if (refusal !== null) return yield* Effect.fail(new DependencyInvalid({ message: refusal }));
+              yield* Cards.setDependsOn(card.id, p.dependsOn).pipe(withDb);
+            }
             yield* Cards.update(card.id, {
               ...(title === undefined ? {} : { title }),
               ...(description === undefined ? {} : { description }),
@@ -733,6 +765,8 @@ export const boardServiceLayer = (
           }),
         );
         yield* engine.changed(first.projectId);
+        // C1: fewer dependencies may let the card start now.
+        if (p.dependsOn !== undefined) yield* engine.requestDispatch();
         return yield* detail(p.cardId);
       });
 
@@ -774,6 +808,8 @@ export const boardServiceLayer = (
           }),
         );
         yield* engine.changed(first.projectId);
+        // C1: the card left every dependency list: a card waiting on it may start now.
+        yield* engine.requestDispatch();
       });
 
     const setDependsOn: BoardServiceShape["setDependsOn"] = (cardId, ids) =>
@@ -790,6 +826,8 @@ export const boardServiceLayer = (
           }),
         );
         yield* engine.changed(first.projectId);
+        // C1: fewer dependencies may let the card start now.
+        yield* engine.requestDispatch();
       });
 
     const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor) =>
