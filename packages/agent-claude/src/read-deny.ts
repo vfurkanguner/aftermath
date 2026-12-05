@@ -9,6 +9,11 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
  * read-only tools outright. So on a sandboxed thread a PreToolUse hook refuses a file tool whose
  * target is inside a `denyRead` path and not inside an `allowRead` one, and a search (Grep, Glob)
  * whose root holds a `denyRead` path (it would walk into it), whatever the CLI does on its own.
+ *
+ * Symlinks inside a search root: checked against the bundled CLI (agent SDK 0.3.332), Grep runs
+ * ripgrep with `--no-follow` and Glob without `--follow` (ripgrep's default is not to follow), so
+ * neither walks a symlink in the cwd into a denied dir. A symlink given as the `path` itself is
+ * resolved here (`realOrSelf`). Re-check this if the SDK is upgraded.
  */
 export const READ_DENY_TOOLS = ["Read", "Grep", "Glob"] as const;
 export const READ_DENY_MATCHER = READ_DENY_TOOLS.join("|");
@@ -86,6 +91,34 @@ const globPrefix = (pattern: string): string => {
 };
 
 /**
+ * Third pre-merge review: a Glob pattern whose reach `globPrefix` cannot see, refused outright.
+ * - A `/` or `~` inside a `{…}`, `(…)` or `[…]` group: `{/Users/me/.ssh,x}/*` expands to an
+ *   absolute (or home) path, but its first segment is a glob one, so the prefix is empty (the cwd).
+ * - A segment holding `..` at or after the first glob segment: `x*` + `/../../../Users/me/.ssh/*`,
+ *   or `{..,x}/{..,x}/home/.ssh/*`, climbs out of the prefix after it stopped. (A file name with
+ *   `..` in it, after a wildcard, is refused too: fail closed.)
+ * A `\` escapes the next character, as in the glob itself.
+ */
+const GROUP_OPEN = new Set(["{", "(", "["]);
+const GROUP_CLOSE = new Set(["}", ")", "]"]);
+const globEscapes = (pattern: string): boolean => {
+  let depth = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i] as string;
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (GROUP_OPEN.has(c)) depth++;
+    else if (GROUP_CLOSE.has(c)) depth = Math.max(0, depth - 1);
+    else if (depth > 0 && (c === SEP || c === "~")) return true;
+  }
+  const segments = pattern.split(SEP);
+  const firstGlob = segments.findIndex((s) => GLOB_CHARS.test(s));
+  return firstGlob !== -1 && segments.slice(firstGlob).some((s) => s.includes(".."));
+};
+
+/**
  * Every path a file tool's input reaches, absolute; null when one cannot be worked out (refused).
  * Read: `file_path`. Grep/Glob: `path` (default the cwd), and for Glob also the fixed directory
  * prefix of `pattern` resolved against it (second review item 2: an absolute or `..` pattern
@@ -106,6 +139,7 @@ const targetsOf = (toolName: string, input: unknown, cwd: string): string[] | nu
   }
   if (toolName !== "Glob" || record.pattern === undefined) return bases;
   if (typeof record.pattern !== "string") return null;
+  if (globEscapes(record.pattern)) return null;
   const patterns = expandHome(record.pattern);
   if (patterns === null) return null;
   const reached = bases.flatMap((base) => patterns.map((pattern) => absoluteFrom(base, globPrefix(pattern))));
