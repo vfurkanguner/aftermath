@@ -1,3 +1,4 @@
+// Regression set for the C0 trust gates and the C1 dispatcher: this spec runs whole after either changes.
 // C1 dispatcher, Task 4: the engine starts Todo cards by itself when "Auto-pull from Todo" is on.
 //
 // How this can fail (written before the code):
@@ -157,7 +158,7 @@ test("dispatcher-owner-dependency-update", async () => {
   await setAutoPull(e.page, e.projectId, true);
   await expect
     .poll(async () => (await cardOf(e, b.id)).todoWaiting, { timeout: DISPATCH_MS, ...POLL })
-    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A" }, { id: x.id, title: "hang X" }] });
+    .toEqual({ kind: "dependency", on: [{ id: a.id, title: "hang A", done: false }, { id: x.id, title: "hang X", done: false }] });
 
   // The same ids in another order: nothing is written, so the stored order stays as created.
   const same = await rawRpc(e.page, "UpdateCard", { cardId: b.id, dependsOn: [x.id, a.id] });

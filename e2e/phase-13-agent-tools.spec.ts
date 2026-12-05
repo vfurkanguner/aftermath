@@ -1,3 +1,4 @@
+// Regression set for the C0 trust gates and the C1 dispatcher: this spec runs whole after either changes.
 // Phase 13, Task 4: agent card tools. Every card run's turn and every chat turn in a project gets
 // the in-process `aftermath-board` server (board_list_cards, board_create_card, board_move_card,
 // board_update_card) unless the owner turned "Let agents manage cards" off. The scripted agent
