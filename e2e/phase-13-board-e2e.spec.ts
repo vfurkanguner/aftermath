@@ -8,7 +8,7 @@
 import { expect, test } from "@playwright/test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { announcements, cardDetail, card, cardsIn, column, diag, dragCard, handleOf, readyBoard, recordAnnouncements, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { announcements, cardDetail, card, cardsIn, column, diag, dragCard, handleOf, readyBoard, recordAnnouncements, rpcCard, rpcMove, setResumeAfterRestart, startToast } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { P9_FIXTURES_DIR as P9_FIXTURES } from "./helpers/phase9";
 import { search } from "./helpers/phase10";
@@ -323,8 +323,10 @@ test("board-test-card-not-trapped", async () => {
   await screenshot(e.page, "board-test-card-not-trapped", "queued-after-delete-and-recreate");
 
   // 3. A restart: the waiting test is interrupted; the card offers "Run tests again", not Resume.
+  // (C1 §5: with "resume after restart" off; on, boot would requeue both tests.)
   await closeP13(tr, e);
   expect(setCardWorktreeState(e.dataDir, one.id, "removal-failed")).toBe(1);
+  setResumeAfterRestart(e.dataDir, false);
   e = await relaunchP13(tr, e);
   await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
   await expect(card(e.page, "echo one").getByTestId("card-resume")).toHaveCount(0);

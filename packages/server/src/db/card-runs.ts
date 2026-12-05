@@ -126,15 +126,23 @@ export const insert = (r: {
   readonly retryCount?: number;
   /** Default null (no wait). */
   readonly notBefore?: number | null;
+  /** 0032: who started it (`TurnCaller`); a restart requeues the run as them. */
+  readonly caller?: string | null;
+  /** 0032: the remote account that started it; null for this Mac. */
+  readonly starterAccountId?: string | null;
+  /** 0032: epoch ms when a restart-resume made this run; null for every other run. */
+  readonly resumedAt?: number | null;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const requestedAt = r.requestedAt ?? new Date().toISOString();
     yield* sql`INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot,
-        description_snapshot, content_rev, requested_at, starts_at, depth, retry_count, not_before)
+        description_snapshot, content_rev, requested_at, starts_at, depth, retry_count, not_before,
+        caller, starter_account_id, resumed_at)
       SELECT ${r.id}, ${r.cardId}, COALESCE(MAX(seq), 0) + 1, ${r.kind}, ${r.state}, ${r.fromColumn}, ${r.fromRank},
         ${r.titleSnapshot}, ${r.descriptionSnapshot}, ${r.contentRev}, ${requestedAt}, ${r.startsAt ?? null}, ${r.depth ?? 0},
-        ${r.retryCount ?? 0}, ${r.notBefore ?? null}
+        ${r.retryCount ?? 0}, ${r.notBefore ?? null}, ${r.caller ?? null}, ${r.starterAccountId ?? null},
+        ${r.resumedAt ?? null}
       FROM card_runs WHERE card_id = ${r.cardId}`;
     return yield* Effect.fromOption(yield* byId(r.id));
   }).pipe(Effect.orDie);
@@ -226,7 +234,8 @@ export const live = () => liveRows(undefined).pipe(Effect.orDie);
 
 /**
  * Boot only: no run survives a restart. Turns every live run into `interrupted`
- * (`error = "app-restart"`) and flags its card, in one transaction. Returns the run count.
+ * (`error = "app-restart"`) and flags its card, in one transaction. Returns the runs' ids (the
+ * engine may requeue them once it is built, C1 §5).
  */
 export const interruptAllLive = (at: string) =>
   Effect.gen(function* () {
@@ -238,15 +247,46 @@ export const interruptAllLive = (at: string) =>
            WHERE id IN (SELECT card_id FROM card_runs WHERE state IN ${LIVE_STATES})`,
           [at],
         );
-        const rows = yield* sql.unsafe(
+        const rows = yield* sql.unsafe<{ readonly id: string }>(
           `UPDATE card_runs SET state = 'interrupted', error = 'app-restart', ended_at = ?
            WHERE state IN ${LIVE_STATES} RETURNING id`,
           [at],
         );
-        return rows.length;
+        return rows.map((row) => row.id);
       }),
     );
   }).pipe(Effect.orDie);
+
+/** A run a restart interrupted, as the engine's restart-resume reads it (C1 §5). */
+export const RestartedRun = Schema.Struct({
+  id: Schema.String,
+  cardId: Schema.String,
+  kind: CardRunKind,
+  state: CardRunState,
+  error: Schema.NullOr(Schema.String),
+  depth: Schema.Int,
+  retryCount: Schema.Int,
+  /** 0032: null for a run from before 0032 (never resumed). Read as a string: checked by the engine. */
+  caller: Schema.NullOr(Schema.String),
+  starterAccountId: Schema.NullOr(Schema.String),
+  resumedAt: Schema.NullOr(Schema.Number),
+});
+export type RestartedRun = typeof RestartedRun.Type;
+
+const restartedById = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: RestartedRun,
+  execute: (id) =>
+    query(
+      `SELECT id, card_id AS cardId, kind, state, error, depth, retry_count AS retryCount, caller,
+         starter_account_id AS starterAccountId, resumed_at AS resumedAt
+       FROM card_runs WHERE id = ?`,
+      [id],
+    ),
+});
+
+/** One run's restart-resume fields (C1 §5). */
+export const restarted = (id: string) => restartedById(id).pipe(Effect.orDie);
 
 /**
  * The typed failure reason (phase 9) of the card's latest run, read from that run's own

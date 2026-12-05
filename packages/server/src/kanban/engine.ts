@@ -30,6 +30,8 @@ import {
   BOARD_AGENTS_MANAGE_CARDS_KEY,
   BOARD_COLUMN_LABELS,
   BOARD_MAX_RUNNING_KEY,
+  BOARD_RESUME_AFTER_RESTART_KEY,
+  RESUME_AFTER_RESTART_DEFAULT,
   type BoardColumn,
   CardBusy,
   CardInvalid,
@@ -118,6 +120,7 @@ import {
 import { openSuitePids } from "./suite-pids.js";
 import { accountRateLimit, classifyFailure, type FailureClass } from "./failure-class.js";
 import { type RetryDecision, retryAllowed, retryDecision, retryKind, retryWaiting, runColumn } from "./retry.js";
+import { failedWhileAsleep, type PowerWindow, restartKind, resumeOnBoot } from "./resume.js";
 import * as Usage from "../db/usage.js";
 import {
   type AccountBlock,
@@ -198,8 +201,9 @@ import { slugify } from "./slug.js";
  * the C1 dispatcher (a Todo card of a project whose owner turned "Auto-pull from Todo" on; no undo
  * window: the switch is the owner's go-ahead). Every other start sits behind the server-side undo
  * window. Boot interrupts every unfinished run
- * (`recoverCardRuns`) and this engine starts with no live run, so nothing a previous process
- * requested can ever start and a card caught mid-pipeline shows `interrupted`.
+ * (`recoverCardRuns`) and this engine starts with no live run; once built, it requeues those runs
+ * (`resumeAfterRestart`, C1 §5: `board.resumeAfterRestart`, default on, with a 10-min crash-loop
+ * guard). With the setting off, a card caught mid-pipeline shows `interrupted`.
  *
  * Pipeline bounds: rounds are counted against `board.autoRounds` (`rounds-exhausted`: nothing
  * starts); any owner move cancels a pending step and resets the rounds. A reviewer is read-only:
@@ -454,6 +458,8 @@ export interface LiveRun {
    * skip it until then; null: no wait.
    */
   notBeforeMs: number | null;
+  /** C1 §5: when a restart-resume made this run (`card_runs.resumed_at`); null for every other run. */
+  readonly resumedAtMs: number | null;
 }
 
 /**
@@ -656,6 +662,19 @@ export interface KanbanEngineShape {
   readonly holdFromDispatch: (cardId: string) => void;
   /** Ends the hold (the agent's move is done, or failed) and dispatches. */
   readonly releaseFromDispatch: (cardId: string) => Effect.Effect<void>;
+  /**
+   * C1 §5, boot only, once the engine is built: requeues the runs `recoverCardRuns` interrupted
+   * (same kind via `restartKind`, same caller, `retry_count` kept) when `board.resumeAfterRestart`
+   * is on, unless a restart-resume made the run less than 10 min ago (crash loop: it stays
+   * `interrupted`). A card no longer in the run's column, or already busy, is left as it is.
+   */
+  readonly resumeAfterRestart: (runIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * C1 §5: the desktop's `powerMonitor` `suspend`/`resume`. On the wake, a waiting retry whose
+   * failure fell in the suspend window starts now (`not_before = now`); the queue is promoted
+   * (timers slept with the Mac, so a retry that came due meanwhile starts too).
+   */
+  readonly onPower: (event: "suspend" | "resume") => Effect.Effect<void>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -684,6 +703,9 @@ export const parseMaxRunning = (raw: Option.Option<string>): number => {
   if (!Number.isInteger(n)) return MAX_RUNNING_DEFAULT;
   return Math.min(MAX_RUNNING_MAX, Math.max(MAX_RUNNING_MIN, n));
 };
+
+const isTurnCaller = (raw: string | null): raw is TurnCaller =>
+  raw === "local" || raw === "remote-owner" || raw === "remote-non-owner";
 
 /** A rank no fractional-indexing key can equal (`~` sorts after every base-62 digit). */
 const TEMP_RANK_PREFIX = "~";
@@ -761,6 +783,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       opts.pipelineDefault ?? AUTO_PIPELINE_DEFAULT,
     );
     let autoRounds = parseAutoRounds(yield* Settings.get(BOARD_AUTO_ROUNDS_KEY).pipe(withDb));
+    /** C1 §5: the desktop's last `suspend` and the wake after it (`onPower`). */
+    let power: PowerWindow = { suspendAtMs: null, resumeAtMs: null };
 
     const runs = new Map<string, LiveRun>();
     /** A live review run's own thread → that run (set once its start made the thread). */
@@ -2594,8 +2618,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         caller: TurnCaller;
         /** Remote final wave M1: the remote account that started it (absent: this Mac). */
         starterAccountId?: string | undefined;
-        /** C1 §2: a retry: its chain's count (the failed run's + 1) and its `not_before`. */
-        retry?: { readonly count: number; readonly notBeforeMs: number };
+        /**
+         * C1 §2: a retry: its chain's count (the failed run's + 1) and its `not_before`. C1 §5: a
+         * restart-resume keeps the interrupted run's count, with no wait.
+         */
+        retry?: { readonly count: number; readonly notBeforeMs: number | null };
+        /** C1 §5: made by a restart-resume at this epoch ms (the crash-loop guard reads it). */
+        resumedAtMs?: number;
       },
     ) =>
       Effect.gen(function* () {
@@ -2603,6 +2632,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const depth = opts.agent?.depth ?? opts.inherited?.depth ?? 0;
         const retryCount = opts.retry?.count ?? 0;
         const notBeforeMs = opts.retry?.notBeforeMs ?? null;
+        const resumedAtMs = opts.resumedAtMs ?? null;
         const snapshot = opts.snapshot ?? {
           title: card.title,
           description: card.description,
@@ -2623,6 +2653,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           depth,
           retryCount,
           notBefore: notBeforeMs,
+          caller: opts.caller,
+          starterAccountId: opts.starterAccountId ?? null,
+          resumedAt: resumedAtMs,
         }).pipe(withDb);
         if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
         unsaved.delete(card.id);
@@ -2648,6 +2681,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           starterAccountId: opts.starterAccountId,
           retryCount,
           notBeforeMs,
+          resumedAtMs,
         };
         runs.set(run.id, run);
         return run;
@@ -2801,6 +2835,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           return;
         }
+        // C1 §5: a failure the Mac's sleep caused, reported after the wake: no backoff.
+        const failedAtMs = Date.now();
+        const notBefore =
+          power.resumeAtMs !== null && failedWhileAsleep(failedAtMs, power) ? Math.min(step.notBefore, failedAtMs) : step.notBefore;
         const run = yield* insertLive(card, kind, "queued", {
           caller: ended.caller,
           starterAccountId: ended.starterAccountId,
@@ -2809,11 +2847,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           fromRank: null,
           startsAtMs: null,
           inherited: { depth: ended.depth },
-          retry: { count: ended.retryCount + 1, notBeforeMs: step.notBefore },
+          retry: { count: ended.retryCount + 1, notBeforeMs: notBefore },
         });
         if (kind === "fix") run.fix = ended.fix;
         yield* logRun(run.id, `queued:retry:${run.retryCount}`);
-        yield* Effect.sleep(Duration.millis(Math.max(0, step.notBefore - Date.now()))).pipe(
+        yield* Effect.sleep(Duration.millis(Math.max(0, notBefore - Date.now()))).pipe(
           Effect.andThen(changed(run.projectId)),
           Effect.andThen(promote),
           Effect.forkIn(scope),
@@ -3506,6 +3544,106 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return start;
       });
 
+    const resumeAfterRestart: KanbanEngineShape["resumeAfterRestart"] = (runIds) =>
+      Effect.gen(function* () {
+        if (runIds.length === 0) return;
+        const on = parseFlag(yield* Settings.get(BOARD_RESUME_AFTER_RESTART_KEY).pipe(withDb), RESUME_AFTER_RESTART_DEFAULT);
+        const rows = new Map<string, CardRuns.RestartedRun>();
+        let unknownCaller = 0;
+        for (const id of runIds) {
+          const row = Option.getOrNull(yield* CardRuns.restarted(id).pipe(withDb));
+          if (row === null || row.state !== "interrupted" || row.error !== "app-restart") continue;
+          // Who started a run from before 0032 is unknown: never resumed as anyone (owner's Resume).
+          if (!isTurnCaller(row.caller)) unknownCaller += 1;
+          else rows.set(row.id, row);
+        }
+        const nowMs = Date.now();
+        const decision = resumeOnBoot(
+          [...rows.values()].map((r) => ({ id: r.id, kind: r.kind, resumedAfterRestartAtMs: r.resumedAt })),
+          nowMs,
+          on,
+        );
+        const projects = new Set<string>();
+        let resumed = 0;
+        for (const id of decision.requeue) {
+          const row = rows.get(id);
+          const kind = row === undefined ? null : restartKind(row.kind);
+          if (row === undefined || kind === null || !isTurnCaller(row.caller)) continue;
+          const caller = row.caller;
+          const first = Option.getOrNull(yield* Cards.get(row.cardId).pipe(withDb));
+          if (first === null) continue;
+          const made = yield* withProject(
+            first.projectId,
+            Effect.gen(function* () {
+              const card = Option.getOrNull(yield* Cards.get(row.cardId).pipe(withDb));
+              // Same rule as a retry: still in the run's column, nothing else live on it.
+              if (card === null || !retryAllowed(card, runColumn(row.kind), liveRunOf(card.id) !== undefined)) return false;
+              const run = yield* insertLive(card, kind, "queued", {
+                caller,
+                starterAccountId: row.starterAccountId ?? undefined,
+                reserved: false,
+                fromColumn: null,
+                fromRank: null,
+                startsAtMs: null,
+                inherited: { depth: row.depth },
+                retry: { count: row.retryCount, notBeforeMs: null },
+                resumedAtMs: nowMs,
+              });
+              yield* logRun(run.id, `queued:resumed-after-restart:${row.id}`);
+              return true;
+            }),
+          );
+          if (made) {
+            resumed += 1;
+            projects.add(first.projectId);
+          }
+        }
+        yield* log(
+          `resumed ${resumed} of ${runIds.length} card run(s) after restart` +
+            ` (${decision.interrupted.length} crash-loop/off/kind, ${unknownCaller} unknown caller)`,
+        );
+        for (const projectId of projects) yield* changed(projectId);
+        yield* promote;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("card runs not resumed after restart"),
+        ),
+      );
+
+    const onPower: KanbanEngineShape["onPower"] = (event) =>
+      Effect.gen(function* () {
+        const nowMs = Date.now();
+        if (event === "suspend") {
+          power = { suspendAtMs: nowMs, resumeAtMs: null };
+          yield* log("power suspend");
+          return;
+        }
+        power = { suspendAtMs: power.suspendAtMs, resumeAtMs: nowMs };
+        const projects = new Set<string>();
+        for (const run of [...runs.values()]) {
+          if (run.phase !== "queued" || !retryWaiting(run.notBeforeMs, nowMs)) continue;
+          // The retry run was made when its run failed: its request time is the failure's.
+          if (!failedWhileAsleep(Date.parse(run.requestedAt), power)) continue;
+          yield* withProject(
+            run.projectId,
+            Effect.gen(function* () {
+              if (runs.get(run.id) !== run || run.phase !== "queued") return;
+              const ok = yield* CardRuns.setState(run.id, "queued", "queued", { notBefore: nowMs }).pipe(withDb);
+              if (!ok) return;
+              run.notBeforeMs = nowMs;
+              projects.add(run.projectId);
+              yield* logRun(run.id, "retry:woke");
+            }),
+          );
+        }
+        yield* log(`power resume: ${projects.size} project(s) with retries started now`);
+        for (const projectId of projects) yield* changed(projectId);
+        // Timers slept with the Mac: a retry that came due meanwhile starts now too.
+        yield* promote;
+      }).pipe(
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("power event not handled"))),
+      );
+
     const stop: KanbanEngineShape["stop"] = (cardId, actor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
@@ -3529,8 +3667,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 return ok;
               });
             }
-            if (live !== undefined && live.phase === "queued" && live.retryCount > 0) {
-              // C1 §2: Stop cancels a retry still waiting; the card shows `interrupted` (Resume).
+            if (live !== undefined && live.phase === "queued" && (live.retryCount > 0 || live.resumedAtMs !== null)) {
+              // C1 §2: Stop cancels a retry still waiting (C1 §5: or a restart-resume not yet
+              // started); the card shows `interrupted` (Resume).
               return Effect.gen(function* () {
                 const ok = yield* CardRuns.setState(live.id, ["pending", "queued"], "cancelled", { endedAt: now() }).pipe(
                   withDb,
@@ -4332,6 +4471,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       },
       autoPullOf,
       setAutoPull,
+      resumeAfterRestart,
+      onPower,
       holdFromDispatch: (cardId) => {
         heldFromDispatch.add(cardId);
       },

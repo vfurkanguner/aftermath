@@ -508,6 +508,8 @@ export const notifierLayer = (params: NotifierParams) =>
               // Remote access's Google client messages are for the sign-in holder, not the notifier.
               case "google-client":
               case "google-client-cleared":
+              // Sleep and wake are the board's (`KanbanEngine.onPower`).
+              case "power":
                 return Effect.void;
             }
           }),

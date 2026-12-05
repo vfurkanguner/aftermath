@@ -166,5 +166,7 @@ export const SHELL_TO_SERVER = Schema.Union([
   }),
   /** The owner cleared it. */
   Schema.Struct({ type: Schema.Literal("google-client-cleared") }),
+  /** C1 §5: Electron `powerMonitor`: the Mac is going to sleep, or woke up. */
+  Schema.Struct({ type: Schema.Literal("power"), event: Schema.Literals(["suspend", "resume"]) }),
 ]);
 export type SHELL_TO_SERVER = typeof SHELL_TO_SERVER.Type;

@@ -288,6 +288,12 @@ export const BOARD_AUTO_PIPELINE_KEY = "board.autoPipeline";
 export const AUTO_PIPELINE_DEFAULT = true;
 export const AUTO_PIPELINE_COPY = "Run the pipeline automatically";
 /**
+ * C1 §5: runs a restart interrupted are requeued once the server is back (`board.resumeAfterRestart`,
+ * across every project), default on. Off: they stay `interrupted` for the owner's Resume.
+ */
+export const BOARD_RESUME_AFTER_RESTART_KEY = "board.resumeAfterRestart";
+export const RESUME_AFTER_RESTART_DEFAULT = true;
+/**
  * Automatic rounds (`board.autoRounds`, across every project): how many automatic returns to In
  * progress (review changes, tests failed) a card gets before it waits for the owner.
  */

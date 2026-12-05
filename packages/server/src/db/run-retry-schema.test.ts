@@ -69,8 +69,7 @@ const baseRun = (id: string, cardId: string) =>
 
 test("0030 is the next migration after 0029", () => {
   const keys = Object.keys(migrations);
-  expect(keys.at(-1)).toBe("0030_run_retry");
-  expect(keys.at(-2)).toBe("0029_card_non_owner_author");
+  expect(keys[keys.indexOf("0029_card_non_owner_author") + 1]).toBe("0030_run_retry");
 });
 
 test("a fresh run has no class, no retries spent and no wait", async () => {

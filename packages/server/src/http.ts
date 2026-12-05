@@ -398,9 +398,9 @@ export const startServer = (
       Effect.provideContext(db),
       Effect.onError(() => close),
     );
-    // After the turns: no card run survives a restart, and nothing is restarted (boot never
-    // starts paid work). Before the engine exists, so it begins with no live run.
-    yield* recoverCardRuns.pipe(Effect.provideContext(db), Effect.onError(() => close));
+    // After the turns: no card run survives a restart. Before the engine exists, so it begins with
+    // no live run; once the listener is up, the engine requeues these (C1 §5, `resumeAfterRestart`).
+    const restartedRuns = yield* recoverCardRuns.pipe(Effect.provideContext(db), Effect.onError(() => close));
     // Worktree rows a quit left mid-create or mid-removal, against `git worktree list`.
     yield* recoverWorktrees.pipe(Effect.provideContext(db), Effect.onError(() => close));
     yield* Context.get(media, AttachmentStore).collectGarbage.pipe(Effect.onError(() => close));
@@ -719,6 +719,16 @@ export const startServer = (
     );
     const server = Context.get(context, HttpServer.HttpServer);
     yield* Context.get(search, SearchService).start;
+    {
+      // C1 §5: runs a restart interrupted go again (background: never holds the boot), and the
+      // desktop's sleep and wake reach the board (`power` over the shell port).
+      const board = Context.get(kanban, KanbanEngine);
+      yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
+      yield* opts.shellPort.messages.pipe(
+        Stream.runForEach((message) => (message.type === "power" ? board.onPower(message.event) : Effect.void)),
+        Effect.forkIn(scope),
+      );
+    }
     if (server.address._tag === "UnixPathAddress") {
       yield* close;
       return yield* Effect.fail(

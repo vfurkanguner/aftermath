@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, type Locator, type Page } from "@playwright/test";
 import WebSocket from "ws";
 import { type Launched, SCRATCH_GITCONFIG_TEXT } from "./launch";
@@ -529,5 +530,22 @@ export async function keyboardMove(page: Page, title: string, keys: readonly str
   for (const key of keys) {
     await page.keyboard.press(key);
     await page.waitForTimeout(KEY_GAP_MS);
+  }
+}
+
+/**
+ * C1 §5: writes `board.resumeAfterRestart` straight into the data dir's database (no UI or route
+ * yet). The engine reads it once, when it requeues the runs a restart interrupted, so writing it
+ * any time before the next boot (app open or closed) is enough. Off: those runs stay `interrupted`.
+ */
+export function setResumeAfterRestart(dataDir: string, on: boolean): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(
+      "INSERT INTO settings (key, value) VALUES ('board.resumeAfterRestart', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(on ? "true" : "false");
+  } finally {
+    db.close();
   }
 }
