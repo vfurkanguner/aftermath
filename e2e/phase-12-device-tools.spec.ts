@@ -920,7 +920,7 @@ test.describe.serial("device tools", () => {
     const listed = await turn(chats.K, "tools");
     expect(listed[0]!.output).toContain(`${SERVER}: ${TOOL_NAMES.join(",")}`);
     // The Settings row, as the owner flips it.
-    const panel = await openSettings(app!.page);
+    const panel = await openSettings(app!.page, "device");
     const toggle = panel.getByTestId("device-toggle-claude");
     await expect(panel.getByText(COPY_SETTING, { exact: true }).first()).toBeVisible();
     await expect(toggle).toBeChecked();
@@ -948,7 +948,7 @@ test.describe.serial("device tools", () => {
     await expect(toggle).toBeChecked();
     const back = await turn(chats.K, "tools");
     expect(back[0]!.output).toContain(SERVER);
-    await app!.page.keyboard.press("Meta+KeyW");
+    await app!.page.keyboard.press("Escape");
     evidence("device-tools-off-android", { on: listed[0]!.output, off: off[0]!.output, shotOff: shotOff[0]!.output, midTurn: midCalls.map((c) => c.output.slice(0, 80)), onAgain: back[0]!.output });
   });
 

@@ -469,7 +469,7 @@ test("attribution-name-fixed", async () => {
     db.close();
   }
   r.c = await relaunchInstance(r.c);
-  const section = (await openSettings(r.c.page)).getByTestId("settings-sign-in");
+  const section = (await openSettings(r.c.page, "accounts")).getByTestId("settings-sign-in");
   await expect(section.getByTestId("sign-in-account")).toHaveText(`${RENAMED} · ${FAKE_ACCOUNTS.ayse.email}`, { timeout: UI_MS });
   await screenshot(r.c.page, t, "c-renamed");
   await r.c.page.keyboard.press("Escape");

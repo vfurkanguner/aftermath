@@ -1,9 +1,9 @@
 import {
   type AccountTerminalAction,
   type DockPanelParams,
-  SETTINGS_PANEL_ID,
   decodeDockPanelParams,
 } from "@aftermath/contracts";
+import { closeSettings, openSettingsTab } from "@/settings/settings-store";
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { addProject, discardUnsent, getThreadMeta } from "@/data/store";
@@ -39,7 +39,11 @@ export const USAGE_COMPONENT = "usage";
 export const USAGE_PANEL_ID = "usage";
 /** The board panel's component and tab component name (phase 6). */
 export const BOARD_COMPONENT = "board";
-/** Phase 9: the Settings panel's and an account terminal's component and tab component names. */
+/**
+ * Phase 9: the old Settings panel's and an account terminal's component and tab component names.
+ * Settings is a modal now; its name stays registered only so an older saved layout still restores
+ * (layout-persistence then drops the panel).
+ */
 export const SETTINGS_COMPONENT = "settings";
 export const ACCOUNT_TERMINAL_COMPONENT = "account-terminal";
 /** One board per project: its panel id is `board:<projectId>`. */
@@ -974,24 +978,12 @@ export const openUsage = (): void => {
   addDockPanel(api, USAGE_COMPONENT, USAGE_COMPONENT, { kind: "usage" }, undefined, USAGE_PANEL_ID);
 };
 
-/** ⌘, and the sidebar's gear: activates the singleton Settings panel, or adds it. */
-export const openSettings = (): void => {
-  const api = dockApi;
-  if (api === null) return;
-  const existing = api.getPanel(SETTINGS_PANEL_ID);
-  if (existing !== undefined) {
-    existing.api.setActive();
-    return;
-  }
-  addDockPanel(
-    api,
-    SETTINGS_COMPONENT,
-    SETTINGS_COMPONENT,
-    { kind: "settings" },
-    "within",
-    SETTINGS_PANEL_ID,
-  );
-};
+/**
+ * ⌘, and the sidebar's gear: opens the Settings modal (on General, or on its shown tab when it is
+ * already open). Settings is no longer a dock panel; a layout saved with one drops it on restore.
+ * Takes no argument on purpose: it is passed straight to `onClick`.
+ */
+export const openSettings = (): void => openSettingsTab();
 
 /**
  * A new terminal tab running the agent's `auth login|logout` for `accountId`, beside the active
@@ -1000,6 +992,8 @@ export const openSettings = (): void => {
 export const openAccountTerminal = (accountId: string, action: AccountTerminalAction): void => {
   const api = dockApi;
   if (api === null) return;
+  // Opened from the Settings modal: the login runs in the dock, so the modal steps out of its way.
+  closeSettings();
   const id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`;
   requestAccountOpen(id, accountId, action);
   addDockPanel(

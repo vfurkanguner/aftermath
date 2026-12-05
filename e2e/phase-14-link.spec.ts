@@ -151,7 +151,7 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
   inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
 
 const signInOwner = async (inst: Instance): Promise<void> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
   await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
@@ -273,7 +273,7 @@ const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "pe
 
 /** B: Settings → Other Macs → A's row → Connect; the new window's page once it exists. */
 const connect = async (r: Rig): Promise<{ remote: Page; clickedAt: number }> => {
-  const panel = await openSettings(r.b.page);
+  const panel = await openSettings(r.b.page, "remote");
   const section = panel.getByTestId("settings-paired-hosts");
   const row = section.locator(`[data-testid="paired-host-row"][data-host-id="${r.host.hostId}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
@@ -491,7 +491,7 @@ test("link-open-remote-window", async () => {
   const titles = await windowTitles(r.b.app);
   expect(titles).toContain(windowTitle(r.host.hostName));
   // A second Connect focuses the same window: still one window per host.
-  const panel = await openSettings(r.b.page);
+  const panel = await openSettings(r.b.page, "remote");
   await panel.locator(`[data-testid="paired-host-row"][data-host-id="${r.host.hostId}"]`).getByTestId("paired-host-connect").click();
   await new Promise((res) => setTimeout(res, ONE_RUN_SETTLE_MS));
   const titlesAfter = await windowTitles(r.b.app);
@@ -639,13 +639,17 @@ test("link-layout-on-client", async () => {
   await screenshot(again, t, "b-remote-reopened");
   // A's layout is untouched, and so is B's own window's.
   expect(layoutRows(r.a.dataDir)).toEqual(aBefore);
-  // B's own window saved its own layout (the test opened Settings there to press Connect), never the host's dock.
+  // B's own window may have saved its own layout (Settings is a modal now, so pressing Connect there no
+  // longer changes B's dock), but never with the host's dock in it.
   const bOwn = layoutRows(r.b.dataDir).filter((x) => x.id === LOCAL_LAYOUT_ID);
   for (const row of bOwn) {
     expect(row.body.includes(r.alpha.id), "B's own layout holds the host's project").toBe(false);
     expect(row.body.includes(r.beta.id), "B's own layout holds the host's project").toBe(false);
   }
-  expect(layoutRows(r.b.dataDir).map((x) => x.id).sort()).toEqual([...new Set([...bOwnBefore.map((x) => x.id), LOCAL_LAYOUT_ID, remoteId])].sort());
+  const notLocal = (id: string): boolean => id !== LOCAL_LAYOUT_ID;
+  expect(layoutRows(r.b.dataDir).map((x) => x.id).filter(notLocal).sort()).toEqual(
+    [...new Set([...bOwnBefore.map((x) => x.id), remoteId])].filter(notLocal).sort(),
+  );
   evidence(t, { remoteLayoutId: remoteId, board: r.alpha.id, aLayoutsUnchanged: true, bLayoutIds: layoutRows(r.b.dataDir).map((x) => x.id) });
 });
 
@@ -931,7 +935,7 @@ const addClient = async (r: Rig, name: InstanceName): Promise<{ inst: Instance; 
 
 /** `inst`: Settings → Other Macs → the host's row → Connect; the new window. */
 const connectOn = async (inst: Instance, hostId: string): Promise<Page> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "remote");
   const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${hostId}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
   const opened = inst.app.waitForEvent("window", { timeout: UI_MS });
@@ -1502,7 +1506,7 @@ test("identity-reset-stops-signing", async () => {
   await expect(remote.getByTestId("link-overlay")).toContainText(COPY_IDENTITY(r.host.hostName), { timeout: LINK_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "identity-changed");
   // A's owner is told in Settings.
-  await openSettings(a2.page);
+  await openSettings(a2.page, "remote");
   await expect(a2.page.getByTestId("remote-access-notice")).toHaveText(COPY_RESET_NOTICE, { timeout: UI_MS });
   await screenshot(a2.page, t, "a-reset-notice");
   await a2.page.keyboard.press("Escape");

@@ -270,9 +270,9 @@ test("side-panel-overlay-at-min-width", async () => {
   const e = await setupP10(tr);
   await setWindowSize(e.app, WINDOW_MIN_WIDTH_PX, WIDE_WINDOW.height);
   await expect.poll(() => innerWidth(e.page), { timeout: UI_MS }).toBe(WINDOW_MIN_WIDTH_PX);
-  // Two dock tabs that need no project chat: Settings, then Usage (active).
-  await e.page.keyboard.press("Meta+Comma");
-  await expect(e.page.locator('[data-testid="dock-tab"][data-kind="settings"]')).toBeVisible({ timeout: UI_MS });
+  // Two dock tabs that need no project chat: the project's Board, then Usage (active).
+  await e.page.keyboard.press("Meta+KeyB");
+  await expect(e.page.locator('[data-testid="dock-tab"][data-kind="board"]')).toBeVisible({ timeout: UI_MS });
   await e.page.keyboard.press("Meta+KeyU");
   await expect(e.page.locator('[data-testid="dock-tab"][data-kind="usage"][data-active="true"]')).toBeVisible({ timeout: UI_MS });
 
@@ -299,12 +299,12 @@ test("side-panel-overlay-at-min-width", async () => {
   const dockWidth = dockBox.width;
   await screenshot(e.page, "side-panel-overlay-at-min-width", "overlay");
 
-  // The dock beside the column stays clickable: a click on the Settings tab activates it.
-  const settingsTab = e.page.locator('[data-testid="dock-tab"][data-kind="settings"]');
-  await settingsTab.click();
-  await expect(settingsTab).toHaveAttribute("data-active", "true");
+  // The dock beside the column stays clickable: a click on the Board tab activates it.
+  const boardTab = e.page.locator('[data-testid="dock-tab"][data-kind="board"]');
+  await boardTab.click();
+  await expect(boardTab).toHaveAttribute("data-active", "true");
   const panelBox = columnBox;
-  const tabBox = await settingsTab.boundingBox();
+  const tabBox = await boardTab.boundingBox();
   expect(panelBox !== null && tabBox !== null && tabBox.x + tabBox.width <= panelBox.x + PX_TOLERANCE).toBe(true);
 
   // With the sidebar collapsed the main area is wide enough again: no overlay.
@@ -407,9 +407,9 @@ test("side-keys-and-spotlight", async () => {
   await expect(terminals).toHaveCount(1, { timeout: UI_MS });
   await screenshot(e.page, "side-keys-and-spotlight", "dock-terminal");
 
-  // Not on a chat (Settings is active): closing by key leaves focus on the toggle, not the body.
-  await e.page.keyboard.press("Meta+Comma");
-  await expect(e.page.locator('[data-testid="dock-tab"][data-kind="settings"][data-active="true"]')).toBeVisible({ timeout: UI_MS });
+  // Not on a chat (Usage is active): closing by key leaves focus on the toggle, not the body.
+  await e.page.keyboard.press("Meta+KeyU");
+  await expect(e.page.locator('[data-testid="dock-tab"][data-kind="usage"][data-active="true"]')).toBeVisible({ timeout: UI_MS });
   await e.page.keyboard.press(TOGGLE_COMBOS.sidePanel);
   await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
   await e.page.keyboard.press(TOGGLE_COMBOS.sidePanel);

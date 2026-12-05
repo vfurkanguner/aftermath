@@ -413,7 +413,7 @@ async function armDownClock(page: Page): Promise<void> {
 
 /** Settings → Other Macs → Connect: ms from the click's pointerdown to the remote window's first project row (test clock). */
 async function openOnce(client: Instance, hostId: string): Promise<{ ms: number; remote: Page }> {
-  const panel = await openSettings(client.page);
+  const panel = await openSettings(client.page, "remote");
   const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${hostId}"]`);
   const button = row.getByTestId("paired-host-connect");
   await expect(button).toBeEnabled({ timeout: UI_MS });

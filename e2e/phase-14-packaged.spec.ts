@@ -162,7 +162,7 @@ const shimRecords = (file: string): ShimRecord[] => {
 
 /** A passkey sign-up on `page` (Settings → Sign-in, no Google client: passkey first) through the capture browser. */
 async function passkeySignUp(page: Page, urls: () => Promise<string[]>, who: { name: string; email: string }): Promise<Locator> {
-  const panel = await openSettings(page);
+  const panel = await openSettings(page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY, { timeout: UI_MS });
   const before = (await urls()).length;
@@ -294,11 +294,11 @@ test("remote-packaged", async () => {
     env: { AFTERMATH_TEST_REMOTE_BIND: LOOPBACK, AFTERMATH_TEST_BONJOUR_TYPE: runType, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" },
   });
   await passkeySignUp(b.page, () => capturedUrls(b!), PERSON);
-  const hostSection = await openSettings(a.page).then((p) => p.getByTestId("settings-remote"));
+  const hostSection = await openSettings(a.page, "remote").then((p) => p.getByTestId("settings-remote"));
   await hostSection.getByTestId("remote-pair-open").click();
   await expect(hostSection.getByTestId("remote-pairing-window")).toBeVisible({ timeout: UI_MS });
   await remoteHost(a.page, (h) => h.pairing !== null);
-  const panel = await openSettings(b.page);
+  const panel = await openSettings(b.page, "remote");
   await panel.getByTestId("settings-paired-hosts").getByTestId("remote-add-mac").click();
   const dialog = b.page.getByTestId("connect-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });

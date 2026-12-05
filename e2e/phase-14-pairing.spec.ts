@@ -211,7 +211,7 @@ const signInOwner = (inst: Instance, client: { clientId: string; clientSecret: s
 
 /** Settings → Sign-in, a fake client saved, then a full Google sign-in as `who`. */
 const signInGoogle = async (inst: Instance, who: FakeAccountName, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("google-client-id").fill(client.clientId);
   await section.getByTestId("google-client-secret").fill(client.clientSecret);
@@ -230,7 +230,7 @@ const signInGoogle = async (inst: Instance, who: FakeAccountName, client: { clie
 
 /** `deniz` signs up passkey-first on `inst` (no Google client saved there): a passkey-only account. */
 const signUpDeniz = async (inst: Instance): Promise<void> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY, { timeout: UI_MS });
   const before = (await capturedUrls(inst)).length;
@@ -256,7 +256,7 @@ const remoteHost = async (page: Page, until: (h: RemoteHost) => boolean = () => 
 };
 
 const remoteSection = async (page: Page): Promise<Locator> => {
-  const panel = await openSettings(page);
+  const panel = await openSettings(page, "remote");
   const section = panel.getByTestId("settings-remote");
   await expect(section).toBeVisible({ timeout: UI_MS });
   return section;
@@ -287,7 +287,7 @@ const openWindow = async (a: Instance): Promise<{ closesAt: number; openedAt: nu
 
 /** B: Settings → Other Macs → the Connect dialog. */
 const connectDialog = async (inst: Instance): Promise<Locator> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "remote");
   const section = panel.getByTestId("settings-paired-hosts");
   await expect(section).toBeVisible({ timeout: UI_MS });
   await section.getByTestId("remote-add-mac").click();

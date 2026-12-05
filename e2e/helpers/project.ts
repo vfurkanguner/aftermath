@@ -65,6 +65,12 @@ export async function send(page: Page, text: string): Promise<void> {
 
 /** Hovers the status line and reads `pid: <n>` from its details. */
 export async function serverPid(page: Page): Promise<number> {
+  // The Settings modal's overlay covers the status line: close it first.
+  const settings = page.getByTestId("settings-panel");
+  if ((await settings.count()) > 0) {
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+  }
   await page.getByTestId("server-status").hover();
   const details = page.getByTestId("server-status-details");
   await expect(details).toContainText(/pid: \d+/);

@@ -71,6 +71,7 @@ import {
   NOTIFY_THREAD_COOLDOWN_MS,
   NOTIFY_TIMERS_AFTER_IDLE,
   NOTIFY_WINDOW_MS,
+  closeSettings,
   openSettings,
   OUTSIDE_ROOT,
   P9_FIXTURES_DIR,
@@ -199,6 +200,8 @@ const shot = (page: Page, t: string, step: string): Promise<void> => screenshot(
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 const real = (p: string): string => realpathSync(p);
+/** The dock's account-terminal tabs: counted by tab, since dockview unmounts a hidden panel. */
+const accountTerminalTabs = (page: Page) => page.locator('[data-testid="dock-tab"][data-kind="account-terminal"]');
 
 /** Opens a thread's panel from its sidebar row (in the active group: an earlier one becomes a hidden tab). */
 async function openThread(page: Page, title: string): Promise<void> {
@@ -280,9 +283,10 @@ test("accounts-default-seeded", async () => {
   expect(threadRow(h.dataDir, threadId).accountId).toBe(DEFAULT_ACCOUNT_ID);
   await shot(page, t, "booted");
 
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId(`account-row-${DEFAULT_ACCOUNT_ID}`)).toContainText(DEFAULT_ACCOUNT_NAME);
   await shot(page, t, "settings-default");
+  await closeSettings(page);
   await openThread(page, "Seeded before accounts");
   await expect(page.getByTestId("account-chip").first()).toContainText(DEFAULT_ACCOUNT_NAME);
   await shot(page, t, "thread-chip");
@@ -330,7 +334,7 @@ test("accounts-create-share-setup", async () => {
   for (const l of symlinksBelow(dataDir)) expect(real(l.path).startsWith(`${real(h.claudeDir)}/`), "a link resolves outside the scratch ~/.claude").toBe(true);
   await shot(page, t, "created");
 
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
   for (const link of b.links) {
     await expect(settings.getByTestId(`account-link-${b.id}-${link.entry}`)).toContainText(LINK_STATE_TEXT[link.state]!);
   }
@@ -356,7 +360,7 @@ test("accounts-relink", async () => {
   unlinkSync(link);
   writeFileSync(link, own);
   expect((await accountById(page, b.id)).links.find((l) => l.entry === "settings.json")?.state).toBe("replaced");
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId(`account-link-${b.id}-settings.json`)).toContainText(LINK_STATE_TEXT.replaced!);
   await shot(page, t, "replaced");
   await settings.getByTestId(`account-relink-${b.id}-settings.json`).click();
@@ -504,7 +508,7 @@ test("accounts-identity", async () => {
     join(b.configDir!, ".fake-identity"),
     JSON.stringify({ loggedIn: true, email: "b@example.test", orgName: "Example Org", subscriptionType: "max", authMethod: "claude.ai" }),
   );
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId("account-add")).toContainText("Add another account");
   await settings.getByTestId(`account-check-${b.id}`).click();
   await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
@@ -522,7 +526,8 @@ test("accounts-identity", async () => {
   await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("Bea Example", { timeout: UI_MS });
   await shot(page, t, "identity");
 
-  // The composer's picker names the login too.
+  // The composer's picker names the login too (the Settings modal steps aside first).
+  await closeSettings(page);
   await page.getByTestId("new-chat").first().click();
   const picker = page.locator('[data-panel-kind="draft"]').getByTestId("account-picker");
   await picker.click();
@@ -532,7 +537,7 @@ test("accounts-identity", async () => {
 
   // Logged out: no identity is shown.
   writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "1\n");
-  const again = await openSettings(page);
+  const again = await openSettings(page, "accounts");
   await again.getByTestId(`account-check-${b.id}`).click();
   await expect(again.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT["needs-login"], { timeout: UI_MS });
   await expect(again.getByTestId(`account-identity-${b.id}`)).toHaveCount(0);
@@ -569,7 +574,7 @@ test("accounts-login-required-no-fallback", async () => {
   await page.getByTestId("login-required-open").click();
   await expect(page.locator('[data-testid="dock-tab"]').filter({ hasText: "Log in · B" })).toBeVisible({ timeout: UI_MS });
   await shot(page, t, "terminal-opened");
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT["needs-login"]);
   await shot(page, t, "status");
   evidence(t, { reason: end.body.reason, failedOnB: end.body.accountId === b.id, notifications: all.length, loginNotifications: 1, otherThreadTurns: 0, agentCallsDelta: { B: 1, others: 0 }, terminalOpened: true });
@@ -660,8 +665,10 @@ test("accounts-login-terminal", async () => {
   // Premise (review M3): the key really reached the server env (names only), so "absent" means something.
   expect(envKeysOf(await appServerPid(page))).toContain("ANTHROPIC_API_KEY");
   const b = await createAccount(page, "B", { shareSetup: false });
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
+  // Log in opens the account's terminal in the dock and closes the Settings modal.
   await settings.getByTestId(`account-login-${b.id}`).click();
+  await expect(page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
   const panel = page.locator('[data-testid="terminal-panel"]').last();
   await expect.poll(async () => (await termLines(panel)).includes("ENVKEYS-END"), { timeout: UI_MS }).toBe(true);
   const lines = await termLines(panel);
@@ -678,7 +685,7 @@ test("accounts-login-terminal", async () => {
   await expect.poll(async () => (await accountById(page, b.id)).status, { timeout: UI_MS }).toBe("needs-login");
 
   writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "0\n");
-  const settingsAgain = await openSettings(page);
+  const settingsAgain = await openSettings(page, "accounts");
   await settingsAgain.getByTestId(`account-check-${b.id}`).click();
   await expect(settingsAgain.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   await shot(page, t, "logged-in");
@@ -707,7 +714,7 @@ test("accounts-add-opens-login", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-add-opens-login";
   const { page } = await setup();
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
   // No name and no options: Codex is listed as coming soon, and one click adds a Claude account.
   await expect(settings.getByTestId("account-upcoming-codex")).toContainText("Coming soon");
   await settings.getByTestId("account-add").click();
@@ -730,20 +737,20 @@ test("accounts-add-opens-login", async () => {
 
   // Logged in: Log in asks before replacing the login, and Cancel opens nothing.
   writeFileSync(join(second.configDir!, FAKE_STATUS_FILE), "0\n");
-  const again = await openSettings(page);
+  const again = await openSettings(page, "accounts");
   await again.getByTestId(`account-check-${second.id}`).click();
   await expect(again.getByTestId(`account-status-${second.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
-  const terminals = await page.locator('[data-testid="terminal-panel"]').count();
+  const terminals = await accountTerminalTabs(page).count();
   await again.getByTestId(`account-login-${second.id}`).click();
   await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toBeVisible();
   await shot(page, t, "relogin-confirm");
   await again.getByTestId(`account-login-cancel-${second.id}`).click();
   await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toHaveCount(0);
-  expect(await page.locator('[data-testid="terminal-panel"]').count()).toBe(terminals);
+  expect(await accountTerminalTabs(page).count()).toBe(terminals);
   // Confirming does open the login terminal.
   await again.getByTestId(`account-login-${second.id}`).click();
   await again.getByTestId(`account-login-confirm-yes-${second.id}`).click();
-  await expect.poll(async () => page.locator('[data-testid="terminal-panel"]').count(), { timeout: UI_MS }).toBe(terminals + 1);
+  await expect.poll(async () => accountTerminalTabs(page).count(), { timeout: UI_MS }).toBe(terminals + 1);
   evidence(t, { createdByForm: true, loginTerminalOnNewDir: true, envKeyNames: keys, reloginAsks: true, cancelOpensNothing: true, replaceOpensTerminal: true });
 });
 
@@ -791,7 +798,7 @@ test("accounts-credential-warning", async () => {
   expect((await accountById(page, DEFAULT_ACCOUNT_ID)).credentialWarning).toBe(false);
   await openThread(page, "Warning chat");
   await shot(page, t, "chip");
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId(`account-row-${b.id}`)).toContainText(/Not this account's login/i);
   await shot(page, t, "settings-warning");
   evidence(t, { turn: end.type, warningOnB: true, warningOnDefault: false });
@@ -1072,7 +1079,7 @@ test("sandbox-new-chats-setting", async () => {
   const { page, dataDir, projectId } = await setup({ AFTERMATH_TEST_NEW_CHAT_SANDBOX: "" });
   const first = await createThread(page, projectId, "Default chat");
   expect(threadRow(dataDir, first.id).sandbox).toBe("off");
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "sandbox");
   const toggle = settings.getByTestId("sandbox-new-chats");
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await toggle.scrollIntoViewIfNeeded();
@@ -1094,7 +1101,7 @@ test("sandbox-extra-paths-validation", async () => {
   const t = "sandbox-extra-paths-validation";
   const { h, page, launched, dataDir, projectId } = await setup();
   const b = await createAccount(page, "B", { shareSetup: false });
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "sandbox");
   const insideClaude = join(h.home, ".claude", "x");
   mkdirSync(insideClaude, { recursive: true });
   const reasons: Record<string, string> = {};
@@ -1426,7 +1433,7 @@ test("sandbox-extra-path-stale", async () => {
   expect(refused.echoed).toBe(false);
   const stored = (await appSettings(page)) as { sandboxPathIssues?: (string | null)[] };
   expect(stored.sandboxPathIssues).toEqual(["protected"]);
-  const settings = await openSettings(page);
+  const settings = await openSettings(page, "sandbox");
   const row = settings.getByTestId("sandbox-path-row").filter({ hasText: "extra-stale" });
   await expect(row).toHaveAttribute("data-issue", "protected", { timeout: UI_MS });
   await expect(row.getByTestId("sandbox-path-issue")).toContainText("No longer allowed:");
@@ -2253,7 +2260,7 @@ test("settings-open-close-20", { tag: PERF_TAG }, async () => {
   const t = "settings-open-close-20";
   const { page } = await setup();
   const closeSettings = async () => {
-    await page.keyboard.press("Meta+KeyW");
+    await page.keyboard.press("Escape");
     await expect(page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
   };
   await openSettings(page);

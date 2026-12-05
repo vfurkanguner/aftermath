@@ -4,7 +4,6 @@ import {
   LAYOUT_MAX_BYTES,
   LAYOUT_SAVE_DEBOUNCE_MS,
   LAYOUT_VERSION,
-  SETTINGS_PANEL_ID,
   type Workspace,
 } from "@aftermath/contracts";
 import type { DockviewApi, IDockviewPanel, SerializedDockview } from "dockview-react";
@@ -193,7 +192,6 @@ const prune = (
   const threadIds = new Set(workspace.projects.flatMap((e) => e.threads.map((t) => t.id)));
   const seenThreads = new Set<string>();
   let seenUsage = false;
-  let seenSettings = false;
   const seenBoards = new Set<string>();
   const doomed: IDockviewPanel[] = [];
   /** Terminals whose PTY is dead already: closed without a `CloseTerminal`. */
@@ -219,12 +217,11 @@ const prune = (
       else seenUsage = true;
       continue;
     }
-    // The Settings panel is a singleton under its own id. An account terminal survives a restore
-    // either way: with its PTY still live it re-attaches, otherwise it shows "Terminal ended" and
-    // offers "Re-open" (its shell cannot outlive an app relaunch).
+    // Settings is a modal now: a layout saved with the old Settings panel drops it. An account
+    // terminal survives a restore either way: with its PTY still live it re-attaches, otherwise it
+    // shows "Terminal ended" and offers "Re-open" (its shell cannot outlive an app relaunch).
     if (p.kind === "settings") {
-      if (panel.id !== SETTINGS_PANEL_ID || seenSettings) doomed.push(panel);
-      else seenSettings = true;
+      doomed.push(panel);
       continue;
     }
     if (p.kind === "account-terminal") continue;

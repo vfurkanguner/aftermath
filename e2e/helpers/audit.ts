@@ -379,6 +379,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await page.keyboard.press("Meta+Comma");
       const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
       await expect(panel).toBeVisible({ timeout: UI_MS });
+      await panel.locator('[data-testid="settings-tab"][data-tab="accounts"]').click();
       await expect(panel.getByTestId("account-mcp-share")).toHaveCount(2, { timeout: UI_MS });
       await panel.getByTestId("account-mcp-share").first().scrollIntoViewIfNeeded();
     },

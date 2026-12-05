@@ -53,7 +53,7 @@ export const capturedUrls = (inst: Instance): Promise<string[]> =>
 
 /** Settings → Sign-in, a fake client saved, then a full Google sign-in as `who`; Settings closed. */
 export async function signInGoogle(auth: PairingAuth, inst: Instance, who: FakeAccountName, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("google-client-id").fill(client.clientId);
   await section.getByTestId("google-client-secret").fill(client.clientSecret);
@@ -81,7 +81,7 @@ export async function remoteHost(page: Page, until: (h: RemoteHostView) => boole
 
 /** Settings → Remote access. */
 export async function remoteSection(page: Page): Promise<Locator> {
-  const panel = await openSettings(page);
+  const panel = await openSettings(page, "remote");
   const section = panel.getByTestId("settings-remote");
   await expect(section).toBeVisible({ timeout: UI_MS });
   return section;
@@ -112,7 +112,7 @@ export async function pair(auth: PairingAuth, host: Instance, client: Instance, 
   await expect(section.getByTestId("remote-pairing-window")).toBeVisible({ timeout: UI_MS });
   await remoteHost(host.page, (h) => h.pairing !== null);
 
-  const panel = await openSettings(client.page);
+  const panel = await openSettings(client.page, "remote");
   const hosts = panel.getByTestId("settings-paired-hosts");
   await expect(hosts).toBeVisible({ timeout: UI_MS });
   await hosts.getByTestId("remote-add-mac").click();
@@ -165,7 +165,7 @@ export function deviceOf(host: Instance, client: Instance, hostId: string): Pair
 
 /** The client: Settings → Other Macs → the host's row → Connect; the remote window, online. */
 export async function openRemoteWindow(client: Instance, hostId: string): Promise<Page> {
-  const panel = await openSettings(client.page);
+  const panel = await openSettings(client.page, "remote");
   const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${hostId}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
   const button = row.getByTestId("paired-host-connect");

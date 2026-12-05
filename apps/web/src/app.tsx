@@ -12,6 +12,7 @@ import { Sidebar } from "@/shell/sidebar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
 import { PairingPrompt } from "@/settings/pairing-prompt";
+import { SettingsDialog } from "@/settings/settings-dialog";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { RemoteChip } from "@/shell/remote-chip";
 import { SidePanel } from "@/side/side-panel";
@@ -75,6 +76,7 @@ export function App() {
           <ToastMount />
           <SpotlightHost />
           <PairingPrompt />
+          <SettingsDialog />
         </div>
       </TooltipProvider>
       </OverlayRootProvider>

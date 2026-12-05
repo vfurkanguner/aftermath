@@ -242,7 +242,7 @@ const listening = (port: number): Promise<boolean> =>
   });
 
 const signOut = async (inst: Instance): Promise<void> => {
-  const panel = await openSettings(inst.page);
+  const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("sign-out").click();
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
@@ -434,7 +434,7 @@ test("signout-client-ends-pairing", async () => {
   expect((await signedGet(r, r.cDevice)).status).toBe(401);
   // Signing back in brings nothing back: no paired host, so reconnecting needs a new pairing.
   await signInGoogle(auth!, r.c, "ayse");
-  const panel = await openSettings(r.c.page);
+  const panel = await openSettings(r.c.page, "remote");
   await expect(panel.getByTestId("settings-paired-hosts").getByTestId("paired-host-row")).toHaveCount(0);
   await screenshot(r.c.page, "signout-client-no-hosts");
   await r.c.page.keyboard.press("Escape");
@@ -664,7 +664,7 @@ test("forget-ends-host-device", async () => {
   test.setTimeout(RIG_MS);
   const r = await rig();
   const c1 = await live(r, r.cDevice);
-  const panel = await openSettings(r.c.page);
+  const panel = await openSettings(r.c.page, "remote");
   const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${r.host.hostId}"]`);
   const t0 = Date.now();
   await row.getByTestId("paired-host-forget").click();

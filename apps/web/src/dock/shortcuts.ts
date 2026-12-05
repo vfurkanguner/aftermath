@@ -3,7 +3,7 @@
  * ⌘/⌥ + arrows, ⌘⌫), so they fire inside the composer too, the way ⌘W closes a browser tab
  * while you type. Nothing fires during IME composition or on auto-repeat.
  * ⌘J opens or focuses a terminal. ⌘U opens or focuses the Usage panel. ⌘B opens or focuses the
- * active project's board. ⌘, opens or focuses Settings (the renderer owns it: the app menu has no
+ * active project's board. ⌘, opens the Settings modal (the renderer owns it: the app menu has no
  * Settings item). ⌘K opens the Spotlight (phase 10): its host listens for it itself, so the dock's
  * listener leaves that key alone.
  * ⌘⌥S shows or hides the sidebar and ⌘⌥J the side panel (side panels). On macOS ⌥ changes the
