@@ -82,7 +82,7 @@ test("a detached root HEAD is read as the commit it points at", async () => {
     expect(await state("aftermath/dep3", "HEAD")).toBe("reachable");
     expect(await state("aftermath/dep3", sha("HEAD"))).toBe("reachable");
     // The merge went to the detached commit only, not to the branch the root left.
-    expect(await state("aftermath/dep3", "main")).toBe("unreachable");
+    expect(await state("aftermath/dep3", sha("main"))).toBe("unreachable");
   } finally {
     git(root, "checkout", "-q", "main");
   }
