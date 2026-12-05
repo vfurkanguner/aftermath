@@ -60,6 +60,8 @@ const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const POLL = { intervals: [250] };
 /** Spec copy (plan Global Constraints). */
 const COPY_TESTS_PASSED = "Tests passed";
+/** C0 §4: a suite that settles on product code no review approved. */
+const COPY_NO_APPROVAL = "no saved approval for this card's code: review it before testing";
 /** e2e's own setup, non-interactive (flags verified against `e2e init --help`, Task 2). */
 const SET_UP_COMMAND = "e2e init --yes --gateway none --skills none --mcp none --no-install";
 /** The drawer shows at most this many characters of a failure message until "Show all". */
@@ -424,20 +426,24 @@ test("drawer-test-error-setup", async () => {
   await expect(again).toHaveText(RUN_TESTS_AGAIN);
   await screenshot(e.page, "drawer-test-error-setup", "set-up");
 
-  // Run tests again (ruling K-R4): the move's undo window, then the test run; it passes now.
+  // Run tests again (ruling K-R4): the move's undo window, then the test run; its suite passes now.
   await again.click();
   await expect(startToast(e.page, "e2e-setup card")).toContainText(testingToast("e2e-setup card"), { timeout: UI_MS });
   expect((await runsOf(e, c.id))[0]).toBe("test:pending");
-  await waitColumn(e.page, "e2e-setup card", "done", TEST_RUN_MS);
-  await expect(card(e.page, "e2e-setup card").getByTestId("card-tests-passed")).toContainText(COPY_TESTS_PASSED, { timeout: UI_MS });
-  expect(await runsOf(e, c.id)).toEqual(["test:completed", "setup:completed", "test:failed"]);
-  await screenshot(e.page, "drawer-test-error-setup", "passed-after-setup");
+  await expect.poll(() => runsOf(e, c.id), { timeout: TEST_RUN_MS, ...POLL }).toEqual(["test:completed", "setup:completed", "test:failed"]);
+  // C0 §4 (fail closed): the setup wrote e2e.config.ts, product code no review approved (the card
+  // has no saved approval), so the passing suite sends the card to Review, never to Done.
+  await waitColumn(e.page, "e2e-setup card", "review", TEST_RUN_MS);
+  await expect(card(e.page, "e2e-setup card")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  expect((await detailOf(e, c.id)).lastError).toBe(COPY_NO_APPROVAL);
+  await screenshot(e.page, "drawer-test-error-setup", "review-after-setup");
   evidence("drawer-test-error-setup", {
     runs: ["test:completed", "setup:completed", "test:failed"],
     setupTookSlot: true,
     setupPromptHasInitFlags: true,
     stayedInTestAfterSetup: true,
     runTestsAgainUndoWindow: true,
+    unapprovedConfigToReview: true,
   });
 });
 

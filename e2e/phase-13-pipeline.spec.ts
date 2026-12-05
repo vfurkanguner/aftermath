@@ -539,6 +539,107 @@ test("pipeline-review-approval-saved", async () => {
   evidence("pipeline-review-approval-saved", { cardId: c.id, files: approval!.files.length, survivesRelaunch: true });
 });
 
+// C0-4 (trust spec §4): the test turn may change tests only. How it could fail: the test-writing
+// turn edits product code (or deletes a test the review saw), its suite passes, and the card walks
+// on to Done with code no review ever read.
+const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
+const productChangedFinding = (paths: string[]) => `product code changed after the review approved it: ${paths.join(", ")}`;
+const POLL_FAST = { intervals: [100] };
+
+/**
+ * Renames the card once its review turn is under way (its prompt, which picks the review's
+ * fixture, is already sent) and before the test run the approve requests starts (that run waits
+ * out its undo window first). The test turn's prompt then starts with `title`, so it replays
+ * that fixture instead of the implement/review one.
+ */
+const renameForTestTurn = async (e: Parameters<typeof pipelineDetail>[0], cardId: string, title: string) => {
+  await expect
+    .poll(
+      async () => {
+        const runs = (await pipelineDetail(e, cardId)).runs;
+        const review = runs.find((r) => r.kind === "review");
+        return review !== undefined && (review.state === "running" || review.state === "completed");
+      },
+      { timeout: PIPELINE_MS, ...POLL_FAST },
+    )
+    .toBe(true);
+  const renamed = await rawRpc(e.page, "UpdateCard", { cardId, title });
+  expect(renamed.ok).toBe(true);
+};
+
+test("pipeline-test-turn-product-change", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // Implement writes card.txt; the review approves exactly that.
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve prod");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The test turn then rewrites card.txt (product) and adds e2e/card.spec.ts (a test).
+  await renameForTestTurn(e, c.id, "pipe-prodchange prod");
+  await waitRuns(e, c.id, ["test:completed", "review:completed", "first:completed"], TEST_RUN_MS * 2);
+  // The suite passed, yet the card is back in Review with the finding, not in Done.
+  await expect(card(e.page, "pipe-prodchange prod")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe(productChangedFinding(["card.txt"]));
+  expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  // The test turn's edit stays (nothing is reverted); the approved review is still the newest.
+  expect(readFileSync(join(d.worktree!.path, "card.txt"), "utf8")).toBe("the test turn's change\n");
+  expect(d.review?.report?.verdict).toBe("approve");
+  await screenshot(e.page, "pipeline-test-turn-product-change", "back-in-review");
+  evidence("pipeline-test-turn-product-change", {
+    cardId: c.id,
+    column: "review",
+    badge: "review-error",
+    paths: ["card.txt"],
+    runs: await runsOf(e, c.id),
+  });
+});
+
+// Pre-merge review (fail closed): a card with no saved approval (here moved straight into Test,
+// never reviewed) whose code changed reached Done on a passing suite.
+const NO_APPROVAL_COPY = "no saved approval for this card's code: review it before testing";
+
+test("pipeline-test-without-approval", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // No implement run, no review: the test turn writes card.txt (product) and e2e/card.spec.ts.
+  const c = await rpcCard(e.page, e.projectId, "pipe-prodchange direct");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitRuns(e, c.id, ["test:completed"], TEST_RUN_MS * 2);
+  await expect(card(e.page, "pipe-prodchange direct")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe(NO_APPROVAL_COPY);
+  expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  expect(d.review).toBeNull();
+  await screenshot(e.page, "pipeline-test-without-approval", "back-in-review");
+  evidence("pipeline-test-without-approval", { cardId: c.id, column: "review", badge: "review-error", runs: await runsOf(e, c.id) });
+});
+
+test("pipeline-test-turn-deletes-test", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // Implement writes card.txt and a test, e2e/card.spec.ts; the review approves both.
+  const c = await rpcCard(e.page, e.projectId, "pipe-specadd del");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The test turn deletes that test: a test the review saw is gone, so it counts as product.
+  await renameForTestTurn(e, c.id, "pipe-specdel del");
+  await waitRuns(e, c.id, ["test:completed", "review:completed", "first:completed"], TEST_RUN_MS * 2);
+  await expect(card(e.page, "pipe-specdel del")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  expect(d.lastError).toBe(productChangedFinding(["e2e/card.spec.ts"]));
+  expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  expect(existsSync(join(d.worktree!.path, "e2e/card.spec.ts"))).toBe(false);
+  evidence("pipeline-test-turn-deletes-test", {
+    cardId: c.id,
+    column: "review",
+    badge: "review-error",
+    paths: ["e2e/card.spec.ts"],
+    runs: await runsOf(e, c.id),
+  });
+});
+
 // ------------------------------------------------------------ Task 5: automatic moves, rounds
 
 const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";

@@ -1,0 +1,25 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "e2e/card.spec.ts" },
+      "output": "Wrote e2e/card.spec.ts",
+      "apply": [{ "op": "write", "path": "e2e/card.spec.ts", "text": "// the card's own test\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}

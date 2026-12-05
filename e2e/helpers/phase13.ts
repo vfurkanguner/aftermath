@@ -354,7 +354,9 @@ export function makeE2eRepo(opts: { folder?: string; env?: Record<string, string
     copyFileSync(join(E2E_PROJECT_DIR, file), join(root, file));
   }
   symlinkSync(join(E2E_PROJECT_DIR, "node_modules"), join(root, "node_modules"));
-  writeFileSync(join(repo, ".gitignore"), ".e2e/\n");
+  // `.vite-cache/`: the fixture's Vite cache (`vite.config.mjs` keeps it in the project), ignored
+  // as a real project ignores it, so a suite's own cache is never the card's change (C0 §4).
+  writeFileSync(join(repo, ".gitignore"), ".e2e/\n.vite-cache/\n");
   // K-R13 hardening: a sandboxed suite gets a minimal env plus the project's own declared env
   // (`e2e.env` beside the config), never the server's: the fixture's switches are declared there.
   if (opts.env !== undefined && Object.keys(opts.env).length > 0) {
