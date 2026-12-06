@@ -124,7 +124,9 @@ export const prepareMergeWorktree = (git: HarnessGit, projectId: string, merged:
         ));
     if (reusable) {
       yield* git.run(path, ["reset", "--hard", "-q", merged], { timeoutMs: MERGE_GIT_TIMEOUT_MS });
-      yield* git.run(path, ["clean", "-ffdq"], { timeoutMs: MERGE_GIT_TIMEOUT_MS });
+      // `-x`: ignored files too (node_modules, a planted `.npmrc`): what the last checks' card code
+      // left there must not reach the harness's unsandboxed dependency step (`merge-deps.ts`).
+      yield* git.run(path, ["clean", "-ffdqx"], { timeoutMs: MERGE_GIT_TIMEOUT_MS });
       return path;
     }
     yield* Effect.promise(() => rm(path, { recursive: true, force: true }));

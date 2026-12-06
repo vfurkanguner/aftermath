@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MergeState } from "@aftermath/contracts";
@@ -11,6 +11,7 @@ import type { RefMove, RefMoveLog } from "../git/sync.js";
 import { mergeTargetIntoCard, mergeTree } from "../git/merge.js";
 import { changedFiles, harnessGit } from "../git/worktree.js";
 import type { CheckOutcome } from "./merge-checks.js";
+import { DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import {
   AFFECTED_UNIT_TESTS,
   CARD_MERGE_FAILED_REASON,
@@ -427,11 +428,164 @@ test("a failing check: no move, the card goes back with the command and the outp
   expect(result).toEqual({ kind: "check-failed", check: "npx vp run -r typecheck" });
   expect(headOf(f.root)).toBe(f.base);
   expect(f.moves).toEqual([]);
-  expect(f.checkRuns).toEqual(["pnpm install --prefer-offline", "npx vp run -r typecheck"]);
+  // A leftover install entry is the harness's step, never run as a check.
+  expect(f.checkRuns).toEqual(["npx vp run -r typecheck"]);
   const back = f.sentBack[0];
   expect(back?.kind).toBe("check-failed");
   expect(back?.note.startsWith("Merge check failed: npx vp run -r typecheck (exit 2)\n\nline 21\n")).toBe(true);
   expect(back?.note.endsWith("line 100")).toBe(true);
+});
+
+/** The fixture as a pnpm project: a lockfile and package.json on main, an install in the checkout. */
+const pnpmFixture = (cardFiles: Record<string, string> = { "src/feature.ts": "feature\n" }) => {
+  const f = fixture(cardFiles);
+  appendFileSync(join(f.root, ".git", "info", "exclude"), "node_modules/\n");
+  return f;
+};
+const pnpmBase = (f: Fixture) => {
+  // On main before the card's commit: rebase the card onto it so both trees share the inputs.
+  commitFile(f.root, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+  commitFile(f.root, "package.json", '{"name":"p"}\n');
+  mkdirSync(join(f.root, "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(f.root, "node_modules", "dep", "index.js"), "dep\n");
+  git(f.cardPath, "rebase", "-q", "main");
+  const base = headOf(f.root);
+  f.card.worktree = f.card.worktree === null ? null : { ...f.card.worktree, baseSha: base };
+  return base;
+};
+
+test("the dependency step runs before the checks: identical inputs clone the checkout's node_modules (no symlink)", async () => {
+  const f = pnpmFixture();
+  const base = pnpmBase(f);
+  f.approval = { files: await Effect.runPromise(changedFiles(f.cardPath, base)) };
+  let sawDeps = false;
+  const result = await run(
+    depsOf(f, {
+      checks: ["test -f node_modules/dep/index.js"],
+      check: (command, cwd) => {
+        sawDeps = existsSync(join(cwd, "node_modules", "dep", "index.js")) && !lstatSync(join(cwd, "node_modules")).isSymbolicLink();
+        return { kind: "passed" };
+      },
+    }),
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  expect(sawDeps).toBe(true);
+  expect(f.states.map((s) => s.reason)).toContain(DEPS_STEP_LABEL);
+});
+
+test("a failing dependency install is the harness's: the card waits with the tail, never sent back, no check runs", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card's dep\n" });
+  // The card's lockfile differs from main's (main has none): the install path.
+  await approve(f);
+  const installs: string[] = [];
+  const result = await run(
+    depsOf(f, {
+      checks: ["npx vp run -r typecheck"],
+      installDeps: (spec) =>
+        prepareDependencies({
+          ...spec,
+          install: (cwd) =>
+            Effect.sync(() => {
+              installs.push(cwd);
+              return { kind: "failed", exitCode: 1, tail: "ERR_PNPM_FETCH_404", timedOut: false } as const;
+            }),
+        }),
+    }),
+    f.card.id,
+  );
+  const reason = "Dependency install failed (exit 1)\n\nERR_PNPM_FETCH_404";
+  expect(result).toEqual({ kind: "waiting", reason });
+  expect(installs).toEqual([join(f.root, ".aftermath", "merge", f.card.projectId)]);
+  expect(f.sentBack).toEqual([]);
+  expect(f.checkRuns).toEqual([]);
+  expect(f.card.column).toBe("done");
+  expect(f.card.mergeState).toBe("waiting");
+  expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+});
+
+test("a lockfile the card left out of date is the card's fault: sent back like a failed check", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
+  await approve(f);
+  const result = await run(
+    depsOf(f, {
+      installDeps: (spec) =>
+        prepareDependencies({
+          ...spec,
+          install: () =>
+            Effect.succeed({ kind: "failed", exitCode: 1, tail: "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\"", timedOut: false } as const),
+        }),
+    }),
+    f.card.id,
+  );
+  expect(result).toEqual({ kind: "check-failed", check: DEPS_STEP_LABEL });
+  expect(f.sentBack[0]?.note.startsWith("Dependency install failed (exit 1)\n\nERR_PNPM_OUTDATED_LOCKFILE")).toBe(true);
+  expect(f.checkRuns).toEqual([]);
+  expect(headOf(f.root)).toBe(f.base);
+});
+
+test("no check to run (no touched package for the unit tests): no dependency step either", async () => {
+  const f = pnpmFixture();
+  await approve(f);
+  let installs = 0;
+  const result = await run(
+    depsOf(f, {
+      checks: [AFFECTED_UNIT_TESTS],
+      installDeps: () => Effect.sync(() => (installs += 1, { kind: "installed" } as const)),
+    }),
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  expect(installs).toBe(0);
+});
+
+test("the merge worktree is cleaned of ignored files too (what the last checks left) before the next merge", async () => {
+  const f = fixture();
+  await approve(f);
+  expect((await run(depsOf(f), f.card.id)).kind).toBe("merged");
+  const mergeDir = join(f.root, ".aftermath", "merge", f.card.projectId);
+  appendFileSync(join(f.root, ".git", "info", "exclude"), "planted.npmrc\n");
+  writeFileSync(join(mergeDir, "planted.npmrc"), "store-dir=/elsewhere\n");
+  const path2 = join(f.root, ".aftermath", "worktrees", "after-x");
+  git(f.root, "worktree", "add", "-q", "-b", "aftermath/after-x", path2, "main");
+  const base2 = headOf(f.root);
+  commitFile(path2, "src/after.ts", "after\n");
+  const g: Fixture = {
+    ...f,
+    cardPath: path2,
+    base: base2,
+    card: { ...f.card, id: "card-after-x", mergeState: "queued", worktree: { path: path2, branch: "aftermath/after-x", baseSha: base2, baseRef: "main" } },
+    moves: [],
+    mergedCalls: [],
+    checkRuns: [],
+    states: [],
+    sentBack: [],
+  };
+  await approve(g);
+  expect((await run(depsOf(g), g.card.id)).kind).toBe("merged");
+  expect(existsSync(join(mergeDir, "planted.npmrc"))).toBe(false);
+});
+
+test("the checks get npm's cache pointed inside the merge worktree", async () => {
+  const f = fixture();
+  await approve(f);
+  const envs: Array<Readonly<Record<string, string>> | undefined> = [];
+  const deps = depsOf(f);
+  const result = await run(
+    {
+      ...deps,
+      runCheck: (spec) =>
+        Effect.sync((): CheckOutcome => {
+          envs.push(spec.env);
+          return { kind: "passed" };
+        }),
+    },
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  expect(envs[0]?.npm_config_cache).toBe(join(f.root, ".aftermath", "merge", f.card.projectId, "node_modules", ".cache", "aftermath-merge-check", "npm"));
 });
 
 test("the checks run for real in the merge worktree (sandbox off in the test): a failing command fails", async () => {
@@ -677,16 +831,16 @@ test("the worker merges the queue in order, one at a time, and skips waiting car
   );
 });
 
-test("resolveChecks: the affected-unit-tests entry becomes each touched package with a package.json", () => {
+test("resolveChecks: the affected-unit-tests entry becomes each touched package with a package.json; an install entry is dropped", () => {
   const has = (d: string) => d !== "apps/nopkg";
   expect(
     resolveChecks(
-      ["pnpm install --prefer-offline", AFFECTED_UNIT_TESTS],
+      ["pnpm install --prefer-offline", "make lint", AFFECTED_UNIT_TESTS, "pnpm i"],
       ["packages/server/src/a.ts", "packages/server/src/b.ts", "apps/web/x.tsx", "apps/nopkg/y.ts", "README.md"],
       has,
     ),
   ).toEqual([
-    { label: "pnpm install --prefer-offline", dir: "", command: "pnpm install --prefer-offline" },
+    { label: "make lint", dir: "", command: "make lint" },
     { label: "unit tests: apps/web", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
     { label: "unit tests: packages/server", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
   ]);
