@@ -5,6 +5,7 @@ import { SCHEDULE_CONTINUE_TEXT, type ScheduledTaskInput } from "@aftermath/cont
 import { Effect, PubSub, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
+import { toThread } from "../chat/chat-service.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
@@ -364,6 +365,14 @@ test("the owner writing in the chat makes it attended", async () => {
       expect(yield* Threads.unattendedOf(id)).toEqual({ unattended: false, maxTurns: null });
       expect(yield* Threads.clearUnattended(id)).toBe(false);
       expect(task.maxTurns).toBe(7);
+      // The renderer's view carries the task link (glyph, chip) and the flag only while set.
+      const row = yield* Threads.get(id);
+      if (row._tag !== "Some") throw new Error("no thread");
+      const viewed = toThread(row.value, "idle", false);
+      expect(viewed.scheduledTask).toEqual({ id: task.id, title: "Daily report" });
+      expect(viewed.unattended).toBeUndefined();
+      const unattendedView = toThread({ ...row.value, unattended: true }, "idle", false);
+      expect(unattendedView.unattended).toBe(true);
     }),
   );
 });

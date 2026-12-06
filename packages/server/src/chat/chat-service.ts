@@ -353,6 +353,9 @@ export const toThread = (
   ...(row.card === undefined ? {} : { card: row.card }),
   // Agent import: an imported chat says so (sidebar glyph, header chip).
   ...(row.origin === undefined ? {} : { origin: row.origin }),
+  // Scheduled tasks: a run's chat says so (sidebar glyph, header chip), and while it is unattended.
+  ...(row.scheduledTask === undefined ? {} : { scheduledTask: row.scheduledTask }),
+  ...(row.unattended === true ? { unattended: true as const } : {}),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
