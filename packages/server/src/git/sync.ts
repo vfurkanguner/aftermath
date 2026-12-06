@@ -206,6 +206,10 @@ export interface GitSyncDeps {
   readonly onChange?: (projectId: string) => Effect.Effect<void>;
   /** TEST ONLY: fetch a `file://` remote. */
   readonly testAllowFileProtocol?: boolean;
+  /** E2E only: the loop's interval (default `SYNC_INTERVAL_MS`). */
+  readonly intervalMs?: number;
+  /** E2E only: the least gap between focus/dispatcher syncs of a project (default `SYNC_MIN_GAP_MS`). */
+  readonly minGapMs?: number;
   readonly now?: () => number;
 }
 
@@ -306,7 +310,7 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
   const throttled = (projectId: string): boolean => {
     const t = now();
     const last = lastAttempt.get(projectId);
-    if (last !== undefined && t - last < SYNC_MIN_GAP_MS) return true;
+    if (last !== undefined && t - last < (deps.minGapMs ?? SYNC_MIN_GAP_MS)) return true;
     lastAttempt.set(projectId, t);
     return false;
   };
@@ -338,6 +342,6 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
         );
       }),
     fetchPaused: (projectId) => paused.has(projectId),
-    run: Effect.forever(allProjects("interval").pipe(Effect.andThen(Effect.sleep(Duration.millis(SYNC_INTERVAL_MS))))),
+    run: Effect.forever(allProjects("interval").pipe(Effect.andThen(Effect.sleep(Duration.millis(deps.intervalMs ?? SYNC_INTERVAL_MS))))),
   };
 };

@@ -123,6 +123,21 @@ export interface ServerConfig {
    */
   readonly testWatchdogIdleMs: number | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_GIT_FILE_REMOTE=on`, honoured only with the scripted agent): the git
+   * sync (C2) may fetch a `file://` (local bare repo) remote. Always `undefined` when packaged.
+   */
+  readonly testGitFileRemote: true | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS`, honoured only with the scripted agent): the git
+   * sync loop's interval (C2 §3; 5 min otherwise). Always `undefined` when packaged.
+   */
+  readonly testGitSyncIntervalMs: number | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_GIT_SYNC_GAP_MS`, honoured only with the scripted agent): the least
+   * time between focus/dispatcher syncs of a project (1 min otherwise). Always `undefined` when packaged.
+   */
+  readonly testGitSyncGapMs: number | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_PIPELINE_DEFAULT=off`): "Run the pipeline automatically" defaults to
    * off while unset, so board specs written before the pipeline keep their behaviour. Anything
    * else leaves the shipped default. Always `undefined` when packaged.
@@ -246,6 +261,9 @@ export const readConfig = (
       testSuiteTimeoutMs: undefined,
       testRetryDelayMs: undefined,
       testWatchdogIdleMs: undefined,
+      testGitFileRemote: undefined,
+      testGitSyncIntervalMs: undefined,
+      testGitSyncGapMs: undefined,
       testPipelineDefault: undefined,
       testNewChatSandbox: undefined,
       testDeviceSet: undefined,
@@ -290,6 +308,9 @@ export const readConfig = (
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testRetryDelayMs: testPositiveMs(env, env.AFTERMATH_TEST_RETRY_DELAY_MS),
     testWatchdogIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_WATCHDOG_IDLE_MS),
+    testGitFileRemote: env.AFTERMATH_TEST_SCRIPTED_AGENT && env.AFTERMATH_TEST_GIT_FILE_REMOTE === "on" ? true : undefined,
+    testGitSyncIntervalMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS),
+    testGitSyncGapMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_GAP_MS),
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),

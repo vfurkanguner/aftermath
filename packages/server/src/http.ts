@@ -97,6 +97,12 @@ export interface StartServerOptions {
   readonly testRetryDelayMs?: number | undefined;
   /** E2E only: the watchdog's idle limit (see `ServerConfig.testWatchdogIdleMs`). */
   readonly testWatchdogIdleMs?: number | undefined;
+  /** E2E only: the git sync may fetch a `file://` remote (see `ServerConfig.testGitFileRemote`). */
+  readonly testGitFileRemote?: true | undefined;
+  /** E2E only: the git sync loop's interval (see `ServerConfig.testGitSyncIntervalMs`). */
+  readonly testGitSyncIntervalMs?: number | undefined;
+  /** E2E only: the least gap between focus/dispatcher syncs (see `ServerConfig.testGitSyncGapMs`). */
+  readonly testGitSyncGapMs?: number | undefined;
   /** E2E only: "Run the pipeline automatically"'s default (see `ServerConfig.testPipelineDefault`). */
   readonly testPipelineDefault?: boolean | undefined;
   /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
@@ -729,7 +735,11 @@ export const startServer = (
       const board = Context.get(kanban, KanbanEngine);
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       // C2 §3: fetch and fast-forward clean checkouts (every 5 min, on app focus, before a start).
-      const gitSync = yield* startGitSync(db, board, scope);
+      const gitSync = yield* startGitSync(db, board, scope, {
+        testAllowFileProtocol: opts.testGitFileRemote === true,
+        intervalMs: opts.testGitSyncIntervalMs,
+        minGapMs: opts.testGitSyncGapMs,
+      });
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>
           message.type === "power"

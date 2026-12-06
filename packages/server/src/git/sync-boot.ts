@@ -16,6 +16,8 @@ export const startGitSync = (
   db: Context.Context<SqlClient.SqlClient>,
   board: KanbanEngineShape,
   scope: Scope.Scope,
+  /** E2E only (`ServerConfig.testGit*`): a `file://` remote, a shorter loop and gap. */
+  test: { readonly testAllowFileProtocol?: boolean; readonly intervalMs?: number | undefined; readonly minGapMs?: number | undefined } = {},
 ): Effect.Effect<GitSync> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
@@ -43,6 +45,9 @@ export const startGitSync = (
         syncEnabled: (projectId) =>
           Settings.get(projectKey(GIT_SYNC_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseSyncSetting), orElse(false)),
         withGit: board.withGit,
+        testAllowFileProtocol: test.testAllowFileProtocol === true,
+        ...(test.intervalMs === undefined ? {} : { intervalMs: test.intervalMs }),
+        ...(test.minGapMs === undefined ? {} : { minGapMs: test.minGapMs }),
       },
       scope,
     );

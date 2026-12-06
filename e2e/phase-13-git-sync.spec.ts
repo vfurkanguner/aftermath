@@ -1,0 +1,197 @@
+// C2 minimal git, Task 2: the server keeps a clean project checkout on its upstream branch
+// fast-forwarded, by itself (a loop, app focus, and before the dispatcher starts a card).
+//
+// How this can fail (written before the code):
+// - a checkout behind its upstream is never moved, or is moved by something other than a
+//   fast-forward (a merge commit, a reset);
+// - a checkout with local changes is moved anyway, or its edits are lost;
+// - a checkout on a branch without an upstream (a feature branch) is touched;
+// - a card the dispatcher starts branches from the old HEAD although the remote is ahead;
+// - the owner's reflog loses the move.
+//
+// Each test runs the app on a fresh scratch home and data dir, the window hidden; the project is a
+// clone of a local bare repo (allowed only by the e2e switch `AFTERMATH_TEST_GIT_FILE_REMOTE`),
+// and a second clone (`seed`) pushes new commits to it. Evidence holds shas and states, no paths.
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { git, rpcCard } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
+import { disposeP13, newP13Tracker, p13, setupP13, sleep } from "./helpers/phase13";
+import { pipelineDetail } from "./helpers/pipeline";
+
+const { screenshot, evidence, record, writeReport } = p13;
+const tr = newP13Tracker();
+const POLL = { intervals: [250] };
+/** The loop's test interval: a sync lands well within `SYNC_MS`. */
+const LOOP_MS = 1_000;
+const SYNC_MS = 20_000;
+const DISPATCH_MS = 30_000;
+/** Several loop passes: long enough that a wrong move would have happened. */
+const PASSES_MS = LOOP_MS * 4;
+
+/** A fast loop; the focus/dispatcher gap off. */
+const LOOP_ENV = {
+  AFTERMATH_TEST_GIT_FILE_REMOTE: "on",
+  AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS: String(LOOP_MS),
+  AFTERMATH_TEST_GIT_SYNC_GAP_MS: "1",
+};
+/** No loop pass after boot (an hour away): only the dispatcher's pre-start sync (or a focus) moves it. */
+const DISPATCH_ENV = {
+  AFTERMATH_TEST_GIT_FILE_REMOTE: "on",
+  AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS: String(60 * 60_000),
+  AFTERMATH_TEST_GIT_SYNC_GAP_MS: "1",
+};
+
+type Remote = { bare: string; seed: string };
+let remote: Remote | null = null;
+
+/**
+ * A bare `main` with one commit, a `seed` clone that pushes to it, and the project: a clone on
+ * `main` tracking `origin/main`. All three sit in one temp dir (the project's parent, removed after).
+ */
+function makeClonedRepo(): string {
+  const parent = mkdtempSync(join(tmpdir(), "aftermath-repo-"));
+  const bare = join(parent, "remote.git");
+  const seed = join(parent, "seed");
+  git(parent, "init", "-q", "--bare", "-b", "main", bare);
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  mkdirSync(join(seed, "src"));
+  writeFileSync(join(seed, "src/app.ts"), "export const a = 1;\n");
+  writeFileSync(join(seed, ".gitignore"), "node_modules/\n");
+  git(seed, "add", ".");
+  git(seed, "commit", "-q", "-m", "init");
+  git(seed, "remote", "add", "origin", bare);
+  git(seed, "push", "-q", "-u", "origin", "main");
+  const repo = mkdtempSync(join(parent, "proj-"));
+  git(parent, "clone", "-q", bare, repo);
+  remote = { bare, seed };
+  return repo;
+}
+
+/** One new commit on the remote's `main` (from `seed`); its sha. */
+function pushCommit(name: string): string {
+  if (remote === null) throw new Error("no remote");
+  writeFileSync(join(remote.seed, name), `${name}\n`);
+  git(remote.seed, "add", name);
+  git(remote.seed, "commit", "-q", "-m", name);
+  git(remote.seed, "push", "-q", "origin", "main");
+  return git(remote.seed, "rev-parse", "HEAD");
+}
+
+type GitStatus = { state: string; branch?: string; behind?: number; ahead?: number; dirty?: number; upstream?: string | null };
+
+async function gitStatus(page: Parameters<typeof rawRpc>[0], projectId: string): Promise<GitStatus> {
+  const exit = await rawRpc(page, "GetProjectGitStatus", { projectId });
+  if (!exit.ok) throw new Error(`GetProjectGitStatus failed: ${exit.tag}`);
+  return exit.value as GitStatus;
+}
+
+async function setAutoPull(page: Parameters<typeof rawRpc>[0], projectId: string, autoPull: boolean): Promise<void> {
+  const exit = await rawRpc(page, "SetBoardAutoPull", { projectId, autoPull });
+  if (!exit.ok) throw new Error(`SetBoardAutoPull failed: ${exit.tag}`);
+}
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  remote = null;
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+test("git-sync-fast-forwards-a-clean-checkout", async () => {
+  test.setTimeout(SYNC_MS * 4);
+  const e = await setupP13(tr, LOOP_ENV, makeClonedRepo);
+  const before = git(e.repo, "rev-parse", "HEAD");
+  await expect.poll(async () => (await gitStatus(e.page, e.projectId)).state, { timeout: SYNC_MS, ...POLL }).toBe("branch");
+
+  // The remote moves on: the loop fetches it and fast-forwards the clean checkout to it.
+  const next = pushCommit("remote-1.txt");
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
+  // A fast-forward: the old HEAD is its parent (no merge commit), the tree is clean, still on main.
+  expect(git(e.repo, "rev-parse", "HEAD^")).toBe(before);
+  expect(git(e.repo, "status", "--porcelain")).toBe("");
+  expect(git(e.repo, "symbolic-ref", "--short", "HEAD")).toBe("main");
+  expect(readFileSync(join(e.repo, "remote-1.txt"), "utf8")).toBe("remote-1.txt\n");
+  // The owner's reflog keeps the move.
+  expect(git(e.repo, "reflog", "-1", "--format=%H")).toBe(next);
+  await expect
+    .poll(async () => await gitStatus(e.page, e.projectId), { timeout: SYNC_MS, ...POLL })
+    .toMatchObject({ state: "branch", branch: "main", upstream: "origin/main", ahead: 0, behind: 0, dirty: 0 });
+
+  // And again: it keeps following.
+  const third = pushCommit("remote-2.txt");
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(third);
+
+  await screenshot(e.page, "git-sync-fast-forwards-a-clean-checkout", "board");
+  evidence("git-sync-fast-forwards-a-clean-checkout", { before, next, third, reflogTop: git(e.repo, "reflog", "-1", "--format=%H") });
+});
+
+test("git-sync-never-touches-local-changes-or-a-feature-branch", async () => {
+  test.setTimeout(SYNC_MS * 6);
+  const e = await setupP13(tr, LOOP_ENV, makeClonedRepo);
+  const before = git(e.repo, "rev-parse", "HEAD");
+
+  // A local edit: the remote moves on, the loop fetches (status says 1 behind, 1 changed), HEAD stays.
+  writeFileSync(join(e.repo, "src/app.ts"), "export const a = 2; // owner's edit\n");
+  const next = pushCommit("remote-1.txt");
+  await expect
+    .poll(async () => await gitStatus(e.page, e.projectId), { timeout: SYNC_MS, ...POLL })
+    .toMatchObject({ state: "branch", behind: 1, ahead: 0, dirty: 1 });
+  await sleep(PASSES_MS);
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);
+  expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const a = 2; // owner's edit\n");
+
+  // The owner drops the edit: the next pass fast-forwards.
+  git(e.repo, "checkout", "--", "src/app.ts");
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
+
+  // A feature branch with no upstream and a local edit: the remote moves on, nothing here moves.
+  git(e.repo, "checkout", "-q", "-b", "feature");
+  writeFileSync(join(e.repo, "wip.txt"), "wip\n");
+  const featureHead = git(e.repo, "rev-parse", "HEAD");
+  const later = pushCommit("remote-2.txt");
+  await expect
+    .poll(async () => await gitStatus(e.page, e.projectId), { timeout: SYNC_MS, ...POLL })
+    .toMatchObject({ state: "branch", branch: "feature", upstream: null, dirty: 1 });
+  await sleep(PASSES_MS);
+  expect(git(e.repo, "symbolic-ref", "--short", "HEAD")).toBe("feature");
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(featureHead);
+  expect(git(e.repo, "rev-parse", "main")).toBe(next);
+  expect(readFileSync(join(e.repo, "wip.txt"), "utf8")).toBe("wip\n");
+
+  await screenshot(e.page, "git-sync-never-touches-local-changes-or-a-feature-branch", "board");
+  evidence("git-sync-never-touches-local-changes-or-a-feature-branch", { before, next, later, featureHead });
+});
+
+test("git-sync-before-a-dispatcher-start-the-card-branches-from-the-new-head", async () => {
+  test.setTimeout(DISPATCH_MS * 4);
+  const e = await setupP13(tr, DISPATCH_ENV, makeClonedRepo);
+  const before = git(e.repo, "rev-parse", "HEAD");
+
+  // The remote moves on; no loop pass is due. A Todo card, then auto-pull on: the dispatcher syncs
+  // the checkout first, so the card's worktree branches from the remote's commit.
+  const next = pushCommit("remote-1.txt");
+  const a = await rpcCard(e.page, e.projectId, "hang A");
+  await setAutoPull(e.page, e.projectId, true);
+  await expect
+    .poll(async () => (await pipelineDetail(e, a.id)).worktree, { timeout: DISPATCH_MS, ...POLL })
+    .not.toBeNull();
+  const worktree = (await pipelineDetail(e, a.id)).worktree!;
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(next);
+  expect(git(e.repo, "rev-parse", worktree.branch)).toBe(next);
+  expect(readFileSync(join(worktree.path, "remote-1.txt"), "utf8")).toBe("remote-1.txt\n");
+
+  await screenshot(e.page, "git-sync-before-a-dispatcher-start-the-card-branches-from-the-new-head", "board");
+  evidence("git-sync-before-a-dispatcher-start-the-card-branches-from-the-new-head", {
+    card: a.id,
+    before,
+    next,
+    cardBase: git(e.repo, "rev-parse", worktree.branch),
+  });
+});
