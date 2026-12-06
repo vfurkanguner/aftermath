@@ -3,6 +3,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { COMMAND_PHRASES } from "./commands";
 import { getDictationPrefs } from "./dictation-prefs";
 import { MicrophoneError, type Recorder, startRecorder } from "./recorder";
+import { joinTranscript } from "./transcript";
 
 /*
  * One dictation at a time, for one composer: the microphone opens, the desktop's on-device
@@ -85,12 +86,8 @@ type MessageKey = keyof typeof DICTATION_MESSAGES;
 const messageFor = (reason: string): string =>
   reason in DICTATION_MESSAGES ? DICTATION_MESSAGES[reason as MessageKey] : DICTATION_MESSAGES.analyzer;
 
-/** Joins settled and live text with one space. */
-export const joinTranscript = (head: string, tail: string): string => {
-  const a = head.trim();
-  const b = tail.trim();
-  return a === "" ? b : b === "" ? a : `${a} ${b}`;
-};
+/** Joins settled and live text (see `transcript.ts`). */
+export { joinTranscript };
 
 interface Session {
   readonly id: string;

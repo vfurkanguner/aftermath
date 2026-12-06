@@ -16,6 +16,7 @@ import { dictationAvailable, dismissDictationError, toggleDictation, useDictatio
 import { languageName, languageNames, useEngineLocales } from "./dictation-locales";
 import { setDictationPrefs, useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
+import { transcriptSeparator } from "./transcript";
 
 const PHASE_LABEL = {
   starting: "Starting…",
@@ -226,7 +227,7 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
       {view.settled !== "" || view.volatile !== "" ? (
         <p data-testid="dictation-live" className="max-h-24 overflow-y-auto text-[13px] leading-5 text-text">
           {view.settled}
-          {view.settled !== "" && view.volatile !== "" ? " " : null}
+          {view.settled !== "" && view.volatile !== "" ? transcriptSeparator(view.settled, view.volatile) : null}
           <span className="text-text-muted">{view.volatile}</span>
         </p>
       ) : phase === "listening" ? (

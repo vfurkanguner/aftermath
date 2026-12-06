@@ -11,6 +11,7 @@ import {
 import { dismissDictationError, useDictation } from "./dictation";
 import { useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
+import { joinTranscript } from "./transcript";
 
 const BAR_CLASS =
   "pointer-events-auto flex max-w-[min(560px,calc(100vw-48px))] items-center gap-3 rounded-xl border border-border bg-surface-2 px-3.5 py-2 text-[13px] text-text shadow-lg";
@@ -107,7 +108,7 @@ export function VoiceCommandBar() {
   const listening = view.purpose === "command" && view.phase !== "idle";
   const error = view.error?.purpose === "command" ? view.error.message : null;
   if (!listening && toast === null && error === null) return null;
-  const heard = [view.settled, view.volatile].filter((t) => t !== "").join(" ");
+  const heard = joinTranscript(view.settled, view.volatile);
   const status =
     view.phase === "finishing" ? "Working out the command…" : view.phase === "downloading" ? "Downloading the speech model…" : "Say a command";
   return (

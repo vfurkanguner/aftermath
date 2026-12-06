@@ -61,3 +61,55 @@ struct ReportedLocalesTests {
         #expect(installed.isEmpty)
     }
 }
+
+@Suite("Legacy recogniser language matching")
+struct MatchLocaleTests {
+    let legacy = ["de-AT", "de-CH", "de-DE", "en-AU", "en-GB", "en-US", "es-ES", "es-MX", "fr-FR", "ja-JP", "tr-TR", "zh-CN", "zh-HK", "zh-TW"]
+
+    @Test("same id, any spelling")
+    func exact() {
+        #expect(matchLocale("tr-TR", among: legacy) == "tr-TR")
+        #expect(matchLocale("es_MX", among: legacy) == "es-MX")
+        #expect(matchLocale("ja-jp", among: legacy) == "ja-JP")
+    }
+
+    @Test("same language and region, the script dropped")
+    func region() {
+        #expect(matchLocale("zh-Hant-TW", among: legacy) == "zh-TW")
+        #expect(matchLocale("zh-Hans-CN", among: legacy) == "zh-CN")
+    }
+
+    @Test("a region it doesn't have: the language's home region, else its first")
+    func language() {
+        #expect(matchLocale("de-LU", among: legacy) == "de-DE")
+        #expect(matchLocale("fr", among: legacy) == "fr-FR")
+        #expect(matchLocale("tr", among: legacy) == "tr-TR")
+        #expect(matchLocale("en-TR", among: legacy) == "en-US")
+        #expect(matchLocale("zh", among: legacy) == "zh-CN")
+        #expect(matchLocale("es-AR", among: legacy) == "es-ES")
+        #expect(matchLocale("de-LU", among: ["de-AT", "de-CH"]) == "de-AT")
+    }
+
+    @Test("an unknown language: none")
+    func unknown() {
+        #expect(matchLocale("ka-GE", among: legacy) == nil)
+        #expect(matchLocale("", among: legacy) == nil)
+    }
+}
+
+@Suite("Joining transcript pieces")
+struct JoinTranscriptTests {
+    @Test("a space between words in spaced scripts")
+    func spaced() {
+        #expect(joinTranscript("merhaba ", " dünya") == "merhaba dünya")
+        #expect(joinTranscript("привет", "мир") == "привет мир")
+        #expect(joinTranscript("", "hello") == "hello")
+    }
+
+    @Test("no space in scripts written without spaces")
+    func unspaced() {
+        #expect(joinTranscript("今日は", "いい天気です。") == "今日はいい天気です。")
+        #expect(joinTranscript("你好", "世界") == "你好世界")
+        #expect(joinTranscript("สวัสดี", "ครับ") == "สวัสดีครับ")
+    }
+}

@@ -111,16 +111,6 @@ struct SpeechFailure: Error {
     let detail: String
 }
 
-/// Joins two pieces of transcript with one space (both languages Aftermath dictates in, English
-/// and Turkish, separate words with spaces).
-func joinTranscript(_ head: String, _ tail: String) -> String {
-    let a = head.trimmingCharacters(in: .whitespacesAndNewlines)
-    let b = tail.trimmingCharacters(in: .whitespacesAndNewlines)
-    if a.isEmpty { return b }
-    if b.isEmpty { return a }
-    return "\(a) \(b)"
-}
-
 /// The wire's PCM (Int16, 16 kHz, mono), or another format's buffers, into buffers of the
 /// recogniser's own format.
 @available(macOS 26.0, *)
@@ -244,7 +234,7 @@ enum Transcriber: Sendable {
     }
 
     /// The state of this transcriber's model on this Mac. Not `installedLocales`: that lists the
-    /// system dictation's languages even where Apple offers SpeechAnalyzer no asset (Turkish).
+    /// system dictation's languages even where Apple offers SpeechAnalyzer no asset (e.g. Turkish).
     func asset() async -> LocaleOffer.Asset {
         switch await AssetInventory.status(forModules: [module]) {
         case .installed: .installed
@@ -300,7 +290,7 @@ enum Engine {
         let made = await Transcriber.make(for: wanted)
         var offer = LocaleOffer()
         if let (transcriber, _) = made { offer.analyzer = (transcriber.offerKind, await transcriber.asset()) }
-        if let recognizer = SFSpeechRecognizer(locale: wanted) {
+        if let recognizer = legacyRecognizer(for: wanted) {
             offer.legacy = recognizer.supportsOnDeviceRecognition ? .onDevice : .serverOnly
         }
         return (offer, made)
@@ -345,9 +335,18 @@ enum Engine {
         return "assets"
     }
 
+    /// The legacy recogniser's languages, as BCP-47 ids (asked once: the list doesn't change).
+    private static let legacyLocales = SFSpeechRecognizer.supportedLocales().map { $0.identifier(.bcp47) }
+
+    /// The legacy recogniser for `wanted` or the closest language it has (`matchLocale`).
+    static func legacyRecognizer(for wanted: Locale) -> SFSpeechRecognizer? {
+        guard let tag = matchLocale(wanted.identifier(.bcp47), among: legacyLocales) else { return nil }
+        return SFSpeechRecognizer(locale: Locale(identifier: tag))
+    }
+
     /// The legacy recogniser for `wanted`, on device, once the user allows speech recognition.
     private static func legacy(for wanted: Locale) async throws -> Engine {
-        guard let recognizer = SFSpeechRecognizer(locale: wanted), recognizer.supportsOnDeviceRecognition else {
+        guard let recognizer = legacyRecognizer(for: wanted), recognizer.supportsOnDeviceRecognition else {
             throw SpeechFailure(reason: "locale-unavailable", detail: wanted.identifier)
         }
         var status = SFSpeechRecognizer.authorizationStatus()

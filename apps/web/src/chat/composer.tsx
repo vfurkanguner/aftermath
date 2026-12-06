@@ -84,6 +84,7 @@ import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } 
 import { TagHighlight } from "./tag-highlight";
 import { getDictationView, setDictationSink, subscribeDictation } from "@/voice/dictation";
 import { noteComposerFocus } from "@/voice/dictation-hotkey";
+import { needsSpaceBefore } from "@/voice/transcript";
 import { DictationButton, DictationStrip } from "@/voice/dictation-ui";
 import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
 import { announceMessageSent } from "./sent-signal";
@@ -616,7 +617,7 @@ export function Composer({
       const at = caret.current;
       const start = at === null ? t.length : Math.min(at.start, t.length);
       const end = at === null ? t.length : Math.min(at.end, t.length);
-      const piece = spaced && start > 0 && !/\s/.test(t[start - 1] ?? "") ? ` ${snippet}` : snippet;
+      const piece = spaced && needsSpaceBefore(t.slice(0, start), snippet) ? ` ${snippet}` : snippet;
       pendingCaret.current = start + piece.length;
       return t.slice(0, start) + piece + t.slice(end);
     });

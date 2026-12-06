@@ -2,6 +2,8 @@
 // Speech framework), so the choice the helper makes at `start` and the languages it reports in
 // `ready` come from one rule, and the rule is unit-tested (Tests/DeviceHelperTests).
 
+import Foundation
+
 /// What this Mac offers for one language.
 struct LocaleOffer: Equatable, Sendable {
     /// SpeechAnalyzer's transcriber for the language: SpeechTranscriber (the newer model) or
@@ -70,7 +72,7 @@ enum EnginePlan: Equatable, Sendable {
             return .download(fallback: legacy)
         case (.dictation, .downloadable):
             // Both run the system dictation's models; the legacy one starts without a download (and
-            // DictationTranscriber's asset is the one Apple may never install: Turkish on macOS 26).
+            // DictationTranscriber's asset is the one Apple may never install, e.g. Turkish on macOS 26).
             return legacy ? .legacy : .download(fallback: false)
         }
     }
@@ -97,4 +99,68 @@ func reportedLocales(_ offers: [String: LocaleOffer]) -> (supported: [String], i
         plans.filter { $0.value.isAvailable }.keys.sorted(),
         plans.filter { $0.value.startsAtOnce }.keys.sorted()
     )
+}
+
+/// The legacy recogniser's language for `wanted` among `supported` (BCP-47 ids): the same id, else
+/// the same language and region, else the language in its home region ("de" → "de-DE",
+/// "de-LU" → "de-DE", "en-TR" → "en-US"), else the first of
+/// that language. `nil` when it doesn't know the language. SFSpeechRecognizer matches only exact
+/// ids, unlike SpeechAnalyzer's `supportedLocale(equivalentTo:)`; this keeps the two in step for a
+/// system language such as "en-TR".
+func matchLocale(_ wanted: String, among supported: [String]) -> String? {
+    let norm = { (tag: String) in tag.replacingOccurrences(of: "_", with: "-").lowercased() }
+    let target = norm(wanted)
+    if let exact = supported.first(where: { norm($0) == target }) { return exact }
+    let parts = target.split(separator: "-").map(String.init)
+    guard let language = parts.first, !language.isEmpty else { return nil }
+    let same = supported.filter { norm($0).split(separator: "-").first.map(String.init) == language }.sorted()
+    // Same language and region, the script dropped ("zh-Hant-TW" → "zh-TW").
+    if let region = parts.dropFirst().first(where: { $0.count == 2 || $0.count == 3 }),
+       let regional = same.first(where: { norm($0) == "\(language)-\(region)" }) {
+        return regional
+    }
+    let home = homeRegions[language] ?? language
+    return same.first(where: { norm($0) == "\(language)-\(home)" }) ?? same.first
+}
+
+/// A language's most-spoken variant, where its region code isn't its language code ("de-DE" needs
+/// no entry).
+private let homeRegions = [
+    "en": "us", "es": "es", "pt": "br", "zh": "cn", "ar": "sa", "ja": "jp", "ko": "kr", "he": "il",
+    "da": "dk", "sv": "se", "nb": "no", "el": "gr", "cs": "cz", "uk": "ua", "vi": "vn", "hi": "in",
+    "ms": "my", "ca": "es", "yue": "cn", "wuu": "cn", "fa": "ir", "sl": "si", "et": "ee",
+]
+
+/// Joins two pieces of transcript: one space between them, except where either side is in a script
+/// written without spaces between words (Chinese, Japanese, Thai, Lao, Khmer, Myanmar, Tibetan).
+func joinTranscript(_ head: String, _ tail: String) -> String {
+    let a = head.trimmingCharacters(in: .whitespacesAndNewlines)
+    let b = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+    if a.isEmpty { return b }
+    if b.isEmpty { return a }
+    let unspaced = { (c: Character?) in c?.unicodeScalars.first.map(isUnspacedScript) ?? false }
+    return unspaced(a.last) || unspaced(b.first) ? a + b : "\(a) \(b)"
+}
+
+/// A letter or mark of a script that doesn't put spaces between words (or that script's
+/// punctuation: "。", "、", full-width forms).
+func isUnspacedScript(_ scalar: Unicode.Scalar) -> Bool {
+    switch scalar.value {
+    case 0x0E00 ... 0x0EFF, // Thai, Lao
+         0x0F00 ... 0x0FFF, // Tibetan
+         0x1000 ... 0x109F, // Myanmar
+         0x1780 ... 0x17FF, // Khmer
+         0x2E80 ... 0x2FFF, // CJK radicals
+         0x3000 ... 0x303F, // CJK punctuation
+         0x3040 ... 0x30FF, // Hiragana, Katakana
+         0x3100 ... 0x31FF, // Bopomofo, Katakana extensions
+         0x3400 ... 0x4DBF, // CJK extension A
+         0x4E00 ... 0x9FFF, // CJK ideographs
+         0xF900 ... 0xFAFF, // CJK compatibility
+         0xFF00 ... 0xFFEF, // full-width and half-width forms
+         0x20000 ... 0x3FFFF: // CJK extensions B…
+        true
+    default:
+        false
+    }
 }
