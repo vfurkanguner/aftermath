@@ -31,6 +31,8 @@ const WAIT_MS = 5_000;
  * but `tailscale-only`) run only where it works. The rest never advertise.
  */
 const PS_WORKS = spawnSync("/bin/ps", ["-p", String(process.pid)]).error === undefined;
+/** The fake `tailscale` CLI is a shell script: where processes cannot be spawned at all, nothing here can run. */
+const SH_WORKS = spawnSync("/bin/sh", ["-c", "true"]).status === 0;
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -124,7 +126,7 @@ const helloEventually = (port: number, want: number | "refused") =>
     return last;
   });
 
-test.skipIf(!PS_WORKS)("LAN and Tailscale (default): the tailnet is shown, its routes handed out, a same-user peer admitted after whois", () =>
+test.skipIf(!PS_WORKS || !SH_WORKS)("LAN and Tailscale (default): the tailnet is shown, its routes handed out, a same-user peer admitted after whois", () =>
   withHost((remote, tn) =>
     Effect.gen(function* () {
       yield* remote.setOn(true);
@@ -140,7 +142,7 @@ test.skipIf(!PS_WORKS)("LAN and Tailscale (default): the tailnet is shown, its r
     }),
   ));
 
-test("the same-user check: no whois answer fails closed and says so; another user is refused; turned off, anyone signed may try", () =>
+test.skipIf(!SH_WORKS)("the same-user check: no whois answer fails closed and says so; another user is refused; turned off, anyone signed may try", () =>
   withHost((remote, tn) =>
     Effect.gen(function* () {
       tn.setWhois(null);
@@ -163,7 +165,7 @@ test("the same-user check: no whois answer fails closed and says so; another use
     }),
   ));
 
-test.skipIf(!PS_WORKS)("LAN only refuses tailnet connections and hands out no routes; Tailscale only waits for a tailnet, then binds it on the same port", () =>
+test.skipIf(!PS_WORKS || !SH_WORKS)("LAN only refuses tailnet connections and hands out no routes; Tailscale only waits for a tailnet, then binds it on the same port", () =>
   withHost((remote, tn) =>
     Effect.gen(function* () {
       yield* remote.setOn(true);
@@ -193,7 +195,7 @@ test.skipIf(!PS_WORKS)("LAN only refuses tailnet connections and hands out no ro
     }),
   ));
 
-test("the headless VPS: always Tailscale only, another reach is refused", () =>
+test.skipIf(!SH_WORKS)("the headless VPS: always Tailscale only, another reach is refused", () =>
   withHost(
     (remote) =>
       Effect.gen(function* () {
