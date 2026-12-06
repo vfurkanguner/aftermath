@@ -166,6 +166,7 @@ import {
   startStillAllowed,
   type TodoWaiting,
 } from "./dispatcher.js";
+import { runDispatchPass } from "./dispatch-pass.js";
 import { makeReachability } from "./reachable.js";
 import {
   agentMoveGateRefusal,
@@ -2564,7 +2565,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
 
-    /** Git runs here only, outside every lock (`dispatchOnce` calls it before taking any). */
+    /** Git runs here outside every project and git lock (`dispatchPick`, under `dispatchLock` only). */
     const reachability = makeReachability({
       autoPull: autoPullOf,
       root: (projectId) =>
@@ -2674,11 +2675,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }),
       );
 
+    /** A card the picker chose, with what its start re-checks. */
+    type DispatchPicked = {
+      readonly cardId: string;
+      readonly projectId: string;
+      readonly depth: number;
+      readonly dependsOn: ReadonlyArray<string>;
+    };
+
     /**
-     * One pass: read settings and the DB, refresh reachability (git, no lock held), pick, then start
-     * each pick under its project's lock. Only auto-pull projects with Todo cards are looked at.
+     * A pass's pick (under `dispatchLock`): read settings and the DB, refresh reachability (git),
+     * pick. Only auto-pull projects with Todo cards are looked at. The starts come later
+     * (`dispatchStarts`), after the pre-start git sync ran with no lock held (`runDispatchPass`).
      */
-    const dispatchOnce = Effect.gen(function* () {
+    const dispatchPick = Effect.gen(function* () {
       const nowMs = Date.now();
       const projects = yield* Projects.list().pipe(withDb);
       const inputs: DispatchProject[] = [];
@@ -2729,7 +2739,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
       }
-      if (inputs.length === 0) return;
+      if (inputs.length === 0) return [];
       const accountBlock = yield* accountBlocks(nowMs);
       const pick = pickNext({
         freeSlots: maxRunning - usedSlots() - queuedIdle(),
@@ -2750,34 +2760,42 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         todoWaiting.set(project.id, waiting);
         if (before === undefined || waitingKey(before) !== waitingKey(waiting)) yield* changed(project.id);
       }
-      // C2 §3: each picked project's checkout synced first (no lock held here), so its cards
-      // branch from a current HEAD. The hook bounds its own wait; a failure never stops a start.
-      const pickedProjects = new Set(pick.start.flatMap((id) => projectOfCard.get(id) ?? []));
-      for (const projectId of pickedProjects) {
-        yield* beforeDispatchStart(projectId).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("git sync before a start failed"),
-          ),
-        );
-      }
-      for (const cardId of pick.start) {
+      return pick.start.flatMap((cardId): DispatchPicked[] => {
         const projectId = projectOfCard.get(cardId);
-        if (projectId === undefined) continue;
-        const started = yield* dispatchStart(cardId, projectId, depths.get(cardId) ?? 0, pickedDeps.get(cardId) ?? []);
-        if (!started) continue;
-        lastDispatchedAt.set(projectId, Date.now());
-        yield* changed(projectId);
-      }
+        if (projectId === undefined) return [];
+        return [{ cardId, projectId, depth: depths.get(cardId) ?? 0, dependsOn: pickedDeps.get(cardId) ?? [] }];
+      });
     });
 
+    /** Starts a pass's picks (under `dispatchLock`), each re-checked under its project's lock. */
+    const dispatchStarts = (picks: ReadonlyArray<DispatchPicked>) =>
+      Effect.gen(function* () {
+        for (const p of picks) {
+          const started = yield* dispatchStart(p.cardId, p.projectId, p.depth, p.dependsOn);
+          if (!started) continue;
+          lastDispatchedAt.set(p.projectId, Date.now());
+          yield* changed(p.projectId);
+        }
+      });
+
+    /**
+     * One pass: pick under `dispatchLock`, then (C2 §3) each picked project's checkout synced with
+     * the lock RELEASED, so a slow fetch (the hook waits up to `DISPATCH_WAIT_MS`) never stalls
+     * another pass, then the starts under the lock again, each re-checked (`dispatchStart`). The
+     * hook bounds its own wait; a failure never stops a start.
+     */
     const dispatch = (): Effect.Effect<void> =>
-      Semaphore.withPermit(
-        dispatchLock,
-        Effect.suspend(() => {
+      runDispatchPass({
+        lock: dispatchLock,
+        pick: Effect.suspend(() => {
           dispatchWaiting = false;
-          return dispatchOnce;
+          return dispatchPick;
         }),
-      ).pipe(
+        projectOf: (p: DispatchPicked) => p.projectId,
+        beforeStart: (projectId) => beforeDispatchStart(projectId),
+        start: dispatchStarts,
+        onHookFailure: log("git sync before a start failed"),
+      }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("card dispatch failed"),
         ),

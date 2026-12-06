@@ -1,8 +1,10 @@
+import { lstat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import type { ProjectGitStatus } from "@aftermath/contracts";
 import { Cause, Duration, Effect, Fiber, Option, type Scope } from "effect";
 import type { GitRefMove, GitRefMoveRow } from "../db/git-ref-moves.js";
 import { gitBaseEnv } from "./env.js";
-import { fetchUpstream, NETWORK_TIMEOUT_MS, type RemoteErrorReason, type RemoteRunError, runRemoteGit } from "./remote.js";
+import { fetchUpstream, type RemoteErrorReason, type RemoteRunError, runRemoteGit } from "./remote.js";
 import { projectGitStatus } from "./status.js";
 import { projectReadContext } from "./worktree.js";
 
@@ -16,7 +18,9 @@ import { projectReadContext } from "./worktree.js";
  *   a half-moved tree. Under that lock it re-reads HEAD (branch and sha) and the status, then
  *   `git merge --ff-only <the exact upstream sha read after the fetch>`. No network: the runner's
  *   `local` mode, every transport off. The owner's reflog and filters/attributes are kept (the
- *   plain base env: git-lfs smudges as the owner's own git would); hooks stay off.
+ *   plain base env: git-lfs smudges as the owner's own git would); hooks stay off. A lock the
+ *   owner's git holds (index, HEAD, the ref) reads as busy before git runs, and the move has no
+ *   kill timer: either would otherwise leave new files on the old HEAD (`moveRef`, `lockHeld`).
  * - `makeGitSync`: the per-project loop. Fetch (network, never under a lock) every 5 min, on app
  *   focus, and before a dispatcher start (at most once a minute per project); then decide and
  *   fast-forward. After an auth failure or a timeout, background fetches of that project stop until
@@ -187,8 +191,13 @@ const moveRef = <E>(
   step: { readonly move: RefMove; readonly args: readonly string[] },
 ): Effect.Effect<"moved" | "busy" | "failed", E> =>
   Effect.gen(function* () {
+    if (yield* lockHeld(realRoot, step.move.ref)) return "busy" as const;
     const id = yield* moves.record(step.move);
-    const ran = yield* runRemoteGit(realRoot, step.args, gitBaseEnv(), { mode: "local", timeoutMs: NETWORK_TIMEOUT_MS }).pipe(
+    // No kill timer (`timeoutMs: null`): `merge`/`reset` check the new tree out before they move the
+    // ref, and a git-lfs smudge of a big file can take minutes. Killed half-way, the checkout
+    // would hold the new files on the old HEAD (a "dirty" tree nobody made). Local mode: no
+    // network, so git always ends; a hung filter is the owner's own git config, as in their shell.
+    const ran = yield* runRemoteGit(realRoot, step.args, gitBaseEnv(), { mode: "local", timeoutMs: null }).pipe(
       Effect.as<"moved" | "busy" | "failed">("moved"),
       Effect.catch((e: RemoteRunError) =>
         Effect.succeed<"busy" | "failed">(e.failure === "exit" && LOCK_CONTENTION.test(e.stderr) ? "busy" : "failed"),
@@ -197,11 +206,38 @@ const moveRef = <E>(
     const after = yield* readHeads(realRoot).pipe(Effect.option);
     const landed = Option.isSome(after) && after.value.ref === step.move.ref && after.value.head === step.move.newSha;
     if (landed) return "moved" as const;
-    // Git refused (or timed out before moving): nothing moved, so nothing to undo either.
+    // Git refused: nothing moved, so nothing to undo either.
     const unmoved = Option.isSome(after) && after.value.head === step.move.oldSha;
     if (unmoved) yield* moves.discard(id);
     return ran === "busy" ? ("busy" as const) : ("failed" as const);
   }).pipe(Effect.uninterruptible);
+
+/**
+ * Whether the owner's own git holds a lock the move needs: the index, HEAD, or the ref. Checked
+ * before git runs because `git merge --ff-only` checks the new tree out first and only then fails
+ * on a locked ref, leaving the new files on the old HEAD. (A lock taken in the instant between this
+ * check and git's own is still refused by git; the window is that instant only.) An unreadable git
+ * dir reads as busy: retried next cycle.
+ */
+const lockHeld = (realRoot: string, ref: string): Effect.Effect<boolean> =>
+  runRemoteGit(realRoot, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], gitBaseEnv(), {
+    mode: "local",
+    readOnly: true,
+  }).pipe(
+    Effect.flatMap((out) => {
+      const [gitDir, commonDir] = out.trim().split("\n");
+      // Git < 2.31 ignores `--path-format=absolute` (relative paths would be checked against the
+      // server's cwd and always read "free"): anything not absolute reads as busy.
+      if (gitDir === undefined || commonDir === undefined || !isAbsolute(gitDir) || !isAbsolute(commonDir)) {
+        return Effect.succeed(true);
+      }
+      const locks = [join(gitDir, "index.lock"), join(gitDir, "HEAD.lock"), join(commonDir, `${ref}.lock`)];
+      return Effect.promise(() =>
+        Promise.all(locks.map((l) => lstat(l).then(() => true, () => false))).then((held) => held.some(Boolean)),
+      );
+    }),
+    Effect.catch(() => Effect.succeed(true)),
+  );
 
 // ---------------------------------------------------------------------------------------------
 // Undo.

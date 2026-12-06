@@ -733,13 +733,15 @@ export const startServer = (
       // C1 §5: runs a restart interrupted go again (background: never holds the boot), and the
       // desktop's sleep and wake reach the board (`power` over the shell port).
       const board = Context.get(kanban, KanbanEngine);
-      yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       // C2 §3: fetch and fast-forward clean checkouts (every 5 min, on app focus, before a start).
+      // First: it sets the dispatcher's pre-start hook, so the resume below (which may dispatch)
+      // never starts a card from an unsynced checkout.
       const gitSync = yield* startGitSync(db, board, scope, {
         testAllowFileProtocol: opts.testGitFileRemote === true,
         intervalMs: opts.testGitSyncIntervalMs,
         minGapMs: opts.testGitSyncGapMs,
       });
+      yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>
           message.type === "power"

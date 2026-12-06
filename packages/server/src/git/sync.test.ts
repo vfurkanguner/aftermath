@@ -3,9 +3,10 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectGitStatus } from "@aftermath/contracts";
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option, Semaphore } from "effect";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vite-plus/test";
 import { resetFetchRecords } from "./remote.js";
+import { createWorktree, repoFacts } from "./worktree.js";
 import {
   fastForward,
   type GitSyncDeps,
@@ -458,3 +459,54 @@ test("a fast-forward git refuses is dropped from the log (not offered for undo)"
   expect(out(p.path, "rev-parse", "HEAD")).toBe(p.before);
   expect(moves).toEqual([]);
 });
+
+test("a ref lock the owner's git holds: busy, and the tree is not half-moved (nothing checked out)", async () => {
+  for (const lock of [join(".git", "refs", "heads", "main.lock"), join(".git", "HEAD.lock")]) {
+    const p = behindProject();
+    git(p.path, "fetch", "-q");
+    writeFileSync(join(p.path, lock), "");
+    const moves: RefMove[] = [];
+    const outcome = await Effect.runPromise(
+      fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: p.next }, memoryLog(moves)),
+    );
+    rmSync(join(p.path, lock));
+    expect(outcome).toEqual({ kind: "busy" });
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(p.before);
+    // `git merge` would have checked the new tree out before failing on the ref: nothing staged.
+    expect(out(p.path, "status", "--porcelain")).toBe("");
+    expect(moves).toEqual([]);
+  }
+});
+
+test("a sync racing a card's worktree create: the card branches from the old or the new HEAD, never a half-moved tree", async () => {
+  for (let i = 0; i < 6; i += 1) {
+    const p = behindProject();
+    const h = harness({ p: p.path });
+    const lock = Semaphore.makeUnsafe(1);
+    const inner = h.deps.withGit;
+    (h as { deps: GitSyncDeps }).deps = { ...h.deps, withGit: (id, effect) => Semaphore.withPermit(lock, inner(id, effect)) };
+    // As `createUnderLock`: under the project's git lock, read HEAD, check the tree, add the worktree there.
+    const create = Effect.gen(function* () {
+      yield* Effect.sleep(Duration.millis(i * 15));
+      return yield* h.deps.withGit(
+        "p",
+        Effect.gen(function* () {
+          const facts = yield* repoFacts(p.path);
+          const dirty = out(p.path, "status", "--porcelain", "--untracked-files=no");
+          const made = yield* createWorktree(p.path, `race-${n}-${i}`, facts.headSha ?? "");
+          return { base: facts.headSha, dirty, made };
+        }),
+      );
+    });
+    const [synced, card] = await withSync(h, (s) =>
+      Effect.all([s.syncProject("p", "interval"), create], { concurrency: "unbounded" }).pipe(Effect.orDie),
+    );
+    expect(synced).toMatchObject({ kind: "synced", newSha: p.next });
+    expect([p.before, p.next]).toContain(card.base);
+    expect(card.dirty).toBe("");
+    expect(out(card.made.path, "rev-parse", "HEAD")).toBe(card.base);
+    expect(out(card.made.path, "status", "--porcelain")).toBe("");
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(p.next);
+    expect(out(p.path, "status", "--porcelain", "--untracked-files=no")).toBe("");
+  }
+}, 60_000);
