@@ -1,6 +1,7 @@
 import type { BoardGit } from "@aftermath/contracts";
 import { useCallback, useEffect, useState } from "react";
-import { fetchProjectNow, undoLastSync } from "@/data/board";
+import { fetchProjectNow, setMergeQueuePaused, undoLastSync } from "@/data/board";
+import { MERGE_QUEUE_PAUSED, mergeQueueText, PAUSE_MERGE_QUEUE, RESUME_MERGE_QUEUE } from "./merge-view";
 import { pushNoticeToast } from "./toast-store";
 import { ConfirmDialog } from "./confirm-dialog";
 import {
@@ -25,8 +26,21 @@ const BUTTON_CLASS =
  * board), Fetch now and Undo last sync. Nothing until the server has read the checkout once, and
  * nothing for a project that is not a git checkout.
  */
-export function GitStatusLine({ projectId, git }: { projectId: string; git: BoardGit | null }) {
+export function GitStatusLine({
+  projectId,
+  git,
+  mergeQueue = 0,
+  mergePaused = false,
+}: {
+  projectId: string;
+  git: BoardGit | null;
+  /** C3 §4: cards in the merge queue (`merge queue 2` on the line). */
+  mergeQueue?: number;
+  /** C3 §4: "Pause merge queue" is on (the button reads "Resume merge queue"). */
+  mergePaused?: boolean;
+}) {
   const [now, setNow] = useState(() => Date.now());
+  const [pausing, setPausing] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [undoing, setUndoing] = useState(false);
@@ -50,9 +64,16 @@ export function GitStatusLine({ projectId, git }: { projectId: string; git: Boar
     });
   }, [projectId]);
 
+  const onPause = useCallback(() => {
+    setPausing(true);
+    void setMergeQueuePaused(projectId, !mergePaused).finally(() => setPausing(false));
+  }, [projectId, mergePaused]);
+
   if (git === null) return null;
   const view = gitLineView(git, now);
   if (view.parts.length === 0) return null;
+  const queueText = mergeQueueText(mergeQueue);
+  const parts = queueText === null ? view.parts : [...view.parts, queueText];
   return (
     <div
       data-testid="board-git"
@@ -60,8 +81,13 @@ export function GitStatusLine({ projectId, git }: { projectId: string; git: Boar
       className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-text-muted"
     >
       <span data-testid="board-git-line" className="min-w-0 truncate font-mono tabular-nums">
-        {view.parts.join(" · ")}
+        {parts.join(" · ")}
       </span>
+      {mergePaused ? (
+        <span data-testid="board-merge-paused" className="text-warn">
+          {MERGE_QUEUE_PAUSED}
+        </span>
+      ) : null}
       {view.note !== null ? (
         <span data-testid="board-git-note" role="status" className="text-warn">
           {view.note}
@@ -81,6 +107,18 @@ export function GitStatusLine({ projectId, git }: { projectId: string; git: Boar
         {view.canFetch ? (
           <button type="button" data-testid="board-git-fetch" disabled={fetching} onClick={onFetch} className={BUTTON_CLASS}>
             {fetching ? FETCHING : FETCH_NOW}
+          </button>
+        ) : null}
+        {view.branch !== null ? (
+          <button
+            type="button"
+            data-testid="board-merge-pause"
+            aria-pressed={mergePaused}
+            disabled={pausing}
+            onClick={onPause}
+            className={BUTTON_CLASS}
+          >
+            {mergePaused ? RESUME_MERGE_QUEUE : PAUSE_MERGE_QUEUE}
           </button>
         ) : null}
         {git.canUndo ? (

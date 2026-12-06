@@ -5,6 +5,7 @@ import {
   type BoardCard,
   type BoardColumn,
   type BoardGit,
+  type MergeSettings,
   type BoardPresets,
   type BoardSettings,
   type WatchdogLimits,
@@ -15,6 +16,7 @@ import { Cause, Effect, Exit, Stream } from "effect";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { type NoticeTone, pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast-store";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
+import { inMergeQueue } from "@/board/merge-view";
 import { getBoardHost, registerBoardDiagnostics } from "./board-host";
 import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
@@ -57,6 +59,12 @@ export interface BoardMeta {
   readonly firstNeedsApproval: string | null;
   /** C2 §5: the checkout's git status line; null until the server has read it. */
   readonly git: BoardGit | null;
+  /** C3: cards in the merge queue (queued, merging or waiting). */
+  readonly mergeQueue: number;
+  /** C3: "Pause merge queue" is on. */
+  readonly mergePaused: boolean;
+  /** C3: cards entering Done join the merge queue by themselves; null until the first snapshot. */
+  readonly mergeAuto: boolean | null;
 }
 
 export type ColumnLists = Readonly<Record<BoardColumn, readonly string[]>>;
@@ -78,6 +86,9 @@ const LOADING_META: BoardMeta = Object.freeze({
   needsApproval: 0,
   firstNeedsApproval: null,
   git: null,
+  mergeQueue: 0,
+  mergePaused: false,
+  mergeAuto: null,
 });
 const MISSING_TAG = "NotFound";
 
@@ -315,6 +326,9 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.stale === next.stale &&
     prev.needsApproval === next.needsApproval &&
     prev.firstNeedsApproval === next.firstNeedsApproval &&
+    prev.mergeQueue === next.mergeQueue &&
+    prev.mergePaused === next.mergePaused &&
+    prev.mergeAuto === next.mergeAuto &&
     sameGit(prev.git, next.git)
   ) {
     return;
@@ -329,7 +343,9 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   const seen = new Set<string>();
   let needsApproval = 0;
   let firstNeedsApproval: string | null = null;
+  let mergeQueue = 0;
   for (const card of board.cards) {
+    if (inMergeQueue(card.merge)) mergeQueue += 1;
     if (card.badge === "needs-approval") {
       needsApproval += 1;
       firstNeedsApproval ??= card.id;
@@ -366,6 +382,9 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     needsApproval,
     firstNeedsApproval,
     git: board.git,
+    mergeQueue,
+    mergePaused: board.mergePaused,
+    mergeAuto: board.mergeAuto,
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -470,6 +489,12 @@ export const useBoardGitBranch = (projectId: string): string | null => {
     const status = entries.get(projectId)?.meta.git?.status;
     return status !== undefined && (status.state === "branch" || status.state === "unborn") ? status.branch : null;
   });
+};
+
+/** C3: the project's auto merge (`Board.mergeAuto`); null until the first snapshot. */
+export const useBoardMergeAuto = (projectId: string): boolean | null => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergeAuto ?? null);
 };
 
 const useKeyed = <K>(
@@ -1039,4 +1064,63 @@ export const undoLastSync = async (projectId: string): Promise<string | null> =>
     return `Couldn't undo: ${String(error.reason)}.`;
   }
   return actionErrorCopy(r.error);
+};
+
+/** The server's refusal reason (`MergeRefused`), or the fixed copy for the error. */
+const mergeErrorCopy = (verb: string, error: unknown): string =>
+  typeof error === "object" && error !== null && "_tag" in error && error._tag === "MergeRefused" && "reason" in error
+    ? `Couldn't ${verb}: ${String(error.reason)}.`
+    : actionErrorCopy(error);
+
+/**
+ * C3 `MergeCard` (owner only): the card joins the merge queue. False on failure (the reason is
+ * shown as a toast); the badge comes with the next snapshot.
+ */
+export const mergeCard = async (cardId: string): Promise<boolean> => {
+  const r = await call((c) => c.MergeCard({ cardId }));
+  if (!r.ok) {
+    pushNoticeToast(mergeErrorCopy("merge", r.error));
+    return false;
+  }
+  return true;
+};
+
+/**
+ * C3 §3 `RevertCardMerge` (owner only): true when the server acted (reverted, or opened a fix card
+ * to revert by hand: said in a toast); false on a refusal (shown as a toast).
+ */
+export const revertCardMerge = async (cardId: string, reason: string): Promise<boolean> => {
+  const trimmed = reason.trim();
+  const r = await call((c) => c.RevertCardMerge(trimmed === "" ? { cardId } : { cardId, reason: trimmed }));
+  if (!r.ok) {
+    pushNoticeToast(mergeErrorCopy("revert", r.error));
+    return false;
+  }
+  if (r.value.outcome === "needs-card") pushNoticeToast("The revert needs a card: a fix card is in Todo.", "done");
+  return true;
+};
+
+/** C3 `SetMergeQueuePaused` (owner only); the header follows the next snapshot. */
+export const setMergeQueuePaused = async (projectId: string, paused: boolean): Promise<boolean> => {
+  const r = await call((c) => c.SetMergeQueuePaused({ projectId, paused }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  return true;
+};
+
+/** C3 `GetMergeSettings` (owner only), or null when it could not be read. */
+export const getMergeSettings = async (projectId: string): Promise<MergeSettings | null> => {
+  const r = await call((c) => c.GetMergeSettings({ projectId }));
+  return r.ok ? r.value : null;
+};
+
+/** C3 `SetMergeSettings` (owner only): the stored settings, or the error copy. */
+export const setMergeSettings = async (
+  projectId: string,
+  patch: { readonly auto?: boolean; readonly checks?: readonly string[] },
+): Promise<{ readonly ok: true; readonly settings: MergeSettings } | { readonly ok: false; readonly error: string }> => {
+  const r = await call((c) => c.SetMergeSettings({ projectId, ...patch }));
+  return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };

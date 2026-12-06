@@ -652,6 +652,10 @@ export const Board = Schema.Struct({
   autoPull: Schema.Boolean,
   /** C2 §5: the checkout's git status line; null until the server has read it once. */
   git: Schema.NullOr(BoardGit),
+  /** C3: "Pause merge queue" is on for the project (`merge.paused.<projectId>`). */
+  mergePaused: Schema.Boolean,
+  /** C3: cards entering Done join the merge queue (`merge.auto.<projectId>`); off, Done cards offer Merge. */
+  mergeAuto: Schema.Boolean,
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),
 });
@@ -811,6 +815,23 @@ export type RevertCardMergeResult = typeof RevertCardMergeResult.Type;
 export const MergeQueuePaused = Schema.Struct({ projectId: Schema.String, paused: Schema.Boolean });
 export type MergeQueuePaused = typeof MergeQueuePaused.Type;
 
+/** `SetMergeSettings`: at most this many checks, each at most `MERGE_CHECK_MAX_CHARS` long. */
+export const MERGE_CHECKS_MAX = 20;
+export const MERGE_CHECK_MAX_CHARS = 1000;
+
+/**
+ * C3 `GetMergeSettings` / `SetMergeSettings`: the project's merge queue settings. `checks` is what
+ * runs (the default when none is stored); `defaultChecks` is the default, for "Reset to default".
+ */
+export const MergeSettings = Schema.Struct({
+  projectId: Schema.String,
+  auto: Schema.Boolean,
+  checks: Schema.Array(Schema.String),
+  defaultChecks: Schema.Array(Schema.String),
+  paused: Schema.Boolean,
+});
+export type MergeSettings = typeof MergeSettings.Type;
+
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
   reason: Schema.Literals(["running", "starting", "queued", "not-interrupted", "not-in-progress"]),
 }) {}
@@ -858,6 +879,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "preset",
     /** `SetAgentEnvAllow`: a name that is not an env name, or more than `AGENT_ENV_ALLOW_MAX`. */
     "agent-env-allow",
+    /** `SetMergeSettings`: more than `MERGE_CHECKS_MAX` checks, or one too long. */
+    "merge-checks",
     /** C0 §3: a move into Test (e2e) or Done refused: the card's changes add a secret. */
     "secret-found",
     /** C0 §3: refused: the card changes rule files the owner has not let through. */
@@ -1156,6 +1179,26 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, paused: Schema.Boolean },
     success: MergeQueuePaused,
     error: Schema.Union([NotFound, DbError]),
+  }),
+  /** C3 (owner only): the project's merge settings (`merge.auto`, `merge.checks`, `merge.paused`). */
+  Rpc.make("GetMergeSettings", {
+    payload: { projectId: Schema.String },
+    success: MergeSettings,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * C3 (owner only): writes the given fields. `checks` are trimmed and blank ones dropped (an empty
+   * list runs no checks); more than `MERGE_CHECKS_MAX`, or one over `MERGE_CHECK_MAX_CHARS`, fails
+   * `CardInvalid("merge-checks")`. Turning `auto` on does not queue cards already in Done.
+   */
+  Rpc.make("SetMergeSettings", {
+    payload: {
+      projectId: Schema.String,
+      auto: Schema.optionalKey(Schema.Boolean),
+      checks: Schema.optionalKey(Schema.Array(Schema.String)),
+    },
+    success: MergeSettings,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
   /**
    * Writes the given fields. Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails

@@ -1,11 +1,13 @@
 import { type BoardCard as BoardCardData, type BoardColumn, createdByCopy } from "@aftermath/contracts";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
-import { countCardRender, useBoardCard, useCardIndex } from "@/data/board";
+import { countCardRender, useBoardCard, useBoardMergeAuto, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
 import { resumable } from "./badge-view";
-import { CardBadges, CardResume, CardStaleBase } from "./card-badges";
+import { CardBadges, CardMergeBadge, CardResume, CardStaleBase } from "./card-badges";
+import { CardMergeButton, CardRevertButton } from "./merge-actions";
+import { canMerge, canRevert } from "./merge-view";
 import { MoveMenu } from "./move-menu";
 import { undoRun } from "./toast-store";
 
@@ -98,6 +100,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         todoWaiting={card.column === "todo" ? card.todoWaiting : null}
         dependencyCount={card.dependsOn.length}
       />
+      {card.merge !== null ? <CardMergeBadge merge={card.merge} column={card.column} /> : null}
       {card.baseBehind !== null ? <CardStaleBase projectId={card.projectId} behind={card.baseBehind} /> : null}
     </>
   );
@@ -176,6 +179,7 @@ export const BoardCard = memo(function BoardCard({
   const card = useBoardCard(projectId, id);
   const index = useCardIndex(projectId, column, id);
   const actions = useBoardActions();
+  const mergeAuto = useBoardMergeAuto(projectId);
   const [element, setElement] = useState<Element | null>(null);
   const [nearView, setNearView] = useState(() => index < NEAR_VIEW_FIRST_SLOTS);
   useEffect(() => (element === null ? undefined : observeNear(element, setNearView)), [element]);
@@ -222,6 +226,7 @@ export const BoardCard = memo(function BoardCard({
   }, [id]);
 
   if (card === undefined) return null;
+  const mergeable = canMerge(card.column, card.merge, mergeAuto);
   return (
     <div
       ref={cardRef}
@@ -230,6 +235,7 @@ export const BoardCard = memo(function BoardCard({
       data-column={column}
       data-badge={card.badge ?? ""}
       data-queue-position={card.queuePosition ?? undefined}
+      data-merge-state={card.merge?.state ?? undefined}
       data-drag-source={isDragSource ? "true" : undefined}
       className={cn(CARD_CLASS, card.badge === "failed" && "border-danger/60")}
     >
@@ -262,6 +268,12 @@ export const BoardCard = memo(function BoardCard({
       {resumable(card.column, card.badge) ? (
         <div className="px-3 pb-3">
           <CardResume cardId={id} test={card.column === "test"} />
+        </div>
+      ) : null}
+      {mergeable || (card.merge !== null && canRevert(card.merge)) ? (
+        <div className="flex gap-2 px-3 pb-3">
+          {mergeable ? <CardMergeButton cardId={id} /> : null}
+          {card.merge !== null && canRevert(card.merge) ? <CardRevertButton cardId={id} merge={card.merge} /> : null}
         </div>
       ) : null}
       {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (

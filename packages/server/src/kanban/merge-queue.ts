@@ -1,6 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { MergeQueuedBy, MergeState, SandboxPolicy } from "@aftermath/contracts";
+import {
+  MERGE_CHECK_MAX_CHARS,
+  MERGE_CHECKS_MAX,
+  type MergeQueuedBy,
+  type MergeState,
+  type SandboxPolicy,
+} from "@aftermath/contracts";
 import { Cause, Effect, Option, Schema, type Scope, Semaphore } from "effect";
 import type { SavedApproval } from "../db/card-runs.js";
 import { MERGE_QUEUE_STATES } from "../db/cards.js";
@@ -158,6 +164,15 @@ export const parseMergeChecks = (raw: Option.Option<string>): ReadonlyArray<stri
   if (Option.isNone(decoded)) return DEFAULT_MERGE_CHECKS;
   const checks = decoded.value.map((c) => c.trim());
   return checks.some((c) => c === "") ? DEFAULT_MERGE_CHECKS : checks.filter((c) => !isInstallCheck(c));
+};
+
+/**
+ * `SetMergeSettings`' checks as stored: trimmed, blank ones dropped (an empty list runs no
+ * checks); null when there are more than `MERGE_CHECKS_MAX` or one is over `MERGE_CHECK_MAX_CHARS`.
+ */
+export const cleanMergeChecks = (checks: ReadonlyArray<string>): ReadonlyArray<string> | null => {
+  const kept = checks.map((c) => c.trim()).filter((c) => c !== "");
+  return kept.length > MERGE_CHECKS_MAX || kept.some((c) => c.length > MERGE_CHECK_MAX_CHARS) ? null : kept;
 };
 
 // ---------------------------------------------------------------------------------------------

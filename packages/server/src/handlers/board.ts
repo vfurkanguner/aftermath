@@ -4,6 +4,8 @@ import {
   BoardRpcs,
   CardInvalid,
   CardNotFound,
+  MERGE_AUTO_KEY_PREFIX,
+  MERGE_CHECKS_KEY_PREFIX,
   MERGE_PAUSED_KEY_PREFIX,
   MergeRefused,
   NotFound,
@@ -13,7 +15,14 @@ import {
 import * as Cards from "../db/cards.js";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "../kanban/e2e-config.js";
-import { mergeButtonRefusal } from "../kanban/merge-queue.js";
+import {
+  cleanMergeChecks,
+  DEFAULT_MERGE_CHECKS,
+  mergeButtonRefusal,
+  parseMergeAuto,
+  parseMergeChecks,
+  parseMergePaused,
+} from "../kanban/merge-queue.js";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
@@ -59,6 +68,18 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         Effect.provideContext(db),
         Effect.flatMap((p) => (Option.isNone(p) ? Effect.fail(new NotFound({ what: "project", id: projectId })) : Effect.void)),
       );
+    /** C3: the project's merge settings as the queue reads them. */
+    const mergeSettingsOf = (projectId: string) =>
+      Effect.gen(function* () {
+        const read = (prefix: string) => Settings.get(projectKey(prefix, projectId));
+        return {
+          projectId,
+          auto: parseMergeAuto(yield* read(MERGE_AUTO_KEY_PREFIX)),
+          checks: [...parseMergeChecks(yield* read(MERGE_CHECKS_KEY_PREFIX))],
+          defaultChecks: [...DEFAULT_MERGE_CHECKS],
+          paused: parseMergePaused(yield* read(MERGE_PAUSED_KEY_PREFIX)),
+        };
+      }).pipe(Effect.provideContext(db));
     /** A project's presets as stored, with the shipped defaults. */
     const presetsOf = (projectId: string) =>
       requireProject(projectId).pipe(
@@ -264,6 +285,23 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.as({ projectId, paused }),
           dbBoundary("SetMergeQueuePaused"),
         ),
+      // C3 (owner only by access class): the Merge settings dialog.
+      GetMergeSettings: ({ projectId }) =>
+        requireProject(projectId).pipe(Effect.andThen(mergeSettingsOf(projectId)), dbBoundary("GetMergeSettings")),
+      SetMergeSettings: ({ projectId, auto, checks }) =>
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          // Checked before anything is written: a bad list writes nothing.
+          const cleaned = checks === undefined ? undefined : cleanMergeChecks(checks);
+          if (cleaned === null) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
+          if (auto !== undefined) {
+            yield* Settings.set(projectKey(MERGE_AUTO_KEY_PREFIX, projectId), auto ? "true" : "false").pipe(Effect.provideContext(db));
+          }
+          if (cleaned !== undefined) {
+            yield* Settings.set(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId), JSON.stringify(cleaned)).pipe(Effect.provideContext(db));
+          }
+          return yield* mergeSettingsOf(projectId);
+        }).pipe(dbBoundary("SetMergeSettings")),
       SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline, autoRounds, watchdog }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
