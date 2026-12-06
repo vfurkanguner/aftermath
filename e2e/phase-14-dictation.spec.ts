@@ -9,8 +9,9 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
 
 /*
  * Dictation in the composer (2026-12-03), on the real built app with the speech stand-in
- * (`e2e/fixtures/speech/stand-in.mjs`, AFTERMATH_TEST_SPEECH_HELPER) and Chromium's fake
- * microphone: no real microphone, recogniser or model is touched.
+ * (`e2e/fixtures/speech/stand-in.mjs`, AFTERMATH_TEST_SPEECH_HELPER) and, with it, the page's
+ * synthetic microphone (silence in 100 ms chunks, `startFakeRecorder`): no real microphone, audio
+ * capture, recogniser or model is touched, so the suite also runs inside the board's sandbox.
  *  - dictation-button-inserts: the mic button opens the strip, the live text shows, and the second
  *    press puts the text into the composer at the caret, spaced, without sending it.
  *  - dictation-hotkey-hold: holding ⌥Space dictates; letting go inserts.
@@ -136,7 +137,7 @@ test("dictation-button-inserts", async () => {
   const strip = draft.getByTestId("dictation-strip");
   await expect(strip).toBeVisible({ timeout: UI_MS });
   await expect(strip).toHaveAttribute("data-phase", "listening", { timeout: UI_MS });
-  // The fake microphone's audio reaches the stand-in; its text shows live.
+  // The synthetic microphone's audio reaches the stand-in; its text shows live.
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
   await screenshot(page, "dictation-button-inserts", "listening");
   await draft.getByTestId("dictation-button").click();
@@ -326,7 +327,7 @@ test("dictation-auto-send", async () => {
   const strip = draft.getByTestId("dictation-strip");
   await draft.getByTestId("dictation-button").click();
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
-  // The stand-in says nothing more and the fake microphone only beeps: a countdown on Send.
+  // The stand-in says nothing more and the synthetic microphone is silent: a countdown on Send.
   await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
   await expect(draft.getByTestId("dictation-countdown")).toBeVisible();
   await expect(draft.getByTestId("dictation-status")).toHaveText(/^Sending in \d…$/);

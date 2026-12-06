@@ -28,7 +28,12 @@ declare global {
 
   /** Mirrors `apps/desktop/src/ipc.ts` (`DictationReadiness`, `DictationEvent`). */
   type DictationReadiness =
-    | { readonly ok: true; readonly locales: readonly string[]; readonly installed: readonly string[] }
+    | {
+        readonly ok: true;
+        readonly locales: readonly string[];
+        readonly installed: readonly string[];
+        readonly fakeMicrophone?: boolean;
+      }
     | {
         readonly ok: false;
         readonly reason: "unsupported-os" | "no-helper" | "engine-unavailable" | "helper-failed" | "mic-denied" | "mic-restricted";

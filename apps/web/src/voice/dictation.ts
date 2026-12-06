@@ -11,7 +11,7 @@ import {
 } from "./auto-send";
 import { COMMAND_PHRASES } from "./commands";
 import { getDictationPrefs } from "./dictation-prefs";
-import { MicrophoneError, type Recorder, startRecorder } from "./recorder";
+import { MicrophoneError, type Recorder, startFakeRecorder, startRecorder } from "./recorder";
 import { joinTranscript } from "./transcript";
 
 /*
@@ -351,16 +351,15 @@ export const startDictation = async (
   api.start(s.id, prefs.locale, words);
   s.started = true;
   try {
-    s.recorder = await startRecorder(
-      (pcm) => {
-        if (session === s && !s.cancelled && view.phase !== "finishing") api.audio(s.id, pcm);
-      },
-      (level) => {
-        if (session !== s) return;
-        s.endpointer = endpointLevel(s.endpointer, level, Date.now());
-        set({ level });
-      },
-    );
+    const onChunk = (pcm: Uint8Array): void => {
+      if (session === s && !s.cancelled && view.phase !== "finishing") api.audio(s.id, pcm);
+    };
+    const onLevel = (level: number): void => {
+      if (session !== s) return;
+      s.endpointer = endpointLevel(s.endpointer, level, Date.now());
+      set({ level });
+    };
+    s.recorder = readiness.fakeMicrophone === true ? startFakeRecorder(onChunk, onLevel) : await startRecorder(onChunk, onLevel);
   } catch (error) {
     api.cancel(s.id);
     end(s);

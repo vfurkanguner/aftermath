@@ -38,6 +38,29 @@ export class MicrophoneError extends Error {
   }
 }
 
+/** A synthetic chunk's length: 100 ms at 16 kHz. */
+const FAKE_CHUNK_SAMPLES = TARGET_RATE / 10;
+
+/**
+ * E2E only (the desktop's speech stand-in, `fakeMicrophone`): silence in 100 ms chunks at level
+ * 0, opening no device and no audio context. A sandboxed suite can't open audio capture at all.
+ */
+export const startFakeRecorder = (onChunk: (pcm: Uint8Array) => void, onLevel: (level: number) => void): Recorder => {
+  const silence = new Uint8Array(FAKE_CHUNK_SAMPLES * 2);
+  const timer = setInterval(() => {
+    onLevel(0);
+    onChunk(silence);
+  }, 100);
+  const close = (): void => clearInterval(timer);
+  return {
+    finish: async () => {
+      await new Promise((resolve) => setTimeout(resolve, TAIL_MS));
+      close();
+    },
+    close,
+  };
+};
+
 export const startRecorder = async (
   onChunk: (pcm: Uint8Array) => void,
   onLevel: (level: number) => void,
