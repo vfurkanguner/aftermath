@@ -354,6 +354,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
+  // Agent import: the owner's own terminal transcripts (every account's), never a grantee's.
+  ListOutsideSessions: OWNER_REMOTE,
+  PreviewOutsideSession: OWNER_REMOTE,
+  ImportOutsideSession: OWNER_REMOTE,
 };
 
 /**

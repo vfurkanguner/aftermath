@@ -19,6 +19,7 @@ import {
   ThreadBusy,
   ThreadOnActiveCard,
   TITLE_MAX,
+  DEFAULT_MODEL_ID,
   type AgentEvent,
   type AgentId,
   type AgentInfo,
@@ -616,6 +617,20 @@ export interface ChatServiceShape {
      * `createThread`'s do. Default false: card and review chats start sandboxed (unattended).
      */
     readonly ownerChat?: boolean | undefined;
+  }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
+  /**
+   * Agent import: a root Claude chat continued from an outside session, on `accountId` (a live
+   * account of the claude kind), with the agent's default model, `auto` mode and the owner chat's
+   * sandbox. The thread and its history (`turns`, masked already) are written in one transaction;
+   * its next turn resumes `sessionId`.
+   */
+  readonly importThread: (p: {
+    readonly projectId: string;
+    readonly accountId: string;
+    readonly title: string;
+    readonly sessionId: string;
+    readonly originSessionId: string;
+    readonly turns: ReadonlyArray<Threads.ImportedTurn>;
   }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
 }
 
@@ -1752,6 +1767,31 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         p.ownerChat === true ? ownerChatSandbox() : undefined,
       );
 
+    const IMPORTED_FALLBACK_TITLE = "Terminal session";
+    const importThread: ChatServiceShape["importThread"] = (p) =>
+      Effect.gen(function* () {
+        const project = yield* Projects.get(p.projectId).pipe(withDb);
+        if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
+        const accountId = yield* accountFor("claude", p.accountId);
+        const models = registry.get("claude").info.models;
+        const row = yield* Threads.insertImported({
+          id: randomUUID(),
+          projectId: p.projectId,
+          title: p.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX) || IMPORTED_FALLBACK_TITLE,
+          agent: "claude",
+          // The CLI's default model when the agent offers it (the session picks its own), else its first.
+          model: models.some((m) => m.id === DEFAULT_MODEL_ID) ? DEFAULT_MODEL_ID : (models[0]?.id ?? DEFAULT_MODEL_ID),
+          permissionMode: "auto",
+          accountId,
+          sandbox: ownerChatSandbox(),
+          sessionId: p.sessionId,
+          originSessionId: p.originSessionId,
+          turns: p.turns,
+        }).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
+      });
+
     const renameThread = (threadId: string, rawTitle: string) =>
       Effect.gen(function* () {
         const title = yield* validTitle(rawTitle);
@@ -1918,6 +1958,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           ),
       addProject,
       createThread,
+      importThread,
       renameThread,
       setPinned,
       setAccount,

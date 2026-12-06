@@ -75,6 +75,32 @@ export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string
   return out;
 };
 
+/**
+ * Agent import: `text` with every secret the patterns find replaced by its masked form (`sk-a…`),
+ * and how many were replaced. Overlapping matches count once, as in `findSecrets`.
+ */
+export const maskSecrets = (text: string): { readonly text: string; readonly count: number } => {
+  const spans: Array<readonly [number, number]> = [];
+  for (const { pattern } of SECRET_PATTERNS) {
+    pattern.lastIndex = 0;
+    for (const m of text.matchAll(pattern)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (spans.some(([s, e]) => start < e && s < end)) continue;
+      spans.push([start, end]);
+    }
+  }
+  if (spans.length === 0) return { text, count: 0 };
+  spans.sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let at = 0;
+  for (const [start, end] of spans) {
+    out += text.slice(at, start) + maskSecret(text.slice(start, end));
+    at = end;
+  }
+  return { text: out + text.slice(at), count: spans.length };
+};
+
 /** C0 §3: the rule files and secrets in the card's change since `baseSha`. */
 export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {

@@ -15,6 +15,7 @@ import { DiagnosticsRpcs } from "./diagnostics.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
+import { OutsideSessionRpcs } from "./outside-sessions.js";
 import { ReviewRpcs } from "./review.js";
 import { SearchRpcs } from "./search.js";
 import { SettingsRpcs } from "./settings.js";
@@ -258,4 +259,5 @@ export const AftermathRpcs = AppRpcs.merge(
   AuthRpcs,
   RemoteRpcs,
   AccessRpcs,
+  OutsideSessionRpcs,
 ).middleware(AccessGuard);

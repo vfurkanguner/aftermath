@@ -1,6 +1,10 @@
 import { Effect, Schema } from "effect";
 import { UsageTotals } from "./usage-totals.js";
 
+/** A thread's origin when it is not Aftermath's own: `terminal`, an imported Claude Code session. */
+export const THREAD_ORIGINS = ["terminal"] as const;
+export type ThreadOrigin = (typeof THREAD_ORIGINS)[number];
+
 /** A non-negative integer (sequence numbers, cursors, byte sizes and offsets). */
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
@@ -202,6 +206,11 @@ export const Thread = Schema.Struct({
       liveKind: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ),
+  /**
+   * Agent import: `terminal` for a chat continued from a Claude Code session started outside
+   * Aftermath (its history was imported). Absent for every other thread, and from an older host.
+   */
+  origin: Schema.optionalKey(Schema.Literals(THREAD_ORIGINS)),
 });
 export type Thread = typeof Thread.Type;
 

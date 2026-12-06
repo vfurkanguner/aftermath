@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { AgentId, PermissionMode, type SandboxMode, Thread, WORKTREE_ORIGINS } from "@aftermath/contracts";
+import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, WORKTREE_ORIGINS } from "@aftermath/contracts";
 import type { CardThreadState, CreatorFacts } from "./thread-tree.js";
 import { toTotals } from "./usage.js";
 import { bindChatThread } from "./worktrees.js";
@@ -26,7 +26,7 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.agent_session_id AS agentSessionId, threads.always_allowed_tools AS alwaysAllowedTools,
   threads.account_id AS accountId, threads.sandbox AS sandbox,
   threads.created_at AS createdAt, threads.updated_at AS updatedAt, threads.pinned_at AS pinnedAt,
-  threads.parent_thread_id AS parentThreadId, threads.hidden_at AS hiddenAt,
+  threads.parent_thread_id AS parentThreadId, threads.hidden_at AS hiddenAt, threads.origin AS origin,
   card.id AS cardId, card.title AS cardTitle, card.column_id AS cardColumn, card.attention AS cardAttention,
   (SELECT COALESCE(MAX(m.seq), 0) FROM messages m WHERE m.thread_id = threads.id) AS lastSeq,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
@@ -49,6 +49,7 @@ const {
   pinnedAt: _pinnedAt,
   hidden: _hidden,
   card: _card,
+  origin: _origin,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -73,6 +74,8 @@ const StoredRow = Schema.Struct({
   cardTitle: Schema.NullOr(Schema.String),
   cardColumn: Schema.NullOr(Schema.String),
   cardAttention: Schema.NullOr(Schema.String),
+  /** 0037: `aftermath`, or `terminal` for an imported Claude Code session. */
+  origin: Schema.String,
 });
 
 const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
@@ -94,9 +97,11 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     cardTitle,
     cardColumn,
     cardAttention,
+    origin,
     ...fields
   } = stored;
-  const tree: ThreadRow = { ...fields, hidden: hiddenAt !== null };
+  const shown: ThreadRow = { ...fields, hidden: hiddenAt !== null };
+  const tree: ThreadRow = origin === "terminal" ? { ...shown, origin: "terminal" } : shown;
   const withCard: ThreadRow =
     cardId === null
       ? tree
@@ -201,6 +206,82 @@ export const insert = (t: {
       );
     }
     return toRow(yield* Effect.fromOption(yield* byId(t.id)));
+  }).pipe(Effect.orDie);
+
+/** One imported turn: its events in order (agent import, `outside-sessions/history.ts`). */
+export interface ImportedTurn {
+  readonly turnId: string;
+  /** ISO time of the turn's first message in the transcript; every row of the turn carries it. */
+  readonly at: string;
+  readonly bodies: ReadonlyArray<EventBody>;
+}
+
+/**
+ * Agent import (0037): a root chat continued from a Claude Code session started outside
+ * Aftermath. The thread (`origin = 'terminal'`, `agent_session_id` = the session its next turn
+ * resumes, `origin_session_id` = the outside session's own id) and its history rows (`imported = 1`,
+ * seqs from 1) are written in ONE transaction: a chat never exists without its history.
+ */
+export const insertImported = (t: {
+  readonly id: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly agent: AgentId;
+  readonly model: string;
+  readonly permissionMode: PermissionMode;
+  readonly accountId: string;
+  readonly sandbox: SandboxMode;
+  readonly sessionId: string;
+  readonly originSessionId: string;
+  readonly turns: ReadonlyArray<ImportedTurn>;
+}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = new Date().toISOString();
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
+            parent_thread_id, hidden_at, sandbox, agent_session_id, origin, origin_session_id)
+          VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
+            NULL, NULL, ${t.sandbox}, ${t.sessionId}, 'terminal', ${t.originSessionId})`;
+        let seq = 0;
+        for (const turn of t.turns) {
+          for (const body of turn.bodies) {
+            seq += 1;
+            yield* sql`INSERT INTO messages (thread_id, seq, turn_id, type, body, at, imported)
+              VALUES (${t.id}, ${seq}, ${turn.turnId}, ${body.type}, ${JSON.stringify(body)}, ${turn.at}, 1)`;
+          }
+        }
+      }),
+    );
+    return toRow(yield* Effect.fromOption(yield* byId(t.id)));
+  }).pipe(Effect.orDie);
+
+/**
+ * Every session id a thread holds (`agent_session_id`) or came from (`origin_session_id`): an
+ * outside session already linked to a chat is not listed again.
+ */
+export const linkedSessionIds = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly a: string | null; readonly o: string | null }>`
+      SELECT agent_session_id AS a, origin_session_id AS o FROM threads
+      WHERE agent_session_id IS NOT NULL OR origin_session_id IS NOT NULL`;
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (row.a !== null) ids.add(row.a);
+      if (row.o !== null) ids.add(row.o);
+    }
+    return ids as ReadonlySet<string>;
+  }).pipe(Effect.orDie);
+
+/** The chat an outside session was already imported into (newest first), if any. */
+export const importedFrom = (originSessionId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string }>`
+      SELECT id FROM threads WHERE origin_session_id = ${originSessionId} ORDER BY created_at DESC, rowid DESC LIMIT 1`;
+    return rows[0]?.id ?? null;
   }).pipe(Effect.orDie);
 
 const update = (run: (sql: SqlClient.SqlClient, now: string) => Effect.Effect<unknown, unknown>) =>
