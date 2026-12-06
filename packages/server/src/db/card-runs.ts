@@ -37,6 +37,11 @@ export const CardRunRow = Schema.Struct({
   retryCount: Schema.Int,
   /** 0030: epoch ms before which this queued run must not start; null: no wait. */
   notBefore: Schema.NullOr(Schema.Number),
+  /**
+   * 0032: consecutive rate-limit requeues this run's chain already made (carried across the
+   * chain); 0 for a fresh run or after any other kind of retry.
+   */
+  rateLimitStreak: Schema.Int,
 });
 export type CardRunRow = typeof CardRunRow.Type;
 
@@ -54,7 +59,8 @@ const COLUMNS = `r.id AS id, r.card_id AS cardId, r.seq AS seq, r.kind AS kind, 
   r.description_snapshot AS descriptionSnapshot, r.content_rev AS contentRev, r.turn_id AS turnId,
   r.error AS error, r.requested_at AS requestedAt, r.starts_at AS startsAt,
   r.started_at AS startedAt, r.ended_at AS endedAt, r.depth AS depth, r.thread_id AS threadId,
-  r.failure_class AS failureClass, r.retry_count AS retryCount, r.not_before AS notBefore`;
+  r.failure_class AS failureClass, r.retry_count AS retryCount, r.not_before AS notBefore,
+  r.rate_limit_streak AS rateLimitStreak`;
 
 /** The states `card_runs_live` covers. The literal list must match that index's predicate. */
 const LIVE_STATES = "('pending','queued','running')";
@@ -132,17 +138,19 @@ export const insert = (r: {
   readonly starterAccountId?: string | null;
   /** 0032: epoch ms when a restart-resume made this run; null for every other run. */
   readonly resumedAt?: number | null;
+  /** Default 0; a rate-limit requeue carries its chain's streak. */
+  readonly rateLimitStreak?: number;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const requestedAt = r.requestedAt ?? new Date().toISOString();
     yield* sql`INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot,
         description_snapshot, content_rev, requested_at, starts_at, depth, retry_count, not_before,
-        caller, starter_account_id, resumed_at)
+        caller, starter_account_id, resumed_at, rate_limit_streak)
       SELECT ${r.id}, ${r.cardId}, COALESCE(MAX(seq), 0) + 1, ${r.kind}, ${r.state}, ${r.fromColumn}, ${r.fromRank},
         ${r.titleSnapshot}, ${r.descriptionSnapshot}, ${r.contentRev}, ${requestedAt}, ${r.startsAt ?? null}, ${r.depth ?? 0},
         ${r.retryCount ?? 0}, ${r.notBefore ?? null}, ${r.caller ?? null}, ${r.starterAccountId ?? null},
-        ${r.resumedAt ?? null}
+        ${r.resumedAt ?? null}, ${r.rateLimitStreak ?? 0}
       FROM card_runs WHERE card_id = ${r.cardId}`;
     return yield* Effect.fromOption(yield* byId(r.id));
   }).pipe(Effect.orDie);
@@ -285,6 +293,8 @@ export const RestartedRun = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   depth: Schema.Int,
   retryCount: Schema.Int,
+  /** 0033: the chain's consecutive rate-limit requeues; a restart-resume keeps it (the 12 cap). */
+  rateLimitStreak: Schema.Int,
   /** 0030: a retry's or rate-limit pause's wait (epoch ms); a restart-resume keeps one still ahead. */
   notBefore: Schema.NullOr(Schema.Number),
   /** 0032: null for a run from before 0032 (never resumed). Read as a string: checked by the engine. */
@@ -300,7 +310,7 @@ const restartedById = SqlSchema.findOneOption({
   execute: (id) =>
     query(
       `SELECT id, card_id AS cardId, kind, state, error, depth, retry_count AS retryCount, not_before AS notBefore, caller,
-         starter_account_id AS starterAccountId, resumed_at AS resumedAt
+         rate_limit_streak AS rateLimitStreak, starter_account_id AS starterAccountId, resumed_at AS resumedAt
        FROM card_runs WHERE id = ?`,
       [id],
     ),

@@ -202,7 +202,8 @@ export interface BoardServiceShape {
   /**
    * `SetThreadAccount`. A card's chat (its card thread, a run's thread): the chat moves, its card
    * takes that account (the card is the source of truth for its runs) and the card's other chats
-   * follow. Any other chat: `ChatService.setAccount`, then its cards follow (`followRootAccount`).
+   * follow, and so do the cards that chat made (`followRootAccount` on it). Any other chat:
+   * `ChatService.setAccount`, then its cards follow (`followRootAccount`).
    */
   readonly setChatAccount: (
     threadId: string,
@@ -1451,6 +1452,8 @@ export const boardServiceLayer = (
         const changed = yield* engine.withProject(card.value.projectId, Cards.setAccount(card.value.cardId, thread.accountId).pipe(withDb));
         engine.followCardAccount(card.value.cardId, thread.accountId);
         yield* moveStrayChats(yield* Cards.strayChatsOfCard(card.value.cardId).pipe(withDb));
+        // The cards this card chat made (board tools) follow it, as a root chat's cards do.
+        yield* followRootAccount(threadId, thread.accountId);
         if (!changed) return thread;
         yield* engine.changed(card.value.projectId);
         yield* engine.requestDispatch();

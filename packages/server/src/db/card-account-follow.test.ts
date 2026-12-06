@@ -69,6 +69,43 @@ test("moves the cards a root chat or its card chats made; no other card", async 
   expect(out.again).toEqual([]);
 });
 
+/** A card chat's own picker move (`setChatAccount`) runs the same rule on that chat: only its cards. */
+test("on a card chat: moves the cards that card chat made, not its root's", async () => {
+  const accounts = await boot(
+    Effect.gen(function* () {
+      const p = yield* Projects.insertOrGet({ name: "p", path: "/tmp/p" });
+      const thread = (id: string, parentThreadId: string | null = null) =>
+        Threads.insert({ id, projectId: p.id, title: id, agent: "claude", model: "m", permissionMode: "auto", accountId: OLD, parentThreadId });
+      const card = (id: string, rank: string, createdBy: string) =>
+        Cards.insert({
+          id,
+          projectId: p.id,
+          column: "todo",
+          rank,
+          title: id,
+          description: "",
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: OLD,
+          createdBy: { runId: null, threadId: createdBy, agent: "claude" as const },
+        });
+      yield* thread("root");
+      yield* thread("card-chat", "root");
+      yield* card("by-root", "a0", "root");
+      yield* card("by-card-chat", "a1", "card-chat");
+      yield* Cards.followRootAccount("card-chat", NEXT);
+      const out: Record<string, string> = {};
+      for (const id of ["by-root", "by-card-chat"]) {
+        const row = yield* Cards.get(id);
+        out[id] = row._tag === "Some" ? row.value.accountId : "missing";
+      }
+      return out;
+    }),
+  );
+  expect(accounts).toEqual({ "by-root": OLD, "by-card-chat": NEXT });
+});
+
 /**
  * The move set: every chat of a root chat's cards (card thread, each run's own thread, a sub-chat
  * under a card thread) whose account is not its card's, and the card a chat belongs to.

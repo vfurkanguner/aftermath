@@ -1426,7 +1426,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // moved, or the card chat's picker) follows it now the turn is over, before anything
               // else may start on it.
               Effect.andThen(
-                followCardAccount(threadId).pipe(
+                // Its move publishes no `thread-idle`: this turn end publishes the one, below.
+                followCardAccount(threadId, false).pipe(
                   Effect.catchCause((cause) =>
                     Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`turn ${turnId} card chat not moved to its card's account`),
                   ),
@@ -1760,7 +1761,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
-    const moveAccount = (threadId: string, accountId: string, cardThreadAllowed: boolean) =>
+    /**
+     * `announceIdle`: publish `thread-idle` once the hold is released. False only at a turn's end,
+     * which publishes its own `thread-idle` after the move (no second one).
+     */
+    const moveAccount = (threadId: string, accountId: string, cardThreadAllowed: boolean, announceIdle = true) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
         if (thread.accountId === accountId) return yield* threadView(threadId);
@@ -1798,7 +1803,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }).pipe(Effect.ensuring(releaseHold(threadId)));
         yield* hub.workspaceChanged;
         // The hold is gone: a card run that found the thread busy meanwhile may start now.
-        yield* publishActivity({ type: "thread-idle", threadId });
+        if (announceIdle) yield* publishActivity({ type: "thread-idle", threadId });
         return yield* threadView(threadId);
       });
     const setAccount: ChatServiceShape["setAccount"] = (threadId, accountId) => moveAccount(threadId, accountId, false);
@@ -1807,15 +1812,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     /**
      * A card's chat runs on its card's account (the card is the source of truth: a root chat's
      * move, or the card chat's own picker, sets it). A chat on another account moves there first
-     * (its transcript copied, as for any move). Nothing for any other thread.
+     * (its transcript copied, as for any move). Nothing for any other thread. `announceIdle` as
+     * for `moveAccount` (false at a turn's end).
      */
-    const followCardAccount = (threadId: string) =>
+    const followCardAccount = (threadId: string, announceIdle = true) =>
       Effect.gen(function* () {
         const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
         if (Option.isNone(card)) return;
         const thread = yield* getThread(threadId);
         if (thread.accountId === card.value.accountId) return;
-        yield* moveAccount(threadId, card.value.accountId, true);
+        yield* moveAccount(threadId, card.value.accountId, true, announceIdle);
         yield* log(`card chat ${threadId} moved to its card's account`);
       });
 

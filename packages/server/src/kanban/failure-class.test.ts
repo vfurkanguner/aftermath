@@ -113,6 +113,39 @@ describe("limitResetFromText", () => {
     expect(limitResetFromText("resets 17:30 (UTC)", NOW)).toBe(Date.parse("2026-12-05T17:30:00.000Z"));
   });
 
+  it("a dated reset (weekly limit) is that day's time, this year or next", () => {
+    expect(limitResetFromText("You've hit your weekly limit · resets Dec 9, 4pm (Europe/Istanbul)", NOW)).toBe(
+      Date.parse("2026-12-09T13:00:00.000Z"),
+    );
+    expect(limitResetFromText("resets Dec 9 at 4:30pm (UTC)", NOW)).toBe(Date.parse("2026-12-09T16:30:00.000Z"));
+    expect(limitResetFromText("resets December 5, 17:00 (UTC)", NOW)).toBe(Date.parse("2026-12-05T17:00:00.000Z"));
+    expect(limitResetFromText("resets Jan 2, 9am (America/New_York)", NOW)).toBe(Date.parse("2027-01-02T14:00:00.000Z"));
+  });
+
+  it("a dated reset rolls Dec→Jan, keeps the zone's DST offset, and a past one is stale (null)", () => {
+    const dec31At2300Istanbul = Date.parse("2026-12-31T20:00:00.000Z");
+    expect(limitResetFromText("resets Jan 1, 1am (Europe/Istanbul)", dec31At2300Istanbul)).toBe(
+      Date.parse("2026-12-31T22:00:00.000Z"),
+    );
+    // Read on Jan 1: last year's Dec 31 is past, never next December.
+    const jan1 = Date.parse("2027-01-01T12:00:00.000Z");
+    expect(limitResetFromText("resets Dec 31, 11pm (UTC)", jan1)).toBeNull();
+    expect(limitResetFromText("resets Dec 5, 9am (UTC)", NOW)).toBeNull();
+    // New York is on EDT (UTC−4) in July, EST (UTC−5) in December.
+    const jul1 = Date.parse("2027-07-01T12:00:00.000Z");
+    expect(limitResetFromText("resets Jul 3, 9am (America/New_York)", jul1)).toBe(Date.parse("2027-07-03T13:00:00.000Z"));
+    expect(limitResetFromText("resets Dec 9, 9am (America/New_York)", NOW)).toBe(Date.parse("2026-12-09T14:00:00.000Z"));
+    // The day DST starts (Mar 14 2027, 2am → 3am): 9am that day is already EDT.
+    const mar13 = Date.parse("2027-03-13T12:00:00.000Z");
+    expect(limitResetFromText("resets Mar 14, 9am (America/New_York)", mar13)).toBe(Date.parse("2027-03-14T13:00:00.000Z"));
+  });
+
+  it("null for a dated reset with an invalid date", () => {
+    expect(limitResetFromText("resets Dec 32, 4pm (UTC)", NOW)).toBeNull();
+    expect(limitResetFromText("resets Feb 30, 4pm (UTC)", NOW)).toBeNull();
+    expect(limitResetFromText("resets Foo 9, 4pm (UTC)", NOW)).toBeNull();
+  });
+
   it("null when there is no reset time or the zone is unknown", () => {
     expect(limitResetFromText("You've hit your 5-hour limit", NOW)).toBeNull();
     expect(limitResetFromText("resets 12:40am (Mars/Olympus)", NOW)).toBeNull();

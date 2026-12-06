@@ -750,6 +750,20 @@ const runResumeMigration = Effect.gen(function* () {
   if (!has("resumed_at")) yield* sql`ALTER TABLE card_runs ADD COLUMN resumed_at INTEGER`;
 });
 
+/**
+ * 0033 (C1 unattended §3): `card_runs.rate_limit_streak`, the consecutive rate-limit requeues the
+ * run's chain already made (carried across the chain like `retry_count`; 0 for a fresh run or after
+ * any other kind of retry), so a restart that resumes the chain keeps the 12-requeue cap.
+ * Idempotent.
+ */
+const runRateLimitStreakMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "rate_limit_streak")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN rate_limit_streak INTEGER NOT NULL DEFAULT 0`;
+  }
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -783,4 +797,5 @@ export const migrations = {
   "0030_run_retry": runRetryMigration,
   "0031_card_progress": cardProgressMigration,
   "0032_run_resume": runResumeMigration,
+  "0033_run_rate_limit_streak": runRateLimitStreakMigration,
 };

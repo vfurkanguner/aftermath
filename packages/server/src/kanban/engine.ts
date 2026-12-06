@@ -509,7 +509,7 @@ export interface LiveRun {
   readonly retryCount: number;
   /**
    * C1 §3: consecutive rate-limit requeues its chain already made (0 for a fresh run, or after
-   * any other kind of retry); the 13th rate limit gives up. Memory only.
+   * any other kind of retry); the 13th rate limit gives up. Stored as `card_runs.rate_limit_streak`.
    */
   readonly rateLimitStreak: number;
   /**
@@ -2842,6 +2842,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           caller: opts.caller,
           starterAccountId: opts.starterAccountId ?? null,
           resumedAt: resumedAtMs,
+          rateLimitStreak,
         }).pipe(withDb);
         if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
         unsaved.delete(card.id);
@@ -3803,11 +3804,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 fromRank: null,
                 startsAtMs: null,
                 inherited: { depth: row.depth },
-                // A wait still ahead (a retry's backoff, a rate limit's reset) is kept.
+                // A wait still ahead (a retry's backoff, a rate limit's reset) is kept, and so is the
+                // chain's rate-limit streak (a restart never resets the 12-requeue cap).
                 retry: {
                   count: row.retryCount,
                   notBeforeMs: retryWaiting(row.notBefore, nowMs) ? row.notBefore : null,
-                  rateLimitStreak: 0,
+                  rateLimitStreak: row.rateLimitStreak,
                 },
                 resumedAtMs: nowMs,
               });
@@ -3910,13 +3912,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 return ok;
               });
             }
+            const retryWaitingRun =
+              live !== undefined && (live.retryCount > 0 || live.rateLimitStreak > 0 || live.resumedAtMs !== null);
             if (
               live !== undefined &&
               live.phase === "queued" &&
-              (live.retryCount > 0 || live.rateLimitStreak > 0 || live.resumedAtMs !== null)
+              (retryWaitingRun || accountBlocked(live.accountId))
             ) {
-              // C1 §2: Stop cancels a retry still waiting (C1 §3: or a rate-limit pause; C1 §5: or a
-              // restart-resume not yet started); the card shows `interrupted` (Resume).
+              // C1 §2: Stop cancels a retry still waiting (C1 §3: or a rate-limit pause, or a fresh
+              // queued run held by its account's rate limit or login; C1 §5: or a restart-resume not
+              // yet started); the card shows `interrupted` (Resume).
               return Effect.gen(function* () {
                 const ok = yield* CardRuns.setState(live.id, ["pending", "queued"], "cancelled", { endedAt: now() }).pipe(
                   withDb,
@@ -3924,7 +3929,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* forget(live);
                 if (ok) {
                   yield* Cards.setAttention(cardId, "interrupted", null).pipe(withDb);
-                  yield* logRun(live.id, "cancelled:retry");
+                  yield* logRun(live.id, retryWaitingRun ? "cancelled:retry" : "cancelled:account-blocked");
                 }
                 yield* changed(live.projectId);
                 return ok;
