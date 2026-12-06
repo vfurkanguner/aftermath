@@ -1,7 +1,7 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   E2E_TELEMETRY_ENV,
   NonNegativeInt,
@@ -152,6 +152,32 @@ export const declaredEnv = (dir: string): Record<string, string> => {
   return env;
 };
 
+let developerGitDir: string | null | undefined;
+/**
+ * The directory of the developer dir's real git (`xcrun --find git`, found once, outside any
+ * sandbox), or null. `/usr/bin/git` is only a shim: with a fresh HOME (a test's scratch home) it
+ * spawns `xcodebuild` to check Xcode's first-launch status, which the sandbox's developer-tools ban
+ * refuses, so git fails with exit 71 (seen 2026-12-06 in the merge queue's checks). Putting the real
+ * git's dir first on PATH skips the shim; every other tool in that dir stays banned by the profile.
+ */
+const realGitDir = (): string | null => {
+  if (developerGitDir !== undefined) return developerGitDir;
+  try {
+    const found = execFileSync("/usr/bin/xcrun", ["--find", "git"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    developerGitDir = found.startsWith("/") ? dirname(found) : null;
+  } catch {
+    developerGitDir = null;
+  }
+  return developerGitDir;
+};
+
+/** `path` with `first` in front (once). */
+export const withPathFirst = (path: string | undefined, first: string | null): string | undefined => {
+  if (first === null) return path;
+  const rest = (path ?? "").split(":").filter((entry) => entry !== "" && entry !== first);
+  return [first, ...rest].join(":");
+};
+
 /** A sandboxed suite's env: the minimal keys, the project's declared env, `extra`, telemetry off. */
 export const sandboxedChildEnv = (dir: string, extra: Readonly<Record<string, string>> = {}): Record<string, string> => {
   const env: Record<string, string> = {};
@@ -159,7 +185,9 @@ export const sandboxedChildEnv = (dir: string, extra: Readonly<Record<string, st
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  return { ...env, ...declaredEnv(dir), ...extra, ...E2E_TELEMETRY_ENV };
+  const out: Record<string, string> = { ...env, ...declaredEnv(dir), ...extra, ...E2E_TELEMETRY_ENV };
+  const path = withPathFirst(out.PATH, process.platform === "darwin" ? realGitDir() : null);
+  return path === undefined ? out : { ...out, PATH: path };
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

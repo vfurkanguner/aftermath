@@ -181,7 +181,8 @@ test("non-ASCII paths split across stdout chunks stay whole", async () => {
   expect([...files.keys()].sort()).toEqual([...names].sort());
   for (const f of files.values()) expect(f.sha256).toBe(sha256(""));
   await fingerprintOf(dir);
-});
+  // Thousands of files hashed twice: seconds on a loaded machine or under the merge queue's sandbox.
+}, 30_000);
 
 test("a symlink hashes its link text and is never followed", async () => {
   const dir = newTree("link");

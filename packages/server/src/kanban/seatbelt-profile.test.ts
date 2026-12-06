@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxPolicy } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { seatbeltProfile } from "./test-run.js";
+import { sandboxedChildEnv, seatbeltProfile, withPathFirst } from "./test-run.js";
 
 /**
  * C0 §2 "Reads": a sandboxed suite's seatbelt profile denies reads of the policy's `denyRead`,
@@ -51,6 +51,12 @@ test("a path with a quote or backslash is escaped in the read rules", () => {
   expect(lines(profile)).toContain('(deny file-read* (subpath "/home/u/we\\"ird\\\\dir"))');
 });
 
+test("withPathFirst puts the dir first once, and leaves PATH alone without one", () => {
+  expect(withPathFirst("/usr/bin:/a:/bin", "/a")).toBe("/a:/usr/bin:/bin");
+  expect(withPathFirst(undefined, "/a")).toBe("/a");
+  expect(withPathFirst("/usr/bin", null)).toBe("/usr/bin");
+});
+
 // ---------------------------------------------------------------------------------------------
 // The real `sandbox-exec` (skips inside an already sandboxed shell: seatbelt cannot nest).
 // ---------------------------------------------------------------------------------------------
@@ -74,6 +80,18 @@ describe.skipIf(!canSandbox)("the profile under the real sandbox-exec", () => {
     const direct = run("$(git --exec-path)/git-credential-osxkeychain >/dev/null 2>&1; echo $?");
     expect(direct.stdout.trim()).not.toBe("0");
     expect(direct.stdout.trim()).not.toBe("1");
+  });
+
+  test("with a fresh HOME (a test's scratch home) git still commits: the suite env skips the /usr/bin/git shim", () => {
+    const path = sandboxedChildEnv(dir).PATH ?? "";
+    const home = mkdtempSync(join(dir, "home-"));
+    const r = spawnSync(
+      "/usr/bin/sandbox-exec",
+      ["-p", profile, "/bin/sh", "-c", "git init -q fresh && cd fresh && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x && git log -1 --format=%an"],
+      { cwd: dir, encoding: "utf8", env: { PATH: path, HOME: home, XDG_CONFIG_HOME: home, TMPDIR: dir } },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe("t");
   });
 
   test("the compilers and xcrun stay banned", () => {
