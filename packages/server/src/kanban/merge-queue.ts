@@ -589,6 +589,8 @@ export interface MergeQueue {
   readonly kick: (projectId: string, retryWaiting: boolean) => Effect.Effect<void>;
   /** Boot: reconcile every project, then a full pass of each. */
   readonly start: Effect.Effect<void>;
+  /** Self-update: a pass (or the boot reconcile) is running in some project. */
+  readonly busy: () => boolean;
 }
 
 const log = (line: string) => Effect.logInfo(line);
@@ -637,9 +639,12 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
       return drain(projectId).pipe(Effect.forkIn(scope), Effect.asVoid);
     });
 
+  let booting = false;
   return {
     kick,
+    busy: () => booting || running.size > 0,
     start: Effect.gen(function* () {
+      booting = true;
       for (const projectId of yield* deps.projects) {
         yield* reconcileAtBoot(deps, projectId).pipe(
           Effect.catchCause((cause) =>
@@ -648,6 +653,6 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
         );
         yield* kick(projectId, true);
       }
-    }),
+    }).pipe(Effect.ensuring(Effect.sync(() => (booting = false)))),
   };
 };

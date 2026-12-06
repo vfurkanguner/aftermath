@@ -69,10 +69,34 @@ export const TOKEN_ENV = "AFTERMATH_TOKEN";
 export const RANDOM_PORT = 0;
 
 /** Non-secret settings. The token never comes from here (see `Launch`). */
+export interface SelfUpdateLaunch {
+  readonly buildSha: string;
+  readonly appBundle: string;
+  readonly appPid: number;
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** `ServerConfig.selfUpdate` from the desktop's env; all three or nothing. */
+export const selfUpdateLaunchOf = (env: NodeJS.ProcessEnv): SelfUpdateLaunch | undefined => {
+  const buildSha = env.AFTERMATH_BUILD_SHA ?? "";
+  const appBundle = env.AFTERMATH_APP_BUNDLE ?? "";
+  const appPid = Number(env.AFTERMATH_APP_PID);
+  if (!FULL_SHA.test(buildSha) || !appBundle.startsWith("/") || !appBundle.endsWith(".app")) return undefined;
+  if (!Number.isInteger(appPid) || appPid <= 1) return undefined;
+  return { buildSha, appBundle, appPid };
+};
+
 export interface ServerConfig {
   readonly dataDir: string;
   readonly profile: Profile;
   readonly version: string;
+  /**
+   * Self-update: the commit the running app was packaged from (`AFTERMATH_BUILD_SHA`, set by the
+   * packaged desktop from its asar `aftermathBuild.commit`), the `.app` bundle it runs from
+   * (`AFTERMATH_APP_BUNDLE`) and the desktop's pid (`AFTERMATH_APP_PID`). Any unset: no self-update.
+   */
+  readonly selfUpdate: SelfUpdateLaunch | undefined;
   readonly failBoot: boolean;
   /** Absolute fixtures dir of the scripted fake agent (E2E only); unset means the real SDK. */
   readonly scriptedAgentDir: string | undefined;
@@ -258,6 +282,7 @@ export const readConfig = (
       dataDir: launch.dataDir || DEFAULT_DATA_DIR,
       profile,
       version,
+      selfUpdate: selfUpdateLaunchOf(env),
       failBoot: false,
       scriptedAgentDir: undefined,
       diagnostics: false,
@@ -306,6 +331,7 @@ export const readConfig = (
     profile,
     // E2E (`AFTERMATH_TEST_APP_VERSION`): this server reports and compares another version (the remote link's check).
     version: testAppVersion(env.AFTERMATH_TEST_APP_VERSION) ?? version,
+    selfUpdate: selfUpdateLaunchOf(env),
     failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
     scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
     diagnostics: env[DIAGNOSTICS_ENV] === "1",

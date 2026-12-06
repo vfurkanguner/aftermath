@@ -94,6 +94,7 @@ export const boot = (
       token,
       dataDir: config.dataDir,
       version: config.version,
+      selfUpdate: config.selfUpdate,
       scriptedAgentDir: config.scriptedAgentDir,
       diagnostics: config.diagnostics,
       removeTimeoutMs: config.removeTimeoutMs,

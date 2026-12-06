@@ -625,6 +625,16 @@ export interface KanbanEngineShape {
   readonly unsavedEndOf: (cardId: string) => string | undefined;
   readonly usedSlots: () => number;
   readonly maxRunning: () => number;
+  /**
+   * Self-update: card runs going now (starting, running, in the undo window or stopping; agent,
+   * review, set-up and test runs). Queued runs are not live: they wait, and a restart requeues them.
+   */
+  readonly liveRunCount: () => number;
+  /**
+   * Self-update: while held, nothing new starts (no promotion of queued runs, no auto-pull, no
+   * free slot for an owner's move: it queues). In memory only, so a restart clears it.
+   */
+  readonly setDispatchHold: (on: boolean) => Effect.Effect<void>;
   readonly missingOf: (cardId: string) => MissingState | undefined;
   readonly setMissing: (cardId: string, state: MissingState | null) => void;
   /**
@@ -1099,7 +1109,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       }
       return n;
     };
-    const slotFree = (except?: LiveRun) => usedSlots() + queuedIdle(except) < maxRunning;
+    /** Self-update's hold (`setDispatchHold`): no slot is free while it is on. */
+    let dispatchHeld = false;
+    const slotFree = (except?: LiveRun) => !dispatchHeld && usedSlots() + queuedIdle(except) < maxRunning;
+    const liveRunCount = () => {
+      let live = stopping.size;
+      for (const run of runs.values()) if (run.phase !== "queued") live += 1;
+      return live;
+    };
 
     let lastBroadcastSlots = 0;
     /** The project's boards; every board too when the slots in use changed (`runningAll`). */
@@ -2505,7 +2522,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const promoteQueue: Effect.Effect<void> = Semaphore.withPermit(
       promoteLock,
       Effect.gen(function* () {
-        if (usedSlots() >= maxRunning) return;
+        if (dispatchHeld || usedSlots() >= maxRunning) return;
         let anyQueued = false;
         for (const run of runs.values()) if (run.phase === "queued") anyQueued = true;
         if (!anyQueued) return;
@@ -2836,7 +2853,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         lock: dispatchLock,
         pick: Effect.suspend(() => {
           dispatchWaiting = false;
-          return dispatchPick;
+          return dispatchHeld ? Effect.succeed([]) : dispatchPick;
         }),
         projectOf: (p: DispatchPicked) => p.projectId,
         beforeStart: (projectId) => beforeDispatchStart(projectId),
@@ -5023,6 +5040,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       dropReports: (runIds) => (reportsRoot === null ? Effect.void : deleteKeptReports(reportsRoot, runIds)),
       unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
+      liveRunCount,
+      setDispatchHold: (on: boolean) =>
+        Effect.suspend(() => {
+          if (dispatchHeld === on) return Effect.void;
+          dispatchHeld = on;
+          return on ? log("dispatcher held (self-update)") : Effect.andThen(promoteQueue, requestDispatch());
+        }),
       maxRunning: () => maxRunning,
       missingOf: (cardId) => missing.get(cardId),
       setMissing: (cardId, state) => {
