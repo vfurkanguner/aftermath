@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -82,7 +82,29 @@ const childEnv = (version: string): Record<string, string> => {
   }
   delete env[TOKEN_ENV];
   delete env[DATA_DIR_ENV];
-  return { ...env, AFTERMATH_VERSION: version };
+  return { ...env, ...selfUpdateEnv(), AFTERMATH_VERSION: version };
+};
+
+/**
+ * Self-update: a packaged app tells its server the commit it was built from (the asar
+ * `package.json`'s `aftermathBuild.commit`, stamped by scripts/package.mjs), the `.app` it runs
+ * from and its own pid (the swap script waits for it to exit). A dev run gets none: the server's
+ * self-update stays off.
+ */
+const selfUpdateEnv = (): Record<string, string> => {
+  if (!app.isPackaged) return {};
+  try {
+    const manifest = JSON.parse(readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as {
+      aftermathBuild?: { commit?: unknown };
+    };
+    const commit = manifest.aftermathBuild?.commit;
+    if (typeof commit !== "string") return {};
+    // …/Aftermath.app/Contents/MacOS/Aftermath → …/Aftermath.app
+    const bundle = path.resolve(process.execPath, "../../..");
+    return { AFTERMATH_BUILD_SHA: commit, AFTERMATH_APP_BUNDLE: bundle, AFTERMATH_APP_PID: String(process.pid) };
+  } catch {
+    return {};
+  }
 };
 
 /**

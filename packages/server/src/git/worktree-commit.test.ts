@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/git-test.js";
 import { changedFiles, commitWorktreeChanges, HARNESS_COMMITTER, uncommittedPaths, worktreeFingerprint } from "./worktree.js";
 
 /** C0 §4 (Done means committed): the harness's commit of a card's uncommitted work. */
@@ -124,7 +125,7 @@ test("refused with an untracked nested repository", async () => {
 });
 
 // The `/usr/bin/git` shim spawns xcodebuild with a scratch HOME, which the merge queue's sandbox refuses.
-test.skipIf(process.env.AFTERMATH_SANDBOXED_CHECK === "1")("a home with no git identity commits as the harness", async () => {
+(process.env.AFTERMATH_SANDBOXED_CHECK === "1" ? test.skip : test)("a home with no git identity commits as the harness", async () => {
   const tree = card();
   writeFileSync(join(tree, "i.txt"), "i\n");
   const home = mkdtempSync(join(tmpdir(), "aftermath-home-"));

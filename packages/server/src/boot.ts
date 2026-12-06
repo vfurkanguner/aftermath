@@ -3,7 +3,7 @@ import { Cause, Effect, Exit, Logger, Schema, Scope } from "effect";
 import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
 import { followGoogleClient, type GoogleClientHolder, makeGoogleClientHolder } from "./auth/google-client.js";
 import { makeSealer, type Sealer } from "./auth/sealed.js";
-import { checkDataDir, type Launch, readConfig, ServerStartError } from "./config.js";
+import { checkDataDir, type Launch, readConfig, SELF_UPDATE_ENV, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
 import type { ShellPortShape } from "./notify/shell-port.js";
@@ -71,6 +71,12 @@ export const boot = (
   Effect.flatMap(Scope.make(), (followers) =>
   Effect.gen(function* () {
     const config = readConfig(env, launch);
+    // Self-update's launch facts are this server's alone: never passed down to an agent, a
+    // terminal or a test suite (a dev app a suite starts must not see the owner's bundle and pid).
+    for (const key of SELF_UPDATE_ENV) {
+      delete env[key];
+      delete process.env[key];
+    }
     if (config.failBoot) {
       return yield* Effect.fail(new ServerStartError({ message: "forced boot failure" }));
     }
@@ -94,6 +100,7 @@ export const boot = (
       token,
       dataDir: config.dataDir,
       version: config.version,
+      selfUpdate: config.selfUpdate,
       scriptedAgentDir: config.scriptedAgentDir,
       diagnostics: config.diagnostics,
       removeTimeoutMs: config.removeTimeoutMs,

@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/git-test.js";
 import { checkDiffGates, DIFF_GATES_UNREAD_COPY, findSecrets, maskSecret, nestedRepoCopy, readDiffGates } from "./diff-gates.js";
 
 /** C0 §3: the rule-file and secret gates over a card's change since its base. */

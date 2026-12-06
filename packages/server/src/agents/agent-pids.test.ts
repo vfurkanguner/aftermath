@@ -1,10 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { afterEach, expect, test } from "vite-plus/test";
+import { guarded, PS_RUNS } from "../test-support/tools.js";
+
+/** `test`, skipped (loudly) where `ps` cannot run: a sandbox refuses the setuid `/bin/ps`. */
+const psTest = guarded("ps", PS_RUNS);
 import { processTable } from "../kanban/suite-pids.js";
 import { agentChildHooks, agentPidsOf, endThreadTree, sweepThread } from "./agent-pids.js";
-
-/** `ps` is setuid: the merge queue's sandbox may not spawn it (EPERM); those tests skip there. */
-const psTest = process.env.AFTERMATH_SANDBOXED_CHECK === "1" ? test.skip : test;
 
 /** Card sub-chats (Task 3): agent pids per thread and the thread sweep. Real child processes. */
 
