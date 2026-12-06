@@ -356,6 +356,70 @@ test("card-crud", async () => {
   });
 });
 
+/**
+ * The drawer's layout (2026-12-06): the properties under the title, a described card opening on its
+ * rendered Markdown (clamped, "Show more"), Edit one click away, an empty card opening in the editor.
+ */
+test("card-drawer-layout", async () => {
+  test.setTimeout(TEST_MS);
+  const { page, projectId } = await setup();
+  const dep = await rpcCard(page, projectId, "Remote: pair the phone");
+  const paragraphs = Array.from({ length: 14 }, (_, i) => `Step ${i + 1}: reach the host over the tailnet and check the pairing.`);
+  const description = ["## Goal", "", "Reach the host over **Tailscale**.", "", ...paragraphs.flatMap((p) => [p, ""]), "- [ ] Done"].join("\n");
+  await rpcCard(page, projectId, "Remote: reach the host over Tailscale", { description, dependsOn: [dep.id] });
+  await expect(card(page, "Remote: reach the host over Tailscale")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+
+  const drawer = await openDrawer(page, card(page, "Remote: reach the host over Tailscale"));
+  const meta = drawer.getByTestId("drawer-meta");
+  await expect(meta.getByTestId("drawer-meta-column")).toHaveAttribute("data-state", "todo");
+  await expect(meta.getByTestId("drawer-meta-column")).toHaveText("To do");
+  await expect(meta.getByTestId("drawer-meta-status")).toHaveText("Idle");
+  await expect(meta.getByTestId("drawer-meta-depends")).toHaveText("1 card");
+  await expect(meta.getByTestId("drawer-meta-agent")).toBeVisible();
+  await expect(meta.getByTestId("drawer-meta-merge")).toHaveCount(0);
+
+  // Rendered by default, clamped, the editor mounted but hidden.
+  const rendered = drawer.getByTestId("drawer-description-rendered");
+  await expect(rendered).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(drawer.getByTestId("drawer-description-preview")).toHaveAttribute("aria-pressed", "true");
+  await expect(drawer.getByTestId("drawer-description")).toBeHidden();
+  await expect(drawer.getByTestId("drawer-description")).toHaveValue(/Reach the host over \*\*Tailscale\*\*/);
+  await expect(rendered).toHaveAttribute("data-clamped", "true");
+  const clampedHeight = (await rendered.boundingBox())!.height;
+  await screenshot(page, "card-drawer-layout", "preview-clamped");
+
+  const expand = drawer.getByTestId("drawer-description-expand");
+  await expect(expand).toHaveText("Show more");
+  await expand.click();
+  await expect(rendered).toHaveAttribute("data-clamped", "false");
+  await expect(expand).toHaveAttribute("aria-expanded", "true");
+  expect((await rendered.boundingBox())!.height).toBeGreaterThan(clampedHeight);
+  await screenshot(page, "card-drawer-layout", "preview-expanded");
+
+  // Pressing Preview again keeps the preview (two buttons, not a toggle).
+  await drawer.getByTestId("drawer-description-preview").click();
+  await expect(rendered).toBeVisible();
+
+  // Edit is one click and focuses the editor.
+  await drawer.getByTestId("drawer-description-edit").click();
+  await expect(drawer.getByTestId("drawer-description")).toBeVisible();
+  await expect(drawer.getByTestId("drawer-description")).toBeFocused();
+  await expect(rendered).toHaveCount(0);
+  await screenshot(page, "card-drawer-layout", "edit");
+  await drawer.getByTestId("drawer-description-preview").click();
+  await expect(drawer.getByTestId("drawer-description-rendered")).toBeVisible();
+  await closeDrawer(page);
+
+  // An empty description opens in the editor.
+  const empty = await openDrawer(page, card(page, "Remote: pair the phone"));
+  await expect(empty.getByTestId("drawer-description")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(empty.getByTestId("drawer-description-edit")).toHaveAttribute("aria-pressed", "true");
+  await expect(empty.getByTestId("drawer-meta-depends")).toHaveText("None");
+  await screenshot(page, "card-drawer-layout", "empty-card");
+  await closeDrawer(page);
+  evidence("card-drawer-layout", { meta: true, clamped: true, expanded: true, editOneClick: true, emptyOpensEditor: true });
+});
+
 /** Create `card-write task`, drag it to In Progress, check every fact of a worktree start. */
 async function dragStartsFlow(name: string): Promise<Record<string, unknown>> {
   const { page, repo: r, projectId } = await setup();
