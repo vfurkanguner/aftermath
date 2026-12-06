@@ -14,7 +14,7 @@
 // so the owner's moves into Done pass the gates and the commit-before-Done at once. The agent's and
 // the pipeline's routes into Done (`queuedBy: pipeline`) are covered in phase-13-agent-tools
 // (`agent-move-to-done`).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -168,9 +168,15 @@ type Seeded = { cardId: string; worktree: string; branch: string; base: string; 
 /**
  * The app closed: a card worktree at `<repo>/.aftermath/worktrees/<slug>` on `aftermath/<slug>`
  * from the checkout's HEAD with `files` committed, its row, the card in Done queued by the owner,
- * and `merge.checks.<projectId>` = [].
+ * and `merge.checks.<projectId>` = `checks` ([] by default).
  */
-function seedQueuedCard(e: P13Env, cardId: string, slug: string, files: Record<string, string>): Seeded {
+function seedQueuedCard(
+  e: P13Env,
+  cardId: string,
+  slug: string,
+  files: Record<string, string>,
+  checks: ReadonlyArray<string> = [],
+): Seeded {
   const repo = realpathSync(e.repo);
   const target = git(repo, "symbolic-ref", "--short", "HEAD");
   const base = git(repo, "rev-parse", "HEAD");
@@ -199,7 +205,7 @@ function seedQueuedCard(e: P13Env, cardId: string, slug: string, files: Record<s
     ).run(Date.now(), cardId);
     db.prepare(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    ).run(`merge.checks.${e.projectId}`, "[]");
+    ).run(`merge.checks.${e.projectId}`, JSON.stringify(checks));
   } finally {
     db.close();
   }
@@ -504,4 +510,125 @@ test("merge-queue-merge-revert-and-pause-rpcs-refuse-with-a-reason", async () =>
     revertQueueOff: "MergeRefused",
     pauseRoundTrip: true,
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Hotfix (2026-12-06): the dependency install is the harness's step before the checks, outside
+// the check sandbox and running no card code; the checks stay sandboxed. The fixture checkout is
+// a pnpm project with an install of its own (`node_modules`, ignored, and pnpm's record of that
+// install, `node_modules/.pnpm/lock.yaml`), committed on the target before the card is seeded.
+//
+// How this can fail (written before the code):
+// - a saved `pnpm install` entry still runs as a (sandboxed, failing) check;
+// - the merge worktree has no node_modules when the checks run, or a symlink to the checkout's;
+// - a failed install sends the card back / counts a round instead of leaving it waiting in Done;
+// - a card that changes the pnpm config gets pnpm run with its own `.npmrc`, or waits forever.
+// ---------------------------------------------------------------------------------------------
+
+const LOCKFILE = "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n";
+
+/** The app closed: the checkout becomes a pnpm project with a current install (a cloneable one). */
+function makePnpmCheckout(e: P13Env): void {
+  const repo = realpathSync(e.repo);
+  writeFileSync(join(repo, "package.json"), '{"name":"p13-merge","version":"1.0.0","private":true}\n');
+  writeFileSync(join(repo, "pnpm-lock.yaml"), LOCKFILE);
+  git(repo, "add", "package.json", "pnpm-lock.yaml");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pnpm project");
+  mkdirSync(join(repo, "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(repo, "node_modules", "dep", "index.js"), "module.exports = 1;\n");
+  mkdirSync(join(repo, "node_modules", ".pnpm"), { recursive: true });
+  writeFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), LOCKFILE);
+}
+
+const mergeDirOf = (e: P13Env) => join(realpathSync(e.repo), ".aftermath", "merge", e.projectId);
+
+test("merge-queue-clones-dependencies-before-sandboxed-checks", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const card = await rpcCard(e.page, e.projectId, "merge deps clone card", { column: "backlog" });
+  await closeP13(tr, e);
+  makePnpmCheckout(e);
+  // A leftover install entry (saved before the hotfix) is the harness's step, never a check; the
+  // real check (sandboxed) needs the dependencies in the merge worktree as a real folder.
+  const s = seedQueuedCard(e, card.id, "merge-deps-clone", { "src/feature.ts": "export const feature = 1;\n" }, [
+    "pnpm install --prefer-offline",
+    "test -f node_modules/dep/index.js && test ! -L node_modules",
+  ]);
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("merge deps clone card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  const repo = realpathSync(e.repo);
+  expect(git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([s.base, s.head]);
+  expect(git(repo, "status", "--porcelain")).toBe("");
+  // The merge worktree got the checkout's install as a real folder (a clone, never a symlink).
+  const nm = join(mergeDirOf(e), "node_modules");
+  expect(lstatSync(nm).isSymbolicLink()).toBe(false);
+  expect(lstatSync(nm).isDirectory()).toBe(true);
+  expect(readFileSync(join(nm, "dep", "index.js"), "utf8")).toBe("module.exports = 1;\n");
+  await expect(column(e.page, "done").getByText("merge deps clone card")).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "merge-queue-clones-dependencies-before-sandboxed-checks", "merged");
+  evidence("merge-queue-clones-dependencies-before-sandboxed-checks", { state: "merged", nodeModules: "cloned dir" });
+});
+
+test("merge-queue-failed-dependency-install-waits-in-done", async () => {
+  test.setTimeout(180_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const card = await rpcCard(e.page, e.projectId, "merge deps broken card", { column: "backlog" });
+  await closeP13(tr, e);
+  makePnpmCheckout(e);
+  // The card's lockfile differs (and cannot be read): the harness's frozen install runs and fails.
+  const s = seedQueuedCard(
+    e,
+    card.id,
+    "merge-deps-broken",
+    { "src/feature.ts": "export const feature = 1;\n", "pnpm-lock.yaml": "lockfileVersion: [unterminated\n" },
+    ["test -f src/feature.ts"],
+  );
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("merge deps broken card")?.state ?? null, { timeout: 120_000, ...POLL })
+    .toBe("waiting");
+  const waiting = (await mergeOf(e.page, e.projectId)).get("merge deps broken card")!;
+  expect(waiting.reason?.startsWith("Dependency install failed")).toBe(true);
+  // The harness's failure: never sent back (still in Done, its worktree and base untouched), nothing merged.
+  await expect(column(e.page, "done").getByText("merge deps broken card")).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "in_progress").getByText("merge deps broken card")).toHaveCount(0);
+  const repo = realpathSync(e.repo);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(s.base);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  expect(existsSync(s.worktree)).toBe(true);
+  expect(worktreeBaseSha(e.dataDir, s.cardId)).toBe(s.base);
+  await screenshot(e.page, "merge-queue-failed-dependency-install-waits-in-done", "waiting");
+  evidence("merge-queue-failed-dependency-install-waits-in-done", { state: waiting.state, reason: waiting.reason?.split("\n")[0] ?? null });
+});
+
+test("merge-queue-pnpm-config-change-fails-for-the-owner", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const card = await rpcCard(e.page, e.projectId, "merge npmrc card", { column: "backlog" });
+  await closeP13(tr, e);
+  makePnpmCheckout(e);
+  // The card brings its own `.npmrc`: pnpm never runs with it; no retry clears it.
+  const s = seedQueuedCard(
+    e,
+    card.id,
+    "merge-npmrc",
+    { "src/feature.ts": "export const feature = 1;\n", ".npmrc": "store-dir=/tmp/elsewhere\n" },
+    ["test -f src/feature.ts"],
+  );
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("merge npmrc card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("failed");
+  const failed = (await mergeOf(e.page, e.projectId)).get("merge npmrc card")!;
+  expect(failed.reason).toContain("the merge changes the pnpm config");
+  await expect(column(e.page, "done").getByText("merge npmrc card")).toBeVisible({ timeout: UI_MS });
+  expect(git(realpathSync(e.repo), "rev-parse", "HEAD")).toBe(s.base);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  await screenshot(e.page, "merge-queue-pnpm-config-change-fails-for-the-owner", "failed");
+  evidence("merge-queue-pnpm-config-change-fails-for-the-owner", { state: failed.state });
 });

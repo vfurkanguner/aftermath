@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronDownIcon, MicIcon, SquareIcon, XIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -12,18 +13,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { dictationAvailable, dismissDictationError, toggleDictation, useDictation } from "./dictation";
+import { COUNTDOWN_MS } from "./auto-send";
+import {
+  dictationAvailable,
+  dismissDictationError,
+  type DictationView,
+  escapeDictation,
+  stopDictation,
+  toggleDictation,
+  useDictation,
+} from "./dictation";
 import { languageName, languageNames, useEngineLocales } from "./dictation-locales";
 import { setDictationPrefs, useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
 import { transcriptSeparator } from "./transcript";
-
-const PHASE_LABEL = {
-  starting: "Starting…",
-  listening: "Listening",
-  downloading: "Downloading the speech model…",
-  finishing: "Finishing…",
-} as const;
 
 /** The dictation key as shown (`⌥Space`), or `null` when it is off. */
 const useHotkeyLabel = (): string | null => {
@@ -152,7 +155,7 @@ export function DictationButton({ panelId, disabled }: { panelId: string | null;
   );
 }
 
-/** Five bars that follow the microphone's level; a static row when motion is reduced. */
+/** Five bars that follow the microphone's level: low and still in silence. */
 const BARS = [
   { id: "b1", weight: 0.55 },
   { id: "b2", weight: 0.8 },
@@ -160,24 +163,89 @@ const BARS = [
   { id: "b4", weight: 0.8 },
   { id: "b5", weight: 0.55 },
 ] as const;
+/** Below this the room is quiet: the bars rest. */
+const QUIET_LEVEL = 0.3;
 
-function LevelMeter({ level }: { level: number }) {
+function LevelMeter({ level, active }: { level: number; active: boolean }) {
+  // Speech shows from the quiet line up, so a silent room doesn't twitch.
+  const voice = active ? Math.max(0, (level - QUIET_LEVEL) / (1 - QUIET_LEVEL)) : 0;
   return (
-    <span aria-hidden="true" className="flex h-3.5 items-center gap-[2px]">
+    <span aria-hidden="true" data-testid="dictation-meter" className="flex h-4 w-[23px] shrink-0 items-center gap-[2px]">
       {BARS.map((bar) => (
         <span
           key={bar.id}
-          className="w-[3px] rounded-full bg-danger transition-[height] duration-75 motion-reduce:transition-none"
-          style={{ height: `${Math.round(20 + 80 * Math.min(1, level * bar.weight * 1.4))}%` }}
+          className={cn(
+            "w-[3px] rounded-full transition-[height,background-color] duration-100 motion-reduce:transition-none",
+            active ? "bg-danger" : "bg-text-muted/50",
+          )}
+          style={{ height: `${Math.round(18 + 82 * Math.min(1, voice * bar.weight * 1.6))}%` }}
         />
       ))}
     </span>
   );
 }
 
+/** A key as a small chip ("⌥Space", "Esc"). */
+function Kbd({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <kbd
+      className={cn(
+        "rounded-[4px] border border-current/20 px-1 font-sans text-[10px] leading-4 font-normal opacity-70",
+        className,
+      )}
+    >
+      {children}
+    </kbd>
+  );
+}
+
+/** The countdown before an auto-send, as a ring that empties: full at its start, gone at the send. */
+function CountdownRing({ remainingMs }: { remainingMs: number }) {
+  const r = 6;
+  const c = 2 * Math.PI * r;
+  const left = Math.max(0, Math.min(1, remainingMs / COUNTDOWN_MS));
+  return (
+    <svg aria-hidden="true" data-testid="dictation-countdown" viewBox="0 0 16 16" className="size-3.5 shrink-0 -rotate-90">
+      <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth="2" />
+      <circle
+        cx="8"
+        cy="8"
+        r={r}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray={c}
+        strokeDashoffset={c * (1 - left)}
+        className="transition-[stroke-dashoffset] duration-100 ease-linear motion-reduce:transition-none"
+      />
+    </svg>
+  );
+}
+
+/** What the panel says it is doing. */
+const statusOf = (view: DictationView): string => {
+  switch (view.phase) {
+    case "idle":
+    case "starting":
+      return "Preparing";
+    case "downloading":
+      return "Downloading model";
+    case "finishing":
+      return view.sending ? "Sending…" : "Inserting…";
+    case "listening":
+      if (view.countdown !== null) return `Sending in ${Math.max(1, Math.ceil(view.countdown.remainingMs / 1000))}…`;
+      return "Listening";
+  }
+};
+
+/** Keeps the composer's focus (and caret) where it was when a panel button is clicked. */
+const keepFocus = (e: { preventDefault: () => void }): void => e.preventDefault();
+
 /**
- * Above the composer while a dictation of it runs: what it is doing, the live text (settled words
- * plain, unsure ones muted), and how to finish or drop it. A failure shows here too.
+ * Above the composer while a dictation of it runs: the microphone's level and what it is doing,
+ * the live text (settled words plain, unsure ones muted), and its actions: insert, send, cancel
+ * (during the auto-send countdown: don't send). A failure shows here too.
  */
 export function DictationStrip({ panelId }: { panelId: string | null }) {
   const view = useDictation();
@@ -206,32 +274,106 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
       </div>
     );
   }
-  const phase = view.phase === "idle" ? "listening" : view.phase;
-  const finishHint =
-    view.mode === "hold" && key !== null ? `Release ${key} to insert` : key !== null ? `${key} or ■ to insert` : "■ to insert";
+  const phase = view.phase === "idle" ? "starting" : view.phase;
+  const finishing = phase === "finishing";
+  const listening = phase === "listening";
+  const sendPending = view.countdown !== null;
+  const language = (view.locale.split(/[-_]/)[0] ?? "").toUpperCase();
+  const insertKey = view.mode === "hold" && key !== null ? `release ${key}` : key;
+  const hasText = view.settled !== "" || view.volatile !== "";
   return (
     <div
       data-testid="dictation-strip"
       data-phase={phase}
-      className="absolute inset-x-0 bottom-full z-10 mb-2 flex flex-col gap-1 rounded-xl border border-border bg-surface-2 px-3 py-2 shadow-lg"
+      data-send={view.countdown !== null ? "countdown" : finishing && view.sending ? "sending" : "none"}
+      className="absolute inset-x-0 bottom-full z-10 mb-2 flex flex-col gap-2 rounded-xl border border-border bg-surface-2 px-3 py-2.5 shadow-lg"
     >
-      <div className="flex items-center gap-2 text-[12px] text-text-muted">
-        {phase === "listening" ? <LevelMeter level={view.level} /> : <MicIcon className="size-3.5" aria-hidden="true" />}
-        <span role="status" aria-live="polite" className="font-medium text-text">
-          {PHASE_LABEL[phase]}
-        </span>
-        <span className="ml-auto truncate">
-          {phase === "finishing" ? null : `${finishHint} · Esc to cancel`}
-        </span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <LevelMeter level={view.level} active={listening} />
+          <span
+            role="status"
+            aria-live="polite"
+            data-testid="dictation-status"
+            className={cn(
+              "truncate text-[12px] font-medium tabular-nums transition-colors duration-150 motion-reduce:transition-none",
+              sendPending ? "text-text" : "text-text-muted",
+            )}
+          >
+            {statusOf(view)}
+          </span>
+          {language !== "" ? (
+            <span
+              data-testid="dictation-locale-chip"
+              title={view.locale}
+              className="rounded-[4px] border border-border px-1 text-[10px] leading-4 text-text-muted"
+            >
+              {language}
+            </span>
+          ) : null}
+        </div>
+        {finishing ? null : (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-testid="dictation-cancel"
+              className="text-text-muted hover:text-text"
+              onMouseDown={keepFocus}
+              onClick={escapeDictation}
+            >
+              {sendPending ? "Don't send" : "Cancel"}
+              <Kbd>Esc</Kbd>
+            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="dictation-insert"
+                  className="text-text"
+                  onMouseDown={keepFocus}
+                  onClick={() => stopDictation()}
+                >
+                  Insert
+                  {insertKey !== null ? <Kbd>{insertKey}</Kbd> : null}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">Stop and put the text in the composer, unsent</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant={sendPending ? "default" : "secondary"}
+                  size="xs"
+                  data-testid="dictation-send"
+                  onMouseDown={keepFocus}
+                  onClick={() => stopDictation({ send: true })}
+                >
+                  {view.countdown !== null ? <CountdownRing remainingMs={view.countdown.remainingMs} /> : null}
+                  Send now
+                  <Kbd>⏎</Kbd>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">Stop, insert and send (⏎)</TooltipContent>
+            </Tooltip>
+          </div>
+        )}
       </div>
-      {view.settled !== "" || view.volatile !== "" ? (
-        <p data-testid="dictation-live" className="max-h-24 overflow-y-auto text-[13px] leading-5 text-text">
+      {hasText ? (
+        <p
+          data-testid="dictation-live"
+          className="max-h-40 overflow-y-auto text-[13px] leading-5 break-words whitespace-pre-wrap text-text"
+        >
           {view.settled}
           {view.settled !== "" && view.volatile !== "" ? transcriptSeparator(view.settled, view.volatile) : null}
           <span className="text-text-muted">{view.volatile}</span>
         </p>
-      ) : phase === "listening" ? (
-        <p className="text-[13px] leading-5 text-text-muted">Speak now; the text goes into the composer for you to check.</p>
+      ) : listening ? (
+        <p className="text-[13px] leading-5 text-text-muted">Speak now. Insert puts the text in the composer; Send now sends it.</p>
       ) : null}
     </div>
   );

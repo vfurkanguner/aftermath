@@ -265,3 +265,42 @@ test("refusals change nothing: not merged, checkout on another branch, merge no 
     expect(f.fixCards).toEqual([]);
   }
 });
+
+test("the dependency install runs before the revert's checks: a harness failure is refused, the revert's own is needs-card", async () => {
+  const order: string[] = [];
+  const ok = fixture();
+  const done = await run(
+    depsOf(ok, {
+      installDeps: (spec) =>
+        Effect.sync(() => {
+          order.push(`install:${spec.mergePath === join(ok.root, ".aftermath", "merge", ok.card.projectId)}`);
+          return { kind: "none" } as const;
+        }),
+      runCheck: ({ command }) => Effect.sync(() => (order.push(`check:${command}`), { kind: "passed" } as const)),
+    }),
+    ok.card.id,
+  );
+  expect(done.kind).toBe("reverted");
+  expect(order).toEqual(["install:true", "check:true"]);
+
+  const harness = fixture();
+  const before = headOf(harness.root);
+  const busy = await run(
+    depsOf(harness, { installDeps: () => Effect.succeed({ kind: "failed", reason: "Dependency install failed: offline", blame: "harness" } as const) }),
+    harness.card.id,
+  );
+  expect(busy).toEqual({ kind: "refused", reason: "Dependency install failed: offline" });
+  expect(headOf(harness.root)).toBe(before);
+  expect(harness.fixCards).toEqual([]);
+  expect(harness.checkRuns).toEqual([]);
+
+  const own = fixture();
+  const stuck = await run(
+    depsOf(own, { installDeps: () => Effect.succeed({ kind: "failed", reason: "lockfile out of date", blame: "card" } as const) }),
+    own.card.id,
+  );
+  expect(stuck).toMatchObject({ kind: "needs-card", cause: "dependency install failed: lockfile out of date" });
+  expect(own.states.at(-1)).toEqual({ state: "merged", reason: REVERT_NEEDS_CARD });
+  expect(own.fixCards).toHaveLength(1);
+  expect(own.moves).toEqual([]);
+});

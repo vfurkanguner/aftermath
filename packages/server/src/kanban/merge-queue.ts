@@ -20,7 +20,8 @@ import {
 } from "../git/merge.js";
 import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
-import { type CheckOutcome, runCheck } from "./merge-checks.js";
+import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
+import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { productChangesSince } from "./test-paths.js";
 
 /*
@@ -137,25 +138,26 @@ export const parseMergePaused = (raw: Option.Option<string>): boolean => Option.
  */
 export const AFFECTED_UNIT_TESTS = "affected-unit-tests";
 
-/** The default checks, cheapest first (the Aftermath repository's). */
-export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [
-  "pnpm install --prefer-offline",
-  "npx vp run -r typecheck",
-  AFFECTED_UNIT_TESTS,
-];
+/**
+ * The default checks, cheapest first (the Aftermath repository's). The dependency install is not
+ * one: the harness does it before the checks (`prepareDependencies`). The task cache is off: the
+ * merge is verified for real, never from a cache entry cloned with `node_modules`.
+ */
+export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = ["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS];
 
 const decodeChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 /**
  * `merge.checks.<projectId>`: a JSON list of commands, run in order (trimmed). Unset, unreadable,
- * or with a blank entry: the default. An empty list runs no checks.
+ * or with a blank entry: the default. An empty list runs no checks. A `pnpm install` entry (saved
+ * before the install became the harness's step) is dropped: the harness installs.
  */
 export const parseMergeChecks = (raw: Option.Option<string>): ReadonlyArray<string> => {
   if (Option.isNone(raw)) return DEFAULT_MERGE_CHECKS;
   const decoded = decodeChecks(raw.value);
   if (Option.isNone(decoded)) return DEFAULT_MERGE_CHECKS;
   const checks = decoded.value.map((c) => c.trim());
-  return checks.some((c) => c === "") ? DEFAULT_MERGE_CHECKS : checks;
+  return checks.some((c) => c === "") ? DEFAULT_MERGE_CHECKS : checks.filter((c) => !isInstallCheck(c));
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -174,7 +176,8 @@ const UNIT_TEST_COMMAND = "npx vp test --run --passWithNoTests";
 const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
 
 /**
- * The checks to run, in order: each configured command at the root; `AFFECTED_UNIT_TESTS`
+ * The checks to run, in order: each configured command at the root (a `pnpm install` entry
+ * dropped: the harness installs); `AFFECTED_UNIT_TESTS`
  * becomes the unit tests of every package (`packages/*`, `apps/*` with a `package.json` in the
  * merged tree) a path of the merge touches, by name.
  */
@@ -184,6 +187,8 @@ export const resolveChecks = (
   hasPackage: (dir: string) => boolean,
 ): ReadonlyArray<ResolvedCheck> =>
   checks.flatMap((command): ReadonlyArray<ResolvedCheck> => {
+    // A leftover install entry is the harness's step now (`prepareDependencies`), never a check.
+    if (isInstallCheck(command)) return [];
     if (command !== AFFECTED_UNIT_TESTS) return [{ label: command, dir: "", command }];
     const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))].filter(hasPackage).sort();
     return dirs.map((dir) => ({ label: `unit tests: ${dir}`, dir, command: UNIT_TEST_COMMAND }));
@@ -264,7 +269,14 @@ export interface MergeDeps {
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
   /** TEST seam: defaults to `runCheck`. */
-  readonly runCheck?: (spec: { readonly cwd: string; readonly command: string; readonly sandbox: SandboxPolicy | null }) => Effect.Effect<CheckOutcome>;
+  readonly runCheck?: (spec: {
+    readonly cwd: string;
+    readonly command: string;
+    readonly sandbox: SandboxPolicy | null;
+    readonly env?: Readonly<Record<string, string>>;
+  }) => Effect.Effect<CheckOutcome>;
+  /** TEST seam: the harness's dependency step before the checks; defaults to `prepareDependencies`. */
+  readonly installDeps?: (spec: DepsSpec) => Effect.Effect<DepsOutcome>;
   /** The ref-move log (C2 §4): every move written before it happens. */
   readonly moves: RefMoveLog;
   /** §2 step 7, after the locks: the worktree and branch removed, reachability refreshed, dispatch. */
@@ -434,15 +446,9 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
         if (path === null) return yield* gitFailed("merge worktree");
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
         const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
-        const run = deps.runCheck ?? runCheck;
-        for (const check of resolved) {
-          if (!(yield* mark("merging", check.label))) return { kind: "skipped", reason: "left Done" } as const;
-          const cwd = check.dir === "" ? path : join(path, check.dir);
-          const policy = yield* deps.sandbox(projectId, path);
-          if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
-          const outcome = yield* run({ cwd, command: check.command, sandbox: policy });
-          if (outcome.kind === "failed") {
-            // 5. Back to work with the command and the output's tail; the round is counted.
+        /** 5. Back to work with the note; the round is counted. */
+        const failCheck = (label: string, note: string) =>
+          Effect.gen(function* () {
             const sent = yield* deps.withProject(
               projectId,
               Effect.gen(function* () {
@@ -454,8 +460,8 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
                   yield* deps.setMerge(cardId, { state: "queued", reason: null });
                   return { kind: "skipped", reason: "the card changed during the checks" } as MergeResult;
                 }
-                const back = { kind: "check-failed", note: checkFailedNote(check.label, outcome), check: check.label } as const;
-                if (yield* deps.sendBack(cardId, back)) return { kind: "check-failed", check: check.label } as MergeResult;
+                const back = { kind: "check-failed", note, check: label } as const;
+                if (yield* deps.sendBack(cardId, back)) return { kind: "check-failed", check: label } as MergeResult;
                 // Not sent back (a run of the card is live): the card waits (retried on the sync
                 // cycle), never left `merging`.
                 yield* deps.setMerge(cardId, { state: "waiting", reason: RUN_LIVE_REASON });
@@ -463,8 +469,61 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
               }),
             );
             yield* deps.changed(projectId);
-            return sent === false ? ({ kind: "skipped", reason: "left Done" } as const) : sent;
+            return sent === false ? ({ kind: "skipped", reason: "left Done" } as MergeResult) : sent;
+          });
+        if (resolved.length > 0) {
+          // The dependencies: the harness's step, outside the sandbox, running no card code. Its
+          // failure is the harness's: the card waits (retried on the sync cycle), never sent back,
+          // no round spent; unless the card's own change is at fault (an out-of-date lockfile).
+          if (!(yield* mark("merging", DEPS_STEP_LABEL))) return { kind: "skipped", reason: "left Done" } as const;
+          const list = (dir: string, args: ReadonlyArray<string>) =>
+            git.records(dir, ["ls-files", "-z", ...args]).pipe(
+              Effect.map((files): ReadonlyArray<string> | null => files),
+              Effect.orElseSucceed(() => null),
+            );
+          const packageJsons = ["--", ":(glob)**/package.json"];
+          const symlinks = yield* git.records(path, ["ls-files", "-s", "-z"]).pipe(
+            Effect.map((rows): ReadonlyArray<string> | null =>
+              rows.flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : [])),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+          const installed = yield* (deps.installDeps ?? prepareDependencies)({
+            root: git.realRoot,
+            mergePath: path,
+            mergedPackages: yield* list(path, packageJsons),
+            mergedSymlinks: symlinks,
+            rootPackages: yield* list(git.realRoot, packageJsons),
+          });
+          if (installed.kind === "failed") {
+            if (installed.blame === "card") return yield* failCheck(DEPS_STEP_LABEL, installed.reason);
+            if (installed.blame === "owner") {
+              // No retry clears it: failed with an attention, never sent back (no round spent).
+              const refused = yield* deps.withProject(
+                projectId,
+                Effect.gen(function* () {
+                  const now = yield* deps.card(cardId);
+                  if (now === null || now.column !== "done" || now.mergeState !== "merging") return false;
+                  yield* deps.refuse(cardId, installed.reason);
+                  return true;
+                }),
+              );
+              yield* deps.changed(projectId);
+              return refused
+                ? ({ kind: "failed", reason: installed.reason } as const)
+                : ({ kind: "skipped", reason: "left Done" } as const);
+            }
+            return yield* waiting(installed.reason);
           }
+        }
+        const run = deps.runCheck ?? runCheck;
+        for (const check of resolved) {
+          if (!(yield* mark("merging", check.label))) return { kind: "skipped", reason: "left Done" } as const;
+          const cwd = check.dir === "" ? path : join(path, check.dir);
+          const policy = yield* deps.sandbox(projectId, path);
+          if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
+          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: checkCacheEnv(path) });
+          if (outcome.kind === "failed") return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
         }
       }
       if (deps.beforeMove !== undefined) yield* deps.beforeMove(cardId);
@@ -569,7 +628,10 @@ export interface RevertCard {
 }
 
 export interface RevertDeps
-  extends Pick<MergeDeps, "withProject" | "withGit" | "root" | "setMerge" | "checks" | "sandbox" | "runCheck" | "moves" | "changed"> {
+  extends Pick<
+    MergeDeps,
+    "withProject" | "withGit" | "root" | "setMerge" | "checks" | "sandbox" | "runCheck" | "installDeps" | "moves" | "changed"
+  > {
   readonly revertCard: (cardId: string) => Effect.Effect<RevertCard | null>;
   /** The full ref the card's merge moved (its newest logged `merge:<cardId>`), or null. */
   readonly mergeRef: (projectId: string, cardId: string) => Effect.Effect<string | null>;
@@ -661,6 +723,33 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
         const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
+        if (resolved.length > 0) {
+          // The dependencies, as for a merge: the harness's step, outside the sandbox. A harness
+          // failure moves nothing and is the owner's to retry; a revert whose own dependency
+          // files cannot be installed needs a card.
+          const list = (dir: string) =>
+            git.records(dir, ["ls-files", "-z", "--", ":(glob)**/package.json"]).pipe(
+              Effect.map((files): ReadonlyArray<string> | null => files),
+              Effect.orElseSucceed(() => null),
+            );
+          const symlinks = yield* git.records(path, ["ls-files", "-s", "-z"]).pipe(
+            Effect.map((rows): ReadonlyArray<string> | null =>
+              rows.flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : [])),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+          const installed = yield* (deps.installDeps ?? prepareDependencies)({
+            root: git.realRoot,
+            mergePath: path,
+            mergedPackages: yield* list(path),
+            mergedSymlinks: symlinks,
+            rootPackages: yield* list(git.realRoot),
+          });
+          if (installed.kind === "failed") {
+            if (installed.blame === "harness") return yield* refused(installed.reason);
+            return yield* needsCard(`${DEPS_STEP_LABEL} failed: ${installed.reason}`);
+          }
+        }
         const run = deps.runCheck ?? runCheck;
         for (const check of resolved) {
           const policy = yield* deps.sandbox(projectId, path);

@@ -157,12 +157,20 @@ describe("settings", () => {
     expect(parseMergePaused(Option.some("junk"))).toBe(false);
   });
   test("merge.checks: a JSON list of commands, else the default", () => {
-    expect(DEFAULT_MERGE_CHECKS).toEqual(["pnpm install --prefer-offline", "npx vp run -r typecheck", AFFECTED_UNIT_TESTS]);
+    // No install entry: the harness installs before the checks (merge-deps.ts); the task cache off.
+    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS]);
     expect(parseMergeChecks(Option.none())).toEqual(DEFAULT_MERGE_CHECKS);
     expect(parseMergeChecks(Option.some('["make check", " npm test "]'))).toEqual(["make check", "npm test"]);
     expect(parseMergeChecks(Option.some("[]"))).toEqual([]);
     expect(parseMergeChecks(Option.some("not json"))).toEqual(DEFAULT_MERGE_CHECKS);
     expect(parseMergeChecks(Option.some('[1, ""]'))).toEqual(DEFAULT_MERGE_CHECKS);
+  });
+  test("merge.checks: a leftover pnpm install entry is dropped (the harness's step now)", () => {
+    expect(parseMergeChecks(Option.some('["pnpm install --prefer-offline", "npx vp run -r typecheck"]'))).toEqual([
+      "npx vp run -r typecheck",
+    ]);
+    expect(parseMergeChecks(Option.some('[" pnpm i ", "pnpm install"]'))).toEqual([]);
+    expect(parseMergeChecks(Option.some('["pnpm installer-check", "npm install"]'))).toEqual(["pnpm installer-check", "npm install"]);
   });
 });
 

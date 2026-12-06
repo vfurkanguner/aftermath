@@ -75,6 +75,7 @@ import {
 import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { loginPathReady } from "../login-path.js";
+import { harnessCheckPolicy } from "../sandbox/harness-policy.js";
 import { realpathCached, sandboxPolicyFor, tempWriteRoots, withoutProjectClaudeConfig } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
@@ -1949,22 +1950,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         Effect.gen(function* () {
           const project = yield* Projects.get(projectId).pipe(withDb);
           if (Option.isNone(project)) return undefined;
-          const check = projectGitDir(project.value.path);
-          if (!check.ok) return undefined;
-          const policy = sandboxPolicyFor({
-            cwd: realpathCached(cwd),
-            worktreeGitCommonDir: null,
-            // P10-R16 as for a worktree turn: the merge worktree's `.git` pointer is not
-            // writable (the harness runs git there after the checks).
-            excluded: [...projectGitDenyPaths(check.gitDir), worktreePointerDenyPath(cwd)],
+          return harnessCheckPolicy({
+            projectRoot: project.value.path,
+            cwd,
             prefs: settings.get().sandbox,
             home: homedir(),
             accountConfigDirs: accounts.configDirs(),
             dataDir: opts.dataDir,
-            turnConfigDir: null,
-            projectRoots: [project.value.path, ...(yield* Worktrees.heldPaths(projectId).pipe(withDb))],
+            heldPaths: yield* Worktrees.heldPaths(projectId).pipe(withDb),
           });
-          return policy.ok ? policy.policy : undefined;
         }).pipe(Effect.orElseSucceed(() => undefined)),
       interruptTurn,
       turnActivity,
