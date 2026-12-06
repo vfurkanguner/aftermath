@@ -19,6 +19,11 @@ type ToolPart = Extract<PartView, { kind: "tool" }>;
 const START_HEIGHT = 160;
 const MIN_HEIGHT = 48;
 const INLINE_MAX_VH = 0.8;
+/**
+ * Full screen fills the chat column's height in place: the turn list positions rows with a
+ * transform (so `position: fixed` would be the row's), and moving the frame elsewhere would reload it.
+ */
+const FULLSCREEN_VH = 0.86;
 const TEARDOWN_WAIT_MS = 500;
 const LOADING = "Loading the view…";
 const FAILED = "This view could not be shown.";
@@ -57,6 +62,7 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
   const [height, setHeight] = useState(START_HEIGHT);
   const [mode, setMode] = useState<DisplayMode>("inline");
   const frame = useRef<HTMLIFrameElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const bridgeRef = useRef<Bridge | null>(null);
   const sentResult = useRef(false);
   const modeRef = useRef(mode);
@@ -182,6 +188,7 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
     const bridge = bridgeRef.current;
     if (bridge !== null && bridge.isInitialized()) bridge.notify("ui/notifications/host-context-changed", { displayMode: mode });
     if (mode !== "fullscreen") return;
+    card.current?.scrollIntoView({ block: "start" });
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMode("inline");
     };
@@ -194,6 +201,7 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
   const inlineMax = Math.round(window.innerHeight * INLINE_MAX_VH);
   return (
     <div
+      ref={card}
       data-testid="mcp-app"
       data-state={state.phase}
       data-mode={mode}
@@ -201,7 +209,7 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
       className={cn(
         "not-prose my-2 overflow-hidden rounded-lg bg-surface",
         opened?.prefersBorder !== false && "border border-border",
-        fullscreen && "fixed inset-4 z-50 flex flex-col shadow-2xl",
+        fullscreen && "shadow-2xl",
       )}
     >
       <div className="flex items-center gap-1 border-b border-border px-2 py-1 text-xs text-text-muted">
@@ -222,13 +230,13 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
         ) : null}
       </div>
       {state.phase === "ready" ? (
-        <div className={cn(fullscreen && "min-h-0 flex-1")}>
+        <div>
           <SandboxedFrame
             ref={frame}
             testId="mcp-app-frame"
             src={state.src}
             title={`${part.app?.server ?? "App"} view`}
-            height={fullscreen ? "100%" : Math.min(height, inlineMax)}
+            height={fullscreen ? Math.round(window.innerHeight * FULLSCREEN_VH) : Math.min(height, inlineMax)}
             eager
           />
         </div>
