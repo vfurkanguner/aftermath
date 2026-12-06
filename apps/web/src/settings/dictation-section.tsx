@@ -3,6 +3,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { languageNames, useEngineLocales } from "@/voice/dictation-locales";
 import { parseWords, sameKey, setDictationPrefs, useDictationPrefs } from "@/voice/dictation-prefs";
 import { COMMAND_PHRASES, type CommandId } from "@/voice/commands";
+import { AUTO_SEND_CHOICES, type AutoSendDelay } from "@/voice/auto-send";
 import {
   DEFAULT_COMMAND_HOTKEY,
   DEFAULT_HOTKEY,
@@ -103,7 +104,11 @@ function HotkeyRecorder({
   );
 }
 
-/** Settings › Dictation: the key, the language, and the words to expect. Kept per profile. */
+/** Radix's select takes no empty value: auto-send Off is this. */
+const AUTO_SEND_OFF = "off";
+const autoSendLabel = (ms: AutoSendDelay): string => (ms === null ? "Off" : `After ${ms / 1000} s of silence`);
+
+/** Settings › Dictation: the key, the language, the words to expect and how it sends. Kept per profile. */
 export function DictationSection() {
   const prefs = useDictationPrefs();
   const engine = useEngineLocales();
@@ -113,7 +118,10 @@ export function DictationSection() {
   const names = languageNames(locales);
   return (
     <Section testId="settings-dictation" title="Dictation" note={engine.note ?? NOTE}>
-      <Row label="Dictation key" hint="Hold to talk, release to insert. Tap to start, press again to stop. Esc cancels.">
+      <Row
+        label="Dictation key"
+        hint="Hold to talk, release to insert. Tap to start, press again to stop. Enter sends, Esc cancels."
+      >
         <div className="flex items-start gap-2">
           <HotkeyRecorder
             testId="dictation-hotkey"
@@ -162,6 +170,30 @@ export function DictationSection() {
             </ActionButton>
           )}
         </div>
+      </Row>
+      <Row
+        label="Send automatically"
+        hint="After you stop talking, a tapped dictation sends itself. A short countdown comes first; Esc stops it. Never while a key is held."
+      >
+        <Select
+          value={prefs.autoSendMs === null ? AUTO_SEND_OFF : String(prefs.autoSendMs)}
+          onValueChange={(v) => setDictationPrefs({ autoSendMs: v === AUTO_SEND_OFF ? null : (Number(v) as AutoSendDelay) })}
+        >
+          <SelectTrigger data-testid="dictation-auto-send" aria-label="Send automatically" size="sm" className="w-56">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {AUTO_SEND_CHOICES.map((ms) => (
+              <SelectItem
+                key={ms ?? AUTO_SEND_OFF}
+                value={ms === null ? AUTO_SEND_OFF : String(ms)}
+                data-testid={`dictation-auto-send-${ms ?? AUTO_SEND_OFF}`}
+              >
+                {autoSendLabel(ms)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </Row>
       <details data-testid="dictation-commands" className="group px-4 py-2.5">
         <summary className="cursor-pointer text-[13px] text-text outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">

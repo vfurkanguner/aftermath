@@ -427,10 +427,11 @@ export const composerDiagnostics = (): { keptText: number } => ({ keptText: comp
 const PANEL_ID_SELECTOR = "[data-panel-id]";
 const COMPOSER_INPUT_SELECTOR = '[data-testid="composer-input"]';
 /** Mounted composers by their chat panel's id (a thread or a draft panel). */
-const inserters = new Map<string, (text: string, spaced: boolean) => void>();
+const inserters = new Map<string, (text: string, spaced: boolean, submit: boolean) => void>();
 interface PendingText {
   readonly text: string;
   readonly spaced: boolean;
+  readonly submit: boolean;
 }
 /**
  * Text handed to a panel whose composer has not mounted yet (a draft just opened for it). One
@@ -446,18 +447,19 @@ let pendingInsert: { readonly panelId: string; readonly texts: ReadonlyArray<Pen
  * composer is not mounted yet (a draft just opened) takes the text when it mounts. `spaced` keeps
  * the text from gluing onto the word before the caret (dictation).
  */
-export const insertIntoComposer = (panelId: string, text: string, spaced = false): void => {
+export const insertIntoComposer = (panelId: string, text: string, spaced = false, submit = false): void => {
   const insert = inserters.get(panelId);
   if (insert !== undefined) {
-    insert(text, spaced);
+    insert(text, spaced, submit);
     return;
   }
   const queued = pendingInsert?.panelId === panelId ? pendingInsert.texts : [];
-  pendingInsert = { panelId, texts: [...queued, { text, spaced }] };
+  pendingInsert = { panelId, texts: [...queued, { text, spaced, submit }] };
 };
 
-// Dictation's finished text lands at the caret like a Spotlight hand-over, spaced from the word before.
-setDictationSink((panelId, text) => insertIntoComposer(panelId, text, true));
+// Dictation's finished text lands at the caret like a Spotlight hand-over, spaced from the word
+// before; a dictation that is to be sent (Enter, a send phrase, a silence) is then sent as Enter does.
+setDictationSink((panelId, text, submit) => insertIntoComposer(panelId, text, true, submit));
 
 /** Whether a dictation is listening (or finishing) for the composer of panel `panelId`. */
 const dictatingInto = (panelId: string | null): boolean => {
@@ -608,6 +610,8 @@ export function Composer({
   const caret = useRef<{ start: number; end: number } | null>(null);
   /** Where the caret goes after an `insertIntoComposer`, applied once the new text rendered. */
   const pendingCaret = useRef<number | null>(null);
+  /** Counts hand-overs that asked for a send (a dictation's): each one submits after it rendered. */
+  const [submitAsked, setSubmitAsked] = useState(0);
   /**
    * Puts `snippet` at the caret (else at the end) and moves the caret after it. `spaced` keeps a
    * tag from gluing onto the word before it.
@@ -774,15 +778,17 @@ export function Composer({
     if (panelId === undefined) return;
     setPanelId(panelId);
     // Uses only refs and the state setter, so the first render's copy stays right.
-    const insert = (snippet: string, spaced: boolean): void => {
+    const insert = (snippet: string, spaced: boolean, submit: boolean): void => {
       reveal(false);
-      insertAtCaret(snippet, spaced);
+      if (snippet !== "") insertAtCaret(snippet, spaced);
+      // Sent once the text above has rendered (same batch), by the send button's own path.
+      if (submit) setSubmitAsked((n) => n + 1);
     };
     inserters.set(panelId, insert);
     // The first composer to mount after a hand-over takes it if it is the one, else drops it.
     const queued = pendingInsert;
     pendingInsert = null;
-    if (queued?.panelId === panelId) for (const pending of queued.texts) insert(pending.text, pending.spaced);
+    if (queued?.panelId === panelId) for (const pending of queued.texts) insert(pending.text, pending.spaced, pending.submit);
     return () => {
       if (inserters.get(panelId) === insert) inserters.delete(panelId);
     };
@@ -920,6 +926,13 @@ export function Composer({
     if (panelId === null) return;
     return registerPanelVoice(panelId, () => voice.current);
   }, [panelId]);
+  // A dictation asked to send: this render holds its text, so `submit` sends exactly that (or
+  // queues it while a turn runs), as Enter would.
+  const submitNow = useRef(submit);
+  submitNow.current = submit;
+  useEffect(() => {
+    if (submitAsked > 0) void submitNow.current();
+  }, [submitAsked]);
   // A dictation (or its error) aimed at this composer unfolds it, once as it starts: the live
   // strip and the error sit inside the folded part. The hide button is off while it listens.
   const dictatingHere = useSyncExternalStore(subscribeDictation, () => dictatingInto(panelId));

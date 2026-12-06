@@ -1,10 +1,11 @@
 import { activeChatPanelId } from "@/dock/dock-store";
 import { currentCommandHotkey, currentHotkey } from "./dictation-prefs";
 import {
-  cancelDictation,
   dictationActive,
   dictationAvailable,
   type DictationPurpose,
+  escapeDictation,
+  getDictationView,
   keepListening,
   startDictation,
   stopDictation,
@@ -19,9 +20,24 @@ const RECORDING_SELECTOR = '[data-recording="true"]';
 /*
  * The voice keys, anywhere in the window. The dictation key: hold it to talk and let go to put the
  * text in the active chat's composer; tap it to start and press it again to stop. The command key
- * works the same way, but what is said is a voice command (`command-runner.ts`). Esc drops a
- * running one. Never during IME composition or on auto-repeat.
+ * works the same way, but what is said is a voice command (`command-runner.ts`). Esc stops a send
+ * on its way, else drops the running one; Enter during a dictation stops it, inserts and sends.
+ * Never during IME composition or on auto-repeat.
  */
+
+/**
+ * Where Enter belongs to the focused control, not the dictation: another field, a button, a menu.
+ * The mic button is not one: a click on it leaves the focus there, and Enter then still sends.
+ */
+const ENTER_OWNERS = 'input, textarea:not([data-testid="composer-input"]), select, button:not([data-testid="dictation-button"]), a[href], [contenteditable="true"], [role="menuitem"], [role="option"], [role="dialog"]';
+
+/** Enter while a dictation listens: stop, insert, send (as Enter in the composer would). */
+const isDictationEnter = (e: KeyboardEvent): boolean => {
+  if (e.key !== "Enter" || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.repeat || e.isComposing) return false;
+  const view = getDictationView();
+  if (view.purpose !== "dictate" || view.phase === "idle" || view.phase === "finishing") return false;
+  return !(e.target instanceof Element && e.target.closest(ENTER_OWNERS) !== null);
+};
 
 /** The composer the keys act on: the active chat panel's, else the one last focused. */
 let lastFocusedPanel: string | null = null;
@@ -53,7 +69,14 @@ export const installDictationHotkey = (): (() => void) => {
       e.preventDefault();
       e.stopPropagation();
       held = null;
-      cancelDictation();
+      escapeDictation();
+      return;
+    }
+    if (isDictationEnter(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      held = null;
+      stopDictation({ send: true });
       return;
     }
     const key = keyOf(e);
