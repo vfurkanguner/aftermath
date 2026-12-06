@@ -365,66 +365,118 @@ enum Engine {
 
 /// One dictation on the legacy recogniser (`SFSpeechRecognizer`), on device only: audio never
 /// leaves the Mac, as with SpeechAnalyzer. Used for the languages SpeechAnalyzer can't provide here.
+///
+/// The recogniser may end a request on its own before the user stops (a final result after a long
+/// utterance, or "no speech detected" after a silent start): the dictation then goes on in a new
+/// request, so it never stops listening while the session does.
 @available(macOS 26.0, *)
 final class LegacyRecognition: @unchecked Sendable {
-    /// Each result's text (the whole utterance so far) and whether it is final; ends after the final
-    /// one, or throws when recognition fails before `endAudio`.
+    /// Each result's text and whether it is final (a final ends one request's text: the next
+    /// request's results are new text); ends after the end of audio, or throws when recognition
+    /// fails while still listening.
     let results: AsyncThrowingStream<(String, Bool), Error>
     let format: AVAudioFormat
     private let recognizer: SFSpeechRecognizer
-    private let request: SFSpeechAudioBufferRecognitionRequest
-    private let lock = NSLock()
+    private let words: [String]
+    private let output: AsyncThrowingStream<(String, Bool), Error>.Continuation
+    /// Recursive: a callback may come while a request is being started.
+    private let lock = NSRecursiveLock()
+    // Guarded by `lock`.
+    private var request: SFSpeechAudioBufferRecognitionRequest
     private var task: SFSpeechRecognitionTask?
+    /// Bumped with each request, so a replaced request's late callbacks are ignored.
+    private var generation = 0
     private var ended = false
 
     init(_ recognizer: SFSpeechRecognizer, words: [String]) {
         self.recognizer = recognizer
+        self.words = words
+        request = LegacyRecognition.makeRequest(words)
+        format = request.nativeAudioFormat
+        (results, output) = AsyncThrowingStream.makeStream(of: (String, Bool).self)
+        lock.withLock { startRequest() }
+    }
+
+    private static func makeRequest(_ words: [String]) -> SFSpeechAudioBufferRecognitionRequest {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
         request.addsPunctuation = true
         request.taskHint = .dictation
         request.contextualStrings = words
-        self.request = request
-        format = request.nativeAudioFormat
-        let (results, output) = AsyncThrowingStream.makeStream(of: (String, Bool).self)
-        self.results = results
-        let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            if let result {
-                output.yield((result.bestTranscription.formattedString, result.isFinal))
-                if result.isFinal {
+        return request
+    }
+
+    /// Starts recognising `request` (call with `lock` held).
+    private func startRequest() {
+        generation += 1
+        let mine = generation
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            self?.handle(result, error, generation: mine)
+        }
+    }
+
+    private func handle(_ result: SFSpeechRecognitionResult?, _ error: Error?, generation mine: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard mine == generation else { return }
+        if let result {
+            output.yield((result.bestTranscription.formattedString, result.isFinal))
+            if result.isFinal {
+                if ended {
                     output.finish()
-                    return
+                } else {
+                    // The recogniser closed this request while the user still speaks: go on in a new one.
+                    request = LegacyRecognition.makeRequest(words)
+                    startRequest()
                 }
-            }
-            guard let error else { return }
-            // After the end of audio an error is the recogniser having nothing more ("no speech
-            // detected"): the dictation ends with what it had.
-            if self?.audioEnded ?? true {
-                log("speech: legacy recogniser ended: \(error)")
-                output.finish()
-            } else {
-                output.finish(throwing: error)
+                return
             }
         }
-        lock.withLock { self.task = task }
+        guard let error else { return }
+        if ended {
+            // After the end of audio an error is the recogniser having nothing more ("no speech
+            // detected"): the dictation ends with what it had.
+            log("speech: legacy recogniser ended: \(error)")
+            output.finish()
+        } else if LegacyRecognition.isNoSpeech(error) {
+            // Silence so far (the user hasn't started speaking): keep listening in a new request.
+            request = LegacyRecognition.makeRequest(words)
+            startRequest()
+        } else {
+            output.finish(throwing: error)
+        }
     }
 
-    private var audioEnded: Bool { lock.withLock { ended } }
+    /// The recogniser's "no speech detected" (kAFAssistantErrorDomain 1110).
+    private static func isNoSpeech(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == "kAFAssistantErrorDomain" && error.code == 1110
+    }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        request.append(buffer)
+        lock.withLock { request }.append(buffer)
     }
 
-    /// No more audio: the final result follows, then `results` ends.
-    func endAudio() {
-        lock.withLock { ended = true }
+    /// No more audio: the final result follows, then `results` ends; past `timeout` (seconds) it
+    /// ends without it.
+    func endAudio(timeout: TimeInterval = 5) {
+        let request = lock.withLock {
+            ended = true
+            return self.request
+        }
         request.endAudio()
+        let output = self.output
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { output.finish() }
     }
 
     func cancel() {
-        lock.withLock { ended = true }
-        lock.withLock { task }?.cancel()
+        let task = lock.withLock {
+            ended = true
+            return self.task
+        }
+        task?.cancel()
+        output.finish()
     }
 }
 
@@ -770,6 +822,11 @@ func runSpeechFile(path: String, locale requested: String) -> Never {
 
 /// `file` through the legacy recogniser, the same way a dictation feeds it: buffer by buffer.
 @available(macOS 26.0, *)
+private extension AVAudioFile {
+    var duration: TimeInterval { Double(length) / processingFormat.sampleRate }
+}
+
+@available(macOS 26.0, *)
 private func transcribeLegacy(_ file: AVAudioFile, _ recognizer: SFSpeechRecognizer) async throws -> String {
     let recognition = LegacyRecognition(recognizer, words: [])
     let converter = try PCMConverter(from: file.processingFormat, to: recognition.format)
@@ -779,7 +836,8 @@ private func transcribeLegacy(_ file: AVAudioFile, _ recognizer: SFSpeechRecogni
         if buffer.frameLength == 0 { break }
         if let converted = converter.convert(buffer) { recognition.append(converted) }
     }
-    recognition.endAudio()
+    // The whole file is queued at once: give the recogniser time to work through it.
+    recognition.endAudio(timeout: max(30, file.duration * 2))
     var text = ""
     for try await (piece, final) in recognition.results where final { text = joinTranscript(text, piece) }
     return text
