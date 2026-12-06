@@ -21,7 +21,8 @@ afterEach(() => {
 });
 
 const NOW = Date.parse("2026-12-06T12:00:00.000Z");
-const KEY = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab";
+/** A fake GitHub token, built so no literal in the source matches the secret patterns. */
+const KEY = "ghp" + "_" + "a1B2c3D4e5".repeat(3) + "f6G7h8";
 const IDLE = "11111111-1111-4111-8111-111111111111";
 const LIVE = "22222222-2222-4222-8222-222222222222";
 const LINKED = "33333333-3333-4333-8333-333333333333";

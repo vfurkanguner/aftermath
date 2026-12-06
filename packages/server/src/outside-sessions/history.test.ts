@@ -5,7 +5,9 @@ import type { SessionMessage } from "./worker.js";
 
 /** Agent import (spec §4): an outside session's messages become the chat's own events, masked. */
 
-const KEY = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+/** Fake keys, built so no literal in the source matches the secret patterns. */
+const KEY = "sk-" + "ant-" + "api03-" + "A".repeat(28);
+const AWS = "AK" + "IA" + "ABCDEFGHIJKLMNOP";
 const AT = "2026-12-06T10:00:00.000Z";
 const opts = { model: "default", fallbackAt: AT };
 
@@ -27,7 +29,7 @@ const assistant = (uuid: string, content: unknown[], parent: string | null = nul
 
 test("maskSecrets replaces every secret by its masked form and counts them once", () => {
   expect(maskSecrets("nothing here")).toEqual({ text: "nothing here", count: 0 });
-  const r = maskSecrets(`a ${KEY} b AKIAABCDEFGHIJKLMNOP`);
+  const r = maskSecrets(`a ${KEY} b ${AWS}`);
   expect(r.count).toBe(2);
   expect(r.text).toBe("a sk-a… b AKIA…");
   expect(r.text).not.toContain(KEY);
