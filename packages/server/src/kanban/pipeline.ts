@@ -64,6 +64,38 @@ export const moveStartsRun = (column: BoardColumn, reviewStarts: boolean): boole
   column === "in_progress" || column === "test" || (column === "review" && reviewStarts);
 
 /**
+ * Whether a board-tool move is made for the owner (2026-12-06, "Agent import"): the turn is the
+ * owner's own message (`origin` "owner": never a board run or an unprompted turn) from this Mac or
+ * the owner's remote account (never a grantee), in a chat that is no card's (never a card turn,
+ * which could otherwise give itself endless rounds), and no card run is behind it.
+ */
+export const ownerChatMove = (p: {
+  readonly origin: "owner" | "board" | "agent";
+  readonly caller: "local" | "remote-owner" | "remote-non-owner";
+  /** The turn's thread is a card's (implement, review or test chat). */
+  readonly cardTurn: boolean;
+  /** The turn belongs to a card run (`card_runs.turn_id`). */
+  readonly cardRun: boolean;
+}): boolean => p.origin === "owner" && p.caller !== "remote-non-owner" && !p.cardTurn && !p.cardRun;
+
+/**
+ * Whether a move resets the card's automatic rounds (`cards.auto_rounds`): the owner's own move
+ * (a drag) to another column; an agent's only when made for the owner (`ownerChatMove`) into a
+ * run column (In progress, Review, Test (e2e)). Nothing to reset when no round was used.
+ */
+export const movesResetRounds = (p: {
+  readonly byAgent: boolean;
+  readonly forOwner: boolean;
+  readonly from: BoardColumn;
+  readonly toColumn: BoardColumn;
+  readonly usedRounds: number;
+}): boolean => {
+  if (p.toColumn === p.from || p.usedRounds === 0) return false;
+  if (!p.byAgent) return true;
+  return p.forOwner && (p.toColumn === "in_progress" || p.toColumn === "review" || p.toColumn === "test");
+};
+
+/**
  * C0 §5: an agent's move past `board.agentRunDepth`: refused when it would start a run (In
  * progress, Test (e2e), or a review that `reviewStarts`). An agent moving its own card into
  * Review is the exception: it hands in its own work, which always stays allowed. A move into

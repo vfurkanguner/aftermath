@@ -949,6 +949,58 @@ test("pipeline-round-limit", async () => {
   evidence("pipeline-round-limit", { cardId: c.id, runs: await runsOf(e, c.id), badge: "rounds-exhausted" });
 });
 
+// 2026-12-06 ("Agent import"): a board-tool move made from the owner's own chat counts as the
+// owner's move for the rounds, like a drag. How it could fail: the move leaves `auto_rounds` at
+// the limit, so the restarted card goes straight back to Review and stops `rounds-exhausted`
+// again with no fix run; or the activity line does not say the rounds were reset.
+test("pipeline-owner-chat-move-resets-rounds", async () => {
+  test.setTimeout(PIPELINE_MS * 3);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { agentsManageCards: true, autoRounds: 1 });
+  const c = await rpcCard(e.page, e.projectId, "pipe-changes restart");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Review (changes) → fix (round 1) → review (changes): no round left.
+  const exhausted = ["review:completed", "fix:completed", "review:completed", "first:completed"];
+  await waitRuns(e, c.id, exhausted, PIPELINE_MS * 2);
+  const cardLoc = card(e.page, "pipe-changes restart");
+  await expect(cardLoc).toHaveAttribute("data-badge", "rounds-exhausted", { timeout: UI_MS });
+  await expect(cardLoc).toHaveAttribute("data-column", "review");
+  expect((await pipelineDetail(e, c.id)).autoRounds).toBe(1);
+
+  // The owner asks Claude in their own chat to restart it: Review → In progress with the board tool.
+  const chat = await createThread(e.page, e.projectId, "restart chat");
+  const turn = await sendRpc(e.page, chat.id, `ownermove ${c.id}`);
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  const results = storedEvents(e.dataDir, chat.id).filter((ev) => ev.type === "tool-result");
+  expect(results.map((r) => r.body.isError === true)).toEqual([false, false]);
+  const ownerLine = "Moved to In progress by Claude for the owner (chat “restart chat”); automatic rounds reset";
+  await expect
+    .poll(async () => (await pipelineDetail(e, c.id)).activity.map((a) => a.text), { timeout: UI_MS, ...POLL })
+    .toContain(ownerLine);
+  await expect(cardLoc).toHaveAttribute("data-column", "in_progress", { timeout: UI_MS });
+  await expect(cardLoc).not.toHaveAttribute("data-badge", "rounds-exhausted", { timeout: UI_MS });
+  await screenshot(e.page, "pipeline-owner-chat-move-resets-rounds", "restarted");
+
+  // A fresh round: the next review's changes get a fix run (round 1 again) instead of stopping
+  // at once; the review after that uses it up.
+  await waitRuns(
+    e,
+    c.id,
+    ["review:completed", "fix:completed", "review:completed", "continue:completed", ...exhausted],
+    PIPELINE_MS * 2,
+  );
+  await expect(cardLoc).toHaveAttribute("data-badge", "rounds-exhausted", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.autoRounds).toBe(1);
+  expect(d.activity.map((a) => a.text).filter((t) => t === ownerLine)).toHaveLength(1);
+  evidence("pipeline-owner-chat-move-resets-rounds", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    roundsReset: true,
+    badge: "rounds-exhausted",
+  });
+});
+
 test("pipeline-owner-move-cancels-fix", async () => {
   test.setTimeout(TEST_RUN_MS * 2);
   const e = await setupP13(tr, PIPELINE_ENV);

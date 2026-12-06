@@ -15,6 +15,7 @@ import {
   SearchIcon,
   SettingsIcon,
   SquarePenIcon,
+  SquareTerminalIcon,
   Trash2Icon,
 } from "lucide-react";
 import { KEEP_AWAKE_MODES, type KeepAwakeMode, type Thread } from "@aftermath/contracts";
@@ -78,8 +79,9 @@ import {
 } from "./sidebar-tree";
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { useToasts } from "@/board/toast-store";
+import { FromTerminal } from "./from-terminal";
 import { useAppSettings } from "@/data/accounts";
-import { isRemoteWindow } from "@/remote/remote-config";
+import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
@@ -378,6 +380,11 @@ function ThreadRow({
       )}
     >
       <RunLamp state={threadLampState(thread.status)} />
+      {thread.origin === "terminal" ? (
+        <span data-testid="thread-terminal-glyph" title="Imported from terminal" aria-label="Imported from terminal" className="shrink-0 text-text-muted">
+          <SquareTerminalIcon aria-hidden="true" className="size-3.5" />
+        </span>
+      ) : null}
       {thread.worktree !== undefined ? (
         <span
           data-testid="thread-worktree-glyph"
@@ -788,6 +795,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
   const dock = useDockState();
+  // Agent import's "From terminal" is the owner's (its RPCs are owner-only): hidden for a grantee.
+  const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
   const projects = workspace?.projects ?? [];
@@ -995,6 +1004,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                         activeThreadId={dock.activeThreadId}
                         openThreadIds={dock.openThreadIds}
                       />
+                      {/* Agent import: Claude Code sessions started outside Aftermath. */}
+                      {hostOwner ? <FromTerminal projectId={project.id} /> : null}
                     </div>
                   </div>
                 </div>

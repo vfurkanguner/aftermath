@@ -1,0 +1,12 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": { "cardId": "{{promptWord.1}}", "column": "in_progress" }
+    },
+    { "type": "text", "text": "Restarted the card." }
+  ]
+}

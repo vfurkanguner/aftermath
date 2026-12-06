@@ -814,6 +814,30 @@ const cardMergeMigration = Effect.gen(function* () {
   if (!has("merged_sha")) yield* sql`ALTER TABLE cards ADD COLUMN merged_sha TEXT`;
 });
 
+/**
+ * 0037 (agent import): `threads.origin` (`aftermath`, or `terminal` for a chat continued from a
+ * Claude Code session started outside Aftermath), `threads.origin_session_id` (that session's
+ * original id: the chat may resume a fork of it) and `messages.imported` (1 on the history rows
+ * copied in, which no turn of Aftermath's wrote), and the unique index `threads_origin_session` (one
+ * chat per outside session). Idempotent.
+ */
+const outsideSessionsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const threadColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!threadColumns.some((c) => c.name === "origin")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN origin TEXT NOT NULL DEFAULT 'aftermath'`;
+  }
+  if (!threadColumns.some((c) => c.name === "origin_session_id")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN origin_session_id TEXT`;
+  }
+  // One chat per outside session: two imports of one session never both land.
+  yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS threads_origin_session ON threads(origin_session_id) WHERE origin_session_id IS NOT NULL`;
+  const messageColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('messages')`;
+  if (!messageColumns.some((c) => c.name === "imported")) {
+    yield* sql`ALTER TABLE messages ADD COLUMN imported INTEGER NOT NULL DEFAULT 0`;
+  }
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -851,4 +875,5 @@ export const migrations = {
   "0034_run_stop": runStopMigration,
   "0035_git_ref_moves": gitRefMovesMigration,
   "0036_card_merge": cardMergeMigration,
+  "0037_outside_sessions": outsideSessionsMigration,
 };

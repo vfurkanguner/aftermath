@@ -15,7 +15,7 @@ import {
 import { Cause, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { AgentRegistry } from "../agents/registry.js";
-import { ChatService, type TurnCaller } from "../chat/chat-service.js";
+import { ChatService, type TurnCaller, type TurnOrigin } from "../chat/chat-service.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
@@ -25,7 +25,7 @@ import { BoardService } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
-import { createStartsRun, moveStartsRun } from "./pipeline.js";
+import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
 
 /*
@@ -66,6 +66,10 @@ const NOT_STARTED = "The card was made, but its run could not be started.";
 /** Where a card made by `board_create_card` lands first when it is asked for a run column. */
 const STAGING_COLUMN: BoardColumn = "todo";
 const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
+
+/** The activity line of a move made for the owner from their own chat that reset the card's rounds. */
+export const ownerMoveLine = (column: BoardColumn, agentLabel: string, chatTitle: string): string =>
+  `Moved to ${BOARD_COLUMN_LABELS[column]} by ${agentLabel} for the owner (chat “${chatTitle}”); automatic rounds reset`;
 
 const ok = (value: unknown): TurnToolResult => ({ text: JSON.stringify(value), isError: false });
 const refused = (text: string): TurnToolResult => ({ text, isError: true });
@@ -160,6 +164,10 @@ export const agentToolsLayer = Layer.effectDiscard(
       readonly caller: TurnCaller;
       /** Remote final wave M1: the account that started this turn (undefined: this Mac); its runs inherit it. */
       readonly starterAccountId: string | undefined;
+      /** Who started this turn (the owner's message, a board run, or the agent unprompted). */
+      readonly origin: TurnOrigin;
+      /** The turn's thread is a card's: its moves are never the owner's (`ownerChatMove`). */
+      readonly cardTurn: boolean;
       readonly seen: Map<string, BoardColumn>;
       /** Final review I1: runs this turn's moves and creates started (or are starting). */
       starts: number;
@@ -258,6 +266,8 @@ export const agentToolsLayer = Layer.effectDiscard(
       expectFrom: BoardColumn,
       /** C0 §5: the engine takes the review's start slot through it, from its own decision. */
       reserveReviewStart?: () => boolean,
+      /** A move made for the owner from their own chat (`ownerChatMove`): resets the card's rounds. */
+      owner?: { readonly onRoundsReset: () => void },
     ) =>
       engine
         .move({
@@ -273,6 +283,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             caller: turn.caller,
             starterAccountId: turn.starterAccountId,
             ...(reserveReviewStart === undefined ? {} : { reserveReviewStart }),
+            ...(owner === undefined ? {} : { forOwner: true, onRoundsReset: owner.onRoundsReset }),
           },
         })
         .pipe(
@@ -445,7 +456,31 @@ export const agentToolsLayer = Layer.effectDiscard(
         // owner turning the pipeline on meanwhile never starts a review without a slot. One that
         // starts nothing (the pipeline off, or the card never ran) takes none and is never capped.
         if (moveStartsRun(column, false) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
-        const moved = yield* agentMove(caller, turn, target, column, expectFrom, () => reserveStart(turn, slot));
+        // 2026-12-06: a move from the owner's own chat counts as the owner's for the card's
+        // automatic rounds (a drag's reset); never a card turn's, a board run's, an unprompted
+        // turn's or a grantee's. The start and depth caps above and in the engine still apply.
+        const forOwner = ownerChatMove({
+          origin: turn.origin,
+          caller: turn.caller,
+          cardTurn: turn.cardTurn || caller.own !== null,
+          cardRun: Option.isSome(yield* CardRuns.byTurn(turn.turnId).pipe(withDb)),
+        });
+        let roundsReset = false;
+        const moved = yield* agentMove(
+          caller,
+          turn,
+          target,
+          column,
+          expectFrom,
+          () => reserveStart(turn, slot),
+          forOwner
+            ? {
+                onRoundsReset: () => {
+                  roundsReset = true;
+                },
+              }
+            : undefined,
+        );
         if (!("refused" in moved) && moved.start !== null) keepStart(slot);
         if ("refused" in moved) {
           // The refusal says where the card is; the turn now knows it.
@@ -455,7 +490,13 @@ export const agentToolsLayer = Layer.effectDiscard(
           }
           return refused(moved.refused);
         }
-        yield* addActivity(name, target.id, `Moved to ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, target)}`);
+        yield* addActivity(
+          name,
+          target.id,
+          roundsReset
+            ? ownerMoveLine(column, caller.label, caller.thread.title)
+            : `Moved to ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, target)}`,
+        );
         const now = yield* readBack(name, target);
         saw(turn, now);
         // Review M1: the agent moved its own card from inside its run: that run is over.
@@ -587,9 +628,11 @@ export const agentToolsLayer = Layer.effectDiscard(
       turnId: string,
       caller: TurnCaller,
       starterAccountId: string | undefined,
+      origin: TurnOrigin,
+      cardTurn: boolean,
       has: { readonly manage: boolean; readonly progress: boolean },
     ): TurnToolServer => {
-      const turn: TurnState = { threadId, turnId, caller, starterAccountId, seen: new Map(), starts: 0 };
+      const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, seen: new Map(), starts: 0 };
       const progressTools: TurnTool[] = [
         {
           name: PROGRESS_TOOL_NAME,
@@ -660,10 +703,10 @@ export const agentToolsLayer = Layer.effectDiscard(
     // make cards nor start runs, nor write the card's progress note.
     // The card tools need the setting; C1 §7: a card's turn gets `board_set_progress` regardless.
     // Neither, and the turn gets no server at all.
-    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn }) => {
+    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, origin }) => {
       if (!board.hasBoard(projectId) || engine.isReviewThread(threadId)) return [];
       const has = { manage: engine.agentSettings().agentsManageCards, progress: cardTurn };
-      return has.manage || has.progress ? [serverFor(threadId, turnId, caller, starterAccountId, has)] : [];
+      return has.manage || has.progress ? [serverFor(threadId, turnId, caller, starterAccountId, origin, cardTurn, has)] : [];
     });
   }),
 );

@@ -1785,7 +1785,7 @@ test("keep-awake-modes", async () => {
   await page.getByTestId("keep-awake-off").click();
   await expect(now).toHaveText("Not keeping the Mac awake now", { timeout: UI_MS });
   await expect(mark).toHaveAttribute("data-awake", "false");
-  // Settings is a modal (3d90ab05): Escape closes it.
+  // Settings is a modal now (Escape closes it); there is no Settings dock tab to close.
   await closeSettings(page);
   await expect(settings).toBeHidden();
   // The cup changes the setting itself, from its menu (owner request 2026-12-05): no Settings.

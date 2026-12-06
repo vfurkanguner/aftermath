@@ -92,6 +92,28 @@ export function useRemoteLink(): RemoteLink | null {
 }
 
 /**
+ * Whether this window's caller is the host's owner: always on this Mac's own window; in a host's
+ * window, what the host's `WatchRemoteSelf` says (false until it has said it). Owner-only surfaces
+ * (agent import's "From terminal") are left out for a paired non-owner, whose calls would be refused.
+ */
+export function useIsHostOwner(): boolean {
+  const [owner, setOwner] = useState<boolean>(() => !isRemoteWindow());
+  useEffect(() => {
+    if (!isRemoteWindow()) return;
+    return onConnected((client) =>
+      client.WatchRemoteSelf({}).pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            if (event.type === "self") setOwner(event.isOwner);
+          }),
+        ),
+      ),
+    );
+  }, []);
+  return owner;
+}
+
+/**
  * `Access to {project} was removed`: the host's owner took a project away from this account
  * (`WatchRemoteSelf`'s `access-changed`). The name is the one this window last saw for it (the host no
  * longer lists it). Null when nothing was removed, or after `dismiss`.

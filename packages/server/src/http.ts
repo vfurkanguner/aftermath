@@ -57,6 +57,8 @@ import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
+import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
+import { outsideSessionsLayer } from "./outside-sessions/service.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
 import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
@@ -647,6 +649,12 @@ export const startServer = (
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
+      // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).
+      outsideSessionsHandlersLayer.pipe(
+        Layer.provide(outsideSessionsLayer()),
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
