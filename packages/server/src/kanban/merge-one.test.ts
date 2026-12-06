@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MergeState } from "@aftermath/contracts";
+import type { MergeState, SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
@@ -11,6 +11,7 @@ import type { GitRefMoveRow } from "../db/git-ref-moves.js";
 import type { RefMove, RefMoveLog } from "../git/sync.js";
 import { mergeTargetIntoCard, mergeTree } from "../git/merge.js";
 import { changedFiles, harnessGit } from "../git/worktree.js";
+import type { HarnessFailure } from "./harness-write.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import {
@@ -926,4 +927,72 @@ test("mergeTargetIntoCard: a conflict is merged with its files (git merge --no-c
   const merged = await Effect.runPromise(mergeTargetIntoCard(h, f.cardPath, target));
   expect(merged).toEqual({ kind: "merged", files: ["shared.txt"] });
   expect(git(f.cardPath, "rev-parse", "MERGE_HEAD")).toBe(target);
+});
+
+// ---------------------------------------------------------------- harness-caused check failures
+
+test("a check the sandbox denies is the harness's: never sent back (no round spent); waits, then stops on the second identical failure", async () => {
+  const f = fixture();
+  await approve(f);
+  const recorded: HarnessFailure[] = [];
+  const deps = depsOf(f, {
+    checks: ["npx vp test run"],
+    check: () => ({ kind: "failed", exitCode: 1, tail: "ps: Operation not permitted\n Tests  1 failed | 9 passed", timedOut: false }),
+    harnessFailure: (_id, failure) =>
+      Effect.sync(() => {
+        recorded.push(failure);
+        return { stopped: recorded.length >= 2, harnessCardId: recorded.length >= 2 ? "harness-card" : null, message: failure.detail };
+      }),
+  });
+  const reason = "npx vp test run: the sandbox denied the check";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
+  expect(f.sentBack).toEqual([]);
+  expect(f.card.column).toBe("done");
+  expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
+  expect(recorded).toEqual([{ origin: "harness", where: "npx vp test run", reason: "sandbox-denied", detail: "ps: Operation not permitted" }]);
+  // The sync cycle tries it again: the identical failure stops it (failed, no loop).
+  f.card.mergeState = "queued";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "failed", reason });
+  expect(f.sentBack).toEqual([]);
+  expect(f.card.mergeState).toBe("failed");
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+});
+
+test("a real test failure is still the card's: sent back, the harness not told", async () => {
+  const f = fixture();
+  await approve(f);
+  const recorded: HarnessFailure[] = [];
+  const deps = depsOf(f, {
+    checks: ["npx vp test run"],
+    check: () => ({ kind: "failed", exitCode: 1, tail: "AssertionError: expected 2 to be 3\n Tests  1 failed | 9 passed", timedOut: false }),
+    harnessFailure: (_id, failure) =>
+      Effect.sync(() => {
+        recorded.push(failure);
+        return { stopped: false, harnessCardId: null, message: "" };
+      }),
+  });
+  expect(await run(deps, f.card.id)).toEqual({ kind: "check-failed", check: "npx vp test run" });
+  expect(f.sentBack.map((b) => b.kind)).toEqual(["check-failed"]);
+  expect(recorded).toEqual([]);
+});
+
+test("the checks' skipped tests reach the card when they pass; none is null", async () => {
+  const f = fixture();
+  await approve(f);
+  const passed: Array<SandboxSkips | null> = [];
+  const skips = { count: 2, tests: [{ name: "needs ps", reason: "the sandbox refuses setuid ps" }] };
+  const deps = depsOf(f, {
+    checks: ["npx vp test run", "npx vp run -r typecheck"],
+    check: (command) => (command === "npx vp test run" ? { kind: "passed", skips } : { kind: "passed" }),
+    checksPassed: (_id, s) => Effect.sync(() => void passed.push(s)),
+  });
+  expect((await run(deps, f.card.id)).kind).toBe("merged");
+  expect(passed).toEqual([skips]);
+
+  const g = fixture();
+  await approve(g);
+  const none: Array<SandboxSkips | null> = [];
+  expect((await run(depsOf(g, { checksPassed: (_id, s) => Effect.sync(() => void none.push(s)) }), g.card.id)).kind).toBe("merged");
+  expect(none).toEqual([null]);
 });

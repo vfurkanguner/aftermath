@@ -11,6 +11,7 @@ import {
   MergeQueuedBy,
   MergeState,
   PermissionMode,
+  SandboxSkips,
 } from "@aftermath/contracts";
 
 /** The card's stored `attention` flag (`CARD_ATTENTIONS`): set by boot recovery, a failed run and a test run. */
@@ -66,6 +67,12 @@ export const CardRow = Schema.Struct({
   mergeQueuedAt: Schema.NullOr(Schema.Number),
   mergeQueuedBy: Schema.NullOr(MergeQueuedBy),
   mergedSha: Schema.NullOr(Schema.String),
+  /**
+   * Harness-caused failures (0039): the key of the card's last harness failure (null: none since
+   * it last passed) and how many identical ones in a row (`kanban/harness-failures.ts`).
+   */
+  harnessReason: Schema.NullOr(Schema.String),
+  harnessCount: Schema.Int,
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -96,6 +103,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   auto_rounds AS autoRounds, COALESCE(depends_on, '[]') AS dependsOn, non_owner_author AS nonOwnerAuthor,
   merge_state AS mergeState, merge_reason AS mergeReason, merge_queued_at AS mergeQueuedAt,
   merge_queued_by AS mergeQueuedBy, merged_sha AS mergedSha,
+  harness_reason AS harnessReason, harness_count AS harnessCount,
   created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
@@ -482,6 +490,40 @@ export const progress = (id: string) =>
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Sets the card's harness-failure streak (0039); `reason` null with `count` 0 clears it. */
+export const setHarness = (id: string, reason: string | null, count: number) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET harness_reason = ${reason}, harness_count = ${count}, updated_at = ${now} WHERE id = ${id}`,
+  );
+
+const decodeSandboxSkips = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxSkips));
+
+/** The tests the card's last passing merge check skipped in the sandbox (0039); null: none, or unreadable. */
+export const sandboxSkips = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly skips: string | null }>`SELECT sandbox_skips AS skips FROM cards WHERE id = ${id}`;
+    const raw = rows[0]?.skips ?? null;
+    return raw === null ? null : Option.getOrNull(decodeSandboxSkips(raw));
+  }).pipe(Effect.orDie);
+
+/** Stores (or, with null or no skip, clears) the card's sandbox skips. */
+export const setSandboxSkips = (id: string, skips: SandboxSkips | null) =>
+  write((sql, now) => {
+    const json = skips === null || skips.count === 0 ? null : JSON.stringify(skips);
+    return sql`UPDATE cards SET sandbox_skips = ${json}, updated_at = ${now} WHERE id = ${id}`;
+  });
+
+/**
+ * Finds the open card (not in Done) of the project with exactly this title: the one "Harness: …"
+ * card a repeated harness failure opens or updates.
+ */
+export const openByTitle = (projectId: string, title: string) =>
+  byProject(projectId).pipe(
+    Effect.map((rows) => Option.fromNullishOr(rows.find((r) => r.title === title && r.column !== "done"))),
+    Effect.orDie,
+  );
 
 /**
  * Sets the cards this card depends on (`dependsOn`; the caller has checked them with

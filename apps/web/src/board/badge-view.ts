@@ -24,6 +24,8 @@ export const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   "rounds-exhausted": "needs-you",
   "rule-file": "needs-you",
   "secret-found": "failed",
+  // The harness's failure, not the card's: the owner (or the harness card) acts.
+  "harness-error": "needs-you",
 };
 
 const TESTING = "Testing…";
@@ -43,6 +45,7 @@ export const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   "rounds-exhausted": "Rounds used up",
   "rule-file": "Rule files changed",
   "secret-found": "Secret found",
+  "harness-error": "Harness error",
 };
 
 export interface BadgeInput {
@@ -80,7 +83,8 @@ export const resumable = (column: string, badge: Badge | null): boolean =>
       badge === "failed" ||
       badge === "tests-failed" ||
       badge === "test-error" ||
-      badge === "secret-found")) ||
+      badge === "secret-found" ||
+      badge === "harness-error")) ||
   (column === "test" && (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error"));
 
 /** `HH:MM`, local time, 24 h; the raw value when it is not a date. */

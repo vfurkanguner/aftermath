@@ -6,6 +6,7 @@ import {
   type MergeQueuedBy,
   type MergeState,
   type SandboxPolicy,
+  type SandboxSkips,
 } from "@aftermath/contracts";
 import { Cause, Effect, Option, Schema, type Scope, Semaphore } from "effect";
 import type { SavedApproval } from "../db/card-runs.js";
@@ -28,6 +29,8 @@ import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
+import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
+import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
 import { productChangesSince } from "./test-paths.js";
 
 /*
@@ -300,6 +303,18 @@ export interface MergeDeps {
   readonly changed: (projectId: string) => Effect.Effect<void>;
   /** TEST seam: runs between the checks and the move (outside every lock). */
   readonly beforeMove?: (cardId: string) => Effect.Effect<void>;
+  /**
+   * A check failed because of the harness (or the network), not the card (`classifyCheckFailure`):
+   * no round is spent; the card's streak and attention are written (`harnessFailureWrite`). Called
+   * under `withProject` (it must not take it), only while the card is still in Done on the pinned
+   * head. Absent (tests): the card just waits with the raw reason.
+   */
+  readonly harnessFailure?: (cardId: string, failure: HarnessFailure) => Effect.Effect<HarnessOutcome>;
+  /**
+   * Every check passed: the tests they skipped (null: none), and the card's harness streak starts
+   * over. Called under `withProject`, only while the card is still in Done.
+   */
+  readonly checksPassed?: (cardId: string, skips: SandboxSkips | null) => Effect.Effect<void>;
 }
 
 export type MergeResult =
@@ -486,6 +501,33 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             yield* deps.changed(projectId);
             return sent === false ? ({ kind: "skipped", reason: "left Done" } as MergeResult) : sent;
           });
+        /**
+         * A check that failed because of the harness or the network: never sent back, no round
+         * spent. Below the limit the card waits (the sync cycle tries it again); at the limit it
+         * stops (`failed`) and the harness card is opened (`harnessFailure`).
+         */
+        const harnessCheck = (failure: HarnessFailure) =>
+          Effect.gen(function* () {
+            const reason = `${failure.where}: ${HARNESS_REASON_COPY[failure.reason]}`;
+            const record = deps.harnessFailure;
+            if (record === undefined) return yield* waiting(failure.detail);
+            const result = yield* deps.withProject(
+              projectId,
+              Effect.gen(function* () {
+                const now = yield* unchanged;
+                if (now === "left") return { kind: "skipped", reason: "left Done" } as MergeResult;
+                if (now === "moved") {
+                  yield* deps.setMerge(cardId, { state: "queued", reason: null });
+                  return { kind: "skipped", reason: "the card changed during the checks" } as MergeResult;
+                }
+                const out = yield* record(cardId, failure);
+                yield* deps.setMerge(cardId, { state: out.stopped ? "failed" : "waiting", reason });
+                return (out.stopped ? { kind: "failed", reason } : { kind: "waiting", reason }) as MergeResult;
+              }),
+            );
+            yield* deps.changed(projectId);
+            return result;
+          });
         if (resolved.length > 0) {
           // The dependencies: the harness's step, outside the sandbox, running no card code. Its
           // failure is the harness's: the card waits (retried on the sync cycle), never sent back,
@@ -528,17 +570,38 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
                 ? ({ kind: "failed", reason: installed.reason } as const)
                 : ({ kind: "skipped", reason: "left Done" } as const);
             }
-            return yield* waiting(installed.reason);
+            // The harness's own failure (a registry, the store): no round, retried once, then the
+            // card stops and the harness card is opened.
+            return yield* harnessCheck({ origin: "harness", where: DEPS_STEP_LABEL, reason: "deps-install", detail: installed.reason });
           }
         }
         const run = deps.runCheck ?? runCheck;
+        let skips: SandboxSkips | null = null;
         for (const check of resolved) {
           if (!(yield* mark("merging", check.label))) return { kind: "skipped", reason: "left Done" } as const;
           const cwd = check.dir === "" ? path : join(path, check.dir);
           const policy = yield* deps.sandbox(projectId, path);
           if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
           const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: checkCacheEnv(path) });
-          if (outcome.kind === "failed") return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
+          if (outcome.kind === "failed") {
+            const cls = classifyCheckFailure({ label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut });
+            if (cls.origin === "card") return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
+            return yield* harnessCheck({ origin: cls.origin, where: check.label, reason: cls.reason, detail: cls.detail });
+          }
+          skips = mergeSandboxSkips(skips, outcome.skips ?? null);
+        }
+        const passed = deps.checksPassed;
+        if (passed !== undefined) {
+          const still = yield* deps.withProject(
+            projectId,
+            Effect.gen(function* () {
+              const now = yield* deps.card(cardId);
+              if (now === null || now.column !== "done") return false;
+              yield* passed(cardId, skips);
+              return true;
+            }),
+          );
+          if (!still) return { kind: "skipped", reason: "left Done" } as const;
         }
       }
       if (deps.beforeMove !== undefined) yield* deps.beforeMove(cardId);

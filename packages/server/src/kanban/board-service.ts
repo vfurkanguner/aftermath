@@ -705,6 +705,7 @@ export const boardServiceLayer = (
         const worktree = Option.getOrUndefined(yield* Worktrees.byCard(cardId).pipe(withDb));
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
+        const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
         const result: CardDetail = {
           card: view,
           description: card.description,
@@ -748,6 +749,7 @@ export const boardServiceLayer = (
             }),
           }),
           autoRounds: card.autoRounds,
+          ...(sandboxSkips === null ? {} : { sandboxSkips }),
         };
         return result;
       });

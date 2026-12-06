@@ -402,11 +402,16 @@ export function useCardDrawer({
       badge === "tests-failed" ||
       badge === "test-error" ||
       badge === "rounds-exhausted" ||
-      badge === "secret-found");
+      badge === "secret-found" ||
+      badge === "harness-error");
   // Review: the review run is started again (the server's Resume on a Review card).
   const canRetryReview =
     live?.column === "review" &&
-    (badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted" || badge === "rule-file");
+    (badge === "review-error" ||
+      badge === "interrupted" ||
+      badge === "rounds-exhausted" ||
+      badge === "rule-file" ||
+      badge === "harness-error");
   const canRunTests =
     live?.column === "test" &&
     (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
