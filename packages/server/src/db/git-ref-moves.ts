@@ -3,11 +3,15 @@ import { SqlClient } from "effect/sql";
 
 /*
  * C2 §4: the ref-move log (`git_ref_moves`, 0035). Every ref the harness moves in a project's
- * checkout is written here before the move: the sync's fast-forward (`sync`) and its undo (`undo`).
- * A failed write is a defect, so the move does not happen.
+ * checkout is written here before the move: the sync's fast-forward (`sync`), its undo (`undo`)
+ * and the C3 merge queue's merge of a card (`merge:<cardId>`). A failed write is a defect, so the
+ * move does not happen.
  */
 
-export type GitRefMoveReason = "sync" | "undo";
+export type GitRefMoveReason = "sync" | "undo" | `merge:${string}`;
+
+/** A merge move's reason (C3 §2 step 6). */
+export const mergeReason = (cardId: string): `merge:${string}` => `merge:${cardId}`;
 
 export interface GitRefMove {
   readonly projectId: string;
@@ -18,11 +22,25 @@ export interface GitRefMove {
   readonly reason: GitRefMoveReason;
 }
 
-export interface GitRefMoveRow extends GitRefMove {
+/**
+ * A logged move as read back: a reason this build does not know (a newer build's) reads as
+ * `other`, which nothing treats as a sync (never offered for "Undo last sync").
+ */
+export interface GitRefMoveRow extends Omit<GitRefMove, "reason"> {
+  readonly reason: GitRefMoveReason | "other";
   readonly id: number;
   /** Epoch ms. */
   readonly at: number;
 }
+
+const MERGE_PREFIX = "merge:";
+
+const readReason = (raw: string): GitRefMoveRow["reason"] =>
+  raw === "sync" || raw === "undo"
+    ? raw
+    : raw.startsWith(MERGE_PREFIX) && raw.length > MERGE_PREFIX.length
+      ? (raw as `merge:${string}`)
+      : "other";
 
 /** Writes the move (before it happens); its row id. */
 export const record = (move: GitRefMove, at: number = Date.now()) =>
@@ -63,7 +81,35 @@ export const last = (projectId: string) =>
       ref: row.ref,
       oldSha: row.old_sha,
       newSha: row.new_sha,
-      reason: row.reason === "undo" ? "undo" : "sync",
+      reason: readReason(row.reason),
+      at: row.at,
+    } satisfies GitRefMoveRow;
+  }).pipe(Effect.orDie);
+
+/**
+ * C3 boot reconcile: the newest logged merge of the card in the project (`merge:<cardId>`), or
+ * null. Its `newSha` reachable from the target means the merge happened.
+ */
+export const lastMergeOf = (projectId: string, cardId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{
+      readonly id: number;
+      readonly ref: string;
+      readonly old_sha: string;
+      readonly new_sha: string;
+      readonly at: number;
+    }>`SELECT id, ref, old_sha, new_sha, at FROM git_ref_moves
+      WHERE project_id = ${projectId} AND reason = ${mergeReason(cardId)} ORDER BY id DESC LIMIT 1`;
+    const row = rows[0];
+    if (row === undefined) return null;
+    return {
+      id: row.id,
+      projectId,
+      ref: row.ref,
+      oldSha: row.old_sha,
+      newSha: row.new_sha,
+      reason: mergeReason(cardId),
       at: row.at,
     } satisfies GitRefMoveRow;
   }).pipe(Effect.orDie);

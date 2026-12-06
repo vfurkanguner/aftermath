@@ -89,3 +89,28 @@ test("last is the newest move; a discarded move is gone; rows go with their proj
     }),
   );
 });
+
+test("C3: a merge reads back as merge:<cardId>, a reason this build does not know as other; lastMergeOf finds the card's merge", async () => {
+  const dir = freshDir();
+  await boot(
+    dir,
+    Effect.gen(function* () {
+      const p = yield* Projects.insertOrGet({ name: "p", path: join(dir, "proj") });
+      yield* GitRefMoves.record({ projectId: p.id, ref: "refs/heads/main", oldSha: A, newSha: B, reason: "sync" }, 10);
+      const merge = yield* GitRefMoves.record(
+        { projectId: p.id, ref: "refs/heads/main", oldSha: B, newSha: A, reason: GitRefMoves.mergeReason("card-1") },
+        20,
+      );
+      expect(yield* GitRefMoves.last(p.id)).toMatchObject({ id: merge, reason: "merge:card-1" });
+      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-1")).toMatchObject({ id: merge, oldSha: B, newSha: A, reason: "merge:card-1" });
+      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-2")).toBeNull();
+      const sql = yield* SqlClient.SqlClient;
+      // A newer build's reasons (a revert, anything else) and a bare `merge:` are not syncs.
+      for (const reason of ["revert:card-1", "rebase", "merge:"]) {
+        yield* sql`INSERT INTO git_ref_moves (project_id, ref, old_sha, new_sha, reason, at)
+          VALUES (${p.id}, 'refs/heads/main', ${A}, ${B}, ${reason}, 30)`;
+        expect((yield* GitRefMoves.last(p.id))?.reason).toBe("other");
+      }
+    }),
+  );
+});

@@ -1,0 +1,148 @@
+import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX } from "@aftermath/contracts";
+import { Cause, type Context, Effect, Option, Scope, Stream } from "effect";
+import type { SqlClient } from "effect/sql";
+import type { ChatServiceShape } from "../chat/chat-service.js";
+import * as CardActivity from "../db/card-activity.js";
+import * as CardRuns from "../db/card-runs.js";
+import * as Cards from "../db/cards.js";
+import * as GitRefMoves from "../db/git-ref-moves.js";
+import * as Projects from "../db/projects.js";
+import * as Settings from "../db/settings.js";
+import * as Worktrees from "../db/worktrees.js";
+import { type ChangedFile, changedFiles } from "../git/worktree.js";
+import type { BoardServiceShape } from "./board-service.js";
+import { projectKey } from "./e2e-config.js";
+import { ALL_PROJECTS, type KanbanEngineShape } from "./engine.js";
+import {
+  makeMergeQueue,
+  type MergeCard,
+  type MergeQueue,
+  type MergeQueueDeps,
+  parseMergeChecks,
+  parseMergePaused,
+} from "./merge-queue.js";
+
+/*
+ * C3 at server boot: the merge queue's deps from the database, the board engine (its locks, the
+ * send-back, reachability and dispatch), the board service (the worktree removal) and the chat
+ * service (the check sandbox). Boot reconciles every project, then a pass of each; afterwards a
+ * board change runs a pass of that project's `queued` cards and the C2 sync cycle (`retry`) runs
+ * one that retries the `waiting` cards too.
+ */
+
+export const startMergeQueue = (
+  db: Context.Context<SqlClient.SqlClient>,
+  board: KanbanEngineShape,
+  boardService: BoardServiceShape,
+  chat: Pick<ChatServiceShape, "harnessSandbox">,
+  scope: Scope.Scope,
+): Effect.Effect<MergeQueue> =>
+  Effect.gen(function* () {
+    const withDb = Effect.provideContext(db);
+    const orElse =
+      <A>(fallback: A) =>
+      <E>(effect: Effect.Effect<A, E>): Effect.Effect<A> =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.succeed(fallback),
+          ),
+        );
+
+    const toMergeCard = (row: Cards.CardRow) =>
+      Effect.gen(function* () {
+        const w = yield* Worktrees.byCard(row.id);
+        const active = Option.isSome(w) && w.value.state === "active" ? w.value : null;
+        const card: MergeCard & { readonly mergeQueuedAt: number | null } = {
+          id: row.id,
+          projectId: row.projectId,
+          title: row.title,
+          column: row.column,
+          mergeState: row.mergeState,
+          queuedBy: row.mergeQueuedBy,
+          mergeQueuedAt: row.mergeQueuedAt,
+          worktree:
+            active === null
+              ? null
+              : { path: active.path, branch: active.branch, baseSha: active.baseSha, baseRef: active.baseRef },
+        };
+        return card;
+      });
+
+    const deps: MergeQueueDeps = {
+      withProject: board.withProject,
+      withGit: board.withGit,
+      root: (projectId) =>
+        Projects.get(projectId).pipe(
+          withDb,
+          Effect.map((p) => (Option.isSome(p) ? p.value.path : null)),
+          orElse<string | null>(null),
+        ),
+      card: (cardId) =>
+        Cards.get(cardId).pipe(
+          Effect.flatMap((row) => (Option.isSome(row) ? toMergeCard(row.value) : Effect.succeed(null))),
+          withDb,
+          orElse<MergeCard | null>(null),
+        ),
+      approval: (cardId) => CardRuns.approvalFor(cardId).pipe(withDb, orElse<CardRuns.SavedApproval | null>(null)),
+      changedFiles: (path, baseSha) => changedFiles(path, baseSha).pipe(orElse<ReadonlyArray<ChangedFile> | null>(null)),
+      setMerge: (cardId, m) => Cards.setMerge(cardId, m).pipe(withDb),
+      refuse: (cardId, reason) =>
+        Effect.gen(function* () {
+          yield* Cards.setMerge(cardId, { state: "failed", reason });
+          yield* Cards.setAttention(cardId, "failed", `Not merged: ${reason}.`);
+          yield* CardActivity.add(cardId, `Merge refused: ${reason}`);
+        }).pipe(withDb),
+      sendBack: board.mergeSendBack,
+      checks: (projectId) =>
+        Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),
+      sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),
+      moves: {
+        record: (move) => GitRefMoves.record(move).pipe(withDb),
+        discard: (id) => GitRefMoves.discard(id).pipe(withDb),
+        last: (projectId) => GitRefMoves.last(projectId).pipe(withDb),
+      },
+      merged: (cardId) =>
+        Effect.gen(function* () {
+          const card = yield* Cards.get(cardId).pipe(withDb, orElse<Option.Option<Cards.CardRow>>(Option.none()));
+          // §2 step 7: the card's worktree and branch go (the branch is merged, so `-d` takes it).
+          yield* boardService
+            .removeWorktree({ cardId, force: false, deleteBranch: true })
+            .pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.logWarning("merge queue: worktree not removed"))));
+          if (Option.isSome(card)) {
+            yield* CardActivity.add(cardId, "Merged").pipe(withDb, Effect.asVoid, orElse<void>(undefined));
+            yield* board.reachabilityChanged(card.value.projectId);
+            yield* board.changed(card.value.projectId);
+          }
+        }),
+      changed: (projectId) => board.changed(projectId),
+      projects: Projects.list().pipe(
+        withDb,
+        Effect.map((rows) => rows.map((p) => p.id)),
+        orElse<ReadonlyArray<string>>([]),
+      ),
+      cards: (projectId) =>
+        Effect.gen(function* () {
+          const rows = yield* Cards.listByProject(projectId);
+          const out: Array<MergeCard & { readonly mergeQueuedAt: number | null }> = [];
+          for (const row of rows) if (row.column === "done") out.push(yield* toMergeCard(row));
+          return out;
+        }).pipe(withDb, orElse<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>([])),
+      lastMerge: (projectId, cardId) => GitRefMoves.lastMergeOf(projectId, cardId).pipe(withDb),
+      paused: (projectId) =>
+        Settings.get(projectKey(MERGE_PAUSED_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergePaused), orElse(true)),
+    };
+    const queue = makeMergeQueue(deps, scope);
+
+    // Board changes: a pass of that project's queued cards (every project on `ALL_PROJECTS`).
+    const subscription = yield* board.subscribe.pipe(Scope.provide(scope));
+    yield* Stream.fromSubscription(subscription).pipe(
+      Stream.runForEach((projectId) =>
+        projectId === ALL_PROJECTS
+          ? deps.projects.pipe(Effect.flatMap((ids) => Effect.forEach(ids, (id) => queue.kick(id, false), { discard: true })))
+          : queue.kick(projectId, false),
+      ),
+      Effect.forkIn(scope),
+    );
+    yield* queue.start.pipe(Effect.forkIn(scope));
+    return queue;
+  });

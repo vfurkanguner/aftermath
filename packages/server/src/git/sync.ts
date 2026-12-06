@@ -179,6 +179,27 @@ export const fastForward = <E>(
     return { kind: "moved", oldSha: expected.headSha, newSha: expected.upstreamSha } as const;
   });
 
+export type MergeMoveOutcome = "moved" | "busy" | "refused";
+
+/**
+ * C3 §2 step 6: the merge queue's move, through the same runner as the sync (logged first, the
+ * owner's reflog and filters kept, discarded when git refused). MUST run under `withGit`, after
+ * the caller re-read HEAD on `ref` at `oldSha`. Only `git merge --ff-only <newSha>`: git itself
+ * refuses when the owner's local edits overlap the incoming change (`refused`, nothing moved);
+ * edits that do not overlap are kept.
+ */
+export const mergeFastForward = <E>(
+  realRoot: string,
+  moves: RefMoveLog<E>,
+  move: RefMove,
+): Effect.Effect<MergeMoveOutcome, E> =>
+  !FULL_SHA.test(move.newSha)
+    ? Effect.succeed("refused" as const)
+    : moveRef(realRoot, moves, {
+        move,
+        args: ["merge", "--ff-only", "--no-autostash", "--no-edit", "-q", move.newSha],
+      }).pipe(Effect.map((moved) => (moved === "failed" ? ("refused" as const) : moved)));
+
 /**
  * Records the move, runs git (local mode, the owner's reflog and filters kept), checks the ref
  * landed on `newSha`. A refusal or lock contention drops the record (nothing moved). The record,
@@ -260,7 +281,9 @@ const branchOf = (ref: string) => ref.replace(/^refs\/heads\//, "");
 export const undoLastMove = <E>(projectId: string, root: string, moves: RefMoveLog<E>): Effect.Effect<UndoOutcome, E> =>
   Effect.gen(function* () {
     const last = yield* moves.last(projectId);
-    if (last === null || last.reason === "undo") return refused("nothing to undo");
+    // Only a sync is undone here: an undo, a merge (C3, `merge:<cardId>`: reverted by its own
+    // action) or a reason this build does not know is never offered as "Undo last sync".
+    if (last === null || last.reason !== "sync") return refused("nothing to undo");
     if (!FULL_SHA.test(last.oldSha) || !FULL_SHA.test(last.newSha)) return refused("nothing to undo");
     const context = yield* projectReadContext(root).pipe(Effect.option);
     if (Option.isNone(context)) return refused("not a git checkout");
@@ -317,6 +340,11 @@ export interface GitSyncDeps {
    * its status line may have changed. Not for a sync turned away because another was running.
    */
   readonly onChange?: (projectId: string) => Effect.Effect<void>;
+  /**
+   * After each project's sync in a cycle (the interval or focus pass): C3's merge queue retries
+   * its waiting cards here (local changes in the checkout, the checkout on another branch).
+   */
+  readonly afterSync?: (projectId: string) => Effect.Effect<void>;
   /** TEST ONLY: fetch a `file://` remote. */
   readonly testAllowFileProtocol?: boolean;
   /** E2E only: the loop's interval (default `SYNC_INTERVAL_MS`). */
@@ -437,6 +465,7 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
       for (const p of projects) {
         if (trigger !== "interval" && throttled(p.id)) continue;
         yield* syncProject(p.id, trigger);
+        if (deps.afterSync !== undefined) yield* deps.afterSync(p.id);
       }
     }).pipe(
       Effect.catchCause((cause) =>

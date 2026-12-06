@@ -1,8 +1,22 @@
-import type { MergeQueuedBy } from "@aftermath/contracts";
-import { Option, Schema } from "effect";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { MergeQueuedBy, MergeState, SandboxPolicy } from "@aftermath/contracts";
+import { Cause, Effect, Option, Schema, type Scope } from "effect";
 import type { SavedApproval } from "../db/card-runs.js";
 import { MERGE_QUEUE_STATES } from "../db/cards.js";
-import type { ChangedFile } from "../git/worktree.js";
+import { type GitRefMoveRow, mergeReason } from "../db/git-ref-moves.js";
+import {
+  cardTreeFacts,
+  commitMerge,
+  isAncestor,
+  mergedPaths,
+  mergeTargetIntoCard,
+  mergeTree,
+  prepareMergeWorktree,
+} from "../git/merge.js";
+import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
+import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
+import { type CheckOutcome, runCheck } from "./merge-checks.js";
 import { productChangesSince } from "./test-paths.js";
 
 /*
@@ -125,4 +139,461 @@ export const parseMergeChecks = (raw: Option.Option<string>): ReadonlyArray<stri
   if (Option.isNone(decoded)) return DEFAULT_MERGE_CHECKS;
   const checks = decoded.value.map((c) => c.trim());
   return checks.some((c) => c === "") ? DEFAULT_MERGE_CHECKS : checks;
+};
+
+// ---------------------------------------------------------------------------------------------
+// §2 `mergeOne`.
+// ---------------------------------------------------------------------------------------------
+
+/** One check as run: what the badge shows, where it runs, the command line. */
+export interface ResolvedCheck {
+  readonly label: string;
+  /** Relative to the merge worktree ("" for its root). */
+  readonly dir: string;
+  readonly command: string;
+}
+
+const UNIT_TEST_COMMAND = "npx vp test --run --passWithNoTests";
+const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
+
+/**
+ * The checks to run, in order: each configured command at the root; `AFFECTED_UNIT_TESTS`
+ * becomes the unit tests of every package (`packages/*`, `apps/*` with a `package.json` in the
+ * merged tree) a path of the merge touches, by name.
+ */
+export const resolveChecks = (
+  checks: ReadonlyArray<string>,
+  paths: ReadonlyArray<string>,
+  hasPackage: (dir: string) => boolean,
+): ReadonlyArray<ResolvedCheck> =>
+  checks.flatMap((command): ReadonlyArray<ResolvedCheck> => {
+    if (command !== AFFECTED_UNIT_TESTS) return [{ label: command, dir: "", command }];
+    const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))].filter(hasPackage).sort();
+    return dirs.map((dir) => ({ label: `unit tests: ${dir}`, dir, command: UNIT_TEST_COMMAND }));
+  });
+
+/** §2 step 6: the target moved during the checks this many times → `failed`. */
+export const MAX_TARGET_TRIES = 3;
+export const TARGET_MOVING_REASON = "target kept moving";
+export const LOCAL_CHANGES_REASON = "local changes in the checkout";
+export const GIT_BUSY_REASON = "git is busy in the checkout";
+export const SANDBOX_UNAVAILABLE_REASON = "the check sandbox is unavailable";
+
+/** §2a: the conflict note (spec copy). */
+export const conflictNote = (target: string, files: ReadonlyArray<string>): string =>
+  `Conflict with ${target} in: ${files.length === 0 ? "(no file listed)" : files.join(", ")}. Resolve the markers and commit the merge.`;
+
+/** §2 step 5: the check failure note: the command and the output's last lines. */
+export const checkFailedNote = (label: string, outcome: Extract<CheckOutcome, { kind: "failed" }>): string =>
+  `Merge check failed: ${label}${outcome.timedOut ? " (timed out)" : outcome.exitCode === null ? "" : ` (exit ${outcome.exitCode})`}` +
+  (outcome.tail === "" ? "" : `\n\n${outcome.tail}`);
+
+/** The merge commit's message. */
+export const mergeMessage = (branch: string, title: string): string => `Merge ${branch}: ${title}`;
+
+/** What `mergeOne` reads of a card. */
+export interface MergeCard {
+  readonly id: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly column: string;
+  readonly mergeState: MergeState | null;
+  readonly queuedBy: MergeQueuedBy | null;
+  /** The card's worktree (active), or null. */
+  readonly worktree: {
+    readonly path: string;
+    readonly branch: string;
+    readonly baseSha: string;
+    readonly baseRef: string | null;
+  } | null;
+}
+
+/** How the card goes back to work (§2 step 5, §2a). */
+export type SendBack =
+  | { readonly kind: "conflict"; readonly note: string; readonly baseSha: string }
+  | { readonly kind: "check-failed"; readonly note: string; readonly check: string };
+
+export interface MergeDeps {
+  /** The engine's project (card) lock. Never taken while holding `withGit`. */
+  readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** The engine's git lock (the one a worktree create and the sync's fast-forward take). */
+  readonly withGit: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** The project's checkout, or null when it is gone. */
+  readonly root: (projectId: string) => Effect.Effect<string | null>;
+  readonly card: (cardId: string) => Effect.Effect<MergeCard | null>;
+  /** The card's current review approval (`CardRuns.approvalFor`). */
+  readonly approval: (cardId: string) => Effect.Effect<Pick<SavedApproval, "files"> | null>;
+  /** The card's changes since its base (`changedFiles`); null when unreadable. */
+  readonly changedFiles: (worktreePath: string, baseSha: string) => Effect.Effect<ReadonlyArray<ChangedFile> | null>;
+  readonly setMerge: (
+    cardId: string,
+    m: { readonly state: MergeState; readonly reason: string | null; readonly mergedSha?: string },
+  ) => Effect.Effect<void>;
+  /** §2 step 1: a refusal: `failed` with the reason and an attention on the card. Under `withProject`. */
+  readonly refuse: (cardId: string, reason: string) => Effect.Effect<void>;
+  /**
+   * §2 step 5, §2a: the card back to In progress with the note (and, for a conflict, its worktree's
+   * `base_sha` moved to the target), the round counted. Called under `withProject` (it must not
+   * take it), only while the card is still in Done.
+   */
+  readonly sendBack: (cardId: string, back: SendBack) => Effect.Effect<void>;
+  /** `merge.checks.<projectId>`. */
+  readonly checks: (projectId: string) => Effect.Effect<ReadonlyArray<string>>;
+  /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
+  readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
+  /** TEST seam: defaults to `runCheck`. */
+  readonly runCheck?: (spec: { readonly cwd: string; readonly command: string; readonly sandbox: SandboxPolicy | null }) => Effect.Effect<CheckOutcome>;
+  /** The ref-move log (C2 §4): every move written before it happens. */
+  readonly moves: RefMoveLog;
+  /** §2 step 7, after the locks: the worktree and branch removed, reachability refreshed, dispatch. */
+  readonly merged: (cardId: string) => Effect.Effect<void>;
+  /** The board changed (badges). */
+  readonly changed: (projectId: string) => Effect.Effect<void>;
+  /** TEST seam: runs between the checks and the move (outside every lock). */
+  readonly beforeMove?: (cardId: string) => Effect.Effect<void>;
+}
+
+export type MergeResult =
+  | { readonly kind: "merged"; readonly sha: string }
+  | { readonly kind: "waiting"; readonly reason: string }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "failed"; readonly reason: string }
+  | { readonly kind: "conflict"; readonly files: ReadonlyArray<string> }
+  | { readonly kind: "check-failed"; readonly check: string }
+  /** The card left Done, or is no longer queued, or moved on (a commit): nothing done. */
+  | { readonly kind: "skipped"; readonly reason: string };
+
+const inQueueState = (s: MergeState | null) => s !== null && inQueue.has(s);
+
+/**
+ * C3 §2: merges one card. Pins the card's head `H` (under `withProject`), merges `H` (never the
+ * branch name) with the target `M` in core, verifies the exact merge commit `S` with the checks in
+ * the merge worktree, then (under `withProject` → `withGit`, everything re-checked) moves the
+ * checkout's branch only by `git merge --ff-only S`, logged first as `merge:<cardId>`.
+ */
+export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResult> =>
+  Effect.gen(function* () {
+    const first = yield* deps.card(cardId);
+    if (first === null) return { kind: "skipped", reason: "card gone" } as const;
+    const projectId = first.projectId;
+    const root = yield* deps.root(projectId);
+    const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
+    /** A state written only while the card is still in Done and in the queue (a move out cleared it). */
+    const mark = (state: MergeState, reason: string | null) =>
+      deps.withProject(
+        projectId,
+        Effect.gen(function* () {
+          const now = yield* deps.card(cardId);
+          if (now === null || now.column !== "done" || !inQueueState(now.mergeState)) return false;
+          yield* deps.setMerge(cardId, { state, reason });
+          return true;
+        }),
+      ).pipe(Effect.tap(() => deps.changed(projectId)));
+    if (git === null) {
+      const reason = "the project is not a git checkout";
+      yield* mark("waiting", reason);
+      return { kind: "waiting", reason } as const;
+    }
+
+    // 1. Pin and check, under the project lock.
+    type Pinned =
+      | { readonly kind: "ok"; readonly card: MergeCard; readonly worktree: NonNullable<MergeCard["worktree"]>; readonly head: string }
+      | { readonly kind: "skip"; readonly reason: string }
+      | { readonly kind: "refuse"; readonly reason: string };
+    const pinned: Pinned = yield* deps.withProject(
+      projectId,
+      Effect.gen(function* () {
+        const card = yield* deps.card(cardId);
+        if (card === null || card.column !== "done") return { kind: "skip", reason: "not in Done" } as Pinned;
+        if (!inQueueState(card.mergeState)) return { kind: "skip", reason: "not queued" } as Pinned;
+        const refuse = (reason: string) => deps.refuse(cardId, reason).pipe(Effect.as({ kind: "refuse", reason } as Pinned));
+        const w = card.worktree;
+        if (w === null) return yield* refuse("the card has no worktree");
+        const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, w.baseSha).pipe(Effect.option));
+        if (facts === null) return yield* refuse("the card's worktree could not be read");
+        const queuedBy = card.queuedBy ?? "pipeline";
+        const covers =
+          queuedBy === "owner"
+            ? true
+            : approvalCovers({ approval: yield* deps.approval(cardId), files: yield* deps.changedFiles(w.path, w.baseSha) });
+        const verdict = mergePreconditions({ approvalCovers: covers, dirty: facts.dirty, ahead: facts.ahead, queuedBy });
+        if (verdict.kind === "refuse") return yield* refuse(verdict.reason);
+        yield* deps.setMerge(cardId, { state: "merging", reason: null });
+        return { kind: "ok", card, worktree: w, head: facts.head } as Pinned;
+      }),
+    );
+    yield* deps.changed(projectId);
+    if (pinned.kind === "skip") return { kind: "skipped", reason: pinned.reason } as const;
+    if (pinned.kind === "refuse") return { kind: "refused", reason: pinned.reason } as const;
+    const { card, worktree, head } = pinned;
+    const waiting = (reason: string) => mark("waiting", reason).pipe(Effect.as({ kind: "waiting", reason } as MergeResult));
+    const gitFailed = (step: string) => waiting(`git failed (${step})`);
+    /** The card is still in Done, merging, on `head`. Read under `withProject`. */
+    const unchanged = Effect.gen(function* () {
+      const now = yield* deps.card(cardId);
+      if (now === null || now.column !== "done" || now.mergeState !== "merging") return "left" as const;
+      const facts = Option.getOrNull(yield* cardTreeFacts(git, worktree.path, worktree.baseSha).pipe(Effect.option));
+      return facts !== null && facts.head === head && !facts.dirty ? ("same" as const) : ("moved" as const);
+    });
+
+    for (let attempt = 0; attempt < MAX_TARGET_TRIES; attempt += 1) {
+      // 2. Target: the branch the checkout is on, and the card's base branch.
+      const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+      if (heads === null) return yield* gitFailed("HEAD");
+      const target = targetCheck({
+        headBranch: heads.ref === "" ? null : heads.ref,
+        detached: heads.ref === "",
+        baseRef: worktree.baseRef,
+      });
+      if (target.kind === "wait") return yield* waiting(target.reason);
+      const targetSha = heads.head;
+      const targetRef = `refs/heads/${target.target}`;
+
+      // 3. The merge, in core.
+      const tree = Option.getOrNull(yield* mergeTree(git, targetSha, head).pipe(Effect.option));
+      if (tree === null) return yield* gitFailed("merge-tree");
+      if (tree.kind === "conflict") {
+        // §2a: back to work with the markers, under the project lock (still in Done, on `head`).
+        const sent = yield* deps.withProject(
+          projectId,
+          Effect.gen(function* () {
+            const now = yield* unchanged;
+            // A commit after the pin: queued again, so the next pass re-pins it.
+            if (now === "moved") yield* deps.setMerge(cardId, { state: "queued", reason: null });
+            if (now !== "same") return null;
+            const files = Option.getOrNull(yield* mergeTargetIntoCard(git, worktree.path, targetSha).pipe(Effect.option));
+            if (files === null) return null;
+            yield* deps.sendBack(cardId, { kind: "conflict", note: conflictNote(target.target, files), baseSha: targetSha });
+            return files;
+          }),
+        );
+        yield* deps.changed(projectId);
+        if (sent === null) return { kind: "skipped", reason: "the card changed, or git refused the merge into it" } as const;
+        return { kind: "conflict", files: sent } as const;
+      }
+
+      // 4. Verify the exact tree: `S` checked out in the merge worktree, the checks sandboxed.
+      const merged = Option.getOrNull(
+        yield* commitMerge(git, {
+          tree: tree.tree,
+          target: targetSha,
+          head,
+          message: mergeMessage(worktree.branch, card.title),
+        }).pipe(Effect.option),
+      );
+      if (merged === null) return yield* gitFailed("commit-tree");
+      const commands = yield* deps.checks(projectId);
+      if (commands.length > 0) {
+        const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
+        if (path === null) return yield* gitFailed("merge worktree");
+        const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
+        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
+        const run = deps.runCheck ?? runCheck;
+        for (const check of resolved) {
+          if (!(yield* mark("merging", check.label))) return { kind: "skipped", reason: "left Done" } as const;
+          const cwd = check.dir === "" ? path : join(path, check.dir);
+          const policy = yield* deps.sandbox(projectId, path);
+          if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
+          const outcome = yield* run({ cwd, command: check.command, sandbox: policy });
+          if (outcome.kind === "failed") {
+            // 5. Back to work with the command and the output's tail; the round is counted.
+            const sent = yield* deps.withProject(
+              projectId,
+              Effect.gen(function* () {
+                if ((yield* unchanged) === "left") return false;
+                yield* deps.sendBack(cardId, { kind: "check-failed", note: checkFailedNote(check.label, outcome), check: check.label });
+                return true;
+              }),
+            );
+            yield* deps.changed(projectId);
+            return sent ? ({ kind: "check-failed", check: check.label } as const) : ({ kind: "skipped", reason: "left Done" } as const);
+          }
+        }
+      }
+      if (deps.beforeMove !== undefined) yield* deps.beforeMove(cardId);
+
+      // 6. The move: project lock, then git lock; everything re-checked right before it.
+      type Moved =
+        | { readonly kind: "merged" }
+        | { readonly kind: "retry" }
+        | { readonly kind: "skip"; readonly reason: string }
+        | { readonly kind: "wait"; readonly reason: string };
+      const moved: Moved = yield* deps.withProject(
+        projectId,
+        deps.withGit(
+          projectId,
+          Effect.gen(function* () {
+            const now = yield* unchanged;
+            if (now === "left") return { kind: "skip", reason: "left Done" } as Moved;
+            if (now === "moved") {
+              // A commit after the pin: queued again, so the next pass re-pins (and re-checks the approval).
+              yield* deps.setMerge(cardId, { state: "queued", reason: null });
+              return { kind: "skip", reason: "the card changed during the merge" } as Moved;
+            }
+            const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+            if (heads === null) return { kind: "wait", reason: "git failed (HEAD)" } as Moved;
+            if (heads.ref !== targetRef) {
+              const again = targetCheck({ headBranch: heads.ref === "" ? null : heads.ref, detached: heads.ref === "", baseRef: worktree.baseRef });
+              return { kind: "wait", reason: again.kind === "wait" ? again.reason : `the checkout is not on ${target.target}` } as Moved;
+            }
+            if (heads.head !== targetSha) return { kind: "retry" } as Moved;
+            const outcome = yield* mergeFastForward(git.realRoot, deps.moves, {
+              projectId,
+              ref: targetRef,
+              oldSha: targetSha,
+              newSha: merged,
+              reason: mergeReason(cardId),
+            });
+            if (outcome === "busy") return { kind: "wait", reason: GIT_BUSY_REASON } as Moved;
+            if (outcome === "refused") return { kind: "wait", reason: LOCAL_CHANGES_REASON } as Moved;
+            yield* deps.setMerge(cardId, { state: "merged", reason: null, mergedSha: merged });
+            return { kind: "merged" } as Moved;
+          }),
+        ),
+      );
+      yield* deps.changed(projectId);
+      if (moved.kind === "retry") continue;
+      if (moved.kind === "skip") return { kind: "skipped", reason: moved.reason } as const;
+      if (moved.kind === "wait") return yield* waiting(moved.reason);
+      // 7. After: the worktree and branch go, dependents start.
+      yield* deps.merged(cardId);
+      return { kind: "merged", sha: merged } as const;
+    }
+    yield* mark("failed", TARGET_MOVING_REASON);
+    return { kind: "failed", reason: TARGET_MOVING_REASON } as const;
+  });
+
+// ---------------------------------------------------------------------------------------------
+// Boot reconcile.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Safety details: a restart mid-merge. A `merging` card whose logged merge move (`merge:<cardId>`)
+ * landed (its `new_sha` an ancestor of the ref now, `merge-base --is-ancestor`) is `merged` (no
+ * second merge); any other goes back to `queued`. A `merged` card whose worktree is still there
+ * gets its cleanup again.
+ */
+export const reconcileAtBoot = (
+  deps: Pick<MergeDeps, "root" | "setMerge" | "merged" | "withProject"> & {
+    readonly cards: (projectId: string) => Effect.Effect<ReadonlyArray<MergeCard>>;
+    readonly lastMerge: (projectId: string, cardId: string) => Effect.Effect<GitRefMoveRow | null>;
+  },
+  projectId: string,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const root = yield* deps.root(projectId);
+    const git: HarnessGit | null = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
+    const cleanups: string[] = [];
+    yield* deps.withProject(
+      projectId,
+      Effect.gen(function* () {
+        for (const card of yield* deps.cards(projectId)) {
+          if (card.column !== "done") continue;
+          if (card.mergeState === "merged" && card.worktree !== null) {
+            cleanups.push(card.id);
+            continue;
+          }
+          if (card.mergeState !== "merging") continue;
+          const move = yield* deps.lastMerge(projectId, card.id);
+          let landed = false;
+          if (git !== null && move !== null) {
+            const now = yield* git
+              .run(git.realRoot, ["rev-parse", "--verify", "-q", `${move.ref}^{commit}`], { readOnly: true })
+              .pipe(Effect.map((s) => s.trim()), Effect.orElseSucceed(() => ""));
+            landed = yield* isAncestor(git, move.newSha, now).pipe(Effect.orElseSucceed(() => false));
+          }
+          if (landed && move !== null) {
+            yield* deps.setMerge(card.id, { state: "merged", reason: null, mergedSha: move.newSha });
+            cleanups.push(card.id);
+          } else {
+            yield* deps.setMerge(card.id, { state: "queued", reason: null });
+          }
+        }
+      }),
+    );
+    for (const id of cleanups) yield* deps.merged(id);
+  });
+
+// ---------------------------------------------------------------------------------------------
+// The worker.
+// ---------------------------------------------------------------------------------------------
+
+export interface MergeQueueDeps extends MergeDeps {
+  readonly projects: Effect.Effect<ReadonlyArray<string>>;
+  readonly cards: (projectId: string) => Effect.Effect<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>;
+  readonly lastMerge: (projectId: string, cardId: string) => Effect.Effect<GitRefMoveRow | null>;
+  /** `merge.paused.<projectId>`. */
+  readonly paused: (projectId: string) => Effect.Effect<boolean>;
+}
+
+export interface MergeQueue {
+  /**
+   * One pass of the project's queue, in order, one card at a time: the `queued` cards, and with
+   * `retryWaiting` the `waiting` ones too (the C2 sync cycle). A pass asked for while one runs
+   * runs right after it. Never fails.
+   */
+  readonly kick: (projectId: string, retryWaiting: boolean) => Effect.Effect<void>;
+  /** Boot: reconcile every project, then a full pass of each. */
+  readonly start: Effect.Effect<void>;
+}
+
+const log = (line: string) => Effect.logInfo(line);
+
+export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQueue => {
+  /** Per project: a pass is running; and what the next pass must cover. */
+  const running = new Set<string>();
+  const pending = new Map<string, boolean>();
+
+  const pass = (projectId: string, retryWaiting: boolean): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (yield* deps.paused(projectId)) return;
+      const tried = new Set<string>();
+      for (;;) {
+        const queue = queueOrder(yield* deps.cards(projectId));
+        const next = queue.find(
+          (c) => !tried.has(c.id) && (c.mergeState === "queued" || (retryWaiting && c.mergeState === "waiting")),
+        );
+        if (next === undefined) return;
+        tried.add(next.id);
+        const result = yield* mergeOne(deps, next.id);
+        yield* log(`merge queue: ${result.kind}`);
+        if (yield* deps.paused(projectId)) return;
+      }
+    });
+
+  const drain = (projectId: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      for (;;) {
+        const retry = pending.get(projectId);
+        if (retry === undefined) return;
+        pending.delete(projectId);
+        yield* pass(projectId, retry).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("merge queue pass failed"),
+          ),
+        );
+      }
+    }).pipe(Effect.ensuring(Effect.sync(() => running.delete(projectId))));
+
+  const kick: MergeQueue["kick"] = (projectId, retryWaiting) =>
+    Effect.suspend(() => {
+      pending.set(projectId, (pending.get(projectId) ?? false) || retryWaiting);
+      if (running.has(projectId)) return Effect.void;
+      running.add(projectId);
+      return drain(projectId).pipe(Effect.forkIn(scope), Effect.asVoid);
+    });
+
+  return {
+    kick,
+    start: Effect.gen(function* () {
+      for (const projectId of yield* deps.projects) {
+        yield* reconcileAtBoot(deps, projectId).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("merge queue reconcile failed"),
+          ),
+        );
+        yield* kick(projectId, true);
+      }
+    }),
+  };
 };

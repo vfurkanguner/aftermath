@@ -144,6 +144,12 @@ export interface ServerConfig {
    */
   readonly testPipelineDefault: boolean | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_MERGE_QUEUE=off`): the C3 merge queue's worker does not start, so
+   * board specs written before it keep cards in Done (queued, never merged). Anything else starts
+   * it. Always `undefined` when packaged.
+   */
+  readonly testMergeQueue: boolean | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_NEW_CHAT_SANDBOX=on`): new owner chats start sandboxed while the
    * owner has not chosen in Settings › Sandbox, so specs written before the setting keep their
    * behaviour. Anything else leaves the shipped default (off). Always `undefined` when packaged.
@@ -265,6 +271,7 @@ export const readConfig = (
       testGitSyncIntervalMs: undefined,
       testGitSyncGapMs: undefined,
       testPipelineDefault: undefined,
+      testMergeQueue: undefined,
       testNewChatSandbox: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
@@ -312,6 +319,7 @@ export const readConfig = (
     testGitSyncIntervalMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS),
     testGitSyncGapMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_GAP_MS),
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
+    testMergeQueue: env.AFTERMATH_TEST_MERGE_QUEUE === "off" ? false : undefined,
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),

@@ -1,0 +1,526 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { MergeState } from "@aftermath/contracts";
+import { Effect } from "effect";
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import type { SavedApproval } from "../db/card-runs.js";
+import type { GitRefMoveRow } from "../db/git-ref-moves.js";
+import type { RefMove, RefMoveLog } from "../git/sync.js";
+import { changedFiles } from "../git/worktree.js";
+import type { CheckOutcome } from "./merge-checks.js";
+import {
+  AFFECTED_UNIT_TESTS,
+  conflictNote,
+  LOCAL_CHANGES_REASON,
+  type MergeCard,
+  type MergeDeps,
+  makeMergeQueue,
+  mergeOne,
+  NOT_APPROVED_REASON,
+  reconcileAtBoot,
+  resolveChecks,
+  type SendBack,
+} from "./merge-queue.js";
+
+/** C3 §2, §2a, Safety details: `mergeOne` on temp repositories (the spec's Testing section, revert aside). */
+
+let dir = "";
+let n = 0;
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+    .toString()
+    .trim();
+
+const commitFile = (cwd: string, name: string, content: string) => {
+  mkdirSync(join(cwd, name, ".."), { recursive: true });
+  writeFileSync(join(cwd, name), content);
+  git(cwd, "add", name);
+  git(cwd, "commit", "-q", "-m", `edit ${name}`);
+  return git(cwd, "rev-parse", "HEAD");
+};
+
+beforeAll(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "aftermath-merge-")));
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+interface Fixture {
+  readonly root: string;
+  readonly cardPath: string;
+  readonly base: string;
+  readonly card: { -readonly [K in keyof MergeCard]: MergeCard[K] } & { mergedSha: string | null };
+  approval: Pick<SavedApproval, "files"> | null;
+  readonly moves: Array<RefMove & { id: number }>;
+  readonly sentBack: SendBack[];
+  readonly mergedCalls: string[];
+  readonly checkRuns: string[];
+  readonly states: Array<{ state: MergeState; reason: string | null }>;
+}
+
+/** A project on `main` (one commit) and a card worktree on `aftermath/c<n>` with one commit, in Done and queued. */
+const fixture = (cardFiles: Record<string, string> = { "src/feature.ts": "feature\n" }): Fixture => {
+  n += 1;
+  const root = join(dir, `p${n}`);
+  mkdirSync(root);
+  git(root, "init", "-q", "-b", "main");
+  commitFile(root, "shared.txt", "one\ntwo\nthree\n");
+  appendFileSync(join(root, ".git", "info", "exclude"), "/.aftermath/\n");
+  const base = git(root, "rev-parse", "HEAD");
+  const slug = `c${n}`;
+  const cardPath = join(root, ".aftermath", "worktrees", slug);
+  mkdirSync(join(root, ".aftermath", "worktrees"), { recursive: true });
+  git(root, "worktree", "add", "-q", "-b", `aftermath/${slug}`, cardPath, "main");
+  for (const [name, content] of Object.entries(cardFiles)) commitFile(cardPath, name, content);
+  return {
+    root,
+    cardPath,
+    base,
+    card: {
+      id: `card-${n}`,
+      projectId: `proj-${n}`,
+      title: `Card ${n}`,
+      column: "done",
+      mergeState: "queued",
+      queuedBy: "pipeline",
+      worktree: { path: cardPath, branch: `aftermath/${slug}`, baseSha: base, baseRef: "refs/heads/main" },
+      mergedSha: null,
+    },
+    approval: null,
+    moves: [],
+    sentBack: [],
+    mergedCalls: [],
+    checkRuns: [],
+    states: [],
+  };
+};
+
+/** Approves the card's current changes (as the review would). */
+const approve = async (f: Fixture) => {
+  const files = await Effect.runPromise(changedFiles(f.cardPath, f.base));
+  f.approval = { files };
+};
+
+const depsOf = (
+  f: Fixture,
+  over: Omit<Partial<MergeDeps>, "checks"> & { checks?: ReadonlyArray<string>; check?: (command: string, cwd: string) => CheckOutcome } = {},
+): MergeDeps => {
+  let nextId = 1;
+  const moves: RefMoveLog = {
+    record: (move) =>
+      Effect.sync(() => {
+        const id = nextId++;
+        f.moves.push({ ...move, id });
+        return id;
+      }),
+    discard: (id) =>
+      Effect.sync(() => {
+        const i = f.moves.findIndex((m) => m.id === id);
+        if (i !== -1) f.moves.splice(i, 1);
+      }),
+    last: () => Effect.succeed(null),
+  };
+  const { checks, check, ...rest } = over;
+  return {
+    withProject: (_p, e) => e,
+    withGit: (_p, e) => e,
+    root: () => Effect.succeed(f.root),
+    card: () => Effect.sync(() => ({ ...f.card })),
+    approval: () => Effect.sync(() => f.approval),
+    changedFiles: (path, baseSha) => changedFiles(path, baseSha).pipe(Effect.orElseSucceed(() => null)),
+    setMerge: (_id, m) =>
+      Effect.sync(() => {
+        f.card.mergeState = m.state;
+        if (m.mergedSha !== undefined) f.card.mergedSha = m.mergedSha;
+        f.states.push({ state: m.state, reason: m.reason });
+      }),
+    refuse: (_id, reason) =>
+      Effect.sync(() => {
+        f.card.mergeState = "failed";
+        f.states.push({ state: "failed", reason });
+      }),
+    sendBack: (_id, back) =>
+      Effect.sync(() => {
+        f.sentBack.push(back);
+        f.card.column = "in_progress";
+        f.card.mergeState = back.kind === "conflict" ? "conflict" : "failed";
+        if (back.kind === "conflict" && f.card.worktree !== null) f.card.worktree = { ...f.card.worktree, baseSha: back.baseSha };
+      }),
+    checks: () => Effect.succeed(checks ?? ["true"]),
+    sandbox: () => Effect.succeed(null),
+    runCheck: ({ command, cwd }) =>
+      Effect.sync(() => {
+        f.checkRuns.push(command);
+        return check === undefined ? ({ kind: "passed" } as const) : check(command, cwd);
+      }),
+    moves,
+    merged: (id) => Effect.sync(() => void f.mergedCalls.push(id)),
+    changed: () => Effect.void,
+    ...rest,
+  };
+};
+
+const run = (deps: MergeDeps, id: string) => Effect.runPromise(mergeOne(deps, id));
+const headOf = (root: string) => git(root, "rev-parse", "HEAD");
+const parents = (root: string, sha: string) => git(root, "rev-list", "--parents", "-n", "1", sha).split(" ").slice(1);
+
+test("a clean merge verifies the merge commit, moves main with --ff-only, and logs it as merge:<cardId>", async () => {
+  const f = fixture();
+  await approve(f);
+  const cardHead = headOf(f.cardPath);
+  const result = await run(depsOf(f, { checks: ["test -f src/feature.ts"] }), f.card.id);
+  expect(result.kind).toBe("merged");
+  const merged = headOf(f.root);
+  expect(result).toEqual({ kind: "merged", sha: merged });
+  expect(parents(f.root, merged)).toEqual([f.base, cardHead]);
+  expect(git(f.root, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+  expect(readFileSync(join(f.root, "src/feature.ts"), "utf8")).toBe("feature\n");
+  expect(f.moves).toEqual([
+    { id: 1, projectId: f.card.projectId, ref: "refs/heads/main", oldSha: f.base, newSha: merged, reason: `merge:${f.card.id}` },
+  ]);
+  expect(f.card.mergeState).toBe("merged");
+  expect(f.card.mergedSha).toBe(merged);
+  expect(f.mergedCalls).toEqual([f.card.id]);
+  // The check ran in the merge worktree, on exactly the merged commit.
+  expect(f.checkRuns).toEqual(["test -f src/feature.ts"]);
+  const mergeDir = join(f.root, ".aftermath", "merge", f.card.projectId);
+  expect(headOf(mergeDir)).toBe(merged);
+  // The checkout stays clean (the merge folder is under the excluded `.aftermath/`).
+  expect(git(f.root, "status", "--porcelain")).toBe("");
+});
+
+test("the merge worktree is reused: a second merge resets it to the new merge commit", async () => {
+  const f = fixture();
+  await approve(f);
+  await run(depsOf(f), f.card.id);
+  const mergeDir = join(f.root, ".aftermath", "merge", f.card.projectId);
+  writeFileSync(join(mergeDir, "leftover.txt"), "x");
+  // A second card of the same project.
+  const path2 = join(f.root, ".aftermath", "worktrees", "second");
+  git(f.root, "worktree", "add", "-q", "-b", "aftermath/second", path2, "main");
+  const base2 = headOf(f.root);
+  commitFile(path2, "src/second.ts", "second\n");
+  const g: Fixture = {
+    ...f,
+    cardPath: path2,
+    base: base2,
+    card: { ...f.card, id: "card-second", mergeState: "queued", worktree: { path: path2, branch: "aftermath/second", baseSha: base2, baseRef: "main" } },
+    moves: [],
+    mergedCalls: [],
+    checkRuns: [],
+    states: [],
+    sentBack: [],
+  };
+  await approve(g);
+  expect((await run(depsOf(g), g.card.id)).kind).toBe("merged");
+  expect(headOf(mergeDir)).toBe(headOf(f.root));
+  expect(existsSync(join(mergeDir, "leftover.txt"))).toBe(false);
+});
+
+test("a test file a test turn committed after the approval still merges", async () => {
+  const f = fixture();
+  await approve(f);
+  commitFile(f.cardPath, "src/feature.test.ts", "test\n");
+  const result = await run(depsOf(f), f.card.id);
+  expect(result.kind).toBe("merged");
+  expect(existsSync(join(f.root, "src/feature.test.ts"))).toBe(true);
+});
+
+test("a product change after the approval is refused: nothing moves", async () => {
+  const f = fixture();
+  await approve(f);
+  commitFile(f.cardPath, "src/feature.ts", "changed after review\n");
+  const result = await run(depsOf(f), f.card.id);
+  expect(result).toEqual({ kind: "refused", reason: NOT_APPROVED_REASON });
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+  expect(f.card.mergeState).toBe("failed");
+});
+
+test("an owner-queued card skips the approval check (not the others)", async () => {
+  const f = fixture();
+  f.card.queuedBy = "owner";
+  expect((await run(depsOf(f), f.card.id)).kind).toBe("merged");
+  const g = fixture();
+  g.card.queuedBy = "owner";
+  writeFileSync(join(g.cardPath, "src/feature.ts"), "uncommitted\n");
+  expect((await run(depsOf(g), g.card.id)).kind).toBe("refused");
+});
+
+test("a card moved out of Done before the move: no move, nothing logged", async () => {
+  const f = fixture();
+  await approve(f);
+  const deps = depsOf(f, {
+    beforeMove: () =>
+      Effect.sync(() => {
+        // Cards.move clears the queue fields on the way out of Done.
+        f.card.column = "in_progress";
+        f.card.mergeState = null;
+      }),
+  });
+  const result = await run(deps, f.card.id);
+  expect(result.kind).toBe("skipped");
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+  expect(f.mergedCalls).toEqual([]);
+});
+
+test("a card committed to mid-merge: no move, back to queued so the next pass re-pins it", async () => {
+  const f = fixture();
+  await approve(f);
+  const deps = depsOf(f, { beforeMove: () => Effect.sync(() => void commitFile(f.cardPath, "src/late.ts", "late\n")) });
+  const result = await run(deps, f.card.id);
+  expect(result.kind).toBe("skipped");
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+  expect(f.card.mergeState).toBe("queued");
+});
+
+test("a conflict sends the card back with the markers in its worktree and base_sha = M", async () => {
+  const f = fixture({ "shared.txt": "one\ncard\nthree\n" });
+  await approve(f);
+  const target = commitFile(f.root, "shared.txt", "one\nmain\nthree\n");
+  const result = await run(depsOf(f), f.card.id);
+  expect(result).toEqual({ kind: "conflict", files: ["shared.txt"] });
+  expect(headOf(f.root)).toBe(target);
+  expect(f.moves).toEqual([]);
+  expect(f.sentBack).toEqual([{ kind: "conflict", note: conflictNote("main", ["shared.txt"]), baseSha: target }]);
+  expect(f.sentBack[0]?.note).toBe("Conflict with main in: shared.txt. Resolve the markers and commit the merge.");
+  const text = readFileSync(join(f.cardPath, "shared.txt"), "utf8");
+  expect(text).toContain("<<<<<<<");
+  expect(text).toContain(">>>>>>>");
+  // The merge is in progress in the card's worktree: committing it completes it.
+  expect(git(f.cardPath, "rev-parse", "-q", "--verify", "MERGE_HEAD")).toBe(target);
+  // Resolving and committing leaves only the card's own change against the new base.
+  writeFileSync(join(f.cardPath, "shared.txt"), "one\ncard\nthree\n");
+  git(f.cardPath, "add", "shared.txt");
+  git(f.cardPath, "commit", "-q", "--no-edit");
+  expect(git(f.cardPath, "diff", "--name-only", target, "HEAD")).toBe("shared.txt");
+  expect(git(f.cardPath, "diff", target, "HEAD", "--", "shared.txt")).toContain("+card");
+});
+
+test("a failing check: no move, the card goes back with the command and the output's tail", async () => {
+  const f = fixture();
+  await approve(f);
+  const lines = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join("\n");
+  const deps = depsOf(f, {
+    checks: ["pnpm install --prefer-offline", "npx vp run -r typecheck", "never runs"],
+    check: (command) =>
+      command === "npx vp run -r typecheck" ? { kind: "failed", exitCode: 2, tail: lines.split("\n").slice(-80).join("\n"), timedOut: false } : { kind: "passed" },
+  });
+  const result = await run(deps, f.card.id);
+  expect(result).toEqual({ kind: "check-failed", check: "npx vp run -r typecheck" });
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+  expect(f.checkRuns).toEqual(["pnpm install --prefer-offline", "npx vp run -r typecheck"]);
+  const back = f.sentBack[0];
+  expect(back?.kind).toBe("check-failed");
+  expect(back?.note.startsWith("Merge check failed: npx vp run -r typecheck (exit 2)\n\nline 21\n")).toBe(true);
+  expect(back?.note.endsWith("line 100")).toBe(true);
+});
+
+test("the checks run for real in the merge worktree (sandbox off in the test): a failing command fails", async () => {
+  const f = fixture();
+  await approve(f);
+  const { runCheck: _drop, ...deps } = depsOf(f, { checks: ["test -f src/feature.ts", "echo boom; exit 3"] });
+  const result = await run(deps, f.card.id);
+  expect(result).toEqual({ kind: "check-failed", check: "echo boom; exit 3" });
+  expect(f.sentBack[0]?.note).toBe("Merge check failed: echo boom; exit 3 (exit 3)\n\nboom");
+});
+
+test("the target moved during the checks: the merge is redone on the new target", async () => {
+  const f = fixture();
+  await approve(f);
+  let moved = "";
+  const deps = depsOf(f, {
+    check: () => {
+      if (moved === "") moved = commitFile(f.root, "other.txt", "owner's commit\n");
+      return { kind: "passed" };
+    },
+  });
+  const result = await run(deps, f.card.id);
+  expect(result.kind).toBe("merged");
+  const merged = headOf(f.root);
+  expect(parents(f.root, merged)[0]).toBe(moved);
+  expect(f.checkRuns.length).toBe(2);
+  expect(f.moves.map((m) => m.oldSha)).toEqual([moved]);
+});
+
+test("overlapping local edits in the checkout: main is not moved, the edit is kept, the card waits", async () => {
+  const f = fixture();
+  await approve(f);
+  mkdirSync(join(f.root, "src"));
+  writeFileSync(join(f.root, "src/feature.ts"), "owner's own work\n");
+  const result = await run(depsOf(f), f.card.id);
+  expect(result).toEqual({ kind: "waiting", reason: LOCAL_CHANGES_REASON });
+  expect(headOf(f.root)).toBe(f.base);
+  expect(readFileSync(join(f.root, "src/feature.ts"), "utf8")).toBe("owner's own work\n");
+  // The refused move is dropped from the log (never offered for undo).
+  expect(f.moves).toEqual([]);
+  expect(f.card.mergeState).toBe("waiting");
+});
+
+test("non-overlapping local edits are kept as they are", async () => {
+  const f = fixture();
+  await approve(f);
+  writeFileSync(join(f.root, "shared.txt"), "one\ntwo\nthree\nowner's edit\n");
+  writeFileSync(join(f.root, "notes.txt"), "untracked\n");
+  const result = await run(depsOf(f), f.card.id);
+  expect(result.kind).toBe("merged");
+  expect(readFileSync(join(f.root, "shared.txt"), "utf8")).toBe("one\ntwo\nthree\nowner's edit\n");
+  expect(readFileSync(join(f.root, "notes.txt"), "utf8")).toBe("untracked\n");
+  expect(existsSync(join(f.root, "src/feature.ts"))).toBe(true);
+});
+
+test("the checkout on another branch, or detached: nothing moves, the card waits with the reason", async () => {
+  const f = fixture();
+  await approve(f);
+  git(f.root, "checkout", "-q", "-b", "feature");
+  const result = await run(depsOf(f), f.card.id);
+  expect(result).toEqual({ kind: "waiting", reason: "the checkout is on feature, not main" });
+  expect(git(f.root, "rev-parse", "main")).toBe(f.base);
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+
+  git(f.root, "checkout", "-q", "--detach", "main");
+  f.card.mergeState = "waiting";
+  expect(await run(depsOf(f), f.card.id)).toEqual({ kind: "waiting", reason: "detached HEAD" });
+  expect(git(f.root, "rev-parse", "main")).toBe(f.base);
+});
+
+test("the checkout's branch moved between the decision and the move (under the locks): redone, not forced", async () => {
+  const f = fixture();
+  await approve(f);
+  let once = false;
+  const deps = depsOf(f, {
+    beforeMove: () =>
+      Effect.sync(() => {
+        if (once) return;
+        once = true;
+        commitFile(f.root, "late.txt", "late\n");
+      }),
+  });
+  const result = await run(deps, f.card.id);
+  expect(result.kind).toBe("merged");
+  expect(git(f.root, "cat-file", "-e", "HEAD:late.txt")).toBe("");
+});
+
+test("boot reconcile: a logged merge that landed is merged (no second merge); one that did not is queued", async () => {
+  const f = fixture();
+  await approve(f);
+  const deps = depsOf(f);
+  await run(deps, f.card.id);
+  const merged = headOf(f.root);
+  const logged: GitRefMoveRow = {
+    id: 1,
+    projectId: f.card.projectId,
+    ref: "refs/heads/main",
+    oldSha: f.base,
+    newSha: merged,
+    reason: `merge:${f.card.id}`,
+    at: 1,
+  };
+  // The crash: the move happened, the state still says merging.
+  f.card.mergeState = "merging";
+  f.card.mergedSha = null;
+  f.mergedCalls.length = 0;
+  const later = commitFile(f.root, "after.txt", "after\n");
+  await Effect.runPromise(
+    reconcileAtBoot(
+      { ...deps, cards: () => Effect.sync(() => [{ ...f.card }]), lastMerge: () => Effect.succeed(logged) },
+      f.card.projectId,
+    ),
+  );
+  expect(f.card.mergeState).toBe("merged");
+  expect(f.card.mergedSha).toBe(merged);
+  expect(f.mergedCalls).toEqual([f.card.id]);
+  expect(headOf(f.root)).toBe(later);
+
+  // Logged but never moved (a crash between the record and git): queued again.
+  const g = fixture();
+  g.card.mergeState = "merging";
+  const unlanded: GitRefMoveRow = { ...logged, projectId: g.card.projectId, oldSha: g.base, newSha: headOf(g.cardPath) };
+  // `newSha` must be a commit that is not on main: the card head is not.
+  await Effect.runPromise(
+    reconcileAtBoot(
+      { ...depsOf(g), cards: () => Effect.sync(() => [{ ...g.card }]), lastMerge: () => Effect.succeed(unlanded) },
+      g.card.projectId,
+    ),
+  );
+  expect(g.card.mergeState).toBe("queued");
+  expect(g.mergedCalls).toEqual([]);
+});
+
+test("the worker merges the queue in order, one at a time, and skips waiting cards unless retrying", async () => {
+  const f = fixture();
+  await approve(f);
+  const path2 = join(f.root, ".aftermath", "worktrees", "two");
+  git(f.root, "worktree", "add", "-q", "-b", "aftermath/two", path2, "main");
+  commitFile(path2, "src/two.ts", "two\n");
+  const files2 = await Effect.runPromise(changedFiles(path2, f.base));
+  const second = {
+    ...f.card,
+    id: "card-two",
+    mergeQueuedAt: 2,
+    worktree: { path: path2, branch: "aftermath/two", baseSha: f.base, baseRef: "main" },
+  };
+  const first = f.card;
+  const firstBranch = first.worktree?.branch ?? "";
+  type Row = { -readonly [K in keyof MergeCard]: MergeCard[K] } & { mergeQueuedAt: number | null };
+  const cards = new Map<string, Row>([
+    [first.id, Object.assign(first, { mergeQueuedAt: 1 })],
+    [second.id, second],
+  ]);
+  const order: string[] = [];
+  const base = depsOf(f);
+  const deps = {
+    ...base,
+    card: (id: string) => Effect.sync(() => ({ ...(cards.get(id) as Row) })),
+    approval: (id: string) => Effect.sync(() => (id === second.id ? { files: files2 } : f.approval)),
+    setMerge: (id: string, m: { state: MergeState; reason: string | null; mergedSha?: string }) =>
+      Effect.sync(() => {
+        const c = cards.get(id);
+        if (c !== undefined) c.mergeState = m.state;
+      }),
+    merged: (id: string) => Effect.sync(() => void order.push(id)),
+    projects: Effect.succeed([f.card.projectId]),
+    cards: () => Effect.sync(() => [...cards.values()].map((c) => ({ ...c }))),
+    lastMerge: () => Effect.succeed(null),
+    paused: () => Effect.succeed(false),
+  };
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scope = yield* Effect.scope;
+        const queue = makeMergeQueue(deps, scope);
+        yield* queue.kick(f.card.projectId, false);
+        // The pass runs forked: wait for both.
+        for (let i = 0; i < 300 && order.length < 2; i += 1) yield* Effect.sleep("20 millis");
+      }),
+    ),
+  );
+  expect(order).toEqual([first.id, second.id]);
+  expect(git(f.root, "log", "--first-parent", "--format=%s", "-2")).toBe(
+    `Merge aftermath/two: ${first.title}\nMerge ${firstBranch}: ${first.title}`,
+  );
+});
+
+test("resolveChecks: the affected-unit-tests entry becomes each touched package with a package.json", () => {
+  const has = (d: string) => d !== "apps/nopkg";
+  expect(
+    resolveChecks(
+      ["pnpm install --prefer-offline", AFFECTED_UNIT_TESTS],
+      ["packages/server/src/a.ts", "packages/server/src/b.ts", "apps/web/x.tsx", "apps/nopkg/y.ts", "README.md"],
+      has,
+    ),
+  ).toEqual([
+    { label: "pnpm install --prefer-offline", dir: "", command: "pnpm install --prefer-offline" },
+    { label: "unit tests: apps/web", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
+    { label: "unit tests: packages/server", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
+  ]);
+});

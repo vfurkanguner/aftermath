@@ -276,6 +276,23 @@ export const secretReport = (hits: ReadonlyArray<SecretHit>): ReviewReport => ({
   })),
 });
 
+/** C3 §2 step 5, §2a: the card's activity line when the merge queue sends it back. */
+export const mergeSentBackLine = (kind: "conflict" | "check-failed", round: number | null, limit: number): string =>
+  `${kind === "conflict" ? "Merge conflict" : "Merge check failed"} → ${round === null ? "back to In progress" : `fix run ${round}/${limit}`}`;
+
+/**
+ * C3: the fix step's prompt source when the merge queue sends a card back: a `changes` report
+ * whose one blocker is the queue's note (the conflict's files, or the failed check and its output).
+ */
+export const mergeReport = (kind: "conflict" | "check-failed", note: string): ReviewReport => ({
+  verdict: "changes",
+  summary:
+    kind === "conflict"
+      ? "Merging this card into its base branch conflicted. The base branch is merged into this worktree with the conflict markers left in place: resolve them, keep the card's change and the base branch's, and commit the merge."
+      : "The merge queue's checks failed on the merged tree (this card merged with its base branch). Fix the card so the check passes, and commit.",
+  findings: [{ severity: "blocker", text: note }],
+});
+
 export type GateOutcome =
   | { readonly kind: "clean" }
   | { readonly kind: "secret"; readonly report: ReviewReport; readonly message: string }

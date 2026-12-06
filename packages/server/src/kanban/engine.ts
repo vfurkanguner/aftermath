@@ -109,7 +109,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { parseMergeAuto, queuedByOnEnterDone } from "./merge-queue.js";
+import { parseMergeAuto, queuedByOnEnterDone, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -182,6 +182,8 @@ import {
   fixRunLine,
   type GateOutcome,
   gateOutcome,
+  mergeReport,
+  mergeSentBackLine,
   nextRound,
   parseAutoRounds,
   pipelineStart,
@@ -795,6 +797,16 @@ export interface KanbanEngineShape {
   readonly refreshGit: (projectId: string) => Effect.Effect<void>;
   /** The owner's "Fetch now" (the git sync's `fetchNow`), then a refresh. */
   readonly fetchNow: (projectId: string) => Effect.Effect<void>;
+  /**
+   * C3 §2 step 5, §2a: the merge queue sends a card in Done back to In progress (see
+   * `MergeDeps.sendBack`). MUST run under `withProject` (it does not take it).
+   */
+  readonly mergeSendBack: (cardId: string, back: SendBack) => Effect.Effect<void>;
+  /**
+   * C3 §2 step 7: a merge moved the project's branch: the dispatcher's reachability is read again
+   * on its next pass (`lastRefresh` cleared), and a pass is requested so dependents start now.
+   */
+  readonly reachabilityChanged: (projectId: string) => Effect.Effect<void>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -3126,6 +3138,47 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
+     * C3 §2 step 5, §2a: the merge queue sends a Done card back to work (called under the project
+     * lock). The card goes to In progress; for a conflict its worktree's `base_sha` becomes the
+     * target sha (the base branch is merged into it, markers left). The round counts against
+     * `auto_rounds`: with the pipeline on and a round left a fix run starts with the note; else the
+     * card waits for the owner with the note as its attention. The merge state is written after the
+     * move (`Cards.move` clears it on the way out of Done).
+     */
+    const mergeSendBack: KanbanEngineShape["mergeSendBack"] = (cardId, back) =>
+      Effect.gen(function* () {
+        const found = yield* Cards.get(cardId).pipe(withDb);
+        if (Option.isNone(found) || found.value.column !== "done" || liveRunOf(cardId) !== undefined) return;
+        const card = found.value;
+        if (back.kind === "conflict") {
+          const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
+          if (Option.isSome(worktree)) yield* Worktrees.setBaseSha(worktree.value.id, back.baseSha).pipe(withDb);
+        }
+        yield* placeCard(card, "in_progress", 0).pipe(withDb);
+        yield* Cards.setMerge(cardId, {
+          state: back.kind === "conflict" ? "conflict" : "failed",
+          reason: back.kind === "conflict" ? back.note : back.check,
+        }).pipe(withDb);
+        const next = autoPipeline ? nextRound(card.autoRounds, autoRounds) : null;
+        const placed = { ...card, column: "in_progress" as const };
+        if (next === null || next.kind === "exhausted") {
+          yield* Cards.setAttention(cardId, next === null ? "failed" : "rounds-exhausted", back.note).pipe(withDb);
+          yield* CardActivity.add(cardId, next === null ? mergeSentBackLine(back.kind, null, autoRounds) : roundsExhaustedLine()).pipe(withDb);
+          return;
+        }
+        yield* Cards.setAutoRounds(cardId, next.round).pipe(withDb);
+        // Undo of this fix leaves the note on the card (Resume then has it).
+        yield* requestFix(
+          { ...placed, attention: "failed", lastError: back.note },
+          { cause: "review", report: mergeReport(back.kind, back.note) },
+          "local",
+          undefined,
+          { depth: 0 },
+        );
+        yield* CardActivity.add(cardId, mergeSentBackLine(back.kind, next.round, autoRounds)).pipe(withDb);
+      });
+
+    /**
      * Pipeline: starts the step `ended`'s end decided, under the project lock, after `settle` (so
      * `ended` is forgotten): only while the card is still where that end left it, with no live run.
      * Approved: Review → Test (e2e) with its test run. Changes: the round is counted, the card goes
@@ -5017,6 +5070,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setGit,
       refreshGit,
       fetchNow: (projectId) => Effect.suspend(() => gitHooks.fetchNow(projectId)).pipe(Effect.andThen(refreshGit(projectId))),
+      mergeSendBack,
+      reachabilityChanged: (projectId) =>
+        Effect.suspend(() => {
+          lastRefresh.delete(projectId);
+          return requestDispatch();
+        }),
       holdFromDispatch: (cardId) => {
         heldFromDispatch.add(cardId);
       },

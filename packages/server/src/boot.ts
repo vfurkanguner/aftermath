@@ -106,6 +106,7 @@ export const boot = (
       testGitSyncIntervalMs: config.testGitSyncIntervalMs,
       testGitSyncGapMs: config.testGitSyncGapMs,
       testPipelineDefault: config.testPipelineDefault,
+      testMergeQueue: config.testMergeQueue,
       testNewChatSandbox: config.testNewChatSandbox,
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,

@@ -445,6 +445,18 @@ test("undo is refused on another branch, and with nothing logged", async () => {
   });
 });
 
+test("C3: a merge (or a reason this build does not know) as the last move is not undone as a sync", async () => {
+  const { p, h, log } = await syncedProject();
+  const head = out(p.path, "rev-parse", "HEAD");
+  const before = h.moves.length;
+  for (const reason of ["merge:card-1", "other"] as const) {
+    const merged = { ...log, last: () => Effect.succeed({ id: 9, at: 1, projectId: "p", ref: "refs/heads/main", oldSha: p.before, newSha: head, reason }) };
+    expect(await Effect.runPromise(undoLastMove("p", p.path, merged))).toEqual({ kind: "refused", reason: "nothing to undo" });
+  }
+  expect(out(p.path, "rev-parse", "HEAD")).toBe(head);
+  expect(h.moves.length).toBe(before);
+});
+
 test("a fast-forward git refuses is dropped from the log (not offered for undo)", async () => {
   const p = behindProject();
   git(p.path, "fetch", "-q");
