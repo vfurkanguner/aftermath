@@ -242,7 +242,7 @@ export const insertImported = (t: {
     const now = new Date().toISOString();
     const id = yield* sql.withTransaction(
       Effect.gen(function* () {
-        const taken = yield* sql<{ readonly id: string }>`SELECT id FROM threads WHERE origin_session_id = ${t.originSessionId} LIMIT 1`;
+        const taken = yield* sql<{ readonly id: string }>`SELECT id FROM threads WHERE origin_session_id = ${t.originSessionId} OR agent_session_id = ${t.originSessionId} LIMIT 1`;
         if (taken[0] !== undefined) return taken[0].id;
         yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
             parent_thread_id, hidden_at, sandbox, agent_session_id, origin, origin_session_id)
@@ -280,13 +280,26 @@ export const linkedSessionIds = () =>
     return ids as ReadonlySet<string>;
   }).pipe(Effect.orDie);
 
-/** The chat an outside session was already imported into (newest first), if any. */
-export const importedFrom = (originSessionId: string) =>
+/** A chat holding a session: its own (`agent_session_id`) or the outside one it came from. */
+export interface SessionHolder {
+  readonly id: string;
+  readonly projectId: string;
+  readonly accountId: string;
+}
+
+/**
+ * The chat that holds `sessionId`, as the session its next turn resumes or as the outside session
+ * it was imported from (an imported chat that forked holds both). Null when none does. Any project:
+ * the caller checks that it is the project (and account) it asked for.
+ */
+export const sessionHolder = (sessionId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly id: string }>`
-      SELECT id FROM threads WHERE origin_session_id = ${originSessionId} ORDER BY created_at DESC, rowid DESC LIMIT 1`;
-    return rows[0]?.id ?? null;
+    const rows = yield* sql<SessionHolder>`
+      SELECT id, project_id AS projectId, account_id AS accountId FROM threads
+      WHERE agent_session_id = ${sessionId} OR origin_session_id = ${sessionId}
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`;
+    return rows[0] ?? null;
   }).pipe(Effect.orDie);
 
 const update = (run: (sql: SqlClient.SqlClient, now: string) => Effect.Effect<unknown, unknown>) =>

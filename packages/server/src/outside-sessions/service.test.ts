@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Account } from "@aftermath/contracts";
+import { type Account, AccountInvalid, AccountNotFound } from "@aftermath/contracts";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
@@ -10,7 +10,7 @@ import { ChatService, type ChatServiceShape, toThread } from "../chat/chat-servi
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
-import { FORKED_NOTICE, makeOutsideSessions } from "./service.js";
+import { elsewhereOf, FORKED_NOTICE, IMPORT_MESSAGES_MAX, makeOutsideSessions, TRUNCATED_NOTICE } from "./service.js";
 import type { ReaderAccount, SessionInfo, SessionMessage, SessionReader } from "./worker.js";
 
 /** Agent import (spec §4): list filters, preview masking, import in place or forked, idempotent. */
@@ -27,6 +27,14 @@ const IDLE = "11111111-1111-4111-8111-111111111111";
 const LIVE = "22222222-2222-4222-8222-222222222222";
 const LINKED = "33333333-3333-4333-8333-333333333333";
 const IN_WORKTREE = "44444444-4444-4444-8444-444444444444";
+/** Ran in a sibling git worktree of the repo (`../repo-feat`). */
+const SIBLING = "55555555-5555-4555-8555-555555555555";
+/** Held by a chat of another project. */
+const OTHER_PROJECT = "66666666-6666-4666-8666-666666666666";
+/** A live session on an account a chat cannot be made on. */
+const ON_BROKEN = "77777777-7777-4777-8777-777777777777";
+/** Longer than an import keeps. */
+const LONG = "88888888-8888-4888-8888-888888888888";
 
 const account = (id: string, configDir: string | null): Account =>
   ({ id, kind: "claude", name: id, configDir }) as unknown as Account;
@@ -34,6 +42,9 @@ const account = (id: string, configDir: string | null): Account =>
 interface Calls {
   readonly listed: Array<string | null>;
   readonly forked: string[];
+  /** Sessions read whole for an import (`tail`) and from the start (`messages`, the preview). */
+  readonly tailed: string[];
+  readonly read: string[];
 }
 
 const messagesFor = (id: string): SessionMessage[] => [
@@ -48,7 +59,15 @@ const fakeReader = (root: string, calls: Calls, sessions: Record<string, Session
   },
   info: async (a: ReaderAccount, dir: string, id: string) =>
     dir === root ? ((sessions[a.configDir ?? "default"] ?? []).find((s) => s.sessionId === id) ?? null) : null,
-  messages: async (_a, _dir, id, limit) => (limit > 0 ? messagesFor(id).slice(0, limit) : messagesFor(id)),
+  messages: async (_a, _dir, id, limit) => {
+    calls.read.push(id);
+    return limit > 0 ? messagesFor(id).slice(0, limit) : messagesFor(id);
+  },
+  tail: async (_a, _dir, id, max) => {
+    calls.tailed.push(id);
+    const all = id === LONG ? Array.from({ length: IMPORT_MESSAGES_MAX / 2 + 3 }, () => messagesFor(id)).flat() : messagesFor(id);
+    return { messages: all.length > max ? all.slice(-max) : all, total: all.length };
+  },
   fork: async (_a, _dir, id) => {
     calls.forked.push(id);
     return `fork-of-${id.slice(0, 8)}`;
@@ -64,7 +83,7 @@ const run = <A>(
   const dir = mkdtempSync(join(tmpdir(), "outside-service-"));
   dirs.push(dir);
   const root = join(dir, "repo");
-  const calls: Calls = { listed: [], forked: [] };
+  const calls: Calls = { listed: [], forked: [], tailed: [], read: [] };
   const program = Effect.gen(function* () {
     const project = yield* Projects.insertOrGet({ name: "repo", path: root });
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -72,13 +91,21 @@ const run = <A>(
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, agent_session_id, created_at, updated_at)
       VALUES ('own', ${project.id}, 'own', 'claude', 'default', 'auto', ${LINKED}, '2026-01-01', '2026-01-01')`;
+    // Another project whose chat holds OTHER_PROJECT.
+    const other = yield* Projects.insertOrGet({ name: "other", path: join(dir, "other") });
+    yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, agent_session_id, created_at, updated_at)
+      VALUES ('elsewhere-chat', ${other.id}, 'x', 'claude', 'default', 'auto', ${OTHER_PROJECT}, '2026-01-01', '2026-01-01')`;
     const sessions: Record<string, SessionInfo[]> = {
       default: [
         { sessionId: IDLE, summary: `Deploy ${KEY}`, lastModified: NOW - 10 * 60_000, gitBranch: "main", cwd: root },
         { sessionId: LINKED, summary: "mine", lastModified: NOW - 60_000, cwd: root },
         { sessionId: IN_WORKTREE, summary: "card", lastModified: NOW - 60_000, cwd: join(root, ".aftermath", "worktrees", "card-x") },
         { sessionId: "../../etc", summary: "bad id", lastModified: NOW, cwd: root },
+        { sessionId: SIBLING, summary: "feature work", lastModified: NOW - 20 * 60_000, gitBranch: "feat", cwd: join(dir, "repo-feat") },
+        { sessionId: OTHER_PROJECT, summary: "held", lastModified: NOW - 60_000, cwd: root },
+        { sessionId: LONG, summary: "long", lastModified: NOW - 30 * 60_000, cwd: root },
       ],
+      "/cfg/broken": [{ sessionId: ON_BROKEN, summary: "broken", lastModified: NOW - 10_000, cwd: root }],
       "/cfg/work": [{ sessionId: LIVE, summary: "Live one", customTitle: "Renamed", lastModified: NOW - 30_000, cwd: root }],
     };
     const chat = {
@@ -97,8 +124,18 @@ const run = <A>(
           turns: p.turns,
         }).pipe(Effect.provideContext(db), Effect.map((row) => ({ ...row, status: "idle" as const }))),
     } as unknown as ChatServiceShape;
+    // `broken` is listed but a chat cannot be made on it (its context fails, as a removed one's does).
+    const all = [account("claude-default", null), account("work", "/cfg/work"), account("broken", "/cfg/broken")];
     const accounts = {
-      list: () => Effect.succeed([account("claude-default", null), account("work", "/cfg/work")]),
+      list: () => Effect.succeed(all),
+      get: (id: string) => {
+        const found = all.find((a) => a.id === id);
+        return found === undefined ? Effect.fail(new AccountNotFound({ accountId: id })) : Effect.succeed(found);
+      },
+      contextFor: (id: string) =>
+        id === "broken"
+          ? Effect.fail(new AccountInvalid({ reason: "removed" }))
+          : Effect.succeed({ id, kind: "claude" as const, configDir: all.find((a) => a.id === id)?.configDir ?? null }),
     } as unknown as AccountServiceShape;
     const svc = yield* makeOutsideSessions({ reader: fakeReader(root, calls, sessions), now: () => NOW }).pipe(
       Effect.provide(Layer.mergeAll(Layer.succeed(ChatService, ChatService.of(chat)), Layer.succeed(AccountService, AccountService.of(accounts)))),
@@ -113,10 +150,13 @@ test("lists every account's terminal sessions, newest first; linked, worktree an
     Effect.gen(function* () {
       const list = yield* svc.list(projectId);
       expect(list).toEqual([
-        { sessionId: LIVE, accountId: "work", title: "Renamed", branch: null, lastModified: NOW - 30_000, live: true },
-        { sessionId: IDLE, accountId: "claude-default", title: "Deploy ghp_…", branch: "main", lastModified: NOW - 10 * 60_000, live: false },
+        { sessionId: LIVE, accountId: "work", title: "Renamed", branch: null, lastModified: NOW - 30_000, live: true, elsewhere: null },
+        { sessionId: IDLE, accountId: "claude-default", title: "Deploy ghp_…", branch: "main", lastModified: NOW - 10 * 60_000, live: false, elsewhere: null },
+        { sessionId: SIBLING, accountId: "claude-default", title: "feature work", branch: "feat", lastModified: NOW - 20 * 60_000, live: false, elsewhere: "../repo-feat" },
+        { sessionId: LONG, accountId: "claude-default", title: "long", lastModified: NOW - 30 * 60_000, branch: null, live: false, elsewhere: null },
       ]);
       yield* svc.list(projectId);
+      // The broken account is never read: only accounts a chat can be made on are listed.
       expect(calls.listed).toEqual([null, "/cfg/work"]);
     }),
   ));
@@ -159,7 +199,7 @@ test("an idle session is continued in place: the chat resumes it, history import
       expect(row._tag === "Some" && toThread(row.value, "idle", true).origin).toBe("terminal");
       // Idempotent, and gone from the list.
       expect(yield* svc.importSession(projectId, "claude-default", IDLE)).toEqual({ threadId: r.threadId, forked: false });
-      expect((yield* svc.list(projectId)).map((s) => s.sessionId)).toEqual([LIVE]);
+      expect((yield* svc.list(projectId)).map((s) => s.sessionId)).toEqual([LIVE, SIBLING, LONG]);
     }),
   ));
 
@@ -217,3 +257,79 @@ test("the insert itself refuses a second chat for one outside session: it return
       expect(rows[0]?.n).toBe(0);
     }),
   ));
+
+test("a session from another worktree is refused, never imported into the project root", () =>
+  run((svc, { projectId, calls }) =>
+    Effect.gen(function* () {
+      const refused = yield* Effect.flip(svc.importSession(projectId, "claude-default", SIBLING));
+      expect(refused).toMatchObject({ _tag: "OutsideSessionRefused", reason: "elsewhere", where: "../repo-feat", threadId: null });
+      expect(calls.tailed).toEqual([]);
+      expect(calls.forked).toEqual([]);
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM threads WHERE origin_session_id = ${SIBLING}`;
+      expect(rows[0]?.n).toBe(0);
+    }),
+  ));
+
+test("a session a chat already holds as its own session is never taken by a second chat", () =>
+  run((svc, { projectId, calls }) =>
+    Effect.gen(function* () {
+      // This project's chat on this account: that chat is opened, nothing is read or written.
+      expect(yield* svc.importSession(projectId, "claude-default", LINKED)).toEqual({ threadId: "own", forked: false });
+      // The same session asked for on another account: refused, never handed another account's chat.
+      expect(yield* Effect.flip(svc.importSession(projectId, "work", LINKED))).toMatchObject({ reason: "taken", threadId: null });
+      // Another project's chat: refused, its thread is not returned.
+      expect(yield* Effect.flip(svc.importSession(projectId, "claude-default", OTHER_PROJECT))).toMatchObject({
+        _tag: "OutsideSessionRefused",
+        reason: "taken",
+        threadId: null,
+      });
+      // The preview refuses too, naming this project's chat to open.
+      expect(yield* Effect.flip(svc.preview(projectId, "claude-default", LINKED))).toMatchObject({ reason: "taken", threadId: "own" });
+      expect(yield* Effect.flip(svc.preview(projectId, "claude-default", OTHER_PROJECT))).toMatchObject({ reason: "taken", threadId: null });
+      expect(calls.tailed).toEqual([]);
+      expect(calls.read).toEqual([]);
+      expect(calls.forked).toEqual([]);
+    }),
+  ));
+
+test("an account a chat cannot be made on is refused before anything is read or forked", () =>
+  run((svc, { projectId, calls }) =>
+    Effect.gen(function* () {
+      const refused = yield* Effect.flip(svc.importSession(projectId, "broken", ON_BROKEN));
+      expect(refused).toMatchObject({ _tag: "NotFound", what: "account" });
+      expect(calls.forked).toEqual([]);
+      expect(calls.tailed).toEqual([]);
+      expect(yield* Effect.flip(svc.importSession(projectId, "nobody", IDLE))).toMatchObject({ _tag: "NotFound", what: "account" });
+    }),
+  ));
+
+test("a long session keeps only its newest messages, read in the worker, and says so", () =>
+  run((svc, { projectId, calls }) =>
+    Effect.gen(function* () {
+      const r = yield* svc.importSession(projectId, "claude-default", LONG);
+      expect(calls.tailed).toEqual([LONG]);
+      // The import never reads the session from the start.
+      expect(calls.read).toEqual([]);
+      const sql = yield* SqlClient.SqlClient;
+      const bodies = yield* sql<{ readonly body: string }>`SELECT body FROM messages WHERE thread_id = ${r.threadId} ORDER BY seq LIMIT 1`;
+      expect(JSON.parse(bodies[0]?.body ?? "{}")).toEqual({ type: "notice", text: TRUNCATED_NOTICE });
+      const users = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM messages WHERE thread_id = ${r.threadId} AND type = 'user-message'`;
+      expect(users[0]?.n).toBe(IMPORT_MESSAGES_MAX / 2);
+    }),
+  ));
+
+test("elsewhereOf: the root (through symlinks) and a session without a cwd are here; a sibling worktree is not", () => {
+  const dir = mkdtempSync(join(tmpdir(), "outside-where-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "repo"));
+  mkdirSync(join(dir, "repo-feat"));
+  // The server stores a project's real path; a transcript may name the same folder through a
+  // symlink (macOS's tmpdir: /var → /private/var). Both are the root.
+  const root = realpathSync(join(dir, "repo"));
+  expect(elsewhereOf(root, join(dir, "repo"))).toBeNull();
+  expect(elsewhereOf(root, root)).toBeNull();
+  expect(elsewhereOf(root, undefined)).toBeNull();
+  expect(elsewhereOf(root, join(dir, "repo-feat"))).toBe("../repo-feat");
+  expect(elsewhereOf(root, join(root, "packages", "web"))).toBe("packages/web");
+});

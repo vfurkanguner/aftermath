@@ -48,17 +48,30 @@ export interface SessionReader {
   readonly info: (account: ReaderAccount, dir: string, sessionId: string) => Promise<SessionInfo | null>;
   /** One session's messages, oldest first, at most `limit` (0: all). */
   readonly messages: (account: ReaderAccount, dir: string, sessionId: string, limit: number) => Promise<ReadonlyArray<SessionMessage>>;
+  /**
+   * The newest `max` messages, oldest first, and how many the session holds. The slice is taken in
+   * the worker: only what is kept crosses back (a long session never reaches the server whole).
+   */
+  readonly tail: (account: ReaderAccount, dir: string, sessionId: string, max: number) => Promise<SessionTail>;
   /** A resumable copy of the session; its new id. */
   readonly fork: (account: ReaderAccount, dir: string, sessionId: string) => Promise<string>;
 }
 
+export interface SessionTail {
+  readonly messages: ReadonlyArray<SessionMessage>;
+  readonly total: number;
+}
+
 /** A worker call that has not answered within this many ms fails. */
 export const READER_TIMEOUT_MS = 15_000;
+/** An import's read of a whole session (`tail`) may take this long: a long transcript is parsed whole. */
+export const READER_TAIL_TIMEOUT_MS = 60_000;
 
 type Op =
   | { readonly op: "list"; readonly dir: string }
   | { readonly op: "info"; readonly dir: string; readonly sessionId: string }
   | { readonly op: "messages"; readonly dir: string; readonly sessionId: string; readonly limit: number }
+  | { readonly op: "tail"; readonly dir: string; readonly sessionId: string; readonly max: number }
   | { readonly op: "fork"; readonly dir: string; readonly sessionId: string };
 
 /**
@@ -77,6 +90,10 @@ const run = async () => {
       return (await sdk.getSessionInfo(call.sessionId, { dir: call.dir })) ?? null;
     case "messages":
       return sdk.getSessionMessages(call.sessionId, call.limit > 0 ? { dir: call.dir, limit: call.limit } : { dir: call.dir });
+    case "tail": {
+      const all = await sdk.getSessionMessages(call.sessionId, { dir: call.dir });
+      return { messages: all.length > call.max ? all.slice(-call.max) : all, total: all.length };
+    }
     case "fork":
       return (await sdk.forkSession(call.sessionId, { dir: call.dir })).sessionId;
     default:
@@ -125,9 +142,10 @@ const runInWorker = <A>(account: ReaderAccount, call: Op, timeoutMs: number): Pr
     worker.once("exit", (code) => finish(() => reject(new Error(`session reader exited (${code})`))));
   });
 
-export const workerSessionReader = (timeoutMs: number = READER_TIMEOUT_MS): SessionReader => ({
+export const workerSessionReader = (timeoutMs: number = READER_TIMEOUT_MS, tailTimeoutMs: number = READER_TAIL_TIMEOUT_MS): SessionReader => ({
   list: (account, dir) => runInWorker(account, { op: "list", dir }, timeoutMs),
   info: (account, dir, sessionId) => runInWorker(account, { op: "info", dir, sessionId }, timeoutMs),
   messages: (account, dir, sessionId, limit) => runInWorker(account, { op: "messages", dir, sessionId, limit }, timeoutMs),
+  tail: (account, dir, sessionId, max) => runInWorker(account, { op: "tail", dir, sessionId, max }, tailTimeoutMs),
   fork: (account, dir, sessionId) => runInWorker(account, { op: "fork", dir, sessionId }, timeoutMs),
 });

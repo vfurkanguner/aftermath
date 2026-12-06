@@ -81,7 +81,7 @@ import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./s
 import { useToasts } from "@/board/toast-store";
 import { FromTerminal } from "./from-terminal";
 import { useAppSettings } from "@/data/accounts";
-import { isRemoteWindow } from "@/remote/remote-config";
+import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
@@ -795,6 +795,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
   const dock = useDockState();
+  // Agent import's "From terminal" is the owner's (its RPCs are owner-only): hidden for a grantee.
+  const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
   const projects = workspace?.projects ?? [];
@@ -1003,7 +1005,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                         openThreadIds={dock.openThreadIds}
                       />
                       {/* Agent import: Claude Code sessions started outside Aftermath. */}
-                      <FromTerminal projectId={project.id} />
+                      {hostOwner ? <FromTerminal projectId={project.id} /> : null}
                     </div>
                   </div>
                 </div>

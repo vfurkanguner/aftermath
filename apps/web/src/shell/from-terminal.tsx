@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRightIcon, SquareTerminalIcon } from "lucide-react";
-import type { OutsideSession, OutsideSessionPreview, ThreadEvent } from "@aftermath/contracts";
+import { elsewhereCopy, type OutsideSession, type OutsideSessionPreview, type ThreadEvent } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAccounts } from "@/data/accounts";
@@ -20,6 +20,15 @@ const MINUTE_MS = 60_000;
 
 const tagOf = (error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error ? String((error as { _tag: unknown })._tag) : "Error";
+
+/** An `OutsideSessionRefused`'s fields, when `error` is one. */
+const refusalOf = (error: unknown): { readonly reason: "elsewhere" | "taken"; readonly where: string | null; readonly threadId: string | null } | null =>
+  tagOf(error) === "OutsideSessionRefused" ? (error as { reason: "elsewhere" | "taken"; where: string | null; threadId: string | null }) : null;
+
+export const TAKEN_COPY = "Another chat already continues this session.";
+export const IMPORT_FAILED_COPY = "Could not continue this session. Try again.";
+/** The preview's note when it shows only the first messages (an import keeps the newest ones). */
+export const PREVIEW_TRUNCATED_COPY = "Only the beginning is shown here; the session is imported (older messages may be left out).";
 
 /** "just now", "5 min ago", "3 h ago", "2 d ago". */
 export const agoLabel = (lastModified: number, now: number): string => {
@@ -91,9 +100,16 @@ export function FromTerminal({ projectId }: { readonly projectId: string }) {
                 type="button"
                 data-testid="from-terminal-row"
                 data-session-id={s.sessionId}
+                // A session from another worktree is listed but cannot be continued here: its chat
+                // would run in the wrong folder (spec §1).
+                disabled={s.elsewhere !== null}
+                aria-disabled={s.elsewhere !== null}
                 onClick={() => setPicked(s)}
-                title={s.title}
-                className="flex min-h-8 w-full flex-col justify-center rounded-[7px] py-1 pr-2 pl-6 text-left hover:bg-surface"
+                title={s.elsewhere === null ? s.title : elsewhereCopy(s.elsewhere)}
+                className={cn(
+                  "flex min-h-8 w-full flex-col justify-center rounded-[7px] py-1 pr-2 pl-6 text-left",
+                  s.elsewhere === null ? "hover:bg-surface" : "cursor-not-allowed opacity-60",
+                )}
               >
                 <span className="flex w-full items-center gap-1.5">
                   {s.live ? (
@@ -104,6 +120,11 @@ export function FromTerminal({ projectId }: { readonly projectId: string }) {
                 <span className="truncate text-[11px] text-text-muted">
                   {[s.branch, agoLabel(s.lastModified, now), showAccount ? accountName(s.accountId) : null].filter(Boolean).join(" · ")}
                 </span>
+                {s.elsewhere !== null ? (
+                  <span data-testid="from-terminal-elsewhere" className="text-[11px] whitespace-normal text-text-muted">
+                    {elsewhereCopy(s.elsewhere)}
+                  </span>
+                ) : null}
               </button>
             ))
           )}
@@ -169,31 +190,62 @@ function PreviewDialog({
   readonly onImported: () => void;
 }) {
   const [preview, setPreview] = useState<OutsideSessionPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Two kinds of error: the preview could not be read (nothing to continue), or an import failed
+  // (the preview stays and Continue can be pressed again).
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+
+  /** A chat of this project already holds it: open that chat instead (never a second writer). */
+  const openExisting = (threadId: string) => {
+    onImported();
+    openThread(threadId, projectId);
+  };
+
   useEffect(() => {
     alive.current = true;
     void call((c) => c.PreviewOutsideSession({ projectId, accountId: session.accountId, sessionId: session.sessionId })).then((r) => {
       if (!alive.current) return;
-      if (r.ok) setPreview(r.value);
-      else setError(tagOf(r.error) === "NotFound" ? "This session is gone." : "Could not read this session.");
+      if (r.ok) {
+        setPreview(r.value);
+        return;
+      }
+      const refused = refusalOf(r.error);
+      if (refused?.reason === "taken" && refused.threadId !== null) return openExisting(refused.threadId);
+      setLoadError(
+        refused?.reason === "taken"
+          ? TAKEN_COPY
+          : refused?.reason === "elsewhere" && refused.where !== null
+            ? elsewhereCopy(refused.where)
+            : tagOf(r.error) === "NotFound"
+              ? "This session is gone."
+              : "Could not read this session.",
+      );
     });
     return () => {
       alive.current = false;
     };
+    // `openExisting` reads only props that are in the list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, session.accountId, session.sessionId]);
 
   const continueIt = async () => {
     setBusy(true);
+    setImportError(null);
     const r = await call((c) => c.ImportOutsideSession({ projectId, accountId: session.accountId, sessionId: session.sessionId }));
+    if (!alive.current) return;
     setBusy(false);
-    if (!r.ok) {
-      setError("Could not continue this session.");
-      return;
-    }
-    onImported();
-    openThread(r.value.threadId, projectId);
+    if (r.ok) return openExisting(r.value.threadId);
+    const refused = refusalOf(r.error);
+    if (refused?.reason === "taken" && refused.threadId !== null) return openExisting(refused.threadId);
+    setImportError(
+      refused?.reason === "taken"
+        ? TAKEN_COPY
+        : refused?.reason === "elsewhere" && refused.where !== null
+          ? elsewhereCopy(refused.where)
+          : IMPORT_FAILED_COPY,
+    );
   };
 
   // Text parts arrive as deltas: join each part's text once, at its first event.
@@ -219,9 +271,9 @@ function PreviewDialog({
           </DialogDescription>
         </DialogHeader>
         <div data-testid="from-terminal-preview-body" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto py-2">
-          {error !== null ? (
+          {loadError !== null ? (
             <p data-testid="from-terminal-preview-error" className="text-[13px] text-danger">
-              {error}
+              {loadError}
             </p>
           ) : preview === null ? (
             <p className="text-[13px] text-text-muted">Loading…</p>
@@ -236,15 +288,24 @@ function PreviewDialog({
                 }
                 return <PreviewEvent key={e.seq} event={e} text={text} />;
               })}
-              {preview.truncated ? <p className="text-[12px] text-text-muted">Only the beginning is shown here; the whole session is imported.</p> : null}
+              {preview.truncated ? (
+                <p data-testid="from-terminal-preview-truncated" className="text-[12px] text-text-muted">
+                  {PREVIEW_TRUNCATED_COPY}
+                </p>
+              ) : null}
             </>
           )}
         </div>
+        {importError !== null ? (
+          <p data-testid="from-terminal-import-error" role="alert" className="text-[13px] text-danger">
+            {importError}
+          </p>
+        ) : null}
         <DialogFooter>
           <Button type="button" variant="outline" data-testid="from-terminal-preview-cancel" onClick={onClose}>
             Close
           </Button>
-          <Button type="button" data-testid="from-terminal-continue" disabled={busy || error !== null} onClick={() => void continueIt()}>
+          <Button type="button" data-testid="from-terminal-continue" disabled={busy || preview === null || loadError !== null} onClick={() => void continueIt()}>
             Continue in Aftermath
           </Button>
         </DialogFooter>

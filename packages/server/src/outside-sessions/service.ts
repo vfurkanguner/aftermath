@@ -1,4 +1,5 @@
-import { sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { relative, sep } from "node:path";
 import {
   type EventBody,
   NotFound,
@@ -6,12 +7,14 @@ import {
   OUTSIDE_SESSIONS_MAX,
   type OutsideSession,
   type OutsideSessionPreview,
+  OutsideSessionRefused,
   OutsideSessionsUnavailable,
   type ThreadEvent,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
+import { resolveAccountFor } from "../accounts/resolve.js";
 import { ChatService } from "../chat/chat-service.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
@@ -45,18 +48,38 @@ const IMPORTED_MODEL = "default";
 export const FORKED_NOTICE = "This session was still active in the terminal, so Aftermath continues a copy of it.";
 export const TRUNCATED_NOTICE = "Older messages of this session were left out of the imported history.";
 
+/** A path as it really is (symlinks, `/tmp` → `/private/tmp`); as given when it is gone. */
+const realOr = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+
+/**
+ * Where the session ran, relative to the project root, when that is not the root itself (another
+ * git worktree the SDK lists with `includeWorktrees`); null for the root, or when the transcript
+ * names no cwd (the SDK found it under the root's own folder).
+ */
+export const elsewhereOf = (root: string, cwd: string | undefined): string | null => {
+  if (cwd === undefined || cwd === "") return null;
+  const rel = relative(realOr(root), realOr(cwd));
+  return rel === "" ? null : rel;
+};
+
 export interface OutsideSessionsShape {
   readonly list: (projectId: string) => Effect.Effect<ReadonlyArray<OutsideSession>, NotFound | OutsideSessionsUnavailable>;
   readonly preview: (
     projectId: string,
     accountId: string,
     sessionId: string,
-  ) => Effect.Effect<OutsideSessionPreview, NotFound | OutsideSessionsUnavailable>;
+  ) => Effect.Effect<OutsideSessionPreview, NotFound | OutsideSessionRefused | OutsideSessionsUnavailable>;
   readonly importSession: (
     projectId: string,
     accountId: string,
     sessionId: string,
-  ) => Effect.Effect<{ readonly threadId: string; readonly forked: boolean }, NotFound | OutsideSessionsUnavailable>;
+  ) => Effect.Effect<{ readonly threadId: string; readonly forked: boolean }, NotFound | OutsideSessionRefused | OutsideSessionsUnavailable>;
 }
 
 export class OutsideSessionsService extends Context.Service<OutsideSessionsService, OutsideSessionsShape>()(
@@ -101,16 +124,44 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
         Option.isNone(p) ? Effect.fail(new NotFound({ what: "project", id: projectId })) : Effect.succeed(p.value.path),
       );
 
-    /** The live Claude accounts, each with what its reader needs. */
-    const claudeAccounts = Effect.map(accounts.list(), (all) =>
-      all.filter((a) => a.kind === "claude").map((a) => ({ id: a.id, reader: { configDir: a.configDir } as ReaderAccount })),
+    /**
+     * A Claude account a chat may be made on (the rule `createThread` applies: it exists, is of the
+     * claude kind and is not removed), with what its reader needs; NotFound otherwise. Checked
+     * before anything is read or forked, so a refused account never leaves an orphan fork.
+     */
+    const accountReader = (accountId: string) =>
+      resolveAccountFor(accounts, "claude", accountId).pipe(
+        Effect.flatMap((id) => accounts.contextFor(id)),
+        Effect.map((ctx): ReaderAccount => ({ configDir: ctx.configDir })),
+        Effect.catchTags({
+          AccountNotFound: () => Effect.fail(new NotFound({ what: "account", id: accountId })),
+          AccountInvalid: () => Effect.fail(new NotFound({ what: "account", id: accountId })),
+        }),
+      );
+
+    /** The Claude accounts sessions are listed for: only those `accountReader` accepts. */
+    const claudeAccounts = Effect.flatMap(accounts.list(), (all) =>
+      Effect.forEach(all.filter((a) => a.kind === "claude"), (a) =>
+        accountReader(a.id).pipe(
+          Effect.map((reader) => [{ id: a.id, reader }]),
+          Effect.orElseSucceed(() => []),
+        ),
+      ).pipe(Effect.map((rows) => rows.flat())),
     );
 
-    const accountReader = (accountId: string) =>
-      Effect.flatMap(claudeAccounts, (all) => {
-        const found = all.find((a) => a.id === accountId);
-        return found === undefined ? Effect.fail(new NotFound({ what: "account", id: accountId })) : Effect.succeed(found.reader);
-      });
+    /**
+     * Two writers on one transcript is the hazard: a session a chat already holds is never taken
+     * again. The chat is handed back only when it is in this project on this account.
+     */
+    const takenBy = (projectId: string, accountId: string, sessionId: string) =>
+      Effect.flatMap(Threads.sessionHolder(sessionId).pipe(withDb), (holder) =>
+        Effect.succeed(
+          holder === null
+            ? null
+            : { threadId: holder.projectId === projectId && holder.accountId === accountId ? holder.id : null },
+        ),
+      );
+    const refusedTaken = (threadId: string | null) => new OutsideSessionRefused({ reason: "taken", where: null, threadId });
 
     const read = <A>(what: string, run: () => Promise<A>) =>
       Effect.tryPromise({ try: run, catch: (cause) => (logFailure(what, cause), unavailable()) });
@@ -151,6 +202,7 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
               branch: typeof info.gitBranch === "string" && info.gitBranch !== "" ? info.gitBranch : null,
               lastModified: Math.max(0, Math.floor(info.lastModified)),
               live: isLive(info),
+              elsewhere: elsewhereOf(root, info.cwd),
             });
           }
         }
@@ -172,6 +224,8 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
       Effect.gen(function* () {
         const root = yield* projectRoot(projectId);
         const account = yield* accountReader(accountId);
+        const taken = SAFE_SESSION_ID.test(sessionId) ? yield* takenBy(projectId, accountId, sessionId) : null;
+        if (taken !== null) return yield* Effect.fail(refusedTaken(taken.threadId));
         const info = yield* sessionIn(root, account, sessionId);
         const messages = yield* read("messages", () => reader.messages(account, root, sessionId, PREVIEW_MESSAGES_MAX + 1));
         const truncated = messages.length > PREVIEW_MESSAGES_MAX;
@@ -232,18 +286,28 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
     const importOnce = (projectId: string, accountId: string, sessionId: string) =>
       Effect.gen(function* () {
         const root = yield* projectRoot(projectId);
-        // Already imported: its chat (idempotent; checked under the session's lock).
-        const existing = SAFE_SESSION_ID.test(sessionId) ? yield* Threads.importedFrom(sessionId).pipe(withDb) : null;
-        if (existing !== null) return { threadId: existing, forked: false };
+        if (!SAFE_SESSION_ID.test(sessionId)) return yield* Effect.fail(new NotFound({ what: "session", id: sessionId }));
+        // Held by a chat already (checked under the session's lock): that chat when it is this
+        // project's on this account (idempotent), else refused. Never a second writer.
+        const taken = yield* takenBy(projectId, accountId, sessionId);
+        if (taken !== null) {
+          if (taken.threadId !== null) return { threadId: taken.threadId, forked: false };
+          return yield* Effect.fail(refusedTaken(null));
+        }
+        // The account first: nothing is read or forked for one a chat could not be made on.
         const account = yield* accountReader(accountId);
         // Live is decided now, not when the list was read.
         const info = yield* sessionIn(root, account, sessionId);
+        // The chat runs in the project root, and the SDK resumes a session by its cwd: one that ran
+        // in another worktree is never continued here (it would run in the wrong folder).
+        const where = elsewhereOf(root, info.cwd);
+        if (where !== null) return yield* Effect.fail(new OutsideSessionRefused({ reason: "elsewhere", where, threadId: null }));
         const live = isLive(info);
-        const all = yield* read("messages", () => reader.messages(account, root, sessionId, 0));
-        const kept = all.length > IMPORT_MESSAGES_MAX ? all.slice(-IMPORT_MESSAGES_MAX) : all;
+        // Only the newest messages cross back from the worker (a long session never comes whole).
+        const tail = yield* read("tail", () => reader.tail(account, root, sessionId, IMPORT_MESSAGES_MAX));
         const fallbackAt = new Date(info.lastModified).toISOString();
-        let turns = mapHistory(kept, { model: IMPORTED_MODEL, fallbackAt }).turns;
-        if (kept.length < all.length) {
+        let turns = mapHistory(tail.messages, { model: IMPORTED_MODEL, fallbackAt }).turns;
+        if (tail.messages.length < tail.total) {
           turns = [{ turnId: "imported-truncated", at: fallbackAt, bodies: [{ type: "notice", text: TRUNCATED_NOTICE }, { type: "turn-completed" }] }, ...turns];
         }
         // Two writers on one transcript is the hazard: a live session is forked, the copy resumed.

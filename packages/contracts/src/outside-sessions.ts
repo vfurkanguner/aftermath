@@ -28,8 +28,19 @@ export const OutsideSession = Schema.Struct({
   lastModified: NonNegativeInt,
   /** Written within `OUTSIDE_SESSION_LIVE_MS`: Continue forks it. */
   live: Schema.Boolean,
+  /**
+   * Where the session ran when that is not the project's root (another git worktree of the repo,
+   * e.g. `../repo-feat`), relative to the root; null when it ran in the root. Such a session is
+   * listed but cannot be continued here: its chat would run in the wrong folder, and the SDK finds
+   * a session to resume by its cwd.
+   */
+  elsewhere: Schema.NullOr(Schema.String),
 });
 export type OutsideSession = typeof OutsideSession.Type;
+
+/** The UI's copy for a session that ran in another worktree (`elsewhere`). */
+export const elsewhereCopy = (where: string): string =>
+  `Started in another worktree (${where}); open that folder as a project to continue.`;
 
 export const OutsideSessionPreview = Schema.Struct({
   /** The history as the chat would show it (synthetic thread id `preview`); secrets masked. */
@@ -48,6 +59,17 @@ export class OutsideSessionsUnavailable extends Schema.TaggedError<OutsideSessio
   { message: Schema.String },
 ) {}
 
+/**
+ * The session cannot be continued here. `elsewhere`: it ran in another worktree (`where`).
+ * `taken`: a chat already holds it (as its session or as the session it came from); `threadId` is
+ * that chat when it is in this project on this account (open it), else null.
+ */
+export class OutsideSessionRefused extends Schema.TaggedError<OutsideSessionRefused>()("OutsideSessionRefused", {
+  reason: Schema.Literals(["elsewhere", "taken"]),
+  where: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(Schema.String),
+}) {}
+
 const SessionRef = {
   projectId: Schema.String,
   accountId: Schema.String,
@@ -64,16 +86,17 @@ export const OutsideSessionRpcs = RpcGroup.make(
   Rpc.make("PreviewOutsideSession", {
     payload: SessionRef,
     success: OutsideSessionPreview,
-    error: Schema.Union([NotFound, OutsideSessionsUnavailable, DbError]),
+    error: Schema.Union([NotFound, OutsideSessionRefused, OutsideSessionsUnavailable, DbError]),
   }),
   /**
    * Makes an Aftermath chat holding the session's history (masked) that resumes it on the next
-   * message: in place when idle, a fork when live (`forked: true`). A session already imported
-   * returns its thread.
+   * message: in place when idle, a fork when live (`forked: true`). A session a chat of this project
+   * and account already holds returns that chat; one held elsewhere, or run in another worktree, is
+   * `OutsideSessionRefused`.
    */
   Rpc.make("ImportOutsideSession", {
     payload: SessionRef,
     success: Schema.Struct({ threadId: Schema.String, forked: Schema.Boolean }),
-    error: Schema.Union([NotFound, OutsideSessionsUnavailable, DbError]),
+    error: Schema.Union([NotFound, OutsideSessionRefused, OutsideSessionsUnavailable, DbError]),
   }),
 );
