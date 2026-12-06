@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0036_card_merge: `cards.merge_state`, `cards.merge_reason`, `cards.merge_queued_at`,
+ *   `cards.merge_queued_by`, `cards.merged_sha`;
+ * - 0035_git_ref_moves: `git_ref_moves` (and its index `git_ref_moves_by_project`);
  * - 0034_run_stop: `card_runs.stop_requested_at`;
  * - 0033_run_rate_limit_streak: `card_runs.rate_limit_streak`;
  * - 0032_run_resume: `card_runs.caller`, `card_runs.starter_account_id`, `card_runs.resumed_at`;
@@ -38,8 +41,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0034_run_stop`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 34;
+/** The newest migration this helper undoes (`0036_card_merge`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 36;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -62,8 +65,18 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
-  // 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, then 0026: plain columns (no index names them).
+  // 0035: the table (its index goes with it).
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'git_ref_moves'").get() !== undefined) {
+    db.exec('DROP TABLE "git_ref_moves"');
+    dropped.push("git_ref_moves");
+  }
+  // 0036, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, then 0026: plain columns (no index names them).
   for (const [table, column] of [
+    ["cards", "merged_sha"],
+    ["cards", "merge_queued_by"],
+    ["cards", "merge_queued_at"],
+    ["cards", "merge_reason"],
+    ["cards", "merge_state"],
     ["card_runs", "stop_requested_at"],
     ["card_runs", "rate_limit_streak"],
     ["card_runs", "resumed_at"],

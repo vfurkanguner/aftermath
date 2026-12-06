@@ -7,6 +7,9 @@ import {
   BOARD_COLUMNS,
   BoardColumn,
   CardAttention,
+  MERGE_STATES,
+  MergeQueuedBy,
+  MergeState,
   PermissionMode,
 } from "@aftermath/contracts";
 
@@ -53,6 +56,16 @@ export const CardRow = Schema.Struct({
    * null when only the owner did. The dispatcher starts such a card as that non-owner.
    */
   nonOwnerAuthor: Schema.NullOr(Schema.String),
+  /**
+   * C3 merge queue (0036): the card's merge state (null: never queued, or it crossed the Done
+   * boundary since), why it waits / failed / what is running, when it was queued (epoch ms, the
+   * queue's order), by whom, and the merge commit that reached its base branch.
+   */
+  mergeState: Schema.NullOr(MergeState),
+  mergeReason: Schema.NullOr(Schema.String),
+  mergeQueuedAt: Schema.NullOr(Schema.Number),
+  mergeQueuedBy: Schema.NullOr(MergeQueuedBy),
+  mergedSha: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -81,6 +94,8 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_by_run_id AS createdByRunId, created_by_thread_id AS createdByThreadId, created_by_agent AS createdByAgent,
   auto_rounds AS autoRounds, COALESCE(depends_on, '[]') AS dependsOn, non_owner_author AS nonOwnerAuthor,
+  merge_state AS mergeState, merge_reason AS mergeReason, merge_queued_at AS mergeQueuedAt,
+  merge_queued_by AS mergeQueuedBy, merged_sha AS mergedSha,
   created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
@@ -347,11 +362,57 @@ export const setAccount = (id: string, accountId: string) =>
     return rows.length > 0;
   }).pipe(Effect.orDie);
 
-/** Fails with `RankTaken` when another card of the column holds the rank. */
+/**
+ * Fails with `RankTaken` when another card of the column holds the rank. C3: a move across the Done
+ * boundary (out of Done, or into it) clears the merge-queue state, whatever route moved it, so a
+ * card that left Done is out of the queue (an in-flight merge re-checks the column before its
+ * move) and one entering Done starts clean (`enqueueMerge` queues it). `merged_sha` stays.
+ */
 export const move = (id: string, column: BoardColumn, rank: string) =>
   writeRaw(
-    (sql, now) => sql`UPDATE cards SET column_id = ${column}, rank = ${rank}, updated_at = ${now} WHERE id = ${id}`,
+    (sql, now) => sql`UPDATE cards SET
+        merge_state = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_state END,
+        merge_reason = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_reason END,
+        merge_queued_at = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_at END,
+        merge_queued_by = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_by END,
+        column_id = ${column}, rank = ${rank}, updated_at = ${now}
+      WHERE id = ${id}`,
   ).pipe(typedUnique);
+
+/** The merge states that are in the queue (`queueOrder`); `enqueueMerge` leaves these alone. */
+export const MERGE_QUEUE_STATES: ReadonlyArray<(typeof MERGE_STATES)[number]> = ["queued", "merging", "waiting"];
+
+/**
+ * C3 §1: queues a card in Done for merging (`queued`, now, by whom). A card outside Done, or already
+ * in the queue (queued, merging, waiting), is left alone. Returns whether it was queued.
+ */
+export const enqueueMerge = (id: string, by: MergeQueuedBy) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<{ readonly id: string }>(
+      `UPDATE cards SET merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?1, merge_queued_by = ?2,
+         updated_at = ?3
+       WHERE id = ?4 AND column_id = 'done'
+         AND (merge_state IS NULL OR merge_state NOT IN (${MERGE_QUEUE_STATES.map((s) => `'${s}'`).join(", ")}))
+       RETURNING id`,
+      [Date.now(), by, new Date().toISOString(), id],
+    );
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
+
+/**
+ * C3: sets the card's merge state and its reason; `mergedSha` (when given) records the merge
+ * commit, else the recorded one stays.
+ */
+export const setMerge = (
+  id: string,
+  m: { readonly state: MergeState; readonly reason: string | null; readonly mergedSha?: string },
+) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET merge_state = ${m.state}, merge_reason = ${m.reason},
+        merged_sha = COALESCE(${m.mergedSha ?? null}, merged_sha), updated_at = ${now}
+      WHERE id = ${id}`,
+  );
 
 /**
  * A card owns one thread for life: sets it only while the card has none. Returns whether it

@@ -10,6 +10,8 @@ import {
   AGENTS_MANAGE_CARDS_DEFAULT,
   AUTO_PIPELINE_DEFAULT,
   AUTO_PULL_DEFAULT,
+  MERGE_AUTO_KEY_PREFIX,
+  type MergeQueuedBy,
   BOARD_AUTO_PULL_KEY_PREFIX,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
@@ -106,6 +108,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
+import { parseMergeAuto, queuedByOnEnterDone } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -827,6 +830,18 @@ export const placeCard = (card: Pick<CardRow, "id" | "projectId" | "column" | "r
       )
       .pipe(Effect.orDie);
     return keys[at] ?? rank;
+  });
+
+/**
+ * C3 §1: a card that just entered Done joins its project's merge queue, when `merge.auto` is on
+ * (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`: `owner`
+ * for the owner's own move (skips the approval check later), else `pipeline`.
+ */
+export const enqueueOnDone = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
+  Effect.gen(function* () {
+    const auto = parseMergeAuto(yield* Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, card.projectId)));
+    const queuedBy = queuedByOnEnterDone({ auto, by });
+    if (queuedBy !== null) yield* Cards.enqueueMerge(card.id, queuedBy);
   });
 
 /** Whether `dir` resolves (symlinks followed) to `root` or a folder inside it. */
@@ -1983,6 +1998,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* logRun(run.id, "commit-refused");
                 } else if (outcome.kind === "passed") {
                   yield* placeCard(card, "done", 0);
+                  yield* enqueueOnDone(card, "pipeline");
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
                 } else if (outcome.kind === "failed") {
@@ -3551,7 +3567,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // Progress (or Review) this changes the queue order.
             yield* placeCard(card, toColumn, toIndex).pipe(withDb);
             return { start: null, freed: false };
-          }).pipe(Effect.tap(() => (resetRounds ? Cards.setAutoRounds(cardId, 0).pipe(withDb) : Effect.void))),
+          }).pipe(
+            Effect.tap(() => (resetRounds ? Cards.setAutoRounds(cardId, 0).pipe(withDb) : Effect.void)),
+            // C3 §1: entering Done joins the merge queue (still under the lock). The owner's own
+            // move skips the approval check later; an agent's or a non-owner's does not.
+            Effect.tap(() =>
+              toColumn === "done" && movedFrom !== undefined && movedFrom !== "done"
+                ? enqueueOnDone(first, agent === undefined && startCaller !== "remote-non-owner" ? "owner" : "pipeline").pipe(
+                    withDb,
+                  )
+                : Effect.void,
+            ),
+          ),
         );
         if (actor !== undefined && stoppedTurn) {
           yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.STOPPED_LINE, actor), actor).pipe(withDb);
@@ -3623,6 +3650,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     Effect.orDie,
                   );
             if (!back) yield* placeCard(card, fromColumn, 0).pipe(withDb);
+            // C3 §1: back into Done joins the merge queue again (approval checked: not an owner move).
+            if (fromColumn === "done") yield* enqueueOnDone(card, "pipeline").pipe(withDb);
             return run.byAgent !== null;
           }),
         );

@@ -38,9 +38,9 @@ const bootBefore0035 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlC
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 
-test("0035 is the last migration, numbered without gaps", () => {
+test("0035 follows 0034, numbered without gaps", () => {
   const keys = Object.keys(migrations);
-  expect(keys.at(-1)).toBe("0035_git_ref_moves");
+  expect(keys[keys.indexOf("0034_run_stop") + 1]).toBe("0035_git_ref_moves");
   keys.forEach((key, i) => expect(key.slice(0, 4)).toBe(String(i + 1).padStart(4, "0")));
 });
 

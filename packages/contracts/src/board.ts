@@ -524,6 +524,34 @@ export const TodoWaiting = Schema.Union([
 ]);
 export type TodoWaiting = typeof TodoWaiting.Type;
 
+/**
+ * C3 merge queue: where a card stands in its project's merge queue (`cards.merge_state`, 0036).
+ * `queued`/`merging`/`waiting` are in the queue (in `merge_queued_at` order); `merged` reached the
+ * card's base branch; `conflict`/`failed` were sent back to work; `reverted` was merged, then reverted.
+ */
+export const MERGE_STATES = ["queued", "merging", "waiting", "merged", "conflict", "failed", "reverted"] as const;
+export const MergeState = Schema.Literals(MERGE_STATES);
+export type MergeState = typeof MergeState.Type;
+/** Who put the card in the queue: `owner` (their own move into Done, or Merge) skips the approval check. */
+export const MergeQueuedBy = Schema.Literals(["pipeline", "owner"]);
+export type MergeQueuedBy = typeof MergeQueuedBy.Type;
+/** `BoardCard.merge`: the card's merge state; `position` is 1-based while it is in the queue. */
+export const CardMerge = Schema.Struct({
+  state: MergeState,
+  reason: Schema.NullOr(Schema.String),
+  queuedBy: Schema.NullOr(MergeQueuedBy),
+  mergedSha: Schema.NullOr(Schema.String),
+  position: Schema.NullOr(PositiveInt),
+});
+export type CardMerge = typeof CardMerge.Type;
+/** C3: "merge.auto.<projectId>": cards entering Done join the merge queue (default on). */
+export const MERGE_AUTO_KEY_PREFIX = "merge.auto";
+export const MERGE_AUTO_DEFAULT = true;
+/** C3: "merge.checks.<projectId>": the ordered check commands run on the merged tree (JSON string array). */
+export const MERGE_CHECKS_KEY_PREFIX = "merge.checks";
+/** C3: "merge.paused.<projectId>": "true" pauses the project's merge worker (default off). */
+export const MERGE_PAUSED_KEY_PREFIX = "merge.paused";
+
 /** `GetBoardAutoPull` / `SetBoardAutoPull`. */
 export const BoardAutoPull = Schema.Struct({ projectId: Schema.String, autoPull: Schema.Boolean });
 export type BoardAutoPull = typeof BoardAutoPull.Type;
@@ -588,6 +616,8 @@ export const BoardCard = Schema.Struct({
    * start it as soon as a slot is free (and outside Todo).
    */
   todoWaiting: Schema.NullOr(TodoWaiting),
+  /** C3: the card's merge-queue state; null when it never entered the queue (or left Done since). */
+  merge: Schema.NullOr(CardMerge),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;

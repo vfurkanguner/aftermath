@@ -59,6 +59,7 @@ import {
   safeProjectFolder,
   suiteUnsandboxedValue,
 } from "./e2e-config.js";
+import { queuePositions as mergeQueuePositions } from "./merge-queue.js";
 
 /** An absolute `http:` or `https:` URL with a host. */
 const isHttpUrl = (raw: string): boolean => {
@@ -399,6 +400,8 @@ export const boardServiceLayer = (
       testsPassed: ReadonlyMap<string, BoardCard["testsPassed"]>,
       /** The project's "Auto-pull from Todo". */
       autoPull: boolean,
+      /** C3: 1-based merge-queue positions of the project's cards (`queueOrder`). */
+      mergePositions: ReadonlyMap<string, number>,
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
       const state = cardState(card, live, queuePosition);
@@ -431,6 +434,16 @@ export const boardServiceLayer = (
         dependsOn: card.dependsOn,
         todoWaiting:
           card.column !== "todo" ? null : autoPull ? engine.todoWaitingOf(card.id) : { kind: "auto-pull-off" },
+        merge:
+          card.mergeState === null
+            ? null
+            : {
+                state: card.mergeState,
+                reason: card.mergeReason,
+                queuedBy: card.mergeQueuedBy,
+                mergedSha: card.mergedSha,
+                position: mergePositions.get(card.id) ?? null,
+              },
         updatedAt: card.updatedAt,
       };
     };
@@ -487,13 +500,24 @@ export const boardServiceLayer = (
         const passed = yield* CardRuns.passedTestSummaries(projectId).pipe(withDb);
         const nowMs = Date.now();
         const autoPull = yield* engine.autoPullOf(projectId);
+        const mergePositions = mergeQueuePositions(cards);
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
           runningAll: engine.usedSlots(),
           autoPull,
           cards: cards.map((c) =>
-            toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs, reasons, passed, autoPull),
+            toBoardCard(
+              c,
+              byCard.get(c.id),
+              counts.get(c.id) ?? 0,
+              positions.get(c.id) ?? null,
+              nowMs,
+              reasons,
+              passed,
+              autoPull,
+              mergePositions,
+            ),
           ),
         };
         return board;
@@ -606,7 +630,17 @@ export const boardServiceLayer = (
         const reasons = yield* failureReasonsOf([card]);
         const passed = card.column === "done" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
         const autoPull = yield* engine.autoPullOf(card.projectId);
-        return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now(), reasons, passed, autoPull);
+        return toBoardCard(
+          card,
+          Option.getOrUndefined(worktree),
+          images.length,
+          position,
+          Date.now(),
+          reasons,
+          passed,
+          autoPull,
+          mergeQueuePositions(cards),
+        );
       });
 
     /**

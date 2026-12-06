@@ -797,6 +797,23 @@ const gitRefMovesMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS git_ref_moves_by_project ON git_ref_moves (project_id, id)`;
 });
 
+/**
+ * 0036 (C3 §1): the card's merge-queue fields. `merge_state` (`MERGE_STATES`; NULL: never queued,
+ * or left Done since), `merge_reason` (why it waits, failed or is merging), `merge_queued_at`
+ * (epoch ms; the queue's order), `merge_queued_by` (`pipeline | owner`: the owner's skips the
+ * approval check) and `merged_sha` (the merge commit that reached the target). Idempotent.
+ */
+const cardMergeMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("merge_state")) yield* sql`ALTER TABLE cards ADD COLUMN merge_state TEXT`;
+  if (!has("merge_reason")) yield* sql`ALTER TABLE cards ADD COLUMN merge_reason TEXT`;
+  if (!has("merge_queued_at")) yield* sql`ALTER TABLE cards ADD COLUMN merge_queued_at INTEGER`;
+  if (!has("merge_queued_by")) yield* sql`ALTER TABLE cards ADD COLUMN merge_queued_by TEXT`;
+  if (!has("merged_sha")) yield* sql`ALTER TABLE cards ADD COLUMN merged_sha TEXT`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -833,4 +850,5 @@ export const migrations = {
   "0033_run_rate_limit_streak": runRateLimitStreakMigration,
   "0034_run_stop": runStopMigration,
   "0035_git_ref_moves": gitRefMovesMigration,
+  "0036_card_merge": cardMergeMigration,
 };

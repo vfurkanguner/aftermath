@@ -103,7 +103,17 @@ test("a new card has no note; set, read back and cleared with an empty text", as
 
 test("0031 adds the column to a database 0030 left, keeping its cards (NULL)", async () => {
   const dir = freshDir();
-  await bootBefore0031(dir, seedCard(dir));
+  // Raw SQL: `Cards.insert` reads back columns later migrations add.
+  await bootBefore0031(
+    dir,
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: join(dir, "proj") });
+      const sql = yield* SqlClient.SqlClient;
+      const now = new Date().toISOString();
+      yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
+        VALUES ('card-1', ${project.id}, 'in_progress', 'a0', 't', '', 'claude', 'm', 'auto', 'claude-default', ${now}, ${now})`;
+    }),
+  );
   const note = await boot(dir, Cards.progress("card-1"));
   expect(note).toBeNull();
   const card = await boot(dir, Cards.get("card-1"));
