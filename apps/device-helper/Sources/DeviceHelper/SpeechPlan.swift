@@ -119,6 +119,11 @@ func matchLocale(_ wanted: String, among supported: [String]) -> String? {
        let regional = same.first(where: { norm($0) == "\(language)-\(region)" }) {
         return regional
     }
+    // Traditional Chinese script without a region: Taiwan's, then Hong Kong's, not the mainland's.
+    if parts.contains("hant"),
+       let traditional = ["tw", "hk", "mo"].lazy.compactMap({ region in same.first(where: { norm($0) == "\(language)-\(region)" }) }).first {
+        return traditional
+    }
     let home = homeRegions[language] ?? language
     return same.first(where: { norm($0) == "\(language)-\(home)" }) ?? same.first
 }

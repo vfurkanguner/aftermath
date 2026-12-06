@@ -77,6 +77,8 @@ struct MatchLocaleTests {
     func region() {
         #expect(matchLocale("zh-Hant-TW", among: legacy) == "zh-TW")
         #expect(matchLocale("zh-Hans-CN", among: legacy) == "zh-CN")
+        #expect(matchLocale("zh-Hant", among: legacy) == "zh-TW")
+        #expect(matchLocale("zh-Hant", among: ["zh-CN", "zh-HK"]) == "zh-HK")
     }
 
     @Test("a region it doesn't have: the language's home region, else its first")
