@@ -9,11 +9,13 @@ import {
   LayoutTooLarge,
   LayoutVersionUnsupported,
   NotFound,
+  type ProjectGitStatus,
   type SaveLayoutEnvelope,
 } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { projectHead } from "../chat/git.js";
+import { projectGitStatus } from "../git/status.js";
 import { getLayout, putLayout } from "../db/layouts.js";
 import { workdirFor } from "../workdir.js";
 import { dbBoundary } from "./chat.js";
@@ -77,6 +79,17 @@ export const dockHandlersLayer = DockRpcs.toLayer(
           Effect.flatMap((workdir) => projectHead(workdir.path)),
           withSql,
           dbBoundary("GetProjectHead"),
+        ),
+      // Always the project root (the checkout cards branch from); a git failure reads as no-git.
+      GetProjectGitStatus: ({ projectId }: { projectId: string }) =>
+        workdirFor(projectId).pipe(
+          Effect.flatMap((workdir) =>
+            projectGitStatus(workdir.path).pipe(
+              Effect.catch(() => Effect.succeed<ProjectGitStatus>({ state: "no-git" })),
+            ),
+          ),
+          withSql,
+          dbBoundary("GetProjectGitStatus"),
         ),
     };
   }),

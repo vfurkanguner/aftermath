@@ -106,6 +106,43 @@ export const ProjectHead = Schema.Union([
 ]);
 export type ProjectHead = typeof ProjectHead.Type;
 
+/**
+ * C2 §2: a project checkout's git status, for the board header. `dirty` counts the entries of
+ * `git status --porcelain` (untracked folders as one, the app's own `.aftermath/` never).
+ * `lastFetchAt` (epoch ms) is the last successful fetch (the app's or the owner's own `FETCH_HEAD`
+ * write); `fetchError` is the app's last fetch failure since then, `null` once a fetch succeeds.
+ * - `no-git`: not a git checkout (or git failed to answer); `unsafe-repo`: the project's `.git`
+ *   is not in its checked shape (a linked worktree as the root, a planted `commondir`): no git runs.
+ * - `unborn`: on a branch with no commits yet. `detached`: no branch, so no upstream lookup.
+ * - `branch`: `upstream` is the `@{u}` short name (`origin/main`), `null` with none (or when its
+ *   ref is gone); `remote` is `branch.<b>.remote` (`.` for a local upstream, which is never fetched).
+ */
+export const ProjectGitStatus = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("no-git") }),
+  Schema.Struct({ state: Schema.Literal("unsafe-repo") }),
+  Schema.Struct({ state: Schema.Literal("unborn"), branch: Schema.String, dirty: NonNegativeInt }),
+  Schema.Struct({
+    state: Schema.Literal("detached"),
+    sha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
+    dirty: NonNegativeInt,
+  }),
+  Schema.Struct({
+    state: Schema.Literal("branch"),
+    branch: Schema.String,
+    upstream: Schema.NullOr(Schema.String),
+    /** An upstream is configured but its remote-tracking ref is gone (pruned): `upstream` is null. */
+    upstreamGone: Schema.Boolean,
+    remote: Schema.NullOr(Schema.String),
+    ahead: NonNegativeInt,
+    behind: NonNegativeInt,
+    diverged: Schema.Boolean,
+    dirty: NonNegativeInt,
+    lastFetchAt: Schema.NullOr(NonNegativeInt),
+    fetchError: Schema.NullOr(Schema.String),
+  }),
+]);
+export type ProjectGitStatus = typeof ProjectGitStatus.Type;
+
 /** `bytes` is the UTF-8 byte length of `JSON.stringify(layout)`, the whole envelope. */
 export class LayoutTooLarge extends Schema.TaggedError<LayoutTooLarge>()("LayoutTooLarge", {
   bytes: NonNegativeInt,
@@ -143,6 +180,15 @@ export const DockRpcs = RpcGroup.make(
   Rpc.make("GetProjectHead", {
     payload: { projectId: Schema.String, threadId: Schema.optionalKey(Schema.String) },
     success: ProjectHead,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * C2 §2: the project checkout's git status (always the project root, never a card worktree).
+   * Local reads only, never a fetch. A git failure maps to `no-git`, never a defect.
+   */
+  Rpc.make("GetProjectGitStatus", {
+    payload: { projectId: Schema.String },
+    success: ProjectGitStatus,
     error: Schema.Union([NotFound, DbError]),
   }),
 );
