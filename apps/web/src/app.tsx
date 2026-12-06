@@ -18,6 +18,7 @@ import { RemoteChip } from "@/shell/remote-chip";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
 import { installTasksAutoOpen } from "@/side/tasks/tasks-auto-open";
+import { installBrowserEvents } from "@/side/browser/browser-store";
 import { DOCK_INSET_VAR, useSideLayout } from "@/side/side-layout-store";
 
 /** The overlaid column's inset, read from the root's CSS variable (never React state). */
@@ -31,6 +32,8 @@ export function App() {
   useEffect(startShellEvents, []);
   // A thread's first task list opens its Tasks tab in the background, whichever chat is shown.
   useEffect(installTasksAutoOpen, []);
+  // The browser pane: the main's state of each chat's browser, and an agent's first use opening its tab.
+  useEffect(installBrowserEvents, []);
   // A stray file drop anywhere must never navigate the window to the file.
   useEffect(() => {
     const stop = (e: Event) => e.preventDefault();

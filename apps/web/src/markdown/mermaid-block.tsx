@@ -7,6 +7,7 @@ import type { ExtraProps, StreamdownContextType } from "streamdown";
 import { MERMAID_SOURCE_MAX_CHARS } from "./constants";
 import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
 import { commandLines, isShellLanguage, terminalInput } from "./run-command";
+import { HtmlRenderToggle } from "@/frames/html-render";
 
 /*
  * ```mermaid fences, through Streamdown's `components.code` (spike S2: its DiagramPlugin path
@@ -360,14 +361,23 @@ function StableCodeBlock(props: CodeProps) {
     ),
     [className, code, incomplete, language, lineNumbers, startLine, copy, restKey, runThreadId, runLines],
   );
+  // HTML render: an ```html fence in a chat gets Preview once it has finished streaming.
+  const htmlPreview =
+    runThreadId !== null && HTML_LANGUAGES.has(language.toLowerCase()) ? (
+      <HtmlRenderToggle threadId={runThreadId} source={{ kind: "block", html: code }} ready={!incomplete && live.isAnimating !== true} label="Preview" />
+    ) : null;
   return (
     <LiveStreamdownContext.Provider value={live}>
       <div ref={wrapper} className="contents">
         <StreamdownContext.Provider value={pinned}>{block}</StreamdownContext.Provider>
+        {htmlPreview}
       </div>
     </LiveStreamdownContext.Provider>
   );
 }
+
+/** Fence languages HTML render previews. */
+const HTML_LANGUAGES = new Set(["html", "htm"]);
 
 /** Streamdown `components.code`: mermaid fences go to MermaidCode, other fences to StableCodeBlock. */
 export function MarkdownCode(props: CodeProps) {

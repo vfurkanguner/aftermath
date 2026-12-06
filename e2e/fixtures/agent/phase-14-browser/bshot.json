@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_screenshot", "input": {}, "imageTo": "browser-shot.png" },
+    { "type": "text", "text": "Done." }
+  ]
+}

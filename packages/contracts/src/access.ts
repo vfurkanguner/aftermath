@@ -222,6 +222,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CommitAttachment: OPEN,
   DiscardAttachment: OPEN,
   GrantMedia: project("media-source"),
+  // HTML render: a thread's own files and blocks
+  GrantHtmlRender: project("thread"),
+  GrantHtmlBlock: project("thread"),
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,

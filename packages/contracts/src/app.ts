@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { BROWSER_OPS } from "./browser.js";
 import { NotificationId, NotifyBody, NotifyTitle } from "./notify.js";
 
 export const TOKEN_QUERY_PARAM = "token";
@@ -145,6 +146,20 @@ export const SERVER_TO_SHELL = Schema.Union([
   Schema.Struct({ type: Schema.Literal("notify-close"), notificationId: NotificationId }),
   /** Keep the Mac from idle-sleeping (`on`), or let it sleep again: the server decides when. */
   Schema.Struct({ type: Schema.Literal("keep-awake"), on: Schema.Boolean }),
+  /**
+   * The browser pane (spec 2026-12-07): an `aftermath-browser` tool call for the chat `chatKey`'s
+   * browser; the main answers with one `browser-result` of the same `id`. `allowlist`: the agent
+   * allowlist as it is now (a click that navigates off it is undone and refused).
+   */
+  Schema.Struct({
+    type: Schema.Literal("browser-command"),
+    id: Schema.String,
+    chatKey: Schema.String,
+    projectId: Schema.String,
+    op: Schema.Literals(BROWSER_OPS),
+    args: Schema.Record(Schema.String, Schema.String),
+    allowlist: Schema.Array(Schema.String),
+  }),
 ]);
 export type SERVER_TO_SHELL = typeof SERVER_TO_SHELL.Type;
 
@@ -168,5 +183,16 @@ export const SHELL_TO_SERVER = Schema.Union([
   Schema.Struct({ type: Schema.Literal("google-client-cleared") }),
   /** C1 §5: Electron `powerMonitor`: the Mac is going to sleep, or woke up. */
   Schema.Struct({ type: Schema.Literal("power"), event: Schema.Literals(["suspend", "resume"]) }),
+  /** The browser pane: the answer to the `browser-command` of `id` (`ok: false`: `text` says why). */
+  Schema.Struct({
+    type: Schema.Literal("browser-result"),
+    id: Schema.String,
+    ok: Schema.Boolean,
+    text: Schema.String,
+    /** A screenshot, PNG, base64. */
+    image: Schema.optionalKey(Schema.String),
+    /** The page's URL after the op, when there is a page. */
+    url: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type SHELL_TO_SERVER = typeof SHELL_TO_SERVER.Type;

@@ -6,6 +6,7 @@ import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
+import { FrameRpcs } from "./browser.js";
 import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
@@ -246,6 +247,7 @@ export const ChatRpcs = RpcGroup.make(
 export const AftermathRpcs = AppRpcs.merge(
   ChatRpcs,
   MediaRpcs,
+  FrameRpcs,
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,

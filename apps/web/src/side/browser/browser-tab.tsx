@@ -1,0 +1,238 @@
+import { normaliseTypedUrl } from "@aftermath/contracts";
+import { ArrowLeftIcon, ArrowRightIcon, BugIcon, RotateCwIcon, XIcon } from "lucide-react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
+import type { ActiveChat } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
+import type { SideTab } from "../side-tabs-store";
+import { bridge, refreshBrowserState, useBrowserState } from "./browser-store";
+
+/*
+ * The Browser side-panel kind (spec 2026-12-07 §1): a toolbar (back, forward, reload or stop, the
+ * address, DevTools) over a placeholder the desktop main draws the chat's browser view on. A native
+ * view always draws above the page's HTML, so it is taken off the window whenever the placeholder
+ * cannot be seen: the tab unmounted, the window hidden, or a dialog or menu open anywhere.
+ */
+
+export const BROWSER_KIND_TITLE = "Browser";
+const ADDRESS_LABEL = "Address";
+const ADDRESS_PLACEHOLDER = "Type an address (localhost:5173, example.com)";
+const REFUSED_COPY = "Only http:// and https:// addresses open here.";
+const EMPTY_COPY = "Type an address above, or ask Claude to open a page.";
+const NO_BRIDGE_COPY = "The browser is available in this Mac's own Aftermath window.";
+/** How often the placeholder's position is re-read (a column slide moves it without resizing it). */
+const RECT_POLL_MS = 250;
+
+/**
+ * Overlays that sit above the page: portaled dialogs, alert dialogs, menus, list boxes, and any
+ * popper content (popovers, hover cards, tooltips: spec §3.4), which a native view would cover.
+ */
+const OVERLAY_SELECTOR = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper]';
+
+const overlayOpen = (): boolean => {
+  const containers = [document.body, document.getElementById(OVERLAY_ROOT_ID)];
+  for (const container of containers) {
+    if (container === null) continue;
+    for (const child of Array.from(container.children)) {
+      if (child.id === "root" || child.id === OVERLAY_ROOT_ID) continue;
+      if (child.matches(OVERLAY_SELECTOR) || child.querySelector(OVERLAY_SELECTOR) !== null) return true;
+    }
+  }
+  return false;
+};
+
+/** Whether a portaled dialog or menu is open (the view must leave the window meanwhile). */
+const useOverlayOpen = (): boolean => {
+  const [open, setOpen] = useState(overlayOpen);
+  useEffect(() => {
+    const check = (): void => setOpen(overlayOpen());
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true });
+    const root = document.getElementById(OVERLAY_ROOT_ID);
+    if (root !== null) observer.observe(root, { childList: true, subtree: true });
+    check();
+    return () => observer.disconnect();
+  }, []);
+  return open;
+};
+
+/** Whether the window can be seen (a minimised or hidden window shows no view). */
+const useWindowShown = (): boolean => {
+  const [shown, setShown] = useState(() => window.aftermathShell?.windowShown?.() ?? true);
+  useEffect(() => window.aftermathShell?.onWindowShown?.(setShown), []);
+  return shown;
+};
+
+const hasPage = (url: string | undefined): boolean => url !== undefined && url !== "" && url !== "about:blank";
+
+export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
+  const b = bridge();
+  const state = useBrowserState(chat.key);
+  const covered = useOverlayOpen();
+  const windowShown = useWindowShown();
+  const host = useRef<HTMLDivElement>(null);
+  const [address, setAddress] = useState(state?.url ?? "");
+  const [editing, setEditing] = useState(false);
+  const [refused, setRefused] = useState(false);
+
+  useEffect(() => refreshBrowserState(chat.key), [chat.key]);
+  // The field follows the page unless the owner is typing in it.
+  useEffect(() => {
+    if (!editing) setAddress(hasPage(state?.url) ? (state?.url ?? "") : "");
+  }, [state?.url, editing]);
+
+  const visible = b !== undefined && hasPage(state?.url) && !covered && windowShown;
+
+  // The view sits exactly over the placeholder while it can be seen; off the window otherwise.
+  useEffect(() => {
+    const el = host.current;
+    if (b === undefined || el === null) return;
+    if (!visible) {
+      b.hide(chat.key);
+      return;
+    }
+    let last = "";
+    const report = (): void => {
+      const r = el.getBoundingClientRect();
+      const rect = { x: r.left, y: r.top, width: r.width, height: r.height };
+      const key = `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
+      if (key === last) return;
+      last = key;
+      if (rect.width < 2 || rect.height < 2) b.hide(chat.key);
+      else b.show(chat.key, chat.projectId, rect);
+    };
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    window.addEventListener("resize", report);
+    const timer = window.setInterval(report, RECT_POLL_MS);
+    report();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", report);
+      window.clearInterval(timer);
+      b.hide(chat.key);
+    };
+  }, [b, visible, chat.key, chat.projectId]);
+
+  if (b === undefined) {
+    return (
+      <div data-testid="browser-tab" data-tab-id={tab.id} className="flex h-full items-center justify-center p-4 text-center text-xs text-text-muted">
+        {NO_BRIDGE_COPY}
+      </div>
+    );
+  }
+
+  const go = (e: FormEvent): void => {
+    e.preventDefault();
+    const url = normaliseTypedUrl(address);
+    if (url === null) {
+      setRefused(true);
+      return;
+    }
+    setRefused(false);
+    setEditing(false);
+    (document.activeElement as HTMLElement | null)?.blur();
+    void b.navigate(chat.key, chat.projectId, url).then((ok) => setRefused(!ok));
+  };
+
+  const loading = state?.loading === true;
+  const page = hasPage(state?.url);
+  return (
+    <div
+      data-testid="browser-tab"
+      data-tab-id={tab.id}
+      data-state={!page ? "empty" : loading ? "loading" : "ready"}
+      data-shown={visible ? "true" : "false"}
+      className="flex h-full min-h-0 flex-col"
+    >
+      <form onSubmit={go} className="flex shrink-0 items-center gap-1 border-b border-border py-1.5 pr-2">
+        <Button
+          type="button"
+          data-testid="browser-back"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Back"
+          disabled={state?.canGoBack !== true}
+          onClick={() => b.action(chat.key, "back")}
+        >
+          <ArrowLeftIcon />
+        </Button>
+        <Button
+          type="button"
+          data-testid="browser-forward"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Forward"
+          disabled={state?.canGoForward !== true}
+          onClick={() => b.action(chat.key, "forward")}
+        >
+          <ArrowRightIcon />
+        </Button>
+        <Button
+          type="button"
+          data-testid="browser-reload"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={loading ? "Stop" : "Reload"}
+          disabled={!page}
+          onClick={() => b.action(chat.key, loading ? "stop" : "reload")}
+        >
+          {loading ? <XIcon /> : <RotateCwIcon />}
+        </Button>
+        <input
+          data-testid="browser-address"
+          aria-label={ADDRESS_LABEL}
+          placeholder={ADDRESS_PLACEHOLDER}
+          value={address}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          onFocus={(e) => {
+            setEditing(true);
+            e.currentTarget.select();
+          }}
+          onBlur={() => setEditing(false)}
+          onChange={(e) => {
+            setAddress(e.target.value);
+            setRefused(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            setEditing(false);
+            setAddress(hasPage(state?.url) ? (state?.url ?? "") : "");
+            e.currentTarget.blur();
+          }}
+          className="h-6 min-w-0 flex-1 rounded-md border border-border bg-surface px-2 text-xs text-text outline-none placeholder:text-text-muted focus-visible:ring-1 focus-visible:ring-ring"
+        />
+        <Button
+          type="button"
+          data-testid="browser-devtools"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="DevTools"
+          title="DevTools"
+          disabled={!page}
+          onClick={() => b.action(chat.key, "devtools")}
+        >
+          <BugIcon />
+        </Button>
+      </form>
+      {refused ? (
+        <div data-testid="browser-refused" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
+          {REFUSED_COPY}
+        </div>
+      ) : state?.error != null && state.error !== "" ? (
+        <div data-testid="browser-error" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
+          {state.error}
+        </div>
+      ) : null}
+      <span data-testid="browser-title" className="sr-only">
+        {state?.title ?? ""}
+      </span>
+      <div ref={host} data-testid="browser-view" className={cn("relative min-h-0 flex-1", !page && "flex items-center justify-center")}>
+        {page ? null : <p className="p-4 text-center text-xs text-text-muted">{EMPTY_COPY}</p>}
+      </div>
+    </div>
+  );
+}

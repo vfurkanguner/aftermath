@@ -1,5 +1,6 @@
 import {
   BellIcon,
+  GlobeIcon,
   type LucideIcon,
   MicIcon,
   PaletteIcon,
@@ -17,6 +18,7 @@ import { PairedHostsSection } from "@/remote/paired-hosts";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { AccountsSection } from "./accounts-section";
 import { AppearanceSection } from "./appearance-section";
+import { BrowserSection } from "./browser-section";
 import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
 import { NotificationsSection } from "./notifications-section";
@@ -46,6 +48,7 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   voice: { label: "Voice", icon: MicIcon, localOnly: true },
   sandbox: { label: "Sandbox", icon: ShieldCheckIcon, localOnly: false },
   device: { label: "Device", icon: SmartphoneIcon, localOnly: false },
+  browser: { label: "Browser", icon: GlobeIcon, localOnly: false },
   accounts: { label: "Accounts", icon: UsersIcon, localOnly: true },
   remote: { label: "Remote access", icon: RadioTowerIcon, localOnly: true },
 };
@@ -118,6 +121,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
     sandbox: () =>
       settings === null ? loading : <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />,
     device: () => (settings === null ? loading : <DeviceSection device={settings.device} />),
+    browser: () => (settings === null ? loading : <BrowserSection browser={settings.browser} />),
     accounts: () => (
       <>
         <AccountsSection accounts={accounts} />

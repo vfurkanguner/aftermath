@@ -1,0 +1,160 @@
+import { createHash, randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { lstat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, sep } from "node:path";
+import {
+  DbError,
+  FRAME_PATH,
+  HTML_BLOCK_FILE,
+  HTML_BLOCK_MAX_BYTES,
+  type HtmlRenderGrant,
+  HtmlRenderUnavailable,
+  type HtmlRenderUnavailableReason,
+  isHtmlPath,
+  NotFound,
+} from "@aftermath/contracts";
+import { Context, Effect, Layer, Option } from "effect";
+import { SqlClient } from "effect/sql";
+import * as Threads from "../db/threads.js";
+import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
+import type { Confinement } from "../media/grants.js";
+import { excludedFor, workdirFor } from "../workdir.js";
+
+/*
+ * HTML render grants (spec 2026-12-07 §3.3). A file grant binds one HTML file's real directory
+ * (inside the thread's workdir, outside its excluded dirs): the route serves that file and its
+ * siblings below the directory, never above. A block grant holds a code block's text in memory.
+ * Caps are 256 random bits, kept by their hash, at most `MAX_RENDERS` (least recently used
+ * dropped), and die with the server.
+ */
+
+const CAP_BYTES = 32;
+export const MAX_RENDERS = 256;
+const DB_MESSAGE = "A database error occurred.";
+
+export type RenderEntry =
+  | {
+      readonly kind: "file";
+      /** The HTML file's real directory: the route's root for this cap. */
+      readonly dir: string;
+      /** The HTML file's name inside `dir`. */
+      readonly entry: string;
+      readonly confinement: Confinement;
+      readonly projectId: string;
+    }
+  | { readonly kind: "block"; readonly html: Buffer; readonly projectId: string };
+
+export interface HtmlRendersShape {
+  readonly grantFile: (threadId: string, path: string) => Effect.Effect<HtmlRenderGrant, HtmlRenderUnavailable | NotFound | DbError>;
+  readonly grantBlock: (threadId: string, html: string) => Effect.Effect<HtmlRenderGrant, HtmlRenderUnavailable | NotFound | DbError>;
+  readonly lookup: (cap: string) => Option.Option<RenderEntry>;
+}
+
+export class HtmlRenders extends Context.Service<HtmlRenders, HtmlRendersShape>()("aftermath/HtmlRenders") {}
+
+const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
+const unavailable = (reason: HtmlRenderUnavailableReason) => Effect.fail(new HtmlRenderUnavailable({ reason }));
+
+/** The render URL of a cap: `FRAME_PATH/<cap>/<file>` (the file name percent-encoded). */
+export const frameUrl = (cap: string, file: string): string => `${FRAME_PATH}/${cap}/${encodeURIComponent(file)}`;
+
+/** An in-memory cap store (LRU by insertion order). Exported for the route's tests. */
+export const makeRenderStore = (max = MAX_RENDERS) => {
+  const byKey = new Map<string, RenderEntry>();
+  return {
+    put: (entry: RenderEntry): string => {
+      const cap = randomBytes(CAP_BYTES).toString("base64url");
+      byKey.set(keyOf(cap), entry);
+      while (byKey.size > max) {
+        const oldest = byKey.keys().next();
+        if (oldest.done === true) break;
+        byKey.delete(oldest.value);
+      }
+      return cap;
+    },
+    lookup: (cap: string): Option.Option<RenderEntry> => {
+      const key = keyOf(cap);
+      const entry = byKey.get(key);
+      if (entry === undefined) return Option.none();
+      byKey.delete(key);
+      byKey.set(key, entry);
+      return Option.some(entry);
+    },
+    size: () => byKey.size,
+  };
+};
+
+const realRoot = (path: string): string | null => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return null;
+  }
+};
+
+export const htmlRendersLayer = Layer.effect(
+  HtmlRenders,
+  Effect.gen(function* () {
+    const db = yield* Effect.context<SqlClient.SqlClient>();
+    const withDb = Effect.provideContext(db);
+    const store = makeRenderStore();
+
+    const threadProject = (threadId: string) =>
+      Effect.gen(function* () {
+        const thread = yield* Threads.get(threadId).pipe(withDb);
+        if (Option.isNone(thread)) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        return thread.value.projectId;
+      });
+
+    const dbBoundary = <A, E>(effect: Effect.Effect<A, E>) =>
+      effect.pipe(Effect.catchDefect(() => Effect.fail(new DbError({ message: DB_MESSAGE }))));
+
+    const grantFile: HtmlRendersShape["grantFile"] = (threadId, path) =>
+      dbBoundary(
+        Effect.gen(function* () {
+          const projectId = yield* threadProject(threadId);
+          if (!isHtmlPath(path)) return yield* unavailable("not-html");
+          // The thread's own workdir: a card thread sees only its worktree, a root thread not `.aftermath/`.
+          const workdir = yield* workdirFor(projectId, threadId).pipe(withDb);
+          const excluded = yield* excludedFor(threadId).pipe(withDb);
+          const root = realRoot(workdir.path);
+          if (root === null) return yield* unavailable("not-found");
+          // Joined by hand, not `resolve`d: `..` is applied physically, after symlinks.
+          const candidate = isAbsolute(path) ? path : `${workdir.path}${sep}${path}`;
+          let real: string;
+          try {
+            real = physicalPath(candidate);
+          } catch {
+            return yield* unavailable("outside-roots");
+          }
+          if (!isInsideDir(root, real) || excluded.some((dir) => isInsideExcluded(dir, real))) {
+            return yield* unavailable("outside-roots");
+          }
+          if (!isHtmlPath(real)) return yield* unavailable("not-html");
+          const isFile = yield* Effect.promise(() =>
+            lstat(real).then(
+              (s) => s.isFile(),
+              () => false,
+            ),
+          );
+          if (!isFile) return yield* unavailable("not-found");
+          const entry = basename(real);
+          const cap = store.put({ kind: "file", dir: dirname(real), entry, confinement: { roots: [root], excluded }, projectId });
+          return { url: frameUrl(cap, entry) };
+        }),
+      );
+
+    const grantBlock: HtmlRendersShape["grantBlock"] = (threadId, html) =>
+      dbBoundary(
+        Effect.gen(function* () {
+          const projectId = yield* threadProject(threadId);
+          const bytes = Buffer.from(html, "utf8");
+          if (bytes.byteLength > HTML_BLOCK_MAX_BYTES) return yield* unavailable("too-large");
+          const cap = store.put({ kind: "block", html: bytes, projectId });
+          return { url: frameUrl(cap, HTML_BLOCK_FILE) };
+        }),
+      );
+
+    return HtmlRenders.of({ grantFile, grantBlock, lookup: store.lookup });
+  }),
+);

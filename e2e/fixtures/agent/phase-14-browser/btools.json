@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTools" },
+    { "type": "text", "text": "Done." }
+  ]
+}

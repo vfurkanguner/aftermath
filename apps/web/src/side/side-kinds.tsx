@@ -1,6 +1,7 @@
-import { ListTodoIcon, SmartphoneIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react";
+import { GlobeIcon, ListTodoIcon, SmartphoneIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
+import { BROWSER_KIND_TITLE, BrowserTab } from "./browser/browser-tab";
 import { DEVICE_KIND_TITLE, DeviceTab } from "./device/device-tab";
 import { SideTerminal } from "./side-terminal";
 import type { SideTab } from "./side-tabs-store";
@@ -11,7 +12,7 @@ import { TASKS_KIND_TITLE, TasksTab } from "./tasks/tasks-tab";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser";
 
 export const NEW_TAB_TITLE = "New tab";
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
@@ -50,6 +51,15 @@ export const SIDE_KINDS: readonly SideKind[] = [
     // Read-only, from the thread's own stream: any chat (a draft shows the empty state).
     enabled: () => true,
     render: ({ chat }) => <TasksTab chat={chat} />,
+  },
+  {
+    id: "browser",
+    title: BROWSER_KIND_TITLE,
+    icon: GlobeIcon,
+    // The view is drawn by this Mac's desktop main: a host's window (or a plain browser) has none.
+    enabled: () => window.aftermathShell?.browser !== undefined,
+    disabledNote: "Available in this Mac's own window",
+    render: ({ chat, tab }) => <BrowserTab chat={chat} tab={tab} />,
   },
 ];
 
