@@ -904,7 +904,11 @@ test("agent-tools-off", async () => {
   const offTurn = await sendRpc(e.page, chat.id, "tools-list again");
   await waitTurnEnd(e.dataDir, chat.id, offTurn);
   const offEvents = storedEvents(e.dataDir, chat.id).filter((ev) => ev.turnId === offTurn && ev.type === "tool-result");
-  expect(offEvents.map((ev) => String(ev.body.output))).toEqual(["none", `no ${BOARD_SERVER} server on this turn`]);
+  // An owner chat keeps its other in-process servers (the browser's, spec 2026-12-07): only the board's is gone.
+  const offOutputs = offEvents.map((ev) => String(ev.body.output));
+  expect(offOutputs).toHaveLength(2);
+  expect(offOutputs[0], "no board server on the turn").not.toContain(BOARD_SERVER);
+  expect(offOutputs[1]).toBe(`no ${BOARD_SERVER} server on this turn`);
   evidence("agent-tools-off", {
     on: on.sdkMcp,
     chatOn: true,

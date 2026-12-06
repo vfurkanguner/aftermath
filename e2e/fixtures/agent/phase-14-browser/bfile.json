@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "site/index.html",
+        "content": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Agent page</title><link rel=\"stylesheet\" href=\"style.css\"></head>\n<body>\n<h1 id=\"heading\">Agent page</h1>\n<p id=\"probe\">probing</p>\n<script>\n  const out = [];\n  try { out.push(\"parent:\" + (window.parent.document ? \"open\" : \"blocked\")); } catch { out.push(\"parent:blocked\"); }\n  try { localStorage.setItem(\"k\", \"v\"); out.push(\"storage:open\"); } catch { out.push(\"storage:blocked\"); }\n  const port = location.port;\n  fetch(\"http://127.0.0.1:\" + port + \"/files\").then(() => \"open\", () => \"blocked\").then((r) => {\n    out.push(\"fetch:\" + r);\n    document.getElementById(\"probe\").textContent = out.join(\" \");\n  });\n</script>\n</body></html>\n"
+      },
+      "output": "Wrote site/index.html",
+      "apply": [
+        {
+          "op": "write",
+          "path": "site/index.html",
+          "text": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Agent page</title><link rel=\"stylesheet\" href=\"style.css\"></head>\n<body>\n<h1 id=\"heading\">Agent page</h1>\n<p id=\"probe\">probing</p>\n<script>\n  const out = [];\n  try { out.push(\"parent:\" + (window.parent.document ? \"open\" : \"blocked\")); } catch { out.push(\"parent:blocked\"); }\n  try { localStorage.setItem(\"k\", \"v\"); out.push(\"storage:open\"); } catch { out.push(\"storage:blocked\"); }\n  const port = location.port;\n  fetch(\"http://127.0.0.1:\" + port + \"/files\").then(() => \"open\", () => \"blocked\").then((r) => {\n    out.push(\"fetch:\" + r);\n    document.getElementById(\"probe\").textContent = out.join(\" \");\n  });\n</script>\n</body></html>\n"
+        },
+        {
+          "op": "write",
+          "path": "site/style.css",
+          "text": "h1 { color: rgb(255, 0, 0); }\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "I wrote site/index.html."
+    }
+  ]
+}

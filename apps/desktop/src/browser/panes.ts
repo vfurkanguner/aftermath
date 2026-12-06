@@ -29,6 +29,8 @@ const SETTLE_MS = 400;
 /** A view the agent opened before any tab showed it: its page lays out at this size. */
 const OFFSCREEN = { x: 0, y: 0, width: 1280, height: 800 };
 const KEY_MAX = 200;
+/** The longest one CDP command may take (under the server's own 30 s per tool call). */
+const CDP_TIMEOUT_MS = 15_000;
 
 export const BROWSER_COPY = {
   noWindow: "Aftermath's window is closed, so its browser is not available. Ask the owner to open it.",
@@ -422,7 +424,16 @@ export class BrowserPanes {
       await dbg.sendCommand("DOM.enable").catch(() => undefined);
       await dbg.sendCommand("DOM.getDocument", { depth: 0 }).catch(() => undefined);
     }
-    return dbg.sendCommand(method, params);
+    // A page that never answers (hung, or not painting) fails the op instead of holding it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${method} did not answer`)), CDP_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([dbg.sendCommand(method, params), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Starts a load and waits until it stops (or fails, or times out). */
