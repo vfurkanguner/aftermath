@@ -102,6 +102,15 @@ const readValue = (repo: ScmRepo, args: readonly string[]) =>
 const write = (repo: ScmRepo, args: readonly string[], opts: { stdin?: string; timeoutMs?: number | null } = {}) =>
   runRemoteGit(repo.dir, args, env(), { mode: "local", ownerHooks: repo.isProject, ...opts });
 
+/**
+ * A write that runs the owner's hooks (commit, switch): no literal pathspecs (a hook's own
+ * `git diff -- '*.ts'` keeps its glob), and on the project checkout https/ssh allowed (a hook that
+ * fetches works; the runner's `-c` flags reach hooks through GIT_CONFIG_PARAMETERS). Its own
+ * arguments take no pathspec. In a card worktree no hook runs: local mode as for any write.
+ */
+const hookedWrite = (repo: ScmRepo, args: readonly string[], opts: { stdin?: string; timeoutMs?: number | null } = {}) =>
+  runRemoteGit(repo.dir, args, gitBaseEnv(), { mode: repo.isProject ? "network" : "local", ownerHooks: repo.isProject, ...opts });
+
 const checkPaths = (paths: readonly string[]): Effect.Effect<void, ScmRefused> =>
   paths.length === 0
     ? Effect.fail(refused("bad-path", "No files given"))
@@ -254,8 +263,10 @@ const trashDir = (): string => process.env.AFTERMATH_TEST_SCM_TRASH_DIR ?? join(
  * Moves a file to the macOS Trash (best effort: the object-store snapshot is what Undo restores).
  * A name already in the Trash gets the time appended. Across volumes: copied, then removed.
  */
-const toTrash = (full: string) =>
-  Effect.promise(async () => {
+const toTrash = (path: string, full: string): Effect.Effect<void, ScmRefused> =>
+  Effect.tryPromise({
+    catch: () => refused("git-error", `${path} could not be moved to the Trash`),
+    try: async () => {
     const dir = trashDir();
     let dest = join(dir, basename(full));
     try {
@@ -277,13 +288,21 @@ const toTrash = (full: string) =>
       // The snapshot still has it.
     }
     await rm(full, { force: true, recursive: false });
+    },
   });
 
 /**
  * Discard (git panel §5): snapshot every file first, then tracked files go back to the index and
- * untracked files to the Trash. Returns what Undo needs. A nested repository (`dir/`) is refused.
+ * untracked files to the Trash. A nested repository (`dir/`) is refused. `record` gets what Undo
+ * needs for every file that changed, also when a step fails part-way (then the failure follows),
+ * so nothing is ever lost without an Undo entry.
  */
-export const discard = (repo: ScmRepo, paths: readonly string[], entries: ReadonlyArray<ScmEntry>) =>
+export const discard = (
+  repo: ScmRepo,
+  paths: readonly string[],
+  entries: ReadonlyArray<ScmEntry>,
+  record: (files: ReadonlyArray<DiscardedFile>) => Effect.Effect<void> = () => Effect.void,
+) =>
   Effect.gen(function* () {
     yield* checkPaths(paths);
     const byPath = new Map(entries.map((e) => [e.path, e]));
@@ -305,17 +324,25 @@ export const discard = (repo: ScmRepo, paths: readonly string[], entries: Readon
     }
     const before = new Map<string, DiscardedFile["before"]>();
     for (const e of [...tracked, ...untracked]) before.set(e.path, yield* snapshotOf(repo, e.path, true));
-    if (tracked.length > 0) {
-      yield* write(repo, ["restore", "--worktree", "--", ...tracked.map((e) => e.path)]).pipe(
-        Effect.mapError(toRefused(repo, "git restore failed")),
-      );
-    }
-    for (const e of untracked) yield* toTrash(join(repo.dir, e.path));
+    const destructive = Effect.gen(function* () {
+      if (tracked.length > 0) {
+        yield* write(repo, ["restore", "--worktree", "--", ...tracked.map((e) => e.path)]).pipe(
+          Effect.mapError(toRefused(repo, "git restore failed")),
+        );
+      }
+      for (const e of untracked) yield* toTrash(e.path, join(repo.dir, e.path));
+    });
+    const outcome = yield* Effect.exit(destructive);
+    // What each file is now: the record holds only the ones the discard really changed.
     const files: DiscardedFile[] = [];
-    for (const e of tracked) {
-      files.push({ path: e.path, untracked: false, before: before.get(e.path) ?? null, after: yield* snapshotOf(repo, e.path, false) });
+    for (const e of [...tracked, ...untracked]) {
+      const was = before.get(e.path) ?? null;
+      const now = yield* snapshotOf(repo, e.path, false).pipe(Effect.catch(() => Effect.succeed(was)));
+      if (sameSnapshot(now, was)) continue;
+      files.push({ path: e.path, untracked: e.kind === "untracked", before: was, after: now });
     }
-    for (const e of untracked) files.push({ path: e.path, untracked: true, before: before.get(e.path) ?? null, after: null });
+    if (files.length > 0) yield* record(files);
+    if (outcome._tag === "Failure") return yield* Effect.failCause(outcome.cause);
     return files;
   });
 
@@ -388,7 +415,7 @@ export const commit = (repo: ScmRepo, message: string, stagedCount: number) =>
     if (text === "") return yield* Effect.fail(refused("empty-message", "Write a commit message first"));
     if (message.length > SCM_MESSAGE_MAX) return yield* Effect.fail(refused("not-allowed", "The commit message is too long"));
     if (stagedCount === 0) return yield* Effect.fail(refused("nothing-staged", "Stage some changes first"));
-    yield* write(repo, ["commit", "-q", "--cleanup=strip", "-F", "-"], { stdin: `${text}\n`, timeoutMs: COMMIT_TIMEOUT_MS }).pipe(
+    yield* hookedWrite(repo, ["commit", "-q", "--cleanup=strip", "-F", "-"], { stdin: `${text}\n`, timeoutMs: COMMIT_TIMEOUT_MS }).pipe(
       Effect.mapError(toRefused(repo, "git commit failed")),
     );
     const ref = yield* readValue(repo, ["symbolic-ref", "-q", "HEAD"]);
@@ -462,13 +489,14 @@ export const switchBranch = (repo: ScmRepo, branch: string, create: boolean) =>
     yield* read(repo, ["check-ref-format", "--branch", branch]).pipe(
       Effect.mapError(() => refused("not-allowed", "That is not a valid branch name")),
     );
-    yield* write(repo, create ? ["switch", "-q", "-c", branch] : ["switch", "-q", branch]).pipe(
+    yield* hookedWrite(repo, create ? ["switch", "-q", "-c", branch] : ["switch", "-q", branch]).pipe(
       Effect.mapError(toRefused(repo, "git switch failed")),
     );
   });
 
 const networkEnv = (sshCommand: string): NodeJS.ProcessEnv => ({
-  ...env(),
+  // Not `env()`: the owner's pre-push hook keeps its own pathspec globs.
+  ...gitBaseEnv(),
   GCM_INTERACTIVE: "never",
   SSH_ASKPASS_REQUIRE: "never",
   ...(sshCommand === "" ? { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } : {}),
@@ -489,6 +517,16 @@ const pushRemote = (repo: ScmRepo, branch: string) =>
     if (remote === ".") return yield* Effect.fail(refused("no-upstream", `${branch} tracks a local branch; nothing to push`));
     if (!REMOTE_NAME.test(remote)) return yield* Effect.fail(refused("refused-url", "The upstream is not a named remote"));
     if (!mergeRef.startsWith("refs/heads/")) return yield* Effect.fail(refused("no-upstream", `${branch} has no upstream branch`));
+    // As git's own `push.default=simple`: a branch only pushes to the remote branch of its own name
+    // (a `feature` made from `origin/main` tracks main; pushing it there would land it on main).
+    if (mergeRef !== `refs/heads/${branch}`) {
+      return yield* Effect.fail(
+        refused(
+          "not-allowed",
+          `${branch} tracks ${remote}/${mergeRef.slice("refs/heads/".length)}, a branch of another name; push it from a terminal`,
+        ),
+      );
+    }
     const url = yield* readValue(repo, ["ls-remote", "--get-url", remote]);
     const pushUrl = yield* readValue(repo, ["config", "--get", `remote.${remote}.pushurl`]);
     for (const u of [url, pushUrl].filter((x) => x !== "")) {
@@ -520,7 +558,7 @@ export const pushTarget = (repo: ScmRepo) =>
 export const push = (repo: ScmRepo, target: { readonly branch: string; readonly sha: string }) =>
   Effect.gen(function* () {
     const { remote, mergeRef, publish, sshCommand } = yield* pushRemote(repo, target.branch);
-    yield* runRemoteGit(repo.dir, ["push", "--no-recurse-submodules", remote, `${target.sha}:${mergeRef}`], networkEnv(sshCommand), {
+    yield* runRemoteGit(repo.dir, ["push", "--no-recurse-submodules", remote, `${target.sha}:refs/heads/${target.branch}`], networkEnv(sshCommand), {
       mode: "network",
       ownerHooks: repo.isProject,
       timeoutMs: PUSH_TIMEOUT_MS,

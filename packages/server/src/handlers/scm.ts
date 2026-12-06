@@ -269,10 +269,12 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
                 r,
                 Effect.gen(function* () {
                   const status = yield* Scm.readStatus(r.repo);
-                  const files = yield* Scm.discard(r.repo, paths, status.entries);
-                  yield* undoLog(projectId, target).add("discard", Scm.discardLabel(files), JSON.stringify({ files }));
+                  // Recorded by the discard itself, also when a step fails part-way.
+                  yield* Scm.discard(r.repo, paths, status.entries, (files) =>
+                    undoLog(projectId, target).add("discard", Scm.discardLabel(files), JSON.stringify({ files })).pipe(Effect.asVoid),
+                  );
                 }),
-              ).pipe(Effect.tap(() => after(r, true))),
+              ).pipe(Effect.ensuring(after(r, true))),
             ),
             dbBoundary("ScmDiscard"),
           ),
@@ -284,7 +286,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
                 r,
                 Effect.gen(function* () {
                   const status = yield* Scm.readStatus(r.repo);
-                  const staged = status.entries.filter((e: ScmEntry) => e.kind !== "untracked" && e.x !== ".").length;
+                  const staged = status.entries.filter((e: ScmEntry) => e.kind !== "untracked" && e.kind !== "unmerged" && e.x !== ".").length;
                   const rec = yield* Scm.commit(r.repo, message, staged);
                   yield* undoLog(projectId, target).add("commit", Scm.commitLabel(message, rec.ref), JSON.stringify(rec));
                   return { sha: rec.sha };

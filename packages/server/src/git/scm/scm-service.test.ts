@@ -263,6 +263,54 @@ test("pull: fetch then fast-forward only; diverged refused", async () => {
   expect(await refusal(Scm.pullPlan(repo))).toContain("Diverged: 1 ahead, 1 behind");
 });
 
+test("push refuses a branch whose upstream has another name (it would land on that branch)", async () => {
+  const { path, repo } = project();
+  const remoteMain = out(bare, "rev-parse", "main");
+  git(path, "switch", "-q", "-c", `feature${n}`, "--track", "origin/main");
+  writeFileSync(join(path, "f.txt"), "f\n");
+  await run(Scm.stage(repo, ["f.txt"]));
+  await run(Scm.commit(repo, "feature work", 1));
+  expect(await refusal(Scm.push(repo, await run(Scm.pushTarget(repo))))).toContain("tracks origin/main, a branch of another name");
+  expect(out(bare, "rev-parse", "main")).toBe(remoteMain);
+});
+
+test("a discard that fails part-way still records what it changed", async () => {
+  const { path, repo } = project();
+  writeFileSync(join(path, "a.txt"), "edited\n");
+  mkdirSync(join(path, "locked"));
+  writeFileSync(join(path, "locked", "u.txt"), "u\n");
+  // The file can't be moved or removed from a read-only folder: the Trash step fails.
+  chmodSync(join(path, "locked"), 0o555);
+  try {
+    const s = await run(Scm.readStatus(repo));
+    const recorded: Scm.DiscardedFile[][] = [];
+    const exit = await Effect.runPromiseExit(
+      Scm.discard(repo, ["a.txt", "locked/u.txt"], s.entries, (files) => Effect.sync(() => void recorded.push([...files]))),
+    );
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain("could not be moved to the Trash");
+    // The tracked file was reverted, and the record holds it (and only what changed).
+    expect(readFileSync(join(path, "a.txt"), "utf8")).not.toBe("edited\n");
+    expect(recorded.map((r) => r.map((f) => f.path))).toEqual([["a.txt"]]);
+    await run(Scm.undoDiscard(repo, recorded[0] ?? []));
+    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("edited\n");
+  } finally {
+    chmodSync(join(path, "locked"), 0o755);
+  }
+});
+
+test("the owner's hooks keep their own pathspec globs", async () => {
+  const { path, repo } = project();
+  const hook = join(path, ".git", "hooks", "pre-commit");
+  mkdirSync(join(path, ".git", "hooks"), { recursive: true });
+  // Fails unless the glob matches the staged .txt file (it would not under literal pathspecs).
+  writeFileSync(hook, "#!/bin/sh\ntest -n \"$(git diff --cached --name-only -- '*.txt')\" || { echo 'glob matched nothing' >&2; exit 1; }\n");
+  chmodSync(hook, 0o755);
+  writeFileSync(join(path, "a.txt"), `glob ${n}\n`);
+  await run(Scm.stage(repo, ["a.txt"]));
+  const rec = await run(Scm.commit(repo, "with hook", 1));
+  expect(rec.sha).toBe(out(path, "rev-parse", "HEAD"));
+});
+
 test("pure helpers: line counts and DiffFile shapes", () => {
   const patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n+b\n+c\n";
   expect(Scm.countLines(patch)).toEqual({ additions: 2, deletions: 1 });
