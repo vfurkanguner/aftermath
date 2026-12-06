@@ -93,7 +93,13 @@ export type DictationUnavailable =
   | "mic-restricted";
 
 export type DictationReadiness =
-  | { readonly ok: true; readonly locales: readonly string[]; readonly installed: readonly string[] }
+  | {
+      readonly ok: true;
+      readonly locales: readonly string[];
+      readonly installed: readonly string[];
+      /** E2E with the speech stand-in: the page feeds synthetic silence, no microphone is opened. */
+      readonly fakeMicrophone?: boolean;
+    }
   | { readonly ok: false; readonly reason: DictationUnavailable };
 
 /** What the recogniser says about one dictation (the helper's `--speech` output, checked). */

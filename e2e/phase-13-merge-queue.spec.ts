@@ -1,6 +1,7 @@
 // C3 merge queue, Task 1: a card that enters Done joins its project's merge queue (`merge_state =
 // queued`, in `merge_queued_at` order); leaving Done takes it out; `merge.auto.<projectId>` off
-// keeps cards in Done unqueued. (Merging itself is Task 2; the badges are Task 4.)
+// keeps cards in Done unqueued. (Merging itself is Task 2, revert Task 3, the board's badges,
+// buttons and settings Task 4, at the end.)
 //
 // How this can fail (written before the code):
 // - a card entering Done is not queued, or is queued with the wrong `queuedBy` (the owner's own
@@ -18,7 +19,8 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, column, git, rpcCard, rpcMove } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, column, git, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { pipelineDetail } from "./helpers/pipeline";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -341,6 +343,178 @@ test("merge-queue-waits-while-the-checkout-is-on-another-branch", async () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// Task 3: Revert in one click (`RevertCardMerge`, owner only) and the fix card. A card is merged
+// by the boot pass as above, a later commit lands on the target, then the owner reverts.
+//
+// How this can fail (written before the e2e):
+// - the revert moves the branch some other way than a fast-forward onto one revert commit on top
+//   of the later commit, or is not logged as `revert:<cardId>`;
+// - the card does not read `reverted`, or no "Fix: <title>" card opens in Todo with the reason;
+// - a revert that does not apply cleanly moves the branch, or leaves the card without
+//   "Revert needs a card" and a fix card to revert by hand;
+// - the Merge/Revert/Pause RPCs act where they must refuse (`MergeRefused` with the reason).
+// ---------------------------------------------------------------------------------------------
+
+type RevertOutcome = { outcome: string; revertSha: string | null; fixCardId: string | null };
+
+/** Commits `content` to `name` on the checkout's branch (the app running: as the owner would). */
+function commitOnTarget(repo: string, name: string, content: string, message: string): string {
+  mkdirSync(dirname(join(repo, name)), { recursive: true });
+  writeFileSync(join(repo, name), content);
+  git(repo, "add", name);
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message);
+  return git(repo, "rev-parse", "HEAD");
+}
+
+/** The card seeded, queued and merged by the boot pass; the merge commit. */
+async function mergedCard(title: string, slug: string): Promise<{ e: P13Env; s: Seeded; merged: string; repo: string }> {
+  let e = await setupP13(tr, QUEUE_ON);
+  const card = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, card.id, slug, { "src/feature.ts": "export const feature = 1;\n" });
+  e = await relaunchP13(tr, e);
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  const merged = (await mergeOf(e.page, e.projectId)).get(title)!.mergedSha!;
+  return { e, s, merged, repo: realpathSync(e.repo) };
+}
+
+test("merge-queue-revert-lands-a-revert-commit-and-opens-a-fix-card", async () => {
+  test.setTimeout(180_000);
+  const title = "merge revert card";
+  const { e, s, merged, repo } = await mergedCard(title, "merge-revert");
+  expect(git(repo, "rev-parse", "HEAD")).toBe(merged);
+  // A later commit elsewhere on the target: the revert goes on top of it.
+  const later = commitOnTarget(repo, "src/later.ts", "export const later = 1;\n", "later work");
+
+  const exit = await rpcDetailed(e.page, "RevertCardMerge", { cardId: s.cardId, reason: "broke the build" });
+  expect(exit.ok ? null : `${exit.tag}: ${String(exit.error?.reason)}`).toBeNull();
+  const result = (exit.ok ? exit.value : null) as RevertOutcome;
+  expect(result.outcome).toBe("reverted");
+  expect(result.fixCardId).not.toBeNull();
+
+  // One revert commit on top of the later one, reached by a fast-forward of the checked-out branch.
+  const head = git(repo, "rev-parse", "HEAD");
+  expect(result.revertSha).toBe(head);
+  expect(git(repo, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([later]);
+  expect(git(repo, "log", "-1", "--format=%s")).toBe(`Revert "Merge ${s.branch}: ${title}"`);
+  expect(git(repo, "symbolic-ref", "--short", "HEAD")).toBe(s.target);
+  expect(existsSync(join(repo, "src/feature.ts"))).toBe(false);
+  expect(readFileSync(join(repo, "src/later.ts"), "utf8")).toBe("export const later = 1;\n");
+  expect(git(repo, "status", "--porcelain")).toBe("");
+  // Logged before the move, after the card's merge.
+  expect(refMoves(e.dataDir, e.projectId).at(-1)).toEqual({
+    ref: `refs/heads/${s.target}`,
+    old_sha: later,
+    new_sha: head,
+    reason: `revert:${s.cardId}`,
+  });
+
+  // The card reads reverted (still in Done); the fix card is in Todo with the reason and the merge sha.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: UI_MS, ...POLL })
+    .toBe("reverted");
+  await expect(column(e.page, "done").getByText(title, { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "todo").getByText(`Fix: ${title}`, { exact: true })).toBeVisible({ timeout: UI_MS });
+  const fix = await cardDetail(e.page, result.fixCardId!);
+  expect(fix.card.title).toBe(`Fix: ${title}`);
+  expect(fix.card.column).toBe("todo");
+  expect(fix.description).toContain("Reason: broke the build");
+  expect(fix.description).toContain(merged);
+
+  // A second Revert of the same card is refused: it is no longer merged.
+  const again = await rpcDetailed(e.page, "RevertCardMerge", { cardId: s.cardId });
+  expect(again.ok ? null : again.tag).toBe("MergeRefused");
+  expect(again.ok ? null : again.error?.reason).toBe("the card is not merged");
+  expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+  await screenshot(e.page, "merge-queue-revert-lands-a-revert-commit-and-opens-a-fix-card", "reverted");
+  evidence("merge-queue-revert-lands-a-revert-commit-and-opens-a-fix-card", {
+    outcome: result.outcome,
+    parent: "later-commit",
+    logged: `revert:${s.cardId}`,
+    fixCard: `Fix: ${title}`,
+  });
+});
+
+test("merge-queue-conflicting-revert-moves-nothing-and-opens-a-fix-card", async () => {
+  test.setTimeout(180_000);
+  const title = "merge stuck revert card";
+  const { e, s, merged, repo } = await mergedCard(title, "merge-stuck-revert");
+  // A later commit rewrites the card's line: the revert no longer applies.
+  const later = commitOnTarget(repo, "src/feature.ts", "export const feature = 2; // later\n", "rewrite feature");
+  const movesBefore = refMoves(e.dataDir, e.projectId);
+
+  const exit = await rpcDetailed(e.page, "RevertCardMerge", { cardId: s.cardId, reason: "wrong approach" });
+  expect(exit.ok ? null : `${exit.tag}: ${String(exit.error?.reason)}`).toBeNull();
+  const result = (exit.ok ? exit.value : null) as RevertOutcome;
+  expect(result.outcome).toBe("needs-card");
+  expect(result.revertSha).toBeNull();
+  expect(result.fixCardId).not.toBeNull();
+
+  // Nothing moved or changed in the checkout; nothing logged.
+  expect(git(repo, "rev-parse", "HEAD")).toBe(later);
+  expect(readFileSync(join(repo, "src/feature.ts"), "utf8")).toBe("export const feature = 2; // later\n");
+  expect(git(repo, "status", "--porcelain")).toBe("");
+  expect(refMoves(e.dataDir, e.projectId)).toEqual(movesBefore);
+
+  // The card stays merged, reading "Revert needs a card"; the fix card says to revert by hand.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.reason ?? null, { timeout: UI_MS, ...POLL })
+    .toBe("Revert needs a card");
+  expect((await mergeOf(e.page, e.projectId)).get(title)?.state).toBe("merged");
+  await expect(column(e.page, "todo").getByText(`Fix: ${title}`, { exact: true })).toBeVisible({ timeout: UI_MS });
+  const fix = await cardDetail(e.page, result.fixCardId!);
+  expect(fix.card.column).toBe("todo");
+  expect(fix.description).toContain(`git revert -m 1 ${merged}`);
+  expect(fix.description).toContain("Reason: wrong approach");
+  await screenshot(e.page, "merge-queue-conflicting-revert-moves-nothing-and-opens-a-fix-card", "needs-card");
+  evidence("merge-queue-conflicting-revert-moves-nothing-and-opens-a-fix-card", {
+    outcome: result.outcome,
+    targetMoved: false,
+    reason: "Revert needs a card",
+    fixCard: `Fix: ${title}`,
+  });
+});
+
+test("merge-queue-merge-revert-and-pause-rpcs-refuse-with-a-reason", async () => {
+  test.setTimeout(90_000);
+  // The queue's worker is off here (the default e2e launch).
+  const e = await setupP13(tr);
+  const todo = await rpcCard(e.page, e.projectId, "merge rpc todo card");
+  const done = await rpcCard(e.page, e.projectId, "merge rpc done card");
+  await rpcMove(e.page, done.id, "done", 0);
+  await waitColumn(e.page, "merge rpc done card", "done");
+
+  // Merge: only a card in Done that is not already queued, merged or reverted.
+  const notDone = await rpcDetailed(e.page, "MergeCard", { cardId: todo.id });
+  expect(notDone.ok ? null : [notDone.tag, notDone.error?.reason]).toEqual(["MergeRefused", "the card is not in Done"]);
+  const queued = await rpcDetailed(e.page, "MergeCard", { cardId: done.id });
+  expect(queued.ok ? null : [queued.tag, queued.error?.reason]).toEqual(["MergeRefused", "the card is already in the merge queue"]);
+  const missing = await rpcDetailed(e.page, "MergeCard", { cardId: "no-such-card" });
+  expect(missing.ok ? null : missing.tag).toBe("CardNotFound");
+
+  // Revert: with the queue off nothing can revert.
+  const revert = await rpcDetailed(e.page, "RevertCardMerge", { cardId: done.id, reason: "x" });
+  expect(revert.ok ? null : [revert.tag, revert.error?.reason]).toEqual(["MergeRefused", "the merge queue is off"]);
+
+  // Pause: written and read back; the queued card keeps its place either way.
+  const paused = await rpcDetailed(e.page, "SetMergeQueuePaused", { projectId: e.projectId, paused: true });
+  expect(paused.ok ? paused.value : paused.tag).toEqual({ projectId: e.projectId, paused: true });
+  const resumed = await rpcDetailed(e.page, "SetMergeQueuePaused", { projectId: e.projectId, paused: false });
+  expect(resumed.ok ? resumed.value : resumed.tag).toEqual({ projectId: e.projectId, paused: false });
+  expect(brief((await mergeOf(e.page, e.projectId)).get("merge rpc done card"))).toBe("queued:owner:1");
+  await expect(column(e.page, "todo").getByText("merge rpc todo card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "done").getByText("merge rpc done card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  evidence("merge-queue-merge-revert-and-pause-rpcs-refuse-with-a-reason", {
+    mergeNotDone: "MergeRefused",
+    mergeQueued: "MergeRefused",
+    revertQueueOff: "MergeRefused",
+    pauseRoundTrip: true,
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // Hotfix (2026-12-06): the dependency install is the harness's step before the checks, outside
 // the check sandbox and running no card code; the checks stay sandboxed. The fixture checkout is
 // a pnpm project with an install of its own (`node_modules`, ignored, and pnpm's record of that
@@ -459,4 +633,203 @@ test("merge-queue-pnpm-config-change-fails-for-the-owner", async () => {
   expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
   await screenshot(e.page, "merge-queue-pnpm-config-change-fails-for-the-owner", "failed");
   evidence("merge-queue-pnpm-config-change-fails-for-the-owner", { state: failed.state });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Task 4: the board shows the queue and acts on it. Badges on the cards ("Queued for merge (2nd)",
+// "Merged as <sha7>", "Conflict — back to work", "Reverted"), the header's `merge queue N` with
+// Pause/Resume, Merge and Revert on the card, and the Merge settings dialog.
+//
+// How this can fail (written before the code):
+// - two queued cards merge out of order, or the second is merged onto the old target (not on top
+//   of the first's merge commit);
+// - a Todo card that depends on a merged card never starts (the dispatcher's reachability is not
+//   refreshed after the merge), or starts before it is merged;
+// - the badges or the header count do not follow the snapshot, or Resume does not run a pass;
+// - Revert on the card does nothing, or opens no "Fix: …" card in Todo;
+// - the settings dialog does not write `merge.auto`/`merge.checks`, Merge is offered while auto
+//   merge is on, or pressing it does not queue the card.
+// ---------------------------------------------------------------------------------------------
+
+/** The app closed: writes a project setting straight into the database. */
+function writeSetting(dataDir: string, key: string, value: string): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(key, value);
+  } finally {
+    db.close();
+  }
+}
+
+const mergeBadge = (page: P13Env["page"], title: string) => card(page, title).getByTestId("card-merge-badge");
+const runsOf = async (e: P13Env, id: string) => (await pipelineDetail(e, id)).runs.map((r) => `${r.kind}:${r.state}`);
+
+test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", async () => {
+  test.setTimeout(240_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const one = await rpcCard(e.page, e.projectId, "merge one card", { column: "backlog" });
+  const two = await rpcCard(e.page, e.projectId, "merge two card", { column: "backlog" });
+  const dep = await rpcCard(e.page, e.projectId, "echo after one", { column: "todo", dependsOn: [one.id] });
+  await closeP13(tr, e);
+  const sOne = seedQueuedCard(e, one.id, "merge-one", { "src/one.ts": "export const one = 1;\n" });
+  await sleep(20);
+  const sTwo = seedQueuedCard(e, two.id, "merge-two", { "src/two.ts": "export const two = 2;\n" });
+  // Paused: the boot pass leaves both queued, so the board shows the queue first.
+  writeSetting(e.dataDir, `merge.paused.${e.projectId}`, "true");
+  e = await relaunchP13(tr, e);
+
+  await expect(mergeBadge(e.page, "merge one card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
+  await expect(mergeBadge(e.page, "merge two card")).toHaveText("Queued for merge (2nd)", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-git-line")).toContainText("merge queue 2", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-merge-paused")).toHaveText("Merge queue paused");
+  const pause = e.page.getByTestId("board-merge-pause");
+  await expect(pause).toHaveText("Resume merge queue");
+  // Auto-pull on: the dependent card waits for "merge one card" to reach the branch.
+  const autoPull = await rpcDetailed(e.page, "SetBoardAutoPull", { projectId: e.projectId, autoPull: true });
+  expect(autoPull.ok).toBe(true);
+  await expect(card(e.page, "echo after one").getByTestId("card-todo-waiting")).toContainText("merge one card", {
+    timeout: UI_MS,
+  });
+  expect(await runsOf(e, dep.id)).toEqual([]);
+  await screenshot(e.page, "merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", "queued");
+
+  // Resume from the header: both merge, the first first; the second lands on top of it.
+  await pause.click();
+  await expect(pause).toHaveText("Pause merge queue", { timeout: UI_MS });
+  await expect
+    .poll(async () => {
+      const m = await mergeOf(e.page, e.projectId);
+      return [m.get("merge one card")?.state, m.get("merge two card")?.state];
+    }, { timeout: MERGE_MS * 2, ...POLL })
+    .toEqual(["merged", "merged"]);
+  const m = await mergeOf(e.page, e.projectId);
+  const oneSha = m.get("merge one card")!.mergedSha!;
+  const twoSha = m.get("merge two card")!.mergedSha!;
+  const repo = realpathSync(e.repo);
+  expect(git(repo, "rev-list", "--parents", "-n", "1", oneSha).split(" ").slice(1)).toEqual([sOne.base, sOne.head]);
+  expect(git(repo, "rev-list", "--parents", "-n", "1", twoSha).split(" ").slice(1)).toEqual([oneSha, sTwo.head]);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(twoSha);
+  expect(refMoves(e.dataDir, e.projectId).map((r) => r.reason)).toEqual([`merge:${one.id}`, `merge:${two.id}`]);
+  await expect(mergeBadge(e.page, "merge one card")).toHaveText(`Merged as ${oneSha.slice(0, 7)}`, { timeout: UI_MS });
+  await expect(mergeBadge(e.page, "merge two card")).toHaveText(`Merged as ${twoSha.slice(0, 7)}`, { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-git-line")).not.toContainText("merge queue", { timeout: UI_MS });
+  // Merged cards offer Revert, not Merge.
+  await expect(card(e.page, "merge one card").getByTestId("card-revert")).toBeVisible();
+  await expect(card(e.page, "merge one card").getByTestId("card-merge")).toHaveCount(0);
+
+  // The dependent card starts now that "merge one card" is on the branch.
+  await expect.poll(async () => (await runsOf(e, dep.id))[0] ?? null, { timeout: MERGE_MS, ...POLL }).toMatch(/^first:/);
+  await screenshot(e.page, "merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", "merged");
+  evidence("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", {
+    order: ["merge one card", "merge two card"],
+    secondOnFirst: true,
+    dependentStarted: true,
+  });
+});
+
+test("merge-queue-board-conflict-badge-on-the-card-back-at-work", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "merge badge conflict card", { column: "backlog" });
+  await closeP13(tr, e);
+  seedQueuedCard(e, c.id, "merge-badge-conflict", { "src/app.ts": "export const a = 2; // the card\n" });
+  commitOnTarget(realpathSync(e.repo), "src/app.ts", "export const a = 3; // main\n", "main moves on");
+  e = await relaunchP13(tr, e);
+
+  await waitColumn(e.page, "merge badge conflict card", "in_progress", MERGE_MS);
+  const badge = column(e.page, "in_progress").getByTestId("card-merge-badge");
+  await expect(badge).toHaveText("Conflict — back to work", { timeout: UI_MS });
+  await expect(badge).toHaveAttribute("title", /^Conflict with .+ in: src\/app\.ts\. Resolve the markers and commit the merge\.$/);
+  await screenshot(e.page, "merge-queue-board-conflict-badge-on-the-card-back-at-work", "conflict");
+  evidence("merge-queue-board-conflict-badge-on-the-card-back-at-work", { badge: "Conflict — back to work" });
+});
+
+test("merge-queue-board-revert-from-the-card-opens-a-fix-card", async () => {
+  test.setTimeout(180_000);
+  const title = "merge ui revert card";
+  const { e, merged, repo } = await mergedCard(title, "merge-ui-revert");
+  await expect(mergeBadge(e.page, title)).toHaveText(`Merged as ${merged.slice(0, 7)}`, { timeout: UI_MS });
+
+  await card(e.page, title).getByTestId("card-revert").click();
+  const dialog = e.page.getByTestId("card-revert-confirm");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("card-revert-confirm-text")).toContainText(merged.slice(0, 7));
+  await e.page.getByTestId("card-revert-reason").fill("broke the login page");
+  await screenshot(e.page, "merge-queue-board-revert-from-the-card-opens-a-fix-card", "confirm");
+  await e.page.getByTestId("card-revert-confirm-confirm").click();
+  await expect(dialog).toBeHidden({ timeout: MERGE_MS });
+
+  await expect(mergeBadge(e.page, title)).toHaveText("Reverted", { timeout: UI_MS });
+  await expect(card(e.page, title).getByTestId("card-revert")).toHaveCount(0);
+  await expect(column(e.page, "todo").getByText(`Fix: ${title}`, { exact: true })).toBeVisible({ timeout: UI_MS });
+  expect(git(repo, "log", "-1", "--format=%s")).toMatch(/^Revert "Merge /);
+  expect(existsSync(join(repo, "src/feature.ts"))).toBe(false);
+  const fixId = (await boardSnapshot(e.page, e.projectId)).cards.find((c) => c.title === `Fix: ${title}`)!.id;
+  expect((await cardDetail(e.page, fixId)).description).toContain("Reason: broke the login page");
+  await screenshot(e.page, "merge-queue-board-revert-from-the-card-opens-a-fix-card", "reverted");
+  evidence("merge-queue-board-revert-from-the-card-opens-a-fix-card", { badge: "Reverted", fixCard: `Fix: ${title}` });
+});
+
+test("merge-queue-board-settings-merge-button-and-pause", async () => {
+  test.setTimeout(120_000);
+  // The worker is off (the default e2e launch): a queued card stays queued.
+  const e = await setupP13(tr);
+
+  // The Merge settings: auto merge on and the default checks, until changed here.
+  await e.page.getByTestId("board-merge-settings-open").click();
+  const dialog = e.page.getByTestId("board-merge-settings");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  const auto = e.page.getByTestId("merge-settings-auto");
+  const checks = e.page.getByTestId("merge-settings-checks");
+  await expect(auto).toBeChecked({ timeout: UI_MS });
+  await expect(checks).toHaveValue("npx vp run --no-cache -r typecheck\naffected-unit-tests");
+  await auto.uncheck();
+  await checks.fill("  make check  \n\nnpm test\n");
+  await screenshot(e.page, "merge-queue-board-settings-merge-button-and-pause", "settings");
+  await e.page.getByTestId("merge-settings-save").click();
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  const stored = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+  expect(stored.ok ? { auto: (stored.value as { auto: boolean }).auto, checks: (stored.value as { checks: string[] }).checks } : stored.tag).toEqual({
+    auto: false,
+    checks: ["make check", "npm test"],
+  });
+  const tooMany = await rpcDetailed(e.page, "SetMergeSettings", {
+    projectId: e.projectId,
+    checks: Array.from({ length: 21 }, (_, i) => `c${i}`),
+  });
+  expect(tooMany.ok ? null : [tooMany.tag, tooMany.error?.reason]).toEqual(["CardInvalid", "merge-checks"]);
+
+  // Auto merge off: a card entering Done is not queued and offers Merge; Merge queues it.
+  const c = await rpcCard(e.page, e.projectId, "merge button card");
+  await rpcMove(e.page, c.id, "done", 0);
+  await waitColumn(e.page, "merge button card", "done");
+  const merge = card(e.page, "merge button card").getByTestId("card-merge");
+  await expect(merge).toHaveText("Merge", { timeout: UI_MS });
+  await expect(mergeBadge(e.page, "merge button card")).toHaveCount(0);
+  await merge.click();
+  await expect(mergeBadge(e.page, "merge button card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
+  await expect(merge).toHaveCount(0);
+  expect(brief((await mergeOf(e.page, e.projectId)).get("merge button card"))).toBe("queued:owner:1");
+  await expect(e.page.getByTestId("board-git-line")).toContainText("merge queue 1", { timeout: UI_MS });
+
+  // Pause and resume from the header; the snapshot carries it.
+  const pause = e.page.getByTestId("board-merge-pause");
+  await expect(pause).toHaveText("Pause merge queue");
+  await pause.click();
+  await expect(pause).toHaveText("Resume merge queue", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-merge-paused")).toBeVisible();
+  expect((await boardSnapshot(e.page, e.projectId) as unknown as { mergePaused: boolean }).mergePaused).toBe(true);
+  await screenshot(e.page, "merge-queue-board-settings-merge-button-and-pause", "paused");
+  await pause.click();
+  await expect(pause).toHaveText("Pause merge queue", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-merge-paused")).toHaveCount(0);
+  evidence("merge-queue-board-settings-merge-button-and-pause", {
+    autoOff: true,
+    checks: ["make check", "npm test"],
+    mergeButtonQueued: true,
+    pauseRoundTrip: true,
+  });
 });
