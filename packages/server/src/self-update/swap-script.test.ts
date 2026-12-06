@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { shQuote, swapScript, type SwapScriptInput } from "./swap-script.js";
 
@@ -68,7 +71,8 @@ test("refuses unsafe inputs", () => {
 });
 
 test("end to end with stubs: swaps, sees the marker, exits 0; without it rolls back", () => {
-  const dir = spawnSync("mktemp", ["-d"], { encoding: "utf8" }).stdout.trim();
+  const dir = mkdtempSync(join(tmpdir(), "swap-script-"));
+  const read = (file: string) => readFileSync(join(dir, file), "utf8");
   const bin = `${dir}/bin`;
   const setup = [
     `mkdir -p "${bin}" "${dir}/Cur.app/Contents/MacOS" "${dir}/New.app/Contents/MacOS"`,
@@ -96,18 +100,18 @@ test("end to end with stubs: swaps, sees the marker, exits 0; without it rolls b
     });
   const env = { PATH: `${bin}:/usr/bin:/bin` };
 
-  spawnSync("/bin/sh", ["-c", `touch "${dir}/healthy-mode"`]);
+  spawnSync("/bin/sh", ["-c", `: > "${dir}/healthy-mode"`]);
   const ok = spawnSync("/bin/bash", ["-c", scriptFor()], { env, encoding: "utf8" });
-  expect(ok.status, spawnSync("cat", [`${dir}/log`], { encoding: "utf8" }).stdout).toBe(0);
-  expect(spawnSync("cat", [`${dir}/Cur.app/v`], { encoding: "utf8" }).stdout).toBe("new\n");
-  expect(spawnSync("cat", [`${dir}/Cur.app.old/v`], { encoding: "utf8" }).stdout).toBe("old\n");
+  expect(ok.status, read("log")).toBe(0);
+  expect(read("Cur.app/v")).toBe("new\n");
+  expect(read("Cur.app.old/v")).toBe("old\n");
 
   // Second swap, unhealthy: back to what ran before it ("new"), sha marked bad.
   spawnSync("/bin/sh", ["-c", `rm "${dir}/healthy-mode" && echo newer > "${dir}/New.app/v"`]);
   const bad = spawnSync("/bin/bash", ["-c", scriptFor()], { env, encoding: "utf8" });
   expect(bad.status).toBe(1);
-  expect(spawnSync("cat", [`${dir}/Cur.app/v`], { encoding: "utf8" }).stdout).toBe("new\n");
-  expect(spawnSync("cat", [`${dir}/bad`], { encoding: "utf8" }).stdout).toBe(`${SHA}\n`);
-  expect(spawnSync("cat", [`${dir}/log`], { encoding: "utf8" }).stdout).toContain("rolling back");
-  spawnSync("rm", ["-rf", dir]);
+  expect(read("Cur.app/v")).toBe("new\n");
+  expect(read("bad")).toBe(`${SHA}\n`);
+  expect(read("log")).toContain("rolling back");
+  rmSync(dir, { recursive: true, force: true });
 }, 30_000);

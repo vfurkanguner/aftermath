@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { afterEach, expect, test } from "vite-plus/test";
+import { psTest } from "../test-support/tools.js";
 import { processTable } from "../kanban/suite-pids.js";
 import { agentChildHooks, agentPidsOf, endThreadTree, sweepThread } from "./agent-pids.js";
 
@@ -54,7 +55,7 @@ afterEach(async () => {
   }
 });
 
-test("sweep-kills-claude-and-descendants", async () => {
+psTest("sweep-kills-claude-and-descendants", async () => {
   const child = spawnRecorded("t1");
   const grandchild = await grandchildOf(child.pid);
   extraPids.push(grandchild);
@@ -67,7 +68,7 @@ test("sweep-kills-claude-and-descendants", async () => {
   expect(isAlive(grandchild)).toBe(false);
 });
 
-test("end-thread-tree-resolves-once-the-tree-is-signalled-and-the-grandchild-goes", async () => {
+psTest("end-thread-tree-resolves-once-the-tree-is-signalled-and-the-grandchild-goes", async () => {
   // C1 §8: a failed card turn. The tree is walked while the `claude` stand-in still runs; once
   // `endThreadTree` resolves the adapter closes the session, and nothing below it survives.
   const child = spawnRecorded("t-end");
@@ -84,7 +85,7 @@ test("end-thread-tree-resolves-once-the-tree-is-signalled-and-the-grandchild-goe
   await endThreadTree("t-none", 300);
 });
 
-test("sweep-leaves-other-threads", async () => {
+psTest("sweep-leaves-other-threads", async () => {
   const first = spawnRecorded("t1");
   const other = spawnRecorded("t2");
   const otherGrandchild = await grandchildOf(other.pid);
@@ -99,7 +100,7 @@ test("sweep-leaves-other-threads", async () => {
   expect(agentPidsOf("t1")).not.toContain(other.pid);
 });
 
-test("sweep-kills-what-ignores-sigterm", async () => {
+psTest("sweep-kills-what-ignores-sigterm", async () => {
   // SIGTERM ignored by the shell and (inherited) by its `sleep`: only the SIGKILL after the grace ends them.
   const child = spawn("/bin/sh", ["-c", "trap '' TERM; sleep 60 & wait"], { stdio: "ignore" });
   if (child.pid === undefined) throw new Error("spawn failed");
@@ -118,7 +119,7 @@ test("sweep-kills-what-ignores-sigterm", async () => {
   expect(agentPidsOf("t3")).toEqual([]);
 });
 
-test("sweep-spares-a-root-recorded-after-it-started", async () => {
+psTest("sweep-spares-a-root-recorded-after-it-started", async () => {
   // The swept root ignores SIGTERM, so the sweep reaches its SIGKILL phase; during the grace the
   // owner's next turn records a new root for the same thread. Only the snapshot is the sweep's.
   const old = spawn("/bin/sh", ["-c", "trap '' TERM; sleep 60 & wait"], { stdio: "ignore" });

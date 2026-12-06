@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isE2eSpecPath } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/tools.js";
 import { worktreeChangeTouches } from "./worktree.js";
 
 /** A test run's "Test-writing turn" (auto): does the card's change already touch an e2e spec? */

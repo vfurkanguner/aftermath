@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, u
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/tools.js";
 import { changedFiles, worktreeFingerprint } from "./worktree.js";
 
 /** Kanban agent pipeline (Task 4), C0 §4: the worktree fingerprint and the changed-file list. */

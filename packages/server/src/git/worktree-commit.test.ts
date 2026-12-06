@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/tools.js";
 import { changedFiles, commitWorktreeChanges, HARNESS_COMMITTER, uncommittedPaths, worktreeFingerprint } from "./worktree.js";
 
 /** C0 §4 (Done means committed): the harness's commit of a card's uncommitted work. */
