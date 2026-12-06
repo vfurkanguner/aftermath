@@ -204,6 +204,11 @@ export const ChatHeader = memo(function ChatHeader({
           worktree
         </span>
       ) : null}
+      {meta?.origin === "terminal" ? (
+        <span data-testid="chat-terminal-badge" title="Continued from a Claude Code session started in the terminal" className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
+          from terminal
+        </span>
+      ) : null}
       {loadingThread ? (
         <span data-testid="chat-branch-loading" aria-hidden="true" className="shrink-0">
           …
