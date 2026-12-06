@@ -143,6 +143,8 @@ test("git-panel-discard-and-undo", async () => {
   await idle(page);
   await expect.poll(() => existsSync(join(e.repo, "scratch.txt")), { timeout: UI_MS }).toBe(true);
   expect(readFileSync(join(e.repo, "scratch.txt"), "utf8")).toBe("keep me\n");
+  // The list shows that undo before the next one is offered.
+  await expect(page.getByTestId("scm-undo-item").first()).toHaveAttribute("data-undone", "true", { timeout: UI_MS });
   await page.getByTestId("scm-undo").click();
   await idle(page);
   await expect.poll(() => readFileSync(join(e.repo, "src/app.ts"), "utf8"), { timeout: UI_MS }).toBe("export const a = 3;\n");

@@ -60,40 +60,49 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const [newBranch, setNewBranch] = useState("");
   const [switching, setSwitching] = useState<{ branch: string; create: boolean } | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const inflight = useRef(false);
   const targetRef = useRef(target);
   targetRef.current = target;
 
   /** A refresh asked for while one runs (a target switch, an action): one more pass after it. */
   const again = useRef(false);
-  const refresh = useCallback(async (): Promise<void> => {
-    if (inflight.current) {
+  /** The refresh running now (with any pass asked for meanwhile): every caller waits for it all. */
+  const running = useRef<Promise<void> | null>(null);
+  const refreshOnce = useCallback(async (): Promise<void> => {
+    const t = targetRef.current;
+    const [s, list, u] = await Promise.all([
+      call((c) => c.ScmGetStatus({ projectId, target: t })),
+      call((c) => c.ScmTargets({ projectId })),
+      call((c) => c.ScmUndoList({ projectId, target: t })),
+    ]);
+    if (targetRef.current !== t) {
       again.current = true;
       return;
     }
-    inflight.current = true;
-    again.current = false;
-    const t = targetRef.current;
-    try {
-      const [s, list, u] = await Promise.all([
-        call((c) => c.ScmGetStatus({ projectId, target: t })),
-        call((c) => c.ScmTargets({ projectId })),
-        call((c) => c.ScmUndoList({ projectId, target: t })),
-      ]);
-      if (targetRef.current !== t) return;
-      if (s.ok) setStatus(s.value);
-      else setNotice({ kind: "error", text: errorText(s.error) });
-      if (list.ok) setTargets(list.value);
-      if (u.ok) setUndo(u.value);
-      setNow(Date.now());
-    } finally {
-      inflight.current = false;
-    }
-    if (again.current) {
-      again.current = false;
-      await refresh();
-    }
+    if (s.ok) setStatus(s.value);
+    else setNotice({ kind: "error", text: errorText(s.error) });
+    if (list.ok) setTargets(list.value);
+    if (u.ok) setUndo(u.value);
+    setNow(Date.now());
   }, [projectId]);
+  const refresh = useCallback((): Promise<void> => {
+    if (running.current !== null) {
+      // A pass already runs, maybe reading the state from before the caller's change: one more after it.
+      again.current = true;
+      return running.current;
+    }
+    const loop = async () => {
+      try {
+        do {
+          again.current = false;
+          await refreshOnce();
+        } while (again.current);
+      } finally {
+        running.current = null;
+      }
+    };
+    running.current = loop();
+    return running.current;
+  }, [refreshOnce]);
 
   useEffect(() => {
     setStatus(null);
@@ -151,8 +160,9 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         } else setNotice({ kind: "error", text: errorText(r.error) });
         return r.ok;
       } finally {
-        setBusy(null);
+        // Busy until the panel shows the state after the action (the Undo list included).
         await refresh();
+        setBusy(null);
       }
     },
     [refresh],
