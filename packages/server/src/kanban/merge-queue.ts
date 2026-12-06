@@ -179,6 +179,8 @@ export const TARGET_MOVING_REASON = "target kept moving";
 export const LOCAL_CHANGES_REASON = "local changes in the checkout";
 export const GIT_BUSY_REASON = "git is busy in the checkout";
 export const SANDBOX_UNAVAILABLE_REASON = "the check sandbox is unavailable";
+export const RUN_LIVE_REASON = "a run of the card is live";
+export const CARD_MERGE_FAILED_REASON = "git failed (merge into the card)";
 
 /** §2a: the conflict note (spec copy). */
 export const conflictNote = (target: string, files: ReadonlyArray<string>): string =>
@@ -365,23 +367,25 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             if (now !== "same") return null;
             const files = Option.getOrNull(yield* mergeTargetIntoCard(git, worktree.path, targetSha).pipe(Effect.option));
             if (files === null) {
+              // Git refused the merge into the card (a lock, a timeout): its worktree as it was,
+              // the card waits and the sync cycle tries it again.
               yield* abortCardMerge(git, worktree.path).pipe(Effect.ignore);
-              return null;
+              yield* deps.setMerge(cardId, { state: "waiting", reason: CARD_MERGE_FAILED_REASON });
+              return { kind: "waiting", reason: CARD_MERGE_FAILED_REASON } as MergeResult;
             }
             const sentBack = yield* deps.sendBack(cardId, { kind: "conflict", note: conflictNote(target.target, files), baseSha: targetSha });
             if (!sentBack) {
               // Not sent back (a run of the card is live): the half-done merge leaves the card's
-              // worktree as it was, and the card is queued again for the next pass.
+              // worktree as it was; the card waits (retried on the sync cycle, never in a loop).
               yield* abortCardMerge(git, worktree.path).pipe(Effect.ignore);
-              yield* deps.setMerge(cardId, { state: "queued", reason: null });
-              return null;
+              yield* deps.setMerge(cardId, { state: "waiting", reason: RUN_LIVE_REASON });
+              return { kind: "waiting", reason: RUN_LIVE_REASON } as MergeResult;
             }
-            return files;
+            return { kind: "conflict", files } as MergeResult;
           }),
         );
         yield* deps.changed(projectId);
-        if (sent === null) return { kind: "skipped", reason: "the card changed, or git refused the merge into it" } as const;
-        return { kind: "conflict", files: sent } as const;
+        return sent ?? ({ kind: "skipped", reason: "the card changed during the merge" } as const);
       }
 
       // 4. Verify the exact tree: `S` checked out in the merge worktree, the checks sandboxed.
@@ -418,15 +422,18 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
                 // queued again, the next pass re-pins and re-checks the new head.
                 if (now === "moved") {
                   yield* deps.setMerge(cardId, { state: "queued", reason: null });
-                  return false;
+                  return { kind: "skipped", reason: "the card changed during the checks" } as MergeResult;
                 }
-                return yield* deps.sendBack(cardId, { kind: "check-failed", note: checkFailedNote(check.label, outcome), check: check.label });
+                const back = { kind: "check-failed", note: checkFailedNote(check.label, outcome), check: check.label } as const;
+                if (yield* deps.sendBack(cardId, back)) return { kind: "check-failed", check: check.label } as MergeResult;
+                // Not sent back (a run of the card is live): the card waits (retried on the sync
+                // cycle), never left `merging`.
+                yield* deps.setMerge(cardId, { state: "waiting", reason: RUN_LIVE_REASON });
+                return { kind: "waiting", reason: RUN_LIVE_REASON } as MergeResult;
               }),
             );
             yield* deps.changed(projectId);
-            return sent
-              ? ({ kind: "check-failed", check: check.label } as const)
-              : ({ kind: "skipped", reason: "left Done, or changed during the checks" } as const);
+            return sent === false ? ({ kind: "skipped", reason: "left Done" } as const) : sent;
           }
         }
       }

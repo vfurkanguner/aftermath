@@ -12,6 +12,7 @@ import { changedFiles } from "../git/worktree.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import {
   AFFECTED_UNIT_TESTS,
+  CARD_MERGE_FAILED_REASON,
   conflictNote,
   LOCAL_CHANGES_REASON,
   type MergeCard,
@@ -21,6 +22,7 @@ import {
   NOT_APPROVED_REASON,
   reconcileAtBoot,
   resolveChecks,
+  RUN_LIVE_REASON,
   type SendBack,
 } from "./merge-queue.js";
 
@@ -305,18 +307,50 @@ test("a conflict sends the card back with the markers in its worktree and base_s
   expect(git(f.cardPath, "diff", target, "HEAD", "--", "shared.txt")).toContain("+card");
 });
 
-test("a conflict the engine does not send back (a run is live): the merge into the card is undone, the card queued again", async () => {
+test("a conflict the engine does not send back (a run is live): the merge into the card is undone, the card waits (no loop)", async () => {
   const f = fixture({ "shared.txt": "one\ncard\nthree\n" });
   await approve(f);
   commitFile(f.root, "shared.txt", "one\nmain\nthree\n");
   const cardHead = headOf(f.cardPath);
   const result = await run(depsOf(f, { sendBack: () => Effect.succeed(false) }), f.card.id);
-  expect(result.kind).toBe("skipped");
+  expect(result).toEqual({ kind: "waiting", reason: RUN_LIVE_REASON });
   expect(f.card.column).toBe("done");
-  expect(f.card.mergeState).toBe("queued");
+  // `waiting`: retried on the sync cycle only, so a board-change pass does not pick it again.
+  expect(f.card.mergeState).toBe("waiting");
   expect(headOf(f.cardPath)).toBe(cardHead);
   expect(git(f.cardPath, "status", "--porcelain")).toBe("");
   expect(readFileSync(join(f.cardPath, "shared.txt"), "utf8")).toBe("one\ncard\nthree\n");
+});
+
+test("a conflict git cannot merge into the card (its index is locked): the card waits, never left merging", async () => {
+  const f = fixture({ "shared.txt": "one\ncard\nthree\n" });
+  await approve(f);
+  commitFile(f.root, "shared.txt", "one\nmain\nthree\n");
+  const cardHead = headOf(f.cardPath);
+  const lock = join(git(f.cardPath, "rev-parse", "--absolute-git-dir"), "index.lock");
+  writeFileSync(lock, "");
+  const result = await run(depsOf(f), f.card.id);
+  rmSync(lock);
+  expect(result).toEqual({ kind: "waiting", reason: CARD_MERGE_FAILED_REASON });
+  expect(f.card.mergeState).toBe("waiting");
+  expect(f.sentBack).toEqual([]);
+  expect(headOf(f.cardPath)).toBe(cardHead);
+  expect(git(f.cardPath, "status", "--porcelain")).toBe("");
+});
+
+test("a failing check the engine does not send back (a run is live): the card waits, never left merging", async () => {
+  const f = fixture();
+  await approve(f);
+  const deps = depsOf(f, {
+    sendBack: () => Effect.succeed(false),
+    check: () => ({ kind: "failed", exitCode: 1, tail: "boom", timedOut: false }),
+  });
+  const result = await run(deps, f.card.id);
+  expect(result).toEqual({ kind: "waiting", reason: RUN_LIVE_REASON });
+  expect(f.card.column).toBe("done");
+  expect(f.card.mergeState).toBe("waiting");
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
 });
 
 test("a check fails while the card got a new commit: not sent back (no round spent), queued again", async () => {
