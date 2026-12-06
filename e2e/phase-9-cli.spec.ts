@@ -1,4 +1,4 @@
-// Regression set for the C0 trust gates and the C1 dispatcher: this spec runs whole after either changes.
+// Regression set for the C0 trust gates, the C1 dispatcher and the C1 unattended runs: this spec runs whole after any of them changes.
 // Phase 9 (Task 9), the fake-API tier (spec R9 tier b): the REAL bundled `claude` and the REAL
 // seatbelt, against a loopback Messages-API stand-in (`AFTERMATH_TEST_CLAUDE_API`) that scripts
 // each Bash call. Task 0's S1 showed the CLI runs this way, so nothing here is `fixme`.
