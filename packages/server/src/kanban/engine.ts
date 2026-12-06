@@ -214,6 +214,7 @@ import {
   stepFailureAttention,
   suiteProductFinding,
   suiteSettleColumn,
+  movesResetRounds,
 } from "./pipeline.js";
 import {
   continuePrompt,
@@ -551,6 +552,15 @@ export interface AgentMove {
    * tools take one of the turn's start slots here, from the engine's own decision.
    */
   readonly reserveReviewStart?: (() => boolean) | undefined;
+  /**
+   * The move was made from the owner's own chat (`agent-tools.ts` `ownerChatMove`: an owner's
+   * message in a chat that is not a card's, never a card run, an unprompted turn or a non-owner):
+   * into a run column it resets the card's automatic rounds like the owner's drag. The caps
+   * (start slots, depth) still apply to it as to any agent move.
+   */
+  readonly forOwner?: boolean | undefined;
+  /** Called (under the project lock) when this move reset the card's automatic rounds. */
+  readonly onRoundsReset?: (() => void) | undefined;
 }
 
 /** A move's or button's starter as a turn caller (Task 5b fix round 3): an actor without the owner flag is a non-owner. */
@@ -3557,8 +3567,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return yield* Effect.fail(new CardInvalid({ reason: "uncommitted" }));
             }
             // Pipeline: the owner's move to another column hands the card a fresh set of rounds
-            // (written once the move succeeded, still under the lock).
-            resetRounds = agent === undefined && toColumn !== from && card.autoRounds !== 0;
+            // (written once the move succeeded, still under the lock). So does an agent's move made
+            // for the owner from their own chat, into a run column (`movesResetRounds`).
+            resetRounds = movesResetRounds({
+              byAgent: agent !== undefined,
+              forOwner: agent?.forOwner === true,
+              from,
+              toColumn,
+              usedRounds: card.autoRounds,
+            });
             const freed = live !== undefined;
             // An agent's move (Review Focus 3, 4): checked before anything changes.
             let agentStart: { readonly depth: number; readonly label: string } | undefined;
@@ -3758,7 +3775,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* placeCard(card, toColumn, toIndex).pipe(withDb);
             return { start: null, freed: false };
           }).pipe(
-            Effect.tap(() => (resetRounds ? Cards.setAutoRounds(cardId, 0).pipe(withDb) : Effect.void)),
+            Effect.tap(() =>
+              resetRounds
+                ? Cards.setAutoRounds(cardId, 0).pipe(
+                    withDb,
+                    Effect.tap(() => Effect.sync(() => agent?.onRoundsReset?.())),
+                  )
+                : Effect.void,
+            ),
             // C3 §1: entering Done joins the merge queue (still under the lock). The owner's own
             // move skips the approval check later; an agent's or a non-owner's does not.
             Effect.tap(() =>
