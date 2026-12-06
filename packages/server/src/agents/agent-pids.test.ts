@@ -7,9 +7,6 @@ const psTest = guarded("ps", PS_RUNS);
 import { processTable } from "../kanban/suite-pids.js";
 import { agentChildHooks, agentPidsOf, endThreadTree, sweepThread } from "./agent-pids.js";
 
-/** `ps` is setuid: the merge queue's sandbox may not spawn it (EPERM); those tests skip there. */
-const psTest = process.env.AFTERMATH_SANDBOXED_CHECK === "1" ? test.skip : test;
-
 /** Card sub-chats (Task 3): agent pids per thread and the thread sweep. Real child processes. */
 
 const children: ChildProcess[] = [];
