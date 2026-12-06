@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { getSideLayout, toggleRight } from "../side-layout-store";
-import { activateTab, onTabClosed, openBackgroundTab, tabOfKind, useSideTabs } from "../side-tabs-store";
+import { activateTab, onTabClosed, onTabsRekeyed, openBackgroundTab, tabOfKind, useSideTabs } from "../side-tabs-store";
 
 /*
  * The Browser tab's state (spec 2026-12-07 §3.4): what the desktop main reports of each chat's
@@ -54,9 +54,20 @@ export const installBrowserEvents = (): (() => void) => {
     states.delete(key);
     emit();
   });
+  // A draft became a thread: its Browser tab moved to the thread's key, so its page moves with it
+  // (the main keys views by chat key; without this the page would be orphaned under the draft's).
+  const offRekeyed = onTabsRekeyed((from, to, moved) => {
+    if (!moved.some((t) => t.kind === "browser")) return;
+    b.rekey(from, to);
+    const state = states.get(from);
+    states.delete(from);
+    if (state !== undefined && !states.has(to)) states.set(to, { ...state, chatKey: to });
+    emit();
+  });
   return () => {
     offEvents();
     offClosed();
+    offRekeyed();
   };
 };
 

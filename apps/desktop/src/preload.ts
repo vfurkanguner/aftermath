@@ -5,6 +5,7 @@ import {
   BROWSER_EVENT_CHANNEL,
   BROWSER_HIDE_CHANNEL,
   BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_REKEY_CHANNEL,
   BROWSER_SHOW_CHANNEL,
   BROWSER_STATE_CHANNEL,
   type BrowserAction,
@@ -102,6 +103,7 @@ contextBridge.exposeInMainWorld("aftermathShell", {
             ipcRenderer.invoke(BROWSER_NAVIGATE_CHANNEL, { chatKey, projectId, url }),
           action: (chatKey: string, action: BrowserAction): void => ipcRenderer.send(BROWSER_ACTION_CHANNEL, { chatKey, action }),
           close: (chatKey: string): void => ipcRenderer.send(BROWSER_CLOSE_CHANNEL, { chatKey }),
+          rekey: (from: string, to: string): void => ipcRenderer.send(BROWSER_REKEY_CHANNEL, { from, to }),
           state: (chatKey: string): Promise<BrowserState | null> => ipcRenderer.invoke(BROWSER_STATE_CHANNEL, { chatKey }),
           onEvent: (listener: (event: BrowserEvent) => void): (() => void) => {
             const handler = (_event: unknown, payload: BrowserEvent): void => listener(payload);

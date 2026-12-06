@@ -68,7 +68,8 @@ export const frameCsp = (self: string): string =>
     `media-src ${self} data: blob: https:`,
     "connect-src https:",
     "frame-src https:",
-    "worker-src blob:",
+    // No workers: a worker's requests carry no frame, so the main could not tell them from the app's.
+    "worker-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
   ].join("; ");

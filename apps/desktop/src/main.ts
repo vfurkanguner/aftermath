@@ -249,7 +249,18 @@ if (!app.requestSingleInstanceLock()) {
       // C1 §5: sleep and wake reach the board (posted to whichever server child is current).
       installPowerEvents(powerMonitor, (m) => server?.post(m));
       // HTML renders: a render frame never reaches this Mac or the private network.
-      installRenderGuard(session.defaultSession, () => server?.endpoint.port);
+      // The dev renderer's origin is the app page's own (a packaged app loads file://).
+      const devRenderer = app.isPackaged ? undefined : process.env.AFTERMATH_RENDERER_URL;
+      let appOrigins: string[] = [];
+      try {
+        if (devRenderer) {
+          const dev = new URL(devRenderer);
+          appOrigins = [dev.origin, `ws://${dev.host}`];
+        }
+      } catch {
+        appOrigins = [];
+      }
+      installRenderGuard(session.defaultSession, () => server?.endpoint.port, appOrigins);
       const opened = await openWindow(server.endpoint);
       installWindow(opened);
       if (stoppedWith !== undefined) await showError(opened, STOPPED_TITLE, stoppedWith);

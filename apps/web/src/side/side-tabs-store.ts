@@ -29,6 +29,7 @@ const EMPTY: SideTabs = { tabs: [], activeId: null };
 const sets = new Map<string, SideTabs>();
 const listeners = new Set<() => void>();
 const closedListeners = new Set<(tab: SideTab, key: string) => void>();
+const rekeyListeners = new Set<(from: string, to: string, moved: readonly SideTab[]) => void>();
 
 const emit = (): void => {
   for (const l of listeners) l();
@@ -136,6 +137,7 @@ export const rekeySideTabs = (from: string, to: string): void => {
   if (moved === undefined || from === to) return;
   const existing = sets.get(to);
   sets.delete(from);
+  for (const l of rekeyListeners) l(from, to, moved.tabs);
   put(
     to,
     existing === undefined
@@ -151,6 +153,12 @@ export const allSideTerminalIds = (): ReadonlySet<string> => {
     for (const t of set.tabs) if (t.terminalId !== undefined) ids.add(t.terminalId);
   }
   return ids;
+};
+
+/** A draft's set moved to its thread (`rekeySideTabs`), with the tabs it moved; returns the remover. */
+export const onTabsRekeyed = (listener: (from: string, to: string, moved: readonly SideTab[]) => void): (() => void) => {
+  rekeyListeners.add(listener);
+  return () => rekeyListeners.delete(listener);
 };
 
 /** Task 3 ends a terminal tab's PTY from here. */

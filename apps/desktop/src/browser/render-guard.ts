@@ -49,14 +49,32 @@ const frameCap = (url: URL, serverPort: number): string | null => {
 export interface GuardedRequest {
   readonly url: string;
   readonly resourceType: string;
-  /** Whether the request comes from a subframe (`false`: the app's own page, or unknown). */
+  /** Whether the request comes from a subframe (`false`: the app's own page). */
   readonly fromSubframe: boolean;
+  /**
+   * The request names no frame at all (a worker's, or a frame already gone): it cannot be told
+   * apart from a render's, so it may reach the private network only at the app's own origins.
+   */
+  readonly frameless?: boolean;
   /** The requesting frame's URL, when known. */
   readonly frameUrl: string | undefined;
 }
 
-/** Whether a request may go out (`serverPort`: the app's server). */
-export const renderRequestAllowed = (request: GuardedRequest, serverPort: number): boolean => {
+/**
+ * Whether a request may go out (`serverPort`: the app's server; `appOrigins`: the origins the app's
+ * own page loads from, the dev renderer's included).
+ */
+export const renderRequestAllowed = (request: GuardedRequest, serverPort: number, appOrigins: ReadonlyArray<string> = []): boolean => {
+  if (request.frameless === true) {
+    try {
+      const url = new URL(request.url);
+      if (url.origin === `http://127.0.0.1:${serverPort}` || url.origin === `ws://127.0.0.1:${serverPort}`) return true;
+      if (appOrigins.includes(url.origin)) return true;
+      return !isPrivateHost(url.hostname);
+    } catch {
+      return false;
+    }
+  }
   if (!request.fromSubframe) return true;
   let url: URL;
   try {
@@ -79,21 +97,31 @@ export const renderRequestAllowed = (request: GuardedRequest, serverPort: number
 };
 
 /** Installs the guard on the app window's session (its only `onBeforeRequest` listener). */
-export const installRenderGuard = (ses: Session, serverPort: () => number | undefined): void => {
+export const installRenderGuard = (ses: Session, serverPort: () => number | undefined, appOrigins: ReadonlyArray<string> = []): void => {
   ses.webRequest.onBeforeRequest((details, callback) => {
     const port = serverPort();
     const frame = details.frame ?? null;
     let fromSubframe = false;
     let frameUrl: string | undefined;
+    let frameless = frame === null;
     try {
       fromSubframe = frame !== null && frame.parent !== null;
       frameUrl = frame?.url;
     } catch {
-      // A frame already gone: judged as the app's own page would be.
+      // A frame already gone: judged like a frame-less request.
+      frameless = true;
     }
     // A subframe document request names its new frame's parent as unknown in some builds.
-    if (details.resourceType === "subFrame") fromSubframe = true;
-    const allowed = port === undefined ? !fromSubframe : renderRequestAllowed({ url: details.url, resourceType: details.resourceType, fromSubframe, frameUrl }, port);
+    if (details.resourceType === "subFrame") {
+      fromSubframe = true;
+      frameless = false;
+    }
+    // A file:// app page's own resources never leave the disk.
+    if (details.url.startsWith("file:")) frameless = false;
+    const allowed =
+      port === undefined
+        ? !fromSubframe && !frameless
+        : renderRequestAllowed({ url: details.url, resourceType: details.resourceType, fromSubframe, frameUrl, frameless }, port, appOrigins);
     callback({ cancel: !allowed });
   });
 };

@@ -7,6 +7,7 @@ import {
   BROWSER_EVENT_CHANNEL,
   BROWSER_HIDE_CHANNEL,
   BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_REKEY_CHANNEL,
   BROWSER_SHOW_CHANNEL,
   BROWSER_STATE_CHANNEL,
   type BrowserAction,
@@ -65,6 +66,12 @@ export const installBrowserIpc = (win: BrowserWindow): BrowserPanes => {
   ipc.on(BROWSER_CLOSE_CHANNEL, (event, payload: unknown) => {
     const chatKey = key(record(payload)?.["chatKey"]);
     if (fromApp(event) && chatKey !== null) panes.close(chatKey);
+  });
+  ipc.on(BROWSER_REKEY_CHANNEL, (event, payload: unknown) => {
+    const p = record(payload);
+    const from = key(p?.["from"]);
+    const to = key(p?.["to"]);
+    if (fromApp(event) && from !== null && to !== null) panes.rekey(from, to);
   });
   ipc.on(BROWSER_ACTION_CHANNEL, (event, payload: unknown) => {
     const p = record(payload);

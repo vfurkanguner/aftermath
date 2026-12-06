@@ -37,6 +37,8 @@ export const BROWSER_COPY = {
   noPage: "This chat's browser has no page yet. Use browser_open first.",
   badUrl: "Only http:// and https:// URLs open in the browser.",
   notAllowed: (url: string) => `${url} is outside the owner's browser allowlist (Settings › Browser › Advanced); the browser stayed where it was.`,
+  offList: (url: string) =>
+    `The page is now ${url}, outside the owner's browser allowlist (Settings › Browser › Advanced). The browser tools do nothing there; use browser_open with an allowed address.`,
   staleRef: (ref: string) => `[ref=${ref}] is not on the page any more. Take a new browser_snapshot.`,
   password: "That is a password field: the browser tools never type into one. Ask the owner to type it.",
   failed: (why: string) => `The browser could not do that: ${why}`,
@@ -52,8 +54,15 @@ const isWeb = (url: string): boolean => {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** One agent op in flight on a pane: its allowlist, and a navigation that allowlist stopped. */
+interface AgentOp {
+  readonly allowlist: ReadonlyArray<string>;
+  refused: string | null;
+}
+
 interface Pane {
-  readonly chatKey: string;
+  /** Moves from a draft's key to its thread's (`rekey`). */
+  chatKey: string;
   readonly projectId: string;
   readonly view: WebContentsView;
   attached: boolean;
@@ -61,11 +70,18 @@ interface Pane {
   shown: boolean;
   error: string | null;
   readonly console: ReturnType<typeof makeConsoleRing>;
-  /** While an agent op runs (and briefly after): the allowlist page-started navigations must stay on. */
-  agentAllowlist: ReadonlyArray<string> | null;
-  /** A navigation the allowlist stopped during the current agent op. */
-  refused: string | null;
+  /**
+   * The agent ops running now (each until it has settled): a page-started navigation must stay on
+   * every one's allowlist. Per op, so one op ending never lifts the guard of another still running.
+   */
+  readonly ops: Set<AgentOp>;
 }
+
+/** The first op whose allowlist refuses `url`, or none. */
+const refusingOp = (pane: Pane, url: string): AgentOp | undefined => {
+  for (const op of pane.ops) if (!urlAllowed(url, op.allowlist)) return op;
+  return undefined;
+};
 
 export class BrowserPanes {
   private readonly panes = new Map<string, Pane>();
@@ -104,8 +120,7 @@ export class BrowserPanes {
       shown: false,
       error: null,
       console: makeConsoleRing(),
-      agentAllowlist: null,
-      refused: null,
+      ops: new Set(),
     };
     this.wire(pane);
     this.panes.set(chatKey, pane);
@@ -120,9 +135,9 @@ export class BrowserPanes {
         event.preventDefault();
         return;
       }
-      if (pane.agentAllowlist !== null && !urlAllowed(url, pane.agentAllowlist)) {
+      if (refusingOp(pane, url) !== undefined) {
         event.preventDefault();
-        pane.refused = url;
+        for (const op of pane.ops) if (!urlAllowed(url, op.allowlist)) op.refused = url;
       }
     };
     wc.on("will-navigate", (event) => guard(event, event.url));
@@ -133,7 +148,7 @@ export class BrowserPanes {
     });
     // A page's window.open loads in this same view (web URLs only); no window ever opens.
     wc.setWindowOpenHandler(({ url }) => {
-      if (isWeb(url) && (pane.agentAllowlist === null || urlAllowed(url, pane.agentAllowlist))) {
+      if (isWeb(url) && refusingOp(pane, url) === undefined) {
         void wc.loadURL(url).catch(() => undefined);
       }
       return { action: "deny" };
@@ -267,6 +282,23 @@ export class BrowserPanes {
     if (!pane.view.webContents.isDestroyed()) pane.view.webContents.close();
   }
 
+  /**
+   * A draft became a thread: its browser moves to the thread's key (the renderer moved the tab the
+   * same way). When the thread already has one, the draft's is closed instead.
+   */
+  rekey(from: string, to: string): void {
+    const pane = this.panes.get(from);
+    if (pane === undefined || from === to) return;
+    if (this.panes.has(to)) {
+      this.close(from);
+      return;
+    }
+    this.panes.delete(from);
+    pane.chatKey = to;
+    this.panes.set(to, pane);
+    this.tell(pane);
+  }
+
   destroyAll(): void {
     for (const key of [...this.panes.keys()]) this.close(key);
   }
@@ -287,18 +319,28 @@ export class BrowserPanes {
     const pane = this.ensure(command.chatKey, command.projectId);
     if (fresh || !pane.shown) this.send({ type: "agent-opened", chatKey: command.chatKey });
     const wc = pane.view.webContents;
-    pane.agentAllowlist = command.allowlist;
-    pane.refused = null;
+    const record: AgentOp = { allowlist: command.allowlist, refused: null };
+    pane.ops.add(record);
+    // A page off the allowlist (reached by the owner, by history, or by a page's own later
+    // navigation) is never read or driven by the agent: only `open` may leave it.
+    const offList = (): boolean => {
+      const url = wc.getURL();
+      return url !== "" && url !== "about:blank" && !urlAllowed(url, command.allowlist);
+    };
     try {
+      if (command.op !== "open" && command.op !== "navigate" && offList()) {
+        return answer(false, BROWSER_COPY.offList(wc.getURL()), { url: wc.getURL() });
+      }
       const done = await this.op(pane, wc, command);
       const url = wc.getURL();
-      if (pane.refused !== null) return answer(false, BROWSER_COPY.notAllowed(pane.refused), { url });
+      if (record.refused !== null) return answer(false, BROWSER_COPY.notAllowed(record.refused), { url });
+      if (offList()) return answer(false, BROWSER_COPY.offList(url), { url });
       return answer(done.ok, done.text, { ...(done.image === undefined ? {} : { image: done.image }), ...(url === "" ? {} : { url }) });
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       return answer(false, BROWSER_COPY.failed(why.slice(0, 300)));
     } finally {
-      pane.agentAllowlist = null;
+      pane.ops.delete(record);
     }
   }
 

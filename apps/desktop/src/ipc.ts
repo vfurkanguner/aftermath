@@ -125,6 +125,8 @@ export const BROWSER_NAVIGATE_CHANNEL = "aftermath:browser-navigate";
 export const BROWSER_ACTION_CHANNEL = "aftermath:browser-action";
 /** Send: `{ chatKey }`: the chat's Browser tab closed: its view is destroyed. */
 export const BROWSER_CLOSE_CHANNEL = "aftermath:browser-close";
+/** Send: `{ from, to }`: a draft became a thread; its browser moves to the thread's key. */
+export const BROWSER_REKEY_CHANNEL = "aftermath:browser-rekey";
 /** Invoke: `{ chatKey }`: the chat's browser state, or `null` when it has none. */
 export const BROWSER_STATE_CHANNEL = "aftermath:browser-state";
 /** Main → renderer: a `BrowserEvent`. */

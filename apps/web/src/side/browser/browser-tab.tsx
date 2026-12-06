@@ -24,8 +24,11 @@ const NO_BRIDGE_COPY = "The browser is available in this Mac's own Aftermath win
 /** How often the placeholder's position is re-read (a column slide moves it without resizing it). */
 const RECT_POLL_MS = 250;
 
-/** Overlays that sit above the page: portaled dialogs, alert dialogs, menus and list boxes. */
-const OVERLAY_SELECTOR = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]';
+/**
+ * Overlays that sit above the page: portaled dialogs, alert dialogs, menus, list boxes, and any
+ * popper content (popovers, hover cards, tooltips: spec §3.4), which a native view would cover.
+ */
+const OVERLAY_SELECTOR = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper]';
 
 const overlayOpen = (): boolean => {
   const containers = [document.body, document.getElementById(OVERLAY_ROOT_ID)];

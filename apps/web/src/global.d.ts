@@ -73,6 +73,7 @@ declare global {
     navigate: (chatKey: string, projectId: string, url: string) => Promise<boolean>;
     action: (chatKey: string, action: BrowserAction) => void;
     close: (chatKey: string) => void;
+    rekey: (from: string, to: string) => void;
     state: (chatKey: string) => Promise<BrowserState | null>;
     onEvent: (listener: (event: BrowserEvent) => void) => () => void;
   }

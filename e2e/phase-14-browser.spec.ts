@@ -24,7 +24,7 @@ import { makeGitRepo } from "./helpers/project";
  *    tool error naming the allowlist, and the page is never requested; the setting off removes the
  *    server from the turn.
  *  - html-file-render: Render on a Write of `site/index.html` shows it in a sandboxed frame: its
- *    sibling `style.css` applies; the page cannot reach its parent, storage or the app's server.
+ *    sibling `style.css` applies; the page cannot reach its parent, storage, a worker or the app's server.
  *  - html-block-preview: Preview on an ```html fence shows the block in a frame.
  */
 
@@ -273,7 +273,7 @@ test("html-file-render", async () => {
   // The sibling stylesheet applied (served through the same cap).
   await expect(frame.locator("#heading")).toHaveCSS("color", "rgb(255, 0, 0)");
   // Opaque origin: no parent, no storage; the app's server is out of reach.
-  await expect(frame.locator("#probe")).toHaveText("parent:blocked storage:blocked fetch:blocked", { timeout: UI_MS });
+  await expect(frame.locator("#probe")).toHaveText("parent:blocked storage:blocked worker:blocked fetch:blocked", { timeout: UI_MS });
   await screenshot(page, "html-file-render", "rendered");
 });
 

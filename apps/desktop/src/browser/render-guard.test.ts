@@ -36,3 +36,18 @@ describe("renderRequestAllowed", () => {
     expect(renderRequestAllowed(sub("ws://127.0.0.1:9000/"), PORT)).toBe(false);
   });
 });
+
+describe("frame-less requests (a worker's, or a frame already gone)", () => {
+  const frameless = (url: string) => ({ url, resourceType: "xhr", fromSubframe: false, frameUrl: undefined, frameless: true });
+  test("never reach this Mac or the private network", () => {
+    expect(renderRequestAllowed(frameless("https://192.168.1.1/admin"), PORT)).toBe(false);
+    expect(renderRequestAllowed(frameless("https://localhost:8443/"), PORT)).toBe(false);
+    expect(renderRequestAllowed(frameless("http://127.0.0.1:9999/"), PORT)).toBe(false);
+  });
+  test("the app's own server and the dev renderer stay reachable; the internet too", () => {
+    expect(renderRequestAllowed(frameless(`http://127.0.0.1:${PORT}/files?cap=x`), PORT)).toBe(true);
+    expect(renderRequestAllowed(frameless(`ws://127.0.0.1:${PORT}/rpc`), PORT)).toBe(true);
+    expect(renderRequestAllowed(frameless("http://localhost:5173/src/app.tsx"), PORT, ["http://localhost:5173"])).toBe(true);
+    expect(renderRequestAllowed(frameless("https://cdn.jsdelivr.net/x.js"), PORT)).toBe(true);
+  });
+});
