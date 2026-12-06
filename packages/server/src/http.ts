@@ -623,7 +623,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(engine)),
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
-      dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),

@@ -1,5 +1,6 @@
 import { Cause, type Context, Effect, Option, type Scope } from "effect";
 import type { SqlClient } from "effect/sql";
+import * as GitRefMoves from "../db/git-ref-moves.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "../kanban/e2e-config.js";
@@ -45,6 +46,12 @@ export const startGitSync = (
         syncEnabled: (projectId) =>
           Settings.get(projectKey(GIT_SYNC_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseSyncSetting), orElse(false)),
         withGit: board.withGit,
+        // C2 §4: a failed write is a defect: the move does not happen, the sync reads as failed.
+        moves: {
+          record: (move) => GitRefMoves.record(move).pipe(withDb),
+          discard: (id) => GitRefMoves.discard(id).pipe(withDb),
+          last: (projectId) => GitRefMoves.last(projectId).pipe(withDb),
+        },
         testAllowFileProtocol: test.testAllowFileProtocol === true,
         ...(test.intervalMs === undefined ? {} : { intervalMs: test.intervalMs }),
         ...(test.minGapMs === undefined ? {} : { minGapMs: test.minGapMs }),

@@ -1,0 +1,91 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DB_FILE } from "@aftermath/contracts";
+import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
+import { Effect, Layer } from "effect";
+import { Migrator, SqlClient } from "effect/sql";
+import { afterEach, expect, test } from "vite-plus/test";
+import { dbLayer } from "./client.js";
+import * as GitRefMoves from "./git-ref-moves.js";
+import { migrations } from "./migrations.js";
+import * as Projects from "./projects.js";
+
+/** C2 §4: migration 0035 and the ref-move log. */
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const freshDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "git-ref-moves-"));
+  dirs.push(dir);
+  return dir;
+};
+
+const boot = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> =>
+  Effect.runPromise(body.pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie));
+
+const bootBefore0035 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0035"));
+  const layer = Layer.provideMerge(
+    SqliteMigrator.layer({ loader: Migrator.fromRecord(earlier) }),
+    SqliteClient.layer({ filename: join(dataDir, DB_FILE) }),
+  );
+  return Effect.runPromise(body.pipe(Effect.provide(layer), Effect.scoped, Effect.orDie));
+};
+
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+
+test("0035 is the last migration, numbered without gaps", () => {
+  const keys = Object.keys(migrations);
+  expect(keys.at(-1)).toBe("0035_git_ref_moves");
+  keys.forEach((key, i) => expect(key.slice(0, 4)).toBe(String(i + 1).padStart(4, "0")));
+});
+
+test("an existing database gains the table; running the migration again changes nothing", async () => {
+  const dir = freshDir();
+  const projectId = await bootBefore0035(
+    dir,
+    Projects.insertOrGet({ name: "p", path: join(dir, "proj") }).pipe(Effect.map((p) => p.id)),
+  );
+  await boot(
+    dir,
+    Effect.gen(function* () {
+      yield* GitRefMoves.record({ projectId, ref: "refs/heads/main", oldSha: A, newSha: B, reason: "sync" });
+      // Idempotent: the migration body again leaves the table and its rows.
+      yield* migrations["0035_git_ref_moves"];
+      const last = yield* GitRefMoves.last(projectId);
+      expect(last).toMatchObject({ projectId, ref: "refs/heads/main", oldSha: A, newSha: B, reason: "sync" });
+    }),
+  );
+});
+
+test("last is the newest move; a discarded move is gone; rows go with their project", async () => {
+  const dir = freshDir();
+  await boot(
+    dir,
+    Effect.gen(function* () {
+      const p = yield* Projects.insertOrGet({ name: "p", path: join(dir, "proj") });
+      expect(yield* GitRefMoves.last(p.id)).toBeNull();
+      yield* GitRefMoves.record({ projectId: p.id, ref: "refs/heads/main", oldSha: A, newSha: B, reason: "sync" }, 10);
+      const undo = yield* GitRefMoves.record({ projectId: p.id, ref: "refs/heads/main", oldSha: B, newSha: A, reason: "undo" }, 20);
+      expect(yield* GitRefMoves.last(p.id)).toEqual({
+        id: undo,
+        projectId: p.id,
+        ref: "refs/heads/main",
+        oldSha: B,
+        newSha: A,
+        reason: "undo",
+        at: 20,
+      });
+      yield* GitRefMoves.discard(undo);
+      expect(yield* GitRefMoves.last(p.id)).toMatchObject({ reason: "sync", at: 10 });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM projects WHERE id = ${p.id}`;
+      const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM git_ref_moves`;
+      expect(rows[0]?.n).toBe(0);
+    }),
+  );
+});

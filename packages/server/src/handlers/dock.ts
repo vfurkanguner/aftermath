@@ -1,6 +1,7 @@
 import {
   DockLayout,
   DockRpcs,
+  GitUndoRefused,
   LAYOUT_ID,
   LAYOUT_MAX_BYTES,
   LAYOUT_VERSION,
@@ -15,7 +16,10 @@ import {
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { projectHead } from "../chat/git.js";
+import * as GitRefMoves from "../db/git-ref-moves.js";
 import { projectGitStatus } from "../git/status.js";
+import { type RefMoveLog, undoLastMove } from "../git/sync.js";
+import { KanbanEngine } from "../kanban/engine.js";
 import { getLayout, putLayout } from "../db/layouts.js";
 import { workdirFor } from "../workdir.js";
 import { dbBoundary } from "./chat.js";
@@ -69,6 +73,12 @@ export const dockHandlersLayer = DockRpcs.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
+    const engine = yield* KanbanEngine;
+    const moves: RefMoveLog = {
+      record: (move) => GitRefMoves.record(move).pipe(withSql),
+      discard: (id) => GitRefMoves.discard(id).pipe(withSql),
+      last: (projectId) => GitRefMoves.last(projectId).pipe(withSql),
+    };
     return {
       GetLayout: ({ hostId }: { hostId?: string }) => getLayoutFor(hostId).pipe(withSql, dbBoundary("GetLayout")),
       SaveLayout: ({ layout, hostId }: { layout: SaveLayoutEnvelope; hostId?: string }) =>
@@ -90,6 +100,19 @@ export const dockHandlersLayer = DockRpcs.toLayer(
           ),
           withSql,
           dbBoundary("GetProjectGitStatus"),
+        ),
+      // C2 §4 (owner only, by `REMOTE_ACCESS`): under the git lock a card start takes, so a start
+      // sees the synced or the restored HEAD, never a half-moved tree.
+      UndoLastGitMove: ({ projectId }: { projectId: string }) =>
+        workdirFor(projectId).pipe(
+          withSql,
+          Effect.flatMap((workdir) => engine.withGit(projectId, undoLastMove(projectId, workdir.path, moves))),
+          Effect.flatMap((outcome) =>
+            outcome.kind === "refused"
+              ? Effect.fail(new GitUndoRefused({ reason: outcome.reason }))
+              : Effect.logInfo("git undo restored the branch").pipe(Effect.asVoid),
+          ),
+          dbBoundary("UndoLastGitMove"),
         ),
     };
   }),

@@ -143,6 +143,14 @@ export const ProjectGitStatus = Schema.Union([
 ]);
 export type ProjectGitStatus = typeof ProjectGitStatus.Type;
 
+/**
+ * C2 §4: "Undo last sync" did not run; nothing moved. `reason` is the owner-facing why
+ * ("nothing to undo", "main moved on since the sync", "2 changed — local changes", ...).
+ */
+export class GitUndoRefused extends Schema.TaggedError<GitUndoRefused>()("GitUndoRefused", {
+  reason: Schema.String,
+}) {}
+
 /** `bytes` is the UTF-8 byte length of `JSON.stringify(layout)`, the whole envelope. */
 export class LayoutTooLarge extends Schema.TaggedError<LayoutTooLarge>()("LayoutTooLarge", {
   bytes: NonNegativeInt,
@@ -190,5 +198,14 @@ export const DockRpcs = RpcGroup.make(
     payload: { projectId: Schema.String },
     success: ProjectGitStatus,
     error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * C2 §4 (owner only): undo the project's last sync. `git reset --keep` back to the sha the sync
+   * moved from, under the git lock, only if the branch still points where the sync left it and
+   * nothing is changed; logged as a move. Otherwise `GitUndoRefused` and nothing moves.
+   */
+  Rpc.make("UndoLastGitMove", {
+    payload: { projectId: Schema.String },
+    error: Schema.Union([GitUndoRefused, NotFound, DbError]),
   }),
 );
