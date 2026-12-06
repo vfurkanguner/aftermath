@@ -20,6 +20,9 @@ const UI_TIMEOUT_MS = 10_000;
 const STREAM_TIMEOUT_MS = 5_000;
 const DRAG_STEPS = 20;
 const ACTIVATE_PX = 12;
+/** Presses on a handle before a drag that never starts fails; each but the last waits this long. */
+const DRAG_START_TRIES = 2;
+const DRAG_START_MS = 3_000;
 /** A drop point must sit at least this far inside the visible part of the board's columns. */
 const EDGE_MARGIN_PX = 40;
 const AUTOSCROLL_EDGE_PX = 6;
@@ -485,15 +488,27 @@ export async function dragCard(
   await expect(page.locator('[data-testid="board-card"][data-drag-source="true"]')).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   const handle = handleOf(page, title);
   await revealSlot(page, title, toColumn, toIndex);
-  await handle.scrollIntoViewIfNeeded();
-  const hb = await handle.boundingBox();
-  if (hb === null) throw new Error(`dragCard: ${title} has no box`);
-  // At the handle's centre: the drop is judged by the dragged shape's centre, so it must sit under the pointer.
-  const start = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(start.x + ACTIVATE_PX, start.y + 2, { steps: 4 });
-  await expect(page.getByTestId("board-card-overlay")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const overlay = page.getByTestId("board-card-overlay");
+  // On a loaded machine the press can miss: a card that just appeared may still be moving when
+  // its box is read, or the sensor misses the first moves. Press again, on a fresh box, once.
+  for (let attempt = 1; ; attempt++) {
+    await handle.scrollIntoViewIfNeeded();
+    const hb = await handle.boundingBox();
+    if (hb === null) throw new Error(`dragCard: ${title} has no box`);
+    // At the handle's centre: the drop is judged by the dragged shape's centre, so it must sit under the pointer.
+    const start = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + ACTIVATE_PX, start.y + 2, { steps: 4 });
+    const started = await overlay
+      .waitFor({ state: "visible", timeout: attempt < DRAG_START_TRIES ? DRAG_START_MS : UI_TIMEOUT_MS })
+      .then(() => true)
+      .catch(() => false);
+    if (started) break;
+    await page.mouse.up();
+    if (attempt >= DRAG_START_TRIES) await expect(overlay).toBeVisible({ timeout: 1 });
+    await expect(overlay).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  }
   let target = await slotPoint(page, title, toColumn, toIndex);
   for (let i = 0; target === null && i < AUTOSCROLL_TRIES; i++) {
     const cols = (await boxOf(page.getByTestId("board-columns").first()))!;
