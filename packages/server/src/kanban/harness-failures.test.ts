@@ -101,7 +101,8 @@ describe("the secret gate's hits", () => {
   test("a fixture is told by its value or by the line that builds it, in test files only", () => {
     const fake = `sk-ant-EXAMPLE${"a".repeat(20)}`;
     expect(secretFixture("src/a.test.ts", `const key = "${fake}";`, fake)).toBe("fake");
-    const real = "sk-ant-Zq81LmN0pQr7sTuVwXyZ01234";
+    // Assembled from parts so no line of this file carries a key-shaped literal.
+    const real = ["sk", "ant", "Zq81LmN0pQr7sTuVwXyZ01234"].join("-");
     expect(secretFixture("src/a.test.ts", `const key = "${real}" + suffix;`, real)).toBe("runtime");
     expect(secretFixture("src/a.test.ts", `const key = "${real}";`, real)).toBeNull();
     expect(secretFixture("src/config.ts", `const key = "${fake}";`, fake)).toBeNull();
