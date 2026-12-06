@@ -2143,6 +2143,16 @@ export interface HarnessGit {
     args: readonly string[],
     opts?: { readonly timeoutMs?: number },
   ) => Effect.Effect<{ readonly ok: boolean; readonly stdout: string }, WorktreeError>;
+  /**
+   * One git call whose exit is the answer (`merge-tree`, `merge`): its exit code, stdout (first
+   * `GIT_MAX_BUFFER` bytes) and stderr, whatever the code, with every known path in stderr
+   * replaced. Only a timeout, an overflow or a missing git fails.
+   */
+  readonly exec: (
+    dir: string,
+    args: readonly string[],
+    opts?: { readonly timeoutMs?: number },
+  ) => Effect.Effect<{ readonly code: number; readonly stdout: string; readonly stderr: string }, WorktreeError>;
   /** `-c user.name=…`, `-c user.email=…` for what the owner's git config lacks (`HARNESS_COMMITTER`). */
   readonly identity: ReadonlyArray<string>;
 }
@@ -2200,6 +2210,24 @@ export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeErro
             Effect.as(true),
             Effect.catchIf((e: GitRunError) => isExit(e) && e.exitCode === 1, () => Effect.succeed(false)),
             Effect.map((ok) => ({ ok, stdout: out })),
+            Effect.catch(toWorktreeError),
+          );
+        }),
+      exec: (dir, args, o = {}) =>
+        Effect.suspend(() => {
+          let out = "";
+          return runGit(dir, args, env, {
+            ...opts,
+            ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
+            onStdout: (chunk) => {
+              if (out.length < GIT_MAX_BUFFER) out += chunk.toString("utf8");
+            },
+          }).pipe(
+            Effect.map(() => ({ code: 0, stdout: out, stderr: "" })),
+            Effect.catchIf(
+              (e: GitRunError) => isExit(e) && e.exitCode !== null,
+              (e) => Effect.succeed({ code: e.exitCode ?? 1, stdout: out, stderr: scrub(e.stderr, [layout.realRoot, dir]) }),
+            ),
             Effect.catch(toWorktreeError),
           );
         }),

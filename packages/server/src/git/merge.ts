@@ -43,18 +43,33 @@ export const cardTreeFacts = (git: HarnessGit, cardPath: string, baseSha: string
     return facts;
   });
 
-export type MergeTree = { readonly kind: "clean"; readonly tree: string } | { readonly kind: "conflict" };
+export type MergeTree =
+  | { readonly kind: "clean"; readonly tree: string }
+  | { readonly kind: "conflict" }
+  /** git failed (not a conflict): its message. */
+  | { readonly kind: "error"; readonly message: string };
 
-/** §2 step 3: `git merge-tree --write-tree M H` (in core: no working tree touched). */
+/** git's message, one line, bounded (stderr's first non-empty line). */
+export const gitMessage = (stderr: string, fallback: string): string => {
+  const line = stderr.split("\n").map((l) => l.trim()).find((l) => l !== "");
+  return line === undefined ? fallback : line.length > 200 ? `${line.slice(0, 200)}…` : line;
+};
+
+/**
+ * §2 step 3: `git merge-tree --write-tree M H` (in core: no working tree touched). A conflict is
+ * exit 1 with its tree and the conflicted files' entries on stdout; any other failure (a git
+ * error, a missing object) is an `error` with git's message, never a conflict.
+ */
 export const mergeTree = (git: HarnessGit, target: string, head: string) =>
   Effect.gen(function* () {
-    const ran = yield* git.test(git.realRoot, ["merge-tree", "--write-tree", "--no-messages", target, head], {
+    const ran = yield* git.exec(git.realRoot, ["merge-tree", "--write-tree", "--no-messages", target, head], {
       timeoutMs: MERGE_GIT_TIMEOUT_MS,
     });
-    if (!ran.ok) return { kind: "conflict" } as MergeTree;
-    const tree = sha(ran.stdout.split("\n")[0] ?? "");
-    if (tree === null) return { kind: "conflict" } as MergeTree;
-    return { kind: "clean", tree } as MergeTree;
+    const lines = ran.stdout.split("\n").filter((l) => l !== "");
+    const tree = sha(lines[0] ?? "");
+    if (ran.code === 0 && tree !== null) return { kind: "clean", tree } as MergeTree;
+    if (ran.code === 1 && tree !== null && lines.length > 1) return { kind: "conflict" } as MergeTree;
+    return { kind: "error", message: gitMessage(ran.stderr, `git merge-tree exited ${ran.code}`) } as MergeTree;
   });
 
 /** §2 step 4: the merge commit `S` of `tree` with parents `M` and `H` (never on any branch). */
@@ -124,18 +139,37 @@ export const prepareMergeWorktree = (git: HarnessGit, projectId: string, merged:
 export const mergedPaths = (git: HarnessGit, target: string, merged: string) =>
   git.records(git.realRoot, ["diff", "--name-only", "-z", "--no-renames", target, merged]);
 
+export type CardMerge =
+  /** The target is merged in (`MERGE_HEAD` = M), markers left in `files`. */
+  | { readonly kind: "merged"; readonly files: ReadonlyArray<string> }
+  /**
+   * git did not merge it (a lock, a git error): git's message. `started`: a merge of M was left in
+   * progress (the caller aborts it); otherwise nothing of M is in the card.
+   */
+  | { readonly kind: "failed"; readonly message: string; readonly started: boolean };
+
 /**
  * §2a: the conflict sent back. In the card's worktree (git as the harness; no card code runs):
- * `git merge --no-commit --no-ff M`, leaving the conflict markers. The conflicted paths.
+ * `git merge --no-commit M`, leaving the conflict markers. Merged only when git stopped on
+ * conflicts (exit 1 with unmerged paths) or merged cleanly with the commit left to make (exit 0,
+ * `MERGE_HEAD` = M); any other end is `failed` (the caller then leaves `base_sha` alone).
  */
 export const mergeTargetIntoCard = (git: HarnessGit, cardPath: string, target: string) =>
   Effect.gen(function* () {
     const dir = yield* git.cardDir(cardPath);
-    // Exit 1: the merge stopped on conflicts (what is expected here).
-    yield* git.test(dir, [...git.identity, "merge", "--no-commit", "--no-ff", "-q", target], {
+    const ran = yield* git.exec(dir, [...git.identity, "merge", "--no-commit", "-q", target], {
       timeoutMs: MERGE_GIT_TIMEOUT_MS,
     });
-    return yield* git.records(dir, ["diff", "--name-only", "-z", "--diff-filter=U"]);
+    const mergeHead = yield* git
+      .run(dir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { readOnly: true })
+      .pipe(Effect.map((s) => s.trim()), Effect.orElseSucceed(() => ""));
+    const started = mergeHead === target;
+    const failed = (fallback: string): CardMerge => ({ kind: "failed", message: gitMessage(ran.stderr, fallback), started });
+    if (ran.code !== 0 && ran.code !== 1) return failed(`git merge exited ${ran.code}`);
+    if (!started) return failed("git did not start the merge");
+    const files = yield* git.records(dir, ["diff", "--name-only", "-z", "--diff-filter=U"]);
+    if (ran.code === 1 && files.length === 0) return failed("git merge stopped without a conflict");
+    return { kind: "merged", files } as CardMerge;
   });
 
 /** Undoes `mergeTargetIntoCard` when the card was not sent back after all (`git merge --abort`). */

@@ -127,7 +127,7 @@ export const startMergeQueue = (
           for (const row of rows) if (row.column === "done") out.push(yield* toMergeCard(row));
           return out;
         }).pipe(withDb, orElse<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>([])),
-      lastMerge: (projectId, cardId) => GitRefMoves.lastMergeOf(projectId, cardId).pipe(withDb),
+      lastMerge: (projectId, cardId, since) => GitRefMoves.lastMergeOf(projectId, cardId, since).pipe(withDb),
       paused: (projectId) =>
         Settings.get(projectKey(MERGE_PAUSED_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergePaused), orElse(true)),
     };

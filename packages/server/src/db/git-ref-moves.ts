@@ -87,10 +87,11 @@ export const last = (projectId: string) =>
   }).pipe(Effect.orDie);
 
 /**
- * C3 boot reconcile: the newest logged merge of the card in the project (`merge:<cardId>`), or
- * null. Its `newSha` reachable from the target means the merge happened.
+ * C3 boot reconcile: the newest logged merge of the card in the project (`merge:<cardId>`) logged
+ * at or after `since` (epoch ms: the card's `merge_queued_at`, so an earlier merge of the same
+ * card is never taken for this one), or null.
  */
-export const lastMergeOf = (projectId: string, cardId: string) =>
+export const lastMergeOf = (projectId: string, cardId: string, since: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{
@@ -100,7 +101,7 @@ export const lastMergeOf = (projectId: string, cardId: string) =>
       readonly new_sha: string;
       readonly at: number;
     }>`SELECT id, ref, old_sha, new_sha, at FROM git_ref_moves
-      WHERE project_id = ${projectId} AND reason = ${mergeReason(cardId)} ORDER BY id DESC LIMIT 1`;
+      WHERE project_id = ${projectId} AND reason = ${mergeReason(cardId)} AND at >= ${since} ORDER BY id DESC LIMIT 1`;
     const row = rows[0];
     if (row === undefined) return null;
     return {

@@ -8,7 +8,8 @@ import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import type { SavedApproval } from "../db/card-runs.js";
 import type { GitRefMoveRow } from "../db/git-ref-moves.js";
 import type { RefMove, RefMoveLog } from "../git/sync.js";
-import { changedFiles } from "../git/worktree.js";
+import { mergeTargetIntoCard, mergeTree } from "../git/merge.js";
+import { changedFiles, harnessGit } from "../git/worktree.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import {
   AFFECTED_UNIT_TESTS,
@@ -331,9 +332,15 @@ test("a conflict git cannot merge into the card (its index is locked): the card 
   writeFileSync(lock, "");
   const result = await run(depsOf(f), f.card.id);
   rmSync(lock);
-  expect(result).toEqual({ kind: "waiting", reason: CARD_MERGE_FAILED_REASON });
+  // Reported with git's own message; nothing sent back, so `base_sha` is not moved to M.
+  expect(result.kind).toBe("waiting");
+  const reason = result.kind === "waiting" ? result.reason : "";
+  expect(reason.startsWith(`${CARD_MERGE_FAILED_REASON}: `)).toBe(true);
+  expect(reason).toMatch(/fatal: .*index/);
   expect(f.card.mergeState).toBe("waiting");
   expect(f.sentBack).toEqual([]);
+  expect(f.card.worktree?.baseSha).toBe(f.base);
+  expect(() => git(f.cardPath, "rev-parse", "-q", "--verify", "MERGE_HEAD")).toThrow();
   expect(headOf(f.cardPath)).toBe(cardHead);
   expect(git(f.cardPath, "status", "--porcelain")).toBe("");
 });
@@ -513,10 +520,11 @@ test("the checkout's branch moved between the decision and the move (under the l
   expect(git(f.root, "cat-file", "-e", "HEAD:late.txt")).toBe("");
 });
 
-test("boot reconcile: a logged merge that landed is merged (no second merge); one that did not is queued", async () => {
+test("boot reconcile: a logged merge of this queueing that landed is merged (no second merge); one that did not is queued", async () => {
   const f = fixture();
   await approve(f);
   const deps = depsOf(f);
+  const queuedAt = Date.now();
   await run(deps, f.card.id);
   const merged = headOf(f.root);
   const logged: GitRefMoveRow = {
@@ -526,19 +534,25 @@ test("boot reconcile: a logged merge that landed is merged (no second merge); on
     oldSha: f.base,
     newSha: merged,
     reason: `merge:${f.card.id}`,
-    at: 1,
+    at: queuedAt + 1,
   };
-  // The crash: the move happened, the state still says merging.
+  // The crash: the move happened, the state still says merging (the worktree not yet removed).
   f.card.mergeState = "merging";
   f.card.mergedSha = null;
   f.mergedCalls.length = 0;
   const later = commitFile(f.root, "after.txt", "after\n");
+  const since: number[] = [];
   await Effect.runPromise(
     reconcileAtBoot(
-      { ...deps, cards: () => Effect.sync(() => [{ ...f.card }]), lastMerge: () => Effect.succeed(logged) },
+      {
+        ...deps,
+        cards: () => Effect.sync(() => [{ ...f.card, mergeQueuedAt: queuedAt }]),
+        lastMerge: (_p, _c, s) => Effect.sync(() => (since.push(s), logged)),
+      },
       f.card.projectId,
     ),
   );
+  expect(since).toEqual([queuedAt]);
   expect(f.card.mergeState).toBe("merged");
   expect(f.card.mergedSha).toBe(merged);
   expect(f.mergedCalls).toEqual([f.card.id]);
@@ -551,12 +565,62 @@ test("boot reconcile: a logged merge that landed is merged (no second merge); on
   // `newSha` must be a commit that is not on main: the card head is not.
   await Effect.runPromise(
     reconcileAtBoot(
-      { ...depsOf(g), cards: () => Effect.sync(() => [{ ...g.card }]), lastMerge: () => Effect.succeed(unlanded) },
+      {
+        ...depsOf(g),
+        cards: () => Effect.sync(() => [{ ...g.card, mergeQueuedAt: queuedAt }]),
+        lastMerge: () => Effect.succeed(unlanded),
+      },
       g.card.projectId,
     ),
   );
   expect(g.card.mergeState).toBe("queued");
   expect(g.mergedCalls).toEqual([]);
+});
+
+test("boot reconcile: an EARLIER merge of the card (merged, back to work, queued again) is never taken for this one", async () => {
+  // Card X merged as S1, then back to work with new commits, back in Done and queued again; the
+  // app crashes while X is `merging`, before its move. S1 is still on main.
+  const f = fixture();
+  await approve(f);
+  const firstQueue = Date.now() - 60_000;
+  await run(depsOf(f), f.card.id);
+  const s1 = headOf(f.root);
+  const s1Move: GitRefMoveRow = {
+    id: 1,
+    projectId: f.card.projectId,
+    ref: "refs/heads/main",
+    oldSha: f.base,
+    newSha: s1,
+    reason: `merge:${f.card.id}`,
+    at: firstQueue + 1,
+  };
+  const newWork = commitFile(f.cardPath, "src/more.ts", "more\n");
+  const requeuedAt = Date.now();
+  f.card.mergeState = "merging";
+  f.card.mergedSha = null;
+  f.mergedCalls.length = 0;
+  const reconcile = (lastMerge: (p: string, c: string, since: number) => Effect.Effect<GitRefMoveRow | null>) =>
+    Effect.runPromise(
+      reconcileAtBoot(
+        { ...depsOf(f), cards: () => Effect.sync(() => [{ ...f.card, mergeQueuedAt: requeuedAt }]), lastMerge },
+        f.card.projectId,
+      ),
+    );
+
+  // A log that (wrongly) still hands back the old move: its time is before this queueing.
+  await reconcile(() => Effect.succeed(s1Move));
+  expect(f.card.mergeState).toBe("queued");
+  expect(f.mergedCalls).toEqual([]);
+
+  // A move logged after the queueing whose `new_sha` is on main, but the card's head (its new
+  // work) is not: still not merged.
+  f.card.mergeState = "merging";
+  await reconcile(() => Effect.succeed({ ...s1Move, at: requeuedAt + 1 }));
+  expect(f.card.mergeState).toBe("queued");
+  expect(f.mergedCalls).toEqual([]);
+  // The new work and the worktree are untouched.
+  expect(headOf(f.cardPath)).toBe(newWork);
+  expect(existsSync(f.cardPath)).toBe(true);
 });
 
 test("the worker merges the queue in order, one at a time, and skips waiting cards unless retrying", async () => {
@@ -626,4 +690,56 @@ test("resolveChecks: the affected-unit-tests entry becomes each touched package 
     { label: "unit tests: apps/web", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
     { label: "unit tests: packages/server", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
   ]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// git/merge.ts: a conflict is only a conflict; git failures are reported, never sent back.
+// ---------------------------------------------------------------------------------------------
+
+const harness = (root: string) => Effect.runPromise(harnessGit(root));
+
+test("mergeTree: clean → its tree, a real conflict → conflict, a git failure → error with git's message (not a conflict)", async () => {
+  const f = fixture({ "shared.txt": "one\ncard\nthree\n" });
+  const h = await harness(f.root);
+  const cardHead = headOf(f.cardPath);
+  expect((await Effect.runPromise(mergeTree(h, f.base, cardHead))).kind).toBe("clean");
+  const target = commitFile(f.root, "shared.txt", "one\nmain\nthree\n");
+  expect(await Effect.runPromise(mergeTree(h, target, cardHead))).toEqual({ kind: "conflict" });
+  // A commit git does not have: git fails (exit 128), which is not a conflict.
+  const missing = "0123456789abcdef0123456789abcdef01234567";
+  const error = await Effect.runPromise(mergeTree(h, target, missing));
+  expect(error.kind).toBe("error");
+  expect(error.kind === "error" ? error.message : "").not.toBe("");
+});
+
+test("mergeOne: a merge-tree that fails (not a conflict) marks the card failed with git's message, nothing sent back", async () => {
+  const f = fixture();
+  await approve(f);
+  // The pinned head's tree object goes missing: merge-tree cannot read it (a git error).
+  const tree = git(f.cardPath, "rev-parse", "HEAD^{tree}");
+  const objects = git(f.root, "rev-parse", "--git-common-dir");
+  const object = join(f.root, objects, "objects", tree.slice(0, 2), tree.slice(2));
+  rmSync(object, { force: true });
+  const result = await run(depsOf(f), f.card.id);
+  // Either the pin (which reads the tree) or merge-tree reports it; never a conflict send-back.
+  expect(f.sentBack).toEqual([]);
+  expect(result.kind === "conflict").toBe(false);
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+});
+
+test("mergeTargetIntoCard: a conflict is merged with its files (git merge --no-commit, MERGE_HEAD = M); a locked index fails, nothing started", async () => {
+  const f = fixture({ "shared.txt": "one\ncard\nthree\n" });
+  const h = await harness(f.root);
+  const target = commitFile(f.root, "shared.txt", "one\nmain\nthree\n");
+  const lock = join(git(f.cardPath, "rev-parse", "--absolute-git-dir"), "index.lock");
+  writeFileSync(lock, "");
+  const locked = await Effect.runPromise(mergeTargetIntoCard(h, f.cardPath, target));
+  rmSync(lock);
+  expect(locked.kind).toBe("failed");
+  expect(locked.kind === "failed" ? locked.started : true).toBe(false);
+  expect(() => git(f.cardPath, "rev-parse", "-q", "--verify", "MERGE_HEAD")).toThrow();
+  const merged = await Effect.runPromise(mergeTargetIntoCard(h, f.cardPath, target));
+  expect(merged).toEqual({ kind: "merged", files: ["shared.txt"] });
+  expect(git(f.cardPath, "rev-parse", "MERGE_HEAD")).toBe(target);
 });

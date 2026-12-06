@@ -11,6 +11,7 @@ import {
   isAncestor,
   mergedPaths,
   abortCardMerge,
+  type CardMerge,
   mergeTargetIntoCard,
   mergeTree,
   prepareMergeWorktree,
@@ -181,6 +182,8 @@ export const GIT_BUSY_REASON = "git is busy in the checkout";
 export const SANDBOX_UNAVAILABLE_REASON = "the check sandbox is unavailable";
 export const RUN_LIVE_REASON = "a run of the card is live";
 export const CARD_MERGE_FAILED_REASON = "git failed (merge into the card)";
+/** A `merge-tree` that failed for another reason than a conflict. */
+export const mergeTreeFailedReason = (message: string): string => `git merge-tree failed: ${message}`;
 
 /** §2a: the conflict note (spec copy). */
 export const conflictNote = (target: string, files: ReadonlyArray<string>): string =>
@@ -356,6 +359,12 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       // 3. The merge, in core.
       const tree = Option.getOrNull(yield* mergeTree(git, targetSha, head).pipe(Effect.option));
       if (tree === null) return yield* gitFailed("merge-tree");
+      if (tree.kind === "error") {
+        // Not a conflict: git itself failed. Nothing is sent back; the card shows git's message.
+        const reason = mergeTreeFailedReason(tree.message);
+        yield* mark("failed", reason);
+        return { kind: "failed", reason } as const;
+      }
       if (tree.kind === "conflict") {
         // §2a: back to work with the markers, under the project lock (still in Done, on `head`).
         const sent = yield* deps.withProject(
@@ -365,14 +374,20 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             // A commit after the pin: queued again, so the next pass re-pins it.
             if (now === "moved") yield* deps.setMerge(cardId, { state: "queued", reason: null });
             if (now !== "same") return null;
-            const files = Option.getOrNull(yield* mergeTargetIntoCard(git, worktree.path, targetSha).pipe(Effect.option));
-            if (files === null) {
-              // Git refused the merge into the card (a lock, a timeout): its worktree as it was,
-              // the card waits and the sync cycle tries it again.
-              yield* abortCardMerge(git, worktree.path).pipe(Effect.ignore);
-              yield* deps.setMerge(cardId, { state: "waiting", reason: CARD_MERGE_FAILED_REASON });
-              return { kind: "waiting", reason: CARD_MERGE_FAILED_REASON } as MergeResult;
+            const into = Option.getOrElse(
+              yield* mergeTargetIntoCard(git, worktree.path, targetSha).pipe(Effect.option),
+              (): CardMerge => ({ kind: "failed", message: "git did not answer", started: false }),
+            );
+            if (into.kind === "failed") {
+              // Git did not merge the target into the card (a lock, a git error): nothing is sent
+              // back and `base_sha` stays; a merge git left started is undone. The card waits
+              // with git's message and the sync cycle tries it again.
+              if (into.started) yield* abortCardMerge(git, worktree.path).pipe(Effect.ignore);
+              const reason = `${CARD_MERGE_FAILED_REASON}: ${into.message}`;
+              yield* deps.setMerge(cardId, { state: "waiting", reason });
+              return { kind: "waiting", reason } as MergeResult;
             }
+            const files = into.files;
             const sentBack = yield* deps.sendBack(cardId, { kind: "conflict", note: conflictNote(target.target, files), baseSha: targetSha });
             if (!sentBack) {
               // Not sent back (a run of the card is live): the half-done merge leaves the card's
@@ -495,15 +510,20 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Safety details: a restart mid-merge. A `merging` card whose logged merge move (`merge:<cardId>`)
- * landed (its `new_sha` an ancestor of the ref now, `merge-base --is-ancestor`) is `merged` (no
- * second merge); any other goes back to `queued`. A `merged` card whose worktree is still there
- * gets its cleanup again.
+ * Safety details: a restart mid-merge. A `merging` card is `merged` (no second merge) only when
+ * its merge of THIS queueing landed: the card's newest logged merge move (`merge:<cardId>`) was
+ * logged at or after the card's `merge_queued_at` (an older one is an earlier merge of the same
+ * card, before it went back to work or was reverted), its `new_sha` is an ancestor of the ref
+ * now, and so is the card's current head (`merge-base --is-ancestor`): its newest work is on the
+ * branch. Anything else (no such move, no worktree to read the head from) goes back to `queued`:
+ * the card's worktree and branch are never removed on an older merge. A `merged` card whose
+ * worktree is still there gets its cleanup again.
  */
 export const reconcileAtBoot = (
   deps: Pick<MergeDeps, "root" | "setMerge" | "merged" | "withProject"> & {
-    readonly cards: (projectId: string) => Effect.Effect<ReadonlyArray<MergeCard>>;
-    readonly lastMerge: (projectId: string, cardId: string) => Effect.Effect<GitRefMoveRow | null>;
+    readonly cards: (projectId: string) => Effect.Effect<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>;
+    /** The card's newest logged merge move at or after `since` (epoch ms), or null. */
+    readonly lastMerge: (projectId: string, cardId: string, since: number) => Effect.Effect<GitRefMoveRow | null>;
   },
   projectId: string,
 ): Effect.Effect<void> =>
@@ -521,13 +541,20 @@ export const reconcileAtBoot = (
             continue;
           }
           if (card.mergeState !== "merging") continue;
-          const move = yield* deps.lastMerge(projectId, card.id);
+          const since = card.mergeQueuedAt;
+          const move = since === null ? null : yield* deps.lastMerge(projectId, card.id, since);
           let landed = false;
-          if (git !== null && move !== null) {
+          if (git !== null && move !== null && since !== null && move.at >= since && card.worktree !== null) {
             const now = yield* git
               .run(git.realRoot, ["rev-parse", "--verify", "-q", `${move.ref}^{commit}`], { readOnly: true })
               .pipe(Effect.map((s) => s.trim()), Effect.orElseSucceed(() => ""));
-            landed = yield* isAncestor(git, move.newSha, now).pipe(Effect.orElseSucceed(() => false));
+            const head = Option.getOrNull(
+              yield* cardTreeFacts(git, card.worktree.path, card.worktree.baseSha).pipe(Effect.option),
+            )?.head;
+            landed =
+              head !== undefined &&
+              (yield* isAncestor(git, move.newSha, now).pipe(Effect.orElseSucceed(() => false))) &&
+              (yield* isAncestor(git, head, now).pipe(Effect.orElseSucceed(() => false)));
           }
           if (landed && move !== null) {
             yield* deps.setMerge(card.id, { state: "merged", reason: null, mergedSha: move.newSha });
@@ -548,7 +575,7 @@ export const reconcileAtBoot = (
 export interface MergeQueueDeps extends MergeDeps {
   readonly projects: Effect.Effect<ReadonlyArray<string>>;
   readonly cards: (projectId: string) => Effect.Effect<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>;
-  readonly lastMerge: (projectId: string, cardId: string) => Effect.Effect<GitRefMoveRow | null>;
+  readonly lastMerge: (projectId: string, cardId: string, since: number) => Effect.Effect<GitRefMoveRow | null>;
   /** `merge.paused.<projectId>`. */
   readonly paused: (projectId: string) => Effect.Effect<boolean>;
 }

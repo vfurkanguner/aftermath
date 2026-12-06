@@ -102,8 +102,11 @@ test("C3: a merge reads back as merge:<cardId>, a reason this build does not kno
         20,
       );
       expect(yield* GitRefMoves.last(p.id)).toMatchObject({ id: merge, reason: "merge:card-1" });
-      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-1")).toMatchObject({ id: merge, oldSha: B, newSha: A, reason: "merge:card-1" });
-      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-2")).toBeNull();
+      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-1", 0)).toMatchObject({ id: merge, oldSha: B, newSha: A, reason: "merge:card-1" });
+      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-1", 20)).toMatchObject({ id: merge });
+      // Logged before the card was queued again: an earlier merge of the card, not this one.
+      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-1", 21)).toBeNull();
+      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-2", 0)).toBeNull();
       const sql = yield* SqlClient.SqlClient;
       // A newer build's reasons (a revert, anything else) and a bare `merge:` are not syncs.
       for (const reason of ["revert:card-1", "rebase", "merge:"]) {
