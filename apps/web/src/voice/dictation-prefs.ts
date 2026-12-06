@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
+import { AUTO_SEND_CHOICES, type AutoSendDelay, DEFAULT_AUTO_SEND_MS } from "./auto-send";
 import { DEFAULT_COMMAND_HOTKEY, DEFAULT_HOTKEY, type Hotkey, parseHotkey, serializeHotkey } from "./hotkey";
 
 /*
- * Settings → Dictation: the key, the language and the words to expect. Per profile in
+ * Settings → Dictation: the key, the language, the words to expect and how a dictation sends. Per profile in
  * localStorage, like the theme: they are this Mac's microphone habits, not shared settings.
  */
 
@@ -15,6 +16,10 @@ export interface DictationPrefs {
   readonly locale: string;
   /** Names the recogniser should expect (project names, identifiers), one per entry. */
   readonly words: readonly string[];
+  /** Silence (ms) after speech before a dictation sends itself; `null` is Off. */
+  readonly autoSendMs: AutoSendDelay;
+  /** A dictation ending in a send phrase ("…, gönder") is sent. */
+  readonly sendPhrase: boolean;
 }
 
 export const DEFAULT_PREFS: DictationPrefs = {
@@ -22,6 +27,8 @@ export const DEFAULT_PREFS: DictationPrefs = {
   commandHotkey: DEFAULT_COMMAND_HOTKEY,
   locale: "",
   words: [],
+  autoSendMs: DEFAULT_AUTO_SEND_MS,
+  sendPhrase: true,
 };
 const STORAGE_KEY = "aftermath.dictation";
 const MAX_WORDS = 200;
@@ -55,7 +62,11 @@ export const sanitizePrefs = (v: unknown): DictationPrefs => {
   const commandHotkey = command !== null && command === hotkey ? null : command;
   const locale = typeof o.locale === "string" && LOCALE_PATTERN.test(o.locale) ? o.locale : "";
   const words = Array.isArray(o.words) ? parseWords(o.words.filter((w) => typeof w === "string").join("\n")) : [];
-  return { hotkey, commandHotkey, locale, words };
+  const autoSendMs = (AUTO_SEND_CHOICES as readonly unknown[]).includes(o.autoSendMs)
+    ? (o.autoSendMs as AutoSendDelay)
+    : DEFAULT_AUTO_SEND_MS;
+  const sendPhrase = typeof o.sendPhrase === "boolean" ? o.sendPhrase : true;
+  return { hotkey, commandHotkey, locale, words, autoSendMs, sendPhrase };
 };
 const sanitize = sanitizePrefs;
 

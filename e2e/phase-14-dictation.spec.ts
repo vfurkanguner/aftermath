@@ -22,6 +22,9 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *  - dictation-locale-unavailable: a language whose model this Mac isn't offered fails with its own
  *    message (locale-unavailable), not the download one.
  *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer.
+ *  - dictation-send-phrase: a dictation ending in "gönder" goes in without it and is sent.
+ *  - dictation-auto-send: after speech, a silence counts down on Send, then the text is sent.
+ *  - dictation-auto-send-escape: Esc during the countdown keeps listening; the text goes in unsent.
  *  - voice-command-send-undo: "gönder" on the command key waits with an Undo (Undo keeps the
  *    message), and a second "send" sends it once the window passes.
  *  - voice-command-not-a-command: an utterance that is no command goes into the composer as text.
@@ -192,7 +195,9 @@ test("dictation-settings-language-words", async () => {
   await expect(draft.getByTestId("composer-input")).toHaveValue(DICTATED, { timeout: UI_MS });
   const start = commands(speechLog).find((c) => c.type === "start");
   expect(start?.locale).toBe("tr-TR");
-  expect(start?.words).toEqual(["Aftermath", "SpeechAnalyzer"]);
+  // The owner's words first, then the send phrases a dictation may end with.
+  expect(((start?.words ?? []) as string[]).slice(0, 2)).toEqual(["Aftermath", "SpeechAnalyzer"]);
+  expect(start?.words).toEqual(expect.arrayContaining(["gönder", "send now"]));
 });
 
 test("dictation-language-menu", async () => {
@@ -232,6 +237,53 @@ test("dictation-locale-unavailable", async () => {
   await screenshot(page, "dictation-locale-unavailable", "error");
   expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("is-IS");
   await expect(draft.getByTestId("composer-input")).toHaveValue("");
+});
+
+test("dictation-send-phrase", async () => {
+  const { page, draft, say } = await withDraft();
+  say("Fix the parser, gönder.");
+  const strip = draft.getByTestId("dictation-strip");
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await screenshot(page, "dictation-send-phrase", "listening");
+  await draft.getByTestId("dictation-insert").click();
+  await expect(strip).toBeHidden({ timeout: UI_MS });
+  // Sent without the phrase: the message shows in the chat, and nothing is left to send.
+  await expect(page.getByText("Fix the parser", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByText(/gönder/)).toHaveCount(0);
+});
+
+test("dictation-auto-send", async () => {
+  const { page, draft, say } = await withDraft();
+  say("Auto sent after a silence");
+  const strip = draft.getByTestId("dictation-strip");
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  // The stand-in says nothing more and the fake microphone only beeps: a countdown on Send.
+  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-countdown")).toBeVisible();
+  await expect(draft.getByTestId("dictation-status")).toHaveText(/^Sending in \d…$/);
+  await screenshot(page, "dictation-auto-send", "countdown");
+  await expect(page.getByText("Auto sent after a silence", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
+});
+
+test("dictation-auto-send-escape", async () => {
+  const { page, draft } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  const strip = draft.getByTestId("dictation-strip");
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  // Still listening, no countdown, and well past the silence nothing was sent.
+  await expect(strip).toHaveAttribute("data-phase", "listening");
+  await expect(strip).toHaveAttribute("data-send", "none");
+  await page.waitForTimeout(5_000);
+  await expect(strip).toBeVisible();
+  await draft.getByTestId("dictation-insert").click();
+  await expect(strip).toBeHidden({ timeout: UI_MS });
+  await expect(input).toHaveValue(DICTATED);
+  await expect(draft).toBeVisible();
 });
 
 test("composer-hide-in-input", async () => {

@@ -42,3 +42,20 @@ describe("parseWords", () => {
     expect(parseWords(many)).toHaveLength(200);
   });
 });
+
+describe("sending prefs", () => {
+  test("auto-send defaults to 3.5 s and the send phrase to on", () => {
+    expect(DEFAULT_PREFS).toMatchObject({ autoSendMs: 3_500, sendPhrase: true });
+    expect(sanitizePrefs({})).toMatchObject({ autoSendMs: 3_500, sendPhrase: true });
+  });
+
+  test("only the offered choices are kept; Off (null) stays off", () => {
+    expect(sanitizePrefs({ autoSendMs: null }).autoSendMs).toBeNull();
+    expect(sanitizePrefs({ autoSendMs: 2_000 }).autoSendMs).toBe(2_000);
+    expect(sanitizePrefs({ autoSendMs: 5_000 }).autoSendMs).toBe(5_000);
+    expect(sanitizePrefs({ autoSendMs: 1 }).autoSendMs).toBe(3_500);
+    expect(sanitizePrefs({ autoSendMs: "2000" }).autoSendMs).toBe(3_500);
+    expect(sanitizePrefs({ sendPhrase: false }).sendPhrase).toBe(false);
+    expect(sanitizePrefs({ sendPhrase: "no" }).sendPhrase).toBe(true);
+  });
+});
