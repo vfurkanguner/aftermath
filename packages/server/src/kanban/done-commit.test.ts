@@ -23,6 +23,12 @@ test("uncommitted work is committed with a message from the card title", () => {
   expect(d.kind === "commit" ? d.message.split("\n")[0] : null).toBe("feat: Add login");
 });
 
+test("generated e2e output alone needs no commit; beside real work, the work is committed", () => {
+  const churn = ["e2e/artifacts/phase-1/a.png", "e2e/artifacts/phase-2/b.json"];
+  expect(doneCommitDecision({ uncommitted: churn, title: "Add login", cardId: CARD })).toEqual({ kind: "none" });
+  expect(doneCommitDecision({ uncommitted: [...churn, "src/a.ts"], title: "Add login", cardId: CARD }).kind).toBe("commit");
+});
+
 test("a status that cannot be read refuses Done (fail closed)", () => {
   expect(doneCommitDecision({ uncommitted: null, title: "Add login", cardId: CARD })).toEqual({
     kind: "refuse",

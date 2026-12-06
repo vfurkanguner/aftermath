@@ -18,6 +18,7 @@ import { Effect, Semaphore } from "effect";
 import { candidates } from "../kanban/slug.js";
 import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
+import { GENERATED_ONLY_PATHSPECS, WITHOUT_GENERATED_PATHSPECS } from "./generated-paths.js";
 import { projectGitDir, worktreeGitDir } from "./project-git-dir.js";
 
 /*
@@ -1993,6 +1994,8 @@ export const scanAddedLines = (
  * an already-modified file shows) and every untracked file's content hash, in path order.
  * The status, the diff and each file are hashed as they stream, so their size is no limit. An
  * untracked path it cannot hash (unreadable, a nested repo) fails it: the caller fails closed.
+ * Uncommitted generated e2e output (`generated-paths.ts`, `e2e/artifacts/**`) is left out: a test
+ * run rewrites it, which is no change to what was reviewed. A commit still moves `HEAD`.
  */
 export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerprint, WorktreeError> =>
   Effect.gen(function* () {
@@ -2020,12 +2023,35 @@ export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerp
           Effect.catch(toWorktreeError),
         );
       });
-    const status = yield* streamed(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    const status = yield* streamed([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--",
+      ...WITHOUT_GENERATED_PATHSPECS,
+    ]);
     const diff = yield* streamed(
-      ["diff", "HEAD", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+      [
+        "diff",
+        "HEAD",
+        "--binary",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--",
+        ...WITHOUT_GENERATED_PATHSPECS,
+      ],
       TREE_DIFF_TIMEOUT_MS,
     );
-    const untracked = [...(yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env))].sort();
+    const untracked = [
+      ...(yield* gitRecords(
+        dir,
+        ["ls-files", "--others", "--exclude-standard", "-z", "--", ...WITHOUT_GENERATED_PATHSPECS],
+        env,
+      )),
+    ].sort();
     const files = createHash("sha256");
     for (const rel of untracked) {
       files.update(`${rel}\0${(yield* hashWorktreeFile(dir, rel)) ?? "-"}\0`);
@@ -2058,7 +2084,8 @@ export const HARNESS_COMMITTER = { name: "Aftermath", email: "noreply@aftermath.
 /**
  * C0 §4 (Done means committed): commits everything `uncommittedPaths` shows on the card's own
  * branch (`aftermath/<slug>`, checked: never another branch or a detached HEAD) with `message`,
- * and returns the new `HEAD`. `git add -A` takes exactly what the diff gates see: tracked changes
+ * and returns the new `HEAD`. Generated e2e output (`generated-paths.ts`, `e2e/artifacts/**`) is
+ * never staged: it stays in the tree, uncommitted. `git add -A` takes exactly what the diff gates see: tracked changes
  * and untracked files git does not ignore. An untracked nested repository (which no gate can read)
  * refuses. No hook runs (`core.hooksPath=/dev/null` and `--no-verify`), no signing program
  * (`commit.gpgsign=false`), and every filter driver is emptied (`safeEnv`): no repo-configured
@@ -2082,9 +2109,15 @@ export const commitWorktreeChanges = (path: string, message: string): Effect.Eff
     }
     const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], ownerEnv);
     if (untracked.some((p) => p.endsWith("/"))) return yield* fail("unsafe-input", "nested-repo");
-    yield* runGit(dir, ["add", "-A", "--", "."], ownerEnv, { ...opts, timeoutMs: TREE_DIFF_TIMEOUT_MS }).pipe(
+    // Generated e2e output (`e2e/artifacts/**`) a test run left is not the card's work: unstaged
+    // if an agent staged it, never added, so the commit never carries it (it stays in the tree).
+    yield* runGit(dir, ["reset", "-q", "--", ...GENERATED_ONLY_PATHSPECS], ownerEnv, opts).pipe(
       Effect.catch(toWorktreeError),
     );
+    yield* runGit(dir, ["add", "-A", "--", ...WITHOUT_GENERATED_PATHSPECS], ownerEnv, {
+      ...opts,
+      timeoutMs: TREE_DIFF_TIMEOUT_MS,
+    }).pipe(Effect.catch(toWorktreeError));
     // The owner's identity when git has one; else the harness's own, so a home with no git
     // identity (a fresh machine, a scratch test home) still gets the commit.
     const configured = (key: string) =>

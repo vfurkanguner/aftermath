@@ -16,6 +16,7 @@ import {
 } from "@aftermath/contracts";
 import { Option } from "effect";
 import type { SavedApproval } from "../db/card-runs.js";
+import { isGeneratedPath } from "../git/generated-paths.js";
 import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
 import {
   DIFF_GATES_UNREAD_COPY,
@@ -678,6 +679,8 @@ export type DoneCommit =
  * What entering Done needs, from the worktree's uncommitted paths (`uncommittedPaths`; null: they
  * could not be read): nothing (clean), a commit (the harness commits the work: it was already
  * reviewed by content, so committing changes nothing reviewed), or a refusal (fail closed).
+ * Generated e2e output (`e2e/artifacts/**`, a test run's churn) is never the card's work: alone it
+ * needs no commit, and `commitWorktreeChanges` leaves it out of one.
  */
 export const doneCommitDecision = (p: {
   readonly uncommitted: ReadonlyArray<string> | null;
@@ -685,7 +688,7 @@ export const doneCommitDecision = (p: {
   readonly cardId: string;
 }): DoneCommit => {
   if (p.uncommitted === null) return { kind: "refuse", message: COMMIT_BEFORE_DONE_COPY };
-  if (p.uncommitted.length === 0) return { kind: "none" };
+  if (p.uncommitted.every(isGeneratedPath)) return { kind: "none" };
   return { kind: "commit", message: doneCommitMessage(p.title, p.cardId) };
 };
 

@@ -31,8 +31,8 @@
 // - a verdict that lands after the switch was turned off still moves the card.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { boardSnapshot, card, dragCard, rpcCard, rpcDetailed, rpcMove, setResumeAfterRestart, threadsOf, workspace } from "./helpers/board";
@@ -704,6 +704,62 @@ test("pipeline-test-turn-deletes-test", async () => {
     paths: ["e2e/card.spec.ts"],
     runs: await runsOf(e, c.id),
   });
+});
+
+// Pipeline hotfix 2026-12-06: `e2e/artifacts/**` is generated output (tracked, rewritten by every
+// e2e run), neither a test nor product code. How it could fail: the test turn runs a few specs, the
+// runner rewrites and removes other phases' tracked artifacts, the churn reads as "the test turn
+// deleted tests", and the card bounces back to Review every round (seen on the Tailscale card). Or,
+// let through, the Done commit's `git add -A` carries the deletions onto the branch and into main.
+const TRACKED_ARTIFACTS: ReadonlyArray<readonly [string, string]> = [
+  ["e2e/artifacts/phase-1/shot.json", '{"run":1}\n'],
+  ["e2e/artifacts/phase-2/other.json", '{"phase":2}\n'],
+];
+
+test("pipeline-test-turn-artifacts-churn", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The merge queue's default checks cannot pass in the fixture repo and would take the card out of
+  // Done (see pipeline-test-turn-rewrites-artifacts): this test is about the settle and the commit.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  // The project tracks generated e2e output, as Aftermath's own repo does.
+  const repoGit = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: e.repo });
+  for (const [path, text] of TRACKED_ARTIFACTS) {
+    mkdirSync(dirname(join(e.repo, path)), { recursive: true });
+    writeFileSync(join(e.repo, path), text);
+  }
+  repoGit("add", "e2e/artifacts");
+  repoGit("commit", "-q", "-m", "tracked artifacts");
+  // Implement writes card.txt; the review approves it.
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve art");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The test turn adds e2e/card.spec.ts and its run rewrites phase-1, deletes phase-2 (tracked)
+  // and adds phase-9 under e2e/artifacts.
+  await renameForTestTurn(e, c.id, "pipe-artchurn art");
+  await waitColumn(e.page, "pipe-artchurn art", "done", TEST_RUN_MS * 2);
+  await expect(card(e.page, "pipe-artchurn art")).not.toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:completed", "first:completed"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.activity.map((a) => a.text)).not.toContain(PRODUCT_CHANGED_LINE);
+  expect(d.autoRounds).toBe(0);
+  // The Done commit holds the card's work only: the churn never reaches the branch.
+  const tree = d.worktree!.path;
+  const gitOut = (...args: string[]) => execFileSync("git", args, { cwd: tree }).toString().trim();
+  const committed = gitOut("diff", "--name-only", `${d.worktree!.baseSha}..HEAD`).split("\n").sort();
+  expect(committed).toEqual(["card.txt", "e2e/card.spec.ts"]);
+  expect(gitOut("show", "HEAD:e2e/artifacts/phase-2/other.json")).toBe('{"phase":2}');
+  // It stays in the worktree, uncommitted, and nothing else does.
+  // Raw output: each `XY path` line starts with a space for a worktree-only change, so no trim.
+  const status = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: tree })
+    .toString()
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => l.slice(3))
+    .sort();
+  expect(status).toEqual(["e2e/artifacts/phase-1/shot.json", "e2e/artifacts/phase-2/other.json", "e2e/artifacts/phase-9/new.json"]);
+  await screenshot(e.page, "pipeline-test-turn-artifacts-churn", "done");
+  evidence("pipeline-test-turn-artifacts-churn", { cardId: c.id, column: "done", committed, uncommitted: status, runs: await runsOf(e, c.id) });
 });
 
 // 2026-12-06 ("Remote: reach the host over Tailscale"). How it could fail: the test run re-records

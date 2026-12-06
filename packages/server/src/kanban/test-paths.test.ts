@@ -126,4 +126,46 @@ describe("productChangesSince", () => {
     const deleted = approval([file("src/a.ts", "a1"), file("e2e/x.spec.ts", null)]);
     expect(productChangesSince(deleted, deleted.files)).toEqual([]);
   });
+
+  describe("generated e2e output (e2e/artifacts)", () => {
+    // What the e2e runner leaves after a partial run: other phases' artifacts deleted or rewritten,
+    // its own rewritten, new ones added, and artifacts the approval had changed put back.
+    const withArtifacts = approval([...base.files, file("e2e/artifacts/phase-2/old.json", "o1"), file("e2e/artifacts/phase-3/gone.png", null)]);
+    const churn = [
+      ...base.files,
+      file("e2e/artifacts/phase-1/creates-data-dir.png", null),
+      file("e2e/artifacts/phase-1/rejects-bad-token.json", "r2"),
+      file("e2e/artifacts/phase-9/new.png", "n1", true),
+    ];
+
+    it("an artifacts-only delta after approval is no product change", () => {
+      expect(productChangesSince(base, churn)).toEqual([]);
+      // Artifacts the approval had changed, now deleted or gone from the list (restored).
+      expect(productChangesSince(withArtifacts, [...churn, file("e2e/artifacts/phase-2/old.json", null)])).toEqual([]);
+      expect(productChangesSince(withArtifacts, base.files)).toEqual([]);
+    });
+
+    it("against the base: artifacts are no product change either", () => {
+      expect(productChangesSince({ files: [] }, churn.filter((f) => f.path.startsWith("e2e/artifacts/")))).toEqual([]);
+    });
+
+    it("a real test file deleted beside the churn still counts", () => {
+      expect(productChangesSince(base, [...churn.filter((f) => f.path !== "e2e/x.spec.ts"), file("e2e/old.spec.ts", null)])).toEqual([
+        "e2e/old.spec.ts",
+        "e2e/x.spec.ts",
+      ]);
+    });
+
+    it("a product file changed beside the churn still counts", () => {
+      expect(productChangesSince(base, [...churn.filter((f) => f.path !== "src/a.ts"), file("src/a.ts", "a2"), file("e2e.config.ts", "c1")])).toEqual([
+        "e2e.config.ts",
+        "src/a.ts",
+      ]);
+    });
+
+    it("only the repo-root e2e/artifacts folder is generated", () => {
+      const now = [...base.files, file("packages/x/e2e/artifacts/a.ts", "p1"), file("e2e/artifacts.ts", "p2"), file("e2e/artifacts-old/a.spec.ts", null)];
+      expect(productChangesSince(base, now)).toEqual(["e2e/artifacts-old/a.spec.ts", "packages/x/e2e/artifacts/a.ts"]);
+    });
+  });
 });
