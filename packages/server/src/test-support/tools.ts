@@ -18,7 +18,24 @@ export const GIT_RUNS: boolean = runs("git", ["--version"]);
 /** The same `ps` call shape as `suite-pids.ts` (`/bin/ps -axo …`), on this process only. */
 export const PS_RUNS: boolean = runs("/bin/ps", ["-o", "pid=", "-p", String(process.pid)]);
 
-/** `test`, skipped where git cannot run (see `GIT_RUNS`). */
-export const gitTest = test.skipIf(!GIT_RUNS);
-/** `test`, skipped where `ps` cannot run (see `PS_RUNS`). */
-export const psTest = test.skipIf(!PS_RUNS);
+/**
+ * `AFTERMATH_REQUIRE_TOOLS=1`: a missing tool fails the tests instead of skipping them (a run that
+ * must not go green by skipping: a developer's shell, a CI outside the check sandbox).
+ */
+const REQUIRE_TOOLS = process.env.AFTERMATH_REQUIRE_TOOLS === "1";
+
+/**
+ * A skip is never silent: each test file that skips says so on stderr, once, with the tool and
+ * why, so a merge check's log shows how much it did not run.
+ */
+export const guarded = (tool: string, ok: boolean) => {
+  if (ok || REQUIRE_TOOLS) return test;
+  process.stderr.write(
+    `[test-support] ${tool} cannot run here (sandboxed?): this file's ${tool} tests are SKIPPED, not passed. ` +
+      "Set AFTERMATH_REQUIRE_TOOLS=1 to fail instead.\n",
+  );
+  return test.skip;
+};
+
+// Each wrapper is built where it is used (`git-test.ts`; `guarded("ps", PS_RUNS)` in agent-pids), so
+// a file prints only the warnings of the tools it needs.

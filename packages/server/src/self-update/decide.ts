@@ -14,7 +14,7 @@ export interface UpdateInputs {
   readonly headSha: string | null;
   /** The commit the running app was packaged from; null in a dev run. */
   readonly buildSha: string | null;
-  /** Card runs going now (agent, review or test turns, in the undo window or stopping). */
+  /** Card runs going now (agent, review or test turns, in the undo window or stopping), plus chat turns. */
   readonly liveRuns: number;
   readonly mergeInFlight: boolean;
   /** When the board last became idle (ms); null while it is busy. */

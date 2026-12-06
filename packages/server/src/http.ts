@@ -760,6 +760,8 @@ export const startServer = (
           boardService: Context.get(kanban, BoardService),
           settings: Context.get(engine, SettingsService),
           mergeInFlight: () => mergeQueue?.busy() ?? false,
+          // Chat turns too (a thread the owner runs outside any card): what keep-awake counts as working.
+          chatTurns: () => Context.get(engine, ThreadHub).stats().statuses,
           scope,
         });
         afterMerge = updater.kick;

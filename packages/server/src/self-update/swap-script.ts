@@ -84,7 +84,9 @@ fi
 
 rm -rf "$OLD"
 if ! mv "$APP" "$OLD"; then
-  log "could not move $APP aside: reopening it"
+  # The app has already quit: without the mark, the reopened app would rebuild and quit again.
+  log "could not move $APP aside: $SHA marked bad, reopening it"
+  echo "$SHA" >> "$BAD"
   open "$APP"
   exit 1
 fi

@@ -1,6 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { afterEach, expect, test } from "vite-plus/test";
-import { psTest } from "../test-support/tools.js";
+import { guarded, PS_RUNS } from "../test-support/tools.js";
+
+/** `test`, skipped (loudly) where `ps` cannot run: a sandbox refuses the setuid `/bin/ps`. */
+const psTest = guarded("ps", PS_RUNS);
 import { processTable } from "../kanban/suite-pids.js";
 import { agentChildHooks, agentPidsOf, endThreadTree, sweepThread } from "./agent-pids.js";
 

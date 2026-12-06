@@ -26,6 +26,8 @@ export const startSelfUpdate = (p: {
   readonly boardService: BoardServiceShape;
   readonly settings: SettingsServiceShape;
   readonly mergeInFlight: () => boolean;
+  /** Chat turns going now (any thread, card or not): a restart would cut them off. */
+  readonly chatTurns: () => number;
   readonly scope: Scope.Scope;
 }): Effect.Effect<SelfUpdater> =>
   Effect.gen(function* () {
@@ -41,7 +43,7 @@ export const startSelfUpdate = (p: {
         launch: p.launch,
         dataDir: p.dataDir,
         repoPath: () => p.settings.get().selfUpdate.repoPath,
-        liveRuns: p.board.liveRunCount,
+        liveRuns: () => p.board.liveRunCount() + p.chatTurns(),
         mergeInFlight: p.mergeInFlight,
         holdDispatch: (on) => runQuiet(p.board.setDispatchHold(on), "dispatcher hold"),
         status: (line) => runQuiet(p.settings.setSelfUpdateStatus(line), "status"),

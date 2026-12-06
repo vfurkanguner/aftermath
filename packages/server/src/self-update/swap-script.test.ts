@@ -115,3 +115,41 @@ test("end to end with stubs: swaps, sees the marker, exits 0; without it rolls b
   expect(read("log")).toContain("rolling back");
   rmSync(dir, { recursive: true, force: true });
 }, 30_000);
+
+test("end to end with stubs: a bundle that cannot be moved aside marks the sha bad and reopens the app", () => {
+  const dir = mkdtempSync(join(tmpdir(), "swap-script-ro-"));
+  const read = (file: string) => readFileSync(join(dir, file), "utf8");
+  const bin = `${dir}/bin`;
+  // The running app sits in a folder this user cannot write (a root-owned /Applications, say).
+  const setup = [
+    `mkdir -p "${bin}" "${dir}/ro/Cur.app/Contents/MacOS" "${dir}/New.app/Contents/MacOS"`,
+    `echo old > "${dir}/ro/Cur.app/v"`,
+    `printf '#!/bin/sh\\nexit 0\\n' > "${bin}/osascript"`,
+    `printf '#!/bin/sh\\necho "$1" >> "${dir}/opened"\\nexit 0\\n' > "${bin}/open"`,
+    `chmod +x "${bin}"/*`,
+    `chmod 555 "${dir}/ro"`,
+  ].join(" && ");
+  expect(spawnSync("/bin/sh", ["-c", setup]).status).toBe(0);
+  try {
+    const script = swapScript({
+      ...input,
+      appBundle: `${dir}/ro/Cur.app`,
+      newBundle: `${dir}/New.app`,
+      appPid: 999_999,
+      healthyMarker: `${dir}/marker`,
+      badShasFile: `${dir}/bad`,
+      logFile: `${dir}/log`,
+      healthTimeoutS: 2,
+    });
+    const r = spawnSync("/bin/bash", ["-c", script], { env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" });
+    expect(r.status).toBe(1);
+    // Never retried: without this mark the reopened app would rebuild and quit again, forever.
+    expect(read("bad")).toBe(`${SHA}\n`);
+    expect(read("log")).toContain("could not move");
+    expect(read("ro/Cur.app/v")).toBe("old\n");
+    expect(read("opened")).toBe(`${dir}/ro/Cur.app\n`);
+  } finally {
+    spawnSync("/bin/chmod", ["755", `${dir}/ro`]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

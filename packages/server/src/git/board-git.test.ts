@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ProjectGitStatus } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
-import { gitTest as test } from "../test-support/tools.js";
+import { gitTest as test } from "../test-support/git-test.js";
 import type { GitRefMoveRow } from "../db/git-ref-moves.js";
 import { boardGitLine, readBoardGit } from "./board-git.js";
 

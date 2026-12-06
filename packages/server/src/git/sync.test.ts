@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ProjectGitStatus } from "@aftermath/contracts";
 import { Duration, Effect, Option, Semaphore } from "effect";
 import { afterAll, beforeAll, beforeEach, expect } from "vite-plus/test";
-import { gitTest as test } from "../test-support/tools.js";
+import { gitTest as test } from "../test-support/git-test.js";
 import { resetFetchRecords } from "./remote.js";
 import { createWorktree, repoFacts } from "./worktree.js";
 import {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
-import { gitTest as test } from "../test-support/tools.js";
+import { gitTest as test } from "../test-support/git-test.js";
 import { changedFiles, worktreeFingerprint } from "./worktree.js";
 
 /** Kanban agent pipeline (Task 4), C0 §4: the worktree fingerprint and the changed-file list. */

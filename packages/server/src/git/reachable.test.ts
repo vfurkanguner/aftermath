@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
-import { gitTest as test } from "../test-support/tools.js";
+import { gitTest as test } from "../test-support/git-test.js";
 import { branchState } from "./worktree.js";
 
 /** C1 dispatcher Task 2: whether a dependency card's branch is reachable from a start point. */
