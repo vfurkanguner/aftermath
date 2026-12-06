@@ -719,6 +719,9 @@ const TRACKED_ARTIFACTS: ReadonlyArray<readonly [string, string]> = [
 test("pipeline-test-turn-artifacts-churn", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The merge queue's default checks cannot pass in the fixture repo and would take the card out of
+  // Done (see pipeline-test-turn-rewrites-artifacts): this test is about the settle and the commit.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   // The project tracks generated e2e output, as Aftermath's own repo does.
   const repoGit = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: e.repo });
@@ -757,6 +760,40 @@ test("pipeline-test-turn-artifacts-churn", async () => {
   expect(status).toEqual(["e2e/artifacts/phase-1/shot.json", "e2e/artifacts/phase-2/other.json", "e2e/artifacts/phase-9/new.json"]);
   await screenshot(e.page, "pipeline-test-turn-artifacts-churn", "done");
   evidence("pipeline-test-turn-artifacts-churn", { cardId: c.id, column: "done", committed, uncommitted: status, runs: await runsOf(e, c.id) });
+});
+
+// 2026-12-06 ("Remote: reach the host over Tailscale"). How it could fail: the test run re-records
+// the suite's tracked e2e/artifacts (rewrites one, drops one the review saw, adds one), and the
+// card bounces to Code Review with "product code changed after the review approved it:
+// e2e/artifacts/…" though no product code changed.
+test("pipeline-test-turn-rewrites-artifacts", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The merge queue (C3) would take the card out of Done again: its default checks cannot pass in
+  // the fixture repo, and a failed check sends the card back. This test is about the settle only.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  // Implement writes card.txt and two artifacts; the review approves all three.
+  const c = await rpcCard(e.page, e.projectId, "pipe-artrecord art");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The test turn writes a passing test, rewrites shot.png, deletes evidence.json, adds new.json.
+  await renameForTestTurn(e, c.id, "pipe-artrewrite art");
+  await waitColumn(e.page, "pipe-artrewrite art", "done", TEST_RUN_MS * 2);
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:completed", "first:completed"]);
+  await expect(card(e.page, "pipe-artrewrite art")).not.toHaveAttribute("data-badge", "review-error");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("done");
+  expect(d.activity.map((a) => a.text)).not.toContain(PRODUCT_CHANGED_LINE);
+  expect(d.lastError ?? "").not.toContain("e2e/artifacts");
+  const tree = d.worktree!.path;
+  expect(readFileSync(join(tree, "e2e/artifacts/phase-1/shot.png"), "utf8")).toBe("screenshot of run 2\n");
+  expect(existsSync(join(tree, "e2e/artifacts/phase-1/evidence.json"))).toBe(false);
+  expect(existsSync(join(tree, "e2e/artifacts/phase-2/new.json"))).toBe(true);
+  // The approval was re-saved for the committed tree before Done, its file list as reviewed.
+  const approval = savedApproval(e, d.review!.runId);
+  expect(approval!.head).toBe(execFileSync("git", ["rev-parse", "HEAD"], { cwd: tree }).toString().trim());
+  expect(approval!.files.map((f) => f.path)).toContain("e2e/artifacts/phase-1/evidence.json");
+  await screenshot(e.page, "pipeline-test-turn-rewrites-artifacts", "done");
+  evidence("pipeline-test-turn-rewrites-artifacts", { cardId: c.id, column: "done", runs: await runsOf(e, c.id) });
 });
 
 // ------------------------------------------------------------ Task 5: automatic moves, rounds
@@ -1438,6 +1475,33 @@ test("gate-secret-before-done-and-resume", async () => {
   await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS * 2, ...POLL }).toMatch(/^Review requested changes:/);
   expect(await newestPrompt(e, c.id)).toContain(SECRET_AT);
   evidence("gate-secret-before-done-and-resume", { cardId: c.id, column: "in_progress", resumeTold: SECRET_AT });
+});
+
+// How it could fail: e2e/artifacts no longer count as product changes, and the secret gate skips
+// them too, so a token in an evidence file the test turn wrote walks on to Done.
+test("gate-secret-in-e2e-artifact", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, NO_PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-artsecret one");
+  // The owner's move straight to Test (e2e): the test turn writes a passing test and a token in
+  // e2e/artifacts/phase-1/evidence.json.
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect
+    .poll(
+      async () => {
+        const d = await pipelineDetail(e, c.id);
+        return [d.card.column, d.card.badge];
+      },
+      { timeout: TEST_RUN_MS * 2, ...POLL },
+    )
+    .toEqual(["in_progress", "secret-found"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.lastError).toContain("e2e/artifacts/phase-1/evidence.json:2 (GitHub token, ghp_…)");
+  expect(d.lastError).not.toContain(SECRET_BODY);
+  expect(d.activity.map((a) => a.text)).toContain("Secret found → back to In progress");
+  await expect(card(e.page, "pipe-artsecret one")).toHaveAttribute("data-badge", "secret-found", { timeout: UI_MS });
+  await screenshot(e.page, "gate-secret-in-e2e-artifact", "stopped");
+  evidence("gate-secret-in-e2e-artifact", { cardId: c.id, column: "in_progress", badge: "secret-found" });
 });
 
 const SECRET_LINE = "Secret found → back to In progress";

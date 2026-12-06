@@ -3,7 +3,7 @@ import { type Server, createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST } from "@aftermath/contracts";
+import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
 import { REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -20,6 +20,7 @@ import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { remoteServiceLayer } from "./remote/remote-service.js";
+import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, linkManagerLayer } from "./remote/link-manager.js";
 import { proxyRoute } from "./remote/proxy-route.js";
@@ -69,12 +70,16 @@ import { searchHandlersLayer } from "./search/handlers.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
 import { SettingsService, settingsServiceLayer } from "./settings/settings-service.js";
+import { startSelfUpdate } from "./self-update/self-update-boot.js";
+import type { SelfUpdateLaunch } from "./config.js";
 import { keepAwakeLoop } from "./power/keep-awake.js";
 import { terminalServiceLayer } from "./terminal/terminal-service.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
 const HTTP_UNAUTHORIZED = 401;
+/** E2E with the fake tailnet interface: the tailnet poll runs this often, so a test sees a change quickly. */
+const TEST_TAILNET_POLL_MS = 500;
 
 export { ServerStartError };
 
@@ -82,6 +87,8 @@ export interface StartServerOptions {
   readonly token: string;
   readonly dataDir: string;
   readonly version: string;
+  /** Self-update's launch facts (`ServerConfig.selfUpdate`); undefined: self-update off. */
+  readonly selfUpdate?: SelfUpdateLaunch | undefined;
   /** Fixtures dir of the scripted fake agent; the Agent SDK when undefined. */
   readonly scriptedAgentDir: string | undefined;
   /** Serve `GetDiagnostics`; when false it fails `NotFound`. */
@@ -152,6 +159,12 @@ export interface StartServerOptions {
   readonly testLooseForceAskMcp?: boolean | undefined;
   /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd?: string | undefined;
+  /** E2E only (Tailscale spec): the tailnet scan's one address (a literal, or a file holding one). */
+  readonly testTailnetIface?: string | undefined;
+  /** E2E only (Tailscale spec): the `tailscale` CLI to run. */
+  readonly testTailscaleCli?: string | undefined;
+  /** The headless VPS (C5): remote access is always `tailscale-only`. */
+  readonly remoteFixedReach?: RemoteReach | undefined;
   /** E2E only: each LAN device lookup waits this long. */
   readonly testRemoteVerifyDelayMs?: number | undefined;
   /** E2E only: the pairing window lasts this long. */
@@ -367,7 +380,7 @@ export const startServer = (
         const service = yield* AccountService;
         return settingsServiceLayer(
           (path) => validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
-          { newChatSandboxDefault: opts.testNewChatSandbox },
+          { newChatSandboxDefault: opts.testNewChatSandbox, buildSha: opts.selfUpdate?.buildSha },
         );
       }),
     );
@@ -578,6 +591,10 @@ export const startServer = (
         registry: Context.get(access, RemoteAccessRegistry),
         notifyConnected: (deviceName, accountName) => Context.get(notify, Notifier).remoteConnected(deviceName, accountName),
         testFailEndPairingsFile: opts.testFailEndPairingsFile,
+        // Tailscale spec: the installed client's view; an E2E run (test bind) never uses the real one.
+        tailscale: makeTailscale({ e2e: opts.testRemoteBind !== undefined, testIface: opts.testTailnetIface, testCli: opts.testTailscaleCli }),
+        fixedReach: opts.remoteFixedReach,
+        tailnetPollMs: opts.testTailnetIface === undefined ? undefined : TEST_TAILNET_POLL_MS,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
@@ -739,10 +756,29 @@ export const startServer = (
       // C2 §3: fetch and fast-forward clean checkouts (every 5 min, on app focus, before a start).
       // C3: the merge queue (boot reconcile, then a pass per project); waiting cards retried on
       // each git sync cycle.
+      // Self-update: kicked after each merge; made below, once the merge queue exists.
+      let afterMerge = () => {};
       const mergeQueue =
         opts.testMergeQueue === false
           ? null
-          : yield* startMergeQueue(db, board, Context.get(kanban, BoardService), Context.get(engine, ChatService), scope);
+          : yield* startMergeQueue(db, board, Context.get(kanban, BoardService), Context.get(engine, ChatService), scope, () =>
+              afterMerge(),
+            );
+      if (opts.selfUpdate !== undefined) {
+        const updater = yield* startSelfUpdate({
+          db,
+          launch: opts.selfUpdate,
+          dataDir: opts.dataDir,
+          board,
+          boardService: Context.get(kanban, BoardService),
+          settings: Context.get(engine, SettingsService),
+          mergeInFlight: () => mergeQueue?.busy() ?? false,
+          // Chat turns too (a thread the owner runs outside any card): what keep-awake counts as working.
+          chatTurns: () => Context.get(engine, ThreadHub).stats().statuses,
+          scope,
+        });
+        afterMerge = updater.kick;
+      }
       // First: it sets the dispatcher's pre-start hook, so the resume below (which may dispatch)
       // never starts a card from an unsynced checkout.
       const gitSync = yield* startGitSync(

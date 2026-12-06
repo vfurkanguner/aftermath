@@ -1,7 +1,6 @@
 import type { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { GENERATED_ONLY_PATHSPECS, WITHOUT_GENERATED_PATHSPECS } from "../git/generated-paths.js";
-import { type AddedLine, changedFiles, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
+import { changedFiles, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
 
 /*
@@ -76,12 +75,7 @@ export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string
   return out;
 };
 
-/**
- * C0 §3: the rule files and secrets in the card's change since `baseSha`. The secret scan reads
- * generated e2e output (`e2e/artifacts/**`) as committed only, so a test run's uncommitted churn
- * never trips it while a committed secret there is still found; the rule-file check sees it all
- * (no artifact is named like a rule file, so churn never trips it).
- */
+/** C0 §3: the rule files and secrets in the card's change since `baseSha`. */
 export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {
     const files = yield* changedFiles(worktreePath, baseSha);
@@ -92,18 +86,13 @@ export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Ef
       .filter((f, i, all) => i === 0 || all[i - 1]!.path !== f.path);
     const ruleFiles = ruleFileStates.map((f) => f.path);
     const secrets: SecretHit[] = [];
-    const collect = ({ file, line, text }: AddedLine) => {
+    yield* scanAddedLines(worktreePath, baseSha, ({ file, line, text }) => {
       if (secrets.length >= SECRET_HITS_MAX) return;
       for (const hit of findSecrets(text)) {
         if (secrets.length >= SECRET_HITS_MAX) return;
         secrets.push({ file, line, kind: hit.kind, masked: hit.masked });
       }
-    };
-    // Everything but generated e2e output, committed or not.
-    yield* scanAddedLines(worktreePath, baseSha, collect, { pathspecs: WITHOUT_GENERATED_PATHSPECS });
-    // Generated e2e output (`e2e/artifacts/**`): only what the card committed. A test run's
-    // uncommitted churn is not the card's work (the Done commit leaves it out), so not scanned.
-    yield* scanAddedLines(worktreePath, baseSha, collect, { pathspecs: GENERATED_ONLY_PATHSPECS, committedOnly: true });
+    });
     return { ruleFiles, ruleFileStates, secrets };
   });
 

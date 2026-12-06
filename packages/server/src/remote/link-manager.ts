@@ -28,6 +28,7 @@ import {
   type RemoteLink,
   type RemoteLinkHint,
   type RemoteLinkState,
+  type RouteKind,
   RPC_PATH,
   UNPAIR_PATH,
   UNPAIR_TIMEOUT_MS,
@@ -37,7 +38,8 @@ import { Cause, Context, Effect, Exit, Layer, Option, Queue, Stream } from "effe
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
 import type { Sealer } from "../auth/sealed.js";
-import type { LanRoute, RemoteDialerShape } from "./dialer.js";
+import type { RemoteRoute, RemoteDialerShape } from "./dialer.js";
+import { routeKindOf } from "./tailscale.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
@@ -72,6 +74,10 @@ export const UNPAIR_PENDING_KEY = "remote.unpairAllPending";
  *   socket, which follows a control socket that is up, tries the last good addresses first;
  * - a failing proof is final only at a trusted address (`host-proof.ts`: the pairing's address and
  *   every address that has passed the proof since), so a spoofed advert can never end the link;
+ * - Tailscale spec: once online, the control socket asks `GetHostRoutes` and keeps the answer as
+ *   **learned** tailnet routes (stored with `learned: true`); they are dialed after Bonjour and the
+ *   last good addresses, pass the same host proof, and are not trusted until proven there. The
+ *   link's `via` is the kind of route its online control socket runs over (the window's chip);
  * - the control socket pings every `LINK_PING_MS`; nothing from the host for `LINK_DEAD_AFTER_MS`
  *   ends it (a host that froze or vanished without a FIN) and the link redials; every proxied socket
  *   of a link that drops is ended too (`onDown`), so its window reconnects and resumes;
@@ -85,6 +91,10 @@ const HTTP_UNAUTHORIZED = 401;
 const APP_INFO_REQUEST_ID = "1";
 /** The control socket's workspace subscription (fix round 1, I1): the host's threads, as this account may see them. */
 const WORKSPACE_REQUEST_ID = "2";
+/** Tailscale spec: the host's tailnet routes, asked once per online control socket. */
+const HOST_ROUTES_REQUEST_ID = "3";
+const PORT_MAX = 65535;
+const ADDRESS_MAX = 255;
 
 /**
  * A thread on an open host that needs this Mac's user (fix round 1, I1; spec: "The client notifies
@@ -112,39 +122,68 @@ interface PairingRow {
   readonly hostPub: string;
   readonly deviceId: string;
   readonly sealed: string;
-  readonly routes: readonly LanRoute[];
+  readonly routes: readonly RemoteRoute[];
+  /** Tailscale spec: the tailnet routes the host handed over (`GetHostRoutes`), dialed last. */
+  readonly learned: readonly RemoteRoute[];
 }
 
 /**
- * `last_addresses`: `[{address, port, untrusted?: true}]` (a pairing stores where it reached the
- * host). `untrusted` marks an address that answered for another host (Task 8 fix round 2, N1): it
+ * `last_addresses`: `[{address, port, kind?, untrusted?: true, learned?: true}]` (a pairing stores
+ * where it reached the host). `kind` is the route's (absent in rows written before Tailscale: derived
+ * from the address); `learned` marks a tailnet route the host handed over (Tailscale spec), kept
+ * apart from the last good addresses. `untrusted` marks an address that answered for another host (Task 8 fix round 2, N1): it
  * is still dialed, but a failing proof there is never final, across link re-creation and restarts,
  * until this host proves itself there again.
  */
-const routesOf = (text: string): { routes: LanRoute[]; untrusted: Set<string> } => {
+export const routesOf = (text: string): { routes: RemoteRoute[]; learned: RemoteRoute[]; untrusted: Set<string> } => {
   const untrusted = new Set<string>();
+  const routes: RemoteRoute[] = [];
+  const learned: RemoteRoute[] = [];
   try {
     const parsed = JSON.parse(text) as unknown;
-    if (!Array.isArray(parsed)) return { routes: [], untrusted };
-    const routes = parsed.flatMap((x): LanRoute[] => {
-      const r = x as { address?: unknown; port?: unknown; untrusted?: unknown };
-      if (typeof r.address !== "string" || typeof r.port !== "number" || !Number.isInteger(r.port)) return [];
-      const route: LanRoute = { kind: "lan", address: r.address, port: r.port };
+    if (!Array.isArray(parsed)) return { routes, learned, untrusted };
+    for (const x of parsed) {
+      const r = x as { address?: unknown; port?: unknown; kind?: unknown; untrusted?: unknown; learned?: unknown };
+      if (typeof r.address !== "string" || typeof r.port !== "number" || !Number.isInteger(r.port)) continue;
+      const kind = r.kind === "tailnet" || r.kind === "lan" ? r.kind : routeKindOf(r.address);
+      const route: RemoteRoute = { kind, address: r.address, port: r.port };
+      if (r.learned === true) {
+        learned.push(route);
+        continue;
+      }
       if (r.untrusted === true) untrusted.add(routeKey(route));
-      return [route];
-    });
-    return { routes, untrusted };
+      routes.push(route);
+    }
+    return { routes, learned, untrusted };
   } catch {
-    return { routes: [], untrusted };
+    return { routes: [], learned: [], untrusted };
   }
 };
 
-const sameRoute = (a: LanRoute, b: LanRoute): boolean => a.address === b.address && a.port === b.port;
-const routeKey = (r: LanRoute): string => `${r.address}|${r.port}`;
-/** `first`, then whatever of `then` is not already in it. */
-const mergeRoutes = (first: readonly LanRoute[], then: readonly LanRoute[]): LanRoute[] => {
-  const out = [...first];
-  for (const r of then) if (!out.some((x) => sameRoute(x, r))) out.push(r);
+/** What `persistRoute` stores: the last good addresses (with their trust), then the learned routes. */
+export const routesText = (routes: readonly RemoteRoute[], trusted: (r: RemoteRoute) => boolean, learned: readonly RemoteRoute[]): string =>
+  JSON.stringify([
+    ...routes.map((r) => ({ address: r.address, port: r.port, kind: r.kind, ...(trusted(r) ? {} : { untrusted: true }) })),
+    ...learned.map((r) => ({ address: r.address, port: r.port, kind: r.kind, learned: true })),
+  ]);
+
+/** A `GetHostRoutes` answer's tailnet routes (anything malformed is dropped). */
+export const learnedOf = (value: unknown): RemoteRoute[] =>
+  Array.isArray(value)
+    ? value.flatMap((x): RemoteRoute[] => {
+        const r = x as { kind?: unknown; address?: unknown; port?: unknown };
+        if (r.kind !== "tailnet" || typeof r.address !== "string" || r.address === "" || r.address.length > ADDRESS_MAX) return [];
+        if (typeof r.port !== "number" || !Number.isInteger(r.port) || r.port < 1 || r.port > PORT_MAX) return [];
+        return [{ kind: "tailnet", address: r.address, port: r.port }];
+      })
+    : [];
+
+const sameRoute = (a: RemoteRoute, b: RemoteRoute): boolean => a.address === b.address && a.port === b.port;
+const routeKey = (r: RemoteRoute): string => `${r.address}|${r.port}`;
+/** Each list in turn, skipping what an earlier one already holds. */
+export const mergeRoutes = (...lists: readonly (readonly RemoteRoute[])[]): RemoteRoute[] => {
+  const out: RemoteRoute[] = [];
+  for (const list of lists) for (const r of list) if (!out.some((x) => sameRoute(x, r))) out.push(r);
   return out;
 };
 const bracket = (address: string): string => (address.includes(":") ? `[${address}]` : address);
@@ -158,7 +197,7 @@ export interface HostLink {
   /** Resolves with the state once it is `online` or final, or after `ms` with whatever it is. */
   readonly settled: (ms: number) => Promise<RemoteLinkState>;
   /** A new connection to the host, proven first, to the proven literal address; the caller signs what it sends. */
-  readonly verifiedSocket: () => Promise<{ readonly socket: Duplex; readonly route: LanRoute }>;
+  readonly verifiedSocket: () => Promise<{ readonly socket: Duplex; readonly route: RemoteRoute }>;
   /** The four `Aftermath-*` headers for one request, signed with this Mac's device key. */
   readonly signedHeaders: (method: string, pathAndQuery: string) => Record<string, string>;
   /** Keep-alive HTTP connections to the host, each proven before use. */
@@ -193,7 +232,7 @@ export interface LinkManagerConfig {
   /** This server's own version, compared with the host's `GetAppInfo`. */
   readonly appVersion: string;
   /** The routes discovery sees for a host now (empty when it is not advertising). */
-  readonly discover: (hostId: string) => Promise<readonly LanRoute[]>;
+  readonly discover: (hostId: string) => Promise<readonly RemoteRoute[]>;
   readonly now?: () => number;
   /**
    * This Mac's sign-outs (Task 10): pairing follows the account. On each, a signed `POST /unpair` goes
@@ -225,7 +264,7 @@ const jittered = (ms: number): number => Math.round(ms * (1 + (Math.random() * 2
 const makeLink = (
   row: PairingRow,
   config: LinkManagerConfig,
-  persistRoute: (hostId: string, routes: readonly LanRoute[], trusted: (r: LanRoute) => boolean) => void,
+  persistRoute: (hostId: string, routes: readonly RemoteRoute[], trusted: (r: RemoteRoute) => boolean, learned: readonly RemoteRoute[]) => void,
   onStop: () => void,
 ): ManagedLink => {
   const now = config.now ?? Date.now;
@@ -235,14 +274,15 @@ const makeLink = (
   const deviceKey: KeyObject = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
   der.fill(0);
   const pin = pinKeyOf(row.hostPub);
-  let routes: LanRoute[] = row.routes.slice(0, LINK_LAST_ADDRESSES_MAX);
+  let routes: RemoteRoute[] = row.routes.slice(0, LINK_LAST_ADDRESSES_MAX);
   /**
    * Addresses this host proved before: a failing proof there is final; anywhere else it is skipped.
    * An address leaves it when it answers for another host or falls off the last good list (M3).
    */
   const trusted = new Set<string>(routes.map(routeKey).filter((k) => !row.untrusted.has(k)));
-  const save = () => persistRoute(row.hostId, routes, (r) => trusted.has(routeKey(r)));
-  let discovered: LanRoute[] = [];
+  let learned: RemoteRoute[] = [...row.learned];
+  const save = () => persistRoute(row.hostId, routes, (r) => trusted.has(routeKey(r)), learned);
+  let discovered: RemoteRoute[] = [];
   /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
   let discovering: Promise<void> | undefined;
   const discover = (): Promise<void> => {
@@ -262,10 +302,18 @@ const makeLink = (
 
   let state: RemoteLinkState = "connecting";
   let hint: RemoteLinkHint | undefined;
+  /** The kind of route the online control socket runs over; undefined while not online. */
+  let via: RouteKind | undefined;
   const listeners = new Set<(l: RemoteLink) => void>();
   const enders = new Set<() => void>();
   const downs = new Set<() => void>();
-  const view = (): RemoteLink => ({ hostId: row.hostId, hostName: row.name, state, ...(hint === undefined ? {} : { hint }) });
+  const view = (): RemoteLink => ({
+    hostId: row.hostId,
+    hostName: row.name,
+    state,
+    ...(hint === undefined ? {} : { hint }),
+    ...(via === undefined || state !== "online" ? {} : { via }),
+  });
   const publish = () => {
     const v = view();
     for (const l of listeners) l(v);
@@ -292,22 +340,29 @@ const makeLink = (
   /**
    * A control dial asks Bonjour afresh and tries its address first (waiting at most
    * `LINK_BONJOUR_WAIT_MS` while last good addresses exist); other dials follow the last good addresses.
+   * The learned tailnet routes come last either way (Tailscale spec).
    */
-  const candidates = async (control: boolean): Promise<LanRoute[]> => {
-    if (routes.length === 0) await discover();
+  const candidates = async (control: boolean): Promise<RemoteRoute[]> => {
+    if (routes.length === 0 && learned.length === 0) await discover();
+    else if (routes.length === 0) {
+      // Only learned routes: away from the LAN, Bonjour gets its short wait, not the full discovery.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([discover(), new Promise<void>((r) => (timer = setTimeout(r, LINK_BONJOUR_WAIT_MS)))]);
+      clearTimeout(timer);
+    }
     else if (control) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([discover(), new Promise<void>((r) => (timer = setTimeout(r, LINK_BONJOUR_WAIT_MS)))]);
       clearTimeout(timer);
     }
-    return control ? mergeRoutes(discovered, routes) : mergeRoutes(routes, discovered);
+    return control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned);
   };
   /**
    * An address that now answers for another host was reassigned: no longer trusted (a failing proof
    * there is never final again until this host proves itself there). It is still dialed: the host may
    * come back to it (a transient foreign answer must not strand a link with one address).
    */
-  const forgetRoute = (route: LanRoute) => {
+  const forgetRoute = (route: RemoteRoute) => {
     if (!trusted.delete(routeKey(route))) return;
     // Durable: a re-created link (or a restart) must not trust it again (fix round 2, N1).
     if (routes.some((r) => sameRoute(r, route))) save();
@@ -336,6 +391,12 @@ const makeLink = (
     return { socket, route: proven };
   };
   const verifiedSocket: HostLink["verifiedSocket"] = () => dial(false);
+  /** The host's tailnet routes (`GetHostRoutes`): a new answer replaces the learned set, stored at once. */
+  const learn = (next: readonly RemoteRoute[]) => {
+    if (routesText([], () => true, next) === routesText([], () => true, learned)) return;
+    learned = [...next];
+    save();
+  };
 
   const signedHeaders: HostLink["signedHeaders"] = (method, pathAndQuery) => {
     const ts = String(now());
@@ -359,7 +420,7 @@ const makeLink = (
 
   /** One control socket: a proven connection, a signed upgrade, `GetAppInfo`, then held until it closes. */
   const controlOnce = async (): Promise<Outcome> => {
-    let verified: { socket: Duplex; route: LanRoute };
+    let verified: { socket: Duplex; route: RemoteRoute };
     try {
       verified = await dial(true);
     } catch (e) {
@@ -456,17 +517,23 @@ const makeLink = (
           return;
         }
         for (const raw of Array.isArray(parsed) ? parsed : [parsed]) {
-          const m = raw as { _tag?: string; requestId?: string; values?: unknown[]; exit?: { _tag?: string; value?: { version?: unknown } } };
+          const m = raw as { _tag?: string; requestId?: string; values?: unknown[]; exit?: { _tag?: string; value?: { version?: unknown } & unknown } };
           if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
           if (m._tag === "Chunk" && m.requestId === WORKSPACE_REQUEST_ID) {
             ws.send(JSON.stringify({ _tag: "Ack", requestId: WORKSPACE_REQUEST_ID }));
             for (const v of m.values ?? []) seeWorkspace(v);
             continue;
           }
+          if (m._tag === "Exit" && m.requestId === HOST_ROUTES_REQUEST_ID) {
+            if (m.exit?._tag === "Success") learn(learnedOf(m.exit.value));
+            continue;
+          }
           if (m._tag !== "Exit" || m.requestId !== APP_INFO_REQUEST_ID || online) continue;
           if (m.exit?._tag === "Success" && m.exit.value?.version === config.appVersion) {
             online = true;
+            via = route.kind;
             setState("online");
+            ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: [] }));
             if (config.onHostActivity !== undefined)
               ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: [] }));
           } else {
@@ -615,8 +682,8 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
           SELECT host_id AS hostId, name, host_pub AS hostPub, device_id AS deviceId, device_key_sealed AS sealed, last_addresses AS lastAddresses
           FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie);
 
-      const persistRoute = (hostId: string, routes: readonly LanRoute[], trusted: (r: LanRoute) => boolean) => {
-        const text = JSON.stringify(routes.map((r) => ({ address: r.address, port: r.port, ...(trusted(r) ? {} : { untrusted: true }) })));
+      const persistRoute = (hostId: string, routes: readonly RemoteRoute[], trusted: (r: RemoteRoute) => boolean, learned: readonly RemoteRoute[]) => {
+        const text = routesText(routes, trusted, learned);
         Effect.runFork(sql`UPDATE paired_hosts SET last_addresses = ${text} WHERE host_id = ${hostId}`.pipe(Effect.ignore));
       };
 
@@ -660,7 +727,7 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
           }
           const made: ManagedLink = yield* Effect.try({
             try: () =>
-              makeLink({ hostId: row.hostId, name: row.name, hostPub: row.hostPub, deviceId: row.deviceId, sealed: row.sealed, ...(({ routes, untrusted }) => ({ routes, untrusted }))(routesOf(row.lastAddresses)) }, config, persistRoute, () => {
+              makeLink({ hostId: row.hostId, name: row.name, hostPub: row.hostPub, deviceId: row.deviceId, sealed: row.sealed, ...(({ routes, learned, untrusted }) => ({ routes, learned, untrusted }))(routesOf(row.lastAddresses)) }, config, persistRoute, () => {
                 if (links.get(hostId) === made) links.delete(hostId);
               }),
             // A device key the data key cannot open: as good as no pairing.
@@ -802,7 +869,7 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
 /** Discovery's routes for one host, from the first list that names it within `REMOTE_DISCOVERY_MS`. */
 export const discoverRoutes =
   (discovered: Stream.Stream<readonly { hostId: string; addresses: readonly string[]; port: number }[]>) =>
-  (hostId: string): Promise<readonly LanRoute[]> =>
+  (hostId: string): Promise<readonly RemoteRoute[]> =>
     Effect.runPromise(
       discovered.pipe(
         Stream.map((hosts) => hosts.find((h) => h.hostId === hostId)),
@@ -812,8 +879,8 @@ export const discoverRoutes =
         Effect.timeoutOption(REMOTE_DISCOVERY_MS),
         Effect.map((found) => {
           const h = found._tag === "Some" && found.value._tag === "Some" ? found.value.value : undefined;
-          return h === undefined ? [] : h!.addresses.map((address): LanRoute => ({ kind: "lan", address, port: h!.port }));
+          return h === undefined ? [] : h!.addresses.map((address): RemoteRoute => ({ kind: "lan", address, port: h!.port }));
         }),
-        Effect.catchCause(() => Effect.succeed([] as LanRoute[])),
+        Effect.catchCause(() => Effect.succeed([] as RemoteRoute[])),
       ),
     );

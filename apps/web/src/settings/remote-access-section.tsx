@@ -1,6 +1,7 @@
-import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, type RemoteHostState } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
+import { cn } from "@/lib/utils";
 import { call, onConnected } from "@/data/connection";
 import { reopenPairingPrompt } from "./pairing-prompt";
 import { ActionButton, Row, Section, Switch } from "./controls";
@@ -89,11 +90,134 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
   );
 }
 
-/** On and not discoverable (lost advert, retrying or given up), or Off because On could not advertise. */
+/**
+ * On and not discoverable (lost advert, retrying or given up), or Off because On could not advertise;
+ * Tailscale: waiting for a tailnet to bind (`tailscale-only`), or the same-user check cannot ask.
+ */
 const problemCopy = (host: RemoteHostState): string => {
+  if (host.problem === "tailnet-missing") return TAILNET_COPY.tailnetMissing;
+  if (host.problem === "tailnet-check-failed") return TAILNET_COPY.tailnetCheckFailed;
   if (host.problem === "advert-retrying") return REMOTE_COPY.advertRetrying;
   return host.on ? REMOTE_COPY.advertLost : REMOTE_COPY.advertFailed;
 };
+
+/** One path this Mac answers on, as a chip: the dot says whether the network encrypts it. */
+function PathChip({ testId, encrypted, children }: { readonly testId: string; readonly encrypted: boolean; readonly children: string }) {
+  return (
+    <span data-testid={testId} className="flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-text-muted">
+      <span aria-hidden className={cn("size-1.5 rounded-full", encrypted ? "bg-ok" : "bg-text-muted/40")} />
+      {children}
+    </span>
+  );
+}
+
+/**
+ * "Reachable on" (Tailscale spec): the paths this Mac answers on now. LAN unless `tailscale-only`;
+ * Tailscale (with its address) when a tailnet is up and the reach allows it, else why not.
+ */
+function ReachableOnRow({ host }: { readonly host: RemoteHostState }) {
+  const lan = host.reach !== "tailscale-only";
+  const tailscaleAllowed = host.reach !== "lan-only";
+  const address = host.tailnet?.dnsName ?? host.tailnet?.addresses[0] ?? null;
+  return (
+    <Row label={TAILNET_COPY.reachableOn}>
+      <div data-testid="remote-reachable-on" className="flex flex-wrap items-center justify-end gap-1.5">
+        {lan ? (
+          <PathChip testId="remote-path-lan" encrypted={false}>
+            {TAILNET_COPY.lanChip}
+          </PathChip>
+        ) : null}
+        {tailscaleAllowed && host.tailnet !== null ? (
+          <>
+            <PathChip testId="remote-path-tailnet" encrypted>
+              {TAILNET_COPY.chip}
+            </PathChip>
+            {address === null ? null : (
+              <span data-testid="remote-tailnet-address" className="text-xs text-text-muted tabular-nums">
+                {address}
+              </span>
+            )}
+          </>
+        ) : null}
+        {tailscaleAllowed && host.tailnet === null ? (
+          <span data-testid="remote-no-tailnet" className="text-xs text-text-muted">
+            {TAILNET_COPY.noTailnet}
+          </span>
+        ) : null}
+      </div>
+    </Row>
+  );
+}
+
+/** Advanced (Tailscale spec): where this Mac is reachable, and the silent same-user check. Folded by default. */
+function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const save = (reach: RemoteReach, sameUserCheck: boolean) => {
+    setBusy(true);
+    setFailed(false);
+    void call((c) => c.SetRemoteReach({ reach, sameUserCheck }))
+      .then((r) => setFailed(!r.ok))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <>
+      <div className="px-4 py-2">
+        <button
+          type="button"
+          data-testid="remote-advanced-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="text-xs text-text-muted outline-none hover:text-text focus-visible:underline"
+        >
+          {open ? "▾" : "▸"} {TAILNET_COPY.advanced}
+        </button>
+      </div>
+      {open ? (
+        <>
+          <Row label={TAILNET_COPY.reachLabel} hint={host.reachFixed ? TAILNET_COPY.reachFixed : undefined}>
+            <div role="radiogroup" aria-label={TAILNET_COPY.reachLabel} data-testid="remote-reach" data-reach={host.reach} className="flex shrink-0 rounded-md bg-control p-0.5 shadow-control">
+              {REMOTE_REACHES.map((reach) => (
+                <button
+                  key={reach}
+                  type="button"
+                  role="radio"
+                  aria-checked={host.reach === reach}
+                  data-testid={`remote-reach-${reach}`}
+                  disabled={busy || host.reachFixed}
+                  onClick={() => (host.reach === reach ? undefined : save(reach, host.sameUserCheck))}
+                  className={cn(
+                    "h-6 rounded px-2 text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60",
+                    host.reach === reach ? "bg-surface text-text shadow-control" : "text-text-muted hover:text-text",
+                  )}
+                >
+                  {TAILNET_COPY.reaches[reach]}
+                </button>
+              ))}
+            </div>
+          </Row>
+          <Row label={TAILNET_COPY.sameUserLabel} hint={TAILNET_COPY.sameUserNote}>
+            <Switch
+              testId="remote-same-user-switch"
+              label={TAILNET_COPY.sameUserLabel}
+              checked={host.sameUserCheck}
+              disabled={busy}
+              onChange={(next) => save(host.reach, next)}
+            />
+          </Row>
+          {failed ? (
+            <div className="px-4 pb-2">
+              <span data-testid="remote-reach-failed" className="text-xs text-danger">
+                {TAILNET_COPY.reachFailed}
+              </span>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </>
+  );
+}
 
 
 /**
@@ -188,7 +312,9 @@ export function RemoteAccessSection() {
           {host?.port === null || host === null ? REMOTE_COPY.noPortYet : String(host.port)}
         </span>
       </Row>
+      {host !== null ? <ReachableOnRow host={host} /> : null}
       {host?.hostId != null ? <ResetIdentityRow /> : null}
+      {host !== null ? <AdvancedRows host={host} /> : null}
       <RemoteAccounts />
     </Section>
   );

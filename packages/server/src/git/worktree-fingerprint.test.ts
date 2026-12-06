@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, u
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/git-test.js";
 import { changedFiles, worktreeFingerprint } from "./worktree.js";
 
 /** Kanban agent pipeline (Task 4), C0 §4: the worktree fingerprint and the changed-file list. */
@@ -181,7 +182,8 @@ test("non-ASCII paths split across stdout chunks stay whole", async () => {
   expect([...files.keys()].sort()).toEqual([...names].sort());
   for (const f of files.values()) expect(f.sha256).toBe(sha256(""));
   await fingerprintOf(dir);
-  // Thousands of files hashed twice: seconds on a loaded machine or under the merge queue's sandbox.
+  // 3000 files written and hashed twice: seconds on a loaded machine (a full parallel run, a merge
+  // check in its sandbox), so not the default 5 s.
 }, 30_000);
 
 test("a symlink hashes its link text and is never followed", async () => {

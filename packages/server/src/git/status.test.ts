@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/git-test.js";
 import { resetFetchRecords } from "./remote.js";
 import { parseAheadBehind, parseStatusCount, projectGitStatus, statusCounter } from "./status.js";
 

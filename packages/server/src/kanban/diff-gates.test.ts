@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/git-test.js";
 import { checkDiffGates, DIFF_GATES_UNREAD_COPY, findSecrets, maskSecret, nestedRepoCopy, readDiffGates } from "./diff-gates.js";
 
 /** C0 §3: the rule-file and secret gates over a card's change since its base. */
@@ -124,6 +125,17 @@ test("a text file marked binary by .gitattributes is still scanned", async () =>
   expect(got.secrets).toContainEqual({ file: "hidden.txt", line: 2, kind: "GitHub token", masked: "ghp_…" });
 });
 
+// 2026-12-06: e2e artifacts are not product changes (`isE2eArtifactPath`), but the gates still
+// scan them: a secret or a rule file the suite (or an agent) wrote there still stops the card.
+test("a secret and a rule file under e2e/artifacts are still found", async () => {
+  mkdirSync(join(tree, "e2e", "artifacts", "phase-1"), { recursive: true });
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "evidence.json"), `{\n  "token": "${ghp}"\n}\n`);
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "CLAUDE.md"), "x\n");
+  const got = await gates();
+  expect(got.secrets).toContainEqual({ file: "e2e/artifacts/phase-1/evidence.json", line: 2, kind: "GitHub token", masked: "ghp_…" });
+  expect(got.ruleFiles).toContain("e2e/artifacts/phase-1/CLAUDE.md");
+});
+
 // C0-5 review, finding 4: git ends a `+++ b/<name>` holding a space with a TAB.
 test("a secret in a file whose name has a space is reported at that path", async () => {
   writeFileSync(join(tree, "my config.ts"), "base\n");
@@ -147,33 +159,4 @@ test("an untracked nested repository is named in the refusal", async () => {
   expect("unread" in (await Effect.runPromise(readDiffGates(tree, baseSha)))).toBe(false);
   // A path that is no worktree at all: the generic copy (fail closed).
   expect(await Effect.runPromise(readDiffGates(join(root, "nowhere"), baseSha))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
-});
-
-test("generated e2e output (e2e/artifacts): uncommitted churn is not scanned, a committed secret is; a rule file there counts", async () => {
-  mkdirSync(join(tree, "e2e", "artifacts", "phase-1"), { recursive: true });
-  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "rejects-bad-token.json"), `{"token":"${ghp}"}\n`);
-  // A test run's uncommitted churn: not the card's work, not scanned.
-  expect((await gates()).secrets.filter((s) => s.file.startsWith("e2e/artifacts/"))).toEqual([]);
-  // The same token in a real spec is found.
-  writeFileSync(join(tree, "e2e", "token.spec.ts"), `const t = "${ghp}";\n`);
-  expect((await gates()).secrets).toContainEqual({ file: "e2e/token.spec.ts", line: 1, kind: "GitHub token", masked: "ghp_…" });
-  rmSync(join(tree, "e2e", "token.spec.ts"));
-  // Committed by the card, it is the card's change: found, at its committed line.
-  git(tree, "add", "e2e/artifacts");
-  git(tree, "commit", "-q", "-m", "artifact");
-  expect((await gates()).secrets).toContainEqual({
-    file: "e2e/artifacts/phase-1/rejects-bad-token.json",
-    line: 1,
-    kind: "GitHub token",
-    masked: "ghp_…",
-  });
-  // A committed artifact git calls binary (`-diff`) is read from the commit.
-  writeFileSync(join(tree, ".gitattributes"), "*.log -diff\n");
-  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "run.log"), `ok\nkey=${aws}\n`);
-  git(tree, "add", ".gitattributes", "e2e/artifacts");
-  git(tree, "commit", "-q", "-m", "log");
-  expect((await gates()).secrets).toContainEqual({ file: "e2e/artifacts/phase-1/run.log", line: 2, kind: "AWS access key id", masked: "AKIA…" });
-  // A rule file there is still listed, committed or not.
-  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "CLAUDE.md"), "rules\n");
-  expect((await gates()).ruleFiles).toContain("e2e/artifacts/phase-1/CLAUDE.md");
 });

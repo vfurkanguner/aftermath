@@ -1897,31 +1897,6 @@ const unquoteGitPath = (raw: string): string => {
   return Buffer.from(bytes).toString("utf8");
 };
 
-/**
- * The text of `rel` as `HEAD` has it, for a scan, or null when there is nothing to scan: gone,
- * larger than `SCAN_FILE_MAX_BYTES`, or binary (a NUL in its first bytes). Same limits as
- * `scanText`, read from the commit instead of the worktree.
- */
-const committedText = (dir: string, env: Env, rel: string): Effect.Effect<string | null, WorktreeError> =>
-  Effect.gen(function* () {
-    if (rel === "" || isAbsolute(rel) || rel.split("/").includes("..")) return yield* fail("unsafe-input", "unscannable-file:unsafe-path");
-    const object = `HEAD:${rel}`;
-    const type = yield* runGit(dir, ["cat-file", "-t", object], env, { readOnly: true, notEngine: true }).pipe(
-      Effect.map((out) => out.trim()),
-      Effect.catch(() => Effect.succeed("")),
-    );
-    if (type !== "blob") return null;
-    const size = yield* runGit(dir, ["cat-file", "-s", object], env, { readOnly: true, notEngine: true }).pipe(
-      Effect.map((out) => Number.parseInt(out.trim(), 10)),
-      Effect.catch(toWorktreeError),
-    );
-    if (!Number.isFinite(size) || size > SCAN_FILE_MAX_BYTES) return null;
-    const text = yield* runGit(dir, ["cat-file", "blob", object], env, { readOnly: true, notEngine: true }).pipe(
-      Effect.catch(toWorktreeError),
-    );
-    return text.slice(0, BINARY_SNIFF_BYTES).includes("\0") ? null : text;
-  });
-
 /** A `--unified=0` hunk header: the new side's first line and line count. */
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
@@ -1932,25 +1907,18 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
  * calls binary (a `-diff` attribute must not hide text), when it is at most `SCAN_FILE_MAX_BYTES`
  * and has no NUL. The diff is parsed as it streams, so its size is no limit. Lines already at
  * the base are never handed over.
- * `pathspecs` limits it to those paths (after `--`). `committedOnly`: only what `HEAD` adds over
- * the base (`git diff <base> HEAD`, binary-marked files read from `HEAD`'s blobs), no worktree
- * change and no untracked file.
  */
 export const scanAddedLines = (
   worktreePath: string,
   baseSha: string,
   onLine: (line: AddedLine) => void,
-  opts: { readonly pathspecs?: ReadonlyArray<string>; readonly committedOnly?: boolean } = {},
 ): Effect.Effect<void, WorktreeError> =>
   Effect.gen(function* () {
     const base = yield* branchPoint(worktreePath, baseSha);
     const { dir, env } = yield* checkedWorktree(worktreePath);
     const diffFlags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
-    const committed = opts.committedOnly === true;
-    const range = committed ? [base, "HEAD", "--"] : [base, "--"];
-    const pathspecs = opts.pathspecs ?? [];
     // `-` `-` in `--numstat`: a file git will not show as text. Each record: `added\tdeleted\tpath`.
-    const numstat = yield* gitRecords(dir, ["diff", "--numstat", "-z", ...diffFlags, ...range, ...pathspecs], env);
+    const numstat = yield* gitRecords(dir, ["diff", "--numstat", "-z", ...diffFlags, base, "--"], env);
     const binary = numstat
       .map((r) => /^-\t-\t([\s\S]*)$/.exec(r)?.[1])
       .filter((p): p is string => p !== undefined && p !== "");
@@ -1993,7 +1961,7 @@ export const scanAddedLines = (
     let rest: Buffer = Buffer.alloc(0);
     yield* runGit(
       dir,
-      ["diff", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", ...diffFlags, ...range, ...pathspecs],
+      ["diff", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", ...diffFlags, base, "--"],
       env,
       {
         readOnly: true,
@@ -2011,15 +1979,7 @@ export const scanAddedLines = (
       },
     ).pipe(Effect.catch(toWorktreeError));
     if (rest.length > 0) onDiffLine(rest.toString("utf8"));
-    if (committed) {
-      for (const rel of binary) {
-        const text = yield* committedText(dir, env, rel);
-        if (text === null) continue;
-        text.split("\n").forEach((t, i) => onLine({ file: rel, line: i + 1, text: t }));
-      }
-      return;
-    }
-    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...pathspecs], env);
+    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
     for (const rel of [...binary, ...untracked]) {
       const text = yield* scanText(dir, rel);
       if (text === null) continue;
@@ -2123,8 +2083,9 @@ export const HARNESS_COMMITTER = { name: "Aftermath", email: "noreply@aftermath.
 
 /**
  * C0 §4 (Done means committed): commits everything `uncommittedPaths` shows on the card's own
- * branch, except generated e2e output (`generated-paths.ts`: left in the tree, never staged), (`aftermath/<slug>`, checked: never another branch or a detached HEAD) with `message`,
- * and returns the new `HEAD`. `git add -A` takes exactly what the diff gates see: tracked changes
+ * branch (`aftermath/<slug>`, checked: never another branch or a detached HEAD) with `message`,
+ * and returns the new `HEAD`. Generated e2e output (`generated-paths.ts`, `e2e/artifacts/**`) is
+ * never staged: it stays in the tree, uncommitted. `git add -A` takes exactly what the diff gates see: tracked changes
  * and untracked files git does not ignore. An untracked nested repository (which no gate can read)
  * refuses. No hook runs (`core.hooksPath=/dev/null` and `--no-verify`), no signing program
  * (`commit.gpgsign=false`), and every filter driver is emptied (`safeEnv`): no repo-configured

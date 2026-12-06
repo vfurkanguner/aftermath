@@ -4,6 +4,7 @@ import { expect, test } from "vite-plus/test";
 import {
   agentMoveGateRefusal,
   agentMoveTooDeep,
+  approvalAfterCommit,
   moveChecks,
   ownerMoveGateRefusal,
   ownerRefusalAttention,
@@ -528,6 +529,34 @@ test("only tests changed since the approval: the suite decides (an agent's run t
   expect(settle("passed", null)).toBe("done");
   expect(settle("failed", null)).toBe("in_progress");
   expect(settle("error", null)).toBe("test");
+});
+
+// 2026-12-06: a Test run re-records the suite's tracked artifacts (screenshots, evidence JSON); a
+// rewritten, deleted or put-back artifact is not product code, at the settle nor before Done.
+test("e2e artifacts the suite rewrote are not product changes (settle and commit before Done)", () => {
+  const withArtifacts = {
+    ...approved,
+    files: [...approved.files, { path: "e2e/artifacts/phase-1/rejects-bad-token.json", sha256: "j1", untracked: false }],
+  };
+  // rejects-bad-token.json is back at its base content: gone from the list.
+  const files = [
+    ...approved.files,
+    { path: "e2e/artifacts/phase-1/creates-data-dir.png", sha256: "p2", untracked: false },
+    { path: "e2e/artifacts/phase-1/navigation-locked.png", sha256: null, untracked: false },
+  ];
+  expect(suiteProductFinding({ ...agent, approval: withArtifacts, files })).toBeNull();
+  // The owner's run with no approval: the test turn only re-recorded artifacts.
+  expect(suiteProductFinding({ byAgent: false, atStart: withArtifacts.files, approval: null, files })).toBeNull();
+  expect(approvalAfterCommit({ approval: withArtifacts, after: fingerprint, files })).toEqual({
+    ...fingerprint,
+    files: withArtifacts.files,
+  });
+  // A product change next to them still counts.
+  const withProduct = [...files, { path: "src/b.ts", sha256: "b1", untracked: false }];
+  expect(suiteProductFinding({ ...agent, approval: withArtifacts, files: withProduct })).toBe(
+    "product code changed after the review approved it: src/b.ts",
+  );
+  expect(approvalAfterCommit({ approval: withArtifacts, after: fingerprint, files: withProduct })).toBeNull();
 });
 
 // Pre-merge review: no saved approval failed open for an agent's run. An agent never skips
