@@ -10,6 +10,10 @@
 // - the owner's reflog loses the move.
 // - (Task 3) "Undo last sync" does not restore the old HEAD, runs with local changes or after the
 //   owner committed on top (losing work), or the loop fast-forwards the undone commit right back.
+// - (Task 4) the board header does not show the checkout's state (`↓n`, "clean", why it did not
+//   move), Fetch now does not fetch-and-sync, Undo last sync in the header does not restore the
+//   old HEAD (or its confirmation hides that started cards keep their base), or a card started
+//   before the sync does not say its base is behind.
 //
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the project is a
 // clone of a local bare repo (allowed only by the e2e switch `AFTERMATH_TEST_GIT_FILE_REMOTE`),
@@ -17,7 +21,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { git, rpcCard } from "./helpers/board";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, setupP13, sleep } from "./helpers/phase13";
@@ -261,4 +265,59 @@ test("git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", async
 
   await screenshot(e.page, "git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", "board");
   evidence("git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", { before, next, third, owner });
+});
+
+test("git-sync-board-header-fetch-now-undo-and-stale-base", async () => {
+  test.setTimeout(DISPATCH_MS * 6);
+  // No loop pass after the first: only Fetch now (and the dispatcher's pre-start sync) moves it.
+  const e = await setupP13(tr, DISPATCH_ENV, makeClonedRepo);
+  const page: Page = e.page;
+  const before = git(e.repo, "rev-parse", "HEAD");
+  const line = page.getByTestId("board-git-line");
+  const note = page.getByTestId("board-git-note");
+  await expect(line).toHaveText(/^main · ↓0 ↑0 · clean · /, { timeout: SYNC_MS });
+  await expect(page.getByTestId("board-git-undo")).toHaveCount(0);
+
+  // A card started now branches from `before`.
+  const a = await rpcCard(page, e.projectId, "hang A");
+  await setAutoPull(page, e.projectId, true);
+  await expect.poll(async () => (await pipelineDetail(e, a.id)).worktree, { timeout: DISPATCH_MS, ...POLL }).not.toBeNull();
+  await setAutoPull(page, e.projectId, false);
+  const cardEl = page.locator(`[data-testid="board-card-handle"][data-card-id="${a.id}"]`);
+  await expect(cardEl.getByTestId("card-stale-base")).toHaveCount(0);
+
+  // The remote moves on; Fetch now fetches and fast-forwards; the header says ↓0, the card's base is behind.
+  const next = pushCommit("remote-1.txt");
+  await page.getByTestId("board-git-fetch").click();
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
+  await expect(line).toHaveText(/^main · ↓0 ↑0 · clean · fetched just now$/, { timeout: SYNC_MS });
+  await expect(note).toHaveCount(0);
+  await expect(cardEl.getByTestId("card-stale-base")).toHaveText("Base is 1 commit behind main", { timeout: SYNC_MS });
+  await screenshot(page, "git-sync-board-header-fetch-now-undo-and-stale-base", "synced");
+
+  // Undo last sync from the header: the confirmation says started cards keep their base; HEAD goes back.
+  await page.getByTestId("board-git-undo").click();
+  await expect(page.getByTestId("board-git-undo-confirm-text")).toContainText("Cards started since keep their base.");
+  await page.getByTestId("board-git-undo-confirm-confirm").click();
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(before);
+  expect(git(e.repo, "status", "--porcelain")).toBe("");
+  await expect(line).toHaveText(/^main · ↓1 ↑0 · clean · /, { timeout: SYNC_MS });
+  await expect(note).toHaveText("last sync was undone");
+  await expect(page.getByTestId("board-git-undo")).toHaveCount(0);
+  await expect(cardEl.getByTestId("card-stale-base")).toHaveCount(0);
+  // The card keeps its own base.
+  const worktree = (await pipelineDetail(e, a.id)).worktree!;
+  expect(git(e.repo, "rev-parse", worktree.branch)).toBe(before);
+
+  // A local change, the remote one more ahead: Fetch now fetches but does not move; the header says why.
+  writeFileSync(join(e.repo, "src/app.ts"), "export const a = 2; // owner's edit\n");
+  const third = pushCommit("remote-2.txt");
+  await page.getByTestId("board-git-fetch").click();
+  await expect(note).toHaveText("2 behind — local changes", { timeout: SYNC_MS });
+  await expect(line).toHaveText(/^main · ↓2 ↑0 · 1 changed · /);
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);
+  expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const a = 2; // owner's edit\n");
+
+  await screenshot(page, "git-sync-board-header-fetch-now-undo-and-stale-base", "board");
+  evidence("git-sync-board-header-fetch-now-undo-and-stale-base", { card: a.id, before, next, third });
 });

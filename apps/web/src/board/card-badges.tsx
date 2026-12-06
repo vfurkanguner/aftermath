@@ -2,8 +2,9 @@ import { type BoardCard, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@a
 import { LockIcon } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
-import { resumeCard } from "@/data/board";
+import { resumeCard, useBoardGitBranch } from "@/data/board";
 import { cn } from "@/lib/utils";
+import { baseBehindText } from "./git-line";
 import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText } from "./badge-view";
 import { passedMeta } from "./card-tests";
 
@@ -159,3 +160,16 @@ export const CardBadges = memo(function CardBadges({
     </div>
   );
 });
+
+/**
+ * C2 §5: the card's worktree branched from a commit the project checkout has since moved past
+ * ("Base is 12 commits behind main"). Text only: rebasing a card is not the harness's to do.
+ */
+export function CardStaleBase({ projectId, behind }: { projectId: string; behind: number }) {
+  const branch = useBoardGitBranch(projectId);
+  return (
+    <div data-testid="card-stale-base" data-behind={behind} className={cn(STATE_CLASS, "mt-1 text-warn")}>
+      {baseBehindText(behind, branch)}
+    </div>
+  );
+}
