@@ -46,8 +46,6 @@ import {
   type TestApi,
 } from "./account-env.js";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
-/** One mapped frame item: an event or the internal credential signal. */
-type MapOutputOrEvent = MapOutput;
 import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
 import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
@@ -1133,12 +1131,12 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             const events = out.filter((e): e is AgentEvent => e.type !== "credential-source");
             const rest = out.filter((e) => e.type === "credential-source");
             return Stream.fromEffect(Effect.promise(() => s.apps.expand(events, msg))).pipe(
-              Stream.flatMap((expanded) => Stream.fromIterable<MapOutputOrEvent>([...rest, ...expanded])),
+              Stream.flatMap((expanded) => Stream.fromIterable<MapOutput>([...rest, ...expanded])),
             );
           }
           // A result that answers another message (work the agent did on its own, which this
           // turn took over) ends nothing: its usage is kept, its terminal is not.
-          if (msg.type !== "result" || msg === turn.endedOn) return Stream.fromIterable<MapOutputOrEvent>(out);
+          if (msg.type !== "result" || msg === turn.endedOn) return Stream.fromIterable<MapOutput>(out);
           // Its own result while it waited for background subagents: the terminal is held back,
           // and emitted at the end unless a later result (the agent's answer) ends the turn.
           const terminal = out.find((e) => e.type === "turn-completed" || e.type === "turn-failed");

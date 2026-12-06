@@ -105,6 +105,10 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
           if (recent.length >= RATE_MAX) return unavailable("busy", "Too many requests from this view.");
           recent.push(now);
           rates.set(key, recent);
+          // Views whose window has passed are forgotten, so the map stays as small as the live ones.
+          for (const [other, times] of rates) {
+            if (times.every((t) => now - t >= RATE_WINDOW_MS)) rates.delete(other);
+          }
           return Effect.void;
         });
 

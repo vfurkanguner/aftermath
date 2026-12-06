@@ -24,6 +24,8 @@ import { makeGitRepo } from "./helpers/project";
  *    while the chat keeps the owner's own text.
  *  - mcp-app-read-only: a view whose server Aftermath cannot reach shows the note, and its call is
  *    refused without reaching the server.
+ *  - mcp-app-fast-tool-keeps-structured-result: a tool that returns before the view's handshake
+ *    still hands the view its structured result.
  */
 
 const { screenshot, record, writeReport } = p14;
@@ -183,4 +185,15 @@ test("mcp-app-read-only", async () => {
   await expect(frame.locator("#status")).toHaveText("refused: This view is read-only.", { timeout: UI_MS });
   expect(logOf(repo)).toEqual(["show_counter 1"]);
   await screenshot(page, "mcp-app-read-only", "note");
+});
+
+test("mcp-app-fast-tool-keeps-structured-result", async () => {
+  // The tool returns before the view finishes its handshake: the view still gets the stored
+  // result with its structuredContent, not the row's text.
+  const { launched, page, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "MCP app fast", { permissionMode: "auto" });
+  const panel = await openThreadPanel(page, thread);
+  const turnId = await sendRpc(page, thread.id, "mfast");
+  await waitTurnEnd(launched.dataDir, thread.id, turnId, TURN_MS);
+  await expect(frameIn(panel).locator("#count")).toHaveText("7", { timeout: UI_MS });
 });

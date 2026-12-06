@@ -80,6 +80,8 @@ export interface AppTracker {
 export const makeAppTracker = (query: () => AppQuery): AppTracker => {
   /** `mcp__<server>__<tool>` (normalised) → its view, from the last status read. */
   let catalog = new Map<string, ToolEntry>();
+  /** Every `mcp__<server>__<tool>` the last status read listed, view or not. */
+  let known = new Set<string>();
   let readAt = 0;
   let reading: Promise<void> | undefined;
   const viewed = new Set<string>();
@@ -92,9 +94,11 @@ export const makeAppTracker = (query: () => AppQuery): AppTracker => {
     reading = withTimeout(status(), READ_TIMEOUT_MS)
       .then((servers) => {
         const next = new Map<string, ToolEntry>();
+        const listed = new Set<string>();
         for (const server of servers) {
           if (server.status !== "connected") continue;
           for (const tool of server.tools ?? []) {
+            listed.add(`mcp__${normaliseMcpName(server.name)}__${tool.name}`);
             const ui = uiOf(tool._meta);
             if (ui === null) continue;
             next.set(`mcp__${normaliseMcpName(server.name)}__${tool.name}`, {
@@ -107,6 +111,7 @@ export const makeAppTracker = (query: () => AppQuery): AppTracker => {
           }
         }
         catalog = next;
+        known = listed;
       })
       .catch((cause: unknown) => log("status not read", cause))
       .finally(() => {
@@ -117,7 +122,9 @@ export const makeAppTracker = (query: () => AppQuery): AppTracker => {
   };
 
   const entryFor = async (name: string): Promise<ToolEntry | undefined> => {
-    if (readAt === 0 || (!catalog.has(name) && Date.now() - readAt > STATUS_RETRY_MS)) await refresh();
+    // Read again only for a tool the last read did not list at all (its server connected late):
+    // a plain tool it listed has no view, and asking again on every call would stall the stream.
+    if (readAt === 0 || (!known.has(name) && Date.now() - readAt > STATUS_RETRY_MS)) await refresh();
     return catalog.get(name);
   };
 

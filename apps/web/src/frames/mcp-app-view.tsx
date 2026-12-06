@@ -85,11 +85,20 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
   const done = part.output !== null;
   const ended = turnState !== "running";
 
+  /**
+   * The newest stored result the server gave, and whether it was read after the tool finished
+   * (`final`). Kept apart from the handshake: a result read before the view finished its handshake
+   * is sent once it does, never dropped for the row's text.
+   */
+  const latest = useRef<{ result: McpAppOpened["toolResult"]; final: boolean }>({ result: null, final: false });
+
   /** The tool's result for the view, once: the server's stored one, else the row's text. */
-  const sendResult = (fresh: McpAppOpened | null) => {
+  const sendResult = () => {
     const bridge = bridgeRef.current;
     if (bridge === null || !bridge.isInitialized() || sentResult.current) return;
-    const stored = fresh?.toolResult ?? null;
+    const stored = latest.current.result;
+    // The tool finished but its stored result is still being read: that read sends it.
+    if (stored === null && part.output !== null && !latest.current.final) return;
     if (stored === null && part.output === null) {
       if (ended) {
         sentResult.current = true;
@@ -148,7 +157,7 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
         },
         initialized: () => {
           bridge.notify("ui/notifications/tool-input", { arguments: opened.toolInput ?? {} });
-          sendResultRef.current(opened);
+          sendResultRef.current();
         },
       },
       post,
@@ -169,14 +178,18 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
 
   // The tool finished (or its turn ended) after the view started: its result follows.
   useEffect(() => {
-    if (opened === null || (!done && !ended)) return;
-    if (!done) {
-      sendResultRef.current(null);
+    if (opened === null) return;
+    if (opened.toolResult !== null) latest.current = { result: opened.toolResult, final: true };
+    if (!done && !ended) return;
+    if (!done || latest.current.final) {
+      sendResultRef.current();
       return;
     }
     let live = true;
     void call((c) => c.OpenMcpApp({ threadId, toolCallId })).then((r) => {
-      if (live) sendResultRef.current(r.ok ? r.value : null);
+      if (!live) return;
+      latest.current = { result: r.ok ? r.value.toolResult : null, final: true };
+      sendResultRef.current();
     });
     return () => {
       live = false;

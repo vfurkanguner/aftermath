@@ -30,7 +30,7 @@ let seq = 0;
 
 const run = (
   mode: PermissionMode,
-  opts: { readonly card?: boolean; readonly answer?: "approve" | "deny"; readonly always?: ReadonlyArray<string> } = {},
+  opts: { readonly card?: boolean; readonly answer?: "approve" | "deny"; readonly always?: ReadonlyArray<string>; readonly turnEndsFirst?: boolean } = {},
 ): Promise<{ readonly result: ApproveOutcome; readonly requests: number; readonly status: string }> => {
   const layer = approvalGateLayer.pipe(
     Layer.provideMerge(threadHubLayer),
@@ -75,6 +75,8 @@ const run = (
           yield* Effect.sleep("10 millis");
           requests = yield* requestsOf();
         }
+        // Another turn of the thread ends (or is interrupted) while the view's ask waits.
+        if (opts.turnEndsFirst === true) yield* gate.cancelAll(threadId);
         yield* gate.respond(threadId, requests[0]!, opts.answer);
       }
       const result = yield* Fiber.join(fiber);
@@ -102,4 +104,8 @@ test("ask mode asks the owner outside any turn, and the answer decides", async (
 
 test("a card's view is refused: nobody owns the click", async () => {
   expect(await run("auto", { card: true })).toMatchObject({ result: "deny", requests: 0 });
+});
+
+test("a turn's end leaves a view's ask waiting for the owner", async () => {
+  expect(await run("ask", { answer: "approve", turnEndsFirst: true })).toMatchObject({ result: "allow", requests: 1 });
 });

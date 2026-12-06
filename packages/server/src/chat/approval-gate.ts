@@ -729,7 +729,10 @@ export class ApprovalGate extends Context.Service<
      * unattended chat's view is refused: nobody owns the click there.
      */
     readonly approveAppCall: (threadId: string, turnId: string, ask: ToolAsk) => Effect.Effect<ApproveOutcome>;
-    /** Cancels every pending request of the thread (→ deny) and closes it for new ones. */
+    /**
+     * Cancels every pending request of the thread's turns (→ deny) and closes it for new ones. A
+     * view's own asks (`approveAppCall`) are left waiting: they belong to no turn.
+     */
     readonly cancelAll: (threadId: string) => Effect.Effect<void>;
     /** Diagnostics: counts only. */
     readonly stats: () => { readonly pending: number; readonly openTurns: number };
@@ -1060,6 +1063,9 @@ export const approvalGateLayer = Layer.effect(
           // Round 4 (deferred minor): approved installs whose call never ran end with their turn.
           clearApprovedInstalls(threadId);
           for (const [requestId, request] of pendingOf(threadId)) {
+            // A view's own ask (MCP Apps) is no turn's: it outlives turn ends and interrupts, and
+            // ends on its answer, its 10-minute timeout or a restart's recovery.
+            if (request.app === true) continue;
             pending.delete(requestId);
             // Unblock the agent before the write, so a DB failure cannot leave it waiting.
             yield* Deferred.succeed(request.deferred, "deny");

@@ -81,6 +81,25 @@ describe("app tracker", () => {
     expect(calls).toEqual(["status"]);
   });
 
+  it("reads status again only for a tool the last read did not list", async () => {
+    const calls: string[] = [];
+    const apps = makeAppTracker(() => fakeQuery(calls));
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      await apps.expand([call("mcp__weather_app__plain", "a")], none);
+      now += 60_000;
+      await apps.expand([call("mcp__weather_app__plain", "b")], none);
+      expect(calls).toEqual(["status"]);
+      now += 60_000;
+      await apps.expand([call("mcp__late_server__thing", "c")], none);
+      expect(calls).toEqual(["status", "status"]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it("never fails the turn when the read fails", async () => {
     const apps = makeAppTracker(() => ({
       mcpServerStatus: async () => status as never,
