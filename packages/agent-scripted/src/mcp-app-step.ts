@@ -31,12 +31,14 @@ export const resolveCommand = (
   fixturesDir: string,
 ): McpConnection & { readonly type: "stdio" } => {
   const node = spec.command === "{{node}}";
+  // E2E names its own Node (`AFTERMATH_TEST_NODE`); otherwise this process's binary, which an
+  // Electron utility process runs as Node with `ELECTRON_RUN_AS_NODE`.
+  const testNode = process.env["AFTERMATH_TEST_NODE"];
   return {
     type: "stdio",
-    command: node ? process.execPath : spec.command,
+    command: node ? (testNode ?? process.execPath) : spec.command,
     args: spec.args.map((a) => a.replaceAll("{{fixtures}}", fixturesDir)),
-    // Electron's binary runs as Node with this; plain Node ignores it.
-    env: node ? { ELECTRON_RUN_AS_NODE: "1" } : {},
+    env: node && testNode === undefined ? { ELECTRON_RUN_AS_NODE: "1" } : {},
   };
 };
 

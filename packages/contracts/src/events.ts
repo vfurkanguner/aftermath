@@ -82,6 +82,11 @@ export const ApprovalRequest = Schema.Struct({
   allowAlways: Schema.Union([Schema.Boolean, Schema.Literal("folder")]),
   /** The folder "Always allow this folder" would remember; present only with `allowAlways: "folder"`. */
   folder: Schema.optionalKey(Schema.String),
+  /**
+   * MCP Apps (spec 2026-12-07 §3.4): a view's own tool call, asked outside any running turn; it stays
+   * answerable after its turn ended. Absent on every agent's ask.
+   */
+  app: Schema.optionalKey(Schema.Literal(true)),
 });
 export const ApprovalResolution = Schema.Literals(["approve", "approve-always", "approve-folder", "deny", "cancelled"]);
 export type ApprovalResolution = typeof ApprovalResolution.Type;

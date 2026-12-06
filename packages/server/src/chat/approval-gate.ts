@@ -927,6 +927,7 @@ export const approvalGateLayer = Layer.effect(
               reason: "ask-mode",
               path: null,
               allowAlways: decided.allowAlways === true,
+              app: true,
             });
           }),
         );

@@ -23,8 +23,10 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
   const pending = useMemo(() => {
     const out: ApprovalPart[] = [];
     for (const turn of view.turns) {
-      if (turn.state !== "running") continue;
-      for (const part of turn.parts) if (part.kind === "approval" && part.decision === null) out.push(part);
+      // A view's own call (MCP Apps) waits for the owner whether or not its turn still runs.
+      for (const part of turn.parts) {
+        if (part.kind === "approval" && part.decision === null && (turn.state === "running" || part.app === true)) out.push(part);
+      }
     }
     return out;
   }, [view.turns]);
