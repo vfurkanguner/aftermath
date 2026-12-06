@@ -15,7 +15,8 @@ const COMMON_CSP = [
   "media-src 'self' blob: http://127.0.0.1:*",
   "object-src 'none'",
   "base-uri 'none'",
-  "frame-src 'none'",
+  // HTML renders only (spec 2026-12-07): the server's `/frame/<cap>/…` route, sandboxed and opaque.
+  "frame-src http://127.0.0.1:*/frame/",
 ];
 /** The built app, loaded from file://. */
 const BUILD_CSP = [...COMMON_CSP, "script-src 'self'", "connect-src ws://127.0.0.1:*"];

@@ -165,6 +165,10 @@ export const keyOfTab = (tabId: string): string | null => {
   return null;
 };
 
+/** The first tab of `kind` in a chat's set, `null` for none. */
+export const tabOfKind = (key: string, kind: SideKindId): string | null =>
+  sets.get(key)?.tabs.find((t) => t.kind === kind)?.id ?? null;
+
 /** The active tab of a chat's set, `null` for none. */
 export const activeTabId = (key: string): string | null => sets.get(key)?.activeId ?? null;
 

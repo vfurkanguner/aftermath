@@ -20,6 +20,7 @@ import { CodeRunThreadContext } from "@/markdown/mermaid-block";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
 import { CommandGroup, SubagentGroup, ToolRow } from "./tool-row";
+import { HtmlFileRender } from "@/frames/html-render";
 import { assistantText, CopyAction, forgetTurnStart, type PartSegment, segmentParts, TurnRunning } from "./turn-chrome";
 import { TurnUsage } from "./turn-usage";
 
@@ -222,7 +223,12 @@ const Part = memo(function Part({
         <ReasoningPart text={part.text} streaming={streaming} scopeId={`${turnId}-${part.partId}`} turnOpen={turnOpen} />
       );
     case "tool":
-      return <ToolRow part={part} />;
+      return (
+        <>
+          <ToolRow part={part} />
+          <HtmlFileRender threadId={threadId} part={part} />
+        </>
+      );
     case "approval":
       // An unanswered request in a running turn is pinned above the composer (`PendingApprovals`);
       // the turn keeps only the answered (or cancelled) card, in its place in the history.

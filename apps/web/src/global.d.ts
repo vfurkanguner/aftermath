@@ -23,6 +23,8 @@ declare global {
       openRemoteWindow?: (hostId: string) => Promise<boolean>;
       /** Dictation in the composer: the desktop's on-device recogniser (absent in a browser). */
       dictation?: DictationBridge;
+      /** The browser pane (this Mac's own window only; absent in a host's window or a browser). */
+      browser?: BrowserBridge;
     };
   }
 
@@ -44,6 +46,36 @@ declare global {
     | { readonly type: "text"; readonly id: string; readonly final: string; readonly volatile: string }
     | { readonly type: "error"; readonly id: string; readonly reason: string; readonly detail: string }
     | { readonly type: "done"; readonly id: string; readonly text: string; readonly cancelled: boolean };
+
+  /** Mirrors `apps/desktop/src/ipc.ts` (`BrowserRect`, `BrowserState`, `BrowserEvent`). */
+  interface BrowserRect {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  }
+  interface BrowserState {
+    readonly chatKey: string;
+    readonly url: string;
+    readonly title: string;
+    readonly loading: boolean;
+    readonly canGoBack: boolean;
+    readonly canGoForward: boolean;
+    readonly error: string | null;
+  }
+  type BrowserEvent =
+    | { readonly type: "state"; readonly state: BrowserState }
+    | { readonly type: "agent-opened"; readonly chatKey: string };
+  type BrowserAction = "back" | "forward" | "reload" | "stop" | "devtools";
+  interface BrowserBridge {
+    show: (chatKey: string, projectId: string, rect: BrowserRect) => void;
+    hide: (chatKey: string) => void;
+    navigate: (chatKey: string, projectId: string, url: string) => Promise<boolean>;
+    action: (chatKey: string, action: BrowserAction) => void;
+    close: (chatKey: string) => void;
+    state: (chatKey: string) => Promise<BrowserState | null>;
+    onEvent: (listener: (event: BrowserEvent) => void) => () => void;
+  }
 
   interface DictationBridge {
     /** `{ microphone: false }`: the recogniser only, no microphone prompt. */
