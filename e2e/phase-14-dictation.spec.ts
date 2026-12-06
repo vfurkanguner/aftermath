@@ -22,6 +22,13 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *  - dictation-locale-unavailable: a language whose model this Mac isn't offered fails with its own
  *    message (locale-unavailable), not the download one.
  *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer.
+ *  - dictation-hotkey-tap-inserts: a tap of ⌥Space starts, the next tap inserts (unsent).
+ *  - dictation-insert-button: the panel's Insert inserts, unsent; a send word is just text.
+ *  - dictation-send-now-button: the panel's Send now inserts and sends.
+ *  - dictation-enter-sends: Enter while listening (focus still on the mic) inserts and sends.
+ *  - dictation-second-pane: a dictation in a split pane goes to that pane; its ■ inserts there.
+ *  - dictation-auto-send: after speech, a silence counts down on Send, then the text is sent.
+ *  - dictation-auto-send-escape: Esc during the countdown keeps listening; the text goes in unsent.
  *  - voice-command-send-undo: "gönder" on the command key waits with an Undo (Undo keeps the
  *    message), and a second "send" sends it once the window passes.
  *  - voice-command-not-a-command: an utterance that is no command goes into the composer as text.
@@ -232,6 +239,113 @@ test("dictation-locale-unavailable", async () => {
   await screenshot(page, "dictation-locale-unavailable", "error");
   expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("is-IS");
   await expect(draft.getByTestId("composer-input")).toHaveValue("");
+});
+
+/** Starts a dictation with the mic button and waits for the stand-in's live text. */
+const dictateWithButton = async (draft: Locator): Promise<void> => {
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+};
+
+test("dictation-hotkey-tap-inserts", async () => {
+  const { page, draft } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  await input.click();
+  // A tap (under the hold threshold) keeps it listening as a toggle.
+  await page.keyboard.press("Alt+Space");
+  const strip = draft.getByTestId("dictation-strip");
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await expect(strip).toHaveAttribute("data-phase", "listening");
+  // The next tap stops and inserts, unsent.
+  await page.keyboard.press("Alt+Space");
+  await expect(strip).toBeHidden({ timeout: UI_MS });
+  await expect(input).toHaveValue(DICTATED);
+  await expect(draft.getByTestId("composer-send")).toBeEnabled();
+});
+
+test("dictation-insert-button", async () => {
+  const { page, draft, say } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  say("Devam et gönder");
+  await dictateWithButton(draft);
+  await screenshot(page, "dictation-insert-button", "listening");
+  await draft.getByTestId("dictation-insert").click();
+  await expect(draft.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  // "gönder" is a word like any other: inserted as said, nothing sent.
+  await expect(input).toHaveValue("Devam et gönder");
+  await expect(draft).toBeVisible();
+});
+
+test("dictation-send-now-button", async () => {
+  const { page, draft, say } = await withDraft();
+  say("Sent with the button");
+  await dictateWithButton(draft);
+  await expect(draft.getByTestId("dictation-send")).toHaveText(/Send now/);
+  await draft.getByTestId("dictation-send").click();
+  await expect(page.getByText("Sent with the button", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
+});
+
+test("dictation-enter-sends", async () => {
+  const { page, draft, say } = await withDraft();
+  say("Sent with Enter");
+  // Focus stays on the mic button after the click: Enter still means stop, insert and send.
+  await dictateWithButton(draft);
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Sent with Enter", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
+});
+
+test("dictation-second-pane", async () => {
+  const { page, draft } = await withDraft();
+  const firstId = await draft.getAttribute("data-panel-id");
+  await draft.getByTestId("composer-input").click();
+  await page.keyboard.press("Meta+Backslash");
+  const drafts = page.locator('[data-panel-kind="draft"]');
+  await expect(drafts).toHaveCount(2, { timeout: UI_MS });
+  const second = page.locator(`[data-panel-kind="draft"]:not([data-panel-id="${firstId}"])`);
+  await second.getByTestId("composer-input").click();
+  // The dictation key acts on the active pane: the strip and ■ are the second pane's only.
+  await page.keyboard.press("Alt+Space");
+  await expect(second.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-strip")).toHaveCount(0);
+  await expect(second.getByTestId("dictation-button")).toHaveAttribute("aria-pressed", "true");
+  await screenshot(page, "dictation-second-pane", "listening");
+  await second.getByTestId("dictation-button").click();
+  await expect(second.getByTestId("dictation-strip")).toBeHidden({ timeout: UI_MS });
+  await expect(second.getByTestId("composer-input")).toHaveValue(DICTATED);
+  await expect(draft.getByTestId("composer-input")).toHaveValue("");
+});
+
+test("dictation-auto-send", async () => {
+  const { page, draft, say } = await withDraft();
+  say("Auto sent after a silence");
+  const strip = draft.getByTestId("dictation-strip");
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  // The stand-in says nothing more and the fake microphone only beeps: a countdown on Send.
+  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-countdown")).toBeVisible();
+  await expect(draft.getByTestId("dictation-status")).toHaveText(/^Sending in \d…$/);
+  await screenshot(page, "dictation-auto-send", "countdown");
+  await expect(page.getByText("Auto sent after a silence", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
+});
+
+test("dictation-auto-send-escape", async () => {
+  const { page, draft } = await withDraft();
+  const input = draft.getByTestId("composer-input");
+  const strip = draft.getByTestId("dictation-strip");
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  // Still listening, no countdown, and well past the silence nothing was sent.
+  await expect(strip).toHaveAttribute("data-phase", "listening");
+  await expect(strip).toHaveAttribute("data-send", "none");
+  await page.waitForTimeout(5_000);
+  await expect(strip).toBeVisible();
+  await draft.getByTestId("dictation-insert").click();
+  await expect(strip).toBeHidden({ timeout: UI_MS });
+  await expect(input).toHaveValue(DICTATED);
+  await expect(draft).toBeVisible();
 });
 
 test("composer-hide-in-input", async () => {

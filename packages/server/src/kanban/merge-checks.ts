@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { SandboxPolicy } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { KILL_GRACE_MS, sandboxedChildEnv, seatbeltProfile, spawnGroup } from "./test-run.js";
@@ -24,18 +25,49 @@ export type CheckOutcome =
 export const tailLines = (text: string, lines: number = CHECK_TAIL_LINES): string =>
   text.replace(/\n+$/, "").split("\n").slice(-lines).join("\n");
 
+/**
+ * The writable caches a sandboxed check is pointed at (npm's cache and logs default to `~/.npm`,
+ * which the sandbox does not allow): `<merge worktree>/node_modules/.cache/aftermath-merge-check`,
+ * inside the check's writable dir and wiped with the merge worktree's `node_modules`.
+ */
+export const checkCacheEnv = (mergePath: string): Record<string, string> => {
+  const dir = join(mergePath, "node_modules", ".cache", "aftermath-merge-check");
+  return { npm_config_cache: join(dir, "npm"), npm_config_logs_dir: join(dir, "npm-logs"), npm_config_update_notifier: "false" };
+};
+
 export const runCheck = (spec: {
   readonly cwd: string;
   readonly command: string;
   /** Null only in tests: the check then runs unsandboxed (still with the safe env). */
   readonly sandbox: SandboxPolicy | null;
+  /** Extra env (`checkCacheEnv`). */
+  readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
+}): Effect.Effect<CheckOutcome> =>
+  runGroup({
+    cwd: spec.cwd,
+    command: spec.command,
+    env: sandboxedChildEnv(spec.cwd, { CI: "1", ...spec.env }),
+    ...(spec.sandbox === null ? {} : { sandboxProfile: seatbeltProfile(spec.sandbox) }),
+    timeoutMs: spec.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS,
+  });
+
+/**
+ * One harness command in its own process group (a timeout or an interrupt kills the whole tree):
+ * passed on exit 0, else failed with the output's tail.
+ */
+export const runGroup = (spec: {
+  readonly cwd: string;
+  readonly command: string;
+  readonly env: Record<string, string>;
+  readonly sandboxProfile?: string;
+  readonly timeoutMs: number;
 }): Effect.Effect<CheckOutcome> =>
   Effect.callback<CheckOutcome>((resume, signal) => {
     const child = spawnGroup(spec.command, [], {
       cwd: spec.cwd,
-      env: sandboxedChildEnv(spec.cwd, { CI: "1" }),
-      ...(spec.sandbox === null ? {} : { sandboxProfile: seatbeltProfile(spec.sandbox) }),
+      env: spec.env,
+      ...(spec.sandboxProfile === undefined ? {} : { sandboxProfile: spec.sandboxProfile }),
     });
     let tail = "";
     const take = (chunk: Buffer) => {
@@ -61,7 +93,7 @@ export const runCheck = (spec: {
     const timer = setTimeout(() => {
       timedOut = true;
       stop();
-    }, spec.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS);
+    }, spec.timeoutMs);
     signal.addEventListener("abort", stop, { once: true });
     let closed: () => void = () => {};
     const exited = new Promise<void>((resolve) => {
