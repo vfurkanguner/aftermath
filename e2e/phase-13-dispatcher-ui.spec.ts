@@ -1,3 +1,4 @@
+// Regression set for the C0 trust gates, the C1 dispatcher and the C1 unattended runs: this spec runs whole after any of them changes.
 // C1 dispatcher, the board's own controls (D5/C0-3 nits): the "Auto-pull from Todo" switch, the
 // drawer's dependency picker, the lock on a dependent card and the Todo card's waiting line.
 //

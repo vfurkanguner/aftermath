@@ -1,4 +1,4 @@
-// Regression set for the C0 trust gates and the C1 dispatcher: this spec runs whole after either changes.
+// Regression set for the C0 trust gates, the C1 dispatcher and the C1 unattended runs: this spec runs whole after any of them changes.
 // C1 dispatcher, Task 4: the engine starts Todo cards by itself when "Auto-pull from Todo" is on.
 //
 // How this can fail (written before the code):

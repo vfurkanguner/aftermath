@@ -1,4 +1,4 @@
-// Regression set for the C0 trust gates and the C1 dispatcher: this spec runs whole after either changes.
+// Regression set for the C0 trust gates, the C1 dispatcher and the C1 unattended runs: this spec runs whole after any of them changes.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

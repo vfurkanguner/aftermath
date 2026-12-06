@@ -1,3 +1,4 @@
+// Regression set for the C1 unattended runs (retry, resume after restart, failure classes): this spec runs whole after they change.
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
