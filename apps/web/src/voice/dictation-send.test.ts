@@ -226,17 +226,43 @@ describe("auto-send after silence", () => {
     expect(bridge.stop).not.toHaveBeenCalled();
   });
 
-  test("an empty final text is never auto-sent", async () => {
+  test("an empty final after the silence still sends what the panel showed (legacy engine)", async () => {
     await start();
-    say("hmm");
-    finalText = "";
-    // The recogniser took it back: the final text is empty, and the live text too.
+    say("Merhaba", "nasılsın");
+    // The legacy recogniser ends a request that heard seconds of silence with an empty final: a
+    // blank text event, then done with "". The owner saw the words: they go in and are sent.
     bridge.stop.mockImplementationOnce((id: string) => {
       say("");
       emit?.({ type: "done", id, text: "", cancelled: false });
     });
     await settle(3_600);
-    expect(sink).not.toHaveBeenCalled();
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Merhaba nasılsın", true);
+    expect(dictation.getDictationView()).toMatchObject({ phase: "idle", error: null });
+  });
+
+  test("the blank text while finishing doesn't wipe the panel", async () => {
+    await start();
+    say("Merhaba");
+    bridge.stop.mockImplementationOnce(() => say(""));
+    await settle(3_600);
+    expect(dictation.getDictationView()).toMatchObject({ phase: "finishing", settled: "Merhaba" });
+  });
+
+  test("the recogniser late with nothing: the fallback sends what the panel showed", async () => {
+    await start();
+    say("Merhaba");
+    bridge.stop.mockImplementationOnce(() => say(""));
+    await settle(3_600 + 8_000);
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Merhaba", true);
+  });
+
+  test("■ with an empty final inserts what the panel showed, unsent", async () => {
+    await start();
+    say("devam et");
+    finalText = "";
+    dictation.stopDictation();
+    await settle();
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "devam et", false);
   });
 });
 
