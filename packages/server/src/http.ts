@@ -655,7 +655,8 @@ export const startServer = (
           modelsOf: (agent) => chatService.getAgents().find((a) => a.id === agent)?.models.map((m) => m.id),
           // Sandboxed like a card chat (`ownerChat` false), unattended until the owner writes in it.
           createThread: (p) => chatService.createThreadInternal({ ...p, ownerChat: false }),
-          send: (threadId, text) => chatService.sendMessage(threadId, text, []),
+          // Never the owner's message: the chat stays unattended.
+          send: (threadId, text) => chatService.sendScheduled(threadId, text),
           turnEnds: chatService.activity.pipe(Stream.filter((a) => a.type === "turn-ended")),
         },
         board: { createCard: (p) => boardService.create(p) },

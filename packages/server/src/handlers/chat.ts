@@ -121,11 +121,10 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ),
       // Attribution (remote-access Task 11): a paired account's message, stop and answer carry it as
       // the actor, named as this host stored it; this Mac's own window carries none.
-      // Scheduled tasks §2: the owner's own message (this Mac, or the owner's remote account) makes an
-      // unattended scheduled chat an ordinary owner chat first, so the turn it starts runs as one.
+      // Scheduled tasks §2: the service makes an unattended scheduled chat an ordinary owner chat once
+      // the owner's message is accepted (sent now, or sent later from the queue).
       SendMessage: ({ threadId, text, attachmentIds }) =>
         Effect.all([currentActor, currentRemote]).pipe(
-          Effect.tap(([actor, remote]) => (actor === undefined || remote?.isOwner === true ? chat.ownerWrote(threadId) : Effect.void)),
           // Task 5b fix round 2: whether the sender is the host's owner (the device tools follow it).
           Effect.flatMap(([actor, remote]) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("SendMessage"),
@@ -133,7 +132,6 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // Queued as the sender, like `SendMessage`: the turn it starts later runs as theirs.
       QueueMessage: ({ threadId, text, attachmentIds }) =>
         Effect.all([currentActor, currentRemote]).pipe(
-          Effect.tap(([actor, remote]) => (actor === undefined || remote?.isOwner === true ? chat.ownerWrote(threadId) : Effect.void)),
           Effect.flatMap(([actor, remote]) => chat.queueMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("QueueMessage"),
         ),

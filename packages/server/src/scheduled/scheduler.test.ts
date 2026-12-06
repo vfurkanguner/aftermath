@@ -109,7 +109,10 @@ const rig = Effect.gen(function* () {
     resolveAccount: (_agent, accountId) => Effect.succeed(accountId ?? "acc-default"),
     log: () => Effect.void,
   });
-  const end = (e: Omit<TurnEnded, "type">) => PubSub.publish(ends, { type: "turn-ended", ...e });
+  const end = (e: Omit<TurnEnded, "type">) => {
+    const ended: TurnEnded = { type: "turn-ended", ...e };
+    return PubSub.publish(ends, ended);
+  };
   const input = (over: Partial<ScheduledTaskInput> = {}): ScheduledTaskInput => ({
     projectId: project.id,
     title: "Daily report",
