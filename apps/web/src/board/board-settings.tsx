@@ -8,6 +8,9 @@ import {
   AUTO_PIPELINE_COPY,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
+  WATCHDOG_MIN_MAX,
+  WATCHDOG_MIN_MIN,
+  type WatchdogLimits,
   agentEnvAllowIssue,
   type AllowedFolder,
   type BoardPresets,
@@ -551,6 +554,8 @@ const PIPELINE_COPY = {
   intro:
     "After an agent finishes, a review run reads the work. An approve moves the card into Test (e2e); requested changes or failing tests send it back to the agent, up to the automatic rounds.",
   roundsHint: "Automatic returns to In progress per card, until you act on it.",
+  watchdogTitle: "Watchdog (minutes)",
+  watchdogHint: "A card turn past these limits is stopped and retried once; a long-running tool call is never idle.",
   presetsTitle: "Presets",
   presetsHint: "Added to the system prompt of every run of that kind in this project.",
   loadFailed: "Could not load the pipeline settings.",
@@ -566,9 +571,20 @@ const PRESET_LABEL: Readonly<Record<PresetKind, string>> = {
   test: "Test preset",
 };
 
+/** C1 §4: the watchdog's limits, in the order shown. */
+const WATCHDOG_FIELDS: ReadonlyArray<{ readonly key: keyof WatchdogLimits; readonly label: string }> = [
+  { key: "idleMin", label: "No progress for" },
+  { key: "implementMin", label: "Implement or fix turn" },
+  { key: "reviewMin", label: "Review turn" },
+  { key: "testMin", label: "Test-writing turn" },
+];
+const sameLimits = (a: WatchdogLimits, b: WatchdogLimits): boolean =>
+  WATCHDOG_FIELDS.every(({ key }) => a[key] === b[key]);
+
 interface PipelineForm {
   readonly auto: boolean;
   readonly rounds: number;
+  readonly watchdog: WatchdogLimits;
   readonly presets: Readonly<Record<PresetKind, string>>;
 }
 
@@ -602,6 +618,7 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
       setForm({
         auto: s.value.autoPipeline,
         rounds: s.value.autoRounds,
+        watchdog: s.value.watchdog,
         presets: {
           implement: shownPreset(presets, "implement"),
           review: shownPreset(presets, "review"),
@@ -618,9 +635,10 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
     if (form === null || loaded === null) return;
     setBusy(true);
     setError(null);
-    const settingsPatch: { autoPipeline?: boolean; autoRounds?: number } = {};
+    const settingsPatch: { autoPipeline?: boolean; autoRounds?: number; watchdog?: WatchdogLimits } = {};
     if (form.auto !== loaded.settings.autoPipeline) settingsPatch.autoPipeline = form.auto;
     if (form.rounds !== loaded.settings.autoRounds) settingsPatch.autoRounds = form.rounds;
+    if (!sameLimits(form.watchdog, loaded.settings.watchdog)) settingsPatch.watchdog = form.watchdog;
     if (Object.keys(settingsPatch).length > 0) {
       const r = await setPipelineSettings(settingsPatch);
       if (!r.ok) {
@@ -718,6 +736,34 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
                 </button>
               </div>
               <span className="text-[11px] text-text-muted">{PIPELINE_COPY.roundsHint}</span>
+            </div>
+            <div role="group" aria-label={PIPELINE_COPY.watchdogTitle} className="flex flex-col gap-1">
+              <span className="text-[12px] font-medium text-text">{PIPELINE_COPY.watchdogTitle}</span>
+              {WATCHDOG_FIELDS.map(({ key, label }) => (
+                <div key={key} className="flex items-center gap-2">
+                  <label htmlFor={`pipeline-watchdog-${key}`} className="flex-1 text-[12px] text-text">
+                    {label}
+                  </label>
+                  <Input
+                    id={`pipeline-watchdog-${key}`}
+                    data-testid={`pipeline-watchdog-${key}`}
+                    type="number"
+                    inputMode="numeric"
+                    min={WATCHDOG_MIN_MIN}
+                    max={WATCHDOG_MIN_MAX}
+                    step={1}
+                    className="h-7 w-20 text-right text-[12px] tabular-nums md:text-[12px]"
+                    value={form?.watchdog[key] ?? ""}
+                    disabled={form === null || busy}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      if (!Number.isInteger(n)) return;
+                      setForm((f) => (f === null ? f : { ...f, watchdog: { ...f.watchdog, [key]: n } }));
+                    }}
+                  />
+                </div>
+              ))}
+              <span className="text-[11px] text-text-muted">{PIPELINE_COPY.watchdogHint}</span>
             </div>
             <div className="flex flex-col gap-3">
               <span className="text-[12px] font-medium text-text">{PIPELINE_COPY.presetsTitle}</span>

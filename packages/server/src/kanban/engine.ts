@@ -15,6 +15,7 @@ import {
   AUTO_ROUNDS_MIN,
   BOARD_AUTO_PIPELINE_KEY,
   BOARD_AUTO_ROUNDS_KEY,
+  BOARD_WATCHDOG_KEY,
   ROUNDS_EXHAUSTED_COPY,
   isE2eSpecPath,
   type TestReport,
@@ -39,6 +40,7 @@ import {
   type CardRunKind,
   type RateLimitStatus,
   type TurnFailureReason,
+  type WatchdogLimits,
   E2E_FOLDER_OUTSIDE_COPY,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
@@ -118,7 +120,14 @@ import {
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
-import { accountRateLimit, classifyFailure, type FailureClass, limitResetFromText } from "./failure-class.js";
+import {
+  accountRateLimit,
+  classifyFailure,
+  type FailureClass,
+  limitResetFromText,
+  WATCHDOG_REASONS,
+  type WatchdogReason,
+} from "./failure-class.js";
 import {
   type RetryDecision,
   rateLimitDecision,
@@ -130,6 +139,16 @@ import {
   runColumn,
 } from "./retry.js";
 import { type PowerWindow, restartKind, resumeOnBoot, retriesToWake, wakeRetryNotBefore } from "./resume.js";
+import {
+  earlierWatchdogHit,
+  limitsMs,
+  parseWatchdogLimits,
+  stuckMessage,
+  WATCHDOG_TICK_MS,
+  watchdogDue,
+  watchdogInvalid,
+  watchdogMessage,
+} from "./watchdog.js";
 import * as Usage from "../db/usage.js";
 import {
   type AccountBlock,
@@ -248,6 +267,8 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 const logRun = (runId: string, state: string) => log(`card run ${runId} ${state}`);
 /** C1: the dispatcher's fallback tick (rate limits resetting, merges made outside Aftermath). */
 const DISPATCH_TICK_MS = 60_000;
+/** C1 §4: a watchdog tick this much later than due means the Mac slept. */
+const WATCHDOG_SLEEP_GAP_MS = 60_000;
 const logWorktree = (what: string) => log(`worktree ${what}`);
 
 /** A broadcast to every board (slots or the limit changed). */
@@ -353,6 +374,11 @@ export interface KanbanEngineOptions {
   readonly pipelineDefault?: boolean | undefined;
   /** E2E only (`ServerConfig.testRetryDelayMs`): replaces every transient retry's wait (C1 §2). */
   readonly retryDelayMs?: number | undefined;
+  /**
+   * E2E only (`ServerConfig.testWatchdogIdleMs`): replaces the watchdog's idle limit (C1 §4); the
+   * watchdog then ticks at a quarter of it.
+   */
+  readonly watchdogIdleMs?: number | undefined;
 }
 
 /** A review run's own state (pipeline), set when its start made its thread. */
@@ -653,6 +679,8 @@ export interface KanbanEngineShape {
     readonly autoPipeline: boolean;
     /** "Automatic rounds per card". */
     readonly autoRounds: number;
+    /** C1 §4: the watchdog's limits (minutes). */
+    readonly watchdog: WatchdogLimits;
   };
   /** Out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX` fails `CardInvalid("agent-run-depth")`. */
   readonly setAgentSettings: (p: {
@@ -666,6 +694,8 @@ export interface KanbanEngineShape {
   readonly setPipelineSettings: (p: {
     readonly autoPipeline?: boolean;
     readonly autoRounds?: number;
+    /** C1 §4: out of `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX` fails `CardInvalid("watchdog")`. */
+    readonly watchdog?: WatchdogLimits;
   }) => Effect.Effect<void, CardInvalid>;
   /**
    * C1 dispatcher: starts Todo cards of auto-pull projects while slots are free (rank order, their
@@ -813,6 +843,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     let autoRounds = parseAutoRounds(yield* Settings.get(BOARD_AUTO_ROUNDS_KEY).pipe(withDb));
     /** C1 §5: the desktop's last `suspend` and the wake after it (`onPower`). */
     let power: PowerWindow = { suspendAtMs: null, resumeAtMs: null };
+    /**
+     * C1 §4: when the watchdog last ticked, and when a sleep was last taken off the running turns'
+     * clocks (by the tick seeing a gap, or by the desktop's `resume`): a sleep is shifted once.
+     */
+    let lastWatchdogTickMs = Date.now();
+    let sleepShiftedAtMs = 0;
+    let watchdog = parseWatchdogLimits(yield* Settings.get(BOARD_WATCHDOG_KEY).pipe(withDb));
+    /** C1 §4: the watchdog's limits in ms (the e2e idle override replaces the setting's idle). */
+    const watchdogLimits = () => {
+      const l = limitsMs(watchdog);
+      return opts.watchdogIdleMs === undefined ? l : { ...l, idleMs: opts.watchdogIdleMs };
+    };
 
     const runs = new Map<string, LiveRun>();
     /** A live review run's own thread → that run (set once its start made the thread). */
@@ -1043,7 +1085,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * Reads the account's rate-limit rows (the same rule as `accountBlocks`); a refused read
      * classifies from the text and reason alone. Null account: no rate-limit status is read.
      */
-    const failureClassOf = (accountId: string | null, text: string | null, reason: TurnFailureReason | null) =>
+    const failureClassOf = (
+      accountId: string | null,
+      text: string | null,
+      reason: TurnFailureReason | WatchdogReason | null,
+    ) =>
       Effect.gen(function* () {
         const nowMs = Date.now();
         const limits =
@@ -1101,11 +1147,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       error: string,
       current: Option.Option<CardRow>,
       background: boolean,
+      /** C1 §4: a second watchdog hit in the chain gives up with this (the stuck copy). */
+      stuck?: string,
     ): RetryDecision => {
       if (background || retryKind(run.kind) === null) return { kind: "none" };
       let other = false;
       for (const r of runs.values()) if (r.cardId === run.cardId && r !== run) other = true;
       if (!retryAllowed(Option.getOrNull(current), runColumn(run.kind), other)) return { kind: "none" };
+      if (stuck !== undefined) return { kind: "give-up", message: stuck };
       const nowMs = Date.now();
       if (cls === "rate-limit") {
         // C1 §3: requeued until the reset (never the e2e retry delay: the reset is the point).
@@ -1956,7 +2005,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * (the agent slot is free from here). Failed: `test-error` with the turn's message. Stopped:
      * `interrupted` (the card offers "Run tests again").
      */
-    const testTurnEnded = (run: LiveRun, activity: TurnEnded) =>
+    const testTurnEnded = (run: LiveRun, activity: RunEnd) =>
       Effect.gen(function* () {
         if (activity.outcome === "completed") {
           run.phase = "suite";
@@ -1984,7 +2033,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // C1 §2: a transient test-writing failure is retried (a new test run) after a wait.
           const plan =
             failed && failureClass !== undefined && message !== null
-              ? retryPlan(run, failureClass, message, card, background)
+              ? retryPlan(run, failureClass, message, card, background, activity.stuck)
               : ({ kind: "none" } as const);
           if (plan.kind === "retry" && message !== null && failureClass !== undefined) {
             decided.retry = {
@@ -3775,6 +3824,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return;
         }
         power = { suspendAtMs: power.suspendAtMs, resumeAtMs: nowMs };
+        // C1 §4: a turn that lived through the sleep is not idle for it (unless the watchdog's own
+        // tick already saw the gap and shifted it).
+        if (power.suspendAtMs !== null && sleepShiftedAtMs < power.suspendAtMs) {
+          chat.shiftTurnClocks(nowMs - power.suspendAtMs);
+        }
+        sleepShiftedAtMs = nowMs;
+        lastWatchdogTickMs = nowMs;
         const projects = new Set<string>();
         const queued = [...runs.values()].filter((run) => run.phase === "queued");
         const wake = new Set(
@@ -3885,6 +3941,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (rounds !== undefined && (!Number.isInteger(rounds) || rounds < AUTO_ROUNDS_MIN || rounds > AUTO_ROUNDS_MAX)) {
           return yield* Effect.fail(new CardInvalid({ reason: "auto-rounds" }));
         }
+        if (watchdogInvalid(p.watchdog)) return yield* Effect.fail(new CardInvalid({ reason: "watchdog" }));
         // Turning it off cancels nothing already requested; a verdict or a suite outcome that lands
         // while it is off starts nothing (the card stays where it is, as before the pipeline).
         if (p.autoPipeline !== undefined) {
@@ -3895,6 +3952,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (rounds !== undefined) {
           yield* Settings.set(BOARD_AUTO_ROUNDS_KEY, String(rounds)).pipe(withDb);
           autoRounds = rounds;
+        }
+        // New limits apply from the watchdog's next tick, to turns already running too.
+        if (p.watchdog !== undefined) {
+          yield* Settings.set(BOARD_WATCHDOG_KEY, JSON.stringify(p.watchdog)).pipe(withDb);
+          watchdog = p.watchdog;
         }
       });
 
@@ -3993,6 +4055,44 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     type TurnEnded = Extract<Stream.Success<typeof chat.activity>, { type: "turn-ended" }>;
+    /**
+     * A run's end as the end steps read it: its turn's end, or (C1 §4) a watchdog interrupt made a
+     * failure (`runEndOf`): the watchdog's message and reason (classified transient), and `stuck`,
+     * the give-up copy, when an earlier run of its retry chain was stopped by the watchdog too.
+     */
+    type RunEnd = Omit<TurnEnded, "reason"> & {
+      readonly reason?: TurnFailureReason | WatchdogReason;
+      readonly stuck?: string;
+    };
+
+    /**
+     * C1 §4: a turn the watchdog stopped ends its run through the failure path (retried as a
+     * transient failure), never the owner's stop. Its chain's earlier runs are read for a first
+     * hit (a refused read: none, so the run is retried rather than given up on).
+     */
+    const runEndOf = (run: LiveRun, activity: TurnEnded) =>
+      Effect.gen(function* () {
+        const reason = activity.outcome === "interrupted" ? activity.interruptReason : undefined;
+        const watchdogReason = WATCHDOG_REASONS.find((r) => r === reason);
+        if (watchdogReason === undefined) return activity as RunEnd;
+        const limits = watchdogLimits();
+        const recent = yield* CardRuns.listForCard(run.cardId, run.retryCount + 2).pipe(
+          withDb,
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed<ReadonlyArray<CardRuns.CardRunRow>>([]),
+          ),
+        );
+        const end: RunEnd = {
+          ...activity,
+          outcome: "failed",
+          message: watchdogMessage(watchdogReason, limits, run.kind),
+          reason: watchdogReason,
+          ...(earlierWatchdogHit(recent, run.id, run.retryCount)
+            ? { stuck: stuckMessage(watchdogReason, limits, run.kind) }
+            : {}),
+        };
+        return end;
+      });
 
     /**
      * The run's end write, by outcome, in one transaction (all or nothing); settled (memory
@@ -4003,7 +4103,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const endWrite = (
       run: LiveRun,
-      activity: TurnEnded,
+      activity: RunEnd,
       retry: boolean,
       onStep: (step: PipelineStep) => void = () => undefined,
     ) =>
@@ -4022,7 +4122,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const setupEndSteps = (
       run: LiveRun,
-      activity: TurnEnded,
+      activity: RunEnd,
       retry: boolean,
       current: Option.Option<CardRow>,
       endedAt: string,
@@ -4066,7 +4166,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const reviewEndSteps = (
       run: LiveRun,
-      activity: TurnEnded,
+      activity: RunEnd,
       retry: boolean,
       current: Option.Option<CardRow>,
       endedAt: string,
@@ -4130,7 +4230,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           });
           if (!ok) return null;
           // C1 §2: a transient failure gets a new review run after a wait, with no attention.
-          const plan = retryPlan(run, failureClass, decision.message, current, retry);
+          const plan = retryPlan(run, failureClass, decision.message, current, retry, activity.stuck);
           if (plan.kind === "retry") {
             yield* logRun(run.id, "failed:retry");
             const step: PipelineStep = {
@@ -4162,7 +4262,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
      * other run, and whenever nothing starts).
      */
-    const endSteps = (run: LiveRun, activity: TurnEnded, retry: boolean) =>
+    const endSteps = (run: LiveRun, activity: RunEnd, retry: boolean) =>
       Effect.gen(function* () {
         const endedAt = now();
         const current = yield* Cards.get(run.cardId);
@@ -4194,7 +4294,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (!ok) return null;
           // C1 §2: a transient failure is retried after a wait (same kind), with no attention;
           // after the chain's last retry the card says it gave up.
-          const plan = retryPlan(run, failureClass, message, current, retry);
+          const plan = retryPlan(run, failureClass, message, current, retry, activity.stuck);
           if (plan.kind === "retry") {
             yield* logRun(run.id, "failed:retry");
             const step: PipelineStep = {
@@ -4342,12 +4442,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             const run = runs.get(turnIndex.get(activity.turnId) ?? "");
             if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
-            if (run.kind === "test") return yield* testTurnEnded(run, activity);
+            const ended = yield* runEndOf(run, activity);
+            if (run.kind === "test") return yield* testTurnEnded(run, ended);
             let step: PipelineStep | null = null;
-            const write = endWrite(run, activity, false, (s) => {
+            const write = endWrite(run, ended, false, (s) => {
               step = s;
             });
-            yield* settle(run, write, endWrite(run, activity, true));
+            yield* settle(run, write, endWrite(run, ended, true));
             // Pipeline: a review's verdict moves the card on (the run is forgotten, so its slot is
             // free), under this same lock, so no owner move can slip in between.
             yield* startStep(run, step as PipelineStep | null);
@@ -4549,6 +4650,52 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.forever(Effect.sleep(Duration.millis(DISPATCH_TICK_MS)).pipe(Effect.andThen(Effect.suspend(() => requestDispatch())))),
     );
 
+    /**
+     * C1 §4: the watchdog. Every live card turn (`running`: never a suite, never a run not yet
+     * started) past its limits is stopped with a watchdog reason; its end (`runEndOf`) fails the
+     * run as transient. The turn named by id, so a newer turn on the thread is never cut for it.
+     */
+    const watchdogTick = Effect.gen(function* () {
+      const nowMs = Date.now();
+      // The tick's own timer slept with the Mac: the gap is sleep, never a turn's idle time.
+      const gap = nowMs - lastWatchdogTickMs;
+      lastWatchdogTickMs = nowMs;
+      if (gap > watchdogTickMs * 2 + WATCHDOG_SLEEP_GAP_MS) {
+        chat.shiftTurnClocks(gap - watchdogTickMs);
+        sleepShiftedAtMs = nowMs;
+        yield* log(`watchdog: ${Math.round(gap / 1000)} s gap (sleep); turn clocks shifted`);
+        return;
+      }
+      const limits = watchdogLimits();
+      for (const run of [...runs.values()]) {
+        if (run.phase !== "running" || run.threadId === null || run.turnId === null) continue;
+        const turn = chat.turnActivity(run.threadId);
+        if (turn === null || turn.turnId !== run.turnId) continue;
+        const due = watchdogDue({
+          kind: run.kind,
+          phase: run.phase,
+          startedAtMs: turn.startedAtMs,
+          lastActivityAtMs: turn.lastActivityAtMs,
+          toolRunning: turn.toolRunning,
+          nowMs,
+          limits,
+        });
+        if (due === null) continue;
+        const reason: WatchdogReason = due === "idle" ? "watchdog-idle" : "watchdog-total";
+        if (yield* chat.interruptTurn(run.threadId, undefined, reason, run.turnId)) yield* logRun(run.id, reason);
+      }
+    });
+    const watchdogTickMs =
+      opts.watchdogIdleMs === undefined ? WATCHDOG_TICK_MS : Math.max(50, Math.min(WATCHDOG_TICK_MS, Math.floor(opts.watchdogIdleMs / 4)));
+    yield* Effect.forkScoped(
+      Effect.forever(
+        Effect.sleep(Duration.millis(watchdogTickMs)).pipe(
+          Effect.andThen(watchdogTick),
+          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("watchdog tick failed"))),
+        ),
+      ),
+    );
+
     // Card sub-chats: every board change re-applies the card threads' visibility (Done hides,
     // leaving Done shows). Subscribed here, before any signal can be published to it.
     const cardThreadSignals = yield* PubSub.subscribe(signals);
@@ -4618,7 +4765,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       cancelWaitingTest,
       hideCardThreads: cardThreads.hideCard,
       setMaxRunning,
-      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline, autoRounds }),
+      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline, autoRounds, watchdog }),
       agentStarts: (projectIds) =>
         Stream.unwrap(
           Effect.gen(function* () {

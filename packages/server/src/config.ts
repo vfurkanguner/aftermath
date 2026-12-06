@@ -117,6 +117,12 @@ export interface ServerConfig {
    */
   readonly testRetryDelayMs: number | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_WATCHDOG_IDLE_MS`, honoured only with the scripted agent): the
+   * watchdog's idle limit (C1 §4), checked on a tick a quarter of it, so a test sees a hung turn
+   * stopped in seconds. Always `undefined` when packaged.
+   */
+  readonly testWatchdogIdleMs: number | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_PIPELINE_DEFAULT=off`): "Run the pipeline automatically" defaults to
    * off while unset, so board specs written before the pipeline keep their behaviour. Anything
    * else leaves the shipped default. Always `undefined` when packaged.
@@ -239,6 +245,7 @@ export const readConfig = (
       testSearchDelayMs: undefined,
       testSuiteTimeoutMs: undefined,
       testRetryDelayMs: undefined,
+      testWatchdogIdleMs: undefined,
       testPipelineDefault: undefined,
       testNewChatSandbox: undefined,
       testDeviceSet: undefined,
@@ -282,6 +289,7 @@ export const readConfig = (
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testRetryDelayMs: testPositiveMs(env, env.AFTERMATH_TEST_RETRY_DELAY_MS),
+    testWatchdogIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_WATCHDOG_IDLE_MS),
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),

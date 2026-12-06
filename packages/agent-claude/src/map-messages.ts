@@ -590,6 +590,9 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
         // first such retry ends the turn (ruling R9-2). Other retries (rate limit, overload) wait.
         if (msg.error === RETRY_LOGIN_ERROR || msg.error_status === HTTP_UNAUTHORIZED) {
           events.push(...reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
+        } else {
+          // C1 §4: a backoff wait is the agent's activity (the board's watchdog), never stored.
+          events.push({ type: "heartbeat" });
         }
       }
       break;

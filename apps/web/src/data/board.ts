@@ -6,6 +6,7 @@ import {
   type BoardColumn,
   type BoardPresets,
   type BoardSettings,
+  type WatchdogLimits,
   type MoveResult,
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
@@ -980,6 +981,7 @@ export const setBoardPresets = async (
 export const setPipelineSettings = async (patch: {
   readonly autoPipeline?: boolean;
   readonly autoRounds?: number;
+  readonly watchdog?: WatchdogLimits;
 }): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {
   const r = await call((c) => c.SetBoardSettings(patch));
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };

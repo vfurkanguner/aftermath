@@ -147,7 +147,12 @@ export const Notice = Schema.Struct({
   type: Schema.Literal("notice"),
   text: Schema.String,
 });
-export const InterruptReason = Schema.Literals(["user", "app-restart"]);
+/**
+ * Why a turn was cut. `watchdog-idle` / `watchdog-total` (C1 §4): the board's watchdog stopped a
+ * hung card turn (no activity for the idle limit, or past its kind's total limit); the engine
+ * ends its run as a failure (class transient), never as the owner's stop.
+ */
+export const InterruptReason = Schema.Literals(["user", "app-restart", "watchdog-idle", "watchdog-total"]);
 export type InterruptReason = typeof InterruptReason.Type;
 export const TurnInterrupted = Schema.Struct({
   type: Schema.Literal("turn-interrupted"),
@@ -238,10 +243,19 @@ export interface SubagentSignal {
 }
 
 /**
+ * C1 §4: the agent is alive but has nothing for the thread (the CLI's `api_retry` backoff frames).
+ * NOT an `EventBody`: the server only counts it as the turn's activity (the board's watchdog) and
+ * drops it.
+ */
+export interface HeartbeatSignal {
+  readonly type: "heartbeat";
+}
+
+/**
  * The bodies an adapter may emit. Only the server emits `user-message`,
  * `turn-started`, `approval-*`, `notice` and `turn-interrupted`.
  */
-export type AgentEvent = RateLimitSignal | SubagentSignal | Extract<
+export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | Extract<
   EventBody,
   {
     readonly type:

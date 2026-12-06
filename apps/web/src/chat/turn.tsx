@@ -1,6 +1,6 @@
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, PLAN_TOOL, QUESTION_TOOL, type InterruptReason, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -34,6 +34,16 @@ const agentImages = { img: AgentImage };
 
 const INTERRUPTED_BY_USER = "Interrupted";
 const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+const INTERRUPTED_BY_WATCHDOG_IDLE = "Stopped by the board's watchdog — no progress";
+const INTERRUPTED_BY_WATCHDOG_TOTAL = "Stopped by the board's watchdog — the turn ran too long";
+const interruptedCopy = (by: InterruptReason | null): string =>
+  by === "app-restart"
+    ? INTERRUPTED_BY_RESTART
+    : by === "watchdog-idle"
+      ? INTERRUPTED_BY_WATCHDOG_IDLE
+      : by === "watchdog-total"
+        ? INTERRUPTED_BY_WATCHDOG_TOTAL
+        : INTERRUPTED_BY_USER;
 
 function UserAttachment({ attachment }: { attachment: StoredAttachmentRef }) {
   const source = useMemo((): MediaSource => ({ kind: "attachment", attachmentId: attachment.id }), [attachment.id]);
@@ -380,7 +390,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
             ) : null}
             {turn.state === "interrupted" ? (
               <div data-testid="turn-interrupted" className="text-text-muted">
-                {turn.interruptedBy === "app-restart" ? INTERRUPTED_BY_RESTART : INTERRUPTED_BY_USER}
+                {interruptedCopy(turn.interruptedBy)}
                 {turn.interruptActor === null ? null : (
                   <>
                     {" "}
