@@ -265,6 +265,7 @@ describe("the install step's pieces", () => {
 const canSandbox = spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"]).status === 0;
 const repoRoot = realpathSync(fileURLToPath(new URL("../../../../", import.meta.url)));
 
+
 describe.skipIf(!canSandbox)("checks under the harness sandbox policy (real sandbox-exec)", () => {
   /** A project checkout (a git repo: the policy needs its `.git`) and the policy for `cwd`. */
   const policyFor = (cwd: string) => {
@@ -299,17 +300,39 @@ describe.skipIf(!canSandbox)("checks under the harness sandbox policy (real sand
       }),
     );
     expect(ok).toEqual({ kind: "passed" });
-    const denied = await Effect.runPromise(
-      runCheck({ cwd: merge, sandbox: policy, command: `echo x > ${JSON.stringify(join(project, "outside.txt"))}` }),
-    );
-    expect(denied.kind).toBe("failed");
-    expect(existsSync(join(project, "outside.txt"))).toBe(false);
+    // Outside the merge worktree AND outside the temp dirs the policy allows (`dir` is under
+    // tmpdir(), which is writable): a file in the home directory.
+    void project;
+    const outside = join(homedir(), `.aftermath-merge-deny-probe-${process.pid}-${n}`);
+    try {
+      const denied = await Effect.runPromise(
+        runCheck({ cwd: merge, sandbox: policy, command: `echo x > ${JSON.stringify(outside)}` }),
+      );
+      expect(denied.kind).toBe("failed");
+      expect(existsSync(outside)).toBe(false);
+    } finally {
+      rmSync(outside, { force: true });
+    }
   });
 
   test(
     "the default checks' tools run sandboxed: vp typecheck (task cache off) and a vitest run",
-    async () => {
+    async (ctx) => {
       // The repository's own worktree stands for the merge worktree (its node_modules are real folders).
+      // The policy refuses a writable dir at or above a PATH dir ("on-path"). Outside a temp root a
+      // checkout's own node_modules/.bin (put on PATH by npx/pnpm) trips that, so this test only
+      // runs from a checkout under a temp dir (the reviewers' worktrees); the production merge
+      // worktree (`.aftermath/merge/<id>`) never holds a PATH dir.
+      const probe = harnessCheckPolicy({
+        projectRoot: repoRoot,
+        cwd: repoRoot,
+        prefs: SANDBOX_DEFAULTS,
+        home: homedir(),
+        accountConfigDirs: [],
+        dataDir: join(dir, "probe-data"),
+        heldPaths: [],
+      });
+      if (probe === undefined) return ctx.skip();
       const { policy } = policyFor(repoRoot);
       const env = checkCacheEnv(repoRoot);
       const typecheck = await Effect.runPromise(
