@@ -383,6 +383,8 @@ export const move = (id: string, column: BoardColumn, rank: string) =>
         merge_reason = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_reason END,
         merge_queued_at = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_at END,
         merge_queued_by = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_by END,
+        harness_reason = CASE WHEN column_id <> ${column} THEN NULL ELSE harness_reason END,
+        harness_count = CASE WHEN column_id <> ${column} THEN 0 ELSE harness_count END,
         column_id = ${column}, rank = ${rank}, updated_at = ${now}
       WHERE id = ${id}`,
   ).pipe(typedUnique);
@@ -491,7 +493,20 @@ export const progress = (id: string) =>
 export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);
 
-/** Sets the card's harness-failure streak (0039); `reason` null with `count` 0 clears it. */
+/**
+ * Clears the card's harness streak when it is one of `where`'s (its key starts with `<where>: `):
+ * that step just passed, so a later failure there is not "identical in a row".
+ */
+export const clearHarnessAt = (id: string, where: string) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET harness_reason = NULL, harness_count = 0, updated_at = ${now}
+      WHERE id = ${id} AND harness_reason IS NOT NULL AND substr(harness_reason, 1, ${where.length + 2}) = ${`${where}: `}`,
+  );
+
+/**
+ * Sets the card's harness-failure streak (0039); `reason` null with `count` 0 clears it. A move to
+ * another column clears it too (`move`): the card left the step that failed.
+ */
 export const setHarness = (id: string, reason: string | null, count: number) =>
   write(
     (sql, now) => sql`UPDATE cards SET harness_reason = ${reason}, harness_count = ${count}, updated_at = ${now} WHERE id = ${id}`,

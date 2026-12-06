@@ -56,8 +56,7 @@ export const runCheck = (spec: {
     timeoutMs: spec.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS,
   });
 
-/** The output lines that say a test was skipped (kept whole, wherever they are in the output). */
-const SKIP_LINE = /skipped\b/;
+/** The sandbox-skip marker lines kept (whole, wherever they are in the output). */
 const SKIP_LINES_MAX = 500;
 
 /**
@@ -79,14 +78,14 @@ export const runGroup = (spec: {
     });
     let tail = "";
     // Skip markers are printed early (when a test file is collected), so the tail may have lost
-    // them: every line that names a skip is kept on its own, per stream.
+    // them: every marker line is kept on its own, per stream.
     const skipLines: string[] = [];
     const partial = { out: "", err: "" };
     const scan = (stream: "out" | "err", text: string, flush: boolean) => {
       const lines = (partial[stream] + text).split("\n");
       partial[stream] = flush ? "" : (lines.pop() ?? "");
       for (const line of lines) {
-        if (skipLines.length < SKIP_LINES_MAX && (line.includes(SANDBOX_SKIP_MARKER) || SKIP_LINE.test(line))) skipLines.push(line);
+        if (skipLines.length < SKIP_LINES_MAX && line.includes(SANDBOX_SKIP_MARKER)) skipLines.push(line);
       }
     };
     const take = (stream: "out" | "err") => (chunk: Buffer) => {

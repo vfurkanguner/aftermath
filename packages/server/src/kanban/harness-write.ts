@@ -17,13 +17,21 @@ import {
 } from "./harness-failures.js";
 import { rankAt } from "./ranks.js";
 
-/** A failure classified `harness` or `transient` (`harness-failures.ts`), where it happened. */
+/**
+ * A failure classified `harness` (`harness-failures.ts`), where it happened. A `transient` one
+ * never comes here: it bumps no streak and never stops the card (the caller just tries again).
+ */
 export interface HarnessFailure {
-  readonly origin: "harness" | "transient";
+  readonly origin: "harness";
   /** The check or gate that failed, e.g. `pnpm test`, `secret gate`. */
   readonly where: string;
   readonly reason: HarnessReason;
   readonly detail: string;
+  /**
+   * Something tries the step again by itself (the merge queue's sync cycle); false (a gate stop in
+   * Review): it waits for the owner. Only the message and the activity line differ.
+   */
+  readonly retried: boolean;
 }
 
 export interface HarnessOutcome {
@@ -38,8 +46,8 @@ export interface HarnessOutcome {
 /**
  * The database side of a harness-caused failure (inside the caller's transaction or project lock).
  * It never spends an automatic round. The card's streak (`harness_reason`, `harness_count`) goes up
- * on an identical failure, else starts again at 1. Below the limit: a harness failure flags the
- * card `harness-error` with the raw reason, a transient one sets nothing (the caller retries).
+ * on an identical failure, else starts again at 1 (a move to another column, or the step passing,
+ * clears it). Below the limit: the card is flagged `harness-error` with the raw reason.
  * At the limit: the card stops with `harness-error`, and the project's one open "Harness: <reason>"
  * card is opened in Todo (or has this card's evidence added), named in the stuck card's message.
  */
@@ -49,9 +57,9 @@ export const harnessFailureWrite = (card: CardRow, f: HarnessFailure) =>
     const streak = harnessStreak({ lastKey: card.harnessReason, lastCount: card.harnessCount, key });
     yield* Cards.setHarness(card.id, key, streak.count);
     if (!streak.stop) {
-      const message = harnessErrorCopy({ where: f.where, reason: f.reason, detail: f.detail, stoppedFor: null });
-      if (f.origin === "harness") yield* Cards.setAttention(card.id, "harness-error", message);
-      yield* CardActivity.add(card.id, harnessFailureLine(f.where, f.reason, false));
+      const message = harnessErrorCopy({ where: f.where, reason: f.reason, detail: f.detail, stoppedFor: null, retried: f.retried });
+      yield* Cards.setAttention(card.id, "harness-error", message);
+      yield* CardActivity.add(card.id, harnessFailureLine(f.where, f.reason, false, f.retried));
       return { stopped: false, harnessCardId: null, message } satisfies HarnessOutcome;
     }
     const title = harnessCardTitle(f.where, f.reason);
@@ -88,9 +96,9 @@ export const harnessFailureWrite = (card: CardRow, f: HarnessFailure) =>
         yield* CardActivity.add(opened.value.id, `Opened by the harness: “${card.title}” stopped on it`);
       }
     }
-    const message = harnessErrorCopy({ where: f.where, reason: f.reason, detail: f.detail, stoppedFor: title });
+    const message = harnessErrorCopy({ where: f.where, reason: f.reason, detail: f.detail, stoppedFor: title, retried: f.retried });
     yield* Cards.setAttention(card.id, "harness-error", message);
-    yield* CardActivity.add(card.id, harnessFailureLine(f.where, f.reason, true));
+    yield* CardActivity.add(card.id, harnessFailureLine(f.where, f.reason, true, f.retried));
     return { stopped: true, harnessCardId, message } satisfies HarnessOutcome;
   });
 

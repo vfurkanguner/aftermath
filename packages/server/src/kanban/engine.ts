@@ -200,6 +200,7 @@ import {
   RULE_FILES_ACCEPTED_LINE,
   type GateStop,
   type GateStopOutcome,
+  SECRET_GATE_LABEL,
   gateStop,
   resumeReadsRuleFiles,
   reviewMoveGateStop,
@@ -1832,7 +1833,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const gates = yield* cardGates(run.cardId);
         if ("unread" in gates) return gates;
-        return { gate: gateOutcome(gates) };
+        const gate = gateOutcome(gates);
+        if (gate.kind === "clean") yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
+        return { gate };
       });
 
     /** C0 §4: the card's changes since its base (git, never under the lock); null: unread. */
@@ -2373,6 +2376,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* stopAtGate(run, gate);
             return;
           }
+          // The gate passed: a harness failure it had before is no longer "in a row".
+          yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
           if (!stillStarting(run)) return;
         }
         if (run.kind === "test") {

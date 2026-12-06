@@ -390,7 +390,7 @@ export const gateOutcome = (gates: DiffGates): GateOutcome => {
       return {
         kind: "harness",
         message,
-        failure: { origin: "harness", where: SECRET_GATE_LABEL, reason: cls.reason, detail: message },
+        failure: { origin: "harness", where: SECRET_GATE_LABEL, reason: cls.reason, detail: message, retried: false },
       };
     }
     return cls.reason === "secret-in-test"

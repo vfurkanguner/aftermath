@@ -56,6 +56,7 @@ const sandboxDenied: HarnessFailure = {
   where: "npx vp test run",
   reason: "sandbox-denied",
   detail: "ps: Operation not permitted",
+  retried: true,
 };
 
 test("a harness failure spends no round: harness-error with the raw reason, tried again", async () => {
@@ -96,13 +97,42 @@ test("harness failures never consume rounds, where a card failure does", async (
   );
 });
 
-test("a transient failure sets no attention below the limit", async () => {
+test("a failure nothing retries (a gate stop) says it waits for the owner, never 'tried once more'", async () => {
   await boot(
     Effect.gen(function* () {
-      yield* harnessFailureWrite(yield* card(), { origin: "transient", where: "npx vp test run", reason: "network", detail: "ENOTFOUND" });
-      const after = yield* card();
-      expect(after.attention).toBeNull();
-      expect(after.harnessCount).toBe(1);
+      const gate: HarnessFailure = {
+        origin: "harness",
+        where: "secret gate",
+        reason: "gate-on-generated-output",
+        detail: "found in e2e/artifacts only",
+        retried: false,
+      };
+      const out = yield* harnessFailureWrite(yield* card(), gate);
+      expect(out.message).not.toContain("tried once more");
+      expect(out.message).toContain("Nothing retries it by itself");
+      const lines = (yield* CardActivity.list("card-1", 20)).map((r) => r.text);
+      expect(lines.at(-1)).toContain("waiting for the owner");
+    }),
+  );
+});
+
+test("the streak is only 'in a row': a move to another column, or the step passing, clears it", async () => {
+  await boot(
+    Effect.gen(function* () {
+      yield* harnessFailureWrite(yield* card(), sandboxDenied);
+      // The card left Done (and came back): the next identical failure is a first one again.
+      yield* Cards.move("card-1", "in_progress", "a0");
+      expect((yield* card()).harnessCount).toBe(0);
+      yield* Cards.move("card-1", "done", "a5");
+      expect((yield* harnessFailureWrite(yield* card(), sandboxDenied)).stopped).toBe(false);
+      // A re-rank in the same column keeps it.
+      yield* Cards.move("card-1", "done", "a6");
+      expect((yield* card()).harnessCount).toBe(1);
+      // The secret gate passing clears only its own streak.
+      yield* Cards.clearHarnessAt("card-1", "secret gate");
+      expect((yield* card()).harnessCount).toBe(1);
+      yield* Cards.clearHarnessAt("card-1", "npx vp test run");
+      expect((yield* card()).harnessReason).toBeNull();
     }),
   );
 });

@@ -502,7 +502,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             return sent === false ? ({ kind: "skipped", reason: "left Done" } as MergeResult) : sent;
           });
         /**
-         * A check that failed because of the harness or the network: never sent back, no round
+         * A check that failed because of the harness: never sent back, no round
          * spent. Below the limit the card waits (the sync cycle tries it again); at the limit it
          * stops (`failed`) and the harness card is opened (`harnessFailure`).
          */
@@ -572,7 +572,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             }
             // The harness's own failure (a registry, the store): no round, retried once, then the
             // card stops and the harness card is opened.
-            return yield* harnessCheck({ origin: "harness", where: DEPS_STEP_LABEL, reason: "deps-install", detail: installed.reason });
+            return yield* harnessCheck({ origin: "harness", where: DEPS_STEP_LABEL, reason: "deps-install", detail: installed.reason, retried: true });
           }
         }
         const run = deps.runCheck ?? runCheck;
@@ -586,7 +586,9 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
           if (outcome.kind === "failed") {
             const cls = classifyCheckFailure({ label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut });
             if (cls.origin === "card") return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
-            return yield* harnessCheck({ origin: cls.origin, where: check.label, reason: cls.reason, detail: cls.detail });
+            // The network: no streak, no attention, never a stop; the sync cycle tries it again.
+            if (cls.origin === "transient") return yield* waiting(`${check.label}: ${HARNESS_REASON_COPY[cls.reason]}`);
+            return yield* harnessCheck({ origin: "harness", where: check.label, reason: cls.reason, detail: cls.detail, retried: true });
           }
           skips = mergeSandboxSkips(skips, outcome.skips ?? null);
         }

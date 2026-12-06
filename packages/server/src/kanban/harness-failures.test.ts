@@ -66,6 +66,18 @@ describe("a merge check's failure", () => {
     expect(check("Error: socket hang up")).toMatchObject({ origin: "transient" });
   });
 
+  test("a failure the runner reported is the card's, even next to a harness-shaped line", () => {
+    // The card's code writes to a file it made read-only: its own test fails with EACCES.
+    expect(check(" FAIL  src/a.test.ts > writes\nError: EACCES: permission denied, open 'out/x'\n Tests  1 failed | 4 passed (5)")).toEqual({
+      origin: "card",
+    });
+    // One assertion fails while another test prints an unrelated EPERM warning.
+    expect(check("warn: EPERM: operation not permitted, utime '.cache'\nAssertionError: expected 2 to be 3")).toEqual({ origin: "card" });
+    expect(check("Error: socket hang up\n  1 failing")).toEqual({ origin: "card" });
+    // A check that never ran is still the harness's, whatever the output.
+    expect(check("sh: vp: command not found\n Tests  1 failed", 127)).toMatchObject({ origin: "harness", reason: "missing-tool" });
+  });
+
   test("the raw reason is one line, clipped", () => {
     const long = `Error: EPERM ${"x".repeat(1000)}`;
     const out = check(long);
@@ -106,6 +118,9 @@ describe("the secret gate's hits", () => {
     expect(secretFixture("src/a.test.ts", `const key = "${real}" + suffix;`, real)).toBe("runtime");
     expect(secretFixture("src/a.test.ts", `const key = "${real}";`, real)).toBeNull();
     expect(secretFixture("src/config.ts", `const key = "${fake}";`, fake)).toBeNull();
+    // A provider's real test-mode key is a credential, not a fixture (built here so no line is key-shaped).
+    const testMode = ["sk", "test", "4eC39HqLyjWDarjtT1zdp7dc"].join("_");
+    expect(secretFixture("src/a.test.ts", `const key = "${testMode}";`, testMode)).toBeNull();
   });
 });
 
@@ -130,20 +145,25 @@ describe("the harness streak", () => {
 });
 
 describe("skipped tests in a merge check's output", () => {
-  test("named skips (the marker) and the runner's count; the larger count wins", () => {
+  test("only the tests that said they skipped because of the sandbox count; the runner's own 'N skipped' does not", () => {
     const out = [
       "AFTERMATH_SKIPPED: a home with no git identity commits as the harness — the sandbox refuses xcodebuild",
       " ✓ src/git/worktree-commit.test.ts (9 tests | 1 skipped) 812ms",
       "packages/server test:       Tests  640 passed | 3 skipped (643)",
     ].join("\n");
     expect(parseSandboxSkips(out)).toEqual({
-      count: 3,
+      count: 1,
       tests: [{ name: "a home with no git identity commits as the harness", reason: "the sandbox refuses xcodebuild" }],
     });
   });
 
   test("ANSI colours are ignored; nothing skipped is null", () => {
-    expect(parseSandboxSkips("\u001b[2m Tests \u001b[22m 4 passed | \u001b[33m2 skipped\u001b[39m (6)")).toEqual({ count: 2, tests: [] });
+    expect(parseSandboxSkips("\u001b[33mAFTERMATH_SKIPPED: needs ps — setuid\u001b[39m")).toEqual({
+      count: 1,
+      tests: [{ name: "needs ps", reason: "setuid" }],
+    });
+    // Ordinary skips (`.skip`, `.todo`) are not the sandbox's.
+    expect(parseSandboxSkips(" Tests  4 passed | 2 skipped (6)")).toBeNull();
     expect(parseSandboxSkips(" Tests  4 passed (4)")).toBeNull();
   });
 

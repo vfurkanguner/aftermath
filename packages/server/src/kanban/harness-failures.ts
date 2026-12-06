@@ -65,6 +65,16 @@ const SANDBOX_DENIED = [/^sandbox-exec: /m, /\bdeny\(\d+\)/, /\bOperation not pe
 const PERMISSION_DENIED = [/\bEACCES\b/, /\bPermission denied\b/];
 // Not `ECONNREFUSED`: a card's own server that does not start refuses connections.
 const NETWORK = [/\b(?:ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b/, /\bsocket hang up\b/, /\b429 Too Many Requests\b/];
+/**
+ * The test runner (or the compiler) reported a failure of its own: a `FAIL` line, "N failed" /
+ * "N failing", an assertion error, a type error. The tests ran, so the card's code decides.
+ */
+const RUNNER_FAILED = [
+  /^FAIL\s/,
+  /\b[1-9]\d* (?:failed|failing)\b/,
+  /\bAssertionError\b/,
+  /\berror TS\d+:/,
+];
 
 /** The first line of `text` one of `patterns` matches (clipped), or null. */
 const lineMatching = (text: string, patterns: ReadonlyArray<RegExp>): string | null => {
@@ -86,8 +96,11 @@ export interface CheckFailure {
 
 /**
  * A failed merge check's class. In order: the check's own timeout; exit 127 or a shell's "not
- * found" (a missing tool); exit 126 (not executable); a spawn error; a sandbox denial; a permission
- * error; a network error (transient); else the card's (a real test or build failure).
+ * found" (a missing tool); exit 126 (not executable); a spawn error (the check never ran). Then a
+ * failure the runner itself reported (`RUNNER_FAILED`) is the card's, whatever else the output
+ * says (a card's test may hit EACCES on its own files, or print an unrelated EPERM warning). Only
+ * with no runner failure: a sandbox denial; a permission error; a network error (transient); else
+ * the card's.
  */
 export const classifyCheckFailure = (f: CheckFailure): Classified => {
   const harness = (reason: HarnessReason, detail: string): Classified => ({ origin: "harness", reason, detail });
@@ -97,6 +110,7 @@ export const classifyCheckFailure = (f: CheckFailure): Classified => {
   if (f.exitCode === 126) return harness("not-executable", lineMatching(f.tail, PERMISSION_DENIED) ?? `${f.label} exited 126`);
   const spawn = lineMatching(f.tail, SPAWN_ERROR);
   if (spawn !== null) return harness("spawn-error", spawn);
+  if (lineMatching(f.tail, RUNNER_FAILED) !== null) return { origin: "card" };
   const sandbox = lineMatching(f.tail, SANDBOX_DENIED);
   if (sandbox !== null) return harness("sandbox-denied", sandbox);
   const permission = lineMatching(f.tail, PERMISSION_DENIED);
@@ -118,18 +132,23 @@ export const harnessErrorCopy = (p: {
   readonly where: string;
   readonly reason: HarnessReason;
   readonly detail: string;
-  /** The "Harness: …" card's title once the card stopped; null: it is retried. */
+  /** The "Harness: …" card's title once the card stopped; null: not stopped. */
   readonly stoppedFor: string | null;
+  /** Something tries the step again by itself (the merge queue); false: it waits for the owner. */
+  readonly retried: boolean;
 }): string => {
   const head = `${p.where}: ${HARNESS_REASON_COPY[p.reason]} (not the card's code; no automatic round spent). ${p.detail}`;
-  return p.stoppedFor === null
-    ? `${head} It is tried once more.`
-    : `${head} Stopped after ${HARNESS_REPEAT_LIMIT} identical failures: see the Todo card “${p.stoppedFor}”.`;
+  if (p.stoppedFor !== null) {
+    return `${head} Stopped after ${HARNESS_REPEAT_LIMIT} identical failures: see the Todo card “${p.stoppedFor}”.`;
+  }
+  return p.retried ? `${head} It is tried once more.` : `${head} Nothing retries it by itself: retry once the harness is fixed.`;
 };
 
 /** Card activity of a harness failure (exact copy). */
-export const harnessFailureLine = (where: string, reason: HarnessReason, stopped: boolean): string =>
-  `Harness error (${where}: ${HARNESS_REASON_COPY[reason]}) → ${stopped ? "stopped, harness card opened" : "no round spent, tried again"}`;
+export const harnessFailureLine = (where: string, reason: HarnessReason, stopped: boolean, retried: boolean): string =>
+  `Harness error (${where}: ${HARNESS_REASON_COPY[reason]}) → ${
+    stopped ? "stopped, harness card opened" : retried ? "no round spent, tried again" : "no round spent, waiting for the owner"
+  }`;
 
 /** The evidence one stuck card adds to the "Harness: …" card's description. */
 export const harnessEvidence = (p: {
@@ -180,13 +199,14 @@ export const harnessStreak = (p: {
 
 /**
  * A secret hit in a test file that is plainly a fixture: `fake` (the value itself says so: an
- * `EXAMPLE`/`fake`/`dummy`/`test` word, a long run of one character, `xxxxxx`) or `runtime` (the
+ * `EXAMPLE`/`fake`/`dummy`/`placeholder` word, a long run of one character, `xxxxxx`) or `runtime` (the
  * line builds it: concatenation, a template, `.repeat(`, `.join(`). It still blocks: only the fix
  * run's instruction changes.
  */
 export type SecretFixture = "fake" | "runtime";
 
-const FAKE_VALUE = /example|fake|dummy|test|sample|placeholder|not[-_]?real|x{6,}|(.)\1{7,}/i;
+// Never `test`: a provider's real test-mode key (`sk_test_…`) is a credential, not a fixture.
+const FAKE_VALUE = /example|fake|dummy|placeholder|not[-_]?real|x{6,}|(.)\1{7,}/i;
 const RUNTIME_BUILT = /["'`]\s*\+|\+\s*["'`]|\$\{|\.repeat\(|\.join\(|fromCharCode\(/;
 
 /** The fixture shape of a hit (`value` at `start` in `line`) in `file`, or null (a real secret). */
@@ -221,14 +241,13 @@ export const classifySecretHits = (
 const ANSI_COLOUR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 
 /**
- * The tests a merge check skipped, from its output: the named ones (`SANDBOX_SKIP_MARKER <name> —
- * <reason>`, printed by a test that skips itself in the sandbox, each once) and the runner's own
- * count (vitest/jest `Tests  3 passed | 2 skipped`, playwright `2 skipped`), whichever is more.
- * Null: nothing skipped.
+ * The tests a merge check skipped because of its sandbox, from its output: the ones that said so
+ * (`SANDBOX_SKIP_MARKER <name> — <reason>`, printed by a test that skips itself in the sandbox),
+ * each once. The runner's own "N skipped" is not counted: it also holds ordinary `.skip`/`.todo`
+ * and platform skips, which have nothing to do with the sandbox. Null: none.
  */
 export const parseSandboxSkips = (output: string): SandboxSkips | null => {
   const named = new Map<string, TestSkip>();
-  let counted = 0;
   for (const raw of output.split("\n")) {
     const line = raw.replace(ANSI_COLOUR, "").trim();
     const at = line.indexOf(SANDBOX_SKIP_MARKER);
@@ -238,16 +257,10 @@ export const parseSandboxSkips = (output: string): SandboxSkips | null => {
       const name = clip((split === -1 ? rest : rest.slice(0, split)).trim(), 200);
       const reason = clip(split === -1 ? "skipped in the sandbox" : rest.slice(split).replace(/^\s+[—–-]\s+/, "").trim(), 300);
       if (name !== "" && !named.has(name)) named.set(name, { name, reason });
-      continue;
     }
-    // vitest / jest summary: "Tests  12 passed | 2 skipped (14)", "Tests: 2 skipped, 12 passed",
-    // also behind a workspace runner's prefix ("packages/server test:  Tests …"); playwright "2 skipped".
-    const summary = /(?:^|\s)Tests:?\s.*?\b(\d+) skipped\b/.exec(line) ?? /(?:^|:\s+)(\d+) skipped$/.exec(line);
-    if (summary !== null) counted += Number(summary[1]);
   }
   const tests = [...named.values()].slice(0, TEST_SKIPS_KEPT_MAX);
-  const count = Math.max(counted, named.size);
-  return count === 0 ? null : { count, tests };
+  return named.size === 0 ? null : { count: named.size, tests };
 };
 
 /** Two checks' skips as one (counts added, names once). */

@@ -937,7 +937,7 @@ test("a check the sandbox denies is the harness's: never sent back (no round spe
   const recorded: HarnessFailure[] = [];
   const deps = depsOf(f, {
     checks: ["npx vp test run"],
-    check: () => ({ kind: "failed", exitCode: 1, tail: "ps: Operation not permitted\n Tests  1 failed | 9 passed", timedOut: false }),
+    check: () => ({ kind: "failed", exitCode: 1, tail: "ps: Operation not permitted", timedOut: false }),
     harnessFailure: (_id, failure) =>
       Effect.sync(() => {
         recorded.push(failure);
@@ -949,7 +949,7 @@ test("a check the sandbox denies is the harness's: never sent back (no round spe
   expect(f.sentBack).toEqual([]);
   expect(f.card.column).toBe("done");
   expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
-  expect(recorded).toEqual([{ origin: "harness", where: "npx vp test run", reason: "sandbox-denied", detail: "ps: Operation not permitted" }]);
+  expect(recorded).toEqual([{ origin: "harness", where: "npx vp test run", reason: "sandbox-denied", detail: "ps: Operation not permitted", retried: true }]);
   // The sync cycle tries it again: the identical failure stops it (failed, no loop).
   f.card.mergeState = "queued";
   expect(await run(deps, f.card.id)).toEqual({ kind: "failed", reason });
@@ -995,4 +995,25 @@ test("the checks' skipped tests reach the card when they pass; none is null", as
   const none: Array<SandboxSkips | null> = [];
   expect((await run(depsOf(g, { checksPassed: (_id, s) => Effect.sync(() => void none.push(s)) }), g.card.id)).kind).toBe("merged");
   expect(none).toEqual([null]);
+});
+
+test("a network blip is transient: the card waits (the sync cycle tries again), no streak, never stopped", async () => {
+  const f = fixture();
+  await approve(f);
+  const recorded: HarnessFailure[] = [];
+  const deps = depsOf(f, {
+    checks: ["npx vp test run"],
+    check: () => ({ kind: "failed", exitCode: 1, tail: "Error: getaddrinfo ENOTFOUND registry.npmjs.org", timedOut: false }),
+    harnessFailure: (_id, failure) =>
+      Effect.sync(() => {
+        recorded.push(failure);
+        return { stopped: true, harnessCardId: "x", message: "" };
+      }),
+  });
+  const reason = "npx vp test run: the network failed";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
+  f.card.mergeState = "queued";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
+  expect(recorded).toEqual([]);
+  expect(f.sentBack).toEqual([]);
 });
