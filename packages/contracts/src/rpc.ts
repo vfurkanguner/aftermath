@@ -17,6 +17,7 @@ import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { OutsideSessionRpcs } from "./outside-sessions.js";
 import { ReviewRpcs } from "./review.js";
+import { ScmRpcs } from "./scm.js";
 import { SearchRpcs } from "./search.js";
 import { SettingsRpcs } from "./settings.js";
 import { TerminalRpcs } from "./terminal.js";
@@ -260,4 +261,5 @@ export const AftermathRpcs = AppRpcs.merge(
   RemoteRpcs,
   AccessRpcs,
   OutsideSessionRpcs,
+  ScmRpcs,
 ).middleware(AccessGuard);

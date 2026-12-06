@@ -8,7 +8,11 @@ import { SqlClient } from "effect/sql";
  * move does not happen.
  */
 
-export type GitRefMoveReason = "sync" | "undo" | `merge:${string}` | `revert:${string}`;
+/**
+ * `pull` / `uncommit` (git panel §5, §6): the owner's Pull from the Source Control panel and the
+ * Undo of a commit made there. Neither is ever offered as "Undo last sync".
+ */
+export type GitRefMoveReason = "sync" | "undo" | "pull" | "uncommit" | `merge:${string}` | `revert:${string}`;
 
 /** A merge move's reason (C3 §2 step 6). */
 export const mergeReason = (cardId: string): `merge:${string}` => `merge:${cardId}`;
@@ -40,7 +44,7 @@ const MERGE_PREFIX = "merge:";
 const REVERT_PREFIX = "revert:";
 
 const readReason = (raw: string): GitRefMoveRow["reason"] =>
-  raw === "sync" || raw === "undo"
+  raw === "sync" || raw === "undo" || raw === "pull" || raw === "uncommit"
     ? raw
     : raw.startsWith(MERGE_PREFIX) && raw.length > MERGE_PREFIX.length
       ? (raw as `merge:${string}`)

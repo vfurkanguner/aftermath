@@ -358,6 +358,21 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListOutsideSessions: OWNER_REMOTE,
   PreviewOutsideSession: OWNER_REMOTE,
   ImportOutsideSession: OWNER_REMOTE,
+  // git panel: the owner's Source Control (reads show file contents; writes run the owner's git)
+  ScmGetStatus: OWNER_REMOTE,
+  ScmTargets: OWNER_REMOTE,
+  ScmFileDiff: OWNER_REMOTE,
+  ScmStage: OWNER_REMOTE,
+  ScmUnstage: OWNER_REMOTE,
+  ScmDiscard: OWNER_REMOTE,
+  ScmCommit: OWNER_REMOTE,
+  ScmUndoList: OWNER_REMOTE,
+  ScmUndo: OWNER_REMOTE,
+  ScmBranches: OWNER_REMOTE,
+  ScmSwitchBranch: OWNER_REMOTE,
+  ScmPush: OWNER_REMOTE,
+  ScmPull: OWNER_REMOTE,
+  ScmFetch: OWNER_REMOTE,
 };
 
 /**

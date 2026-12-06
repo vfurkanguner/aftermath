@@ -206,7 +206,7 @@ export const mergeFastForward = <E>(
  * the move and the check are one uninterruptible step: a shutdown never leaves the checkout
  * half-moved or the log out of step.
  */
-const moveRef = <E>(
+export const moveRef = <E>(
   realRoot: string,
   moves: RefMoveLog<E>,
   step: { readonly move: RefMove; readonly args: readonly string[] },

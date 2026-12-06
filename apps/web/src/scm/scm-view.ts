@@ -1,0 +1,97 @@
+import type { ScmBranchHeader, ScmEntry } from "@aftermath/contracts";
+
+/*
+ * Git panel §8 (pure): the Source Control panel's groups, row letters and copy. A file can sit in
+ * Staged and Changes at once (staged, then edited again); untracked and conflicted files are their
+ * own groups.
+ */
+
+export type GroupId = "conflicts" | "staged" | "changes" | "untracked";
+
+export type ScmRow = {
+  readonly entry: ScmEntry;
+  readonly group: GroupId;
+  /** The side its diff is read from. */
+  readonly side: "staged" | "unstaged";
+  /** One letter: M A D R C T U ?. */
+  readonly letter: string;
+};
+
+export type ScmGroup = { readonly id: GroupId; readonly title: string; readonly rows: ReadonlyArray<ScmRow> };
+
+export const GROUP_TITLE: Readonly<Record<GroupId, string>> = {
+  conflicts: "Conflicts",
+  staged: "Staged",
+  changes: "Changes",
+  untracked: "Untracked",
+};
+
+const ORDER: ReadonlyArray<GroupId> = ["conflicts", "staged", "changes", "untracked"];
+
+/** Every non-empty group, in panel order; rows sorted by path. */
+export const groupsOf = (entries: ReadonlyArray<ScmEntry>): ReadonlyArray<ScmGroup> => {
+  const rows: Record<GroupId, ScmRow[]> = { conflicts: [], staged: [], changes: [], untracked: [] };
+  for (const entry of entries) {
+    if (entry.kind === "unmerged") rows.conflicts.push({ entry, group: "conflicts", side: "unstaged", letter: "U" });
+    else if (entry.kind === "untracked") rows.untracked.push({ entry, group: "untracked", side: "unstaged", letter: "?" });
+    else {
+      if (entry.x !== ".") rows.staged.push({ entry, group: "staged", side: "staged", letter: entry.x });
+      if (entry.y !== ".") rows.changes.push({ entry, group: "changes", side: "unstaged", letter: entry.y });
+    }
+  }
+  return ORDER.filter((id) => rows[id].length > 0).map((id) => ({
+    id,
+    title: GROUP_TITLE[id],
+    rows: [...rows[id]].sort((a, b) => a.entry.path.localeCompare(b.entry.path)),
+  }));
+};
+
+export const stagedCount = (entries: ReadonlyArray<ScmEntry>): number =>
+  entries.filter((e) => e.kind !== "untracked" && e.kind !== "unmerged" && e.x !== ".").length;
+
+/** The paths a row's action needs: a staged rename unstages both its paths. */
+export const pathsOf = (row: ScmRow): ReadonlyArray<string> =>
+  row.group === "staged" && row.entry.origPath !== undefined ? [row.entry.path, row.entry.origPath] : [row.entry.path];
+
+export const rowKey = (row: ScmRow): string => `${row.group}:${row.entry.path}`;
+
+/** `main ↑1 ↓2`, `main (no upstream)`, `detached at 1a2b3c4`, `main · no commits yet`. */
+export const headerText = (h: ScmBranchHeader): string => {
+  if (h.branch === null) return h.oid === null ? "detached" : `detached at ${h.oid.slice(0, 7)}`;
+  if (h.oid === null) return `${h.branch} · no commits yet`;
+  if (h.upstream === null) return `${h.branch} · not published`;
+  if (h.upstreamGone) return `${h.branch} · upstream ${h.upstream} is gone`;
+  const counts = [h.ahead > 0 ? `↑${h.ahead}` : null, h.behind > 0 ? `↓${h.behind}` : null].filter((x) => x !== null);
+  return counts.length === 0 ? `${h.branch} → ${h.upstream}` : `${h.branch} → ${h.upstream} ${counts.join(" ")}`;
+};
+
+/** The push button's label: Publish a branch with no upstream. */
+export const pushLabel = (h: ScmBranchHeader): string => (h.upstream === null || h.upstreamGone ? "Publish" : "Push");
+
+export const discardConfirmText = (n: number): string =>
+  n === 1 ? "Discard the changes to this file? You can undo this from Recent." : `Discard the changes to ${n} files? You can undo this from Recent.`;
+
+export const switchConfirmText = (queued: number, from: string): string =>
+  `${queued} card${queued === 1 ? " is" : "s are"} queued to land on ${from}. They will wait until you switch back.`;
+
+/** The owner message of a failed call (`ScmRefused`), else a generic line. */
+export const errorText = (error: unknown): string => {
+  if (typeof error === "object" && error !== null && "_tag" in error) {
+    const e = error as { _tag: unknown; message?: unknown; what?: unknown };
+    if (e._tag === "ScmRefused" && typeof e.message === "string") return e.message;
+    if (e._tag === "NotFound") return `That ${typeof e.what === "string" ? e.what : "item"} is gone`;
+    if (e._tag === "Disconnected") return "Not connected to Aftermath";
+  }
+  return "Something went wrong";
+};
+
+/** "12 s ago", "3 min ago", "2 h ago", or the date. */
+export const agoText = (at: number, now: number): string => {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h ago`;
+  return new Date(at).toLocaleDateString();
+};

@@ -1,6 +1,7 @@
 import type { BoardGit } from "@aftermath/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectNow, setMergeQueuePaused, undoLastSync } from "@/data/board";
+import { openScm } from "@/dock/dock-store";
 import { MERGE_QUEUE_PAUSED, mergeQueueText, PAUSE_MERGE_QUEUE, RESUME_MERGE_QUEUE } from "./merge-view";
 import { pushNoticeToast } from "./toast-store";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -104,6 +105,11 @@ export function GitStatusLine({
         </span>
       ) : null}
       <span className="flex items-center gap-2">
+        {git.status.state !== "no-git" && git.status.state !== "unsafe-repo" ? (
+          <button type="button" data-testid="board-git-scm" onClick={() => openScm(projectId)} className={BUTTON_CLASS}>
+            Source Control
+          </button>
+        ) : null}
         {view.canFetch ? (
           <button type="button" data-testid="board-git-fetch" disabled={fetching} onClick={onFetch} className={BUTTON_CLASS}>
             {fetching ? FETCHING : FETCH_NOW}

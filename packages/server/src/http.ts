@@ -55,6 +55,7 @@ import { KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engi
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
+import { makeScmHandlers } from "./handlers/scm.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
@@ -648,6 +649,11 @@ export const startServer = (
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      // Git panel: the owner's Source Control (spec 2026-12-06-git-panel-design).
+      makeScmHandlers({ testAllowFileProtocol: opts.testGitFileRemote === true }).pipe(
+        Layer.provide(Layer.succeedContext(db)),
+        Layer.provide(Layer.succeedContext(kanban)),
+      ),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).
       outsideSessionsHandlersLayer.pipe(
