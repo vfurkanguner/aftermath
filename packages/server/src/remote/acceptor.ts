@@ -10,6 +10,10 @@ import { Data, Effect, Queue, type Scope, Stream } from "effect";
  * internet relay will be another acceptor. Closing the acceptor's scope stops listening and ends
  * every connection it accepted.
  *
+ * `admit` (Tailscale spec): asked about each new socket before anything else happens to it (before
+ * the tap relay, before a byte is read); false, a rejection or a throw destroys it. It sees the real
+ * addresses, the ones a tapped connection's loopback pair would hide.
+ *
  * E2E only (`AFTERMATH_TEST_LAN_TAP=<file>`): every byte each way is appended to `file` as a JSON line
  * `{dir:"in"|"out", conn, b64}` (the sniffer's view). The tapped connection is relayed through a
  * loopback pair, so the app still gets a real socket.
@@ -58,10 +62,23 @@ const tapWriter = (file: string) => (dir: "in" | "out", conn: number, chunk: Buf
  * Listens on `host:port` (`port` 0: a free one). `port` taken (`EADDRINUSE`) → `ListenFailed`; the
  * caller decides whether to bind another.
  */
+/** Who connected, as the listening socket sees it (`::ffff:`-mapped IPv4 unwrapped). */
+export interface AcceptedPeer {
+  readonly local: string;
+  readonly remote: string;
+}
+const IPV4_MAPPED = /^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/;
+const peerOf = (socket: Socket): AcceptedPeer => ({
+  local: (socket.localAddress ?? "").replace(IPV4_MAPPED, ""),
+  remote: (socket.remoteAddress ?? "").replace(IPV4_MAPPED, ""),
+});
+
 export const LanTcpAcceptor = (opts: {
   readonly host: string;
   readonly port: number;
   readonly tap?: string | undefined;
+  /** Runs first on every new socket; anything but `true` destroys it. */
+  readonly admit?: ((peer: AcceptedPeer) => boolean | Promise<boolean>) | undefined;
 }): Effect.Effect<RemoteAcceptor, ListenFailed, Scope.Scope> =>
   Effect.gen(function* () {
     const queue = yield* Queue.unbounded<Duplex>();
@@ -73,12 +90,34 @@ export const LanTcpAcceptor = (opts: {
     const server = createServer({ noDelay: true });
     yield* Effect.addFinalizer(() => closeServer(server, sockets).pipe(Effect.andThen(Queue.shutdown(queue))));
     const port = yield* listen(server, opts.port, opts.host);
+    const admit = opts.admit;
+    /** `handle` runs for an admitted socket only; a refused one is destroyed without a byte read. */
+    const gated = (handle: (socket: Socket) => void) => (socket: Socket) => {
+      track(socket);
+      if (admit === undefined) return handle(socket);
+      // Not read while it is judged: a fresh socket buffers until a reader attaches (no `pause()`,
+      // which would leave it paused for the HTTP server too).
+      socket.on("error", () => socket.destroy());
+      let verdict: boolean | Promise<boolean>;
+      try {
+        verdict = admit(peerOf(socket));
+      } catch {
+        verdict = false;
+      }
+      void Promise.resolve(verdict).then(
+        (ok) => {
+          if (ok !== true || socket.destroyed) return socket.destroy();
+          handle(socket);
+        },
+        () => socket.destroy(),
+      );
+    };
 
     if (opts.tap === undefined) {
-      server.on("connection", (socket) => {
-        track(socket);
-        Queue.offerUnsafe(queue, socket);
-      });
+      server.on(
+        "connection",
+        gated((socket) => Queue.offerUnsafe(queue, socket)),
+      );
       return { accept: Stream.fromQueue(queue), port };
     }
 
@@ -127,8 +166,7 @@ export const LanTcpAcceptor = (opts: {
       outers.delete(key);
       join(outer.outer, outer.conn, relayEnd);
     });
-    server.on("connection", (outer) => {
-      track(outer);
+    server.on("connection", gated((outer) => {
       // A reset before the relay end joins must not surface as an uncaught 'error'.
       outer.on("error", () => outer.destroy());
       outer.pause();
@@ -146,7 +184,7 @@ export const LanTcpAcceptor = (opts: {
       track(inner);
       inner.once("error", () => outer.destroy());
       outer.once("close", () => inner.destroy());
-    });
+    }));
     return { accept: Stream.fromQueue(queue), port };
   });
 

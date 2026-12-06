@@ -77,7 +77,8 @@ const unauthorized = () => HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED,
  * last one closing (`down`). The caller debounces.
  */
 export interface LanPresence {
-  readonly up: (deviceId: string, address: string) => void;
+  /** `local`: the address the socket arrived on (a tailnet one, or not: Tailscale spec). */
+  readonly up: (deviceId: string, address: string, local: string) => void;
   readonly down: (deviceId: string) => void;
 }
 
@@ -238,7 +239,8 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
         const set = socketsOf.get(deviceId) ?? new Set<Duplex>();
         set.add(socket);
         socketsOf.set(deviceId, set);
-        if (held === 0) presence?.up(deviceId, ((socket as Socket).remoteAddress ?? "").replace(IPV4_MAPPED, ""));
+        if (held === 0)
+          presence?.up(deviceId, ((socket as Socket).remoteAddress ?? "").replace(IPV4_MAPPED, ""), ((socket as Socket).localAddress ?? "").replace(IPV4_MAPPED, ""));
         // A socket is one device's for its life: another device's request on it is refused.
       } else if (current !== deviceId) return false;
       authed.add(req);

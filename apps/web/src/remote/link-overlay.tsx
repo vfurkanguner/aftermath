@@ -87,7 +87,7 @@ function RemoteChromeInner() {
   const hostName = link?.hostName ?? host?.hostName ?? "";
   return (
     <>
-      <ConnectionChip state={state} />
+      <ConnectionChip state={state} via={link?.via} />
       {BLOCKING.has(state) ? <LinkOverlay state={state} hostName={hostName} /> : null}
       {/* One stack under the title bar: the removal banner first, the connecting line below it, never on top of it. */}
       <div className="absolute inset-x-0 top-7 z-50 flex flex-col">

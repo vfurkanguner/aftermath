@@ -9,7 +9,7 @@ import { dbBoundary, dbBoundaryStream } from "./chat.js";
 /**
  * Remote access (remote-access Tasks 4–5): the host's RPCs (remote access, the pairing window and
  * the owner's decision) and the client's own pairing RPCs. All are `host-only` in the access table:
- * served to this Mac's own renderer, never to a remote caller.
+ * served to this Mac's own renderer, never to a remote caller; `GetHostRoutes` alone is `open`.
  */
 export const remoteHandlersLayer = RemoteRpcs.toLayer(
   Effect.gen(function* () {
@@ -19,6 +19,9 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
     const reports = yield* TestReportCaps;
     return {
       SetRemoteAccess: ({ on }) => remote.setOn(on).pipe(dbBoundary("SetRemoteAccess")),
+      // Tailscale spec: the owner's reach (host-only), and the tailnet routes any signed device may learn.
+      SetRemoteReach: ({ reach, sameUserCheck }) => remote.setReach(reach, sameUserCheck).pipe(dbBoundary("SetRemoteReach")),
+      GetHostRoutes: () => remote.hostRoutes.pipe(dbBoundary("GetHostRoutes")),
       WatchRemoteHost: () => remote.watch.pipe(dbBoundaryStream("WatchRemoteHost")),
       DismissRemoteNotice: () => remote.dismissNotice.pipe(dbBoundary("DismissRemoteNotice")),
       OpenPairingWindow: () => remote.openPairing.pipe(dbBoundary("OpenPairingWindow")),

@@ -23,6 +23,7 @@ import {
 import { Context, Effect, Exit, Fiber, Layer, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
+import { routeKindOf } from "./tailscale.js";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
 import { discoverHosts } from "./discovery.js";
@@ -189,13 +190,16 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
           }),
         ).pipe(Effect.orDie);
 
-      /** Stores the pairing; false when the host id is pinned to another key (never overwritten). */
+      /**
+       * Stores the pairing; false when the host id is pinned to another key (never overwritten). The
+       * address it was reached at is the first route, with its kind (a pairing over Tailscale: `tailnet`).
+       */
       const store = (row: { hostId: string; name: string; hostPub: string; deviceId: string; sealedKey: string; address: string; port: number; pairedAs: PairedAs }) =>
         run(
           Effect.gen(function* () {
             const s = yield* SqlClient.SqlClient;
             yield* s`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at)
-              VALUES (${row.hostId}, ${row.name}, ${row.hostPub}, ${row.deviceId}, ${row.sealedKey}, ${JSON.stringify([{ address: row.address, port: row.port }])}, ${row.pairedAs}, ${new Date().toISOString()})
+              VALUES (${row.hostId}, ${row.name}, ${row.hostPub}, ${row.deviceId}, ${row.sealedKey}, ${JSON.stringify([{ address: row.address, port: row.port, kind: routeKindOf(row.address) }])}, ${row.pairedAs}, ${new Date().toISOString()})
               ON CONFLICT(host_id) DO UPDATE SET name = excluded.name, device_id = excluded.device_id,
                 device_key_sealed = excluded.device_key_sealed, last_addresses = excluded.last_addresses, paired_as = excluded.paired_as,
                 paired_at = excluded.paired_at
