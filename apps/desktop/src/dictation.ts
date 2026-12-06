@@ -236,7 +236,9 @@ const prepare = async (askMicrophone: boolean): Promise<DictationReadiness> => {
   if (!askMicrophone) return { ok: true, locales: ready.locales, installed: ready.installed };
   const mic = await microphoneAccess();
   if (mic !== "granted") return { ok: false, reason: mic === "restricted" ? "mic-restricted" : "mic-denied" };
-  return { ok: true, locales: ready.locales, installed: ready.installed };
+  // With the stand-in the page feeds synthetic silence: a sandboxed test suite never gets audio
+  // capture to open (it hangs before the first chunk), and E2E needs no real sound.
+  return { ok: true, locales: ready.locales, installed: ready.installed, ...(standIn() !== undefined ? { fakeMicrophone: true } : {}) };
 };
 
 /** Dictation's IPC for `win`: only its own page's main frame is heard. */

@@ -386,6 +386,8 @@ final class LegacyRecognition: @unchecked Sendable {
     /// Bumped with each request, so a replaced request's late callbacks are ignored.
     private var generation = 0
     private var ended = false
+    /// The current request's last partial text (each partial is the whole request's text so far).
+    private var partial = ""
 
     init(_ recognizer: SFSpeechRecognizer, words: [String]) {
         self.recognizer = recognizer
@@ -409,6 +411,7 @@ final class LegacyRecognition: @unchecked Sendable {
     /// Starts recognising `request` (call with `lock` held).
     private func startRequest() {
         generation += 1
+        partial = ""
         let mine = generation
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             self?.handle(result, error, generation: mine)
@@ -420,7 +423,16 @@ final class LegacyRecognition: @unchecked Sendable {
         defer { lock.unlock() }
         guard mine == generation else { return }
         if let result {
-            output.yield((result.bestTranscription.formattedString, result.isFinal))
+            let text = result.bestTranscription.formattedString
+            if result.isFinal {
+                // After a long silence the end of audio can bring an empty final: the request's
+                // last partial (what the panel shows) is its text then, not nothing.
+                output.yield((legacyFinalText(text, lastPartial: partial), true))
+                partial = ""
+            } else {
+                partial = text
+                output.yield((text, false))
+            }
             if result.isFinal {
                 if ended {
                     output.finish()

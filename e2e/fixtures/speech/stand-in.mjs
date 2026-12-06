@@ -8,7 +8,8 @@
 // - audio: the first chunk shows "hello" as volatile text; from the fifth on, "hello from" is
 //   settled and "the stand-in" volatile.
 // - stop: done with "hello from the stand-in", or AFTERMATH_TEST_SPEECH_SAY's text (only if audio
-//   came), else "".
+//   came), else "". With AFTERMATH_TEST_SPEECH_EMPTY_FINAL=1: a blank text event, then done with ""
+//   (the legacy recogniser's empty final after a long silence).
 // - cancel: done, cancelled.
 // AFTERMATH_TEST_SPEECH_LOG (optional): every command is appended there as one JSON line, audio as
 // its byte count only, so a test can check what reached the recogniser.
@@ -25,6 +26,8 @@ const said = () => {
   }
   return "hello from the stand-in";
 };
+/** AFTERMATH_TEST_SPEECH_EMPTY_FINAL=1: a stop ends with a blank text, then done with "". */
+const emptyFinal = process.env.AFTERMATH_TEST_SPEECH_EMPTY_FINAL === "1";
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const note = (o) => {
   if (log) appendFileSync(log, `${JSON.stringify(o)}\n`);
@@ -70,6 +73,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "stop":
       if (session?.id !== msg.id || session.done) return;
       session.done = true;
+      if (emptyFinal) {
+        // The legacy recogniser after a long silence: the end of audio brings an empty final.
+        out({ type: "text", id: msg.id, final: "", volatile: "" });
+        out({ type: "done", id: msg.id, text: "", cancelled: false });
+        return;
+      }
       out({ type: "done", id: msg.id, text: session.chunks > 0 ? said() : "", cancelled: false });
       break;
     case "cancel":
