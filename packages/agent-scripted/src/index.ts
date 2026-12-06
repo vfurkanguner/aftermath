@@ -26,6 +26,7 @@ import type {
 import { DEFAULT_CHUNK_MS, DEFAULT_CHUNK_SIZE, Fixture } from "./fixture.js";
 import type { FileOp, FixtureCumulativeUsage, FixtureUsage, Step } from "./fixture.js";
 import { echoOptionsFrames, failWithFrames, type EchoOptionsView } from "./sdk-frames.js";
+import { resolveCommand, resultText, runMcpApp } from "./mcp-app-step.js";
 
 export { ECHO_OPTIONS_PREFIX, echoOptionsText, type EchoOptionsView } from "./sdk-frames.js";
 
@@ -701,6 +702,41 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
             Effect.promise(() => probeMcp(ctx, step.server, step.call)).pipe(
               Effect.map((output): AgentEvent => ({ type: "tool-result", toolCallId, output, isError: false })),
             ),
+          ),
+        );
+      }
+      case "mcpApp": {
+        const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const name = `mcp__${step.server}__${step.tool}`;
+        const connection = resolveCommand(step, fixturesDir);
+        const run = ctx.approve({ toolCallId, toolName: name, input: step.input }).pipe(
+          Effect.flatMap((decision) =>
+            decision !== "allow"
+              ? Effect.succeed<ReadonlyArray<AgentEvent>>([{ type: "tool-result", toolCallId, output: DENIED_OUTPUT, isError: true }])
+              : Effect.promise(() => runMcpApp(step, connection, ctx.cwd)).pipe(
+                  Effect.map(({ view, result }): ReadonlyArray<AgentEvent> => [
+                    ...(view === null
+                      ? []
+                      : [{ type: "mcp-app-view", toolCallId, ...view, connection: step.unreachable === true ? null : connection } as AgentEvent]),
+                    // A marker, not an event: the hold before the result.
+                    { type: "hold" } as unknown as AgentEvent,
+                    ...(view === null ? [] : [{ type: "mcp-app-result", toolCallId, result: result as Schema.Json } as AgentEvent]),
+                    { type: "tool-result", toolCallId, output: resultText(result), isError: result["isError"] === true },
+                  ]),
+                ),
+          ),
+        );
+        return Stream.concat(
+          Stream.make({ type: "tool-call", toolCallId, name, input: step.input } as AgentEvent),
+          Stream.fromEffect(run).pipe(
+            Stream.flatMap((events) => Stream.fromIterable(events)),
+            // The view shows while the tool "runs": its result comes `holdMs` later.
+            Stream.mapEffect((event) =>
+              (event as { type: string }).type === "hold"
+                ? Effect.sleep(Duration.millis(step.holdMs ?? 0)).pipe(Effect.as(null))
+                : Effect.succeed(event),
+            ),
+            Stream.filter((event): event is AgentEvent => event !== null),
           ),
         );
       }

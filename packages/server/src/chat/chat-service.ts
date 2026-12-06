@@ -580,6 +580,11 @@ export interface ChatServiceShape {
    */
   readonly addTurnPrompt: (provider: TurnPromptProvider) => void;
   /**
+   * Internal (MCP Apps): text put before an owner message's turn input, taken once per turn (the
+   * provider forgets what it gave). The stored user message keeps the owner's own text.
+   */
+  readonly addTurnInputPrefix: (provider: (threadId: string) => string) => void;
+  /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
    * A test run's suite runs under its test-writing turn's policy, built and checked moments before.
@@ -718,6 +723,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       return servers.length === 0 ? {} : { turnToolServers: servers };
     };
     const turnPromptProviders: TurnPromptProvider[] = [];
+    const inputPrefixProviders: Array<(threadId: string) => string> = [];
+    const inputPrefixFor = (threadId: string): string =>
+      inputPrefixProviders
+        .map((provider) => {
+          try {
+            return provider(threadId);
+          } catch {
+            return "";
+          }
+        })
+        .join("");
     /** The turn's system-prompt append and disallowed tools as `TurnContext` fields (none: no field). */
     const turnPromptFor = (turn: Parameters<TurnPromptProvider>[0]) =>
       Effect.gen(function* () {
@@ -1674,7 +1690,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* FiberSet.run(
             fibers,
             Effect.interruptible(
-              runTurn(thread, project.value, { text, attachments: turnAttachments }, turn),
+              runTurn(
+                thread,
+                project.value,
+                // MCP Apps: a view's `ui/update-model-context` rides on the owner's next message
+                // (the agent reads it; the chat shows the owner's own text).
+                { text: !unprompted && origin === "owner" ? `${inputPrefixFor(threadId)}${text}` : text, attachments: turnAttachments },
+                turn,
+              ),
             ),
           );
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);
@@ -2074,6 +2097,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       addTurnPrompt: (provider) => {
         turnPromptProviders.push(provider);
+      },
+      addTurnInputPrefix: (provider) => {
+        inputPrefixProviders.push(provider);
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);
