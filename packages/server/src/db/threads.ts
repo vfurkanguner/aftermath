@@ -220,7 +220,9 @@ export interface ImportedTurn {
  * Agent import (0037): a root chat continued from a Claude Code session started outside
  * Aftermath. The thread (`origin = 'terminal'`, `agent_session_id` = the session its next turn
  * resumes, `origin_session_id` = the outside session's own id) and its history rows (`imported = 1`,
- * seqs from 1) are written in ONE transaction: a chat never exists without its history.
+ * seqs from 1) are written in ONE transaction: a chat never exists without its history. A chat
+ * already made from the same outside session (checked in the transaction; the unique index
+ * `threads_origin_session` backs it) is returned instead, and nothing is written.
  */
 export const insertImported = (t: {
   readonly id: string;
@@ -238,8 +240,10 @@ export const insertImported = (t: {
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    yield* sql.withTransaction(
+    const id = yield* sql.withTransaction(
       Effect.gen(function* () {
+        const taken = yield* sql<{ readonly id: string }>`SELECT id FROM threads WHERE origin_session_id = ${t.originSessionId} LIMIT 1`;
+        if (taken[0] !== undefined) return taken[0].id;
         yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
             parent_thread_id, hidden_at, sandbox, agent_session_id, origin, origin_session_id)
           VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
@@ -252,9 +256,10 @@ export const insertImported = (t: {
               VALUES (${t.id}, ${seq}, ${turn.turnId}, ${body.type}, ${JSON.stringify(body)}, ${turn.at}, 1)`;
           }
         }
+        return t.id;
       }),
     );
-    return toRow(yield* Effect.fromOption(yield* byId(t.id)));
+    return toRow(yield* Effect.fromOption(yield* byId(id)));
   }).pipe(Effect.orDie);
 
 /**

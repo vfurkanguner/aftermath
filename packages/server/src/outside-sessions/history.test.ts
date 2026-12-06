@@ -92,6 +92,36 @@ test("secrets are masked in prompts, replies, tool inputs and results, and count
   expect(JSON.stringify(turns)).toContain("sk-a…");
 });
 
+/** A fake PEM block, built from pieces so no line of the source matches the secret patterns. */
+const PEM_BODY = ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ", "AAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUxOQAAACBf", "QyNTUxOQAAACBfZmFrZWtleWZha2VrZXlmYWtla2V5"];
+const pemLine = (edge: "BEGIN" | "END") => `-----${edge} ` + "OPENSSH PRIVATE" + " KEY-----";
+
+test("a private key read in a tool result is masked whole, header to END line, not just its header", () => {
+  const pem = [pemLine("BEGIN"), ...PEM_BODY, pemLine("END")].join("\n");
+  const { turns, masked } = mapHistory(
+    [
+      user("u1", "show my key"),
+      assistant("a1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "cat ~/.ssh/id_ed25519" } }]),
+      user("u2", [{ type: "tool_result", tool_use_id: "t1", content: `before\n${pem}\nafter` }]),
+    ],
+    opts,
+  );
+  expect(masked).toBe(1);
+  const result = turns[0]?.bodies.find((b) => b.type === "tool-result");
+  expect(result?.type === "tool-result" && result.output).toBe("before\n----…\nafter");
+  const stored = JSON.stringify(turns);
+  for (const line of PEM_BODY) expect(stored).not.toContain(line);
+  expect(stored).not.toContain("PRIVATE KEY");
+});
+
+test("a private key cut off before its END line is masked to the end of the text", () => {
+  const r = maskSecrets(["key:", pemLine("BEGIN"), ...PEM_BODY].join("\n"));
+  expect(r).toEqual({ text: "key:\n----…", count: 1 });
+  // Two keys in one text are two secrets, each masked whole.
+  const two = [pemLine("BEGIN"), PEM_BODY[0], pemLine("END"), "mid", pemLine("BEGIN"), PEM_BODY[1], pemLine("END")].join("\n");
+  expect(maskSecrets(two)).toEqual({ text: "----…\nmid\n----…", count: 2 });
+});
+
 test("a subagent's steps carry their parent tool call; its prompt starts no turn", () => {
   const { turns } = mapHistory(
     [

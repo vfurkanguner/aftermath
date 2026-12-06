@@ -76,12 +76,20 @@ export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string
 };
 
 /**
+ * Masking only: a private key from its BEGIN line through its END line, or to the end of the text
+ * when the END line is missing (a cut-off tool result). The detection pattern above matches the
+ * BEGIN line alone, which is enough to flag a diff but would leave the key body in clear here.
+ */
+export const PRIVATE_KEY_BLOCK = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$(?![\s\S]))/g;
+
+/**
  * Agent import: `text` with every secret the patterns find replaced by its masked form (`sk-a…`),
- * and how many were replaced. Overlapping matches count once, as in `findSecrets`.
+ * and how many were replaced. Overlapping matches count once, as in `findSecrets`; a private key
+ * is masked whole (`PRIVATE_KEY_BLOCK`), never just its header.
  */
 export const maskSecrets = (text: string): { readonly text: string; readonly count: number } => {
   const spans: Array<readonly [number, number]> = [];
-  for (const { pattern } of SECRET_PATTERNS) {
+  for (const pattern of [PRIVATE_KEY_BLOCK, ...SECRET_PATTERNS.map((p) => p.pattern)]) {
     pattern.lastIndex = 0;
     for (const m of text.matchAll(pattern)) {
       const start = m.index;

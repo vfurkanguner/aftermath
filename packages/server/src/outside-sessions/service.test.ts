@@ -179,3 +179,41 @@ test("a live session is forked: the chat resumes the copy and says so", () =>
       expect(types.at(-1)).toEqual({ type: "turn-completed" });
     }),
   ));
+
+test("two imports of one session at once make one chat and one fork (serialized per session)", () =>
+  run((svc, { projectId, calls }) =>
+    Effect.gen(function* () {
+      const [a, b] = yield* Effect.all([svc.importSession(projectId, "work", LIVE), svc.importSession(projectId, "work", LIVE)], {
+        concurrency: 2,
+      });
+      expect(a.threadId).toBe(b.threadId);
+      expect(calls.forked).toEqual([LIVE]);
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM threads WHERE origin_session_id = ${LIVE}`;
+      expect(rows[0]?.n).toBe(1);
+    }),
+  ));
+
+test("the insert itself refuses a second chat for one outside session: it returns the first", () =>
+  run((_svc, { projectId }) =>
+    Effect.gen(function* () {
+      const base = {
+        projectId,
+        title: "t",
+        agent: "claude" as const,
+        model: "default",
+        permissionMode: "auto" as const,
+        accountId: "claude-default",
+        sandbox: "on" as const,
+        sessionId: IDLE,
+        originSessionId: IDLE,
+        turns: [{ turnId: "imported-x", at: "2026-12-06T00:00:00.000Z", bodies: [{ type: "turn-completed" as const }] }],
+      };
+      const first = yield* Threads.insertImported({ ...base, id: "first" });
+      const second = yield* Threads.insertImported({ ...base, id: "second" });
+      expect(second.id).toBe(first.id);
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM messages WHERE thread_id = 'second'`;
+      expect(rows[0]?.n).toBe(0);
+    }),
+  ));

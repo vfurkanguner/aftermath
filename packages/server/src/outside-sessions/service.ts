@@ -9,7 +9,7 @@ import {
   OutsideSessionsUnavailable,
   type ThreadEvent,
 } from "@aftermath/contracts";
-import { Context, Effect, Layer, Option } from "effect";
+import { Context, Effect, Layer, Option, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService } from "../chat/chat-service.js";
@@ -199,10 +199,40 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
       return [...turns.slice(0, -1), { ...last, bodies }];
     };
 
+    /**
+     * One import per outside session at a time (two windows, or a retry after a slow answer): the
+     * second waits, then finds the first one's chat. Without it both would pass the "already
+     * imported" check across the reader's round-trips, and two chats would write one transcript
+     * (or two forks would be made). The insert re-checks in its transaction and a unique index
+     * backs it (0037). Locks are dropped once no import of that session waits.
+     */
+    const importLocks = new Map<string, { readonly lock: Semaphore.Semaphore; waiting: number }>();
+    const oneAtATime = <A, E>(sessionId: string, effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+      Effect.suspend(() => {
+        let entry = importLocks.get(sessionId);
+        if (entry === undefined) {
+          entry = { lock: Semaphore.makeUnsafe(1), waiting: 0 };
+          importLocks.set(sessionId, entry);
+        }
+        const held = entry;
+        held.waiting += 1;
+        return held.lock.withPermits(1)(effect).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              held.waiting -= 1;
+              if (held.waiting === 0 && importLocks.get(sessionId) === held) importLocks.delete(sessionId);
+            }),
+          ),
+        );
+      });
+
     const importSession: OutsideSessionsShape["importSession"] = (projectId, accountId, sessionId) =>
+      oneAtATime(sessionId, importOnce(projectId, accountId, sessionId));
+
+    const importOnce = (projectId: string, accountId: string, sessionId: string) =>
       Effect.gen(function* () {
         const root = yield* projectRoot(projectId);
-        // Already imported: its chat (idempotent; a double click makes one chat).
+        // Already imported: its chat (idempotent; checked under the session's lock).
         const existing = SAFE_SESSION_ID.test(sessionId) ? yield* Threads.importedFrom(sessionId).pipe(withDb) : null;
         if (existing !== null) return { threadId: existing, forked: false };
         const account = yield* accountReader(accountId);

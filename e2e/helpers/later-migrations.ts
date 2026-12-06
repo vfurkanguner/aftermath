@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
- * - 0037_outside_sessions: `threads.origin`, `threads.origin_session_id`, `messages.imported`;
+ * - 0037_outside_sessions: the index `threads_origin_session`, then `threads.origin`,
+ *   `threads.origin_session_id`, `messages.imported`;
  * - 0036_card_merge: `cards.merge_state`, `cards.merge_reason`, `cards.merge_queued_at`,
  *   `cards.merge_queued_by`, `cards.merged_sha`;
  * - 0035_git_ref_moves: `git_ref_moves` (and its index `git_ref_moves_by_project`);
@@ -70,6 +71,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'git_ref_moves'").get() !== undefined) {
     db.exec('DROP TABLE "git_ref_moves"');
     dropped.push("git_ref_moves");
+  }
+  // 0037: the unique index first, since SQLite refuses to drop a column an index names.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'threads_origin_session'").get() !== undefined) {
+    db.exec('DROP INDEX "threads_origin_session"');
+    dropped.push("threads_origin_session");
   }
   // 0037, 0036, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, then 0026: plain columns (no index names them).
   for (const [table, column] of [
