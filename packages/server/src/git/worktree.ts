@@ -18,6 +18,7 @@ import { Effect, Semaphore } from "effect";
 import { candidates } from "../kanban/slug.js";
 import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
+import { WITHOUT_GENERATED_PATHSPECS } from "./generated-paths.js";
 import { projectGitDir, worktreeGitDir } from "./project-git-dir.js";
 
 /*
@@ -1993,6 +1994,8 @@ export const scanAddedLines = (
  * an already-modified file shows) and every untracked file's content hash, in path order.
  * The status, the diff and each file are hashed as they stream, so their size is no limit. An
  * untracked path it cannot hash (unreadable, a nested repo) fails it: the caller fails closed.
+ * Uncommitted generated e2e output (`generated-paths.ts`, `e2e/artifacts/**`) is left out: a test
+ * run rewrites it, which is no change to what was reviewed. A commit still moves `HEAD`.
  */
 export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerprint, WorktreeError> =>
   Effect.gen(function* () {
@@ -2020,12 +2023,35 @@ export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerp
           Effect.catch(toWorktreeError),
         );
       });
-    const status = yield* streamed(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    const status = yield* streamed([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--",
+      ...WITHOUT_GENERATED_PATHSPECS,
+    ]);
     const diff = yield* streamed(
-      ["diff", "HEAD", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--"],
+      [
+        "diff",
+        "HEAD",
+        "--binary",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--",
+        ...WITHOUT_GENERATED_PATHSPECS,
+      ],
       TREE_DIFF_TIMEOUT_MS,
     );
-    const untracked = [...(yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env))].sort();
+    const untracked = [
+      ...(yield* gitRecords(
+        dir,
+        ["ls-files", "--others", "--exclude-standard", "-z", "--", ...WITHOUT_GENERATED_PATHSPECS],
+        env,
+      )),
+    ].sort();
     const files = createHash("sha256");
     for (const rel of untracked) {
       files.update(`${rel}\0${(yield* hashWorktreeFile(dir, rel)) ?? "-"}\0`);

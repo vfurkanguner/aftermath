@@ -1,4 +1,5 @@
 import type { SavedApproval } from "../db/card-runs.js";
+import { isGeneratedPath } from "../git/generated-paths.js";
 import type { ChangedFile } from "../git/worktree.js";
 
 /*
@@ -34,8 +35,9 @@ export const isTestPath = (path: string): boolean => {
  * whose content (or presence) differs from what was approved, and a test file deleted since the
  * approval. Both lists are changes since the card's base, so a path in only one of them changed
  * too (newly changed, or put back to its base). A test path the approval had and `now` lacks
- * counts as deleted (fail closed: it may be a test the card added, now gone). `{ files: [] }` is
- * the card's base: every product change since it.
+ * counts as deleted (fail closed: it may be a test the card added, now gone). Generated e2e output
+ * (`isGeneratedPath`, `e2e/artifacts/**`) never counts. `{ files: [] }` is the card's base: every
+ * product change since it.
  */
 export const productChangesSince = (
   approval: Pick<SavedApproval, "files">,
@@ -49,6 +51,9 @@ export const productChangesSince = (
     const before = approved.get(path);
     const after = current.get(path);
     if (before === after) continue;
+    // Generated e2e output (`e2e/artifacts/**`): the runner rewrites and removes it on every run,
+    // so it is neither product code nor a deleted test.
+    if (isGeneratedPath(path)) continue;
     if (!isTestPath(path)) {
       out.add(path);
       continue;

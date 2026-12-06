@@ -148,3 +148,16 @@ test("an untracked nested repository is named in the refusal", async () => {
   // A path that is no worktree at all: the generic copy (fail closed).
   expect(await Effect.runPromise(readDiffGates(join(root, "nowhere"), baseSha))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
 });
+
+test("generated e2e output (e2e/artifacts) is not scanned for secrets; a rule file there still counts", async () => {
+  mkdirSync(join(tree, "e2e", "artifacts", "phase-1"), { recursive: true });
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "rejects-bad-token.json"), `{"token":"${ghp}"}\n`);
+  const got = await gates();
+  expect(got.secrets.filter((s) => s.file.startsWith("e2e/artifacts/"))).toEqual([]);
+  // The same token in a real spec is still found.
+  writeFileSync(join(tree, "e2e", "token.spec.ts"), `const t = "${ghp}";\n`);
+  expect((await gates()).secrets).toContainEqual({ file: "e2e/token.spec.ts", line: 1, kind: "GitHub token", masked: "ghp_…" });
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "CLAUDE.md"), "rules\n");
+  expect((await gates()).ruleFiles).toContain("e2e/artifacts/phase-1/CLAUDE.md");
+  rmSync(join(tree, "e2e"), { recursive: true, force: true });
+});

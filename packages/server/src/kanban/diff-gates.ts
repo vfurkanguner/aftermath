@@ -1,5 +1,6 @@
 import type { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { isGeneratedPath } from "../git/generated-paths.js";
 import { changedFiles, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
 
@@ -75,7 +76,11 @@ export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string
   return out;
 };
 
-/** C0 §3: the rule files and secrets in the card's change since `baseSha`. */
+/**
+ * C0 §3: the rule files and secrets in the card's change since `baseSha`. The secret scan skips
+ * generated e2e output (`isGeneratedPath`); the rule-file check does not (no artifact is named
+ * like a rule file, so a test run's churn never trips it, and one that is stays caught).
+ */
 export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {
     const files = yield* changedFiles(worktreePath, baseSha);
@@ -88,6 +93,9 @@ export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Ef
     const secrets: SecretHit[] = [];
     yield* scanAddedLines(worktreePath, baseSha, ({ file, line, text }) => {
       if (secrets.length >= SECRET_HITS_MAX) return;
+      // Generated e2e output (`e2e/artifacts/**`) is the suite's redacted record (its fixtures'
+      // fake tokens included), rewritten by every run: not the card's code, not scanned.
+      if (isGeneratedPath(file)) return;
       for (const hit of findSecrets(text)) {
         if (secrets.length >= SECRET_HITS_MAX) return;
         secrets.push({ file, line, kind: hit.kind, masked: hit.masked });
