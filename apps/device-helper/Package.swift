@@ -22,5 +22,7 @@ let package = Package(
                 .linkedFramework("VideoToolbox"),
             ]
         ),
+        // The pure parts (SpeechPlan.swift): `swift test --package-path apps/device-helper`.
+        .testTarget(name: "DeviceHelperTests", dependencies: ["DeviceHelper"], path: "Tests/DeviceHelperTests"),
     ]
 )

@@ -73,7 +73,11 @@ export const DICTATION_MESSAGES = {
   "mic-missing": "No microphone was found.",
   "mic-failed": "The microphone couldn't be opened.",
   "unsupported-locale": "On-device dictation doesn't support this language. Choose another in Settings › Dictation.",
+  "locale-unavailable":
+    "This Mac doesn't offer an on-device speech model for this language. Choose another in Settings › Dictation.",
   assets: "The speech model for this language couldn't be downloaded. Check the connection and try again.",
+  "speech-denied":
+    "Aftermath can't use speech recognition. Allow it in System Settings › Privacy & Security › Speech Recognition.",
   analyzer: "Speech recognition failed. Try again.",
 } as const;
 

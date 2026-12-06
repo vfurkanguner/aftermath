@@ -9,7 +9,9 @@ import Speech
 // stays loaded between sessions); one session runs at a time. It is a separate mode of this binary
 // so it ships, signs and resolves exactly like the device stream. Recognition is Apple's
 // SpeechAnalyzer (macOS 26) with SpeechTranscriber, or DictationTranscriber for the languages
-// SpeechTranscriber lacks (Turkish): on device, no audio leaves the Mac. The helper
+// SpeechTranscriber lacks. Where SpeechAnalyzer has no model for a language on this Mac (Apple
+// never installs DictationTranscriber's Turkish asset on macOS 26), the legacy SFSpeechRecognizer
+// runs it, on device only (SpeechPlan.swift decides). No audio leaves the Mac. The helper
 // never opens the microphone; the renderer captures it and sends the samples here.
 //
 // Wire: newline-delimited JSON, both ways (unlike the stream's binary framing: audio is small).
@@ -23,14 +25,18 @@ import Speech
 //   {type:"cancel", id}                 drop the session: `done` with cancelled true
 // Out:
 //   {type:"ready", available, locales?, installed?, reason?}
-//                                       once, first. locales: BCP-47 ids either transcriber supports;
-//                                       installed: those whose model is on this Mac already.
+//                                       once, first. locales: BCP-47 ids a dictation can run in;
+//                                       installed: those that start without a download.
 //                                       reason: "macos" (needs macOS 26) | "unavailable" (no
 //                                       on-device transcriber on this Mac)
 //   {type:"state", id, state}           state: "preparing" | "downloading" (the locale's model is
 //                                       being installed) | "listening"
 //   {type:"text", id, final, volatile}  the session's text so far: settled, then still changing
-//   {type:"error", id, reason, detail}  reason: "unsupported-locale" | "assets" | "analyzer";
+//   {type:"error", id, reason, detail}  reason: "unsupported-locale" (nothing here knows the
+//                                       language) | "locale-unavailable" (this Mac isn't offered
+//                                       its model) | "assets" (the model's download failed) |
+//                                       "speech-denied" (speech recognition not allowed; the
+//                                       legacy recogniser needs it) | "analyzer";
 //                                       the session's `done` follows
 //   {type:"done", id, text, cancelled}  the last message of every session
 // Unreadable lines and commands for another session are skipped (stderr). End of stdin ends the
@@ -115,29 +121,33 @@ func joinTranscript(_ head: String, _ tail: String) -> String {
     return "\(a) \(b)"
 }
 
-/// The wire's PCM (Int16, 16 kHz, mono) into buffers of the analyzer's own format.
+/// The wire's PCM (Int16, 16 kHz, mono), or another format's buffers, into buffers of the
+/// recogniser's own format.
 @available(macOS 26.0, *)
 final class PCMConverter {
     static let wireFormat = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true
     )!
 
+    private let source: AVAudioFormat
     private let target: AVAudioFormat
     private let converter: AVAudioConverter?
 
-    init(to target: AVAudioFormat) throws {
+    init(from source: AVAudioFormat = PCMConverter.wireFormat, to target: AVAudioFormat) throws {
+        self.source = source
         self.target = target
-        if target == PCMConverter.wireFormat {
+        if target == source {
             converter = nil
         } else {
-            guard let converter = AVAudioConverter(from: PCMConverter.wireFormat, to: target) else {
-                throw SpeechFailure(reason: "analyzer", detail: "no converter to \(target)")
+            guard let converter = AVAudioConverter(from: source, to: target) else {
+                throw SpeechFailure(reason: "analyzer", detail: "no converter from \(source) to \(target)")
             }
             converter.primeMethod = .none
             self.converter = converter
         }
     }
 
+    /// Wire PCM (the converter must be from the wire format).
     func convert(_ pcm: Data) -> AVAudioPCMBuffer? {
         let frames = AVAudioFrameCount(pcm.count / 2)
         guard frames > 0, let input = AVAudioPCMBuffer(pcmFormat: PCMConverter.wireFormat, frameCapacity: frames),
@@ -147,9 +157,13 @@ final class PCMConverter {
         pcm.withUnsafeBytes { raw in
             if let source = raw.baseAddress { memcpy(destination, source, Int(frames) * 2) }
         }
+        return convert(input)
+    }
+
+    func convert(_ input: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
         guard let converter else { return input }
-        let ratio = target.sampleRate / PCMConverter.wireFormat.sampleRate
-        let capacity = AVAudioFrameCount((Double(frames) * ratio).rounded(.up)) + 64
+        let ratio = target.sampleRate / source.sampleRate
+        let capacity = AVAudioFrameCount((Double(input.frameLength) * ratio).rounded(.up)) + 64
         guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
         let feed = OneShotFeed(input)
         var error: NSError?
@@ -229,18 +243,38 @@ enum Transcriber: Sendable {
         return nil
     }
 
-    /// Every language either transcriber supports, and those whose model is on this Mac, as BCP-47.
-    /// Installed means installed for the transcriber `make` picks: a language SpeechTranscriber
-    /// speaks counts only with its model, whatever dictation model the system has for it.
+    /// The state of this transcriber's model on this Mac. Not `installedLocales`: that lists the
+    /// system dictation's languages even where Apple offers SpeechAnalyzer no asset (Turkish).
+    func asset() async -> LocaleOffer.Asset {
+        switch await AssetInventory.status(forModules: [module]) {
+        case .installed: .installed
+        case .supported, .downloading: .downloadable
+        case .unsupported: .unsupported
+        @unknown default: .unsupported
+        }
+    }
+
+    var offerKind: LocaleOffer.Kind {
+        switch self {
+        case .speech: .speech
+        case .dictation: .dictation
+        }
+    }
+
+    /// The languages to report in `ready` (see `reportedLocales`), each judged by the recogniser a
+    /// dictation in it would actually run.
     static func locales() async -> (supported: [String], installed: [String]) {
-        let ids = { (locales: [Locale]) in Set(locales.map { $0.identifier(.bcp47) }) }
-        let dictationSupported = ids(await DictationTranscriber.supportedLocales)
-        let dictationInstalled = ids(await DictationTranscriber.installedLocales)
-        let speechAvailable = SpeechTranscriber.isAvailable
-        let speechSupported = speechAvailable ? ids(await SpeechTranscriber.supportedLocales) : []
-        let speechInstalled = speechAvailable ? ids(await SpeechTranscriber.installedLocales) : []
-        let installed = speechInstalled.union(dictationInstalled.subtracting(speechSupported))
-        return (speechSupported.union(dictationSupported).sorted(), installed.sorted())
+        var tags = Set(await DictationTranscriber.supportedLocales.map { $0.identifier(.bcp47) })
+        if SpeechTranscriber.isAvailable {
+            tags.formUnion(await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) })
+        }
+        tags.formUnion(SFSpeechRecognizer.supportedLocales().map { $0.identifier(.bcp47) })
+        var offers: [String: LocaleOffer] = [:]
+        for tag in tags {
+            let (offer, _) = await Engine.offer(for: Locale(identifier: tag))
+            offers[tag] = offer
+        }
+        return reportedLocales(offers)
     }
 
     /// Calls `took` with each result's text and whether it is final, until the results end.
@@ -254,11 +288,153 @@ enum Transcriber: Sendable {
     }
 }
 
+/// The recogniser a dictation runs on, once ready to take audio.
+@available(macOS 26.0, *)
+enum Engine {
+    case analyzer(Transcriber, Locale)
+    case legacy(SFSpeechRecognizer)
+
+    /// What this Mac offers for `wanted` (see `EnginePlan.choose`), with SpeechAnalyzer's
+    /// transcriber for it, if any.
+    static func offer(for wanted: Locale) async -> (LocaleOffer, (Transcriber, Locale)?) {
+        let made = await Transcriber.make(for: wanted)
+        var offer = LocaleOffer()
+        if let (transcriber, _) = made { offer.analyzer = (transcriber.offerKind, await transcriber.asset()) }
+        if let recognizer = SFSpeechRecognizer(locale: wanted) {
+            offer.legacy = recognizer.supportsOnDeviceRecognition ? .onDevice : .serverOnly
+        }
+        return (offer, made)
+    }
+
+    /// The recogniser for `wanted`, its model installed first if it must be (`downloading` is
+    /// called before an install starts). Throws a `SpeechFailure` with the wire's reason.
+    static func prepare(for wanted: Locale, downloading: () -> Void) async throws -> Engine {
+        let (offer, made) = await offer(for: wanted)
+        let plan = EnginePlan.choose(offer)
+        log("speech: \(wanted.identifier(.bcp47)): \(offer.analyzer.map { "\($0.kind) model \($0.asset)" } ?? "no analyzer"), legacy \(offer.legacy) → \(plan)")
+        switch plan {
+        case let .unavailable(reason):
+            throw SpeechFailure(reason: reason, detail: wanted.identifier)
+        case .legacy:
+            return try await legacy(for: wanted)
+        case .analyzer:
+            guard let (transcriber, locale) = made else { throw SpeechFailure(reason: "analyzer", detail: "no transcriber") }
+            return .analyzer(transcriber, locale)
+        case let .download(fallback):
+            guard let (transcriber, locale) = made else { throw SpeechFailure(reason: "analyzer", detail: "no transcriber") }
+            do {
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber.module]) {
+                    downloading()
+                    try await request.downloadAndInstall()
+                }
+                return .analyzer(transcriber, locale)
+            } catch {
+                log("speech: the \(locale.identifier(.bcp47)) model didn't install: \(error)")
+                if fallback { return try await legacy(for: wanted) }
+                throw SpeechFailure(reason: await installFailureReason(error, transcriber), detail: String(describing: error))
+            }
+        }
+    }
+
+    /// "locale-unavailable" when Apple never offers this Mac the model (the asset is unsupported,
+    /// or the install ended "Not Installing": nothing was ever going to download), else "assets"
+    /// (a download that failed, e.g. offline).
+    private static func installFailureReason(_ error: Error, _ transcriber: Transcriber) async -> String {
+        if await transcriber.asset() == .unsupported { return "locale-unavailable" }
+        if String(describing: error).contains("Not Installing") { return "locale-unavailable" }
+        return "assets"
+    }
+
+    /// The legacy recogniser for `wanted`, on device, once the user allows speech recognition.
+    private static func legacy(for wanted: Locale) async throws -> Engine {
+        guard let recognizer = SFSpeechRecognizer(locale: wanted), recognizer.supportsOnDeviceRecognition else {
+            throw SpeechFailure(reason: "locale-unavailable", detail: wanted.identifier)
+        }
+        var status = SFSpeechRecognizer.authorizationStatus()
+        if status == .notDetermined {
+            status = await withCheckedContinuation { done in
+                SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) }
+            }
+        }
+        guard status == .authorized else {
+            throw SpeechFailure(reason: "speech-denied", detail: "speech recognition authorization: \(status.rawValue)")
+        }
+        return .legacy(recognizer)
+    }
+}
+
+/// One dictation on the legacy recogniser (`SFSpeechRecognizer`), on device only: audio never
+/// leaves the Mac, as with SpeechAnalyzer. Used for the languages SpeechAnalyzer can't provide here.
+@available(macOS 26.0, *)
+final class LegacyRecognition: @unchecked Sendable {
+    /// Each result's text (the whole utterance so far) and whether it is final; ends after the final
+    /// one, or throws when recognition fails before `endAudio`.
+    let results: AsyncThrowingStream<(String, Bool), Error>
+    let format: AVAudioFormat
+    private let recognizer: SFSpeechRecognizer
+    private let request: SFSpeechAudioBufferRecognitionRequest
+    private let lock = NSLock()
+    private var task: SFSpeechRecognitionTask?
+    private var ended = false
+
+    init(_ recognizer: SFSpeechRecognizer, words: [String]) {
+        self.recognizer = recognizer
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = true
+        request.addsPunctuation = true
+        request.taskHint = .dictation
+        request.contextualStrings = words
+        self.request = request
+        format = request.nativeAudioFormat
+        let (results, output) = AsyncThrowingStream.makeStream(of: (String, Bool).self)
+        self.results = results
+        let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            if let result {
+                output.yield((result.bestTranscription.formattedString, result.isFinal))
+                if result.isFinal {
+                    output.finish()
+                    return
+                }
+            }
+            guard let error else { return }
+            // After the end of audio an error is the recogniser having nothing more ("no speech
+            // detected"): the dictation ends with what it had.
+            if self?.audioEnded ?? true {
+                log("speech: legacy recogniser ended: \(error)")
+                output.finish()
+            } else {
+                output.finish(throwing: error)
+            }
+        }
+        lock.withLock { self.task = task }
+    }
+
+    private var audioEnded: Bool { lock.withLock { ended } }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        request.append(buffer)
+    }
+
+    /// No more audio: the final result follows, then `results` ends.
+    func endAudio() {
+        lock.withLock { ended = true }
+        request.endAudio()
+    }
+
+    func cancel() {
+        lock.withLock { ended = true }
+        lock.withLock { task }?.cancel()
+    }
+}
+
 /// One dictation: from `start` to its `done`.
 @available(macOS 26.0, *)
 actor DictationSession {
     nonisolated let id: String
     private var analyzer: SpeechAnalyzer?
+    /// Set instead of `analyzer`/`input` when the legacy recogniser runs the dictation.
+    private var legacy: LegacyRecognition?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var converter: PCMConverter?
     /// Audio that came before the analyzer was ready (it loads, or its model installs).
@@ -280,48 +456,20 @@ actor DictationSession {
         SpeechOut.send(["type": "state", "id": id, "state": "preparing"])
         do {
             let wanted = requested.isEmpty ? Locale.current : Locale(identifier: requested)
-            guard let (transcriber, locale) = await Transcriber.make(for: wanted) else {
-                throw SpeechFailure(reason: "unsupported-locale", detail: wanted.identifier)
-            }
-            log("speech: \(locale.identifier(.bcp47)) with the \(transcriber.kind) transcriber")
-            let module = transcriber.module
-            do {
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-                    SpeechOut.send(["type": "state", "id": id, "state": "downloading"])
-                    try await request.downloadAndInstall()
-                }
-            } catch {
-                throw SpeechFailure(reason: "assets", detail: String(describing: error))
+            let id = self.id
+            let engine = try await Engine.prepare(for: wanted) {
+                SpeechOut.send(["type": "state", "id": id, "state": "downloading"])
             }
             if cancelled || finished { return }
-            let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) ?? PCMConverter.wireFormat
-            let converter = try PCMConverter(to: format)
-            let analyzer = SpeechAnalyzer(
-                modules: [module],
-                options: .init(priority: .userInitiated, modelRetention: .lingering)
-            )
-            // Held from here, so a failure or a cancel below releases it (`teardown`).
-            self.analyzer = analyzer
-            if !words.isEmpty {
-                let context = AnalysisContext()
-                context.contextualStrings[.general] = words
-                try await analyzer.setContext(context)
+            switch engine {
+            case let .analyzer(transcriber, locale):
+                log("speech: \(locale.identifier(.bcp47)) with the \(transcriber.kind) transcriber")
+                try await startAnalyzer(transcriber, words: words)
+            case let .legacy(recognizer):
+                log("speech: \(wanted.identifier(.bcp47)) with the legacy recogniser, on device")
+                try startLegacy(recognizer, words: words)
             }
-            try await analyzer.prepareToAnalyze(in: format)
-            let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
-            try await analyzer.start(inputSequence: stream)
-            results = Task { [weak self] in
-                do {
-                    try await transcriber.forEachResult { [weak self] text, final in await self?.took(text, final: final) }
-                } catch {
-                    // The recogniser broke mid-dictation: say so and end it with what it had.
-                    await self?.failed(SpeechFailure(reason: "analyzer", detail: String(describing: error)))
-                    await self?.abandon()
-                }
-            }
-            self.converter = converter
-            self.input = input
-            // Cancelled (or ended) while it got ready: `done` went out already; release the analyzer.
+            // Cancelled (or ended) while it got ready: `done` went out already; release the recogniser.
             if cancelled || finished {
                 await teardown()
                 return
@@ -341,9 +489,60 @@ actor DictationSession {
         }
     }
 
+    /// SpeechAnalyzer, started and taking input (`analyzer`, `input`, `converter` set).
+    private func startAnalyzer(_ transcriber: Transcriber, words: [String]) async throws {
+        let module = transcriber.module
+        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) ?? PCMConverter.wireFormat
+        let converter = try PCMConverter(to: format)
+        let analyzer = SpeechAnalyzer(
+            modules: [module],
+            options: .init(priority: .userInitiated, modelRetention: .lingering)
+        )
+        // Held from here, so a failure or a cancel below releases it (`teardown`).
+        self.analyzer = analyzer
+        if !words.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = words
+            try await analyzer.setContext(context)
+        }
+        try await analyzer.prepareToAnalyze(in: format)
+        let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
+        try await analyzer.start(inputSequence: stream)
+        results = Task { [weak self] in
+            do {
+                try await transcriber.forEachResult { [weak self] text, final in await self?.took(text, final: final) }
+            } catch {
+                // The recogniser broke mid-dictation: say so and end it with what it had.
+                await self?.failed(SpeechFailure(reason: "analyzer", detail: String(describing: error)))
+                await self?.abandon()
+            }
+        }
+        self.converter = converter
+        self.input = input
+    }
+
+    /// The legacy recogniser, taking input (`legacy`, `converter` set).
+    private func startLegacy(_ recognizer: SFSpeechRecognizer, words: [String]) throws {
+        let recognition = LegacyRecognition(recognizer, words: words)
+        // Held from here, so a failure or a cancel below releases it (`teardown`).
+        legacy = recognition
+        converter = try PCMConverter(to: recognition.format)
+        results = Task { [weak self] in
+            do {
+                for try await (text, final) in recognition.results { await self?.took(text, final: final) }
+            } catch {
+                await self?.failed(SpeechFailure(reason: "analyzer", detail: String(describing: error)))
+                await self?.abandon()
+            }
+        }
+    }
+
+    /// A recogniser is taking audio.
+    private var ready: Bool { input != nil || legacy != nil }
+
     func append(_ pcm: Data) {
         if cancelled || stopRequested || finished { return }
-        if input == nil {
+        if !ready {
             pending.append(pcm)
         } else {
             feed(pcm)
@@ -354,7 +553,7 @@ actor DictationSession {
         if stopRequested || finished { return }
         stopRequested = true
         // Not ready yet: `run` finishes the input once it is.
-        if input != nil { await finishInput() }
+        if ready { await finishInput() }
     }
 
     func cancel() async {
@@ -372,10 +571,12 @@ actor DictationSession {
         await teardown()
     }
 
-    /** Stops the input and the analyzer, whatever state they are in (idempotent). */
+    /** Stops the input and the recogniser, whatever state they are in (idempotent). */
     private func teardown() async {
         input?.finish()
         input = nil
+        legacy?.cancel()
+        legacy = nil
         if let analyzer {
             self.analyzer = nil
             await analyzer.cancelAndFinishNow()
@@ -385,13 +586,18 @@ actor DictationSession {
 
     private func feed(_ pcm: Data) {
         guard let buffer = converter?.convert(pcm) else { return }
-        input?.yield(AnalyzerInput(buffer: buffer))
+        if let legacy {
+            legacy.append(buffer)
+        } else {
+            input?.yield(AnalyzerInput(buffer: buffer))
+        }
     }
 
     private func finishInput() async {
         if stopping || finished { return }
         stopping = true
         input?.finish()
+        legacy?.endAudio()
         do {
             try await analyzer?.finalizeAndFinishThroughEndOfInput()
         } catch {
@@ -531,13 +737,13 @@ func runSpeechFile(path: String, locale requested: String) -> Never {
     Task {
         do {
             let wanted = requested.isEmpty ? Locale.current : Locale(identifier: requested)
-            guard let (transcriber, locale) = await Transcriber.make(for: wanted) else {
-                log("speech: unsupported locale \(wanted.identifier)")
-                exit(ExitCode.failed)
-            }
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber.module]) {
-                log("speech: installing the \(locale.identifier) model…")
-                try await request.downloadAndInstall()
+            let engine = try await Engine.prepare(for: wanted) { log("speech: installing the \(wanted.identifier) model…") }
+            let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+            guard case let .analyzer(transcriber, locale) = engine else {
+                guard case let .legacy(recognizer) = engine else { exit(ExitCode.failed) }
+                let text = try await transcribeLegacy(file, recognizer)
+                print("[\(wanted.identifier(.bcp47)) · legacy] \(text)")
+                exit(ExitCode.ok)
             }
             let collected = FinalText()
             let collector = Task {
@@ -545,17 +751,36 @@ func runSpeechFile(path: String, locale requested: String) -> Never {
                     if final { await collected.add(text) }
                 }
             }
-            let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
             let analyzer = SpeechAnalyzer(modules: [transcriber.module])
             try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
             try await collector.value
             let text = await collected.text
             print("[\(locale.identifier(.bcp47)) · \(transcriber.kind)] \(text)")
             exit(ExitCode.ok)
+        } catch let failure as SpeechFailure {
+            log("speech: \(failure.reason): \(failure.detail)")
+            exit(ExitCode.failed)
         } catch {
             log("speech: \(error)")
             exit(ExitCode.failed)
         }
     }
     dispatchMain()
+}
+
+/// `file` through the legacy recogniser, the same way a dictation feeds it: buffer by buffer.
+@available(macOS 26.0, *)
+private func transcribeLegacy(_ file: AVAudioFile, _ recognizer: SFSpeechRecognizer) async throws -> String {
+    let recognition = LegacyRecognition(recognizer, words: [])
+    let converter = try PCMConverter(from: file.processingFormat, to: recognition.format)
+    while file.framePosition < file.length,
+          let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) {
+        try file.read(into: buffer)
+        if buffer.frameLength == 0 { break }
+        if let converted = converter.convert(buffer) { recognition.append(converted) }
+    }
+    recognition.endAudio()
+    var text = ""
+    for try await (piece, final) in recognition.results where final { text = joinTranscript(text, piece) }
+    return text
 }

@@ -19,6 +19,8 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *    the words to expect; both reach the recogniser with the next dictation.
  *  - dictation-language-menu: the chevron beside the mic picks the language; the next dictation
  *    starts in it.
+ *  - dictation-locale-unavailable: a language whose model this Mac isn't offered fails with its own
+ *    message (locale-unavailable), not the download one.
  *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer.
  *  - voice-command-send-undo: "gönder" on the command key waits with an Undo (Undo keeps the
  *    message), and a second "send" sends it once the window passes.
@@ -214,6 +216,22 @@ test("dictation-language-menu", async () => {
   await draft.getByTestId("dictation-language").click();
   await expect(page.getByTestId("dictation-language-tr-TR")).toHaveAttribute("data-state", "checked");
   await page.keyboard.press("Escape");
+});
+
+test("dictation-locale-unavailable", async () => {
+  const { page, draft, speechLog } = await withDraft();
+  // A language the recogniser lists but this Mac isn't offered a model for (the stand-in's is-IS):
+  // its own message, not the download failure's.
+  await draft.getByTestId("dictation-language").click();
+  await page.getByTestId("dictation-language-is-IS").click();
+  await expect(page.getByTestId("dictation-language-menu")).toBeHidden({ timeout: UI_MS });
+  await draft.getByTestId("dictation-button").click();
+  const error = draft.getByTestId("dictation-error");
+  await expect(error).toContainText("This Mac doesn't offer an on-device speech model for this language", { timeout: UI_MS });
+  await expect(error).not.toContainText("couldn't be downloaded");
+  await screenshot(page, "dictation-locale-unavailable", "error");
+  expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("is-IS");
+  await expect(draft.getByTestId("composer-input")).toHaveValue("");
 });
 
 test("composer-hide-in-input", async () => {
