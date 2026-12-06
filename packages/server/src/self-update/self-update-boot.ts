@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { type Context, Effect, Scope } from "effect";
+import { type Context, Effect, Scope, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
 import type { SelfUpdateLaunch } from "../config.js";
 import * as Projects from "../db/projects.js";
@@ -75,5 +75,17 @@ export const startSelfUpdate = (p: {
       }),
     );
     yield* Scope.addFinalizer(p.scope, Effect.sync(updater.stop));
+    // The owner set or changed the repo: a check now, so Settings shows where it stands.
+    let lastRepo = p.settings.get().selfUpdate.repoPath;
+    yield* p.settings.changes.pipe(
+      Stream.runForEach((s) =>
+        Effect.sync(() => {
+          if (s.selfUpdate.repoPath === lastRepo) return;
+          lastRepo = s.selfUpdate.repoPath;
+          updater.kick();
+        }),
+      ),
+      Effect.forkIn(p.scope),
+    );
     return updater;
   });
