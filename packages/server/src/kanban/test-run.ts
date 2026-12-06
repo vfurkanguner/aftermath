@@ -312,6 +312,21 @@ const ESCAPE_RULES: ReadonlyArray<string> = [
 ];
 
 /**
+ * After `ESCAPE_RULES` (the later rule wins): git itself may run. On macOS `/usr/bin/git` is a shim
+ * that executes the active developer dir's git (Xcode's or the Command Line Tools'), and its
+ * subcommands live in that dir's `libexec/git-core`; the developer-tools ban above would otherwise
+ * stop every `git` in a sandboxed suite or merge check (seen 2026-12-06: the merge queue's server
+ * unit tests, which build temp repos, all failed with "can't exec …/Xcode.app/…/usr/bin/git").
+ * Only git's own binaries, minus its credential helpers: the compilers and `xcrun` stay banned.
+ */
+const GIT_EXEC_RULES: ReadonlyArray<string> = [
+  '(allow process-exec (regex #"^/Applications/Xcode[^/]*\\.app/Contents/Developer/usr/bin/git(-[A-Za-z0-9-]+)?$") (regex #"^/Applications/Xcode[^/]*\\.app/Contents/Developer/usr/libexec/git-core/") (regex #"^/Library/Developer/CommandLineTools/usr/bin/git(-[A-Za-z0-9-]+)?$") (subpath "/Library/Developer/CommandLineTools/usr/libexec/git-core"))',
+  // Not git's credential helpers: `git-credential-osxkeychain` is the program the owner's Keychain
+  // items trust, so `git credential fill` would hand a test the owner's tokens without a prompt.
+  '(deny process-exec (regex #"^(/Applications/Xcode[^/]*\\.app/Contents/Developer|/Library/Developer/CommandLineTools)/usr/libexec/git-core/git-credential-"))',
+];
+
+/**
  * K-R13 hardening (security review I1): WebKit is enforced by the profile, not only by the
  * doctor's answer, which the agent-written config can forge. No Chromium, Chrome, Edge or Firefox
  * binary may start (Playwright's browser folders, any `chrom*`/`firefox*`/`msedge*` folder or file,
@@ -345,6 +360,7 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     `(allow file-write* ${subpaths(policy.allowWrite)} ${DEVICE_WRITES})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
     ...ESCAPE_RULES,
+    ...GIT_EXEC_RULES,
     OTHER_BROWSER_RULE,
   ].join("\n");
 };
