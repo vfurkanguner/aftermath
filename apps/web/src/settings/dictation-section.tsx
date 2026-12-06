@@ -13,7 +13,7 @@ import {
   parseHotkey,
   serializeHotkey,
 } from "@/voice/hotkey";
-import { ActionButton, Row, Section, Switch } from "./controls";
+import { ActionButton, Row, Section } from "./controls";
 
 /** The commands as Settings lists them, with a few of their phrases each. */
 const COMMAND_HELP: ReadonlyArray<{ readonly id: CommandId; readonly label: string }> = [
@@ -194,17 +194,6 @@ export function DictationSection() {
             ))}
           </SelectContent>
         </Select>
-      </Row>
-      <Row
-        label="Send when I say “send”"
-        hint="End a dictation with “send”, “send now”, “gönder” or “yolla”: the words go in without it, then send."
-      >
-        <Switch
-          testId="dictation-send-phrase"
-          label="Send when a dictation ends with a send phrase"
-          checked={prefs.sendPhrase}
-          onChange={(sendPhrase) => setDictationPrefs({ sendPhrase })}
-        />
       </Row>
       <details data-testid="dictation-commands" className="group px-4 py-2.5">
         <summary className="cursor-pointer text-[13px] text-text outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">

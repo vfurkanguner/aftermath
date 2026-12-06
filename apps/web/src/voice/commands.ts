@@ -24,19 +24,7 @@ export type CommandId =
 
 /** Each command's phrases, as people say them; normalised (`normalize`) before matching. */
 export const COMMAND_PHRASES: Readonly<Record<CommandId, readonly string[]>> = {
-  send: [
-    "send",
-    "send it",
-    "send now",
-    "send message",
-    "send the message",
-    "submit",
-    "gönder",
-    "şimdi gönder",
-    "yolla",
-    "mesajı gönder",
-    "gönder bunu",
-  ],
+  send: ["send", "send it", "send message", "send the message", "submit", "gönder", "yolla", "mesajı gönder", "gönder bunu"],
   stop: ["stop", "stop it", "stop the turn", "stop the agent", "interrupt", "halt", "dur", "durdur", "kes", "ajanı durdur"],
   approve: ["approve", "approve it", "allow", "allow it", "accept", "onayla", "izin ver", "kabul et"],
   deny: ["deny", "deny it", "reject", "decline", "reddet", "izin verme", "reddet bunu"],
@@ -154,44 +142,4 @@ export const matchCommand = (utterance: string): CommandMatch | null => {
     }
   }
   return best === null || tied ? null : { id: best.id, phrase: best.phrase };
-};
-
-/*
- * A send phrase at the very END of a dictation ("fix the parser, gönder"): the dictated text goes
- * in and the composer sends it. Only the last words count, matched exactly (a dictation is free
- * text: "önder" is a name, not a slip of "gönder"); "I'll send it tomorrow" is just text.
- */
-
-/** The send phrases, as normalised word lists, longest first (so "mesajı gönder" wins over "gönder"). */
-const SEND_PHRASES: ReadonlyArray<readonly string[]> = COMMAND_PHRASES.send
-  .map((p) => normalize(p).split(" "))
-  .sort((a, b) => b.length - a.length);
-
-/** Words of the original text with where they start, so the body keeps its own spelling. */
-const WORD = /[\p{L}\p{N}'’`]+/gu;
-
-/** What a trailing send phrase leaves to insert: the body may be "" (the phrase was all there was). */
-export interface TrailingSend {
-  readonly body: string;
-  /** The phrase as it was said (with what followed it: "gönder." / "send it please"). */
-  readonly phrase: string;
-}
-
-/** Cut after the body: separators a speaker's pause leaves before the phrase (a full stop stays). */
-const TRAILING_SEPARATORS = /[\s,;:\-–—]+$/u;
-
-/** `text` without a send phrase it ENDS with (fillers and punctuation after it too), or `null`. */
-export const splitTrailingSend = (text: string): TrailingSend | null => {
-  const words = [...text.matchAll(WORD)].map((m) => ({ at: m.index, norm: normalize(m[0]) })).filter((w) => w.norm !== "");
-  let end = words.length;
-  // "send it please." / "gönder lütfen": what follows the phrase carries nothing.
-  while (end > 0 && FILLERS.has(words[end - 1]?.norm ?? "")) end--;
-  for (const phrase of SEND_PHRASES) {
-    const start = end - phrase.length;
-    if (start < 0) continue;
-    if (!phrase.every((w, i) => words[start + i]?.norm === w)) continue;
-    const at = words[start]?.at ?? 0;
-    return { body: text.slice(0, at).replace(TRAILING_SEPARATORS, "").trim(), phrase: text.slice(at).trim() };
-  }
-  return null;
 };

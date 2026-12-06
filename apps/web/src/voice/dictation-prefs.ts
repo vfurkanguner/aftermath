@@ -18,8 +18,6 @@ export interface DictationPrefs {
   readonly words: readonly string[];
   /** Silence (ms) after speech before a dictation sends itself; `null` is Off. */
   readonly autoSendMs: AutoSendDelay;
-  /** A dictation ending in a send phrase ("…, gönder") is sent. */
-  readonly sendPhrase: boolean;
 }
 
 export const DEFAULT_PREFS: DictationPrefs = {
@@ -28,7 +26,6 @@ export const DEFAULT_PREFS: DictationPrefs = {
   locale: "",
   words: [],
   autoSendMs: DEFAULT_AUTO_SEND_MS,
-  sendPhrase: true,
 };
 const STORAGE_KEY = "aftermath.dictation";
 const MAX_WORDS = 200;
@@ -65,8 +62,7 @@ export const sanitizePrefs = (v: unknown): DictationPrefs => {
   const autoSendMs = (AUTO_SEND_CHOICES as readonly unknown[]).includes(o.autoSendMs)
     ? (o.autoSendMs as AutoSendDelay)
     : DEFAULT_AUTO_SEND_MS;
-  const sendPhrase = typeof o.sendPhrase === "boolean" ? o.sendPhrase : true;
-  return { hotkey, commandHotkey, locale, words, autoSendMs, sendPhrase };
+  return { hotkey, commandHotkey, locale, words, autoSendMs };
 };
 const sanitize = sanitizePrefs;
 

@@ -7,11 +7,15 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/tes
 
 vi.mock("@/remote/remote-config", () => ({ isRemoteWindow: () => false }));
 let onLevel: ((level: number) => void) | null = null;
+/** When set, the microphone is still opening: `startRecorder` waits on this. */
+let micOpening: Promise<void> | null = null;
+const micClosed = vi.fn();
 vi.mock("./recorder", () => ({
   MicrophoneError: class extends Error {},
   startRecorder: async (_pcm: unknown, level: (l: number) => void) => {
     onLevel = level;
-    return { finish: () => Promise.resolve(), close: () => undefined };
+    if (micOpening !== null) await micOpening;
+    return { finish: () => Promise.resolve(), close: micClosed };
   },
 }));
 
@@ -64,104 +68,72 @@ beforeEach(() => {
   vi.useFakeTimers();
   sink.mockClear();
   bridge.stop.mockClear();
-  setDictationPrefs({ autoSendMs: 3_500, sendPhrase: true });
+  micOpening = null;
+  micClosed.mockClear();
+  setDictationPrefs({ autoSendMs: 3_500 });
 });
 afterEach(() => {
   dictation.cancelDictation();
   vi.useRealTimers();
 });
 
-describe("a send phrase at the end", () => {
-  test("is stripped; the rest goes in and is sent", async () => {
+describe("Insert (■, the dictation key, the Insert button)", () => {
+  test("inserts, unsent", async () => {
     await start();
     say("Devam et gönder");
-    expect(dictation.getDictationView().willSend).toBe(true);
-    finalText = "Devam et, gönder.";
-    dictation.stopDictation();
-    expect(dictation.getDictationView().sending).toBe(true);
-    await settle();
-    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Devam et", true);
-  });
-
-  test("alone, sends what the composer already holds", async () => {
-    await start();
-    say("Gönder.");
-    finalText = "Gönder.";
-    dictation.stopDictation();
-    await settle();
-    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "", true);
-  });
-
-  test("in the middle is ordinary text", async () => {
-    await start();
-    say("I'll send it tomorrow");
-    expect(dictation.getDictationView().willSend).toBe(false);
-    finalText = "I'll send it tomorrow.";
-    dictation.stopDictation();
-    await settle();
-    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "I'll send it tomorrow.", false);
-  });
-
-  test("once settled, a short quiet stops and sends without a key", async () => {
-    await start();
-    say("Testleri yaz", "gönder");
-    await settle(2_000);
-    // Still live (volatile): nothing yet.
-    expect(bridge.stop).not.toHaveBeenCalled();
-    say("Testleri yaz gönder");
-    finalText = "Testleri yaz gönder";
-    await settle(1_300);
-    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Testleri yaz", true);
-  });
-
-  test("voice after a settled phrase waits: the speaker went on", async () => {
-    await start();
-    say("I want to send");
-    // Still talking for 2 s, the recogniser not yet showing it.
-    for (let t = 0; t < 2_000; t += 50) {
-      onLevel?.(0.8);
-      await settle(50);
-    }
-    expect(bridge.stop).not.toHaveBeenCalled();
-    say("I want to send the logs");
-    expect(dictation.getDictationView().willSend).toBe(false);
-    await settle(1_300);
-    expect(bridge.stop).not.toHaveBeenCalled();
-  });
-
-  test("a held key: sent on release, not before", async () => {
-    await start("hold");
-    say("Devam et gönder");
-    await settle(5_000);
-    expect(bridge.stop).not.toHaveBeenCalled();
     finalText = "Devam et gönder";
     dictation.stopDictation();
     await settle();
-    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Devam et", true);
-  });
-
-  test("off in Settings: the phrase is text and nothing is sent", async () => {
-    setDictationPrefs({ sendPhrase: false, autoSendMs: null });
-    await start();
-    say("Devam et gönder");
-    expect(dictation.getDictationView().willSend).toBe(false);
-    finalText = "Devam et gönder";
-    dictation.stopDictation();
-    await settle();
+    // A send word in the text is just text: nothing is stripped, nothing is sent.
     expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Devam et gönder", false);
   });
 
-  test("Esc while it shows Will send: no send; the dictation goes on and only inserts", async () => {
+  test("■ stops the running dictation even from a copy of the button with another panel id", async () => {
     await start();
-    say("Devam et gönder");
-    dictation.escapeDictation();
-    expect(dictation.getDictationView()).toMatchObject({ phase: "listening", willSend: false });
-    await settle(10_000);
-    expect(bridge.stop).not.toHaveBeenCalled();
-    finalText = "Devam et gönder";
-    dictation.stopDictation();
+    say("devam et");
+    finalText = "Devam et.";
+    dictation.toggleDictation("p2");
+    expect(dictation.getDictationView().phase).toBe("finishing");
     await settle();
-    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Devam et gönder", false);
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Devam et.", false);
+  });
+
+  test("works while the microphone is still opening: the recogniser already listens", async () => {
+    let open: () => void = () => undefined;
+    micOpening = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    void dictation.startDictation("p1", "toggle");
+    await settle();
+    // The recogniser started and is showing text; the microphone promise hasn't resolved.
+    expect(bridge.start).toHaveBeenCalled();
+    say("Devam et");
+    finalText = "";
+    dictation.stopDictation();
+    expect(dictation.getDictationView().phase).toBe("finishing");
+    await settle();
+    expect(bridge.stop).toHaveBeenCalledOnce();
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Devam et", false);
+    // The microphone opening late is closed at once.
+    open();
+    await settle();
+    expect(micClosed).toHaveBeenCalled();
+  });
+
+  test("before the recogniser starts, a stop just ends it", async () => {
+    let ready: (v: { ok: true }) => void = () => undefined;
+    bridge.prepare.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          ready = resolve;
+        }),
+    );
+    void dictation.startDictation("p1", "toggle");
+    dictation.stopDictation();
+    ready({ ok: true });
+    await settle();
+    expect(dictation.getDictationView().phase).toBe("idle");
+    expect(sink).not.toHaveBeenCalled();
   });
 });
 

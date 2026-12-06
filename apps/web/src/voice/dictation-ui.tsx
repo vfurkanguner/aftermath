@@ -223,9 +223,6 @@ function CountdownRing({ remainingMs }: { remainingMs: number }) {
   );
 }
 
-/** The send phrase to suggest, in the dictation's language. */
-const sendPhraseFor = (locale: string): string => (locale.toLowerCase().startsWith("tr") ? "gönder" : "send");
-
 /** What the panel says it is doing. */
 const statusOf = (view: DictationView): string => {
   switch (view.phase) {
@@ -238,7 +235,7 @@ const statusOf = (view: DictationView): string => {
       return view.sending ? "Sending…" : "Inserting…";
     case "listening":
       if (view.countdown !== null) return `Sending in ${Math.max(1, Math.ceil(view.countdown.remainingMs / 1000))}…`;
-      return view.willSend ? "Will send" : "Listening";
+      return "Listening";
   }
 };
 
@@ -248,7 +245,7 @@ const keepFocus = (e: { preventDefault: () => void }): void => e.preventDefault(
 /**
  * Above the composer while a dictation of it runs: the microphone's level and what it is doing,
  * the live text (settled words plain, unsure ones muted), and its actions: insert, send, cancel
- * (a send on its way: don't send). A failure shows here too.
+ * (during the auto-send countdown: don't send). A failure shows here too.
  */
 export function DictationStrip({ panelId }: { panelId: string | null }) {
   const view = useDictation();
@@ -280,8 +277,7 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
   const phase = view.phase === "idle" ? "starting" : view.phase;
   const finishing = phase === "finishing";
   const listening = phase === "listening";
-  const sendPending = view.countdown !== null || view.willSend;
-  const phrase = sendPhraseFor(view.locale);
+  const sendPending = view.countdown !== null;
   const language = (view.locale.split(/[-_]/)[0] ?? "").toUpperCase();
   const insertKey = view.mode === "hold" && key !== null ? `release ${key}` : key;
   const hasText = view.settled !== "" || view.volatile !== "";
@@ -289,7 +285,7 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
     <div
       data-testid="dictation-strip"
       data-phase={phase}
-      data-send={view.countdown !== null ? "countdown" : view.willSend ? "phrase" : finishing && view.sending ? "sending" : "none"}
+      data-send={view.countdown !== null ? "countdown" : finishing && view.sending ? "sending" : "none"}
       className="absolute inset-x-0 bottom-full z-10 mb-2 flex flex-col gap-2 rounded-xl border border-border bg-surface-2 px-3 py-2.5 shadow-lg"
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -358,11 +354,11 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
                   onClick={() => stopDictation({ send: true })}
                 >
                   {view.countdown !== null ? <CountdownRing remainingMs={view.countdown.remainingMs} /> : null}
-                  Send
+                  Send now
                   <Kbd>⏎</Kbd>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent side="top">{`Stop, insert and send (⏎, or end with “${phrase}”)`}</TooltipContent>
+              <TooltipContent side="top">Stop, insert and send (⏎)</TooltipContent>
             </Tooltip>
           </div>
         )}
@@ -377,7 +373,7 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
           <span className="text-text-muted">{view.volatile}</span>
         </p>
       ) : listening ? (
-        <p className="text-[13px] leading-5 text-text-muted">{`Speak now. End with “${phrase}” to send it.`}</p>
+        <p className="text-[13px] leading-5 text-text-muted">Speak now. Insert puts the text in the composer; Send now sends it.</p>
       ) : null}
     </div>
   );

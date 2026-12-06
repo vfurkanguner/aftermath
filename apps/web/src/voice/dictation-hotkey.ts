@@ -25,8 +25,11 @@ const RECORDING_SELECTOR = '[data-recording="true"]';
  * Never during IME composition or on auto-repeat.
  */
 
-/** Where Enter belongs to the focused control, not the dictation: another field, a button, a menu. */
-const ENTER_OWNERS = 'input, textarea:not([data-testid="composer-input"]), select, button, a[href], [contenteditable="true"], [role="menuitem"], [role="option"], [role="dialog"]';
+/**
+ * Where Enter belongs to the focused control, not the dictation: another field, a button, a menu.
+ * The mic button is not one: a click on it leaves the focus there, and Enter then still sends.
+ */
+const ENTER_OWNERS = 'input, textarea:not([data-testid="composer-input"]), select, button:not([data-testid="dictation-button"]), a[href], [contenteditable="true"], [role="menuitem"], [role="option"], [role="dialog"]';
 
 /** Enter while a dictation listens: stop, insert, send (as Enter in the composer would). */
 const isDictationEnter = (e: KeyboardEvent): boolean => {

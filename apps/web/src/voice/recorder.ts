@@ -20,6 +20,11 @@ export interface Recorder {
 const TAIL_MS = 150;
 /** A flush the worklet does not answer within this is given up on. */
 const FLUSH_TIMEOUT_MS = 300;
+/**
+ * A suspended context's `resume()` can stay pending (no user activation left after a slow first
+ * start): the recorder is handed back after this anyway, so a stop never waits on it.
+ */
+const RESUME_TIMEOUT_MS = 1_000;
 const TAP_NAME = "aftermath-dictation-tap";
 /**
  * `public/dictation-tap.worklet.js`, beside index.html (the dev server's root, the build's dist/):
@@ -81,7 +86,9 @@ export const startRecorder = async (
       onLevel(levelOf(samples));
       chunks.push(toInt16(samples));
     };
-    if (context.state === "suspended") await context.resume();
+    if (context.state === "suspended") {
+      await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, RESUME_TIMEOUT_MS))]);
+    }
   } catch (error) {
     close();
     throw new MicrophoneError("failed", error instanceof Error ? error.message : String(error));

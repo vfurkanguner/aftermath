@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { COMMAND_PHRASES, type CommandId, editDistance, matchCommand, normalize, splitTrailingSend } from "./commands";
+import { COMMAND_PHRASES, type CommandId, editDistance, matchCommand, normalize } from "./commands";
 
 const id = (utterance: string): CommandId | null => matchCommand(utterance)?.id ?? null;
 
@@ -60,49 +60,5 @@ describe("matchCommand", () => {
     expect(id("")).toBeNull();
     expect(id("please")).toBeNull();
     expect(id("bunu düzelt")).toBeNull();
-  });
-});
-
-describe("splitTrailingSend", () => {
-  test("strips an English send phrase at the end, with its punctuation", () => {
-    expect(splitTrailingSend("Fix the parser, send.")).toEqual({ body: "Fix the parser", phrase: "send." });
-    expect(splitTrailingSend("Fix the parser. Send it")).toEqual({ body: "Fix the parser.", phrase: "Send it" });
-    expect(splitTrailingSend("rename the file send now")?.body).toBe("rename the file");
-    expect(splitTrailingSend("rename the file — send message!")?.body).toBe("rename the file");
-    expect(splitTrailingSend("add tests, send it please.")?.body).toBe("add tests");
-  });
-
-  test("strips a Turkish send phrase at the end, longest first", () => {
-    expect(splitTrailingSend("Devam et gönder")).toEqual({ body: "Devam et", phrase: "gönder" });
-    expect(splitTrailingSend("Testleri yaz, şimdi gönder.")).toEqual({ body: "Testleri yaz", phrase: "şimdi gönder." });
-    expect(splitTrailingSend("Devam et. Mesajı gönder")?.body).toBe("Devam et.");
-    expect(splitTrailingSend("devam et gönder bunu")?.body).toBe("devam et");
-    expect(splitTrailingSend("devam et yolla lütfen")?.body).toBe("devam et");
-    // The recogniser's spelling either way.
-    expect(splitTrailingSend("devam et GONDER")?.body).toBe("devam et");
-  });
-
-  test("a phrase in the middle is text", () => {
-    expect(splitTrailingSend("I'll send it tomorrow")).toBeNull();
-    expect(splitTrailingSend("gönder butonunu düzelt")).toBeNull();
-    expect(splitTrailingSend("the sender")).toBeNull();
-  });
-
-  test("no near-misses: only the phrase itself counts", () => {
-    expect(splitTrailingSend("Önder")).toBeNull();
-    expect(splitTrailingSend("dosyayı gönderdim")).toBeNull();
-    expect(splitTrailingSend("we spend")).toBeNull();
-  });
-
-  test("the phrase alone leaves an empty body", () => {
-    expect(splitTrailingSend("Gönder.")).toEqual({ body: "", phrase: "Gönder." });
-    expect(splitTrailingSend("send now")?.body).toBe("");
-    expect(splitTrailingSend("okay send")?.body).toBe("okay");
-    expect(splitTrailingSend("")).toBeNull();
-  });
-
-  test("the new phrases are commands too", () => {
-    expect(id("send now")).toBe("send");
-    expect(id("şimdi gönder")).toBe("send");
   });
 });
