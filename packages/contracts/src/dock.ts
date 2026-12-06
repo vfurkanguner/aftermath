@@ -54,6 +54,8 @@ export const DockPanelParams = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("usage") }),
   /** A project's kanban board (phase 6): panel id `board:${projectId}`. */
   Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String }),
+  /** A project's Source Control panel (git panel): panel id `scm:${projectId}`. An older build prunes it. */
+  Schema.Struct({ kind: Schema.Literal("scm"), projectId: Schema.String }),
   /**
    * The singleton Settings panel (phase 9, id `SETTINGS_PANEL_ID`, `⌘,`). An older build prunes
    * it as an unknown component.

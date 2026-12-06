@@ -128,11 +128,22 @@ export type RunOpts = {
   readonly testAllowFileProtocol?: boolean;
   /** Streams stdout here instead of buffering it (no `maxBuffer` cap; resolves to ""). */
   readonly onStdout?: (chunk: Buffer) => void;
+  /** Written to git's stdin, which is then closed (git panel: a commit message). Absent: no stdin. */
+  readonly stdin?: string | Buffer;
+  /**
+   * Git panel §2: the owner's own git hooks run (a commit on the project checkout). Never for a
+   * card worktree, a fetch or any read. Everything else (transports, prompts) stays as the mode says.
+   */
+  readonly ownerHooks?: boolean;
+  /** Exit codes besides 0 that still resolve with stdout (`diff --no-index` exits 1 on a difference). */
+  readonly acceptExit?: readonly number[];
 };
+
+const HOOKS_OFF = "core.hooksPath=/dev/null";
 
 const COMMON_FLAGS: readonly string[] = [
   "-c",
-  "core.hooksPath=/dev/null",
+  HOOKS_OFF,
   "-c",
   "core.fsmonitor=false",
   "-c",
@@ -186,14 +197,20 @@ export const runRemoteGit = (
     Effect.flatMap((git) =>
       Effect.callback<string, RemoteRunError>((resume, signal) => {
         const maxBuffer = opts.maxBuffer ?? GIT_MAX_BUFFER;
-        const flags = [...COMMON_FLAGS, ...protocolFlags(opts.mode, opts.testAllowFileProtocol === true)];
+        const common = opts.ownerHooks === true ? COMMON_FLAGS.filter((f, i, all) => f !== HOOKS_OFF && all[i + 1] !== HOOKS_OFF) : COMMON_FLAGS;
+        const flags = [...common, ...protocolFlags(opts.mode, opts.testAllowFileProtocol === true)];
         const child = spawn(git, ["-C", dir, ...flags, ...args], {
           cwd: dir,
           env: opts.readOnly === true ? { ...env, GIT_OPTIONAL_LOCKS: "0" } : env,
           windowsHide: true,
           detached: true,
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
+        if (opts.stdin !== undefined && child.stdin !== null) {
+          // A git that exits before reading it all (a refused commit) closes the pipe: not an error here.
+          child.stdin.on("error", () => undefined);
+          child.stdin.end(opts.stdin);
+        }
         const out: Buffer[] = [];
         const err: Buffer[] = [];
         let outLen = 0;
@@ -236,7 +253,9 @@ export const runRemoteGit = (
           const stderr = Buffer.concat(err).toString("utf8");
           if (spawnError) return resume(Effect.fail(new RemoteRunError("missing", null, "")));
           if (failure !== null) return resume(Effect.fail(new RemoteRunError(failure, code, stderr)));
-          if (code === 0) return resume(Effect.succeed(Buffer.concat(out).toString("utf8")));
+          if (code === 0 || (code !== null && opts.acceptExit?.includes(code) === true)) {
+            return resume(Effect.succeed(Buffer.concat(out).toString("utf8")));
+          }
           resume(Effect.fail(new RemoteRunError("exit", code, stderr)));
         };
         child.on("error", () => finish(null, true));

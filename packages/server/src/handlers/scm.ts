@@ -1,0 +1,355 @@
+import { lstat, realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  NotFound,
+  SCM_UNDO_LIST,
+  type ScmEntry,
+  ScmRefused,
+  ScmRpcs,
+  type ScmStatus,
+  type ScmTarget,
+  type ScmUndoEntry,
+} from "@aftermath/contracts";
+import { Effect, Option } from "effect";
+import { SqlClient } from "effect/sql";
+import * as Cards from "../db/cards.js";
+import * as GitRefMoves from "../db/git-ref-moves.js";
+import * as Projects from "../db/projects.js";
+import * as ScmUndo from "../db/scm-undo.js";
+import * as Worktrees from "../db/worktrees.js";
+import { projectGitDir, workdirGitCheck } from "../git/project-git-dir.js";
+import * as Scm from "../git/scm/scm-service.js";
+import { NO_MOVE_LOG, type RefMoveLog } from "../git/sync.js";
+import { projectReadContext } from "../git/worktree.js";
+import { callerOf, KanbanEngine } from "../kanban/engine.js";
+import { currentActor, currentRemote } from "../remote/caller.js";
+import { dbBoundary } from "./chat.js";
+
+/*
+ * Git panel (spec `2026-12-06-git-panel-design.md` §1, §5–§7): the Source Control panel's RPCs,
+ * owner-only by `REMOTE_ACCESS`. A target is the project checkout or a card's worktree, resolved
+ * and shape-checked (R9-8) on every call. Every write runs under the engine's `withGit(projectId)`
+ * lock (the one a card start and the merge queue take); a card worktree refuses writes while a
+ * run of the card is live. After a write the board's git line is re-read; after a content change
+ * in a card worktree (commit, discard, undo) the card's review runs again.
+ */
+
+const AGENT_RUNNING = "An agent is running on this card — stop it to edit";
+const QUEUE_STATES = ["queued", "merging", "waiting"] as const;
+
+type Resolved =
+  | { readonly kind: "state"; readonly state: "no-git" | "unsafe-repo" | "missing" }
+  | {
+      readonly kind: "ok";
+      readonly repo: Scm.ScmRepo;
+      /** The path the C2 fetch takes (the project root as stored). */
+      readonly root: string;
+      readonly card: Cards.CardRow | null;
+    };
+
+const exists = (path: string) =>
+  Effect.promise(() =>
+    stat(path).then(
+      (s) => s.isDirectory(),
+      () => false,
+    ),
+  );
+const present = (path: string) =>
+  Effect.promise(() =>
+    lstat(path).then(
+      () => true,
+      () => false,
+    ),
+  );
+
+const targetKey = (t: ScmTarget): string => (t.kind === "project" ? "project" : t.cardId);
+
+export const makeScmHandlers = (opts: { readonly testAllowFileProtocol?: boolean } = {}) =>
+  ScmRpcs.toLayer(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const withSql = Effect.provideService(SqlClient.SqlClient, sql);
+      const engine = yield* KanbanEngine;
+      const projectMoves: RefMoveLog = {
+        record: (move) => GitRefMoves.record(move).pipe(withSql),
+        discard: (id) => GitRefMoves.discard(id).pipe(withSql),
+        last: (projectId) => GitRefMoves.last(projectId).pipe(withSql),
+      };
+      const testAllowFileProtocol = opts.testAllowFileProtocol === true;
+
+      const resolve = (projectId: string, target: ScmTarget): Effect.Effect<Resolved, NotFound> =>
+        Effect.gen(function* () {
+          const project = yield* Projects.get(projectId).pipe(withSql);
+          if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+          let path: string;
+          let card: Cards.CardRow | null = null;
+          if (target.kind === "project") {
+            path = project.value.path;
+            if (!(yield* exists(path))) return { kind: "state", state: "missing" } as const;
+            if (!(yield* present(join(path, ".git")))) return { kind: "state", state: "no-git" } as const;
+            if (!projectGitDir(path).ok) return { kind: "state", state: "unsafe-repo" } as const;
+            const context = yield* projectReadContext(path).pipe(Effect.option);
+            if (Option.isNone(context)) return { kind: "state", state: "no-git" } as const;
+            return {
+              kind: "ok",
+              repo: { projectId, dir: context.value.realRoot, isProject: true, testAllowFileProtocol },
+              root: path,
+              card,
+            } as const;
+          }
+          const row = yield* Cards.get(target.cardId).pipe(withSql);
+          if (Option.isNone(row) || row.value.projectId !== projectId) {
+            return yield* Effect.fail(new NotFound({ what: "card", id: target.cardId }));
+          }
+          card = row.value;
+          const worktree = yield* Worktrees.byCard(target.cardId).pipe(withSql);
+          if (Option.isNone(worktree) || worktree.value.state !== "active") return { kind: "state", state: "missing" } as const;
+          path = worktree.value.path;
+          if (!(yield* exists(path))) return { kind: "state", state: "missing" } as const;
+          if (!workdirGitCheck(path).ok) return { kind: "state", state: "unsafe-repo" } as const;
+          const real = yield* Effect.promise(() => realpath(path).catch(() => path));
+          return { kind: "ok", repo: { projectId, dir: real, isProject: false, testAllowFileProtocol }, root: path, card } as const;
+        });
+
+      const writeBlockOf = (r: Extract<Resolved, { kind: "ok" }>): string | null =>
+        r.card !== null && (engine.liveRunOf(r.card.id) !== undefined || engine.suiteRunningOf(r.card.id)) ? AGENT_RUNNING : null;
+
+      /** Resolves for a read; a non-ok target fails as the owner reads it. */
+      const repoFor = (projectId: string, target: ScmTarget) =>
+        resolve(projectId, target).pipe(
+          Effect.flatMap((r) =>
+            r.kind === "ok"
+              ? Effect.succeed(r)
+              : Effect.fail(
+                  new ScmRefused({
+                    reason: "no-git",
+                    message: r.state === "missing" ? "The folder is gone" : r.state === "unsafe-repo" ? "This repository's .git is not in a shape the app trusts" : "Not a git repository",
+                  }),
+                ),
+          ),
+        );
+
+      /** Resolves for a write: refused while an agent runs on the card. */
+      const writableFor = (projectId: string, target: ScmTarget) =>
+        repoFor(projectId, target).pipe(
+          Effect.flatMap((r) => {
+            const block = writeBlockOf(r);
+            return block === null ? Effect.succeed(r) : Effect.fail(new ScmRefused({ reason: "agent-running", message: block }));
+          }),
+        );
+
+      const projectOnly = (target: ScmTarget, what: string) =>
+        target.kind === "project"
+          ? Effect.void
+          : Effect.fail(new ScmRefused({ reason: "not-allowed", message: `${what} works on the project checkout; card branches are landed by the merge queue` }));
+
+      /** Under the lock, with the agent check repeated inside it (a run may have started meanwhile). */
+      const locked = <A, E>(r: Extract<Resolved, { kind: "ok" }>, effect: Effect.Effect<A, E>) =>
+        engine.withGit(
+          r.repo.projectId,
+          Effect.suspend((): Effect.Effect<A, E | ScmRefused> => {
+            const block = writeBlockOf(r);
+            return block === null ? effect : Effect.fail(new ScmRefused({ reason: "agent-running", message: block }));
+          }),
+        );
+
+      const after = (r: Extract<Resolved, { kind: "ok" }>, contentChanged: boolean) =>
+        Effect.gen(function* () {
+          if (r.repo.isProject) {
+            yield* engine.refreshGit(r.repo.projectId);
+            return;
+          }
+          yield* engine.changed(r.repo.projectId);
+          if (!contentChanged || r.card === null) return;
+          // Decisions §Git panel: an owner edit in a card worktree has the card reviewed again.
+          const card = yield* Cards.get(r.card.id).pipe(withSql);
+          if (Option.isNone(card)) return;
+          const [actor, remote] = yield* Effect.all([currentActor, currentRemote]);
+          const caller = callerOf(actor, remote?.isOwner === true);
+          const column = card.value.column;
+          if (column === "review") {
+            yield* engine.resume(card.value.id, caller, actor?.accountId).pipe(Effect.ignore);
+          } else if (column === "test" || (column === "done" && card.value.mergeState !== "merged" && card.value.mergeState !== "merging")) {
+            yield* engine
+              .move({ cardId: card.value.id, toColumn: "review", toIndex: 0, confirmInterrupt: false, actor, actorIsOwner: remote?.isOwner === true })
+              .pipe(Effect.ignore);
+          }
+        }).pipe(
+          Effect.catchCause(() => Effect.logWarning("git panel: refresh after a write failed")),
+        );
+
+      const undoLog = (projectId: string, target: ScmTarget): Scm.UndoLog => ({
+        add: (kind, label, data) => ScmUndo.add({ projectId, target: targetKey(target), kind, label, data }).pipe(withSql),
+        newestOpen: ScmUndo.newestOpen(projectId, targetKey(target)).pipe(withSql),
+        markUndone: (id) => ScmUndo.markUndone(id).pipe(withSql),
+      });
+
+      const queuedMerges = (projectId: string) =>
+        Effect.gen(function* () {
+          const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM cards
+            WHERE project_id = ${projectId} AND merge_state IN ${sql.in([...QUEUE_STATES])}`;
+          return rows[0]?.n ?? 0;
+        }).pipe(Effect.orDie);
+
+      return {
+        ScmGetStatus: ({ projectId, target }) =>
+          Effect.gen(function* () {
+            const r = yield* resolve(projectId, target);
+            if (r.kind === "state") return { state: r.state } satisfies ScmStatus;
+            const status = yield* Scm.readStatus(r.repo);
+            return {
+              state: "ok",
+              header: status.header,
+              entries: status.entries,
+              truncated: status.truncated,
+              writeBlock: writeBlockOf(r),
+              hooks: r.repo.isProject ? "owner" : "off",
+              queuedMerges: r.repo.isProject ? yield* queuedMerges(projectId) : 0,
+            } satisfies ScmStatus;
+          }).pipe(dbBoundary("ScmGetStatus")),
+
+        ScmFileDiff: ({ projectId, target, path, side }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, target);
+            const status = yield* Scm.readStatus(r.repo);
+            const entry = status.entries.find((e) => e.path === path);
+            return yield* Scm.fileDiff(r.repo, entry, path, side);
+          }).pipe(dbBoundary("ScmFileDiff")),
+
+        ScmStage: ({ projectId, target, paths }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) => locked(r, Scm.stage(r.repo, paths)).pipe(Effect.tap(() => after(r, false)))),
+            dbBoundary("ScmStage"),
+          ),
+
+        ScmUnstage: ({ projectId, target, paths }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              locked(
+                r,
+                Effect.gen(function* () {
+                  const status = yield* Scm.readStatus(r.repo);
+                  yield* Scm.unstage(r.repo, paths, status.header.oid === null);
+                }),
+              ).pipe(Effect.tap(() => after(r, false))),
+            ),
+            dbBoundary("ScmUnstage"),
+          ),
+
+        ScmDiscard: ({ projectId, target, paths }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              locked(
+                r,
+                Effect.gen(function* () {
+                  const status = yield* Scm.readStatus(r.repo);
+                  const files = yield* Scm.discard(r.repo, paths, status.entries);
+                  yield* undoLog(projectId, target).add("discard", Scm.discardLabel(files), JSON.stringify({ files }));
+                }),
+              ).pipe(Effect.tap(() => after(r, true))),
+            ),
+            dbBoundary("ScmDiscard"),
+          ),
+
+        ScmCommit: ({ projectId, target, message }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              locked(
+                r,
+                Effect.gen(function* () {
+                  const status = yield* Scm.readStatus(r.repo);
+                  const staged = status.entries.filter((e: ScmEntry) => e.kind !== "untracked" && e.x !== ".").length;
+                  const rec = yield* Scm.commit(r.repo, message, staged);
+                  yield* undoLog(projectId, target).add("commit", Scm.commitLabel(message, rec.ref), JSON.stringify(rec));
+                  return { sha: rec.sha };
+                }),
+              ).pipe(Effect.tap(() => after(r, true))),
+            ),
+            dbBoundary("ScmCommit"),
+          ),
+
+        ScmUndoList: ({ projectId, target }) =>
+          resolve(projectId, target).pipe(
+            Effect.andThen(ScmUndo.list(projectId, targetKey(target), SCM_UNDO_LIST).pipe(withSql)),
+            Effect.map((rows) =>
+              rows.map((row): ScmUndoEntry => ({ id: row.id, kind: row.kind, label: row.label, at: row.at, undone: row.undoneAt !== null })),
+            ),
+            dbBoundary("ScmUndoList"),
+          ),
+
+        ScmUndo: ({ projectId, target, id }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              locked(
+                r,
+                Effect.gen(function* () {
+                  const log = undoLog(projectId, target);
+                  const newest = yield* log.newestOpen;
+                  if (newest === null || newest.id !== id) {
+                    return yield* Effect.fail(new ScmRefused({ reason: "changed", message: "Only the newest change can be undone" }));
+                  }
+                  const data = yield* Effect.try({
+                    try: () => JSON.parse(newest.data) as unknown,
+                    catch: () => new ScmRefused({ reason: "not-allowed", message: "The undo record is not valid" }),
+                  });
+                  if (newest.kind === "commit") {
+                    yield* Scm.undoCommit(r.repo, data as Scm.CommitRecord, r.repo.isProject ? projectMoves : NO_MOVE_LOG);
+                  } else {
+                    const files = (data as { files?: ReadonlyArray<Scm.DiscardedFile> }).files ?? [];
+                    yield* Scm.undoDiscard(r.repo, files);
+                  }
+                  yield* log.markUndone(id);
+                }),
+              ).pipe(Effect.tap(() => after(r, true))),
+            ),
+            dbBoundary("ScmUndo"),
+          ),
+
+        ScmBranches: ({ projectId }) =>
+          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Scm.branches(r.repo)), dbBoundary("ScmBranches")),
+
+        ScmSwitchBranch: ({ projectId, branch, create }) =>
+          writableFor(projectId, { kind: "project" }).pipe(
+            Effect.flatMap((r) => locked(r, Scm.switchBranch(r.repo, branch, create)).pipe(Effect.tap(() => after(r, false)))),
+            dbBoundary("ScmSwitchBranch"),
+          ),
+
+        ScmPush: ({ projectId, target }) =>
+          projectOnly(target, "Push").pipe(
+            Effect.andThen(writableFor(projectId, target)),
+            Effect.flatMap((r) =>
+              // The sha is read under the lock; the network push runs outside it, pinned to that sha.
+              locked(r, Scm.pushTarget(r.repo)).pipe(
+                Effect.flatMap((t) => Scm.push(r.repo, t)),
+                Effect.tap(() => after(r, false)),
+              ),
+            ),
+            dbBoundary("ScmPush"),
+          ),
+
+        ScmPull: ({ projectId, target }) =>
+          projectOnly(target, "Pull").pipe(
+            Effect.andThen(writableFor(projectId, target)),
+            Effect.flatMap((r) =>
+              Scm.fetch(r.repo, r.root).pipe(
+                Effect.andThen(Scm.pullPlan(r.repo)),
+                Effect.flatMap((plan) =>
+                  plan.kind === "up-to-date"
+                    ? Effect.succeed({ message: "Already up to date" })
+                    : locked(r, Scm.pullMove(r.repo, plan, projectMoves)),
+                ),
+                Effect.ensuring(after(r, false)),
+              ),
+            ),
+            dbBoundary("ScmPull"),
+          ),
+
+        ScmFetch: ({ projectId, target }) =>
+          projectOnly(target, "Fetch").pipe(
+            Effect.andThen(repoFor(projectId, target)),
+            Effect.flatMap((r) => Scm.fetch(r.repo, r.root).pipe(Effect.ensuring(after(r, false)))),
+            dbBoundary("ScmFetch"),
+          ),
+      };
+    }),
+  );

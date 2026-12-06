@@ -23,3 +23,4 @@ export * from "./remote.js";
 export * from "./access.js";
 export * from "./mcp-guard.js";
 export * from "./outside-sessions.js";
+export * from "./scm.js";

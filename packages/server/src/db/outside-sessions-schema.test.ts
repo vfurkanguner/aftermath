@@ -35,9 +35,9 @@ const bootBefore0037 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlC
   return Effect.runPromise(body.pipe(Effect.provide(layer), Effect.scoped, Effect.orDie));
 };
 
-test("0037_outside_sessions is the last migration, numbered without gaps", () => {
+test("0037_outside_sessions is in the list, numbered without gaps", () => {
   const keys = Object.keys(migrations);
-  expect(keys.at(-1)).toBe("0037_outside_sessions");
+  expect(keys[36]).toBe("0037_outside_sessions");
   keys.forEach((key, i) => expect(key.slice(0, 4)).toBe(String(i + 1).padStart(4, "0")));
 });
 

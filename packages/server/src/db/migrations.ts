@@ -838,6 +838,27 @@ const outsideSessionsMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0038 (git panel §5): the Source Control panel's Undo stack. One row per owner commit or discard
+ * made from the panel, per target (`project`, or a card id for a card worktree). `data` is the
+ * kind's own JSON (a commit's branch, sha and parent; a discard's blob snapshots). `undone_at`
+ * (epoch ms) is set once the entry was undone. Idempotent.
+ */
+const scmUndoMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS scm_undo (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    data TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    undone_at INTEGER
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS scm_undo_by_target ON scm_undo (project_id, target, id)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -876,4 +897,5 @@ export const migrations = {
   "0035_git_ref_moves": gitRefMovesMigration,
   "0036_card_merge": cardMergeMigration,
   "0037_outside_sessions": outsideSessionsMigration,
+  "0038_scm_undo": scmUndoMigration,
 };
