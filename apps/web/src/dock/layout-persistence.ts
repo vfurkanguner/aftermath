@@ -14,6 +14,7 @@ import { closeUnheldTerminals, listTerminalIds } from "@/terminal/terminal-clien
 import {
   ACCOUNT_TERMINAL_COMPONENT,
   BOARD_COMPONENT,
+  SCM_COMPONENT,
   PANEL_COMPONENT,
   SETTINGS_COMPONENT,
   TAB_COMPONENT,
@@ -21,6 +22,7 @@ import {
   USAGE_COMPONENT,
   USAGE_PANEL_ID,
   boardPanelId,
+  scmPanelId,
   closeSilently,
   dropEmptyGroups,
   panelParams,
@@ -157,6 +159,7 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
     terminal: { component: TERMINAL_COMPONENT, tab: TERMINAL_COMPONENT },
     usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
     board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
+    scm: { component: SCM_COMPONENT, tab: SCM_COMPONENT },
     settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
     "account-terminal": { component: ACCOUNT_TERMINAL_COMPONENT, tab: ACCOUNT_TERMINAL_COMPONENT },
   };
@@ -193,6 +196,7 @@ const prune = (
   const seenThreads = new Set<string>();
   let seenUsage = false;
   const seenBoards = new Set<string>();
+  const seenScm = new Set<string>();
   const doomed: IDockviewPanel[] = [];
   /** Terminals whose PTY is dead already: closed without a `CloseTerminal`. */
   const deadTerminals: IDockviewPanel[] = [];
@@ -212,6 +216,12 @@ const prune = (
       continue;
     }
     if (p.kind === "board") seenBoards.add(p.projectId);
+    // Git panel: one Source Control panel per project, under its own id.
+    if (p.kind === "scm" && (panel.id !== scmPanelId(p.projectId) || seenScm.has(p.projectId))) {
+      doomed.push(panel);
+      continue;
+    }
+    if (p.kind === "scm") seenScm.add(p.projectId);
     if (p.kind === "usage") {
       if (panel.id !== USAGE_PANEL_ID || seenUsage) doomed.push(panel);
       else seenUsage = true;

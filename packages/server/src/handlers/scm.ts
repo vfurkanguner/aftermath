@@ -21,7 +21,7 @@ import { projectGitDir, workdirGitCheck } from "../git/project-git-dir.js";
 import * as Scm from "../git/scm/scm-service.js";
 import { NO_MOVE_LOG, type RefMoveLog } from "../git/sync.js";
 import { projectReadContext } from "../git/worktree.js";
-import { callerOf, KanbanEngine } from "../kanban/engine.js";
+import { callerOf, KanbanEngine, type KanbanEngineShape } from "../kanban/engine.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
 import { dbBoundary } from "./chat.js";
 
@@ -64,12 +64,25 @@ const present = (path: string) =>
 
 const targetKey = (t: ScmTarget): string => (t.kind === "project" ? "project" : t.cardId);
 
-export const makeScmHandlers = (opts: { readonly testAllowFileProtocol?: boolean } = {}) =>
+/** What the panel needs of the engine (a narrow view, so the handlers can be tested alone). */
+export type ScmEngine = Pick<
+  KanbanEngineShape,
+  "withGit" | "liveRunOf" | "suiteRunningOf" | "refreshGit" | "changed" | "resume" | "move"
+>;
+
+export type ScmOptions = { readonly testAllowFileProtocol?: boolean };
+
+export const makeScmHandlers = (opts: ScmOptions = {}) =>
   ScmRpcs.toLayer(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const withSql = Effect.provideService(SqlClient.SqlClient, sql);
       const engine = yield* KanbanEngine;
+      return buildScmHandlers(sql, engine, opts);
+    }),
+  );
+
+export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, opts: ScmOptions = {}) => {
+      const withSql = Effect.provideService(SqlClient.SqlClient, sql);
       const projectMoves: RefMoveLog = {
         record: (move) => GitRefMoves.record(move).pipe(withSql),
         discard: (id) => GitRefMoves.discard(id).pipe(withSql),
@@ -191,7 +204,7 @@ export const makeScmHandlers = (opts: { readonly testAllowFileProtocol?: boolean
           return rows[0]?.n ?? 0;
         }).pipe(Effect.orDie);
 
-      return {
+      return ScmRpcs.of({
         ScmGetStatus: ({ projectId, target }) =>
           Effect.gen(function* () {
             const r = yield* resolve(projectId, target);
@@ -207,6 +220,19 @@ export const makeScmHandlers = (opts: { readonly testAllowFileProtocol?: boolean
               queuedMerges: r.repo.isProject ? yield* queuedMerges(projectId) : 0,
             } satisfies ScmStatus;
           }).pipe(dbBoundary("ScmGetStatus")),
+
+        ScmTargets: ({ projectId }) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<{ readonly id: string; readonly title: string; readonly column: string }>`SELECT c.id, c.title, c.column_id AS "column"
+              FROM cards c JOIN worktrees w ON w.card_id = c.id
+              WHERE c.project_id = ${projectId} AND w.state = 'active' ORDER BY c.column_id, c.rank`;
+            return rows.map((c) => ({
+              cardId: c.id,
+              title: c.title,
+              column: c.column,
+              running: engine.liveRunOf(c.id) !== undefined || engine.suiteRunningOf(c.id),
+            }));
+          }).pipe(Effect.orDie, dbBoundary("ScmTargets")),
 
         ScmFileDiff: ({ projectId, target, path, side }) =>
           Effect.gen(function* () {
@@ -350,6 +376,5 @@ export const makeScmHandlers = (opts: { readonly testAllowFileProtocol?: boolean
             Effect.flatMap((r) => Scm.fetch(r.repo, r.root).pipe(Effect.ensuring(after(r, false)))),
             dbBoundary("ScmFetch"),
           ),
-      };
-    }),
-  );
+      });
+};

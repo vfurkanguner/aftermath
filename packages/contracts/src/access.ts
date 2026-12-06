@@ -360,6 +360,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ImportOutsideSession: OWNER_REMOTE,
   // git panel: the owner's Source Control (reads show file contents; writes run the owner's git)
   ScmGetStatus: OWNER_REMOTE,
+  ScmTargets: OWNER_REMOTE,
   ScmFileDiff: OWNER_REMOTE,
   ScmStage: OWNER_REMOTE,
   ScmUnstage: OWNER_REMOTE,

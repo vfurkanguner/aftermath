@@ -7,6 +7,8 @@ import {
 } from "dockview-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BoardPanel } from "@/board/board-panel";
+import { ScmPanel } from "@/scm/scm-panel";
+import { ScmTab } from "@/scm/scm-tab";
 import { setBoardHost } from "@/data/board-host";
 import { useWorkspace } from "@/data/store";
 import { EmptyThread } from "@/shell/empty-thread";
@@ -19,6 +21,7 @@ import { ChatTab } from "./chat-tab";
 import {
   ACCOUNT_TERMINAL_COMPONENT,
   BOARD_COMPONENT,
+  SCM_COMPONENT,
   PANEL_COMPONENT,
   SETTINGS_COMPONENT,
   TAB_COMPONENT,
@@ -59,6 +62,7 @@ const COMPONENTS = {
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
   [BOARD_COMPONENT]: BoardPanel,
+  [SCM_COMPONENT]: ScmPanel,
   // Settings is a modal now: an older layout's Settings panel restores empty and is dropped.
   [SETTINGS_COMPONENT]: RetiredPanel,
   [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalPanel,
@@ -68,6 +72,7 @@ const TAB_COMPONENTS = {
   [TERMINAL_COMPONENT]: TerminalTab,
   [USAGE_COMPONENT]: UsageTab,
   [BOARD_COMPONENT]: BoardTab,
+  [SCM_COMPONENT]: ScmTab,
   [SETTINGS_COMPONENT]: SettingsTab,
   [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalTab,
 };

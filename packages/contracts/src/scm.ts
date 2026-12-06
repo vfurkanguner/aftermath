@@ -91,6 +91,16 @@ export const ScmBranch = Schema.Struct({
 });
 export type ScmBranch = typeof ScmBranch.Type;
 
+/** A card with a live worktree: a target the panel offers. */
+export const ScmCardTarget = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+  column: Schema.String,
+  /** An agent (or a test suite) is running on it: view only. */
+  running: Schema.Boolean,
+});
+export type ScmCardTarget = typeof ScmCardTarget.Type;
+
 /** An owner action git (or the panel's own checks) refused; `message` is for the owner, paths scrubbed. */
 export class ScmRefused extends Schema.TaggedError<ScmRefused>()("ScmRefused", {
   reason: Schema.Literals([
@@ -120,6 +130,7 @@ const Base = { projectId: Schema.String, target: ScmTarget };
 
 export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmGetStatus", { payload: Base, success: ScmStatus, error: Errors }),
+  Rpc.make("ScmTargets", { payload: { projectId: Schema.String }, success: Schema.Array(ScmCardTarget), error: Errors }),
   Rpc.make("ScmFileDiff", {
     payload: { ...Base, path: Schema.String, side: Schema.Literals(["staged", "unstaged"]) },
     success: DiffFile,

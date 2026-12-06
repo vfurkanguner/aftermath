@@ -48,6 +48,10 @@ export const SETTINGS_COMPONENT = "settings";
 export const ACCOUNT_TERMINAL_COMPONENT = "account-terminal";
 /** One board per project: its panel id is `board:<projectId>`. */
 export const boardPanelId = (projectId: string): string => `board:${projectId}`;
+/** Git panel: the Source Control panel's component and tab component name. */
+export const SCM_COMPONENT = "scm";
+/** One Source Control panel per project: its panel id is `scm:<projectId>`. */
+export const scmPanelId = (projectId: string): string => `scm:${projectId}`;
 const PANEL_ID_PREFIX = "p-";
 /** The narrowest a chat panel gets: its composer toolbar still fits (see `four-chats-narrow`). */
 const PANEL_MIN_WIDTH_PX = 280;
@@ -1025,6 +1029,18 @@ export const openBoard = (projectId: string): void => {
     "within",
     boardPanelId(projectId),
   );
+};
+
+/** The board's Source Control button and ⇧⌘G: activates the project's Source Control panel, or adds it. */
+export const openScm = (projectId: string): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const existing = api.getPanel(scmPanelId(projectId));
+  if (existing !== undefined) {
+    existing.api.setActive();
+    return;
+  }
+  addDockPanel(api, SCM_COMPONENT, SCM_COMPONENT, { kind: "scm", projectId }, "within", scmPanelId(projectId), "Source Control");
 };
 
 /** ⌘B: the active panel's project (chat, terminal or board), else `fallbackProjectId`, else nothing. */
