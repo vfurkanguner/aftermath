@@ -17,7 +17,13 @@ vi.mock("./recorder", () => ({
     if (micOpening !== null) await micOpening;
     return { finish: () => Promise.resolve(), close: micClosed };
   },
+  startFakeRecorder: (_pcm: unknown, level: (l: number) => void) => {
+    fakeMicUsed = true;
+    onLevel = level;
+    return { finish: () => Promise.resolve(), close: micClosed };
+  },
 }));
+let fakeMicUsed = false;
 
 type Event =
   | { type: "text"; id: string; final: string; volatile: string }
@@ -226,17 +232,63 @@ describe("auto-send after silence", () => {
     expect(bridge.stop).not.toHaveBeenCalled();
   });
 
-  test("an empty final text is never auto-sent", async () => {
+  test("an empty final after the silence still sends what the panel showed (legacy engine)", async () => {
     await start();
-    say("hmm");
-    finalText = "";
-    // The recogniser took it back: the final text is empty, and the live text too.
+    say("Merhaba", "nasılsın");
+    // The legacy recogniser ends a request that heard seconds of silence with an empty final: a
+    // blank text event, then done with "". The owner saw the words: they go in and are sent.
     bridge.stop.mockImplementationOnce((id: string) => {
       say("");
       emit?.({ type: "done", id, text: "", cancelled: false });
     });
     await settle(3_600);
-    expect(sink).not.toHaveBeenCalled();
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Merhaba nasılsın", true);
+    expect(dictation.getDictationView()).toMatchObject({ phase: "idle", error: null });
+  });
+
+  test("the blank text while finishing doesn't wipe the panel", async () => {
+    await start();
+    say("Merhaba");
+    bridge.stop.mockImplementationOnce(() => say(""));
+    await settle(3_600);
+    expect(dictation.getDictationView()).toMatchObject({ phase: "finishing", settled: "Merhaba" });
+  });
+
+  test("the recogniser late with nothing: the fallback sends what the panel showed", async () => {
+    await start();
+    say("Merhaba");
+    bridge.stop.mockImplementationOnce(() => say(""));
+    await settle(3_600 + 8_000);
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Merhaba", true);
+  });
+
+  test("■ with an empty final inserts what the panel showed, unsent", async () => {
+    await start();
+    say("devam et");
+    finalText = "";
+    dictation.stopDictation();
+    await settle();
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "devam et", false);
+  });
+});
+
+describe("the speech stand-in's synthetic microphone (E2E)", () => {
+  test("is used when the desktop says so, and dictation works through it", async () => {
+    fakeMicUsed = false;
+    bridge.prepare.mockImplementationOnce(async () => ({ ok: true as const, fakeMicrophone: true }));
+    await start();
+    expect(fakeMicUsed).toBe(true);
+    say("devam et");
+    finalText = "devam et";
+    dictation.stopDictation();
+    await settle();
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "devam et", false);
+  });
+
+  test("is not used otherwise", async () => {
+    fakeMicUsed = false;
+    await start();
+    expect(fakeMicUsed).toBe(false);
   });
 });
 

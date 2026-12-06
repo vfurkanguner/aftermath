@@ -9,8 +9,9 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
 
 /*
  * Dictation in the composer (2026-12-03), on the real built app with the speech stand-in
- * (`e2e/fixtures/speech/stand-in.mjs`, AFTERMATH_TEST_SPEECH_HELPER) and Chromium's fake
- * microphone: no real microphone, recogniser or model is touched.
+ * (`e2e/fixtures/speech/stand-in.mjs`, AFTERMATH_TEST_SPEECH_HELPER) and, with it, the page's
+ * synthetic microphone (silence in 100 ms chunks, `startFakeRecorder`): no real microphone, audio
+ * capture, recogniser or model is touched, so the suite also runs inside the board's sandbox.
  *  - dictation-button-inserts: the mic button opens the strip, the live text shows, and the second
  *    press puts the text into the composer at the caret, spaced, without sending it.
  *  - dictation-hotkey-hold: holding ⌥Space dictates; letting go inserts.
@@ -28,6 +29,8 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *  - dictation-enter-sends: Enter while listening (focus still on the mic) inserts and sends.
  *  - dictation-second-pane: a dictation in a split pane goes to that pane; its ■ inserts there.
  *  - dictation-auto-send: after speech, a silence counts down on Send, then the text is sent.
+ *  - dictation-auto-send-empty-final: the recogniser ends with an empty final after the silence
+ *    (the legacy engine); the text the panel showed is still sent.
  *  - dictation-auto-send-escape: Esc during the countdown keeps listening; the text goes in unsent.
  *  - voice-command-send-undo: "gönder" on the command key waits with an Undo (Undo keeps the
  *    message), and a second "send" sends it once the window passes.
@@ -63,7 +66,9 @@ test.afterEach(async () => {
 test.afterAll(() => writeReport());
 
 /** A launched app with the speech stand-in, one git project and its draft open. */
-const withDraft = async (): Promise<{ page: Page; draft: Locator; speechLog: string; say: (text: string) => void }> => {
+const withDraft = async (
+  env: Record<string, string> = {},
+): Promise<{ page: Page; draft: Locator; speechLog: string; say: (text: string) => void }> => {
   const scratch = mkdtempSync(join(tmpdir(), "aftermath-dictation-"));
   dirs.push(scratch);
   const speechLog = join(scratch, "speech.log");
@@ -73,6 +78,7 @@ const withDraft = async (): Promise<{ page: Page; draft: Locator; speechLog: str
     AFTERMATH_TEST_SPEECH_HELPER: STAND_IN,
     AFTERMATH_TEST_SPEECH_LOG: speechLog,
     AFTERMATH_TEST_SPEECH_SAY: sayFile,
+    ...env,
   });
   apps.push(launched);
   await expect(launched.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
@@ -131,7 +137,7 @@ test("dictation-button-inserts", async () => {
   const strip = draft.getByTestId("dictation-strip");
   await expect(strip).toBeVisible({ timeout: UI_MS });
   await expect(strip).toHaveAttribute("data-phase", "listening", { timeout: UI_MS });
-  // The fake microphone's audio reaches the stand-in; its text shows live.
+  // The synthetic microphone's audio reaches the stand-in; its text shows live.
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
   await screenshot(page, "dictation-button-inserts", "listening");
   await draft.getByTestId("dictation-button").click();
@@ -321,12 +327,24 @@ test("dictation-auto-send", async () => {
   const strip = draft.getByTestId("dictation-strip");
   await draft.getByTestId("dictation-button").click();
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
-  // The stand-in says nothing more and the fake microphone only beeps: a countdown on Send.
+  // The stand-in says nothing more and the synthetic microphone is silent: a countdown on Send.
   await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
   await expect(draft.getByTestId("dictation-countdown")).toBeVisible();
   await expect(draft.getByTestId("dictation-status")).toHaveText(/^Sending in \d…$/);
   await screenshot(page, "dictation-auto-send", "countdown");
   await expect(page.getByText("Auto sent after a silence", { exact: true }).first()).toBeVisible({ timeout: UI_MS });
+});
+
+test("dictation-auto-send-empty-final", async () => {
+  // The legacy recogniser (Turkish) ends a request that heard seconds of silence with an empty
+  // final: the auto-send still sends what the panel showed.
+  const { page, draft } = await withDraft({ AFTERMATH_TEST_SPEECH_EMPTY_FINAL: "1" });
+  const strip = draft.getByTestId("dictation-strip");
+  await draft.getByTestId("dictation-button").click();
+  await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
+  await expect(strip).toHaveAttribute("data-send", "countdown", { timeout: UI_MS });
+  await expect(page.getByText(DICTATED, { exact: true }).first()).toBeVisible({ timeout: UI_MS });
+  await expect(draft.getByTestId("dictation-error")).toHaveCount(0);
 });
 
 test("dictation-auto-send-escape", async () => {

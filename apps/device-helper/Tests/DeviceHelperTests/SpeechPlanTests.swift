@@ -115,3 +115,18 @@ struct JoinTranscriptTests {
         #expect(joinTranscript("สวัสดี", "ครับ") == "สวัสดีครับ")
     }
 }
+
+@Suite("A legacy request's final text")
+struct LegacyFinalTextTests {
+    @Test("an empty final after a silence keeps the last partial (auto-send lost the text)")
+    func emptyFinal() {
+        #expect(legacyFinalText("", lastPartial: "Merhaba nasılsın") == "Merhaba nasılsın")
+        #expect(legacyFinalText("  ", lastPartial: "Merhaba nasılsın") == "Merhaba nasılsın")
+    }
+
+    @Test("a final with text is the request's text, even when it differs from the partials")
+    func finalWithText() {
+        #expect(legacyFinalText("Merhaba, nasılsın?", lastPartial: "merhaba nasılsın") == "Merhaba, nasılsın?")
+        #expect(legacyFinalText("", lastPartial: "") == "")
+    }
+}
