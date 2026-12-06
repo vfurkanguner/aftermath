@@ -47,7 +47,9 @@ export const runCheck = (spec: {
   runGroup({
     cwd: spec.cwd,
     command: spec.command,
-    env: sandboxedChildEnv(spec.cwd, { CI: "1", ...spec.env }),
+    // `AFTERMATH_SANDBOXED_CHECK`: tests that need what the sandbox withholds by design (setuid
+    // `ps`, the `/usr/bin/git` shim with a scratch HOME) skip themselves; Review/Test run them.
+    env: sandboxedChildEnv(spec.cwd, { CI: "1", ...(spec.sandbox === null ? {} : { AFTERMATH_SANDBOXED_CHECK: "1" }), ...spec.env }),
     ...(spec.sandbox === null ? {} : { sandboxProfile: seatbeltProfile(spec.sandbox) }),
     timeoutMs: spec.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS,
   });
