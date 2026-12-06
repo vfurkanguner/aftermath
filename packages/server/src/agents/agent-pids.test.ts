@@ -1,17 +1,12 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { afterEach, expect, test } from "vite-plus/test";
 import { processTable } from "../kanban/suite-pids.js";
 import { agentChildHooks, agentPidsOf, endThreadTree, sweepThread } from "./agent-pids.js";
 
-/** Card sub-chats (Task 3): agent pids per thread and the thread sweep. Real child processes. */
+/** `ps` is setuid: the merge queue's sandbox may not spawn it (EPERM); those tests skip there. */
+const psTest = process.env.AFTERMATH_SANDBOXED_CHECK === "1" ? test.skip : test;
 
-/**
- * The sweep reads the process table with `/bin/ps`. A sandbox that cannot run it (Seatbelt refuses
- * `ps` in an agent's Bash and in the merge queue's checks: `spawn EPERM`) skips the tests that
- * need it, as `merge-deps.test.ts` skips without `sandbox-exec`.
- */
-const canPs = spawnSync("/bin/ps", ["-o", "pid=", "-p", String(process.pid)]).status === 0;
-const psTest = test.skipIf(!canPs);
+/** Card sub-chats (Task 3): agent pids per thread and the thread sweep. Real child processes. */
 
 const children: ChildProcess[] = [];
 const extraPids: number[] = [];
