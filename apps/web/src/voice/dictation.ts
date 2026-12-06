@@ -263,11 +263,22 @@ const onText = (s: Session, settled: string, volatile: string): void => {
   // Only once the recogniser settled it (nothing live after it), and not while a key is held
   // (letting go sends it then).
   if (willSend && volatile.trim() === "" && phraseSends(s, settled) && view.mode === "toggle" && s.recorder !== null) {
-    s.phraseTimer = setTimeout(() => {
-      s.phraseTimer = null;
-      if (session === s && !s.noAutoSend) stopDictation();
-    }, PHRASE_SEND_MS);
+    armPhraseSend(s, PHRASE_SEND_MS);
   }
+};
+
+/**
+ * Stops and sends after `ms` of quiet following a settled send phrase. Voice meanwhile (the
+ * speaker went on: "I want to send… the logs") waits again; new text clears it (`onText`).
+ */
+const armPhraseSend = (s: Session, ms: number): void => {
+  s.phraseTimer = setTimeout(() => {
+    s.phraseTimer = null;
+    if (session !== s || s.noAutoSend) return;
+    const quiet = Date.now() - s.endpointer.lastActivity;
+    if (quiet < PHRASE_SEND_MS) armPhraseSend(s, PHRASE_SEND_MS - quiet);
+    else stopDictation();
+  }, ms);
 };
 
 /** Every `TICK_MS` while listening: the silence's countdown, and the send when it runs out. */
@@ -439,7 +450,8 @@ export const cancelDictation = (): void => {
 
 /**
  * Esc: a send on its way (the countdown, or a send phrase heard) is stopped and the dictation
- * goes on, only inserting from now on; otherwise the dictation is dropped.
+ * goes on, only inserting from now on; a send already finishing only inserts; otherwise the
+ * dictation is dropped.
  */
 export const escapeDictation = (): void => {
   const s = session;
@@ -450,6 +462,13 @@ export const escapeDictation = (): void => {
     if (s.phraseTimer !== null) clearTimeout(s.phraseTimer);
     s.phraseTimer = null;
     set({ countdown: null, willSend: false });
+    return;
+  }
+  // A moment late (the countdown ran out, or Send was pressed): the text still goes in, unsent.
+  if (s.purpose === "dictate" && view.phase === "finishing" && view.sending) {
+    s.noAutoSend = true;
+    s.send = null;
+    set({ sending: false });
     return;
   }
   cancelDictation();

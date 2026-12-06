@@ -114,6 +114,21 @@ describe("a send phrase at the end", () => {
     expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Testleri yaz", true);
   });
 
+  test("voice after a settled phrase waits: the speaker went on", async () => {
+    await start();
+    say("I want to send");
+    // Still talking for 2 s, the recogniser not yet showing it.
+    for (let t = 0; t < 2_000; t += 50) {
+      onLevel?.(0.8);
+      await settle(50);
+    }
+    expect(bridge.stop).not.toHaveBeenCalled();
+    say("I want to send the logs");
+    expect(dictation.getDictationView().willSend).toBe(false);
+    await settle(1_300);
+    expect(bridge.stop).not.toHaveBeenCalled();
+  });
+
   test("a held key: sent on release, not before", async () => {
     await start("hold");
     say("Devam et gönder");
@@ -209,6 +224,19 @@ describe("auto-send after silence", () => {
     dictation.stopDictation();
     await settle();
     expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "devam et", false);
+  });
+
+  test("Esc a moment late (the send is finishing) still inserts, unsent", async () => {
+    await start();
+    say("devam et");
+    // The recogniser is slow to finish: Esc lands while it does.
+    bridge.stop.mockImplementationOnce(() => undefined);
+    await settle(3_600);
+    expect(dictation.getDictationView()).toMatchObject({ phase: "finishing", sending: true });
+    dictation.escapeDictation();
+    expect(dictation.getDictationView()).toMatchObject({ phase: "finishing", sending: false });
+    emit?.({ type: "done", id: currentId, text: "Devam et.", cancelled: false });
+    expect(sink).toHaveBeenCalledExactlyOnceWith("p1", "Devam et.", false);
   });
 
   test("a held key never auto-sends", async () => {
