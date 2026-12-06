@@ -132,6 +132,18 @@ export type PowerPrefs = typeof PowerPrefs.Type;
 export const POWER_DEFAULTS: PowerPrefs = { keepAwake: "while-working" };
 
 /**
+ * Self-update (owner decision 2026-12-06): the app's own source repo. When its checked-out HEAD
+ * moves past the running build's commit and the board is idle, the app rebuilds itself from that
+ * commit and swaps its bundle. `null` (the default): off.
+ */
+export const SELF_UPDATE_SETTINGS_KEY = "selfUpdate";
+export const SelfUpdatePrefs = Schema.Struct({
+  repoPath: Schema.NullOr(Schema.String),
+});
+export type SelfUpdatePrefs = typeof SelfUpdatePrefs.Type;
+export const SELF_UPDATE_DEFAULTS: SelfUpdatePrefs = { repoPath: null };
+
+/**
  * Why a sandbox write path is refused: `empty`; `relative` (not absolute); `not-normalised`
  * (`.`/`..` segments, doubled or trailing separators); `too-long` (over `SANDBOX_PATH_MAX`);
  * `root` (`/` or a top-level dir); `home` (`$HOME` itself or above it); `protected` (is, holds or
@@ -161,6 +173,12 @@ export const AppSettings = Schema.Struct({
   power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
   /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
   keepingAwake: Schema.optionalKey(Schema.Boolean),
+  /** Absent from an older host: self-update off. */
+  selfUpdate: SelfUpdatePrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SelfUpdatePrefs>({ repoPath: null }))),
+  /** The commit the running app was packaged from (absent: a dev run, or an older host). Not stored. */
+  buildSha: Schema.optionalKey(Schema.String),
+  /** The self-update loop's last state line ("Up to date", "Building abc1234…"). Not stored. */
+  selfUpdateStatus: Schema.optionalKey(Schema.String),
   /**
    * Review P9-M2: each stored extra write path's issue as checked NOW (the login PATH and the
    * R9-7 lists as they stand), `null` when it is still valid; same order as `extraWritePaths`.
@@ -195,6 +213,7 @@ export const SettingsRpcs = RpcGroup.make(
       sandbox: Schema.optionalKey(SandboxPrefs),
       device: Schema.optionalKey(DevicePrefs),
       power: Schema.optionalKey(PowerPrefs),
+      selfUpdate: Schema.optionalKey(SelfUpdatePrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),

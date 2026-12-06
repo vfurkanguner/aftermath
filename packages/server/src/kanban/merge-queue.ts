@@ -907,6 +907,8 @@ export interface MergeQueue {
   readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
   /** Boot: reconcile every project, then a full pass of each. */
   readonly start: Effect.Effect<void>;
+  /** Self-update: a pass (or the boot reconcile) is running in some project. */
+  readonly busy: () => boolean;
 }
 
 const log = (line: string) => Effect.logInfo(line);
@@ -965,19 +967,27 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
       return drain(projectId).pipe(Effect.forkIn(scope), Effect.asVoid);
     });
 
+  /** Self-update: reverts running now (a revert moves the target like a merge). */
+  let reverting = 0;
   const revert: MergeQueue["revert"] = (cardId, reason) =>
     Effect.gen(function* () {
       const card = yield* deps.revertCard(cardId);
       if (card === null) return { kind: "refused", reason: "card gone" } as RevertResult;
-      const result = yield* withWorktree(card.projectId, revertMerge(deps, cardId, reason));
+      reverting += 1;
+      const result = yield* withWorktree(card.projectId, revertMerge(deps, cardId, reason)).pipe(
+        Effect.ensuring(Effect.sync(() => (reverting -= 1))),
+      );
       yield* log(`merge queue: revert ${result.kind}`);
       return result;
     });
 
+  let booting = false;
   return {
     kick,
     revert,
+    busy: () => booting || reverting > 0 || running.size > 0,
     start: Effect.gen(function* () {
+      booting = true;
       for (const projectId of yield* deps.projects) {
         yield* reconcileAtBoot(deps, projectId).pipe(
           Effect.catchCause((cause) =>
@@ -986,6 +996,6 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
         );
         yield* kick(projectId, true);
       }
-    }),
+    }).pipe(Effect.ensuring(Effect.sync(() => (booting = false)))),
   };
 };

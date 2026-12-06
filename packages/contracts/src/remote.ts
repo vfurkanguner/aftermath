@@ -198,7 +198,14 @@ export const pairingCopy = (template: string, values: Record<string, string>): s
  * - `advert-failed`: Off, because On could not register it; or On after every retry failed (the
  *   listener stays up: Macs that know the address still connect, new ones cannot discover it).
  */
-export const REMOTE_PROBLEMS = ["advert-retrying", "advert-failed"] as const;
+/*
+ * Tailscale (2026-12-06 spec, "Remote access over Tailscale"):
+ * - `tailnet-missing`: "Reachable on" is `tailscale-only` and this Mac has no tailnet address, so
+ *   remote access is On but not listening; it binds as soon as one appears;
+ * - `tailnet-check-failed`: the same-user check could not ask Tailscale (`whois`), so tailnet
+ *   connections are refused (fail closed); cleared by the next successful lookup.
+ */
+export const REMOTE_PROBLEMS = ["advert-retrying", "advert-failed", "tailnet-missing", "tailnet-check-failed"] as const;
 export const RemoteProblem = Schema.Literals(REMOTE_PROBLEMS);
 export type RemoteProblem = typeof RemoteProblem.Type;
 
@@ -209,6 +216,58 @@ export type RemoteProblem = typeof RemoteProblem.Type;
 export const REMOTE_NOTICES = ["identity-reset"] as const;
 export const RemoteNotice = Schema.Literals(REMOTE_NOTICES);
 export type RemoteNotice = typeof RemoteNotice.Type;
+
+// ---------------------------------------------------------------- Tailscale (2026-12-06 spec)
+
+/**
+ * Advanced → "Reachable on": `lan-and-tailscale` (default; binds `0.0.0.0`), `tailscale-only`
+ * (binds the tailnet IPv4 only, no Bonjour advert; the headless VPS always), `lan-only` (tailnet
+ * connections are refused at accept).
+ */
+export const REMOTE_REACHES = ["lan-and-tailscale", "tailscale-only", "lan-only"] as const;
+export const RemoteReach = Schema.Literals(REMOTE_REACHES);
+export type RemoteReach = typeof RemoteReach.Type;
+export const REMOTE_REACH_DEFAULT: RemoteReach = "lan-and-tailscale";
+/** The tailnet interfaces are scanned again this often while remote access is on. */
+export const TAILNET_POLL_MS = 10 * 1000;
+/** One `tailscale` CLI call (`status`, `whois`) gets this long. */
+export const TAILSCALE_CLI_TIMEOUT_MS = 3 * 1000;
+/** A `whois` answer (and `status`'s own user) is reused this long per peer address. */
+export const TAILSCALE_WHOIS_TTL_MS = 60 * 1000;
+
+/** How a route reaches its host: the LAN (plain), or the tailnet (WireGuard, by the network). */
+export const ROUTE_KINDS = ["lan", "tailnet"] as const;
+export const RouteKind = Schema.Literals(ROUTE_KINDS);
+export type RouteKind = typeof RouteKind.Type;
+
+/** A route the host hands its paired devices (`GetHostRoutes`): a tailnet literal or MagicDNS name. */
+export const HostRoute = Schema.Struct({ kind: RouteKind, address: Schema.String, port: Schema.Number });
+export type HostRoute = typeof HostRoute.Type;
+
+/** Spec-exact chip, then plan-chosen copy (owner may reword). */
+export const TAILNET_COPY = {
+  // spec, exact
+  chip: "Tailscale · encrypted by WireGuard",
+  viaTailnet: "via tailnet",
+  // plan-chosen
+  reachableOn: "Reachable on",
+  lanChip: "LAN · not encrypted",
+  advanced: "Advanced",
+  reachLabel: "Reachable on",
+  reaches: {
+    "lan-and-tailscale": "LAN and Tailscale",
+    "tailscale-only": "Tailscale only",
+    "lan-only": "LAN only",
+  },
+  reachFixed: "This server is always reachable on Tailscale only",
+  sameUserLabel: "Only my Tailscale devices",
+  sameUserNote: "Refuse devices of other Tailscale users on a shared tailnet. Paired devices still need their key.",
+  noTailnet: "Tailscale isn't running on this Mac",
+  tailnetMissing: "Tailscale isn't running on this Mac. Waiting for it…",
+  tailnetCheckFailed:
+    "Tailscale couldn't confirm who is connecting, so Tailscale connections are refused. Turn off “Only my Tailscale devices” under Advanced to allow them.",
+  reachFailed: "Could not change where this Mac is reachable. Try again.",
+} as const;
 
 // ---------------------------------------------------------------- schemas
 
@@ -316,6 +375,14 @@ export const RemoteHostState = Schema.Struct({
   hostPub: Schema.NullOr(Schema.String),
   port: Schema.NullOr(Schema.Number),
   hostName: Schema.String,
+  /** Advanced → "Reachable on" (Tailscale spec). */
+  reach: RemoteReach,
+  /** The headless VPS: `reach` is fixed to `tailscale-only` and the setting is shown locked. */
+  reachFixed: Schema.Boolean,
+  /** Advanced → "Only my Tailscale devices": the silent `whois` same-user check (on by default). */
+  sameUserCheck: Schema.Boolean,
+  /** This Mac's tailnet as detected now; null when no Tailscale address is up. */
+  tailnet: Schema.NullOr(Schema.Struct({ addresses: Schema.Array(Schema.String), dnsName: Schema.NullOr(Schema.String) })),
   pairing: Schema.NullOr(
     Schema.Struct({
       closesAt: Schema.Number,
@@ -339,7 +406,8 @@ export class NotSignedIn extends Schema.TaggedError<NotSignedIn>()("NotSignedIn"
  * `pairings-not-ended` (remote final wave I1): the pairings of the last sign-out have not all ended
  * yet (the end failed and is retried); no device paired before it may reconnect.
  */
-export const REMOTE_UNAVAILABLE_REASONS = ["no-keychain", "listen-failed", "advert-failed", "pairings-not-ended"] as const;
+/** `reach-fixed` (Tailscale spec): the headless VPS is always `tailscale-only`. */
+export const REMOTE_UNAVAILABLE_REASONS = ["no-keychain", "listen-failed", "advert-failed", "pairings-not-ended", "reach-fixed"] as const;
 export class RemoteUnavailable extends Schema.TaggedError<RemoteUnavailable>()("RemoteUnavailable", {
   reason: Schema.Literals(REMOTE_UNAVAILABLE_REASONS),
 }) {}
@@ -390,7 +458,14 @@ export const REMOTE_LINK_FINAL_STATES: ReadonlySet<RemoteLinkState> = new Set(["
  */
 export const RemoteLinkHint = Schema.Literal("maybe-reset");
 export type RemoteLinkHint = typeof RemoteLinkHint.Type;
-export const RemoteLink = Schema.Struct({ hostId: Schema.String, hostName: Schema.String, state: RemoteLinkState, hint: Schema.optionalKey(RemoteLinkHint) });
+/** `via`: the kind of route the online control socket runs over (Tailscale spec; the window's chip). */
+export const RemoteLink = Schema.Struct({
+  hostId: Schema.String,
+  hostName: Schema.String,
+  state: RemoteLinkState,
+  hint: Schema.optionalKey(RemoteLinkHint),
+  via: Schema.optionalKey(RouteKind),
+});
 export type RemoteLink = typeof RemoteLink.Type;
 
 /** Dial again after each of these in turn (then the last, steadily) while the link is down. */
@@ -528,6 +603,8 @@ export const RemoteAccountDevice = Schema.Struct({
   /** The address of its current connection; null while offline. */
   address: Schema.NullOr(Schema.String),
   online: Schema.Boolean,
+  /** How its current connection arrived (on a tailnet address of this Mac, or not); null while offline. */
+  via: Schema.NullOr(RouteKind),
 });
 export type RemoteAccountDevice = typeof RemoteAccountDevice.Type;
 
@@ -663,6 +740,21 @@ export const RemoteRpcs = RpcGroup.make(
   Rpc.make("ResetIdentity", { payload: {}, error: Schema.Union([RemoteUnavailable, DbError]) }),
   /** Host: the access log (`remote_audit`) and the attributed actions (`remote_activity`), newest first. */
   Rpc.make("ListRemoteAudit", { payload: { limit: Schema.Number }, success: Schema.Array(RemoteAuditEntry), error: DbError }),
+  // Tailscale (2026-12-06 spec).
+  /**
+   * Host: Advanced → "Reachable on" and "Only my Tailscale devices". A change while On rebinds the
+   * listener on the same port. The headless VPS refuses another reach than `tailscale-only`.
+   */
+  Rpc.make("SetRemoteReach", {
+    payload: { reach: RemoteReach, sameUserCheck: Schema.Boolean },
+    error: Schema.Union([RemoteUnavailable, DbError]),
+  }),
+  /**
+   * Any signed device (`open`): the host's tailnet routes (the IPv4 tailnet addresses the listener
+   * answers on, then the MagicDNS name; never IPv6, which is not bound), so a paired Mac can reach it
+   * away from the LAN. Empty while remote access is off or `lan-only`.
+   */
+  Rpc.make("GetHostRoutes", { payload: {}, success: Schema.Array(HostRoute), error: DbError }),
 );
 
 /**

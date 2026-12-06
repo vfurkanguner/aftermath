@@ -1,6 +1,7 @@
 import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { isGeneratedPath } from "./generated-paths.js";
 import { type HarnessGit, MERGE_DIR } from "./worktree.js";
 
 /*
@@ -24,7 +25,7 @@ const sha = (out: string): string | null => {
 export interface CardTreeFacts {
   /** The pinned head `H`. */
   readonly head: string;
-  /** Uncommitted changes (untracked included), the harness's own `.aftermath/` left out. */
+  /** Uncommitted changes (untracked included), the harness's own `.aftermath/` and generated e2e output left out. */
   readonly dirty: boolean;
   /** Commits on `H` beyond the base. */
   readonly ahead: number;
@@ -36,7 +37,9 @@ export const cardTreeFacts = (git: HarnessGit, cardPath: string, baseSha: string
     const head = sha(yield* git.run(dir, ["rev-parse", "--verify", "HEAD^{commit}"], { readOnly: true }));
     if (head === null) return null;
     const status = yield* git.records(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
-    const dirty = status.some((r) => r.length > 3 && !r.slice(3).startsWith(HARNESS_DIR));
+    // The harness's own `.aftermath/` and generated e2e output (`e2e/artifacts/**`, rewritten by
+    // every test run) do not make the tree dirty: the merge takes the committed head only.
+    const dirty = status.some((r) => r.length > 3 && !r.slice(3).startsWith(HARNESS_DIR) && !isGeneratedPath(r.slice(3)));
     const count = (yield* git.run(dir, ["rev-list", "--count", `${baseSha}..${head}`], { readOnly: true })).trim();
     const ahead = Number.parseInt(count, 10);
     const facts: CardTreeFacts = { head, dirty, ahead: Number.isFinite(ahead) ? ahead : 0 };

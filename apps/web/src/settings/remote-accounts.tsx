@@ -4,6 +4,7 @@ import {
   pairingCopy,
   type RemoteAccountView,
   type RemoteAuditEntry,
+  TAILNET_COPY,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
@@ -69,6 +70,11 @@ function DeviceRow({ device }: { readonly device: RemoteAccountView["devices"][n
               {device.address}
             </span>
           )}
+          {device.via === "tailnet" ? (
+            <span data-testid="remote-device-via" className="text-xs text-text-muted">
+              {TAILNET_COPY.viaTailnet}
+            </span>
+          ) : null}
         </div>
         <div className="flex gap-3 text-xs text-text-muted">
           <span data-testid="remote-device-paired">{pairingCopy(ACCOUNTS_COPY.pairedOn, { date: when(device.pairedAt) })}</span>

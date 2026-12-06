@@ -1,0 +1,23 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": { "command": "node e2e/run.mjs phase-1" },
+      "output": "1 passed",
+      "apply": [
+        { "op": "write", "path": "e2e/artifacts/phase-1/shot.json", "text": "{\"run\":2}\n" },
+        { "op": "delete", "path": "e2e/artifacts/phase-2/other.json" },
+        { "op": "write", "path": "e2e/artifacts/phase-9/new.json", "text": "{}\n" }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "e2e/card.spec.ts" },
+      "output": "Wrote e2e/card.spec.ts",
+      "apply": [{ "op": "write", "path": "e2e/card.spec.ts", "text": "// the test turn's own test\n" }]
+    },
+    { "type": "text", "text": "Tests written; the run rewrote e2e/artifacts." }
+  ]
+}

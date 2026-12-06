@@ -9,7 +9,9 @@ import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
  *
  *   renderer ⇄ client server (proxy, signs) ⇄ HTTP/WS ⇄ [encryption: none on LAN v1] ⇄ RemoteDialer ⇄ … ⇄ RemoteAcceptor ⇄ host
  *
- * v1 has one route kind, `lan`: a plain TCP connection (owner: "Yerel ağda şifresiz bağlantı olur.").
+ * Two route kinds, both a plain TCP dial: `lan` (owner: "Yerel ağda şifresiz bağlantı olur.") and
+ * `tailnet` (Tailscale spec: a tailnet literal or MagicDNS name, encrypted by WireGuard, by the
+ * network, not by Aftermath). The kind drives the dial order and the window's chip.
  * A later `relay` route (`{ kind: "relay", url, hostId }`) must wrap its duplex in end-to-end
  * encryption between the paired keys; its dial result is `EncryptedDuplex`, a branded type no v1
  * code can construct, so plaintext over a relay does not compile:
@@ -27,7 +29,13 @@ export interface LanRoute {
   readonly address: string;
   readonly port: number;
 }
-export type RemoteRoute = LanRoute;
+/** Tailscale spec: a 100.x / fd7a: literal or a MagicDNS name, learned from the host or paired over. */
+export interface TailnetRoute {
+  readonly kind: "tailnet";
+  readonly address: string;
+  readonly port: number;
+}
+export type RemoteRoute = LanRoute | TailnetRoute;
 
 declare const encrypted: unique symbol;
 /** The only duplex a relay route may return (relay phase): constructed by its encryption layer alone. */
@@ -73,7 +81,7 @@ const connectOne = (host: string, port: number, deadline: number): Promise<Socke
   });
 
 /** Dials `route` (each address in turn) within `REMOTE_DIAL_TIMEOUT_MS`; the promise form the proxy's sockets use. */
-export const dialLan = async (route: LanRoute): Promise<Socket> => {
+export const dialLan = async (route: RemoteRoute): Promise<Socket> => {
   const deadline = Date.now() + REMOTE_DIAL_TIMEOUT_MS;
   const hosts = await candidates(route.address);
   if (hosts.length === 0) throw new DialError({ reason: "unresolved" });
@@ -85,7 +93,7 @@ export const dialLan = async (route: LanRoute): Promise<Socket> => {
   throw new DialError({ reason: Date.now() >= deadline ? "timeout" : "refused" });
 };
 
-/** v1's dialer: plain TCP on the LAN. */
+/** The dialer: plain TCP, on the LAN or the tailnet. */
 export const LanTcpDialer: RemoteDialerShape = {
   dial: (route) =>
     Effect.acquireRelease(

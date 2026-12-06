@@ -7,6 +7,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
@@ -69,10 +70,37 @@ export const TOKEN_ENV = "AFTERMATH_TOKEN";
 export const RANDOM_PORT = 0;
 
 /** Non-secret settings. The token never comes from here (see `Launch`). */
+export interface SelfUpdateLaunch {
+  readonly buildSha: string;
+  readonly appBundle: string;
+  readonly appPid: number;
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** The env names `selfUpdateLaunchOf` reads; boot removes them once read. */
+export const SELF_UPDATE_ENV = ["AFTERMATH_BUILD_SHA", "AFTERMATH_APP_BUNDLE", "AFTERMATH_APP_PID"] as const;
+
+/** `ServerConfig.selfUpdate` from the desktop's env; all three or nothing. */
+export const selfUpdateLaunchOf = (env: NodeJS.ProcessEnv): SelfUpdateLaunch | undefined => {
+  const buildSha = env.AFTERMATH_BUILD_SHA ?? "";
+  const appBundle = env.AFTERMATH_APP_BUNDLE ?? "";
+  const appPid = Number(env.AFTERMATH_APP_PID);
+  if (!FULL_SHA.test(buildSha) || !appBundle.startsWith("/") || !appBundle.endsWith(".app")) return undefined;
+  if (!Number.isInteger(appPid) || appPid <= 1) return undefined;
+  return { buildSha, appBundle, appPid };
+};
+
 export interface ServerConfig {
   readonly dataDir: string;
   readonly profile: Profile;
   readonly version: string;
+  /**
+   * Self-update: the commit the running app was packaged from (`AFTERMATH_BUILD_SHA`, set by the
+   * packaged desktop from its asar `aftermathBuild.commit`), the `.app` bundle it runs from
+   * (`AFTERMATH_APP_BUNDLE`) and the desktop's pid (`AFTERMATH_APP_PID`). Any unset: no self-update.
+   */
+  readonly selfUpdate: SelfUpdateLaunch | undefined;
   readonly failBoot: boolean;
   /** Absolute fixtures dir of the scripted fake agent (E2E only); unset means the real SDK. */
   readonly scriptedAgentDir: string | undefined;
@@ -200,6 +228,14 @@ export interface ServerConfig {
   readonly testLanTap: string | undefined;
   /** E2E only (`AFTERMATH_TEST_DNS_SD`, an absolute path): a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_TAILNET_IFACE`, an IP literal, or an absolute path to a file holding
+   * one, read at every scan: missing or empty is "no tailnet"): the tailnet interface scan returns
+   * exactly that address (Tailscale spec).
+   */
+  readonly testTailnetIface: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_TAILSCALE_CLI`, an absolute path): the `tailscale` CLI to run (Tailscale spec). */
+  readonly testTailscaleCli: string | undefined;
   /** E2E only (`AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`, 1..`TEST_VERIFY_DELAY_MAX_MS`): each device lookup waits this long. */
   readonly testRemoteVerifyDelayMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_PAIRING_WINDOW_MS`, 1..`PAIRING_WINDOW_MS`): the pairing window lasts this long. */
@@ -258,6 +294,7 @@ export const readConfig = (
       dataDir: launch.dataDir || DEFAULT_DATA_DIR,
       profile,
       version,
+      selfUpdate: selfUpdateLaunchOf(env),
       failBoot: false,
       scriptedAgentDir: undefined,
       diagnostics: false,
@@ -289,6 +326,8 @@ export const readConfig = (
       testBonjourType: undefined,
       testLanTap: undefined,
       testDnsSd: undefined,
+      testTailnetIface: undefined,
+      testTailscaleCli: undefined,
       testRemoteVerifyDelayMs: undefined,
       testPairingWindowMs: undefined,
       testDeviceName: undefined,
@@ -306,6 +345,7 @@ export const readConfig = (
     profile,
     // E2E (`AFTERMATH_TEST_APP_VERSION`): this server reports and compares another version (the remote link's check).
     version: testAppVersion(env.AFTERMATH_TEST_APP_VERSION) ?? version,
+    selfUpdate: selfUpdateLaunchOf(env),
     failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
     scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
     diagnostics: env[DIAGNOSTICS_ENV] === "1",
@@ -337,6 +377,8 @@ export const readConfig = (
     testBonjourType: TEST_BONJOUR_TYPE.test(env.AFTERMATH_TEST_BONJOUR_TYPE ?? "") ? env.AFTERMATH_TEST_BONJOUR_TYPE : undefined,
     testLanTap: testAbsolutePath(env.AFTERMATH_TEST_LAN_TAP),
     testDnsSd: testAbsolutePath(env.AFTERMATH_TEST_DNS_SD),
+    testTailnetIface: isIP(env.AFTERMATH_TEST_TAILNET_IFACE ?? "") !== 0 ? env.AFTERMATH_TEST_TAILNET_IFACE : testAbsolutePath(env.AFTERMATH_TEST_TAILNET_IFACE),
+    testTailscaleCli: testAbsolutePath(env.AFTERMATH_TEST_TAILSCALE_CLI),
     testRemoteVerifyDelayMs: testVerifyDelay(env.AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS),
     testPairingWindowMs: testPairingWindow(env.AFTERMATH_TEST_PAIRING_WINDOW_MS),
     testDeviceName: testDeviceName(env.AFTERMATH_TEST_DEVICE_NAME),

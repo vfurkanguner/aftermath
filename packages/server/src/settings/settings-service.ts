@@ -14,10 +14,14 @@ import {
   type SandboxMode,
   type SandboxPathIssue,
   SandboxPrefs,
+  SELF_UPDATE_DEFAULTS,
+  SELF_UPDATE_SETTINGS_KEY,
+  SelfUpdatePrefs,
   SettingsInvalid,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
+import { isAbsolute } from "node:path";
 import * as Settings from "../db/settings.js";
 import { setSandboxExtraWriteRoots } from "../git/project-git-dir.js";
 import { loginPathReady } from "../login-path.js";
@@ -38,6 +42,7 @@ export interface SettingsPatch {
   readonly sandbox?: SandboxPrefs;
   readonly device?: DevicePrefs;
   readonly power?: PowerPrefs;
+  readonly selfUpdate?: SelfUpdatePrefs;
 }
 
 export interface SettingsServiceShape {
@@ -56,6 +61,8 @@ export interface SettingsServiceShape {
   readonly recheckPaths: () => Effect.Effect<ReadonlyArray<SandboxPathIssue | null>>;
   /** The keep-awake loop's decision, published with the settings (the sidebar shows it). Not stored. */
   readonly setKeepingAwake: (on: boolean) => Effect.Effect<void>;
+  /** The self-update loop's state line, published with the settings. Not stored. */
+  readonly setSelfUpdateStatus: (status: string) => Effect.Effect<void>;
 }
 
 /** DB failures surface as defects; the RPC layer maps them. */
@@ -69,6 +76,7 @@ const decodeNotify = Schema.decodeUnknownOption(Schema.fromJsonString(NotifySett
 const decodeSandbox = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxPrefs));
 const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePrefs));
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
+const decodeSelfUpdate = Schema.decodeUnknownOption(Schema.fromJsonString(SelfUpdatePrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 /**
@@ -102,6 +110,8 @@ export const settingsServiceLayer = (
      * chosen one, in place of `NEW_CHAT_SANDBOX_DEFAULT`.
      */
     readonly newChatSandboxDefault?: SandboxMode | undefined;
+    /** The commit the running app was packaged from (`ServerConfig.buildSha`); shown in Settings. */
+    readonly buildSha?: string | undefined;
   } = {},
 ) =>
   Layer.effect(
@@ -132,7 +142,9 @@ export const settingsServiceLayer = (
         ),
         device: yield* load(DEVICE_SETTINGS_KEY, decodeDevice, DEVICE_DEFAULTS),
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
+        selfUpdate: yield* load(SELF_UPDATE_SETTINGS_KEY, decodeSelfUpdate, SELF_UPDATE_DEFAULTS),
         keepingAwake: false,
+        ...(opts.buildSha === undefined ? {} : { buildSha: opts.buildSha }),
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
       setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
@@ -178,6 +190,10 @@ export const settingsServiceLayer = (
               const invalid = firstInvalidPath(patch.sandbox.extraWritePaths, validatePath);
               if (invalid !== undefined) return yield* Effect.fail(invalid);
             }
+            // The self-update repo must be an absolute path (or null: off).
+            if (patch.selfUpdate !== undefined && patch.selfUpdate.repoPath !== null && !isAbsolute(patch.selfUpdate.repoPath)) {
+              return yield* Effect.fail(new SettingsInvalid({ reason: "relative" }));
+            }
             const current = SubscriptionRef.getUnsafe(ref);
             const next: AppSettings = {
               notify: patch.notify ?? current.notify,
@@ -190,7 +206,10 @@ export const settingsServiceLayer = (
                     : patch.sandbox,
               device: patch.device ?? current.device,
               power: patch.power ?? current.power,
+              selfUpdate: patch.selfUpdate ?? current.selfUpdate,
               keepingAwake: current.keepingAwake ?? false,
+              ...(current.buildSha === undefined ? {} : { buildSha: current.buildSha }),
+              ...(current.selfUpdateStatus === undefined ? {} : { selfUpdateStatus: current.selfUpdateStatus }),
               // Every accepted path was just validated; untouched paths keep their last check.
               ...(patch.sandbox !== undefined
                 ? { sandboxPathIssues: patch.sandbox.extraWritePaths.map(() => null) }
@@ -218,6 +237,9 @@ export const settingsServiceLayer = (
                     if (patch.power !== undefined) {
                       yield* Settings.set(POWER_SETTINGS_KEY, encodeJson(next.power));
                     }
+                    if (patch.selfUpdate !== undefined) {
+                      yield* Settings.set(SELF_UPDATE_SETTINGS_KEY, encodeJson(next.selfUpdate));
+                    }
                   }),
                 )
                 .pipe(Effect.orDie);
@@ -240,6 +262,14 @@ export const settingsServiceLayer = (
             Effect.suspend(() => {
               const current = SubscriptionRef.getUnsafe(ref);
               return current.keepingAwake === on ? Effect.void : SubscriptionRef.set(ref, { ...current, keepingAwake: on });
+            }),
+          ),
+        setSelfUpdateStatus: (status) =>
+          Semaphore.withPermit(
+            writes,
+            Effect.suspend(() => {
+              const current = SubscriptionRef.getUnsafe(ref);
+              return current.selfUpdateStatus === status ? Effect.void : SubscriptionRef.set(ref, { ...current, selfUpdateStatus: status });
             }),
           ),
       };

@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/git-test.js";
 import { checkDiffGates, DIFF_GATES_UNREAD_COPY, findSecrets, maskSecret, nestedRepoCopy, readDiffGates } from "./diff-gates.js";
 
 /** C0 §3: the rule-file and secret gates over a card's change since its base. */
@@ -122,6 +123,17 @@ test("a text file marked binary by .gitattributes is still scanned", async () =>
   writeFileSync(join(tree, "hidden.txt"), `plain\n${ghp}\n`);
   const got = await gates();
   expect(got.secrets).toContainEqual({ file: "hidden.txt", line: 2, kind: "GitHub token", masked: "ghp_…" });
+});
+
+// 2026-12-06: e2e artifacts are not product changes (`isE2eArtifactPath`), but the gates still
+// scan them: a secret or a rule file the suite (or an agent) wrote there still stops the card.
+test("a secret and a rule file under e2e/artifacts are still found", async () => {
+  mkdirSync(join(tree, "e2e", "artifacts", "phase-1"), { recursive: true });
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "evidence.json"), `{\n  "token": "${ghp}"\n}\n`);
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "CLAUDE.md"), "x\n");
+  const got = await gates();
+  expect(got.secrets).toContainEqual({ file: "e2e/artifacts/phase-1/evidence.json", line: 2, kind: "GitHub token", masked: "ghp_…" });
+  expect(got.ruleFiles).toContain("e2e/artifacts/phase-1/CLAUDE.md");
 });
 
 // C0-5 review, finding 4: git ends a `+++ b/<name>` holding a space with a TAB.

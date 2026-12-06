@@ -9,7 +9,8 @@ import * as GitRefMoves from "../db/git-ref-moves.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as Worktrees from "../db/worktrees.js";
-import { type ChangedFile, changedFiles } from "../git/worktree.js";
+import { onlyGenerated } from "../git/generated-paths.js";
+import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
 import type { BoardServiceShape } from "./board-service.js";
 import { projectKey } from "./e2e-config.js";
 import { ALL_PROJECTS, type KanbanEngineShape } from "./engine.js";
@@ -37,6 +38,8 @@ export const startMergeQueue = (
   boardService: BoardServiceShape,
   chat: Pick<ChatServiceShape, "harnessSandbox">,
   scope: Scope.Scope,
+  /** Self-update: after each merge (read at call time, so it may be set after boot). */
+  afterMerge: () => void = () => {},
 ): Effect.Effect<MergeQueue> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
@@ -106,14 +109,23 @@ export const startMergeQueue = (
         Effect.gen(function* () {
           const card = yield* Cards.get(cardId).pipe(withDb, orElse<Option.Option<Cards.CardRow>>(Option.none()));
           // §2 step 7: the card's worktree and branch go (the branch is merged, so `-d` takes it).
+          // A tree whose only uncommitted changes are generated e2e output (a test run's
+          // `e2e/artifacts` churn, which the merge's dirty check skips) is removed with them;
+          // any other change still makes git refuse.
+          const w = yield* Worktrees.byCard(cardId).pipe(withDb, orElse<Option.Option<Worktrees.WorktreeRow>>(Option.none()));
+          const force =
+            Option.isSome(w) && w.value.state === "active"
+              ? yield* uncommittedPaths(w.value.path).pipe(Effect.map(onlyGenerated), orElse(false))
+              : false;
           yield* boardService
-            .removeWorktree({ cardId, force: false, deleteBranch: true })
+            .removeWorktree({ cardId, force, deleteBranch: true })
             .pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.logWarning("merge queue: worktree not removed"))));
           if (Option.isSome(card)) {
             yield* CardActivity.add(cardId, "Merged").pipe(withDb, Effect.asVoid, orElse<void>(undefined));
             yield* board.reachabilityChanged(card.value.projectId);
             yield* board.changed(card.value.projectId);
           }
+          yield* Effect.sync(afterMerge);
         }),
       changed: (projectId) => board.changed(projectId),
       projects: Projects.list().pipe(

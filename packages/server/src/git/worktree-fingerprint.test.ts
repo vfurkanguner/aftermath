@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, u
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { gitTest as test } from "../test-support/git-test.js";
 import { changedFiles, worktreeFingerprint } from "./worktree.js";
 
 /** Kanban agent pipeline (Task 4), C0 §4: the worktree fingerprint and the changed-file list. */
@@ -181,7 +182,8 @@ test("non-ASCII paths split across stdout chunks stay whole", async () => {
   expect([...files.keys()].sort()).toEqual([...names].sort());
   for (const f of files.values()) expect(f.sha256).toBe(sha256(""));
   await fingerprintOf(dir);
-  // Thousands of files hashed twice: seconds on a loaded machine or under the merge queue's sandbox.
+  // 3000 files written and hashed twice: seconds on a loaded machine (a full parallel run, a merge
+  // check in its sandbox), so not the default 5 s.
 }, 30_000);
 
 test("a symlink hashes its link text and is never followed", async () => {
@@ -242,4 +244,33 @@ test("an untracked nested repository fails closed", async () => {
   git(inner, "commit", "-q", "-m", "inner");
   await expect(fingerprintOf(dir)).rejects.toBeDefined();
   await expect(Effect.runPromise(changedFiles(dir, baseSha))).rejects.toBeDefined();
+});
+
+test("uncommitted e2e/artifacts churn leaves it equal; a test or product edit beside it does not", async () => {
+  const dir = newTree("artifacts");
+  mkdirSync(join(dir, "e2e", "artifacts", "phase-1"), { recursive: true });
+  mkdirSync(join(dir, "e2e", "artifacts", "phase-2"), { recursive: true });
+  writeFileSync(join(dir, "e2e", "artifacts", "phase-1", "shot.png"), "png1");
+  writeFileSync(join(dir, "e2e", "artifacts", "phase-2", "report.json"), "{}\n");
+  writeFileSync(join(dir, "e2e", "x.spec.ts"), "spec\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "artifacts");
+  const before = await fingerprintOf(dir);
+  // What a partial e2e run leaves: one phase rewritten, another deleted, a new file.
+  writeFileSync(join(dir, "e2e", "artifacts", "phase-1", "shot.png"), "png2");
+  unlinkSync(join(dir, "e2e", "artifacts", "phase-2", "report.json"));
+  mkdirSync(join(dir, "e2e", "artifacts", "phase-9"));
+  writeFileSync(join(dir, "e2e", "artifacts", "phase-9", "new.json"), "{}\n");
+  expect(await fingerprintOf(dir)).toEqual(before);
+  // A real test file beside it still counts.
+  writeFileSync(join(dir, "e2e", "x.spec.ts"), "spec 2\n");
+  const spec = await fingerprintOf(dir);
+  expect(spec.treeSha256).not.toBe(before.treeSha256);
+  // A product file too.
+  writeFileSync(join(dir, "p.ts"), "p\n");
+  expect((await fingerprintOf(dir)).treeSha256).not.toBe(spec.treeSha256);
+  // The changed-file list still shows the churn (the product-change check skips it by path).
+  const files = await changedOf(dir);
+  expect(files.has("e2e/artifacts/phase-1/shot.png")).toBe(true);
+  expect(files.has("e2e/artifacts/phase-9/new.json")).toBe(true);
 });

@@ -21,6 +21,7 @@ import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
 import { NotificationsSection } from "./notifications-section";
 import { PowerSection } from "./power-section";
+import { SelfUpdateSection } from "./self-update-section";
 import { RemoteAccessSection } from "./remote-access-section";
 import { SandboxSection } from "./sandbox-section";
 import {
@@ -106,6 +107,10 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
           <NotificationsSection notify={settings.notify} />
           {/* This Mac's sleep: a host's window does not keep the host awake from here. */}
           {remote ? null : <PowerSection power={settings.power} keepingAwake={settings.keepingAwake} />}
+          {/* This Mac's own app: a host's window does not update the host from here. */}
+          {remote ? null : (
+            <SelfUpdateSection selfUpdate={settings.selfUpdate} buildSha={settings.buildSha} status={settings.selfUpdateStatus} />
+          )}
         </>
       ),
     appearance: () => <AppearanceSection />,
