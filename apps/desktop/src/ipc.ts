@@ -108,3 +108,51 @@ export type DictationEvent =
   | { readonly type: "text"; readonly id: string; readonly final: string; readonly volatile: string }
   | { readonly type: "error"; readonly id: string; readonly reason: string; readonly detail: string }
   | { readonly type: "done"; readonly id: string; readonly text: string; readonly cancelled: boolean };
+
+/*
+ * The browser pane (spec 2026-12-07): one view per chat key, owned by the main. Renderer → main
+ * calls carry `{ chatKey, ... }`; every handler checks the app-page guard. Main → renderer events
+ * come on `BROWSER_EVENT_CHANNEL`.
+ */
+
+/** Send: `{ chatKey, projectId, rect }`: show the chat's browser at `rect` (CSS px of the window), creating it. */
+export const BROWSER_SHOW_CHANNEL = "aftermath:browser-show";
+/** Send: `{ chatKey }`: take the chat's browser off the window (kept, still loaded). */
+export const BROWSER_HIDE_CHANNEL = "aftermath:browser-hide";
+/** Invoke: `{ chatKey, projectId, url }`: load an http(s) URL; resolves `false` when refused. */
+export const BROWSER_NAVIGATE_CHANNEL = "aftermath:browser-navigate";
+/** Send: `{ chatKey, action }`: back, forward, reload, stop or devtools. */
+export const BROWSER_ACTION_CHANNEL = "aftermath:browser-action";
+/** Send: `{ chatKey }`: the chat's Browser tab closed: its view is destroyed. */
+export const BROWSER_CLOSE_CHANNEL = "aftermath:browser-close";
+/** Invoke: `{ chatKey }`: the chat's browser state, or `null` when it has none. */
+export const BROWSER_STATE_CHANNEL = "aftermath:browser-state";
+/** Main → renderer: a `BrowserEvent`. */
+export const BROWSER_EVENT_CHANNEL = "aftermath:browser-event";
+
+export const BROWSER_ACTIONS = ["back", "forward", "reload", "stop", "devtools"] as const;
+export type BrowserAction = (typeof BROWSER_ACTIONS)[number];
+
+export interface BrowserRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** What the toolbar shows of a chat's browser. `title` and `url` are the page's (untrusted text). */
+export interface BrowserState {
+  readonly chatKey: string;
+  readonly url: string;
+  readonly title: string;
+  readonly loading: boolean;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  /** The last load's failure, `null` after a good load. */
+  readonly error: string | null;
+}
+
+export type BrowserEvent =
+  | { readonly type: "state"; readonly state: BrowserState }
+  /** The agent used the chat's browser while its tab was not showing it: the chat gets a Browser tab. */
+  | { readonly type: "agent-opened"; readonly chatKey: string };

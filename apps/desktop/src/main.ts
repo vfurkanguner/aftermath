@@ -3,7 +3,8 @@
 import { captureAuthUrl, installE2eGuards } from "./e2e-guards.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, type BrowserWindow, powerMonitor, shell } from "electron";
+import { app, type BrowserWindow, powerMonitor, session, shell } from "electron";
+import type { SERVER_TO_SHELL } from "@aftermath/contracts";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
@@ -14,6 +15,10 @@ import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM,
 import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
 import { installPowerEvents } from "./power-events.js";
+import { installBrowserIpc } from "./browser/install.js";
+import type { BrowserPanes } from "./browser/panes.js";
+import { BROWSER_COPY } from "./browser/panes.js";
+import { installRenderGuard } from "./browser/render-guard.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
 // path. Already installed by the first import; kept as the explicit, idempotent statement of it.
@@ -151,6 +156,38 @@ const installRemoteWindowIpc = (win: BrowserWindow): void => {
   });
 };
 
+/** The browser pane (spec 2026-12-07): the views of this Mac's own window (never a host's window). */
+let browserPanes: BrowserPanes | undefined;
+
+/** The server's messages: the browser's commands go to the window's views, the rest to the notifier. */
+const onShellMessage = (m: SERVER_TO_SHELL): void => {
+  if (m.type !== "browser-command") {
+    notifier.handle(m);
+    return;
+  }
+  const panes = browserPanes;
+  if (panes === undefined) {
+    server?.post({ type: "browser-result", id: m.id, ok: false, text: BROWSER_COPY.noWindow });
+    return;
+  }
+  void panes.run(m).then((result) => server?.post(result));
+};
+
+/** Everything this Mac's own window gets once it is open (the first one and every reopen). */
+const installWindow = (opened: BrowserWindow): void => {
+  window = opened;
+  installSecretsIpc(opened, (m) => server?.post(m));
+  installAuthUrlIpc(opened);
+  installRemoteWindowIpc(opened);
+  installDictationIpc(opened);
+  browserPanes = installBrowserIpc(opened);
+  opened.on("closed", () => {
+    if (window === opened) browserPanes = undefined;
+  });
+  watchWindowState(opened, sendWindowState);
+  sendWindowState();
+};
+
 /** The server is gone for good: replace the shell with the "Server stopped" page. */
 const onServerStopped = (lastError: string): void => {
   if (window && !window.isDestroyed()) void showError(window, STOPPED_TITLE, lastError);
@@ -191,15 +228,7 @@ if (!app.requestSingleInstanceLock()) {
       window.show();
       return;
     }
-    void openWindow(server.endpoint).then((opened) => {
-      window = opened;
-      installSecretsIpc(opened, (m) => server?.post(m));
-      installAuthUrlIpc(opened);
-      installRemoteWindowIpc(opened);
-      installDictationIpc(opened);
-      watchWindowState(opened, sendWindowState);
-      sendWindowState();
-    });
+    void openWindow(server.endpoint).then(installWindow);
   });
 
   void app.whenReady().then(async () => {
@@ -211,7 +240,7 @@ if (!app.requestSingleInstanceLock()) {
       // The server learns the window state after every (re)ready, never before: its first
       // parentPort message must stay the config. A respawn starts blind, so it is told again.
       server = await superviseServer(APP_VERSION, { ...profile, secrets: launchSecrets }, onServerStopped, {
-        onShellMessage: notifier.handle,
+        onShellMessage,
         onReady: () => queueMicrotask(sendWindowState),
       });
       console.error(
@@ -219,14 +248,11 @@ if (!app.requestSingleInstanceLock()) {
       );
       // C1 §5: sleep and wake reach the board (posted to whichever server child is current).
       installPowerEvents(powerMonitor, (m) => server?.post(m));
-      window = await openWindow(server.endpoint);
-      installSecretsIpc(window, (m) => server?.post(m));
-      installAuthUrlIpc(window);
-      installRemoteWindowIpc(window);
-      installDictationIpc(window);
-      watchWindowState(window, sendWindowState);
-      sendWindowState();
-      if (stoppedWith !== undefined) await showError(window, STOPPED_TITLE, stoppedWith);
+      // HTML renders: a render frame never reaches this Mac or the private network.
+      installRenderGuard(session.defaultSession, () => server?.endpoint.port);
+      const opened = await openWindow(server.endpoint);
+      installWindow(opened);
+      if (stoppedWith !== undefined) await showError(opened, STOPPED_TITLE, stoppedWith);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);
