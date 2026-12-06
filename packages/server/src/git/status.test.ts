@@ -101,7 +101,22 @@ test("ahead, behind, diverged and dirty", async () => {
 test("a feature branch without an upstream: upstream and remote null", async () => {
   const p = project();
   git(p, "checkout", "-q", "-b", "feature");
-  expect(await status(p)).toMatchObject({ state: "branch", branch: "feature", upstream: null, remote: null, ahead: 0, behind: 0 });
+  expect(await status(p)).toMatchObject({
+    state: "branch",
+    branch: "feature",
+    upstream: null,
+    upstreamGone: false,
+    remote: null,
+    ahead: 0,
+    behind: 0,
+  });
+});
+
+test("an upstream whose ref is gone: upstream null, upstreamGone", async () => {
+  const p = project();
+  expect(await status(p)).toMatchObject({ upstream: "origin/main", upstreamGone: false });
+  git(p, "update-ref", "-d", "refs/remotes/origin/main");
+  expect(await status(p)).toMatchObject({ state: "branch", upstream: null, upstreamGone: true, remote: "origin" });
 });
 
 test("a local-branch upstream: remote '.'", async () => {

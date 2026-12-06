@@ -13,6 +13,10 @@ import { projectReadContext } from "./worktree.js";
 
 const AFTERMATH_ENTRY = ".aftermath";
 const NUL = 0;
+/** `symbolic-ref -q` detached, `rev-parse --verify -q` no commit, `config --get` unset. */
+const EXIT_NONE = 1;
+/** `rev-parse @{upstream}` with no upstream (or a gone one). */
+const EXIT_FATAL = 128;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const AHEAD_BEHIND = /^(\d+)\s+(\d+)$/;
 
@@ -118,11 +122,12 @@ export const projectGitStatus = (root: string): Effect.Effect<ProjectGitStatus, 
     );
     if (!context.ok) return { state: context.state } as ProjectGitStatus;
     const { realRoot, commonDir, ownerEnv } = context.c;
-    const read = (args: readonly string[]) =>
+    /** `""` for the exit codes that mean "no such value" for this command; any other failure fails. */
+    const read = (args: readonly string[], none: readonly number[] = [EXIT_NONE]) =>
       runRemoteGit(realRoot, args, ownerEnv, { mode: "local", readOnly: true }).pipe(
         Effect.map((s) => s.trim()),
         Effect.catchIf(
-          (e: RemoteRunError) => e.failure === "exit",
+          (e: RemoteRunError) => e.failure === "exit" && e.exitCode !== null && none.includes(e.exitCode),
           () => Effect.succeed(""),
         ),
         Effect.mapError(gitError),
@@ -141,8 +146,11 @@ export const projectGitStatus = (root: string): Effect.Effect<ProjectGitStatus, 
       return FULL_SHA.test(sha) ? ({ state: "detached", sha, dirty } as const) : ({ state: "no-git" } as const);
     }
     if (sha === "") return { state: "unborn", branch, dirty } as const;
-    const upstream = (yield* read(["rev-parse", "--abbrev-ref", "@{upstream}"])) || null;
+    // Exit 128: no upstream configured, or its ref is gone (told apart by `branch.<b>.merge`).
+    const upstream = (yield* read(["rev-parse", "--abbrev-ref", "@{upstream}"], [EXIT_FATAL])) || null;
     const remote = (yield* read(["config", "--get", `branch.${branch}.remote`])) || null;
+    const merge = yield* read(["config", "--get", `branch.${branch}.merge`]);
+    const upstreamGone = upstream === null && remote !== null && merge !== "";
     const { ahead, behind } =
       upstream === null
         ? { ahead: 0, behind: 0 }
@@ -155,6 +163,7 @@ export const projectGitStatus = (root: string): Effect.Effect<ProjectGitStatus, 
       state: "branch",
       branch,
       upstream,
+      upstreamGone,
       remote,
       ahead,
       behind,

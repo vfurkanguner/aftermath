@@ -47,7 +47,11 @@ const FILE_URL = /^file:\/\//i;
 /** git's own messages under LC_ALL=C. */
 const AUTH_FAILURE =
   /Authentication failed|could not read (?:Username|Password)|terminal prompts disabled|Permission denied \(|Host key verification failed|returned error: 40[13]|Repository not found/i;
-const LOCK_CONTENTION = /index\.lock|cannot lock ref|Unable to create '[^']*\.lock'|unable to update local ref/i;
+/**
+ * Only a lock file another git holds right now. A ref D/F conflict ("cannot lock ref …: '…' exists;
+ * cannot create …") fails every fetch the same way: that is a `git-error`, shown, not "busy".
+ */
+const LOCK_CONTENTION = /Unable to create '[^']*\.lock': File exists/i;
 
 const EXIT_CONFIG_NONE = 1;
 
@@ -60,8 +64,10 @@ export type RemoteErrorReason =
   | "detached"
   /** The branch has no `branch.<b>.remote`. */
   | "no-upstream"
-  /** The remote's URL (after `insteadOf`) is not https or ssh, or git refused its transport. */
+  /** The remote's URL (after `insteadOf`) is not https or ssh, a helper is configured, or git refused its transport. */
   | "refused-url"
+  /** A configured fetch refspec would write outside `refs/remotes/` (a local branch). */
+  | "refused-refspec"
   /** The remote refused the owner's credentials (background fetch stops until "Fetch now"). */
   | "auth"
   | "timeout"
@@ -76,7 +82,13 @@ export class RemoteError extends Data.TaggedError("RemoteError")<{
 }> {}
 
 /** Reasons that are the fetch failing (shown as `fetchError`), not "nothing to fetch". */
-const FETCH_FAILURES: ReadonlySet<RemoteErrorReason> = new Set(["refused-url", "auth", "timeout", "git-error"]);
+const FETCH_FAILURES: ReadonlySet<RemoteErrorReason> = new Set([
+  "refused-url",
+  "refused-refspec",
+  "auth",
+  "timeout",
+  "git-error",
+]);
 
 // ---------------------------------------------------------------------------------------------
 // The runner.
@@ -244,7 +256,7 @@ export const resetFetchRecords = (): void => records.clear();
 // ---------------------------------------------------------------------------------------------
 
 /** `scheme://user:secret@` → `scheme://***@`: a credential in a URL never reaches the UI. */
-const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s']+@/gi;
+const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/\s']*@/gi;
 
 /** git's stderr for the owner: the project path and URL credentials scrubbed, `hint:` lines dropped, one capped line. */
 const ownerMessage = (stderr: string, realRoot: string): string => {
@@ -258,6 +270,22 @@ const ownerMessage = (stderr: string, realRoot: string): string => {
     .join(" ");
   return text.length > ERROR_MESSAGE_MAX ? `${text.slice(0, ERROR_MESSAGE_MAX - 1)}…` : text;
 };
+
+const REMOTE_REFS = "refs/remotes/";
+
+/**
+ * Does every `remote.<r>.fetch` refspec write under `refs/remotes/` (or nowhere: a negative
+ * `^…` refspec, or one without a destination, which only fills FETCH_HEAD)?
+ */
+export const refspecsWriteOnlyRemoteRefs = (refspecs: readonly string[]): boolean =>
+  refspecs.every((raw) => {
+    const spec = raw.trim().replace(/^\+/, "");
+    if (spec === "" || spec.startsWith("^")) return true;
+    const colon = spec.indexOf(":");
+    if (colon === -1) return true;
+    const dst = spec.slice(colon + 1);
+    return dst === "" || (dst.startsWith(REMOTE_REFS) && !dst.includes(".."));
+  });
 
 /** Is `url` (as `ls-remote --get-url` resolves it) one the network runner may fetch? */
 export const isAllowedRemoteUrl = (url: string, testAllowFileProtocol = false): boolean => {
@@ -357,6 +385,19 @@ const fetchIn = (realRoot: string, allowFile: boolean): Effect.Effect<FetchResul
     const url = yield* local(["ls-remote", "--get-url", remote]);
     if (!isAllowedRemoteUrl(url, allowFile)) {
       return yield* new RemoteError({ reason: "refused-url", message: "the remote's URL is not https or ssh" });
+    }
+    // `remote.<r>.vcs` picks a `git-remote-<vcs>` helper whatever the URL says.
+    if ((yield* local(["config", "--get", `remote.${remote}.vcs`])) !== "") {
+      return yield* new RemoteError({ reason: "refused-url", message: "the remote uses a transport helper" });
+    }
+    // Fetch moves remote-tracking refs only: a configured refspec writing anywhere else (a
+    // mirror's `refs/heads/*:refs/heads/*`) is refused, never run.
+    const refspecs = (yield* local(["config", "--get-all", `remote.${remote}.fetch`])).split("\n");
+    if (!refspecsWriteOnlyRemoteRefs(refspecs)) {
+      return yield* new RemoteError({
+        reason: "refused-refspec",
+        message: `the remote's fetch refspec writes outside ${REMOTE_REFS}`,
+      });
     }
     const sshCommand = yield* local(["config", "--get", "core.sshCommand"]);
     const networkEnv: NodeJS.ProcessEnv = {

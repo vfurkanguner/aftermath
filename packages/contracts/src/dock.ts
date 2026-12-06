@@ -130,6 +130,8 @@ export const ProjectGitStatus = Schema.Union([
     state: Schema.Literal("branch"),
     branch: Schema.String,
     upstream: Schema.NullOr(Schema.String),
+    /** An upstream is configured but its remote-tracking ref is gone (pruned): `upstream` is null. */
+    upstreamGone: Schema.Boolean,
     remote: Schema.NullOr(Schema.String),
     ahead: NonNegativeInt,
     behind: NonNegativeInt,

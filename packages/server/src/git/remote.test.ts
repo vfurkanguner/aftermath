@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vite-plus/test";
-import { fetchRecord, fetchUpstream, isAllowedRemoteUrl, protocolFlags, RemoteError, resetFetchRecords } from "./remote.js";
+import {
+  fetchRecord,
+  fetchUpstream,
+  isAllowedRemoteUrl,
+  protocolFlags,
+  RemoteError,
+  refspecsWriteOnlyRemoteRefs,
+  resetFetchRecords,
+} from "./remote.js";
 import { projectGitStatus } from "./status.js";
 
 /** C2 §1, §6: the network runner. A local bare repo stands in for the remote (test-only `file`). */
@@ -164,6 +172,36 @@ test("not a repo / an unsafe repo: no fetch", async () => {
   const p = project();
   git(p, "worktree", "add", "-q", join(dir, `linked-${n}`), "-b", `linked-${n}`);
   expect((await failure(fetchUpstream(join(dir, `linked-${n}`)))).reason).toBe("unsafe-repo");
+});
+
+test("a refspec writing local branches is refused before fetching; nothing moves", async () => {
+  const p = project();
+  git(p, "branch", "-q", "other");
+  const other = out(p, "rev-parse", "other");
+  commit(seed, `m${n}.txt`);
+  git(seed, "push", "-q", "origin", "main:other");
+  git(p, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*");
+  const e = await failure(fetchUpstream(p, { testAllowFileProtocol: true }));
+  expect(e.reason).toBe("refused-refspec");
+  expect(out(p, "rev-parse", "other")).toBe(other);
+  expect(fetchRecord(p).error).toBe(e.message);
+});
+
+test("a remote.<r>.vcs helper is refused", async () => {
+  const p = project();
+  git(p, "config", "remote.origin.vcs", "testhelper");
+  expect((await failure(fetchUpstream(p, { testAllowFileProtocol: true }))).reason).toBe("refused-url");
+});
+
+test("refspecs: only remote-tracking destinations", () => {
+  expect(refspecsWriteOnlyRemoteRefs(["+refs/heads/*:refs/remotes/origin/*"])).toBe(true);
+  expect(refspecsWriteOnlyRemoteRefs([""])).toBe(true);
+  expect(refspecsWriteOnlyRemoteRefs(["^refs/heads/tmp/*", "refs/heads/main"])).toBe(true);
+  expect(refspecsWriteOnlyRemoteRefs(["refs/heads/main:"])).toBe(true);
+  expect(refspecsWriteOnlyRemoteRefs(["+refs/heads/*:refs/heads/*"])).toBe(false);
+  expect(refspecsWriteOnlyRemoteRefs(["refs/heads/main:refs/tags/x"])).toBe(false);
+  expect(refspecsWriteOnlyRemoteRefs(["+refs/*:refs/*"])).toBe(false);
+  expect(refspecsWriteOnlyRemoteRefs(["refs/heads/a:refs/remotes/../heads/a"])).toBe(false);
 });
 
 test("allowed URLs: https and ssh only", () => {
