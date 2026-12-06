@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
   type AccountContext,
+  type McpAppViewSignal,
   AccountInvalid,
   AGENT_ENV_ALLOW_KEY_PREFIX,
   type AccountNotFound,
@@ -51,13 +52,15 @@ import {
   type Timing,
   type Workspace,
 } from "@aftermath/contracts";
-import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, Stream } from "effect";
+import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Cards from "../db/cards.js";
+import * as McpAppViews from "../db/mcp-app-views.js";
+import { mcpConnections } from "../mcp-apps/connections.js";
 import * as Projects from "../db/projects.js";
 import * as Queued from "../db/queued-messages.js";
 import * as Settings from "../db/settings.js";
@@ -1326,6 +1329,33 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
             };
 
+            /** This turn's tool inputs, by call: a view row keeps its call's. */
+            const toolInputs = new Map<string, Schema.Json>();
+            const storeAppView = (event: McpAppViewSignal) =>
+              Effect.gen(function* () {
+                mcpConnections.set(threadId, event.server, event.connection);
+                yield* McpAppViews.insert({
+                  threadId,
+                  toolCallId: event.toolCallId,
+                  turnId,
+                  server: event.server,
+                  tool: event.tool,
+                  resourceUri: event.resourceUri,
+                  html: event.html,
+                  csp: event.csp,
+                  prefersBorder: event.prefersBorder,
+                  toolDescription: event.toolDescription,
+                  toolInput: toolInputs.get(event.toolCallId) ?? null,
+                }).pipe(withDb);
+                yield* hub.append(threadId, turnId, {
+                  type: "mcp-app",
+                  toolCallId: event.toolCallId,
+                  server: event.server,
+                  tool: event.tool,
+                  resourceUri: event.resourceUri,
+                });
+              }).pipe(Effect.catchCause(() => log("mcp app view not stored (database)")));
+
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
                 // Type narrowing only: heartbeat, rate-limit and subagent signals never reach a group (filtered above).
@@ -1337,6 +1367,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   captured = event;
                   return Effect.void;
                 }
+                // MCP Apps (spec 2026-12-07 §3.3): a view goes to its table and leaves a slim event;
+                // its connection stays in memory; its result goes to the row, never the thread.
+                if (event.type === "mcp-app-view") return storeAppView(event);
+                if (event.type === "mcp-app-result") {
+                  return McpAppViews.setResult(threadId, event.toolCallId, event.result).pipe(
+                    withDb,
+                    Effect.catchCause(() => log("mcp app result not stored (database)")),
+                  );
+                }
+                if (event.type === "tool-call") toolInputs.set(event.toolCallId, event.input);
                 const persisted = hub.append(threadId, turnId, event);
                 if (event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-call") {
                   agentSpoke = true;

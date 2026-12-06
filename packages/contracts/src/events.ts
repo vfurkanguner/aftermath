@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { AgentId, NonNegativeInt, PermissionMode, TURN_FAILURE_REASONS } from "./domain.js";
 import { StoredAttachmentRef } from "./media.js";
 import { BoundedName, CostUsd, UsageModelRow, UsageSnapshot } from "./usage-totals.js";
+import { McpAppEvent, type McpAppResultSignal, type McpAppViewSignal } from "./mcp-apps.js";
 
 /*
  * The stable, append-only thread event schema. Bodies are only ever added,
@@ -174,6 +175,8 @@ export const EventBody = Schema.Union([
   TurnFailed,
   TurnInterrupted,
   Notice,
+  // MCP Apps (spec 2026-12-07): a tool call's view; its HTML, input and result live in `mcp_app_views`.
+  McpAppEvent,
 ]);
 export type EventBody = typeof EventBody.Type;
 export type EventType = EventBody["type"];
@@ -255,7 +258,7 @@ export interface HeartbeatSignal {
  * The bodies an adapter may emit. Only the server emits `user-message`,
  * `turn-started`, `approval-*`, `notice` and `turn-interrupted`.
  */
-export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | Extract<
+export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | McpAppViewSignal | McpAppResultSignal | Extract<
   EventBody,
   {
     readonly type:

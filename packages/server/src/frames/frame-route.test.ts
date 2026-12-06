@@ -107,6 +107,19 @@ test("block renders serve index.html only", async () => {
   expect((await serve(store, `/frame/${cap}/style.css`)).status).toBe(404);
 });
 
+test("MCP App views serve view.html only, under the view's own CSP", async () => {
+  const store = makeRenderStore();
+  const cap = store.put({ kind: "mcp-app", html: Buffer.from("<p>app</p>"), csp: { connectDomains: ["https://api.x.test"] }, projectId: "p" });
+  const page = await serve(store, `/frame/${cap}/view.html`);
+  expect(page.status).toBe(200);
+  expect(page.body).toBe("<p>app</p>");
+  expect(page.csp).toMatch(/^sandbox allow-scripts allow-forms;/);
+  expect(page.csp).toContain("connect-src https://api.x.test");
+  expect(page.csp).toContain("frame-src 'none'");
+  expect(page.csp).not.toContain("https:;");
+  expect((await serve(store, `/frame/${cap}/index.html`)).status).toBe(404);
+});
+
 test("the store keeps at most its limit, least recently used dropped", () => {
   const store = makeRenderStore(2);
   const a = store.put({ kind: "block", html: Buffer.from("a"), projectId: "p" });

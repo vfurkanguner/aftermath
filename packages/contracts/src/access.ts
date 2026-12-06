@@ -225,6 +225,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // HTML render: a thread's own files and blocks
   GrantHtmlRender: project("thread"),
   GrantHtmlBlock: project("thread"),
+  // MCP Apps: views render in this Mac's window only (`/frame` is loopback-only); their clicks are the owner's.
+  OpenMcpApp: HOST_ONLY,
+  McpAppCallTool: HOST_ONLY,
+  McpAppReadResource: HOST_ONLY,
+  McpAppMessage: HOST_ONLY,
+  McpAppModelContext: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,
