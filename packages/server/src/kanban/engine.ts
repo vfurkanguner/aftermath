@@ -756,6 +756,11 @@ export interface KanbanEngineShape {
    * (timers slept with the Mac, so a retry that came due meanwhile starts too).
    */
   readonly onPower: (event: "suspend" | "resume") => Effect.Effect<void>;
+  /**
+   * C2 §3: runs before the dispatcher starts a card of a project, outside every lock (the git
+   * sync: fetch, then fast-forward under `withGit`). Set once at boot; a failure never stops a start.
+   */
+  readonly setBeforeDispatchStart: (hook: (projectId: string) => Effect.Effect<void>) => void;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -2469,6 +2474,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const lastRefresh = new Map<string, RefreshStamp>();
     /** Cards staged in Todo by an agent's create that it moves on itself (`holdFromDispatch`). */
     const heldFromDispatch = new Set<string>();
+    /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
+    let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
 
     /** Git runs here only, outside every lock (`dispatchOnce` calls it before taking any). */
     const reachability = makeReachability({
@@ -2655,6 +2662,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const before = todoWaiting.get(project.id);
         todoWaiting.set(project.id, waiting);
         if (before === undefined || waitingKey(before) !== waitingKey(waiting)) yield* changed(project.id);
+      }
+      // C2 §3: each picked project's checkout synced first (no lock held here), so its cards
+      // branch from a current HEAD. The hook bounds its own wait; a failure never stops a start.
+      const pickedProjects = new Set(pick.start.flatMap((id) => projectOfCard.get(id) ?? []));
+      for (const projectId of pickedProjects) {
+        yield* beforeDispatchStart(projectId).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("git sync before a start failed"),
+          ),
+        );
       }
       for (const cardId of pick.start) {
         const projectId = projectOfCard.get(cardId);
@@ -4872,6 +4889,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       resumeAfterRestart,
       interruptWithStopIntent,
       onPower,
+      setBeforeDispatchStart: (hook) => {
+        beforeDispatchStart = hook;
+      },
       holdFromDispatch: (cardId) => {
         heldFromDispatch.add(cardId);
       },

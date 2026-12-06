@@ -1,0 +1,339 @@
+import type { ProjectGitStatus } from "@aftermath/contracts";
+import { Cause, Duration, Effect, Fiber, Option, type Scope } from "effect";
+import { gitBaseEnv } from "./env.js";
+import { fetchUpstream, NETWORK_TIMEOUT_MS, type RemoteErrorReason, type RemoteRunError, runRemoteGit } from "./remote.js";
+import { projectGitStatus } from "./status.js";
+import { projectReadContext } from "./worktree.js";
+
+/*
+ * C2 §3, §6: keep a clean checkout on its upstream branch fast-forwarded.
+ *
+ * - `syncDecision` (pure): fast-forward only when on a branch with an upstream, nothing changed,
+ *   nothing ahead and something behind; otherwise the reason, in the status line's words.
+ * - `fastForward`: the move itself. The caller holds the engine's `withGit` lock (the one a card's
+ *   worktree create takes for its `baseSha`), so a card start sees the old or the new HEAD, never
+ *   a half-moved tree. Under that lock it re-reads HEAD (branch and sha) and the status, then
+ *   `git merge --ff-only <the exact upstream sha read after the fetch>`. No network: the runner's
+ *   `local` mode, every transport off. The owner's reflog and filters/attributes are kept (the
+ *   plain base env: git-lfs smudges as the owner's own git would); hooks stay off.
+ * - `makeGitSync`: the per-project loop. Fetch (network, never under a lock) every 5 min, on app
+ *   focus, and before a dispatcher start (at most once a minute per project); then decide and
+ *   fast-forward. After an auth failure or a timeout, background fetches of that project stop until
+ *   the owner presses "Fetch now" (`fetchNow`); local fast-forwards (after the owner's own fetch)
+ *   still happen. Setting `git.sync.<projectId>` (default on) turns the fast-forward off, not the
+ *   fetch. Logs carry reason tags only.
+ */
+
+export const SYNC_INTERVAL_MS = 5 * 60_000;
+/** Focus and dispatcher triggers fetch a project at most this often. */
+export const SYNC_MIN_GAP_MS = 60_000;
+/** A dispatcher start waits this long for its project's sync; past it the sync goes on alone. */
+export const DISPATCH_WAIT_MS = 15_000;
+/** `git.sync.<projectId>` (via `projectKey`): "false" turns the fast-forward off. */
+export const GIT_SYNC_KEY_PREFIX = "git.sync";
+export const GIT_SYNC_DEFAULT = true;
+
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const LOCK_CONTENTION = /Unable to create '[^']*\.lock': File exists/i;
+const EXIT_NONE = 1;
+/** Fetch failures after which background fetches of the project stop until "Fetch now". */
+const PAUSING: ReadonlySet<RemoteErrorReason> = new Set(["auth", "timeout"]);
+
+export type SyncDecision = { readonly kind: "ff" } | { readonly kind: "skip"; readonly reason: string };
+
+/** The stored setting: only "false" turns it off; unset or anything else is the default (on). */
+export const parseSyncSetting = (raw: Option.Option<string>): boolean =>
+  Option.isNone(raw) ? GIT_SYNC_DEFAULT : raw.value.trim() === "false" ? false : GIT_SYNC_DEFAULT;
+
+/** C2 §3: fast-forward, or why not (the spec's copy). */
+export const syncDecision = (s: ProjectGitStatus): SyncDecision => {
+  switch (s.state) {
+    case "no-git":
+      return { kind: "skip", reason: "not a git checkout" };
+    case "unsafe-repo":
+      return { kind: "skip", reason: "the project's .git is not in a shape the app trusts" };
+    case "unborn":
+      return { kind: "skip", reason: "no commits" };
+    case "detached":
+      return { kind: "skip", reason: "not on its upstream branch" };
+    case "branch": {
+      if (s.upstream === null) {
+        return { kind: "skip", reason: s.upstreamGone ? "its upstream branch is gone" : "not on its upstream branch" };
+      }
+      if (s.ahead > 0 && s.behind > 0) {
+        return { kind: "skip", reason: `diverged: ${s.ahead} ahead, ${s.behind} behind` };
+      }
+      if (s.behind === 0) return { kind: "skip", reason: "up to date" };
+      if (s.dirty > 0) return { kind: "skip", reason: `${s.behind} behind — local changes` };
+      return { kind: "ff" };
+    }
+  }
+};
+
+// ---------------------------------------------------------------------------------------------
+// The move.
+// ---------------------------------------------------------------------------------------------
+
+/** One ref the harness moves, written before the move (C2 §4: `git_ref_moves`, Task 3). */
+export type RefMove = {
+  readonly projectId: string;
+  readonly ref: string;
+  readonly oldSha: string;
+  readonly newSha: string;
+  readonly reason: "sync";
+};
+
+/** What the checkout looked like when the fast-forward was decided (outside the lock). */
+export type FfExpected = {
+  readonly branch: string;
+  readonly headSha: string;
+  /** The upstream's sha read after the fetch: exactly this is merged. */
+  readonly upstreamSha: string;
+};
+
+export type FfOutcome =
+  | { readonly kind: "moved"; readonly oldSha: string; readonly newSha: string }
+  /** Something changed since the decision (or the merge refused): nothing moved. */
+  | { readonly kind: "skip"; readonly reason: string }
+  /** The owner's own git holds a lock: retried next cycle. */
+  | { readonly kind: "busy" };
+
+const changedSince = (reason: string): FfOutcome => ({ kind: "skip", reason });
+
+/** HEAD's symbolic ref and sha ("" when none), the upstream's sha ("" when none). Local reads only. */
+export const readHeads = (realRoot: string) =>
+  Effect.gen(function* () {
+    const env = gitBaseEnv();
+    const read = (args: readonly string[]) =>
+      runRemoteGit(realRoot, args, env, { mode: "local", readOnly: true }).pipe(
+        Effect.map((s) => s.trim()),
+        Effect.catchIf(
+          (e: RemoteRunError) => e.failure === "exit" && e.exitCode === EXIT_NONE,
+          () => Effect.succeed(""),
+        ),
+      );
+    const ref = yield* read(["symbolic-ref", "-q", "HEAD"]);
+    const head = yield* read(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+    // `--verify -q` exits 1 when `@{u}` does not resolve; a missing upstream config is fatal (128).
+    const upstream = yield* read(["rev-parse", "--verify", "-q", "@{upstream}^{commit}"]).pipe(
+      Effect.catchIf(
+        (e: RemoteRunError) => e.failure === "exit",
+        () => Effect.succeed(""),
+      ),
+    );
+    return { ref, head, upstream };
+  });
+
+/**
+ * C2 §6: the fast-forward. MUST run under the engine's `withGit(projectId)` lock. Re-reads HEAD and
+ * the status under it; moves nothing unless the checkout is still exactly as decided. `record` is
+ * called before the move (the ref-move log); a failed record moves nothing.
+ */
+export const fastForward = <E>(
+  projectId: string,
+  root: string,
+  expected: FfExpected,
+  record: (move: RefMove) => Effect.Effect<void, E>,
+): Effect.Effect<FfOutcome, E> =>
+  Effect.gen(function* () {
+    const context = yield* projectReadContext(root).pipe(Effect.option);
+    if (Option.isNone(context)) return changedSince("not a git checkout");
+    const { realRoot } = context.value;
+    const heads = yield* readHeads(realRoot).pipe(Effect.option);
+    if (Option.isNone(heads)) return changedSince("git did not answer");
+    if (heads.value.ref !== `refs/heads/${expected.branch}`) return changedSince("not on its upstream branch");
+    if (heads.value.head !== expected.headSha) return changedSince("HEAD moved");
+    if (!FULL_SHA.test(expected.upstreamSha)) return changedSince("no upstream commit");
+    const status = yield* projectGitStatus(root).pipe(Effect.option);
+    if (Option.isNone(status)) return changedSince("git did not answer");
+    const decision = syncDecision(status.value);
+    if (decision.kind === "skip") return changedSince(decision.reason);
+    yield* record({
+      projectId,
+      ref: `refs/heads/${expected.branch}`,
+      oldSha: expected.headSha,
+      newSha: expected.upstreamSha,
+      reason: "sync",
+    });
+    const merged = yield* runRemoteGit(
+      realRoot,
+      ["merge", "--ff-only", "--no-autostash", "--no-edit", "-q", expected.upstreamSha],
+      gitBaseEnv(),
+      { mode: "local", timeoutMs: NETWORK_TIMEOUT_MS },
+    ).pipe(
+      Effect.as(null),
+      Effect.catch((e: RemoteRunError) =>
+        Effect.succeed<FfOutcome>(
+          e.failure === "exit" && LOCK_CONTENTION.test(e.stderr) ? { kind: "busy" } : changedSince("fast-forward failed"),
+        ),
+      ),
+    );
+    if (merged !== null) return merged;
+    const after = yield* readHeads(realRoot).pipe(Effect.option);
+    if (Option.isNone(after) || after.value.head !== expected.upstreamSha) return changedSince("fast-forward failed");
+    return { kind: "moved", oldSha: expected.headSha, newSha: expected.upstreamSha } as const;
+  });
+
+// ---------------------------------------------------------------------------------------------
+// The loop.
+// ---------------------------------------------------------------------------------------------
+
+export type SyncTrigger = "interval" | "focus" | "dispatch" | "manual";
+
+/** How the fetch went: `ok`; `skipped` (throttled, or paused after an auth failure); else its reason. */
+export type FetchOutcome = "ok" | "skipped" | "paused" | RemoteErrorReason;
+
+export type SyncResult =
+  | { readonly kind: "synced"; readonly fetch: FetchOutcome; readonly oldSha: string; readonly newSha: string }
+  | { readonly kind: "skipped"; readonly fetch: FetchOutcome; readonly reason: string }
+  /** Another sync of the project is running, or the owner's git holds a lock. */
+  | { readonly kind: "busy"; readonly fetch: FetchOutcome };
+
+export interface GitSyncDeps {
+  /** Every project (id and checkout path). */
+  readonly projects: Effect.Effect<ReadonlyArray<{ readonly id: string; readonly path: string }>>;
+  /** The project's checkout, or null when it is gone. */
+  readonly rootOf: (projectId: string) => Effect.Effect<string | null>;
+  /** `git.sync.<projectId>` (default on). */
+  readonly syncEnabled: (projectId: string) => Effect.Effect<boolean>;
+  /** The engine's git lock (`KanbanEngine.withGit`). */
+  readonly withGit: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** The ref-move log, written before each move (Task 3); absent: nothing is recorded. */
+  readonly recordMove?: (move: RefMove) => Effect.Effect<void>;
+  /** After a fetch or a move: the project's status may have changed. */
+  readonly onChange?: (projectId: string) => Effect.Effect<void>;
+  /** TEST ONLY: fetch a `file://` remote. */
+  readonly testAllowFileProtocol?: boolean;
+  readonly now?: () => number;
+}
+
+export interface GitSync {
+  /** One sync of the project: fetch (unless throttled or paused), decide, fast-forward. Never fails. */
+  readonly syncProject: (projectId: string, trigger: SyncTrigger) => Effect.Effect<SyncResult>;
+  /** The owner's "Fetch now": clears the auth pause, fetches and syncs. */
+  readonly fetchNow: (projectId: string) => Effect.Effect<SyncResult>;
+  /** The app window became focused: every project, in the background. */
+  readonly onFocus: Effect.Effect<void>;
+  /**
+   * The dispatcher is about to start a card of the project: sync it first (at most once a minute),
+   * waiting at most `DISPATCH_WAIT_MS` (past it the sync goes on in the background).
+   */
+  readonly beforeDispatchStart: (projectId: string) => Effect.Effect<void>;
+  /** Whether background fetches of the project stopped after an auth failure or a timeout. */
+  readonly fetchPaused: (projectId: string) => boolean;
+  /** Every `SYNC_INTERVAL_MS`, each project in turn (the first pass at once). Runs until interrupted. */
+  readonly run: Effect.Effect<never>;
+}
+
+const log = (line: string, annotations: Record<string, string>) =>
+  Effect.logInfo(line).pipe(Effect.annotateLogs(annotations));
+
+export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
+  const now = deps.now ?? Date.now;
+  const record = deps.recordMove ?? (() => Effect.void);
+  const onChange = deps.onChange ?? (() => Effect.void);
+  const paused = new Set<string>();
+  const inflight = new Set<string>();
+  /** Per project: when a focus/dispatch-triggered sync last started (epoch ms). */
+  const lastAttempt = new Map<string, number>();
+
+  const fetchStep = (projectId: string, root: string, trigger: SyncTrigger): Effect.Effect<FetchOutcome> =>
+    Effect.suspend(() => {
+      if (trigger === "manual") paused.delete(projectId);
+      else if (paused.has(projectId)) return Effect.succeed<FetchOutcome>("paused");
+      return fetchUpstream(root, { testAllowFileProtocol: deps.testAllowFileProtocol === true }).pipe(
+        Effect.as<FetchOutcome>("ok"),
+        Effect.catch((e) =>
+          Effect.sync((): FetchOutcome => {
+            if (PAUSING.has(e.reason)) paused.add(projectId);
+            return e.reason;
+          }),
+        ),
+      );
+    });
+
+  const syncOnce = (projectId: string, trigger: SyncTrigger): Effect.Effect<SyncResult> =>
+    Effect.gen(function* () {
+      const root = yield* deps.rootOf(projectId);
+      if (root === null) return { kind: "skipped", fetch: "skipped", reason: "not a git checkout" } as const;
+      const fetch = yield* fetchStep(projectId, root, trigger);
+      if (fetch === "ok") yield* onChange(projectId);
+      const status = yield* projectGitStatus(root).pipe(
+        Effect.catch(() => Effect.succeed<ProjectGitStatus>({ state: "no-git" })),
+      );
+      const decision = syncDecision(status);
+      if (decision.kind === "skip") return { kind: "skipped", fetch, reason: decision.reason } as const;
+      if (!(yield* deps.syncEnabled(projectId))) return { kind: "skipped", fetch, reason: "sync is off" } as const;
+      if (status.state !== "branch") return { kind: "skipped", fetch, reason: "not on its upstream branch" } as const;
+      const context = yield* projectReadContext(root).pipe(Effect.option);
+      if (Option.isNone(context)) return { kind: "skipped", fetch, reason: "not a git checkout" } as const;
+      const heads = yield* readHeads(context.value.realRoot).pipe(Effect.option);
+      if (Option.isNone(heads) || !FULL_SHA.test(heads.value.head) || !FULL_SHA.test(heads.value.upstream)) {
+        return { kind: "skipped", fetch, reason: "git did not answer" } as const;
+      }
+      const expected: FfExpected = { branch: status.branch, headSha: heads.value.head, upstreamSha: heads.value.upstream };
+      const outcome = yield* deps.withGit(projectId, fastForward(projectId, root, expected, record));
+      if (outcome.kind === "busy") return { kind: "busy", fetch } as const;
+      if (outcome.kind === "skip") return { kind: "skipped", fetch, reason: outcome.reason } as const;
+      yield* log("git sync fast-forwarded", { trigger });
+      yield* onChange(projectId);
+      return { kind: "synced", fetch, oldSha: outcome.oldSha, newSha: outcome.newSha } as const;
+    });
+
+  const syncProject: GitSync["syncProject"] = (projectId, trigger) =>
+    Effect.suspend(() => {
+      // One background sync per project at a time; the owner's "Fetch now" always runs (a second
+      // fast-forward is harmless: it re-checks HEAD under the lock).
+      if (trigger !== "manual" && inflight.has(projectId)) return Effect.succeed<SyncResult>({ kind: "busy", fetch: "skipped" });
+      inflight.add(projectId);
+      return syncOnce(projectId, trigger).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log("git sync failed", { trigger }).pipe(
+                Effect.as<SyncResult>({ kind: "skipped", fetch: "skipped", reason: "sync failed" }),
+              ),
+        ),
+        Effect.ensuring(Effect.sync(() => inflight.delete(projectId))),
+      );
+    });
+
+  /** Focus and dispatch: at most once per `SYNC_MIN_GAP_MS` per project. */
+  const throttled = (projectId: string): boolean => {
+    const t = now();
+    const last = lastAttempt.get(projectId);
+    if (last !== undefined && t - last < SYNC_MIN_GAP_MS) return true;
+    lastAttempt.set(projectId, t);
+    return false;
+  };
+
+  const allProjects = (trigger: SyncTrigger) =>
+    Effect.gen(function* () {
+      const projects = yield* deps.projects;
+      for (const p of projects) {
+        if (trigger !== "interval" && throttled(p.id)) continue;
+        yield* syncProject(p.id, trigger);
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("git sync pass failed", { trigger }),
+      ),
+    );
+
+  return {
+    syncProject,
+    fetchNow: (projectId) => syncProject(projectId, "manual"),
+    onFocus: allProjects("focus").pipe(Effect.forkIn(scope), Effect.asVoid),
+    beforeDispatchStart: (projectId) =>
+      Effect.suspend(() => {
+        if (throttled(projectId)) return Effect.void;
+        return syncProject(projectId, "dispatch").pipe(
+          Effect.forkIn(scope),
+          Effect.flatMap((fiber) => Fiber.join(fiber).pipe(Effect.timeoutOption(Duration.millis(DISPATCH_WAIT_MS)))),
+          Effect.asVoid,
+        );
+      }),
+    fetchPaused: (projectId) => paused.has(projectId),
+    run: Effect.forever(allProjects("interval").pipe(Effect.andThen(Effect.sleep(Duration.millis(SYNC_INTERVAL_MS))))),
+  };
+};

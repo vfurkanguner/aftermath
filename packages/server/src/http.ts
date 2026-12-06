@@ -45,6 +45,7 @@ import { boardHandlersLayer } from "./handlers/board.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
 import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
+import { startGitSync } from "./git/sync-boot.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { boardServiceLayer } from "./kanban/board-service.js";
@@ -727,8 +728,16 @@ export const startServer = (
       // desktop's sleep and wake reach the board (`power` over the shell port).
       const board = Context.get(kanban, KanbanEngine);
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
+      // C2 §3: fetch and fast-forward clean checkouts (every 5 min, on app focus, before a start).
+      const gitSync = yield* startGitSync(db, board, scope);
       yield* opts.shellPort.messages.pipe(
-        Stream.runForEach((message) => (message.type === "power" ? board.onPower(message.event) : Effect.void)),
+        Stream.runForEach((message) =>
+          message.type === "power"
+            ? board.onPower(message.event)
+            : message.type === "window-state" && message.focused
+              ? gitSync.onFocus
+              : Effect.void,
+        ),
         Effect.forkIn(scope),
       );
     }
