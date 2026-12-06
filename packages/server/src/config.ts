@@ -144,9 +144,11 @@ export interface ServerConfig {
    */
   readonly testPipelineDefault: boolean | undefined;
   /**
-   * E2E only (`AFTERMATH_TEST_MERGE_QUEUE=off`): the C3 merge queue's worker does not start, so
-   * board specs written before it keep cards in Done (queued, never merged). Anything else starts
-   * it. Always `undefined` when packaged.
+   * E2E only: false keeps the C3 merge queue's worker from starting, so board specs written before
+   * it keep cards in Done (queued, never merged). Off with `AFTERMATH_TEST_MERGE_QUEUE=off`, and
+   * with `AFTERMATH_TEST_PIPELINE_DEFAULT=off` (what every e2e launch sets for specs written
+   * before the pipeline) unless `AFTERMATH_TEST_MERGE_QUEUE=on` (a merge-queue spec). Neither set
+   * (a real launch): `undefined`, the worker runs. Always `undefined` when packaged.
    */
   readonly testMergeQueue: boolean | undefined;
   /**
@@ -319,7 +321,7 @@ export const readConfig = (
     testGitSyncIntervalMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS),
     testGitSyncGapMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_GAP_MS),
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
-    testMergeQueue: env.AFTERMATH_TEST_MERGE_QUEUE === "off" ? false : undefined,
+    testMergeQueue: testMergeQueueOf(env.AFTERMATH_TEST_MERGE_QUEUE, env.AFTERMATH_TEST_PIPELINE_DEFAULT),
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
@@ -548,6 +550,10 @@ export const isPackagedDataDir = (dir: string): boolean =>
 
 /** `AFTERMATH_TEST_REMOVE_TIMEOUT_MS`: a positive integer, and only beside the scripted agent. */
 /** A test switch's positive integer milliseconds, and only beside the scripted agent. */
+/** `ServerConfig.testMergeQueue` from its env switches (see there). */
+export const testMergeQueueOf = (queue: string | undefined, pipelineDefault: string | undefined): false | undefined =>
+  queue === "off" || (pipelineDefault === "off" && queue !== "on") ? false : undefined;
+
 const testPositiveMs = (env: NodeJS.ProcessEnv, raw: string | undefined): number | undefined => {
   if (!env.AFTERMATH_TEST_SCRIPTED_AGENT) return undefined;
   const n = Number.parseInt(raw ?? "", 10);

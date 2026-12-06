@@ -146,8 +146,8 @@ test("merge-queue-auto-off-leaves-done-cards-unqueued", async () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// Task 2: the worker merges (`mergeOne`). The queue's worker is on here (`AFTERMATH_TEST_MERGE_QUEUE`
-// cleared; the launch helper turns it off for every other spec). The card's worktree and its
+// Task 2: the worker merges (`mergeOne`). The queue's worker is on here (`AFTERMATH_TEST_MERGE_QUEUE=on`;
+// every other e2e launch keeps it off, `AFTERMATH_TEST_PIPELINE_DEFAULT=off`). The card's worktree and its
 // commit are seeded while the app is closed (no agent run needed), the card queued by the owner
 // (no approval check) with `merge.checks` = [] (no install/typecheck in the fixture). The relaunch
 // runs the boot pass.
@@ -161,7 +161,7 @@ test("merge-queue-auto-off-leaves-done-cards-unqueued", async () => {
 // - a checkout on another branch is merged into anyway.
 // ---------------------------------------------------------------------------------------------
 
-const QUEUE_ON = { AFTERMATH_TEST_MERGE_QUEUE: "" };
+const QUEUE_ON = { AFTERMATH_TEST_MERGE_QUEUE: "on" };
 
 type Seeded = { cardId: string; worktree: string; branch: string; base: string; head: string; target: string };
 
