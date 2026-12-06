@@ -109,8 +109,9 @@ const zonedToUtc = (timeZone: string, y: number, m: number, d: number, hour: num
 /**
  * C1 §3: when the CLI's subscription-limit text says the limit resets ("resets 12:40am
  * (Europe/Istanbul)"), the next occurrence of that wall-clock time in that zone after `nowMs`.
- * With a date ("resets Dec 9, 4pm (…)", a weekly limit) it is that day's time this year, else
- * next year's. Null when the text names no time, the date or time is invalid, or the zone is
+ * With a date ("resets Dec 9, 4pm (…)", a weekly limit) it is that wall-clock time in that zone
+ * (DST-safe) in the year that puts it nearest `nowMs`, so Dec→Jan rolls over; null when that is
+ * already past (a stale text). Null too when the text names no time, the date or time is invalid, or the zone is
  * unknown (the caller then waits 30 min). Used only when the account's `RateLimitStatus` has no
  * future `resetsAt`.
  */
@@ -139,13 +140,16 @@ export const limitResetFromText = (text: string | null, nowMs: number): number |
   try {
     const today = new Date(nowMs + zoneOffsetMs(timeZone, nowMs));
     if (month !== null) {
-      for (let year = today.getUTCFullYear(); year <= today.getUTCFullYear() + 1; year += 1) {
+      // The text names no year: the date nearest now, last year, this year or next ("Jan 2" read
+      // on Dec 31 is next year's). One already past is a stale text: null (never a year's wait).
+      let nearest: number | null = null;
+      for (let year = today.getUTCFullYear() - 1; year <= today.getUTCFullYear() + 1; year += 1) {
         // Dec 32 or Feb 30 rolls over in Date.UTC: not a real date.
         if (new Date(Date.UTC(year, month, day)).getUTCDate() !== day) continue;
         const at = zonedToUtc(timeZone, year, month, day, hour, minute);
-        if (at > nowMs) return at;
+        if (nearest === null || Math.abs(at - nowMs) < Math.abs(nearest - nowMs)) nearest = at;
       }
-      return null;
+      return nearest !== null && nearest > nowMs ? nearest : null;
     }
     for (let days = 0; days <= 1; days += 1) {
       const at = zonedToUtc(timeZone, today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + days, hour, minute);

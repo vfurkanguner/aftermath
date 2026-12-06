@@ -92,6 +92,7 @@ test("boot interrupts live runs and returns their ids; the restart fields read b
     error: "app-restart",
     depth: 1,
     retryCount: 2,
+    rateLimitStreak: 0,
     notBefore: null,
     caller: "remote-non-owner",
     starterAccountId: "acc-remote",
