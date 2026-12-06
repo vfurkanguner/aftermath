@@ -308,8 +308,16 @@ export const ACCOUNT_LOGIN_LAST_ERROR = "Account needs login";
 /** The account watch's first restart delay after a failure; doubled up to the max (review I2). */
 const ACCOUNT_WATCH_RESTART_MS = 1_000;
 const ACCOUNT_WATCH_RESTART_MAX_MS = 30_000;
-/** The card's account is removed (or not of its agent's kind): no thread is made for it. */
+/** The card's account is not of its agent's kind: no thread is made for it (permanent). */
 const ACCOUNT_UNAVAILABLE = "The card's account is not available.";
+/** The card's account was removed: no thread is made for it, and the run classifies `login`. */
+const ACCOUNT_REMOVED_COPY = "The card's account was removed.";
+/** A start failure's copy as an account error, from the tag of `chat`'s account errors. */
+const accountStartFailure = (e: { readonly _tag: string }) =>
+  e._tag === "AccountNotFound" ? ACCOUNT_REMOVED_COPY : e._tag === "AccountInvalid" ? ACCOUNT_UNAVAILABLE : null;
+/** The typed reason of a start failure's copy, so a removed account classifies `login`, not `permanent`. */
+const startFailureReason = (message: string): TurnFailureReason | null =>
+  message === ACCOUNT_REMOVED_COPY ? "account-removed" : null;
 /** Shown (from memory) while a run's end could not be saved yet. */
 export const UNSAVED_END_MESSAGE = "The run ended, but its result could not be saved.";
 /** Shown (from memory) when the undo window closed but the run could not be queued or started. */
@@ -1173,13 +1181,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
      * sends the full first prompt.
      */
-    const failRun = (run: LiveRun, message: string) =>
+    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | null = null) =>
       withProject(
         run.projectId,
         settle(
           run,
           Effect.gen(function* () {
-            const failureClass = yield* failureClassOf(run.accountId, message, null).pipe(withDb);
+            const failureClass = yield* failureClassOf(run.accountId, message, reason).pipe(withDb);
             const ok = yield* CardRuns.setState(run.id, ["pending", "queued", "running"], "failed", {
               error: message,
               failureClass,
@@ -2120,7 +2128,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const onCardAccount = (threadId: string) =>
           chat.moveCardThreadAccount(threadId, card.value.accountId).pipe(
             Effect.asVoid,
-            Effect.catch((e) => (e._tag === "ThreadBusy" ? Effect.void : Effect.fail(ACCOUNT_UNAVAILABLE))),
+            Effect.catch((e) =>
+              e._tag === "ThreadBusy" ? Effect.void : Effect.fail(accountStartFailure(e) ?? GENERIC_START_FAILURE),
+            ),
           );
         if (run.kind === "test") {
           // Ruling K-R5: never a test on a tree being removed. Checked under the project lock,
@@ -2223,9 +2233,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               hidden: true,
             })
             .pipe(
-              Effect.mapError((e) =>
-                e._tag === "AccountNotFound" || e._tag === "AccountInvalid" ? ACCOUNT_UNAVAILABLE : MODEL_UNAVAILABLE,
-              ),
+              Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
             );
           // Recorded on the run before its turn: `Worktrees.byThread` then finds the card's
           // worktree for the review thread (its turn's cwd).
@@ -2285,9 +2293,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               hidden: placement.hidden,
             })
             .pipe(
-              Effect.mapError((e) =>
-                e._tag === "AccountNotFound" || e._tag === "AccountInvalid" ? ACCOUNT_UNAVAILABLE : MODEL_UNAVAILABLE,
-              ),
+              Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
             );
           const sql = yield* SqlClient.SqlClient;
           const bound = yield* sql
@@ -2317,7 +2323,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* changed(run.projectId);
         if (outcome === "requeue") yield* promote;
       }).pipe(
-        Effect.catch((message: string) => failRun(run, message).pipe(Effect.andThen(promote))),
+        Effect.catch((message: string) => failRun(run, message, startFailureReason(message)).pipe(Effect.andThen(promote))),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)

@@ -44,14 +44,17 @@ const RETRY_STATUS: Readonly<Record<FailWithError, number>> = {
 
 /**
  * The synthetic assistant text per error. `authentication_failed` is the CLI's recorded wording
- * (fresh config dir, no credential); the others are stand-ins that never match a login pattern.
+ * (fresh config dir, no credential); `rate_limit` is the CLI's 429 shape; the others are stand-ins
+ * that never match a login pattern.
  */
 const ERROR_TEXT: Readonly<Record<FailWithError, string>> = {
   authentication_failed: "Not logged in · Please run /login",
   oauth_org_not_allowed: "Your organization does not allow this login",
   verification_required: "Account verification required",
   billing_error: "Credit balance is too low",
-  rate_limit: "API Error: Rate limit reached",
+  // The CLI's own wording for a 429, so the board classifies it `rate-limit`.
+  rate_limit:
+    'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}',
 };
 
 const zeroUsage = {

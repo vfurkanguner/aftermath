@@ -1722,6 +1722,45 @@ test("failed-run-is-classified", async () => {
   });
 });
 
+/** The scripted agent's `failWith: rate_limit` text (`agent-scripted/src/sdk-frames.ts`). */
+const SCRIPTED_RATE_LIMIT_TEXT =
+  'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}';
+
+// How it could fail: the scripted agent's own 429 replay (`failWith: rate_limit`: the CLI's
+// api_retry frames, then its error result, as the U2/U3 specs use it) is worded so the classifier
+// reads it as `permanent`: the card is flagged `failed` instead of its run pausing for the limit.
+test("scripted-429-pauses-run", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const title = "fail-cli429 one";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // C1 §3: paused, not failed: a queued `continue` waits for the limit, spending no retry.
+  await waitRuns(e, c.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  const [retry, first] = runRows(e.dataDir, c.id);
+  expect(first).toEqual({
+    kind: "first",
+    state: "failed",
+    error: SCRIPTED_RATE_LIMIT_TEXT,
+    failureClass: "rate-limit",
+    retryCount: 0,
+    notBefore: null,
+  });
+  expect(retry).toMatchObject({ kind: "continue", state: "queued", failureClass: null, retryCount: 0 });
+  // Waits for the limit: in the future, never past the 30-min no-reset pause.
+  expect(retry!.notBefore! - Date.now()).toBeGreaterThan(0);
+  expect(retry!.notBefore! - Date.now()).toBeLessThanOrEqual(30 * 60_000);
+  // No failure attention: the card stays in In progress, queued, with no last error.
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("in_progress");
+  expect(d.lastError).toBeNull();
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
+  await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "failed");
+  await screenshot(e.page, "scripted-429-pauses-run", "paused");
+  evidence("scripted-429-pauses-run", { cardId: c.id, failureClass: first?.failureClass ?? null, paused: retry?.state === "queued" });
+});
+
 // ------------------------------------------------------------ C1 §2: transient failures are retried
 
 /** Test-sized retry waits (only beside the scripted agent): every retry's `not_before` is now + this. */

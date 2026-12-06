@@ -19,7 +19,7 @@ import {
   READ_ONLY_TOOLS,
   type ToolAsk,
 } from "@aftermath/contracts";
-import { Context, Deferred, Effect, Layer, Option } from "effect";
+import { Cause, Context, Deferred, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as CardActivity from "../db/card-activity.js";
@@ -623,9 +623,12 @@ export const decide = (d: DecideInput): Decision => {
   const ruleDeny = cardRuleFileDeny(d);
   if (ruleDeny !== undefined) return ruleDeny;
   // C1 §6: a card turn never waits on a human. Its question is refused with what to do instead;
-  // its plan goes through, unless the turn runs in plan mode (the owner's explicit choice).
+  // its plan goes through, unless the turn runs in plan mode (the owner's explicit choice) or is a
+  // non-owner's (`forceAsk`): a remote non-owner's plan still waits for the owner's "go".
   if (d.cardTurn === true && d.toolName === QUESTION_TOOL) return { kind: "deny", message: CARD_QUESTION_DENY_MESSAGE };
-  if (d.cardTurn === true && d.toolName === PLAN_TOOL && d.mode !== "plan") return { kind: "allow", plan: planText(d.input) };
+  if (d.cardTurn === true && d.toolName === PLAN_TOOL && d.mode !== "plan" && d.forceAsk !== true) {
+    return { kind: "allow", plan: planText(d.input) };
+  }
   // C1 §7: a card turn's progress note only writes that card's own note (the tool checks it): never asked.
   if (d.cardTurn === true && d.toolName === PROGRESS_TOOL) return { kind: "allow" };
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
@@ -786,11 +789,21 @@ export const approvalGateLayer = Layer.effect(
         });
         if (decided.kind === "allow") {
           // C1 §6: a card turn's plan went through with nobody asked: it goes on the card's activity.
-          if (decided.plan !== undefined) {
-            const card = yield* Threads.activeCardOf(threadId).pipe(Effect.provideContext(db));
-            if (Option.isSome(card)) {
-              yield* CardActivity.addAfter(card.value, CardActivity.planAutoApprovedLine(decided.plan)).pipe(Effect.provideContext(db));
-            }
+          // The plan is approved either way: a line that could not be written is logged, never
+          // turned into a deny the agent would read as "the user did not approve the plan".
+          const plan = decided.plan;
+          if (plan !== undefined) {
+            yield* Effect.gen(function* () {
+              const card = yield* Threads.activeCardOf(threadId);
+              if (Option.isSome(card)) yield* CardActivity.addAfter(card.value, CardActivity.planAutoApprovedLine(plan));
+            }).pipe(
+              Effect.provideContext(db),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.sync(() => console.error(`[server] thread ${threadId} plan activity line not recorded`)),
+              ),
+            );
           }
           return "allow" as ApproveOutcome;
         }
