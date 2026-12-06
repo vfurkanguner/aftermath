@@ -8,16 +8,18 @@
 // - a checkout on a branch without an upstream (a feature branch) is touched;
 // - a card the dispatcher starts branches from the old HEAD although the remote is ahead;
 // - the owner's reflog loses the move.
+// - (Task 3) "Undo last sync" does not restore the old HEAD, runs with local changes or after the
+//   owner committed on top (losing work), or the loop fast-forwards the undone commit right back.
 //
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the project is a
 // clone of a local bare repo (allowed only by the e2e switch `AFTERMATH_TEST_GIT_FILE_REMOTE`),
 // and a second clone (`seed`) pushes new commits to it. Evidence holds shas and states, no paths.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { git, rpcCard } from "./helpers/board";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, setupP13, sleep } from "./helpers/phase13";
 import { pipelineDetail } from "./helpers/pipeline";
 
@@ -92,6 +94,19 @@ async function gitStatus(page: Parameters<typeof rawRpc>[0], projectId: string):
 async function setAutoPull(page: Parameters<typeof rawRpc>[0], projectId: string, autoPull: boolean): Promise<void> {
   const exit = await rawRpc(page, "SetBoardAutoPull", { projectId, autoPull });
   if (!exit.ok) throw new Error(`SetBoardAutoPull failed: ${exit.tag}`);
+}
+
+/** `UndoLastGitMove`: "undone", or the `GitUndoRefused` reason (any other failure throws). */
+async function undoLastSync(page: Parameters<typeof rawRpc>[0], projectId: string): Promise<string> {
+  const session = await rpcSession(page);
+  try {
+    const exit = await session.call("UndoLastGitMove", { projectId });
+    if (exit.ok) return "undone";
+    if (exit.tag !== "GitUndoRefused") throw new Error(`UndoLastGitMove failed: ${exit.tag}`);
+    return String(exit.error?.reason);
+  } finally {
+    session.close();
+  }
 }
 
 // oxlint-disable-next-line no-empty-pattern
@@ -194,4 +209,56 @@ test("git-sync-before-a-dispatcher-start-the-card-branches-from-the-new-head", a
     next,
     cardBase: git(e.repo, "rev-parse", worktree.branch),
   });
+});
+
+test("git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", async () => {
+  test.setTimeout(SYNC_MS * 6);
+  const e = await setupP13(tr, LOOP_ENV, makeClonedRepo);
+  const before = git(e.repo, "rev-parse", "HEAD");
+  await expect.poll(async () => (await gitStatus(e.page, e.projectId)).state, { timeout: SYNC_MS, ...POLL }).toBe("branch");
+
+  // No sync yet: nothing to undo.
+  expect(await undoLastSync(e.page, e.projectId)).toBe("nothing to undo");
+
+  // The loop fast-forwards to the remote's commit.
+  const next = pushCommit("remote-1.txt");
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
+
+  // An untracked file: undo is refused, HEAD and the file stay.
+  writeFileSync(join(e.repo, "notes.txt"), "owner's notes\n");
+  expect(await undoLastSync(e.page, e.projectId)).toBe("1 changed — local changes");
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(next);
+  expect(readFileSync(join(e.repo, "notes.txt"), "utf8")).toBe("owner's notes\n");
+  rmSync(join(e.repo, "notes.txt"));
+
+  // Clean: undo restores the old HEAD (reflog kept), still on main, tree clean.
+  expect(await undoLastSync(e.page, e.projectId)).toBe("undone");
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);
+  expect(git(e.repo, "symbolic-ref", "--short", "HEAD")).toBe("main");
+  expect(git(e.repo, "status", "--porcelain")).toBe("");
+  expect(git(e.repo, "reflog", "-1", "--format=%H")).toBe(before);
+  await expect
+    .poll(async () => await gitStatus(e.page, e.projectId), { timeout: SYNC_MS, ...POLL })
+    .toMatchObject({ state: "branch", branch: "main", ahead: 0, behind: 1, dirty: 0 });
+
+  // The loop leaves the undone commit alone; an undo is not undone again.
+  await sleep(PASSES_MS);
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);
+  expect(await undoLastSync(e.page, e.projectId)).toBe("nothing to undo");
+
+  // The remote moves on: the loop syncs again.
+  const third = pushCommit("remote-2.txt");
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(third);
+
+  // The owner commits on top: undo is refused and the commit stays.
+  writeFileSync(join(e.repo, "owner.txt"), "owner\n");
+  git(e.repo, "add", "owner.txt");
+  git(e.repo, "-c", "user.name=o", "-c", "user.email=o@o", "commit", "-q", "-m", "owner");
+  const owner = git(e.repo, "rev-parse", "HEAD");
+  expect(await undoLastSync(e.page, e.projectId)).toBe("main moved on since the sync");
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(owner);
+  expect(git(e.repo, "rev-parse", "HEAD^")).toBe(third);
+
+  await screenshot(e.page, "git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", "board");
+  evidence("git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", { before, next, third, owner });
 });

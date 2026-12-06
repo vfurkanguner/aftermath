@@ -1,5 +1,6 @@
 import type { ProjectGitStatus } from "@aftermath/contracts";
 import { Cause, Duration, Effect, Fiber, Option, type Scope } from "effect";
+import type { GitRefMove, GitRefMoveRow } from "../db/git-ref-moves.js";
 import { gitBaseEnv } from "./env.js";
 import { fetchUpstream, NETWORK_TIMEOUT_MS, type RemoteErrorReason, type RemoteRunError, runRemoteGit } from "./remote.js";
 import { projectGitStatus } from "./status.js";
@@ -22,6 +23,10 @@ import { projectReadContext } from "./worktree.js";
  *   the owner presses "Fetch now" (`fetchNow`); local fast-forwards (after the owner's own fetch)
  *   still happen. Setting `git.sync.<projectId>` (default on) turns the fast-forward off, not the
  *   fetch. Logs carry reason tags only.
+ * - `undoLastMove` (C2 §4): the owner's "Undo last sync", under the same lock: `git reset --keep`
+ *   back to the sync's old sha, only if the ref still points where the sync left it and nothing is
+ *   changed. Every move (sync and undo) is written to the ref-move log before it happens. After an
+ *   undo the loop leaves that upstream commit alone until the upstream moves on.
  */
 
 export const SYNC_INTERVAL_MS = 5 * 60_000;
@@ -74,13 +79,25 @@ export const syncDecision = (s: ProjectGitStatus): SyncDecision => {
 // The move.
 // ---------------------------------------------------------------------------------------------
 
-/** One ref the harness moves, written before the move (C2 §4: `git_ref_moves`, Task 3). */
-export type RefMove = {
-  readonly projectId: string;
-  readonly ref: string;
-  readonly oldSha: string;
-  readonly newSha: string;
-  readonly reason: "sync";
+/** One ref the harness moves, written before the move (C2 §4: `git_ref_moves`). */
+export type RefMove = GitRefMove;
+
+/**
+ * The ref-move log (`db/git-ref-moves.ts`): `record` writes a move before it happens (its id);
+ * `discard` drops it when git then refused (nothing moved); `last` is the project's newest move.
+ * A failed `record` moves nothing.
+ */
+export interface RefMoveLog<E = never> {
+  readonly record: (move: RefMove) => Effect.Effect<number, E>;
+  readonly discard: (id: number) => Effect.Effect<void, E>;
+  readonly last: (projectId: string) => Effect.Effect<GitRefMoveRow | null, E>;
+}
+
+/** No log (tests of the move alone): nothing recorded, nothing to undo. */
+export const NO_MOVE_LOG: RefMoveLog = {
+  record: () => Effect.succeed(0),
+  discard: () => Effect.void,
+  last: () => Effect.succeed(null),
 };
 
 /** What the checkout looked like when the fast-forward was decided (outside the lock). */
@@ -133,7 +150,7 @@ export const fastForward = <E>(
   projectId: string,
   root: string,
   expected: FfExpected,
-  record: (move: RefMove) => Effect.Effect<void, E>,
+  moves: RefMoveLog<E>,
 ): Effect.Effect<FfOutcome, E> =>
   Effect.gen(function* () {
     const context = yield* projectReadContext(root).pipe(Effect.option);
@@ -148,33 +165,90 @@ export const fastForward = <E>(
     if (Option.isNone(status)) return changedSince("git did not answer");
     const decision = syncDecision(status.value);
     if (decision.kind === "skip") return changedSince(decision.reason);
-    yield* record({
-      projectId,
-      ref: `refs/heads/${expected.branch}`,
-      oldSha: expected.headSha,
-      newSha: expected.upstreamSha,
-      reason: "sync",
+    const ref = `refs/heads/${expected.branch}`;
+    const moved = yield* moveRef(realRoot, moves, {
+      move: { projectId, ref, oldSha: expected.headSha, newSha: expected.upstreamSha, reason: "sync" },
+      args: ["merge", "--ff-only", "--no-autostash", "--no-edit", "-q", expected.upstreamSha],
     });
-    const merged = yield* runRemoteGit(
-      realRoot,
-      ["merge", "--ff-only", "--no-autostash", "--no-edit", "-q", expected.upstreamSha],
-      gitBaseEnv(),
-      { mode: "local", timeoutMs: NETWORK_TIMEOUT_MS },
-    ).pipe(
-      // A shutdown never kills the checkout half-way: the merge finishes (or times out) first.
-      Effect.uninterruptible,
-      Effect.as(null),
-      Effect.catch((e: RemoteRunError) =>
-        Effect.succeed<FfOutcome>(
-          e.failure === "exit" && LOCK_CONTENTION.test(e.stderr) ? { kind: "busy" } : changedSince("fast-forward failed"),
-        ),
-      ),
-    );
-    if (merged !== null) return merged;
-    const after = yield* readHeads(realRoot).pipe(Effect.option);
-    if (Option.isNone(after) || after.value.head !== expected.upstreamSha) return changedSince("fast-forward failed");
+    if (moved === "busy") return { kind: "busy" } as const;
+    if (moved === "failed") return changedSince("fast-forward failed");
     return { kind: "moved", oldSha: expected.headSha, newSha: expected.upstreamSha } as const;
   });
+
+/**
+ * Records the move, runs git (local mode, the owner's reflog and filters kept), checks the ref
+ * landed on `newSha`. A refusal or lock contention drops the record (nothing moved). The record,
+ * the move and the check are one uninterruptible step: a shutdown never leaves the checkout
+ * half-moved or the log out of step.
+ */
+const moveRef = <E>(
+  realRoot: string,
+  moves: RefMoveLog<E>,
+  step: { readonly move: RefMove; readonly args: readonly string[] },
+): Effect.Effect<"moved" | "busy" | "failed", E> =>
+  Effect.gen(function* () {
+    const id = yield* moves.record(step.move);
+    const ran = yield* runRemoteGit(realRoot, step.args, gitBaseEnv(), { mode: "local", timeoutMs: NETWORK_TIMEOUT_MS }).pipe(
+      Effect.as<"moved" | "busy" | "failed">("moved"),
+      Effect.catch((e: RemoteRunError) =>
+        Effect.succeed<"busy" | "failed">(e.failure === "exit" && LOCK_CONTENTION.test(e.stderr) ? "busy" : "failed"),
+      ),
+    );
+    const after = yield* readHeads(realRoot).pipe(Effect.option);
+    const landed = Option.isSome(after) && after.value.ref === step.move.ref && after.value.head === step.move.newSha;
+    if (landed) return "moved" as const;
+    // Git refused (or timed out before moving): nothing moved, so nothing to undo either.
+    const unmoved = Option.isSome(after) && after.value.head === step.move.oldSha;
+    if (unmoved) yield* moves.discard(id);
+    return ran === "busy" ? ("busy" as const) : ("failed" as const);
+  }).pipe(Effect.uninterruptible);
+
+// ---------------------------------------------------------------------------------------------
+// Undo.
+// ---------------------------------------------------------------------------------------------
+
+export type UndoOutcome =
+  | { readonly kind: "undone"; readonly ref: string; readonly fromSha: string; readonly toSha: string }
+  | { readonly kind: "refused"; readonly reason: string };
+
+const refused = (reason: string): UndoOutcome => ({ kind: "refused", reason });
+const branchOf = (ref: string) => ref.replace(/^refs\/heads\//, "");
+
+/**
+ * C2 §4, §6: undo the project's last sync. MUST run under the engine's `withGit(projectId)` lock.
+ * Refused unless the last move is a sync, the checkout is still on its ref, the ref still points at
+ * the move's `newSha` (nothing committed or moved since) and nothing is changed (untracked files
+ * count). Then `git reset --keep <oldSha>` (git itself also refuses to lose a local change), logged
+ * as an `undo` move first. Every check is re-read here, just before the reset.
+ */
+export const undoLastMove = <E>(projectId: string, root: string, moves: RefMoveLog<E>): Effect.Effect<UndoOutcome, E> =>
+  Effect.gen(function* () {
+    const last = yield* moves.last(projectId);
+    if (last === null || last.reason === "undo") return refused("nothing to undo");
+    if (!FULL_SHA.test(last.oldSha) || !FULL_SHA.test(last.newSha)) return refused("nothing to undo");
+    const context = yield* projectReadContext(root).pipe(Effect.option);
+    if (Option.isNone(context)) return refused("not a git checkout");
+    const { realRoot } = context.value;
+    const heads = yield* readHeads(realRoot).pipe(Effect.option);
+    if (Option.isNone(heads)) return refused("git did not answer");
+    if (heads.value.ref !== last.ref) return refused(`not on ${branchOf(last.ref)}`);
+    if (heads.value.head !== last.newSha) return refused(`${branchOf(last.ref)} moved on since the sync`);
+    const status = yield* projectGitStatus(root).pipe(Effect.option);
+    if (Option.isNone(status)) return refused("git did not answer");
+    if (status.value.state !== "branch") return refused(`not on ${branchOf(last.ref)}`);
+    if (status.value.dirty > 0) return refused(`${status.value.dirty} changed — local changes`);
+    const moved = yield* moveRef(realRoot, moves, {
+      move: { projectId, ref: last.ref, oldSha: last.newSha, newSha: last.oldSha, reason: "undo" },
+      args: ["reset", "--keep", "-q", last.oldSha],
+    });
+    if (moved === "busy") return refused("git is busy; try again");
+    if (moved === "failed") return refused("git refused the undo");
+    return { kind: "undone", ref: last.ref, fromSha: last.newSha, toSha: last.oldSha } as const;
+  });
+
+/** After an undo, the sync leaves the undone upstream commit alone until the upstream moves on. */
+export const undoneSync = (last: GitRefMoveRow | null, heads: { readonly head: string; readonly upstream: string }): boolean =>
+  last !== null && last.reason === "undo" && last.newSha === heads.head && last.oldSha === heads.upstream;
 
 // ---------------------------------------------------------------------------------------------
 // The loop.
@@ -200,8 +274,8 @@ export interface GitSyncDeps {
   readonly syncEnabled: (projectId: string) => Effect.Effect<boolean>;
   /** The engine's git lock (`KanbanEngine.withGit`). */
   readonly withGit: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-  /** The ref-move log, written before each move (Task 3); absent: nothing is recorded. */
-  readonly recordMove?: (move: RefMove) => Effect.Effect<void>;
+  /** The ref-move log, written before each move (a database failure is a defect: no move); absent: none. */
+  readonly moves?: RefMoveLog;
   /** After a fetch or a move: the project's status may have changed. */
   readonly onChange?: (projectId: string) => Effect.Effect<void>;
   /** TEST ONLY: fetch a `file://` remote. */
@@ -236,7 +310,7 @@ const log = (line: string, annotations: Record<string, string>) =>
 
 export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
   const now = deps.now ?? Date.now;
-  const record = deps.recordMove ?? (() => Effect.void);
+  const moves: RefMoveLog = deps.moves ?? NO_MOVE_LOG;
   const onChange = deps.onChange ?? (() => Effect.void);
   const paused = new Set<string>();
   const inflight = new Set<string>();
@@ -277,8 +351,12 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
       if (Option.isNone(heads) || !FULL_SHA.test(heads.value.head) || !FULL_SHA.test(heads.value.upstream)) {
         return { kind: "skipped", fetch, reason: "git did not answer" } as const;
       }
+      // The owner undid the last sync: leave that upstream commit alone until the upstream moves on.
+      if (undoneSync(yield* moves.last(projectId), heads.value)) {
+        return { kind: "skipped", fetch, reason: "last sync was undone" } as const;
+      }
       const expected: FfExpected = { branch: status.branch, headSha: heads.value.head, upstreamSha: heads.value.upstream };
-      const outcome = yield* deps.withGit(projectId, fastForward(projectId, root, expected, record));
+      const outcome = yield* deps.withGit(projectId, fastForward(projectId, root, expected, moves));
       if (outcome.kind === "busy") return { kind: "busy", fetch } as const;
       if (outcome.kind === "skip") return { kind: "skipped", fetch, reason: outcome.reason } as const;
       yield* log("git sync fast-forwarded", { trigger });

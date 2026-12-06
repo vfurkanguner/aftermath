@@ -10,11 +10,14 @@ import {
   fastForward,
   type GitSyncDeps,
   makeGitSync,
+  NO_MOVE_LOG,
   parseSyncSetting,
   type RefMove,
+  type RefMoveLog,
   readHeads,
   SYNC_MIN_GAP_MS,
   syncDecision,
+  undoLastMove,
 } from "./sync.js";
 
 /** C2 §3, §6: the sync decision, the fast-forward under the lock, and the loop's rules. */
@@ -117,6 +120,34 @@ test("the setting is on unless it says false", () => {
 // The loop against temp repos.
 // ---------------------------------------------------------------------------------------------
 
+/** An in-memory ref-move log over `rows` (newest last); `onRecord` runs before each write. */
+const memoryLog = (rows: RefMove[], onRecord: () => void = () => {}): RefMoveLog => {
+  const ids: number[] = [];
+  let next = 1;
+  return {
+    record: (m) =>
+      Effect.sync(() => {
+        onRecord();
+        rows.push(m);
+        ids.push(next);
+        return next++;
+      }),
+    discard: (id) =>
+      Effect.sync(() => {
+        const i = ids.indexOf(id);
+        if (i >= 0) {
+          ids.splice(i, 1);
+          rows.splice(i, 1);
+        }
+      }),
+    last: () =>
+      Effect.sync(() => {
+        const m = rows.at(-1);
+        return m === undefined ? null : { ...m, id: ids.at(-1) ?? 0, at: 0 };
+      }),
+  };
+};
+
 type Harness = {
   readonly deps: GitSyncDeps;
   readonly moves: RefMove[];
@@ -146,12 +177,10 @@ const harness = (paths: Record<string, string>): Harness => {
         () => effect,
         () => Effect.sync(() => void (h.locks.held -= 1)),
       ),
-    recordMove: (m) =>
-      Effect.sync(() => {
-        // Written before the move, under the lock.
-        expect(h.locks.held).toBe(1);
-        h.moves.push(m);
-      }),
+    moves: memoryLog(h.moves, () => {
+      // Written before the move, under the lock.
+      expect(h.locks.held).toBe(1);
+    }),
     testAllowFileProtocol: true,
     now: () => h.clock,
   };
@@ -230,9 +259,7 @@ test("under the lock, HEAD is re-read: a commit made after the decision moves no
   const owner = commit(p.path, `owner${n}.txt`);
   const moves: RefMove[] = [];
   const outcome = await Effect.runPromise(
-    fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: p.next }, (m) =>
-      Effect.sync(() => void moves.push(m)),
-    ),
+    fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: p.next }, memoryLog(moves)),
   );
   expect(outcome).toEqual({ kind: "skip", reason: "HEAD moved" });
   expect(out(p.path, "rev-parse", "HEAD")).toBe(owner);
@@ -244,7 +271,7 @@ test("under the lock, a branch switched after the decision moves nothing", async
   git(p.path, "fetch", "-q");
   git(p.path, "checkout", "-q", "-b", "other");
   const outcome = await Effect.runPromise(
-    fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: p.next }, () => Effect.void),
+    fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: p.next }, NO_MOVE_LOG),
   );
   expect(outcome).toEqual({ kind: "skip", reason: "not on its upstream branch" });
   expect(out(p.path, "rev-parse", "main")).toBe(p.before);
@@ -259,7 +286,7 @@ test("the exact upstream sha read after the fetch is merged, not a newer @{u}", 
   git(p.path, "fetch", "-q");
   expect(out(p.path, "rev-parse", "@{u}")).toBe(second);
   const outcome = await Effect.runPromise(
-    fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: first }, () => Effect.void),
+    fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: first }, NO_MOVE_LOG),
   );
   expect(outcome).toEqual({ kind: "moved", oldSha: p.before, newSha: first });
   expect(out(p.path, "rev-parse", "HEAD")).toBe(first);
@@ -344,4 +371,90 @@ test("a project that is not a git checkout is skipped without failing", async ()
   const h = harness({ p: join(dir, "nowhere") });
   const result = await withSync(h, (s) => s.syncProject("p", "interval"));
   expect(result.kind).toBe("skipped");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Undo (C2 §4).
+// ---------------------------------------------------------------------------------------------
+
+/** A project synced once through the loop: its log holds that sync. */
+const syncedProject = async () => {
+  const p = behindProject();
+  const h = harness({ p: p.path });
+  const result = await withSync(h, (s) => s.syncProject("p", "interval"));
+  expect(result.kind).toBe("synced");
+  const log = memoryLog(h.moves);
+  return { p, h, log };
+};
+
+test("undo restores the old sha, keeps the reflog, and logs itself as a move", async () => {
+  const { p, h, log } = await syncedProject();
+  const outcome = await Effect.runPromise(undoLastMove("p", p.path, log));
+  expect(outcome).toEqual({ kind: "undone", ref: "refs/heads/main", fromSha: p.next, toSha: p.before });
+  expect(out(p.path, "rev-parse", "HEAD")).toBe(p.before);
+  expect(out(p.path, "status", "--porcelain")).toBe("");
+  expect(out(p.path, "reflog", "-1", "--format=%H")).toBe(p.before);
+  expect(h.moves.at(-1)).toEqual({ projectId: "p", ref: "refs/heads/main", oldSha: p.next, newSha: p.before, reason: "undo" });
+  // An undo is not undone again.
+  expect(await Effect.runPromise(undoLastMove("p", p.path, log))).toEqual({ kind: "refused", reason: "nothing to undo" });
+});
+
+test("after an undo the loop leaves that upstream commit alone, then syncs once the upstream moves on", async () => {
+  const { p, h, log } = await syncedProject();
+  await Effect.runPromise(undoLastMove("p", p.path, log));
+  const again = await withSync(h, (s) => s.syncProject("p", "manual"));
+  expect(again).toEqual({ kind: "skipped", fetch: "ok", reason: "last sync was undone" });
+  expect(out(p.path, "rev-parse", "HEAD")).toBe(p.before);
+  const newer = commit(seed, `u${n}.txt`);
+  git(seed, "push", "-q", "origin", "main");
+  const later = await withSync(h, (s) => s.syncProject("p", "manual"));
+  expect(later).toEqual({ kind: "synced", fetch: "ok", oldSha: p.before, newSha: newer });
+});
+
+test("undo is refused when the owner committed on top: nothing lost", async () => {
+  const { p, h, log } = await syncedProject();
+  const owner = commit(p.path, `owner-top${n}.txt`);
+  const before = h.moves.length;
+  const outcome = await Effect.runPromise(undoLastMove("p", p.path, log));
+  expect(outcome).toEqual({ kind: "refused", reason: "main moved on since the sync" });
+  expect(out(p.path, "rev-parse", "HEAD")).toBe(owner);
+  expect(h.moves.length).toBe(before);
+});
+
+test("undo is refused with local changes (tracked or untracked): no file lost", async () => {
+  const { p, log } = await syncedProject();
+  writeFileSync(join(p.path, "a.txt"), "edited\n");
+  writeFileSync(join(p.path, "new.txt"), "new\n");
+  const outcome = await Effect.runPromise(undoLastMove("p", p.path, log));
+  expect(outcome).toEqual({ kind: "refused", reason: "2 changed — local changes" });
+  expect(out(p.path, "rev-parse", "HEAD")).toBe(p.next);
+  expect(out(p.path, "show", ":a.txt")).toBe("a.txt");
+  expect(execFileSync("cat", [join(p.path, "a.txt")]).toString()).toBe("edited\n");
+  expect(execFileSync("cat", [join(p.path, "new.txt")]).toString()).toBe("new\n");
+});
+
+test("undo is refused on another branch, and with nothing logged", async () => {
+  const { p, log } = await syncedProject();
+  git(p.path, "checkout", "-q", "-b", "elsewhere");
+  expect(await Effect.runPromise(undoLastMove("p", p.path, log))).toEqual({ kind: "refused", reason: "not on main" });
+  expect(out(p.path, "rev-parse", "main")).toBe(p.next);
+  expect(await Effect.runPromise(undoLastMove("p", p.path, memoryLog([])))).toEqual({
+    kind: "refused",
+    reason: "nothing to undo",
+  });
+});
+
+test("a fast-forward git refuses is dropped from the log (not offered for undo)", async () => {
+  const p = behindProject();
+  git(p.path, "fetch", "-q");
+  // A lock the owner's own git holds: the merge cannot take the index.
+  writeFileSync(join(p.path, ".git", "index.lock"), "");
+  const moves: RefMove[] = [];
+  const outcome = await Effect.runPromise(
+    fastForward("p", p.path, { branch: "main", headSha: p.before, upstreamSha: p.next }, memoryLog(moves)),
+  );
+  rmSync(join(p.path, ".git", "index.lock"));
+  expect(outcome).toEqual({ kind: "busy" });
+  expect(out(p.path, "rev-parse", "HEAD")).toBe(p.before);
+  expect(moves).toEqual([]);
 });

@@ -227,6 +227,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SaveLayout: HOST_ONLY,
   GetProjectHead: project("project"),
   GetProjectGitStatus: project("project"),
+  UndoLastGitMove: OWNER_REMOTE,
   // diagnostics
   GetDiagnostics: HOST_ONLY,
   // terminal

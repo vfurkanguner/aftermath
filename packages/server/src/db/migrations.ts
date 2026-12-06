@@ -777,6 +777,26 @@ const runStopMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0035 (C2 §4): `git_ref_moves`, every ref the harness moves in a project's checkout (the sync's
+ * fast-forward, its undo; C3's merges later), written before the move. `at` is epoch ms; `reason`
+ * is `sync` or `undo`. Read newest first per project (`id` order). Gone with the project.
+ * Idempotent.
+ */
+const gitRefMovesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS git_ref_moves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    ref TEXT NOT NULL,
+    old_sha TEXT NOT NULL,
+    new_sha TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    at INTEGER NOT NULL
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS git_ref_moves_by_project ON git_ref_moves (project_id, id)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -812,4 +832,5 @@ export const migrations = {
   "0032_run_resume": runResumeMigration,
   "0033_run_rate_limit_streak": runRateLimitStreakMigration,
   "0034_run_stop": runStopMigration,
+  "0035_git_ref_moves": gitRefMovesMigration,
 };
