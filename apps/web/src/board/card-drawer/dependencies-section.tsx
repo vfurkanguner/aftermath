@@ -1,5 +1,5 @@
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
-import { LockIcon, PlusIcon, X } from "lucide-react";
+import { Link2, LockIcon, PlusIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,6 +10,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getBoardCard, getShownLists, useBoardCard } from "@/data/board";
+import { COLUMN_ICON } from "./card-meta-bar";
+import { DrawerSection } from "./drawer-section";
 
 /** The server's limit (`DependencyInvalid` past it). */
 const DEPENDS_ON_MAX = 10;
@@ -34,16 +36,20 @@ function DependencyChip({
 }) {
   const dep = useBoardCard(projectId, id);
   const title = dep?.title ?? id;
+  const ColumnIcon = dep !== undefined ? COLUMN_ICON[dep.column] : null;
   return (
     <span
       data-testid="drawer-dependency"
       data-card-id={id}
-      className="inline-flex h-6 max-w-full items-center gap-1 rounded border border-border pr-0.5 pl-2 text-[12px] text-text"
+      className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-border pr-0.5 pl-2 text-[12px] text-text"
     >
       <LockIcon className="size-3 shrink-0 text-text-muted" aria-hidden="true" />
       <span className="truncate">{title}</span>
-      {dep !== undefined ? (
-        <span className="shrink-0 text-[11px] text-text-muted">{BOARD_COLUMN_LABELS[dep.column]}</span>
+      {dep !== undefined && ColumnIcon !== null ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-text-muted">
+          <ColumnIcon className="size-3" aria-hidden="true" />
+          {BOARD_COLUMN_LABELS[dep.column]}
+        </span>
       ) : null}
       <button
         type="button"
@@ -83,18 +89,15 @@ const candidatesOf = (projectId: string, cardId: string): ReadonlyArray<Candidat
  * once (`UpdateCard{ dependsOn }`, the whole list); the server refuses loops and more than 10, and
  * the drawer shows its words. Shown at once, put back if refused.
  */
-export function DependsOnField({
-  projectId,
-  cardId,
-  dependsOn,
-  onChange,
-}: {
-  projectId: string;
-  cardId: string;
-  dependsOn: ReadonlyArray<string>;
+export interface DependenciesSectionProps {
+  readonly projectId: string;
+  readonly cardId: string;
+  readonly dependsOn: ReadonlyArray<string>;
   /** Sends the new list; resolves false when it was refused. */
-  onChange: (ids: ReadonlyArray<string>) => Promise<boolean>;
-}) {
+  readonly onChange: (ids: ReadonlyArray<string>) => Promise<boolean>;
+}
+
+export function DependenciesSection({ projectId, cardId, dependsOn, onChange }: DependenciesSectionProps) {
   const [shown, setShown] = useState<ReadonlyArray<string>>(dependsOn);
   const shownRef = useRef(shown);
   const [candidates, setCandidates] = useState<ReadonlyArray<Candidate>>([]);
@@ -122,12 +125,14 @@ export function DependsOnField({
   };
 
   return (
-    <section data-testid="drawer-depends-on" className="flex flex-col gap-1.5">
-      <div className="flex items-center">
-        <h4 className="text-xs font-medium text-text-muted">{COPY.heading}</h4>
+    <DrawerSection
+      icon={Link2}
+      title={COPY.heading}
+      data-testid="drawer-depends-on"
+      action={
         <DropdownMenu onOpenChange={(open) => (open ? setCandidates(candidatesOf(projectId, cardId)) : undefined)}>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="xs" variant="ghost" data-testid="drawer-depends-on-add" className="ml-auto">
+            <Button type="button" size="xs" variant="ghost" data-testid="drawer-depends-on-add">
               <PlusIcon aria-hidden="true" />
               {COPY.add}
             </Button>
@@ -155,7 +160,8 @@ export function DependsOnField({
             })}
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
+      }
+    >
       {shown.length === 0 ? (
         <p className="text-[12px] text-text-muted">{COPY.none}</p>
       ) : (
@@ -165,6 +171,6 @@ export function DependsOnField({
           ))}
         </div>
       )}
-    </section>
+    </DrawerSection>
   );
 }
