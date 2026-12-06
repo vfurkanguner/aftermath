@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Logger } from "effect";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vite-plus/test";
 import {
   fetchRecord,
@@ -172,6 +172,28 @@ test("not a repo / an unsafe repo: no fetch", async () => {
   const p = project();
   git(p, "worktree", "add", "-q", join(dir, `linked-${n}`), "-b", `linked-${n}`);
   expect((await failure(fetchUpstream(join(dir, `linked-${n}`)))).reason).toBe("unsafe-repo");
+});
+
+/** Runs `effect` with a logger that keeps every line's message. */
+const logged = async <A, E>(effect: Effect.Effect<A, E>): Promise<string[]> => {
+  const lines: string[] = [];
+  const capture = Logger.make((o) => lines.push(JSON.stringify(o.message)));
+  await Effect.runPromise(effect.pipe(Effect.exit, Effect.provide(Logger.layer([capture]))));
+  return lines;
+};
+
+test("no git, no upstream, detached: normal states, nothing logged; a real failure still logs", async () => {
+  const plain = join(dir, "plain-quiet");
+  execFileSync("mkdir", ["-p", plain]);
+  expect(await logged(fetchUpstream(plain))).toEqual([]);
+  const p = project();
+  git(p, "checkout", "-q", "-b", "side-quiet");
+  expect(await logged(fetchUpstream(p, { testAllowFileProtocol: true }))).toEqual([]);
+  git(p, "checkout", "-q", "--detach");
+  expect(await logged(fetchUpstream(p, { testAllowFileProtocol: true }))).toEqual([]);
+  const q = project();
+  const lines = await logged(fetchUpstream(q));
+  expect(lines.some((l) => l.includes("git fetch failed"))).toBe(true);
 });
 
 test("a refspec writing local branches is refused before fetching; nothing moves", async () => {

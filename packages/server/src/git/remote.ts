@@ -90,6 +90,12 @@ const FETCH_FAILURES: ReadonlySet<RemoteErrorReason> = new Set([
   "git-error",
 ]);
 
+/**
+ * Normal states, not failures: nothing to fetch (no checkout, no branch, no upstream) or the owner's
+ * own git busy. The loop meets them every 5 min and on every focus, so they are never logged.
+ */
+const QUIET_REASONS: ReadonlySet<RemoteErrorReason> = new Set(["no-git", "detached", "no-upstream", "busy"]);
+
 // ---------------------------------------------------------------------------------------------
 // The runner.
 // ---------------------------------------------------------------------------------------------
@@ -110,7 +116,11 @@ export type RemoteMode = "network" | "local";
 
 export type RunOpts = {
   readonly mode: RemoteMode;
-  readonly timeoutMs?: number;
+  /**
+   * Kill (SIGTERM, then SIGKILL) git after this long; default by mode. `null`: never on a timer,
+   * for a local step that must not be cut half-way (only an interrupt stops it then).
+   */
+  readonly timeoutMs?: number | null;
   readonly maxBuffer?: number;
   /** `GIT_OPTIONAL_LOCKS=0`: a read never takes (or refreshes) the index lock. */
   readonly readOnly?: boolean;
@@ -197,7 +207,8 @@ export const runRemoteGit = (
           killTimer ??= setTimeout(() => killGroup(child.pid, "SIGKILL"), KILL_GRACE_MS);
         };
         const defaultTimeout = opts.mode === "network" ? NETWORK_TIMEOUT_MS : LOCAL_TIMEOUT_MS;
-        const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? defaultTimeout);
+        const timer =
+          opts.timeoutMs === null ? undefined : setTimeout(() => stop("timeout"), opts.timeoutMs ?? defaultTimeout);
         const onAbort = () => stop("timeout");
         signal.addEventListener("abort", onAbort, { once: true });
         let closed: () => void = () => {};
@@ -352,7 +363,11 @@ export const fetchUpstream = (root: string, opts: FetchOptions = {}): Effect.Eff
         Effect.tapError((e) => Effect.sync(() => recordFailure(realRoot, e))),
       ),
     ),
-    Effect.tapError((e) => Effect.logWarning("git fetch failed").pipe(Effect.annotateLogs({ reason: e.reason }))),
+    Effect.tapError((e) =>
+      QUIET_REASONS.has(e.reason)
+        ? Effect.void
+        : Effect.logWarning("git fetch failed").pipe(Effect.annotateLogs({ reason: e.reason })),
+    ),
   );
 
 const recordFailure = (realRoot: string, e: RemoteError): void => {
