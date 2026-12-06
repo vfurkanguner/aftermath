@@ -8,10 +8,13 @@ import { SqlClient } from "effect/sql";
  * move does not happen.
  */
 
-export type GitRefMoveReason = "sync" | "undo" | `merge:${string}`;
+export type GitRefMoveReason = "sync" | "undo" | `merge:${string}` | `revert:${string}`;
 
 /** A merge move's reason (C3 §2 step 6). */
 export const mergeReason = (cardId: string): `merge:${string}` => `merge:${cardId}`;
+
+/** A revert move's reason (C3 §3). */
+export const revertReason = (cardId: string): `revert:${string}` => `revert:${cardId}`;
 
 export interface GitRefMove {
   readonly projectId: string;
@@ -34,13 +37,16 @@ export interface GitRefMoveRow extends Omit<GitRefMove, "reason"> {
 }
 
 const MERGE_PREFIX = "merge:";
+const REVERT_PREFIX = "revert:";
 
 const readReason = (raw: string): GitRefMoveRow["reason"] =>
   raw === "sync" || raw === "undo"
     ? raw
     : raw.startsWith(MERGE_PREFIX) && raw.length > MERGE_PREFIX.length
       ? (raw as `merge:${string}`)
-      : "other";
+      : raw.startsWith(REVERT_PREFIX) && raw.length > REVERT_PREFIX.length
+        ? (raw as `revert:${string}`)
+        : "other";
 
 /** Writes the move (before it happens); its row id. */
 export const record = (move: GitRefMove, at: number = Date.now()) =>

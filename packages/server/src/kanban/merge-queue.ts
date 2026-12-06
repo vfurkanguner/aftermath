@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { MergeQueuedBy, MergeState, SandboxPolicy } from "@aftermath/contracts";
-import { Cause, Effect, Option, Schema, type Scope } from "effect";
+import { Cause, Effect, Option, Schema, type Scope, Semaphore } from "effect";
 import type { SavedApproval } from "../db/card-runs.js";
 import { MERGE_QUEUE_STATES } from "../db/cards.js";
-import { type GitRefMoveRow, mergeReason } from "../db/git-ref-moves.js";
+import { type GitRefMoveRow, mergeReason, revertReason } from "../db/git-ref-moves.js";
 import {
   cardTreeFacts,
   commitMerge,
@@ -15,6 +15,8 @@ import {
   mergeTargetIntoCard,
   mergeTree,
   prepareMergeWorktree,
+  type RevertCommit,
+  revertInWorktree,
 } from "../git/merge.js";
 import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
@@ -109,6 +111,19 @@ export const targetCheck = (p: {
 /** §1: who queues a card entering Done; null with `merge.auto` off (it stays in Done with a Merge button). */
 export const queuedByOnEnterDone = (p: { readonly auto: boolean; readonly by: MergeQueuedBy }): MergeQueuedBy | null =>
   p.auto ? p.by : null;
+
+/**
+ * The owner's Merge button (`MergeCard`): why it does nothing, or null to queue the card. Only a
+ * card in Done that is not merged, reverted or already in the queue (never queued, or sent back
+ * as `failed`/`conflict` and back in Done).
+ */
+export const mergeButtonRefusal = (card: { readonly column: string; readonly mergeState: MergeState | null }): string | null => {
+  if (card.column !== "done") return "the card is not in Done";
+  if (card.mergeState === "merged") return "the card is already merged";
+  if (card.mergeState === "reverted") return "the card's merge was reverted: its fix card carries the work";
+  if (card.mergeState !== null && inQueue.has(card.mergeState)) return "the card is already in the merge queue";
+  return null;
+};
 
 /** `merge.auto.<projectId>`: on unless set to "false". */
 export const parseMergeAuto = (raw: Option.Option<string>): boolean => !(Option.isSome(raw) && raw.value === "false");
@@ -506,6 +521,200 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
   });
 
 // ---------------------------------------------------------------------------------------------
+// §3 Revert.
+// ---------------------------------------------------------------------------------------------
+
+/** §3: the card's badge when the revert could not be made by the queue (spec copy). */
+export const REVERT_NEEDS_CARD = "Revert needs a card";
+export const NOT_MERGED_REASON = "the card is not merged";
+export const MERGE_REF_UNKNOWN_REASON = "the branch the card was merged into is unknown";
+export const CARD_CHANGED_REASON = "the card changed during the revert";
+/** The merge is no longer on the target (a reset, or the branch was rewritten). */
+export const notOnTargetReason = (target: string): string => `the merge is no longer on ${target}`;
+
+/** §3: the fix card's title (spec copy). */
+export const fixCardTitle = (title: string): string => `Fix: ${title}`;
+
+const short = (sha: string) => sha.slice(0, 7);
+const reasonLine = (reason: string) => `Reason: ${reason.trim() === "" ? "(none given)" : reason.trim()}`;
+const mergeLine = (card: RevertCard) =>
+  `the merge of "${card.title}"${card.branch === null ? "" : ` (branch ${card.branch})`}, merge commit ${card.mergedSha ?? "?"}`;
+
+/** §3: the fix card's body after a clean revert: the owner's reason and the original branch/sha. */
+export const revertedFixBody = (card: RevertCard, revertSha: string, reason: string): string =>
+  [
+    `Reverted ${mergeLine(card)}, as ${short(revertSha)}.`,
+    reasonLine(reason),
+    "Make the change again with the fix.",
+  ].join("\n\n");
+
+/** §3: the fix card's body when the queue could not revert: do the revert by hand. */
+export const revertByHandBody = (card: RevertCard, cause: string, reason: string): string =>
+  [
+    `${REVERT_NEEDS_CARD}: ${mergeLine(card)} was not reverted automatically (${cause}).`,
+    `Revert it by hand: \`git revert -m 1 ${card.mergedSha ?? "<merge commit>"}\`, resolve any conflicts, and commit.`,
+    reasonLine(reason),
+  ].join("\n\n");
+
+/** What `revertMerge` reads of a card. */
+export interface RevertCard {
+  readonly id: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly column: string;
+  readonly mergeState: MergeState | null;
+  readonly mergedSha: string | null;
+  /** The card's branch (its worktree row, removed or not), for the fix card's body. */
+  readonly branch: string | null;
+}
+
+export interface RevertDeps
+  extends Pick<MergeDeps, "withProject" | "withGit" | "root" | "setMerge" | "checks" | "sandbox" | "runCheck" | "moves" | "changed"> {
+  readonly revertCard: (cardId: string) => Effect.Effect<RevertCard | null>;
+  /** The full ref the card's merge moved (its newest logged `merge:<cardId>`), or null. */
+  readonly mergeRef: (projectId: string, cardId: string) => Effect.Effect<string | null>;
+  /** Creates the fix card in Todo (outside every lock); its id, or null when it was not made. */
+  readonly openFixCard: (card: RevertCard, fix: { readonly title: string; readonly body: string }) => Effect.Effect<string | null>;
+  /** TEST seam: runs between the checks and the move (outside every lock). */
+  readonly beforeMove?: (cardId: string) => Effect.Effect<void>;
+}
+
+export type RevertResult =
+  /** The revert commit is on the target; the card is `reverted`; a fix card is in Todo. */
+  | { readonly kind: "reverted"; readonly sha: string; readonly fixCardId: string | null }
+  /** Nothing moved; the card shows "Revert needs a card"; a fix card to revert by hand is in Todo. */
+  | { readonly kind: "needs-card"; readonly cause: string; readonly fixCardId: string | null }
+  /** Nothing done (not merged, the checkout elsewhere, git busy): the reason for the owner. */
+  | { readonly kind: "refused"; readonly reason: string };
+
+/**
+ * C3 §3: reverts a merged card. `git revert --no-edit -m 1 <merged_sha>` is made in the merge
+ * worktree on the current target sha, verified by the merge checks, then (under `withProject` →
+ * `withGit`, everything re-checked) moved onto the checkout's branch only by `git merge --ff-only`,
+ * logged first as `revert:<cardId>`. The card becomes `reverted` and a fix card ("Fix: <title>")
+ * is opened in Todo. A revert that does not apply cleanly, fails a check, or that the checkout's
+ * local edits block moves nothing: the card shows "Revert needs a card" and the fix card says
+ * to revert by hand. MUST NOT run alongside a `mergeOne` of the same project (the merge worktree
+ * is shared): `MergeQueue.revert` serialises them.
+ */
+export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): Effect.Effect<RevertResult> =>
+  Effect.gen(function* () {
+    const refused = (why: string) => Effect.succeed({ kind: "refused", reason: why } as RevertResult);
+    const first = yield* deps.revertCard(cardId);
+    if (first === null) return yield* refused("card gone");
+    if (first.mergeState !== "merged" || first.mergedSha === null) return yield* refused(NOT_MERGED_REASON);
+    const card = first;
+    const mergedSha = first.mergedSha;
+    const projectId = card.projectId;
+    const root = yield* deps.root(projectId);
+    const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
+    if (git === null) return yield* refused("the project is not a git checkout");
+    const ref = yield* deps.mergeRef(projectId, cardId);
+    if (ref === null || !ref.startsWith("refs/heads/")) return yield* refused(MERGE_REF_UNKNOWN_REASON);
+    const target = branchName(ref);
+    /** The card is still merged as `mergedSha`. Read under `withProject`. */
+    const stillMerged = deps.revertCard(cardId).pipe(
+      Effect.map((now) => now !== null && now.mergeState === "merged" && now.mergedSha === mergedSha),
+    );
+
+    const needsCard = (cause: string) =>
+      Effect.gen(function* () {
+        const marked = yield* deps.withProject(
+          projectId,
+          Effect.gen(function* () {
+            if (!(yield* stillMerged)) return false;
+            yield* deps.setMerge(cardId, { state: "merged", reason: REVERT_NEEDS_CARD });
+            return true;
+          }),
+        );
+        yield* deps.changed(projectId);
+        if (!marked) return { kind: "refused", reason: CARD_CHANGED_REASON } as RevertResult;
+        const fixCardId = yield* deps.openFixCard(card, { title: fixCardTitle(card.title), body: revertByHandBody(card, cause, reason) });
+        return { kind: "needs-card", cause, fixCardId } as RevertResult;
+      });
+
+    for (let attempt = 0; attempt < MAX_TARGET_TRIES; attempt += 1) {
+      // The target: the checkout on the branch the merge moved, the merge still on it.
+      const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+      if (heads === null) return yield* refused("git failed (HEAD)");
+      if (heads.ref !== ref) {
+        const check = targetCheck({ headBranch: heads.ref === "" ? null : heads.ref, detached: heads.ref === "", baseRef: ref });
+        return yield* refused(check.kind === "wait" ? check.reason : `the checkout is not on ${target}`);
+      }
+      const targetSha = heads.head;
+      if (!(yield* isAncestor(git, mergedSha, targetSha).pipe(Effect.orElseSucceed(() => false)))) {
+        return yield* refused(notOnTargetReason(target));
+      }
+
+      // The revert commit, in the merge worktree on the target.
+      const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, targetSha).pipe(Effect.option));
+      if (path === null) return yield* refused("git failed (merge worktree)");
+      const made = Option.getOrElse(
+        yield* revertInWorktree(git, path, mergedSha).pipe(Effect.option),
+        (): RevertCommit => ({ kind: "failed", message: "git did not answer" }),
+      );
+      if (made.kind === "failed") return yield* needsCard(`the revert does not apply cleanly: ${made.message}`);
+      const revertSha = made.sha;
+
+      // Verified by the merge checks, like a merge.
+      const commands = yield* deps.checks(projectId);
+      if (commands.length > 0) {
+        const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
+        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
+        const run = deps.runCheck ?? runCheck;
+        for (const check of resolved) {
+          const policy = yield* deps.sandbox(projectId, path);
+          if (policy === undefined) return yield* refused(SANDBOX_UNAVAILABLE_REASON);
+          const outcome = yield* run({ cwd: check.dir === "" ? path : join(path, check.dir), command: check.command, sandbox: policy });
+          if (outcome.kind === "failed") return yield* needsCard(`merge check failed: ${check.label}`);
+        }
+      }
+      if (deps.beforeMove !== undefined) yield* deps.beforeMove(cardId);
+
+      // The move: project lock, then git lock; everything re-checked right before it.
+      type Moved =
+        | { readonly kind: "reverted" }
+        | { readonly kind: "retry" }
+        | { readonly kind: "refused"; readonly reason: string }
+        | { readonly kind: "blocked"; readonly cause: string };
+      const moved: Moved = yield* deps.withProject(
+        projectId,
+        deps.withGit(
+          projectId,
+          Effect.gen(function* () {
+            if (!(yield* stillMerged)) return { kind: "refused", reason: CARD_CHANGED_REASON } as Moved;
+            const now = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+            if (now === null) return { kind: "refused", reason: "git failed (HEAD)" } as Moved;
+            if (now.ref !== ref) return { kind: "refused", reason: `the checkout is not on ${target}` } as Moved;
+            if (now.head !== targetSha) return { kind: "retry" } as Moved;
+            const outcome = yield* mergeFastForward(git.realRoot, deps.moves, {
+              projectId,
+              ref,
+              oldSha: targetSha,
+              newSha: revertSha,
+              reason: revertReason(cardId),
+            });
+            if (outcome === "busy") return { kind: "refused", reason: GIT_BUSY_REASON } as Moved;
+            if (outcome === "refused") return { kind: "blocked", cause: LOCAL_CHANGES_REASON } as Moved;
+            yield* deps.setMerge(cardId, { state: "reverted", reason: null });
+            return { kind: "reverted" } as Moved;
+          }),
+        ),
+      );
+      yield* deps.changed(projectId);
+      if (moved.kind === "retry") continue;
+      if (moved.kind === "refused") return yield* refused(moved.reason);
+      if (moved.kind === "blocked") return yield* needsCard(moved.cause);
+      const fixCardId = yield* deps.openFixCard(card, {
+        title: fixCardTitle(card.title),
+        body: revertedFixBody(card, revertSha, reason),
+      });
+      return { kind: "reverted", sha: revertSha, fixCardId } as RevertResult;
+    }
+    return yield* needsCard(TARGET_MOVING_REASON);
+  });
+
+// ---------------------------------------------------------------------------------------------
 // Boot reconcile.
 // ---------------------------------------------------------------------------------------------
 
@@ -572,7 +781,7 @@ export const reconcileAtBoot = (
 // The worker.
 // ---------------------------------------------------------------------------------------------
 
-export interface MergeQueueDeps extends MergeDeps {
+export interface MergeQueueDeps extends MergeDeps, Pick<RevertDeps, "revertCard" | "mergeRef" | "openFixCard"> {
   readonly projects: Effect.Effect<ReadonlyArray<string>>;
   readonly cards: (projectId: string) => Effect.Effect<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>;
   readonly lastMerge: (projectId: string, cardId: string, since: number) => Effect.Effect<GitRefMoveRow | null>;
@@ -587,6 +796,11 @@ export interface MergeQueue {
    * runs right after it. Never fails.
    */
   readonly kick: (projectId: string, retryWaiting: boolean) => Effect.Effect<void>;
+  /**
+   * §3: the owner's Revert of a merged card (`revertMerge`), never alongside a merge of the same
+   * project (it waits for the merge in flight: they share the merge worktree).
+   */
+  readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
   /** Boot: reconcile every project, then a full pass of each. */
   readonly start: Effect.Effect<void>;
 }
@@ -597,6 +811,16 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
   /** Per project: a pass is running; and what the next pass must cover. */
   const running = new Set<string>();
   const pending = new Map<string, boolean>();
+  /** Per project: one user of the merge worktree at a time (a card's merge, or a revert). */
+  const worktreeLocks = new Map<string, Semaphore.Semaphore>();
+  const withWorktree = <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => {
+    let lock = worktreeLocks.get(projectId);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      worktreeLocks.set(projectId, lock);
+    }
+    return Semaphore.withPermit(lock, effect);
+  };
 
   const pass = (projectId: string, retryWaiting: boolean): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -609,7 +833,7 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
         );
         if (next === undefined) return;
         tried.add(next.id);
-        const result = yield* mergeOne(deps, next.id);
+        const result = yield* withWorktree(projectId, mergeOne(deps, next.id));
         yield* log(`merge queue: ${result.kind}`);
         if (yield* deps.paused(projectId)) return;
       }
@@ -637,8 +861,18 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
       return drain(projectId).pipe(Effect.forkIn(scope), Effect.asVoid);
     });
 
+  const revert: MergeQueue["revert"] = (cardId, reason) =>
+    Effect.gen(function* () {
+      const card = yield* deps.revertCard(cardId);
+      if (card === null) return { kind: "refused", reason: "card gone" } as RevertResult;
+      const result = yield* withWorktree(card.projectId, revertMerge(deps, cardId, reason));
+      yield* log(`merge queue: revert ${result.kind}`);
+      return result;
+    });
+
   return {
     kick,
+    revert,
     start: Effect.gen(function* () {
       for (const projectId of yield* deps.projects) {
         yield* reconcileAtBoot(deps, projectId).pipe(

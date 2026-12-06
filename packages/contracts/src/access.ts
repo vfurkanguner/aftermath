@@ -271,6 +271,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // C1 dispatcher: anyone on the board sees the switch; turning it on starts runs by itself: the owner's.
   GetBoardAutoPull: project("project"),
   SetBoardAutoPull: OWNER_REMOTE,
+  // C3: merging, reverting and pausing move the owner's branch: the owner's only.
+  MergeCard: OWNER_REMOTE,
+  RevertCardMerge: OWNER_REMOTE,
+  SetMergeQueuePaused: OWNER_REMOTE,
   GetTestSettings: project("project"),
   SetUpE2e: project("card"),
   OpenTestReport: project("card"),

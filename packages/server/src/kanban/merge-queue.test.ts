@@ -5,6 +5,7 @@ import {
   AFFECTED_UNIT_TESTS,
   DEFAULT_MERGE_CHECKS,
   approvalCovers,
+  mergeButtonRefusal,
   mergePreconditions,
   parseMergeAuto,
   parseMergeChecks,
@@ -162,5 +163,21 @@ describe("settings", () => {
     expect(parseMergeChecks(Option.some("[]"))).toEqual([]);
     expect(parseMergeChecks(Option.some("not json"))).toEqual(DEFAULT_MERGE_CHECKS);
     expect(parseMergeChecks(Option.some('[1, ""]'))).toEqual(DEFAULT_MERGE_CHECKS);
+  });
+});
+
+describe("mergeButtonRefusal (the owner's Merge button)", () => {
+  test("queues a card in Done that is not merged, reverted or in the queue", () => {
+    expect(mergeButtonRefusal({ column: "done", mergeState: null })).toBeNull();
+    expect(mergeButtonRefusal({ column: "done", mergeState: "failed" })).toBeNull();
+    expect(mergeButtonRefusal({ column: "done", mergeState: "conflict" })).toBeNull();
+  });
+  test("refuses outside Done, merged, reverted, and already queued", () => {
+    expect(mergeButtonRefusal({ column: "review", mergeState: null })).toBe("the card is not in Done");
+    expect(mergeButtonRefusal({ column: "done", mergeState: "merged" })).toBe("the card is already merged");
+    expect(mergeButtonRefusal({ column: "done", mergeState: "reverted" })).toMatch(/reverted/);
+    for (const s of ["queued", "merging", "waiting"] as const) {
+      expect(mergeButtonRefusal({ column: "done", mergeState: s })).toBe("the card is already in the merge queue");
+    }
   });
 });

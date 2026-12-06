@@ -179,6 +179,35 @@ export const abortCardMerge = (git: HarnessGit, cardPath: string) =>
     yield* git.run(dir, ["merge", "--abort"], { timeoutMs: MERGE_GIT_TIMEOUT_MS });
   });
 
+export type RevertCommit =
+  /** The revert commit `R` (its only parent: the target the merge worktree was on). */
+  | { readonly kind: "reverted"; readonly sha: string }
+  /** git did not revert cleanly (a conflict, or a git error): its message; the worktree is reset. */
+  | { readonly kind: "failed"; readonly message: string };
+
+/**
+ * C3 §3: the revert of the merge `merged` made in the merge worktree at `path`, which
+ * `prepareMergeWorktree` left on the current target sha: `git revert --no-edit -m 1 <merged>`
+ * (detached HEAD, so no branch moves). A conflict or any other failure aborts the revert and
+ * resets the worktree to where it was; nothing of it stays.
+ */
+export const revertInWorktree = (git: HarnessGit, path: string, merged: string) =>
+  Effect.gen(function* () {
+    if (!FULL_SHA.test(merged)) return { kind: "failed", message: "not a commit" } as RevertCommit;
+    const before = sha(yield* git.run(path, ["rev-parse", "--verify", "HEAD^{commit}"], { readOnly: true }));
+    if (before === null) return { kind: "failed", message: "the merge worktree has no HEAD" } as RevertCommit;
+    const ran = yield* git.exec(path, [...git.identity, "revert", "--no-edit", "-m", "1", merged], {
+      timeoutMs: MERGE_GIT_TIMEOUT_MS,
+    });
+    const after = sha(yield* git.run(path, ["rev-parse", "--verify", "HEAD^{commit}"], { readOnly: true }));
+    if (ran.code === 0 && after !== null && after !== before) return { kind: "reverted", sha: after } as RevertCommit;
+    yield* git.run(path, ["revert", "--abort"]).pipe(Effect.ignore);
+    yield* git.run(path, ["reset", "--hard", "-q", before], { timeoutMs: MERGE_GIT_TIMEOUT_MS }).pipe(Effect.ignore);
+    const message =
+      ran.code === 0 ? "git made no revert commit" : gitMessage(ran.stderr || ran.stdout, `git revert exited ${ran.code}`);
+    return { kind: "failed", message } as RevertCommit;
+  });
+
 /** Whether `ancestor` is reachable from `of` (`merge-base --is-ancestor`). */
 export const isAncestor = (git: HarnessGit, ancestor: string, of: string) =>
   FULL_SHA.test(ancestor) && FULL_SHA.test(of)
