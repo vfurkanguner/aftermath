@@ -1,3 +1,4 @@
+import { MERGE_CHECK_MAX_CHARS, MERGE_CHECKS_MAX } from "@aftermath/contracts";
 import { Option } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import type { SavedApproval } from "../db/card-runs.js";
@@ -9,6 +10,7 @@ import {
   mergePreconditions,
   parseMergeAuto,
   parseMergeChecks,
+  cleanMergeChecks,
   parseMergePaused,
   queueOrder,
   queuedByOnEnterDone,
@@ -171,6 +173,14 @@ describe("settings", () => {
     ]);
     expect(parseMergeChecks(Option.some('[" pnpm i ", "pnpm install"]'))).toEqual([]);
     expect(parseMergeChecks(Option.some('["pnpm installer-check", "npm install"]'))).toEqual(["pnpm installer-check", "npm install"]);
+  });
+  test("SetMergeSettings: checks trimmed, blank ones dropped, too many or too long refused", () => {
+    expect(cleanMergeChecks([" make check ", "", "  ", "npm test"])).toEqual(["make check", "npm test"]);
+    expect(cleanMergeChecks([])).toEqual([]);
+    // Stored as JSON, they read back the same.
+    expect(parseMergeChecks(Option.some(JSON.stringify(cleanMergeChecks([" a ", "b"]))))).toEqual(["a", "b"]);
+    expect(cleanMergeChecks(Array.from({ length: MERGE_CHECKS_MAX + 1 }, (_, i) => `c${i}`))).toBeNull();
+    expect(cleanMergeChecks(["x".repeat(MERGE_CHECK_MAX_CHARS + 1)])).toBeNull();
   });
 });
 

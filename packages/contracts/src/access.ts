@@ -275,6 +275,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   MergeCard: OWNER_REMOTE,
   RevertCardMerge: OWNER_REMOTE,
   SetMergeQueuePaused: OWNER_REMOTE,
+  GetMergeSettings: OWNER_REMOTE,
+  SetMergeSettings: OWNER_REMOTE,
   GetTestSettings: project("project"),
   SetUpE2e: project("card"),
   OpenTestReport: project("card"),

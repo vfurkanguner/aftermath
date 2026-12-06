@@ -7,6 +7,8 @@ import {
   AttachmentRejected,
   type AgentId,
   BOARD_CARDS_MAX,
+  MERGE_AUTO_KEY_PREFIX,
+  MERGE_PAUSED_KEY_PREFIX,
   BOARD_EMIT_COALESCE_MS,
   type Board,
   type BoardCard,
@@ -59,7 +61,7 @@ import {
   safeProjectFolder,
   suiteUnsandboxedValue,
 } from "./e2e-config.js";
-import { queuePositions as mergeQueuePositions } from "./merge-queue.js";
+import { queuePositions as mergeQueuePositions, parseMergeAuto, parseMergePaused } from "./merge-queue.js";
 
 /** An absolute `http:` or `https:` URL with a host. */
 const isHttpUrl = (raw: string): boolean => {
@@ -504,6 +506,13 @@ export const boardServiceLayer = (
         const nowMs = Date.now();
         const autoPull = yield* engine.autoPullOf(projectId);
         const mergePositions = mergeQueuePositions(cards);
+        const readSetting = (prefix: string) =>
+          Settings.get(projectKey(prefix, projectId)).pipe(
+            withDb,
+            Effect.orElseSucceed(() => Option.none<string>()),
+          );
+        const mergePaused = parseMergePaused(yield* readSetting(MERGE_PAUSED_KEY_PREFIX));
+        const mergeAuto = parseMergeAuto(yield* readSetting(MERGE_AUTO_KEY_PREFIX));
         // C2 §5: the git line is read in the background (never git on this path); the first
         // build of a project asks for it, and its arrival signals the boards again.
         const git = engine.gitOf(projectId);
@@ -514,6 +523,8 @@ export const boardServiceLayer = (
           runningAll: engine.usedSlots(),
           autoPull,
           git: git?.git ?? null,
+          mergePaused,
+          mergeAuto,
           cards: cards.map((c) =>
             toBoardCard(
               c,

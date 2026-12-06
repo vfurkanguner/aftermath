@@ -1,4 +1,4 @@
-import { type BoardCard, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
+import { type BoardCard, type CardMerge, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
 import { LockIcon } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { baseBehindText } from "./git-line";
 import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText } from "./badge-view";
 import { passedMeta } from "./card-tests";
+import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 
 /**
  * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In
@@ -170,6 +171,32 @@ export function CardStaleBase({ projectId, behind }: { projectId: string; behind
   return (
     <div data-testid="card-stale-base" data-behind={behind} className={cn(STATE_CLASS, "mt-1 text-warn")}>
       {baseBehindText(behind, branch)}
+    </div>
+  );
+}
+
+/**
+ * C3 §4: where the card stands in the merge queue (`card-merge-badge`): "Queued for merge (2nd)",
+ * "Merging — typecheck", "Merged as 1a2b3c4", "Conflict — back to work", "Check failed: …",
+ * "Waiting: …", "Reverted", "Revert needs a card". The full reason is the tooltip.
+ */
+export function CardMergeBadge({ merge, column }: { merge: CardMerge; column: BoardCard["column"] }) {
+  const tone = mergeTone(merge);
+  const text = mergeBadgeText(merge, column);
+  return (
+    <div
+      data-testid="card-merge-badge"
+      data-state={merge.state}
+      title={merge.reason ?? text}
+      className={cn(
+        STATE_CLASS,
+        "mt-1 h-auto min-h-5 min-w-0 leading-snug",
+        tone === "danger" && "text-danger",
+        tone === "warn" && "text-warn",
+      )}
+    >
+      <RunLamp state={MERGE_LAMP[merge.state]} aria-hidden="true" />
+      <span className="min-w-0 truncate">{text}</span>
     </div>
   );
 }
