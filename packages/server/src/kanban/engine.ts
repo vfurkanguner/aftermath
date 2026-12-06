@@ -37,6 +37,7 @@ import {
   BOARD_RESUME_AFTER_RESTART_KEY,
   RESUME_AFTER_RESTART_DEFAULT,
   type BoardColumn,
+  type BoardGit,
   CardBusy,
   CardInvalid,
   CardNotFound,
@@ -570,6 +571,18 @@ export interface StartInfo {
   readonly undoMs: number;
 }
 
+/** C2 §5: the header's git line and, per card id, how far behind the checkout its base is (> 0 only). */
+export interface BoardGitState {
+  readonly git: BoardGit;
+  readonly baseBehind: ReadonlyMap<string, number>;
+}
+
+/** C2 §5: what the git sync hands the engine at boot (`setGitHooks`). */
+export interface GitHooks {
+  readonly refresh: (projectId: string) => Effect.Effect<void>;
+  readonly fetchNow: (projectId: string) => Effect.Effect<void>;
+}
+
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
   readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -764,6 +777,23 @@ export interface KanbanEngineShape {
    * sync: fetch, then fast-forward under `withGit`). Set once at boot; a failure never stops a start.
    */
   readonly setBeforeDispatchStart: (hook: (projectId: string) => Effect.Effect<void>) => void;
+  /**
+   * C2 §5: the git sync's hooks, set once at boot. `refresh` re-reads the project's git status
+   * line (and its cards' stale bases) and hands it to `setGit`; `fetchNow` is the owner's
+   * "Fetch now". Until set: no git line, and Fetch now does nothing.
+   */
+  readonly setGitHooks: (hooks: GitHooks) => void;
+  /** The project's last git status line (`setGit`), or undefined before the first read. */
+  readonly gitOf: (projectId: string) => BoardGitState | undefined;
+  /** Stores the project's git status line and signals its boards. */
+  readonly setGit: (projectId: string, state: BoardGitState) => Effect.Effect<void>;
+  /**
+   * Re-reads the project's git status line in the background (after a fetch, a sync, an undo or a
+   * card start). Refreshes of a project run one at a time; requests meanwhile coalesce into one more.
+   */
+  readonly refreshGit: (projectId: string) => Effect.Effect<void>;
+  /** The owner's "Fetch now" (the git sync's `fetchNow`), then a refresh. */
+  readonly fetchNow: (projectId: string) => Effect.Effect<void>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -1031,6 +1061,45 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const all = used !== lastBroadcastSlots;
         lastBroadcastSlots = used;
         return PubSub.publish(signals, all ? ALL_PROJECTS : projectId).pipe(Effect.asVoid);
+      });
+
+    // C2 §5: the git status line per project, filled by the git sync's `refresh` hook.
+    const gitStates = new Map<string, BoardGitState>();
+    let gitHooks: GitHooks = { refresh: () => Effect.void, fetchNow: () => Effect.void };
+    /** Per project with a refresh running: whether another was requested meanwhile. */
+    const gitRefreshing = new Map<string, boolean>();
+    const setGit = (projectId: string, state: BoardGitState) =>
+      Effect.suspend(() => {
+        gitStates.set(projectId, state);
+        return changed(projectId);
+      });
+    const refreshGit = (projectId: string): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        if (gitRefreshing.has(projectId)) {
+          gitRefreshing.set(projectId, true);
+          return Effect.void;
+        }
+        gitRefreshing.set(projectId, false);
+        // One at a time, so an older read never overwrites a newer one; a failure is dropped (the
+        // last line stays) and never stops the next.
+        const once: Effect.Effect<void> = Effect.suspend(() => gitHooks.refresh(projectId)).pipe(
+          Effect.exit,
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (gitRefreshing.get(projectId) === true) {
+                gitRefreshing.set(projectId, false);
+                return once;
+              }
+              gitRefreshing.delete(projectId);
+              return Effect.void;
+            }),
+          ),
+        );
+        return once.pipe(
+          Effect.onInterrupt(() => Effect.sync(() => gitRefreshing.delete(projectId))),
+          Effect.forkIn(scope),
+          Effect.asVoid,
+        );
       });
 
     const liveRunOf = (cardId: string) => {
@@ -1375,6 +1444,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           );
           missing.delete(card.id);
           yield* logWorktree("created");
+          // C2 §5: the new card's base (and the header) show up without waiting for a fetch.
+          yield* refreshGit(card.projectId);
           return { created: row } as const;
         }),
       );
@@ -4921,6 +4992,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setBeforeDispatchStart: (hook) => {
         beforeDispatchStart = hook;
       },
+      setGitHooks: (hooks) => {
+        gitHooks = hooks;
+      },
+      gitOf: (projectId) => gitStates.get(projectId),
+      setGit,
+      refreshGit,
+      fetchNow: (projectId) => Effect.suspend(() => gitHooks.fetchNow(projectId)).pipe(Effect.andThen(refreshGit(projectId))),
       holdFromDispatch: (cardId) => {
         heldFromDispatch.add(cardId);
       },

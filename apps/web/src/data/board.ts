@@ -4,6 +4,7 @@ import {
   type Board,
   type BoardCard,
   type BoardColumn,
+  type BoardGit,
   type BoardPresets,
   type BoardSettings,
   type WatchdogLimits,
@@ -54,6 +55,8 @@ export interface BoardMeta {
   readonly needsApproval: number;
   /** The first of them in board order (the header badge jumps to it). */
   readonly firstNeedsApproval: string | null;
+  /** C2 §5: the checkout's git status line; null until the server has read it. */
+  readonly git: BoardGit | null;
 }
 
 export type ColumnLists = Readonly<Record<BoardColumn, readonly string[]>>;
@@ -74,6 +77,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   stale: false,
   needsApproval: 0,
   firstNeedsApproval: null,
+  git: null,
 });
 const MISSING_TAG = "NotFound";
 
@@ -297,6 +301,10 @@ const checkPendingOpens = (entry: Entry): void => {
   }
 };
 
+/** Each snapshot decodes a fresh object: compare the git line by value. */
+const sameGit = (a: BoardGit | null, b: BoardGit | null): boolean =>
+  a === b || (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+
 const setMeta = (entry: Entry, next: BoardMeta): void => {
   const prev = entry.meta;
   if (
@@ -306,7 +314,8 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.autoPull === next.autoPull &&
     prev.stale === next.stale &&
     prev.needsApproval === next.needsApproval &&
-    prev.firstNeedsApproval === next.firstNeedsApproval
+    prev.firstNeedsApproval === next.firstNeedsApproval &&
+    sameGit(prev.git, next.git)
   ) {
     return;
   }
@@ -356,6 +365,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     stale: false,
     needsApproval,
     firstNeedsApproval,
+    git: board.git,
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -448,6 +458,18 @@ export const useBoard = (projectId: string, enabled: boolean): BoardMeta => {
   useEffect(() => (enabled ? retainWatch(projectId) : undefined), [projectId, enabled]);
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta ?? LOADING_META);
+};
+
+/**
+ * C2 §5: the project checkout's branch from the git line (the stale-base badge's "behind main"),
+ * or null. A string, so a card re-renders only when the branch itself changes.
+ */
+export const useBoardGitBranch = (projectId: string): string | null => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => {
+    const status = entries.get(projectId)?.meta.git?.status;
+    return status !== undefined && (status.state === "branch" || status.state === "unborn") ? status.branch : null;
+  });
 };
 
 const useKeyed = <K>(
@@ -989,4 +1011,32 @@ export const setPipelineSettings = async (patch: {
 }): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {
   const r = await call((c) => c.SetBoardSettings(patch));
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };
+};
+
+/**
+ * C2 §5 `FetchProjectNow` (owner only): fetch the upstream now and fast-forward a clean checkout.
+ * False on failure (the error is shown as a toast); what happened reaches the header with the
+ * next snapshot.
+ */
+export const fetchProjectNow = async (projectId: string): Promise<boolean> => {
+  const r = await call((c) => c.FetchProjectNow({ projectId }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  return true;
+};
+
+/**
+ * C2 §4 `UndoLastGitMove` (owner only): null when undone, else the copy for why nothing moved
+ * (the server's refusal reason, e.g. "main moved on since the sync").
+ */
+export const undoLastSync = async (projectId: string): Promise<string | null> => {
+  const r = await call((c) => c.UndoLastGitMove({ projectId }));
+  if (r.ok) return null;
+  const error: unknown = r.error;
+  if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "GitUndoRefused" && "reason" in error) {
+    return `Couldn't undo: ${String(error.reason)}.`;
+  }
+  return actionErrorCopy(r.error);
 };

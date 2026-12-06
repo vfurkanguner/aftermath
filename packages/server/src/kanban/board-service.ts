@@ -402,6 +402,8 @@ export const boardServiceLayer = (
       autoPull: boolean,
       /** C3: 1-based merge-queue positions of the project's cards (`queueOrder`). */
       mergePositions: ReadonlyMap<string, number>,
+      /** C2 §5: per card, how far behind the checkout its base is. */
+      baseBehind: ReadonlyMap<string, number> | undefined,
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
       const state = cardState(card, live, queuePosition);
@@ -444,6 +446,7 @@ export const boardServiceLayer = (
                 mergedSha: card.mergedSha,
                 position: mergePositions.get(card.id) ?? null,
               },
+        baseBehind: card.column === "done" ? null : (baseBehind?.get(card.id) ?? null),
         updatedAt: card.updatedAt,
       };
     };
@@ -501,11 +504,16 @@ export const boardServiceLayer = (
         const nowMs = Date.now();
         const autoPull = yield* engine.autoPullOf(projectId);
         const mergePositions = mergeQueuePositions(cards);
+        // C2 §5: the git line is read in the background (never git on this path); the first
+        // build of a project asks for it, and its arrival signals the boards again.
+        const git = engine.gitOf(projectId);
+        if (git === undefined) yield* engine.refreshGit(projectId);
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
           runningAll: engine.usedSlots(),
           autoPull,
+          git: git?.git ?? null,
           cards: cards.map((c) =>
             toBoardCard(
               c,
@@ -517,6 +525,7 @@ export const boardServiceLayer = (
               passed,
               autoPull,
               mergePositions,
+              git?.baseBehind,
             ),
           ),
         };
@@ -630,6 +639,7 @@ export const boardServiceLayer = (
         const reasons = yield* failureReasonsOf([card]);
         const passed = card.column === "done" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
         const autoPull = yield* engine.autoPullOf(card.projectId);
+        const baseBehind = engine.gitOf(card.projectId)?.baseBehind;
         return toBoardCard(
           card,
           Option.getOrUndefined(worktree),
@@ -640,6 +650,7 @@ export const boardServiceLayer = (
           passed,
           autoPull,
           mergeQueuePositions(cards),
+          baseBehind,
         );
       });
 

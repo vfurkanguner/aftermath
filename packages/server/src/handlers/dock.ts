@@ -112,7 +112,16 @@ export const dockHandlersLayer = DockRpcs.toLayer(
               ? Effect.fail(new GitUndoRefused({ reason: outcome.reason }))
               : Effect.logInfo("git undo restored the branch").pipe(Effect.asVoid),
           ),
+          // The header's line (and Undo's availability) follows either way.
+          Effect.ensuring(engine.refreshGit(projectId)),
           dbBoundary("UndoLastGitMove"),
+        ),
+      // C2 §5, §6 (owner only): clears the auth pause, fetches, syncs; the header follows.
+      FetchProjectNow: ({ projectId }: { projectId: string }) =>
+        workdirFor(projectId).pipe(
+          withSql,
+          Effect.andThen(engine.fetchNow(projectId)),
+          dbBoundary("FetchProjectNow"),
         ),
     };
   }),

@@ -208,4 +208,14 @@ export const DockRpcs = RpcGroup.make(
     payload: { projectId: Schema.String },
     error: Schema.Union([GitUndoRefused, NotFound, DbError]),
   }),
+  /**
+   * C2 §5, §6 (owner only): the board's "Fetch now". Clears the pause background fetches take
+   * after an auth failure or a timeout, fetches the upstream with the owner's credentials and
+   * fast-forwards a clean checkout; replies once that sync is done. The outcome (a fetch error,
+   * why nothing moved) reaches the board header with the next snapshot.
+   */
+  Rpc.make("FetchProjectNow", {
+    payload: { projectId: Schema.String },
+    error: Schema.Union([NotFound, DbError]),
+  }),
 );

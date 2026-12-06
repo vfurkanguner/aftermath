@@ -276,7 +276,10 @@ export interface GitSyncDeps {
   readonly withGit: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   /** The ref-move log, written before each move (a database failure is a defect: no move); absent: none. */
   readonly moves?: RefMoveLog;
-  /** After a fetch or a move: the project's status may have changed. */
+  /**
+   * After each sync of the project (whatever it did: a fetch, a move, a failed fetch, or nothing):
+   * its status line may have changed. Not for a sync turned away because another was running.
+   */
   readonly onChange?: (projectId: string) => Effect.Effect<void>;
   /** TEST ONLY: fetch a `file://` remote. */
   readonly testAllowFileProtocol?: boolean;
@@ -337,7 +340,6 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
       const root = yield* deps.rootOf(projectId);
       if (root === null) return { kind: "skipped", fetch: "skipped", reason: "not a git checkout" } as const;
       const fetch = yield* fetchStep(projectId, root, trigger);
-      if (fetch === "ok") yield* onChange(projectId);
       const status = yield* projectGitStatus(root).pipe(
         Effect.catch(() => Effect.succeed<ProjectGitStatus>({ state: "no-git" })),
       );
@@ -360,7 +362,6 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
       if (outcome.kind === "busy") return { kind: "busy", fetch } as const;
       if (outcome.kind === "skip") return { kind: "skipped", fetch, reason: outcome.reason } as const;
       yield* log("git sync fast-forwarded", { trigger });
-      yield* onChange(projectId);
       return { kind: "synced", fetch, oldSha: outcome.oldSha, newSha: outcome.newSha } as const;
     });
 
@@ -381,6 +382,7 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
               ),
         ),
         Effect.ensuring(Effect.sync(() => owns && inflight.delete(projectId))),
+        Effect.tap(() => onChange(projectId)),
       );
     });
 

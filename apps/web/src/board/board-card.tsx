@@ -5,7 +5,7 @@ import { countCardRender, useBoardCard, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
 import { resumable } from "./badge-view";
-import { CardBadges, CardResume } from "./card-badges";
+import { CardBadges, CardResume, CardStaleBase } from "./card-badges";
 import { MoveMenu } from "./move-menu";
 import { undoRun } from "./toast-store";
 
@@ -98,6 +98,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         todoWaiting={card.column === "todo" ? card.todoWaiting : null}
         dependencyCount={card.dependsOn.length}
       />
+      {card.baseBehind !== null ? <CardStaleBase projectId={card.projectId} behind={card.baseBehind} /> : null}
     </>
   );
 }

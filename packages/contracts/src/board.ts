@@ -8,6 +8,7 @@ import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_F
  * owner to approve a plan) has no place on a card; a thread in Plan makes Ask cards.
  */
 export const CardPermissionMode = PermissionMode.pipe(Schema.check(Schema.makeFilter((m) => m !== "plan" || "plan mode is not for cards")));
+import { ProjectGitStatus } from "./dock.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { Actor } from "./events.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
@@ -618,9 +619,29 @@ export const BoardCard = Schema.Struct({
   todoWaiting: Schema.NullOr(TodoWaiting),
   /** C3: the card's merge-queue state; null when it never entered the queue (or left Done since). */
   merge: Schema.NullOr(CardMerge),
+  /**
+   * C2 §5: with a live worktree, outside Done, the commits the project checkout's HEAD has gained
+   * since the card's `baseSha` ("Base is 12 commits behind main"); null when none (or unknown).
+   */
+  baseBehind: Schema.NullOr(PositiveInt),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
+
+/**
+ * C2 §5: the project checkout's git line on the board header. `note` is why the checkout was not
+ * fast-forwarded, in the status line's words ("3 behind — local changes", "sync is off"), null
+ * when there is nothing to say. `fetchPaused`: background fetches stopped after an auth failure or
+ * a timeout until the owner presses Fetch now. `canUndo`: the last move is a sync and the branch
+ * still points where it left it (Undo last sync).
+ */
+export const BoardGit = Schema.Struct({
+  status: ProjectGitStatus,
+  note: Schema.NullOr(Schema.String),
+  fetchPaused: Schema.Boolean,
+  canUndo: Schema.Boolean,
+});
+export type BoardGit = typeof BoardGit.Type;
 
 export const Board = Schema.Struct({
   projectId: Schema.String,
@@ -629,6 +650,8 @@ export const Board = Schema.Struct({
   runningAll: NonNegativeInt,
   /** The project's "Auto-pull from Todo": every window follows it from the snapshot. */
   autoPull: Schema.Boolean,
+  /** C2 §5: the checkout's git status line; null until the server has read it once. */
+  git: Schema.NullOr(BoardGit),
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),
 });

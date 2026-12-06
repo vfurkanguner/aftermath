@@ -42,6 +42,7 @@ import { BoardSettings, OrphanWorktrees } from "./board-settings";
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
+import { GitStatusLine } from "./git-status-line";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
 const DRAG_CLICK_GUARD_MS = 250;
@@ -384,6 +385,7 @@ function BoardHeader({
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
         </div>
       </div>
+      <GitStatusLine projectId={projectId} git={meta.git} />
       <p data-testid="board-hint" className="mt-1 text-[12px] text-text-muted">
         {HINT}
       </p>
