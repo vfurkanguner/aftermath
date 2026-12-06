@@ -51,7 +51,13 @@ const makeRepo = () => {
 test("self-update-settings", async () => {
   test.setTimeout(120_000);
   mkdirSync(SHOTS, { recursive: true });
-  app = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR });
+  app = await launchApp({
+    AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR,
+    // Whatever the runner's env holds: no launch facts, so no self-update.
+    AFTERMATH_BUILD_SHA: "",
+    AFTERMATH_APP_BUNDLE: "",
+    AFTERMATH_APP_PID: "",
+  });
   const { page } = app;
   await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
 
@@ -125,8 +131,8 @@ test("self-update-status", async () => {
   await expect(status).toHaveText("Up to date", { timeout: UI_MS });
   await page.screenshot({ path: join(SHOTS, "up-to-date.png") });
 
-  // A folder that is no repo: said so.
-  const notRepo = tempDir("not-a-repo");
+  // A path git cannot read (missing: a temp folder may itself sit inside a repo, the card's worktree).
+  const notRepo = join(tempDir("not-a-repo"), "missing");
   await section.getByTestId("self-update-repo-path").fill(notRepo);
   await section.getByTestId("self-update-save").click();
   await expect(status).toHaveText(`Cannot read HEAD of ${notRepo}`, { timeout: UI_MS });

@@ -77,6 +77,9 @@ export interface SelfUpdateLaunch {
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
+/** The env names `selfUpdateLaunchOf` reads; boot removes them once read. */
+export const SELF_UPDATE_ENV = ["AFTERMATH_BUILD_SHA", "AFTERMATH_APP_BUNDLE", "AFTERMATH_APP_PID"] as const;
+
 /** `ServerConfig.selfUpdate` from the desktop's env; all three or nothing. */
 export const selfUpdateLaunchOf = (env: NodeJS.ProcessEnv): SelfUpdateLaunch | undefined => {
   const buildSha = env.AFTERMATH_BUILD_SHA ?? "";
