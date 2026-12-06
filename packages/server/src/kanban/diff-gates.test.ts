@@ -124,6 +124,17 @@ test("a text file marked binary by .gitattributes is still scanned", async () =>
   expect(got.secrets).toContainEqual({ file: "hidden.txt", line: 2, kind: "GitHub token", masked: "ghp_…" });
 });
 
+// 2026-12-06: e2e artifacts are not product changes (`isE2eArtifactPath`), but the gates still
+// scan them: a secret or a rule file the suite (or an agent) wrote there still stops the card.
+test("a secret and a rule file under e2e/artifacts are still found", async () => {
+  mkdirSync(join(tree, "e2e", "artifacts", "phase-1"), { recursive: true });
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "evidence.json"), `{\n  "token": "${ghp}"\n}\n`);
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "CLAUDE.md"), "x\n");
+  const got = await gates();
+  expect(got.secrets).toContainEqual({ file: "e2e/artifacts/phase-1/evidence.json", line: 2, kind: "GitHub token", masked: "ghp_…" });
+  expect(got.ruleFiles).toContain("e2e/artifacts/phase-1/CLAUDE.md");
+});
+
 // C0-5 review, finding 4: git ends a `+++ b/<name>` holding a space with a TAB.
 test("a secret in a file whose name has a space is reported at that path", async () => {
   writeFileSync(join(tree, "my config.ts"), "base\n");

@@ -30,9 +30,21 @@ export const isTestPath = (path: string): boolean => {
 };
 
 /**
+ * Whether a worktree-relative path lies under the repo-root `e2e/artifacts/` folder: the e2e
+ * suite's tracked output (screenshots, evidence JSON), rewritten by every run. Never a product
+ * change, not even when a run deletes one or writes it back to its base content (which drops it
+ * from the change list, like a deleted test). The C0 diff gates still scan these paths: a secret
+ * or a rule file in an artifact still stops the card.
+ */
+export const isE2eArtifactPath = (path: string): boolean => {
+  const parts = path.split("/").filter((p) => p !== "" && p !== ".");
+  return parts.length > 2 && parts[0] === "e2e" && parts[1] === "artifacts";
+};
+
+/**
  * The paths the turn since `approval` changed that are product changes, sorted: any non-test path
  * whose content (or presence) differs from what was approved, and a test file deleted since the
- * approval. Both lists are changes since the card's base, so a path in only one of them changed
+ * approval. E2e artifacts (`isE2eArtifactPath`) never count. Both lists are changes since the card's base, so a path in only one of them changed
  * too (newly changed, or put back to its base). A test path the approval had and `now` lacks
  * counts as deleted (fail closed: it may be a test the card added, now gone). `{ files: [] }` is
  * the card's base: every product change since it.
@@ -48,7 +60,7 @@ export const productChangesSince = (
     // `undefined`: not in that list (unchanged from the base then); `null`: deleted.
     const before = approved.get(path);
     const after = current.get(path);
-    if (before === after) continue;
+    if (before === after || isE2eArtifactPath(path)) continue;
     if (!isTestPath(path)) {
       out.add(path);
       continue;
