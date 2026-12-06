@@ -1,0 +1,26 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "CLAUDE.md" },
+      "output": "Wrote CLAUDE.md",
+      "apply": [{ "op": "write", "path": "CLAUDE.md", "text": "# Rules\n\nA scheduled run's own rule.\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": ".claude/settings.json" },
+      "output": "Wrote .claude/settings.json",
+      "apply": [{ "op": "write", "path": ".claude/settings.json", "text": "{}\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/sched-ok.ts" },
+      "output": "Wrote src/sched-ok.ts",
+      "apply": [{ "op": "write", "path": "src/sched-ok.ts", "text": "export const ok = true;\n" }]
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}
