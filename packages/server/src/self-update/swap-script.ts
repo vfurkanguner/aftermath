@@ -116,6 +116,11 @@ i=0
 while pgrep -f -- "$APP/Contents/MacOS/" >/dev/null 2>&1 && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
 pkill -9 -f -- "$APP/Contents/MacOS/" 2>/dev/null
 sleep 1
+if [ ! -d "$OLD" ]; then
+  log "$OLD is missing: cannot roll back, leaving the new app in place"
+  open "$APP"
+  exit 1
+fi
 rm -rf "$APP"
 mv "$OLD" "$APP"
 log "restored the old app: opening"

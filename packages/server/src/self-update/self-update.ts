@@ -30,6 +30,8 @@ const IDLE_SAMPLE_MS = 15_000;
 /** The swap script quits the app well within this; a server still alive after it releases the hold. */
 const SWAP_GIVE_UP_MS = 5 * 60_000;
 const TAIL_LINES = 60;
+/** A build step still running after this is killed (its process group) and fails the build. */
+const STEP_TIMEOUT_MS = 30 * 60_000;
 const APP_ID = "local.aftermath.desktop";
 export const WORKTREE_REL = ".aftermath/self-update";
 const BUILT_APP_REL = "apps/desktop/release/mac-arm64/Aftermath.app";
@@ -63,34 +65,73 @@ interface RunResult {
   readonly output: string;
 }
 
-const run = (cmd: string, args: ReadonlyArray<string>, cwd: string, path: string, logFile?: string): Promise<RunResult> =>
+/** Never throws (a full disk or a removed state dir must not take the server down). */
+const tryAppend = (file: string, text: string) => {
+  try {
+    appendFileSync(file, text);
+  } catch {
+    // The log is best effort.
+  }
+};
+
+const run = (
+  cmd: string,
+  args: ReadonlyArray<string>,
+  cwd: string,
+  path: string,
+  logFile?: string,
+  timeoutMs = STEP_TIMEOUT_MS,
+): Promise<RunResult> =>
   new Promise((resolve) => {
     let output = "";
+    let settled = false;
+    const done = (r: RunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
     const child = spawn(cmd, args, {
       cwd,
       env: { ...process.env, PATH: path, CI: "1", FORCE_COLOR: "0" },
       stdio: ["ignore", "pipe", "pipe"],
+      // Its own process group, so a timeout kills the whole tree (pnpm, vp, electron-builder).
+      detached: true,
     });
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+      done({ code: -1, output: `${output}\n${cmd}: killed after ${timeoutMs / 60_000} min` });
+    }, timeoutMs);
+    timer.unref();
     const onData = (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       output += text;
       // Only the tail is ever needed in memory; the whole goes to the log file.
       if (output.length > 200_000) output = output.slice(-100_000);
-      if (logFile !== undefined) appendFileSync(logFile, text);
+      if (logFile !== undefined) tryAppend(logFile, text);
     };
     child.stdout.on("data", onData);
     child.stderr.on("data", onData);
-    child.on("error", (e) => resolve({ code: -1, output: `${output}\n${cmd}: ${e.message}` }));
-    child.on("close", (code) => resolve({ code, output }));
+    child.on("error", (e) => done({ code: -1, output: `${output}\n${cmd}: ${e.message}` }));
+    child.on("close", (code) => done({ code, output }));
   });
 
 export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
   const stateDir = join(deps.dataDir, "self-update");
   const marker = join(stateDir, "healthy");
   const badFile = join(stateDir, "bad-shas");
-  mkdirSync(stateDir, { recursive: true });
-  // This app booted: tell a swap script waiting on us that we are healthy.
-  writeFileSync(marker, deps.launch.buildSha);
+  // This app booted: tell a swap script waiting on us that we are healthy. A failure only
+  // costs a rollback (logged), never the boot.
+  try {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(marker, deps.launch.buildSha);
+  } catch (e) {
+    deps.log(`self-update: healthy marker not written: ${String(e)}`);
+  }
 
   let idleSince: number | null = null;
   let busy = false;
@@ -100,20 +141,22 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
   let built: { sha: string; bundle: string } | null = null;
   let idleTimer: NodeJS.Timeout | undefined;
   let giveUpTimer: NodeJS.Timeout | undefined;
+  /** A swap script was started: no further check until it restarts us or the give-up fires. */
+  let swapping = false;
 
   const boardBusy = () => deps.liveRuns() > 0 || deps.mergeInFlight();
   const sample = () => {
     idleSince = nextIdleSince(idleSince, boardBusy(), Date.now());
   };
   const badShas = () => (existsSync(badFile) ? parseBadShas(readFileSync(badFile, "utf8")) : new Set<string>());
-  const markBad = (sha: string) => appendFileSync(badFile, `${sha}\n`);
+  const markBad = (sha: string) => tryAppend(badFile, `${sha}\n`);
 
   const build = async (repo: string, sha: string): Promise<string | null> => {
     const path = deps.childPath();
     const sha7 = sha.slice(0, 7);
     const wt = join(repo, WORKTREE_REL);
     const logFile = join(stateDir, `build-${sha7}.log`);
-    writeFileSync(logFile, `self-update build of ${sha} in ${wt}\n`);
+    tryAppend(logFile, `self-update build of ${sha} in ${wt}\n`);
     await deps.status(`Building ${sha7}…`);
     deps.log(`self-update: building ${sha7}`);
     const fail = async (what: string, out: string) => {
@@ -125,7 +168,7 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
       return null;
     };
     const step = async (cmd: string, args: ReadonlyArray<string>, cwd: string) => {
-      appendFileSync(logFile, `\n$ ${cmd} ${args.join(" ")}\n`);
+      tryAppend(logFile, `\n$ ${cmd} ${args.join(" ")}\n`);
       const r = await run(cmd, args, cwd, path, logFile);
       return r.code === 0 ? null : `${cmd} ${args.join(" ")} exited ${r.code}` + `\n${r.output}`;
     };
@@ -164,6 +207,7 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
   };
 
   const swap = async (sha: string, bundle: string) => {
+    if (swapping || badShas().has(sha)) return;
     await deps.holdDispatch(true);
     // A start may have slipped in between the decision and the hold.
     if (boardBusy()) {
@@ -171,9 +215,9 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
       return;
     }
     const logFile = join(homedir(), "Library/Logs/aftermath-swap.log");
-    mkdirSync(join(homedir(), "Library/Logs"), { recursive: true });
     const script = join(stateDir, "swap.sh");
     try {
+      mkdirSync(join(homedir(), "Library/Logs"), { recursive: true });
       writeFileSync(
         script,
         swapScript({
@@ -196,27 +240,35 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
       await deps.holdDispatch(false);
       return;
     }
+    swapping = true;
     deps.log(`self-update: swapping to ${sha.slice(0, 7)}; the app restarts now`);
     await deps.status(`Restarting into ${sha.slice(0, 7)}…`);
     // Still here long after: the swap never quit us. Release the board; never try this sha again.
+    clearTimeout(giveUpTimer);
     giveUpTimer = setTimeout(() => {
-      deps.log(`self-update: the swap to ${sha.slice(0, 7)} did not restart the app; sha marked bad`);
-      markBad(sha);
-      built = null;
       void deps.holdDispatch(false);
+      swapping = false;
+      built = null;
+      markBad(sha);
+      deps.log(`self-update: the swap to ${sha.slice(0, 7)} did not restart the app; sha marked bad`);
       void deps.status(`Restart into ${sha.slice(0, 7)} did not happen (not retried)`);
     }, SWAP_GIVE_UP_MS);
     giveUpTimer.unref();
   };
 
+  const readHead = async (repo: string): Promise<string | null> => {
+    const head = await run("git", ["-C", repo, "rev-parse", "HEAD"], repo, deps.childPath(), undefined, 60_000);
+    return head.code === 0 ? head.output.trim() : null;
+  };
+
   const check = async (): Promise<void> => {
+    if (swapping) return;
     const repo = deps.repoPath();
     if (repo === null) {
       await deps.status("Off");
       return;
     }
-    const head = await run("git", ["-C", repo, "rev-parse", "HEAD"], repo, deps.childPath());
-    const headSha = head.code === 0 ? head.output.trim() : null;
+    let headSha = await readHead(repo);
     if (headSha === null) {
       await deps.status(`Cannot read HEAD of ${repo}`);
       return;
@@ -261,7 +313,14 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
       built = { sha, bundle };
     }
     if (stopped) return;
-    // The build took minutes: the board must still be idle (2 minutes) before the restart.
+    // The build took minutes: HEAD may have moved (then the next check builds the new one), and
+    // the board must still be idle (2 minutes) before the restart.
+    const after = await readHead(repo);
+    if (after !== sha) {
+      again = true;
+      return;
+    }
+    headSha = after;
     sample();
     d = decide();
     if (d.kind === "update" && d.sha === sha) {
