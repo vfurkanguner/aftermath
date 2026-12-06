@@ -834,6 +834,29 @@ export const repoFacts = (root: string): Effect.Effect<RepoFacts, WorktreeError>
     return { commonDir, headSha, headRef, dirty };
   });
 
+export type ProjectReadContext = {
+  readonly realRoot: string;
+  readonly commonDir: string;
+  /** The owner's attributes, every filter driver emptied: reads like `status` run no program. */
+  readonly ownerEnv: NodeJS.ProcessEnv;
+};
+
+/**
+ * C2 (`git/status.ts`, `git/remote.ts`): what a read of the project checkout needs, checked the
+ * way `repoFacts` checks it (`layoutOf`: no git at all in an unsafe repo; `not-git` when git does
+ * not see a work tree there). Runs no command beyond those checks.
+ */
+export const projectReadContext = (root: string): Effect.Effect<ProjectReadContext, WorktreeError> =>
+  Effect.gen(function* () {
+    const paths = makeResolver();
+    const { realRoot } = yield* layoutOf(paths, root);
+    yield* runGit(realRoot, ["rev-parse", "--show-toplevel"], baseEnv(), { readOnly: true, notEngine: true }).pipe(
+      Effect.catch((e) => (e.failure === "timeout" ? toWorktreeError(e) : fail("not-git"))),
+    );
+    const { ownerEnv, commonDir } = yield* safeEnv([realRoot]);
+    return { realRoot, commonDir, ownerEnv };
+  });
+
 /**
  * One `/.aftermath/` line in `<commonDir>/info/exclude`, appended once (idempotent). The only
  * write into `.git` this module makes outside `git worktree`. Never `.gitignore`.
