@@ -508,7 +508,17 @@ const pushRemote = (repo: ScmRepo, branch: string) =>
     let remote = yield* readValue(repo, ["config", "--get", `branch.${branch}.remote`]);
     let mergeRef = yield* readValue(repo, ["config", "--get", `branch.${branch}.merge`]);
     const publish = remote === "";
-    if (publish) {
+    // As plain `git push`: `branch.<b>.pushRemote`, then `remote.pushDefault`, win over the fetch
+    // remote (a fork set-up fetches from `upstream` and pushes to `origin`). The push then goes to
+    // the branch of the same name there, whatever the fetch upstream's branch is called.
+    const pushTo =
+      (yield* readValue(repo, ["config", "--get", `branch.${branch}.pushRemote`])) ||
+      (yield* readValue(repo, ["config", "--get", "remote.pushDefault"]));
+    if (pushTo !== "") {
+      if (!REMOTE_NAME.test(pushTo)) return yield* Effect.fail(refused("refused-url", "The push remote is not a named remote"));
+      remote = pushTo;
+      mergeRef = `refs/heads/${branch}`;
+    } else if (publish) {
       const all = (yield* readValue(repo, ["remote"])).split("\n").filter((r) => r !== "");
       remote = all.length === 1 ? (all[0] ?? "") : all.includes("origin") ? "origin" : "";
       if (remote === "") return yield* Effect.fail(refused("no-remote", "This repository has no remote to push to"));

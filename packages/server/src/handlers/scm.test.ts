@@ -192,6 +192,26 @@ test("a commit in a Test card's worktree sends the card back to Review", async (
   );
 });
 
+test("a refused discard on a card changes nothing and never sends the card back to review", async () => {
+  await run("test", (f, h, e) =>
+    Effect.gen(function* () {
+      writeFileSync(join(f.worktree, "card.txt"), "c\n");
+      yield* h.ScmStage({ projectId: f.projectId, target: CARD, paths: ["card.txt"] });
+      // Only staged changes, and a path the status no longer lists: both refused before any change.
+      for (const path of ["card.txt", "gone.txt"]) {
+        const exit = yield* Effect.exit(h.ScmDiscard({ projectId: f.projectId, target: CARD, paths: [path] }));
+        expect(Exit.isFailure(exit)).toBe(true);
+      }
+      expect(e.calls.filter((c) => c.startsWith("move:") || c.startsWith("resume:"))).toEqual([]);
+      expect(yield* h.ScmUndoList({ projectId: f.projectId, target: CARD })).toEqual([]);
+      // A real discard does.
+      writeFileSync(join(f.worktree, "a.txt"), "changed\n");
+      yield* h.ScmDiscard({ projectId: f.projectId, target: CARD, paths: ["a.txt"] });
+      expect(e.calls).toContain("move:card-1:review");
+    }),
+  );
+});
+
 test("project checkout: discard and its undo; the board line is refreshed; push is project-only", async () => {
   await run("review", (f, h, e) =>
     Effect.gen(function* () {

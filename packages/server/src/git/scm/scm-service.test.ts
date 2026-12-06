@@ -274,6 +274,30 @@ test("push refuses a branch whose upstream has another name (it would land on th
   expect(out(bare, "rev-parse", "main")).toBe(remoteMain);
 });
 
+test("push honours remote.pushDefault and branch.<b>.pushRemote (a fork set-up)", async () => {
+  const { path, repo } = project();
+  const fork = join(dir, `fork${n}.git`);
+  git(dir, "clone", "-q", "--bare", bare, fork);
+  git(path, "remote", "add", "fork", fork);
+  git(path, "config", "remote.pushDefault", "fork");
+  const upstreamMain = out(bare, "rev-parse", "main");
+  writeFileSync(join(path, "fk.txt"), "f\n");
+  await run(Scm.stage(repo, ["fk.txt"]));
+  const rec = await run(Scm.commit(repo, "to the fork", 1));
+  expect((await run(Scm.push(repo, await run(Scm.pushTarget(repo))))).message).toBe("Pushed main to fork");
+  expect(out(fork, "rev-parse", "main")).toBe(rec.sha);
+  expect(out(bare, "rev-parse", "main")).toBe(upstreamMain);
+  // A feature tracking origin/main, with a push remote: pushed to its own name on that remote.
+  git(path, "switch", "-q", "-c", `tri${n}`, "--track", "origin/main");
+  git(path, "config", `branch.tri${n}.pushRemote`, "fork");
+  writeFileSync(join(path, "tri.txt"), "t\n");
+  await run(Scm.stage(repo, ["tri.txt"]));
+  const tri = await run(Scm.commit(repo, "tri", 1));
+  await run(Scm.push(repo, await run(Scm.pushTarget(repo))));
+  expect(out(fork, "rev-parse", `tri${n}`)).toBe(tri.sha);
+  expect(out(bare, "rev-parse", "main")).toBe(upstreamMain);
+});
+
 test("a discard that fails part-way still records what it changed", async () => {
   const { path, repo } = project();
   writeFileSync(join(path, "a.txt"), "edited\n");

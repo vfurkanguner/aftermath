@@ -265,16 +265,22 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         ScmDiscard: ({ projectId, target, paths }) =>
           writableFor(projectId, target).pipe(
             Effect.flatMap((r) =>
-              locked(
-                r,
-                Effect.gen(function* () {
-                  const status = yield* Scm.readStatus(r.repo);
-                  // Recorded by the discard itself, also when a step fails part-way.
-                  yield* Scm.discard(r.repo, paths, status.entries, (files) =>
-                    undoLog(projectId, target).add("discard", Scm.discardLabel(files), JSON.stringify({ files })).pipe(Effect.asVoid),
-                  );
-                }),
-              ).pipe(Effect.ensuring(after(r, true))),
+              Effect.suspend(() => {
+                // Whether any file really changed (the discard records them, also when it fails
+                // part-way): only then is a card's content changed and its review re-run. A refusal
+                // before any change (stale panel, staged-only, bad path, agent running) is a no-op.
+                let changed = false;
+                return locked(
+                  r,
+                  Effect.gen(function* () {
+                    const status = yield* Scm.readStatus(r.repo);
+                    yield* Scm.discard(r.repo, paths, status.entries, (files) => {
+                      changed = true;
+                      return undoLog(projectId, target).add("discard", Scm.discardLabel(files), JSON.stringify({ files })).pipe(Effect.asVoid);
+                    });
+                  }),
+                ).pipe(Effect.ensuring(Effect.suspend(() => after(r, changed))));
+              }),
             ),
             dbBoundary("ScmDiscard"),
           ),
