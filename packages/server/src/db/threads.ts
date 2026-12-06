@@ -33,7 +33,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
   tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns,
   wt.branch AS worktreeBranch, wt.card_id AS worktreeCardId, wt.origin AS worktreeOrigin,
-  wt.base_dirty AS worktreeBaseDirty`;
+  wt.base_dirty AS worktreeBaseDirty,
+  threads.scheduled_task_id AS scheduledTaskId, st.title AS scheduledTaskTitle, threads.unattended AS unattendedFlag`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
  * and the dirty-base flag only, never a path. With the card whose main thread it is
@@ -41,7 +42,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
  */
 const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
   LEFT JOIN worktrees wt ON wt.thread_id = threads.id
-  LEFT JOIN cards card ON card.thread_id = threads.id`;
+  LEFT JOIN cards card ON card.thread_id = threads.id
+  LEFT JOIN scheduled_tasks st ON st.id = threads.scheduled_task_id`;
 
 const {
   usage: _usage,
@@ -50,6 +52,8 @@ const {
   hidden: _hidden,
   card: _card,
   origin: _origin,
+  scheduledTask: _scheduledTask,
+  unattended: _unattended,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -76,6 +80,11 @@ const StoredRow = Schema.Struct({
   cardAttention: Schema.NullOr(Schema.String),
   /** 0037: `aftermath`, or `terminal` for an imported Claude Code session. */
   origin: Schema.String,
+  /** 0039: the scheduled task whose run opened the chat (its title: NULL once the task is deleted). */
+  scheduledTaskId: Schema.NullOr(Schema.String),
+  scheduledTaskTitle: Schema.NullOr(Schema.String),
+  /** 0039: 1 while a scheduled chat runs unattended (until the owner writes in it). */
+  unattendedFlag: Schema.Int,
 });
 
 const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
@@ -98,10 +107,18 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     cardColumn,
     cardAttention,
     origin,
+    scheduledTaskId,
+    scheduledTaskTitle,
+    unattendedFlag,
     ...fields
   } = stored;
   const shown: ThreadRow = { ...fields, hidden: hiddenAt !== null };
-  const tree: ThreadRow = origin === "terminal" ? { ...shown, origin: "terminal" } : shown;
+  const imported: ThreadRow = origin === "terminal" ? { ...shown, origin: "terminal" } : shown;
+  const scheduled: ThreadRow =
+    scheduledTaskId === null || scheduledTaskTitle === null
+      ? imported
+      : { ...imported, scheduledTask: { id: scheduledTaskId, title: scheduledTaskTitle } };
+  const tree: ThreadRow = unattendedFlag === 0 ? scheduled : { ...scheduled, unattended: true };
   const withCard: ThreadRow =
     cardId === null
       ? tree
@@ -181,6 +198,11 @@ export const insert = (t: {
   readonly hidden?: boolean | undefined;
   /** The thread's sandbox from its first turn; default "on" (card and review chats). */
   readonly sandbox?: SandboxMode | undefined;
+  /**
+   * Scheduled tasks: a run's chat (its task, unattended from its insert, and the task's turn cap
+   * while unattended). Absent: none of it.
+   */
+  readonly scheduled?: { readonly taskId: string; readonly maxTurns: number | null } | undefined;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -188,10 +210,11 @@ export const insert = (t: {
     const parent = t.parentThreadId ?? null;
     const hiddenAt = t.hidden === true ? Date.now() : null;
     const sandbox: SandboxMode = t.sandbox ?? "on";
+    const sched = t.scheduled;
     const write = sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
-        parent_thread_id, hidden_at, sandbox)
+        parent_thread_id, hidden_at, sandbox, scheduled_task_id, unattended, max_turns)
       VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
-        ${parent}, ${hiddenAt}, ${sandbox})`;
+        ${parent}, ${hiddenAt}, ${sandbox}, ${sched?.taskId ?? null}, ${sched === undefined ? 0 : 1}, ${sched?.maxTurns ?? null})`;
     const worktreeId = t.bindWorktreeId;
     if (worktreeId === undefined) {
       yield* write;
@@ -386,6 +409,30 @@ export const setAccount = (id: string, accountId: string) =>
   update((sql) => sql`UPDATE threads SET account_id = ${accountId} WHERE id = ${id}`);
 
 /** Whether the thread is any card's chat (its implement thread, or a review run's). */
+/**
+ * Scheduled tasks: whether the thread runs unattended (a scheduled run's chat the owner has not
+ * written in), and its turn cap then. A missing thread is attended.
+ */
+export const unattendedOf = (id: string) =>
+  query(`SELECT unattended, max_turns AS maxTurns FROM threads WHERE id = ?`, [id]).pipe(
+    Effect.map((rows) => {
+      const row = rows[0] as { readonly unattended?: unknown; readonly maxTurns?: unknown } | undefined;
+      const unattended = row?.unattended === 1;
+      const maxTurns = unattended && typeof row?.maxTurns === "number" && row.maxTurns > 0 ? row.maxTurns : null;
+      return { unattended, maxTurns };
+    }),
+    Effect.orDie,
+  );
+
+/** Scheduled tasks: the owner wrote in the chat; it is an ordinary owner chat from now on. True when it changed. */
+export const clearUnattended = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string }>`UPDATE threads SET unattended = 0, max_turns = NULL
+      WHERE id = ${id} AND unattended = 1 RETURNING id`;
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
+
 export const isCardThread = (id: string) =>
   query(
     `SELECT 1 AS hit FROM cards WHERE thread_id = ? UNION SELECT 1 FROM card_runs WHERE thread_id = ? LIMIT 1`,

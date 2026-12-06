@@ -373,6 +373,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmPush: OWNER_REMOTE,
   ScmPull: OWNER_REMOTE,
   ScmFetch: OWNER_REMOTE,
+  // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
+  ListScheduledTasks: OWNER_REMOTE,
+  WatchScheduledTasks: OWNER_REMOTE,
+  SaveScheduledTask: OWNER_REMOTE,
+  DeleteScheduledTask: OWNER_REMOTE,
+  SetScheduledTaskEnabled: OWNER_REMOTE,
+  RunScheduledTaskNow: OWNER_REMOTE,
+  ListScheduledTaskRuns: OWNER_REMOTE,
 };
 
 /**

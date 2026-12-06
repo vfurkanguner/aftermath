@@ -1,0 +1,543 @@
+import {
+  type AgentId,
+  describeCron,
+  isTimeZone,
+  NotFound,
+  parseCron,
+  parseSchedule,
+  SCHEDULE_CONTINUE_TEXT,
+  SCHEDULE_DAILY_CAP_DEFAULT,
+  SCHEDULE_DAILY_CAP_MAX,
+  SCHEDULE_MAX_TURNS_MAX,
+  SCHEDULE_PROMPT_MAX,
+  SCHEDULE_RATE_LIMIT_RESUMES,
+  SCHEDULE_TITLE_MAX,
+  type ScheduledRun,
+  ScheduledRunRefused,
+  type ScheduledTask,
+  type ScheduledTaskInput,
+  ScheduleInvalid,
+  type TurnFailureReason,
+} from "@aftermath/contracts";
+import { Cause, Context, Effect, PubSub, Schedule, Semaphore, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import * as Cards from "../db/cards.js";
+import * as Projects from "../db/projects.js";
+import type { FailureClass } from "../kanban/failure-class.js";
+import { firstSlotAfter, upcomingSlots } from "./due.js";
+import * as Store from "./store.js";
+import { dateIn, renderPrompt, timeIn } from "./template.js";
+
+/*
+ * Scheduled tasks §3 (spec 2026-12-06-scheduled-tasks-design.md): the tick, the runner and the
+ * owner's operations. The schedule lives in the DB (`store.ts`); this keeps only what a running
+ * chat turn needs in memory (its thread → run), rebuilt as failed after a restart.
+ */
+
+/** How often due tasks are looked for (also on boot, on wake and after a save). */
+export const SCHEDULER_TICK_MS = 30_000;
+
+/** What a run's turn end looks like to the scheduler (`ChatService.activity`'s `turn-ended`). */
+export interface TurnEnded {
+  readonly type: "turn-ended";
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly outcome: "completed" | "failed" | "interrupted";
+  readonly message?: string;
+  readonly reason?: TurnFailureReason;
+}
+
+/** The narrow seams the scheduler uses (tests replace them). */
+export interface SchedulerDeps {
+  readonly db: Context.Context<SqlClient.SqlClient>;
+  /** The scheduler's clock (E2E: plus `AFTERMATH_TEST_SCHEDULER_CLOCK_FILE`'s offset). */
+  readonly now: () => number;
+  readonly tickMs: number;
+  readonly chat: {
+    readonly modelsOf: (agent: AgentId) => ReadonlyArray<string> | undefined;
+    readonly createThread: (p: {
+      readonly projectId: string;
+      readonly agent: AgentId;
+      readonly model: string;
+      readonly permissionMode: ScheduledTask["permissionMode"];
+      readonly title: string;
+      readonly accountId: string;
+      readonly scheduled: { readonly taskId: string; readonly maxTurns: number | null };
+    }) => Effect.Effect<{ readonly id: string }, unknown>;
+    readonly send: (threadId: string, text: string) => Effect.Effect<{ readonly turnId: string }, unknown>;
+    /** Every turn's end (the engine's `activity`, filtered). */
+    readonly turnEnds: Stream.Stream<TurnEnded>;
+  };
+  readonly board: {
+    readonly createCard: (p: {
+      readonly projectId: string;
+      readonly column: "todo" | "backlog";
+      readonly title: string;
+      readonly description: string;
+      readonly agent: AgentId;
+      readonly model: string;
+      readonly permissionMode: ScheduledTask["permissionMode"];
+      readonly accountId: string | undefined;
+      readonly createdByTask: { readonly label: string; readonly runId: string };
+    }) => Effect.Effect<{ readonly id: string }, unknown>;
+  };
+  readonly engine: {
+    readonly acquireSlot: (key: string) => Effect.Effect<boolean>;
+    readonly releaseSlot: (key: string) => Effect.Effect<void>;
+    readonly dispatchHeld: () => boolean;
+    readonly accountBlockOf: (accountId: string) => { readonly kind: "login" } | { readonly kind: "rate-limit"; readonly untilMs: number } | null;
+    readonly classifyFailure: (accountId: string, text: string | null, reason: TurnFailureReason | null) => Effect.Effect<FailureClass>;
+    /** Board change signals (a slot freed, say): the runner looks again. */
+    readonly changes: Stream.Stream<unknown>;
+  };
+  /** The account a task runs on (`undefined`: the agent's default); fails when it cannot. */
+  readonly resolveAccount: (agent: AgentId, accountId: string | undefined) => Effect.Effect<string, unknown>;
+  readonly log: (line: string) => Effect.Effect<void>;
+}
+
+export interface SchedulerShape {
+  readonly list: (projectId: string) => Effect.Effect<ReadonlyArray<ScheduledTask>, NotFound>;
+  readonly watch: (projectId: string) => Stream.Stream<ReadonlyArray<ScheduledTask>, NotFound>;
+  readonly save: (input: ScheduledTaskInput) => Effect.Effect<ScheduledTask, NotFound | ScheduleInvalid>;
+  readonly remove: (taskId: string) => Effect.Effect<void, NotFound>;
+  readonly setEnabled: (taskId: string, enabled: boolean) => Effect.Effect<ScheduledTask, NotFound>;
+  readonly runNow: (taskId: string) => Effect.Effect<ScheduledRun, NotFound | ScheduledRunRefused>;
+  readonly runs: (taskId: string, limit: number) => Effect.Effect<ReadonlyArray<ScheduledRun>, NotFound>;
+  /** Claims what is due and starts what can start. Never fails. */
+  readonly tick: Effect.Effect<void>;
+  /** The Mac woke: a tick now (missed slots coalesce into one catch-up). */
+  readonly onPower: (event: "suspend" | "resume") => Effect.Effect<void>;
+  /** Recovery, then the tick loop, the turn-end watcher and the board-signal watcher (in `scope`). */
+  readonly start: Effect.Effect<void, never, import("effect").Scope.Scope>;
+}
+
+export class Scheduler extends Context.Service<Scheduler, SchedulerShape>()("aftermath/Scheduler") {}
+
+const RESTART_COPY = "Aftermath restarted during the run.";
+const STOPPED_COPY = "The run was stopped before it finished.";
+const OVERLAP_COPY = "The previous run of this task is still going.";
+const RUNS_DEFAULT = 50;
+
+const toRun = (r: Store.RunRow): ScheduledRun => ({
+  id: r.id,
+  taskId: r.taskId,
+  scheduledFor: r.scheduledFor,
+  trigger: r.trigger,
+  status: r.status,
+  waitingFor: r.waitingFor,
+  threadId: r.threadId,
+  cardId: r.cardId,
+  tokens: r.tokens,
+  error: r.error,
+  startedAt: r.startedAt,
+  endedAt: r.endedAt,
+});
+
+/** The schedule in words, for the list. */
+export const taskWords = (t: Pick<Store.TaskRow, "trigger" | "cron" | "runAt" | "timezone">): string => {
+  if (t.trigger === "manual") return "Only by hand";
+  if (t.trigger === "once") return t.runAt === null ? "Once" : `Once on ${dateIn(t.runAt, t.timezone)} at ${timeIn(t.runAt, t.timezone)}`;
+  if (t.cron === null) return "Repeats";
+  const parsed = parseCron(t.cron);
+  return parsed.ok ? describeCron(parsed.spec) : `Cron: ${t.cron}`;
+};
+
+const errorText = (e: unknown): string => {
+  if (typeof e === "object" && e !== null) {
+    const tag = (e as { _tag?: unknown })._tag;
+    const message = (e as { message?: unknown }).message;
+    if (typeof message === "string" && message !== "") return message;
+    if (typeof tag === "string") return tag;
+  }
+  return String(e);
+};
+
+export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape> =>
+  Effect.gen(function* () {
+    const withDb = Effect.provideContext(deps.db);
+    const signals = yield* PubSub.unbounded<string>();
+    const changed = (projectId: string) => PubSub.publish(signals, projectId).pipe(Effect.asVoid);
+    /** One pass at a time (claims, starts and turn ends never interleave). */
+    const lock = yield* Semaphore.make(1);
+    /** Running chat runs by thread: the run, its turn (null until `send` returned), its account. */
+    const live = new Map<string, { readonly runId: string; turnId: string | null; readonly accountId: string; readonly projectId: string }>();
+
+    const requireProject = (projectId: string) =>
+      Projects.get(projectId).pipe(
+        withDb,
+        Effect.flatMap((p) => (p._tag === "Some" ? Effect.succeed(p.value) : Effect.fail(new NotFound({ what: "project", id: projectId })))),
+      );
+    const requireTask = (taskId: string) =>
+      Store.getTask(taskId).pipe(
+        withDb,
+        Effect.flatMap((t) => (t === null ? Effect.fail(new NotFound({ what: "scheduled task", id: taskId })) : Effect.succeed(t))),
+      );
+
+    const view = (t: Store.TaskRow): Effect.Effect<ScheduledTask> =>
+      Effect.gen(function* () {
+        const summary = yield* Store.runSummary(t.id).pipe(withDb);
+        return {
+          id: t.id,
+          projectId: t.projectId,
+          title: t.title,
+          prompt: t.prompt,
+          trigger: t.trigger,
+          cron: t.cron,
+          scheduleText: t.scheduleText,
+          words: taskWords(t),
+          runAt: t.runAt,
+          timezone: t.timezone,
+          target: t.target,
+          cardColumn: t.cardColumn,
+          agent: t.agent,
+          model: t.model,
+          accountId: t.accountId,
+          permissionMode: t.permissionMode,
+          maxTurns: t.maxTurns,
+          dailyCap: t.dailyCap,
+          enabled: t.enabled,
+          nextRunAt: t.enabled ? t.nextRunAt : null,
+          nextRuns: upcomingSlots(t, deps.now(), 3),
+          lastRunAt: t.lastRunAt,
+          lastRun: summary.last === null ? null : toRun(summary.last),
+          activeRun: summary.active === null ? null : toRun(summary.active),
+          totalTokens: summary.totalTokens,
+          createdAt: t.createdAt,
+          updatedAt: t.updatedAt,
+        };
+      });
+
+    const list = (projectId: string) =>
+      requireProject(projectId).pipe(
+        Effect.andThen(Store.listTasks(projectId).pipe(withDb)),
+        Effect.flatMap((tasks) => Effect.forEach(tasks, view)),
+      );
+
+    // ── The runner ──────────────────────────────────────────────────────────────────────────
+
+    const finish = (runId: string, projectId: string, patch: Store.RunPatch) =>
+      Store.patchRun(runId, { endedAt: deps.now(), ...patch }).pipe(withDb, Effect.andThen(changed(projectId)));
+
+    const startCard = (run: Store.RunRow, task: Store.TaskRow, projectName: string) =>
+      Effect.gen(function* () {
+        // A restart between the card and the run's end: the card is there already.
+        const made = yield* Cards.byTaskRun(run.id).pipe(withDb);
+        if (made._tag === "Some") {
+          yield* finish(run.id, task.projectId, { status: "done", cardId: made.value.id, waitingFor: null });
+          return;
+        }
+        const nowMs = deps.now();
+        yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
+        yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        const description = renderPrompt(task.prompt, { nowMs, timezone: task.timezone, lastRunAt: task.lastRunAt, project: projectName });
+        const created = yield* deps.board
+          .createCard({
+            projectId: task.projectId,
+            column: task.cardColumn,
+            title: `${task.title} (${dateIn(nowMs, task.timezone)})`.slice(0, SCHEDULE_TITLE_MAX),
+            description,
+            agent: task.agent,
+            model: task.model,
+            permissionMode: task.permissionMode,
+            accountId: task.accountId ?? undefined,
+            createdByTask: { label: `scheduled task “${task.title}”`, runId: run.id },
+          })
+          .pipe(Effect.result);
+        if (created._tag === "Success") {
+          yield* finish(run.id, task.projectId, { status: "done", cardId: created.success.id, error: null });
+        } else {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The card could not be made: ${errorText(created.failure)}` });
+        }
+      });
+
+    const wait = (run: Store.RunRow, projectId: string, waitingFor: "slot" | "rate-limit" | "account-login" | "hold") =>
+      run.status === "waiting" && run.waitingFor === waitingFor
+        ? Effect.void
+        : Store.patchRun(run.id, { status: "waiting", waitingFor }).pipe(withDb, Effect.andThen(changed(projectId)));
+
+    const startChat = (run: Store.RunRow, task: Store.TaskRow, projectName: string) =>
+      Effect.gen(function* () {
+        const account = yield* deps.resolveAccount(task.agent, task.accountId ?? undefined).pipe(Effect.result);
+        if (account._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The task's account cannot run it: ${errorText(account.failure)}` });
+          return;
+        }
+        const accountId = account.success;
+        const block = deps.engine.accountBlockOf(accountId);
+        if (block !== null) return yield* wait(run, task.projectId, block.kind === "login" ? "account-login" : "rate-limit");
+        if (deps.engine.dispatchHeld()) return yield* wait(run, task.projectId, "hold");
+        if (!(yield* deps.engine.acquireSlot(run.id))) return yield* wait(run, task.projectId, "slot");
+        const nowMs = deps.now();
+        let threadId = run.threadId;
+        let text: string;
+        if (threadId === null) {
+          const title = `${task.title} · ${dateIn(nowMs, task.timezone)} ${timeIn(nowMs, task.timezone)}`.slice(0, SCHEDULE_TITLE_MAX);
+          const thread = yield* deps.chat
+            .createThread({
+              projectId: task.projectId,
+              agent: task.agent,
+              model: task.model,
+              permissionMode: task.permissionMode,
+              title,
+              accountId,
+              scheduled: { taskId: task.id, maxTurns: task.maxTurns },
+            })
+            .pipe(Effect.result);
+          if (thread._tag === "Failure") {
+            yield* deps.engine.releaseSlot(run.id);
+            yield* finish(run.id, task.projectId, { status: "failed", error: `The chat could not be opened: ${errorText(thread.failure)}` });
+            return;
+          }
+          threadId = thread.success.id;
+          text = renderPrompt(task.prompt, { nowMs, timezone: task.timezone, lastRunAt: task.lastRunAt, project: projectName });
+          yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        } else {
+          // Back from a rate limit: the same chat goes on.
+          text = SCHEDULE_CONTINUE_TEXT;
+        }
+        yield* Store.patchRun(run.id, {
+          status: "running",
+          waitingFor: null,
+          threadId,
+          ...(run.startedAt === null ? { startedAt: nowMs } : {}),
+        }).pipe(withDb);
+        // Registered before the send: a turn that ends at once is still seen as this run's.
+        const entry = { runId: run.id, turnId: null as string | null, accountId, projectId: task.projectId };
+        live.set(threadId, entry);
+        const sent = yield* deps.chat.send(threadId, text).pipe(Effect.result);
+        if (sent._tag === "Failure") {
+          live.delete(threadId);
+          yield* deps.engine.releaseSlot(run.id);
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The message could not be sent: ${errorText(sent.failure)}` });
+          return;
+        }
+        if (live.get(threadId) === entry) entry.turnId = sent.success.turnId;
+        yield* changed(task.projectId);
+      });
+
+    /** Starts every claimed or waiting run that can start now. */
+    const pump = Effect.gen(function* () {
+      const pending = yield* Store.pendingRuns().pipe(withDb);
+      for (const run of pending) {
+        if (run.status === "running") continue;
+        const task = yield* Store.getTask(run.taskId).pipe(withDb);
+        if (task === null) continue;
+        const project = yield* Projects.get(task.projectId).pipe(withDb);
+        const name = project._tag === "Some" ? project.value.name : "";
+        yield* (task.target === "card" ? startCard(run, task, name) : startChat(run, task, name)).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : deps.log(`scheduled run ${run.id} not started: ${Cause.pretty(cause)}`),
+          ),
+        );
+      }
+    });
+
+    const tick: Effect.Effect<void> = lock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const { projects } = yield* Store.claimDue(deps.now()).pipe(withDb);
+          for (const projectId of projects) yield* changed(projectId);
+          yield* pump;
+        }),
+      )
+      .pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : deps.log(`scheduler tick failed: ${Cause.pretty(cause)}`))));
+
+    const onTurnEnded = (a: TurnEnded) =>
+      Effect.gen(function* () {
+        const entry = live.get(a.threadId);
+        if (entry === undefined || (entry.turnId !== null && entry.turnId !== a.turnId)) return;
+        live.delete(a.threadId);
+        const run = yield* Store.getRun(entry.runId).pipe(withDb);
+        yield* deps.engine.releaseSlot(entry.runId);
+        if (run === null) return;
+        const tokens = yield* Store.threadTokens(a.threadId).pipe(withDb);
+        if (a.outcome === "completed") {
+          yield* finish(run.id, entry.projectId, { status: "done", tokens, error: null });
+        } else if (a.outcome === "interrupted") {
+          yield* finish(run.id, entry.projectId, { status: "failed", tokens, error: STOPPED_COPY });
+        } else {
+          const cls = yield* deps.engine.classifyFailure(entry.accountId, a.message ?? null, a.reason ?? null);
+          if (cls === "rate-limit" && run.retries < SCHEDULE_RATE_LIMIT_RESUMES) {
+            yield* Store.patchRun(run.id, { status: "waiting", waitingFor: "rate-limit", retries: run.retries + 1, tokens }).pipe(withDb);
+            yield* changed(entry.projectId);
+          } else {
+            yield* finish(run.id, entry.projectId, { status: "failed", tokens, error: a.message ?? "The run failed." });
+          }
+        }
+        yield* pump;
+      }).pipe(
+        lock.withPermits(1),
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : deps.log(`scheduled turn end not recorded: ${Cause.pretty(cause)}`))),
+      );
+
+    /** After a restart: a chat run's turn was cut (failed); a claimed or waiting run starts on the next pass. */
+    const recover = Effect.gen(function* () {
+      const pending = yield* Store.pendingRuns().pipe(withDb);
+      for (const run of pending) {
+        if (run.status !== "running") continue;
+        const task = yield* Store.getTask(run.taskId).pipe(withDb);
+        if (task?.target === "card") {
+          // Making the card is not a turn: try again (`startCard` finds a card it already made).
+          yield* Store.patchRun(run.id, { status: "claimed" }).pipe(withDb);
+        } else {
+          yield* Store.patchRun(run.id, { status: "failed", error: RESTART_COPY, endedAt: deps.now() }).pipe(withDb);
+        }
+      }
+    }).pipe(Effect.catchCause((cause) => deps.log(`scheduler recovery failed: ${Cause.pretty(cause)}`)));
+
+    // ── The owner's operations ──────────────────────────────────────────────────────────────
+
+    const save = (input: ScheduledTaskInput) =>
+      Effect.gen(function* () {
+        const previous = input.id === undefined ? null : yield* requireTask(input.id);
+        const projectId = previous?.projectId ?? input.projectId;
+        yield* requireProject(projectId);
+        const invalid = (field: ScheduleInvalid["field"], message: string) => Effect.fail(new ScheduleInvalid({ field, message }));
+        const title = input.title.replace(/\s+/g, " ").trim();
+        if (title === "") return yield* invalid("title", "Give the task a title.");
+        if (title.length > SCHEDULE_TITLE_MAX) return yield* invalid("title", `At most ${SCHEDULE_TITLE_MAX} characters.`);
+        const prompt = input.prompt.trim();
+        if (prompt === "") return yield* invalid("prompt", "Write what the agent should do.");
+        if (prompt.length > SCHEDULE_PROMPT_MAX) return yield* invalid("prompt", `At most ${SCHEDULE_PROMPT_MAX} characters.`);
+        if (!isTimeZone(input.timezone)) return yield* invalid("timezone", `Unknown time zone ${input.timezone}.`);
+        const maxTurns = input.maxTurns ?? null;
+        if (maxTurns !== null && (maxTurns < 1 || maxTurns > SCHEDULE_MAX_TURNS_MAX)) {
+          return yield* invalid("maxTurns", `Max turns must be 1–${SCHEDULE_MAX_TURNS_MAX}.`);
+        }
+        const dailyCap = input.dailyCap ?? SCHEDULE_DAILY_CAP_DEFAULT;
+        if (dailyCap < 1 || dailyCap > SCHEDULE_DAILY_CAP_MAX) return yield* invalid("dailyCap", `The daily cap must be 1–${SCHEDULE_DAILY_CAP_MAX}.`);
+        const models = deps.chat.modelsOf(input.agent);
+        if (models !== undefined && !models.includes(input.model)) return yield* Effect.fail(new NotFound({ what: "model", id: input.model }));
+        const accountId = input.accountId ?? null;
+        if (accountId !== null) {
+          const ok = yield* deps.resolveAccount(input.agent, accountId).pipe(Effect.result);
+          if (ok._tag === "Failure") return yield* invalid("account", "That account cannot run this agent.");
+        }
+        const nowMs = deps.now();
+        let cron: string | null = null;
+        let scheduleText: string | null = null;
+        let runAt: number | null = null;
+        if (input.trigger === "cron") {
+          const parsed = parseSchedule(input.scheduleText ?? "");
+          if (!parsed.ok) return yield* invalid("schedule", parsed.error);
+          cron = parsed.cron;
+          scheduleText = (input.scheduleText ?? "").trim();
+        } else if (input.trigger === "once") {
+          runAt = input.runAt ?? null;
+          if (runAt === null) return yield* invalid("runAt", "Pick when it should run.");
+          if (runAt < nowMs - 60_000 && runAt !== previous?.runAt) return yield* invalid("runAt", "That time has passed.");
+        }
+        const enabled = input.enabled ?? previous?.enabled ?? true;
+        const slotFields = { trigger: input.trigger, cron, runAt, timezone: input.timezone };
+        // A spent one-time task saved again with the same time stays spent.
+        const nextRunAt = !enabled ? null : input.trigger === "once" && runAt !== null && runAt < nowMs - 60_000 ? null : firstSlotAfter(slotFields, nowMs);
+        const id = yield* Store.saveTask(
+          {
+            ...(previous === null ? {} : { id: previous.id }),
+            projectId,
+            title,
+            prompt,
+            trigger: input.trigger,
+            cron,
+            scheduleText,
+            runAt,
+            timezone: input.timezone,
+            target: input.target,
+            cardColumn: input.cardColumn ?? "todo",
+            agent: input.agent,
+            model: input.model,
+            accountId,
+            permissionMode: input.permissionMode,
+            maxTurns,
+            dailyCap,
+            enabled: enabled && (input.trigger !== "once" || nextRunAt !== null),
+            nextRunAt,
+          },
+          nowMs,
+        ).pipe(withDb);
+        yield* changed(projectId);
+        // A once-task due now, say: the tick looks at once.
+        yield* Effect.forkDetach(tick);
+        return yield* view((yield* requireTask(id)));
+      });
+
+    const setEnabled = (taskId: string, enabled: boolean) =>
+      Effect.gen(function* () {
+        const task = yield* requireTask(taskId);
+        const nowMs = deps.now();
+        // Turned on: from now (slots missed while off are not caught up).
+        const next = enabled ? firstSlotAfter(task, task.trigger === "once" ? 0 : nowMs) : null;
+        const spentOnce = task.trigger === "once" && (next === null || next < nowMs - 60_000);
+        yield* Store.setEnabled(taskId, enabled && !spentOnce, spentOnce ? null : next, nowMs).pipe(withDb);
+        yield* changed(task.projectId);
+        return yield* view((yield* requireTask(taskId)));
+      });
+
+    const runNow = (taskId: string) =>
+      Effect.gen(function* () {
+        const task = yield* requireTask(taskId);
+        const claim = yield* lock.withPermits(1)(Store.claimManual(task, deps.now()).pipe(withDb));
+        if (claim.kind === "overlap") return yield* Effect.fail(new ScheduledRunRefused({ reason: "overlap", message: OVERLAP_COPY }));
+        yield* changed(task.projectId);
+        yield* lock.withPermits(1)(pump).pipe(Effect.catchCause((cause) => deps.log(`run now: ${Cause.pretty(cause)}`)));
+        const run = yield* Store.getRun(claim.runId).pipe(withDb);
+        if (run === null) return yield* Effect.die(new Error("manual run vanished"));
+        return toRun(run);
+      });
+
+    const remove = (taskId: string) =>
+      Effect.gen(function* () {
+        const task = yield* requireTask(taskId);
+        yield* lock.withPermits(1)(Store.deleteTask(taskId).pipe(withDb));
+        yield* changed(task.projectId);
+      });
+
+    const runs = (taskId: string, limit: number) =>
+      requireTask(taskId).pipe(
+        Effect.andThen(Store.listRuns(taskId, limit > 0 ? limit : RUNS_DEFAULT).pipe(withDb)),
+        Effect.map((rows) => rows.map(toRun)),
+      );
+
+    const watch = (projectId: string): Stream.Stream<ReadonlyArray<ScheduledTask>, NotFound> =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          // Subscribed before the first read: a change during it is never lost.
+          const sub = yield* PubSub.subscribe(signals);
+          return Stream.concat(
+            Stream.fromEffect(list(projectId)),
+            Stream.fromSubscription(sub).pipe(
+              Stream.filter((p) => p === projectId),
+              Stream.mapEffect(() => list(projectId)),
+            ),
+          );
+        }),
+      );
+
+    const start = Effect.gen(function* () {
+      yield* recover;
+      yield* deps.chat.turnEnds.pipe(Stream.runForEach(onTurnEnded), Effect.forkScoped);
+      // A slot freed, an account unblocked (a board signal): the waiting runs look again.
+      yield* deps.engine.changes.pipe(
+        Stream.debounce(250),
+        Stream.runForEach(() => lock.withPermits(1)(pump).pipe(Effect.catchCause(() => Effect.void))),
+        Effect.forkScoped,
+      );
+      yield* tick.pipe(Effect.repeat(Schedule.spaced(deps.tickMs)), Effect.forkScoped);
+    });
+
+    return {
+      list,
+      watch,
+      save,
+      remove,
+      setEnabled,
+      runNow,
+      runs: (taskId, limit) => runs(taskId, limit),
+      tick,
+      onPower: (event) => (event === "resume" ? tick : Effect.void),
+      start,
+    } satisfies SchedulerShape;
+  });

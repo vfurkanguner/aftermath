@@ -211,6 +211,16 @@ export const Thread = Schema.Struct({
    * Aftermath (its history was imported). Absent for every other thread, and from an older host.
    */
   origin: Schema.optionalKey(Schema.Literals(THREAD_ORIGINS)),
+  /**
+   * Scheduled tasks: the task whose run opened this chat (absent for every other thread). Its
+   * title is the task's at the time the row was read.
+   */
+  scheduledTask: Schema.optionalKey(Schema.Struct({ id: Schema.String, title: Schema.String })),
+  /**
+   * Scheduled tasks: the chat runs on the unattended card-turn profile (a scheduled run opened it
+   * and the owner has not written in it yet). Absent: an ordinary chat.
+   */
+  unattended: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Thread = typeof Thread.Type;
 

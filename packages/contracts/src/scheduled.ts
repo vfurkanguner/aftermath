@@ -1,0 +1,193 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { AgentId, NonNegativeInt, PermissionMode, PositiveInt } from "./domain.js";
+import { DbError, NotFound } from "./errors.js";
+
+/*
+ * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md): a saved prompt run on a schedule,
+ * once at a set time, or by hand. Each run opens a chat (unattended until the owner writes in it)
+ * or creates a card. Only the owner authors them (every RPC here is owner-remote); no agent tool
+ * reads or writes one.
+ */
+
+export const SCHEDULE_TRIGGERS = ["cron", "once", "manual"] as const;
+export type ScheduleTrigger = (typeof SCHEDULE_TRIGGERS)[number];
+
+export const SCHEDULE_TARGETS = ["chat", "card"] as const;
+export type ScheduleTarget = (typeof SCHEDULE_TARGETS)[number];
+
+/** The columns a card-target run may create its card in. */
+export const SCHEDULE_CARD_COLUMNS = ["todo", "backlog"] as const;
+export type ScheduleCardColumn = (typeof SCHEDULE_CARD_COLUMNS)[number];
+
+export const SCHEDULED_RUN_TRIGGERS = ["schedule", "catch-up", "manual"] as const;
+export type ScheduledRunTrigger = (typeof SCHEDULED_RUN_TRIGGERS)[number];
+
+export const SCHEDULED_RUN_STATUSES = [
+  "claimed",
+  "waiting",
+  "running",
+  "done",
+  "failed",
+  "skipped-overlap",
+  "skipped-cap",
+  "missed",
+] as const;
+export type ScheduledRunStatus = (typeof SCHEDULED_RUN_STATUSES)[number];
+
+/** Why a `waiting` run has not started. */
+export const SCHEDULED_WAITING_FOR = ["slot", "rate-limit", "account-login", "hold"] as const;
+export type ScheduledWaitingFor = (typeof SCHEDULED_WAITING_FOR)[number];
+
+/** A run still going (it holds the task: the next slot is skipped). */
+export const isActiveRunStatus = (s: ScheduledRunStatus): boolean => s === "claimed" || s === "waiting" || s === "running";
+
+/** A missed slot runs once on wake when it is at most this old; older ones are recorded as missed. */
+export const SCHEDULE_MAX_LATENESS_MS = 12 * 3_600_000;
+/** A slot run later than this counts as a catch-up. */
+export const SCHEDULE_CATCH_UP_AFTER_MS = 2 * 60_000;
+export const SCHEDULE_DAILY_CAP_DEFAULT = 24;
+export const SCHEDULE_DAILY_CAP_MAX = 1440;
+export const SCHEDULE_MAX_TURNS_MAX = 500;
+export const SCHEDULE_TITLE_MAX = 120;
+export const SCHEDULE_PROMPT_MAX = 20_000;
+/** A rate-limited chat run continues in the same chat at most this many times. */
+export const SCHEDULE_RATE_LIMIT_RESUMES = 12;
+/** The message a rate-limited chat run continues with. */
+export const SCHEDULE_CONTINUE_TEXT = "Continue where you left off.";
+
+export const ScheduledTaskInput = Schema.Struct({
+  /** Absent: a new task. */
+  id: Schema.optionalKey(Schema.String),
+  projectId: Schema.String,
+  title: Schema.String,
+  prompt: Schema.String,
+  trigger: Schema.Literals(SCHEDULE_TRIGGERS),
+  /** For `cron`: the plain words or cron the owner typed (the server reads it again). */
+  scheduleText: Schema.optionalKey(Schema.String),
+  /** For `once`: epoch ms. */
+  runAt: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  /** The owner's IANA time zone. */
+  timezone: Schema.String,
+  target: Schema.Literals(SCHEDULE_TARGETS),
+  cardColumn: Schema.optionalKey(Schema.Literals(SCHEDULE_CARD_COLUMNS)),
+  agent: AgentId,
+  model: Schema.String,
+  /** Absent or null: the settings' default account of the agent. */
+  accountId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  permissionMode: PermissionMode,
+  maxTurns: Schema.optionalKey(Schema.NullOr(PositiveInt)),
+  dailyCap: Schema.optionalKey(PositiveInt),
+  enabled: Schema.optionalKey(Schema.Boolean),
+});
+export type ScheduledTaskInput = typeof ScheduledTaskInput.Type;
+
+export const ScheduledRun = Schema.Struct({
+  id: Schema.String,
+  taskId: Schema.String,
+  /** The slot (epoch ms); a manual run's is the click's time. */
+  scheduledFor: NonNegativeInt,
+  trigger: Schema.Literals(SCHEDULED_RUN_TRIGGERS),
+  status: Schema.Literals(SCHEDULED_RUN_STATUSES),
+  waitingFor: Schema.NullOr(Schema.Literals(SCHEDULED_WAITING_FOR)),
+  threadId: Schema.NullOr(Schema.String),
+  cardId: Schema.NullOr(Schema.String),
+  tokens: Schema.NullOr(NonNegativeInt),
+  error: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(NonNegativeInt),
+  endedAt: Schema.NullOr(NonNegativeInt),
+});
+export type ScheduledRun = typeof ScheduledRun.Type;
+
+export const ScheduledTask = Schema.Struct({
+  id: Schema.String,
+  projectId: Schema.String,
+  title: Schema.String,
+  prompt: Schema.String,
+  trigger: Schema.Literals(SCHEDULE_TRIGGERS),
+  /** The cron as stored (`cron` trigger), else null. */
+  cron: Schema.NullOr(Schema.String),
+  /** What the owner typed for it (shown again in the form). */
+  scheduleText: Schema.NullOr(Schema.String),
+  /** The schedule in words ("Weekdays at 09:00", "Once on …", "Only by hand"). */
+  words: Schema.String,
+  runAt: Schema.NullOr(NonNegativeInt),
+  timezone: Schema.String,
+  target: Schema.Literals(SCHEDULE_TARGETS),
+  cardColumn: Schema.Literals(SCHEDULE_CARD_COLUMNS),
+  agent: AgentId,
+  model: Schema.String,
+  accountId: Schema.NullOr(Schema.String),
+  permissionMode: PermissionMode,
+  maxTurns: Schema.NullOr(PositiveInt),
+  dailyCap: PositiveInt,
+  enabled: Schema.Boolean,
+  /** Epoch ms of the next slot; null when off, manual, or a spent one-time task. */
+  nextRunAt: Schema.NullOr(NonNegativeInt),
+  /** The next 3 slots (empty when none). */
+  nextRuns: Schema.Array(NonNegativeInt),
+  lastRunAt: Schema.NullOr(NonNegativeInt),
+  /** The newest run (any status), for the list's "last result". */
+  lastRun: Schema.NullOr(ScheduledRun),
+  /** The run going now (claimed, waiting or running), if any. */
+  activeRun: Schema.NullOr(ScheduledRun),
+  /** Tokens over every run. */
+  totalTokens: NonNegativeInt,
+  createdAt: NonNegativeInt,
+  updatedAt: NonNegativeInt,
+});
+export type ScheduledTask = typeof ScheduledTask.Type;
+
+/** A field of the form the server could not accept, with the reason to show beside it. */
+export class ScheduleInvalid extends Schema.TaggedError<ScheduleInvalid>()("ScheduleInvalid", {
+  field: Schema.Literals(["title", "prompt", "schedule", "runAt", "timezone", "account", "maxTurns", "dailyCap"]),
+  message: Schema.String,
+}) {}
+
+/** Run now refused: the previous run still goes (`overlap`), or the task's project is gone. */
+export class ScheduledRunRefused extends Schema.TaggedError<ScheduledRunRefused>()("ScheduledRunRefused", {
+  reason: Schema.Literals(["overlap"]),
+  message: Schema.String,
+}) {}
+
+export const ScheduledRpcs = RpcGroup.make(
+  Rpc.make("ListScheduledTasks", {
+    payload: { projectId: Schema.String },
+    success: Schema.Array(ScheduledTask),
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** The project's tasks at once, then again after every change (a save, a run's step). */
+  Rpc.make("WatchScheduledTasks", {
+    payload: { projectId: Schema.String },
+    success: Schema.Array(ScheduledTask),
+    error: Schema.Union([NotFound, DbError]),
+    stream: true,
+  }),
+  /** Creates or updates a task; the schedule is read again on the server. */
+  Rpc.make("SaveScheduledTask", {
+    payload: { task: ScheduledTaskInput },
+    success: ScheduledTask,
+    error: Schema.Union([NotFound, ScheduleInvalid, DbError]),
+  }),
+  Rpc.make("DeleteScheduledTask", {
+    payload: { taskId: Schema.String },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  Rpc.make("SetScheduledTaskEnabled", {
+    payload: { taskId: Schema.String, enabled: Schema.Boolean },
+    success: ScheduledTask,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  Rpc.make("RunScheduledTaskNow", {
+    payload: { taskId: Schema.String },
+    success: ScheduledRun,
+    error: Schema.Union([NotFound, ScheduledRunRefused, DbError]),
+  }),
+  /** The task's runs, newest first (at most `limit`, default 50). */
+  Rpc.make("ListScheduledTaskRuns", {
+    payload: { taskId: Schema.String, limit: Schema.optionalKey(PositiveInt) },
+    success: Schema.Array(ScheduledRun),
+    error: Schema.Union([NotFound, DbError]),
+  }),
+);
