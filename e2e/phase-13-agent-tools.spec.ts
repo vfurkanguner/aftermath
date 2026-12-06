@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { card, cardDetail, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
 import { addProject } from "./helpers/project";
 import { DROP_CLOSE_CODE, installSocketHook } from "./helpers/phase11";
 import { rawRpc } from "./helpers/observe";
@@ -831,14 +831,32 @@ test("agent-move-to-done", async () => {
     ["in_progress", true, COPY_TEST_STAYS],
   ]);
   expect(runRows(e, t.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:completed"]);
+  // C3 §1: entering Done joins the merge queue. The agent's move and the suite's pass queue as
+  // `pipeline` (the approval is checked at merge time), in the order they entered Done; a card
+  // created straight in Done (no worktree, nothing to merge) is not queued.
+  const merges = await mergeOf(e.page, e.projectId);
+  expect(merges.get("done-child card")).toMatchObject({ state: "queued", queuedBy: "pipeline", reason: null, mergedSha: null });
+  expect(merges.get("done-test card")).toMatchObject({ state: "queued", queuedBy: "pipeline", reason: null, mergedSha: null });
+  expect(merges.get("done-direct card")).toBeNull();
+  expect(merges.get("done-own card")).toBeNull();
+  expect([merges.get("done-child card")?.position, merges.get("done-test card")?.position]).toEqual([1, 2]);
   await screenshot(e.page, "agent-move-to-done", "done");
   evidence("agent-move-to-done", {
     allowedFromInProgress: ["created card → done", "create in done"],
     refusedWithoutApproval: ["own card → done"],
     refusedInTestTurn: ["own card → done", "own card → in_progress"],
     refusal: COPY_TEST_STAYS,
+    mergeQueue: { "done-child card": "queued:pipeline:1", "done-test card": "queued:pipeline:2", "done-direct card": null },
   });
 });
+
+type MergeView = { state: string; reason: string | null; queuedBy: string | null; mergedSha: string | null; position: number | null };
+
+/** C3: each card's `BoardCard.merge` by title, from a `WatchBoard` snapshot. */
+async function mergeOf(page: Parameters<typeof boardSnapshot>[0], projectId: string): Promise<Map<string, MergeView | null>> {
+  const board = await boardSnapshot(page, projectId);
+  return new Map(board.cards.map((c) => [c.title, (c as unknown as { merge: MergeView | null }).merge]));
+}
 
 test("agent-tools-off", async () => {
   test.setTimeout(TEST_RUN_MS * 2);
