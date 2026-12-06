@@ -21,8 +21,14 @@ import { childEnv } from "./test-run.js";
  *   its own), and only when no tracked symlink leads out of the merge (a workspace glob would
  *   follow it). The merge worktree was `git clean -x`ed first (`prepareMergeWorktree`).
  * The checks (typecheck, unit tests) stay sandboxed. A failure here is the harness's: the card
- * waits, never sent back; except a lockfile the card left out of date or a symlink out of the
- * tree (`cardFault`): the card's own change, sent back like a failed check.
+ * waits, never sent back (`blame: "harness"`); except a lockfile the card left out of date or a
+ * symlink out of the tree (`"card"`: its own change, sent back like a failed check), and a change
+ * of the pnpm config (`"owner"`: no retry can clear it; the merge is failed with an attention for
+ * the owner, who merges it by hand).
+ * The clone needs the checkout's install to be current: its lockfile may have moved without an
+ * install (the queue's own fast-forward does that), so the clone is taken only when pnpm's record
+ * of the last install (`node_modules/.pnpm/lock.yaml`) matches the checkout's lockfile; otherwise
+ * the install runs.
  */
 
 /** The harness's install command (fixed; nothing from the card goes in it). */
@@ -42,8 +48,25 @@ export type DepsOutcome =
   | { readonly kind: "none" }
   | { readonly kind: "cloned"; readonly dirs: ReadonlyArray<string> }
   | { readonly kind: "installed" }
-  /** `cardFault`: the card's own change is wrong (sent back); else the harness's (the card waits). */
-  | { readonly kind: "failed"; readonly reason: string; readonly cardFault: boolean };
+  | { readonly kind: "failed"; readonly reason: string; readonly blame: DepsBlame };
+
+/**
+ * Who a failed dependency step is on: the harness (the card waits, retried on the sync cycle), the
+ * card's own change (sent back like a failed check), or the owner (failed with an attention).
+ */
+export type DepsBlame = "harness" | "card" | "owner";
+
+/**
+ * Whether the checkout's `node_modules` was installed from its current lockfile: pnpm keeps the
+ * lockfile of the last install as `node_modules/.pnpm/lock.yaml`, the lockfile's own document
+ * without the leading package-manager document pnpm 12 writes (`---` … `---`).
+ */
+export const installIsCurrent = (lockfile: string, installed: string): boolean => {
+  if (lockfile === installed) return true;
+  if (!lockfile.startsWith("---\n")) return false;
+  const end = lockfile.indexOf("\n---\n", 3);
+  return end !== -1 && lockfile.slice(end + 5) === installed;
+};
 
 export const DEPS_STEP_LABEL = "dependency install";
 export const SYMLINKED_PACKAGE_REASON = "Dependency install refused: a package folder of the merge is a symlink";
@@ -146,8 +169,9 @@ const defaultInstall = (cwd: string): Effect.Effect<CheckOutcome> =>
 export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> =>
   Effect.gen(function* () {
     const { mergePath } = spec;
-    const harness = (reason: string) => ({ kind: "failed", reason, cardFault: false }) as const;
-    const card = (reason: string) => ({ kind: "failed", reason, cardFault: true }) as const;
+    const harness = (reason: string) => ({ kind: "failed", reason, blame: "harness" }) as const;
+    const card = (reason: string) => ({ kind: "failed", reason, blame: "card" }) as const;
+    const owner = (reason: string) => ({ kind: "failed", reason, blame: "owner" }) as const;
     if (!(yield* Effect.promise(() => stat(join(mergePath, "pnpm-lock.yaml")).then((s) => s.isFile(), () => false)))) {
       return { kind: "none" } as const;
     }
@@ -170,7 +194,16 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       (yield* Effect.promise(() =>
         sameDependencies({ root: spec.root, mergePath, mergedPackages: spec.mergedPackages ?? [], rootPackages: spec.rootPackages ?? [] }),
       ));
-    if (same && (yield* Effect.promise(() => isRealDir(join(spec.root, "node_modules"))))) {
+    const current =
+      same &&
+      (yield* Effect.promise(async () => {
+        const [lock, installed] = await Promise.all([
+          readFile(join(spec.root, "pnpm-lock.yaml"), "utf8").catch(() => null),
+          readFile(join(spec.root, "node_modules", ".pnpm", "lock.yaml"), "utf8").catch(() => null),
+        ]);
+        return lock !== null && installed !== null && installIsCurrent(lock, installed);
+      }));
+    if (current && (yield* Effect.promise(() => isRealDir(join(spec.root, "node_modules"))))) {
       const cloned: string[] = [];
       let ok = true;
       for (const dir of dirs) {
@@ -188,7 +221,7 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
 
     // pnpm runs unsandboxed: only with the owner's pnpm config, and no symlink out of the tree.
     for (const rel of PNPM_CONFIG_FILES) {
-      if (!(yield* Effect.promise(() => sameBytes(join(spec.root, rel), join(mergePath, rel))))) return harness(CONFIG_CHANGED_REASON);
+      if (!(yield* Effect.promise(() => sameBytes(join(spec.root, rel), join(mergePath, rel))))) return owner(CONFIG_CHANGED_REASON);
     }
     if (spec.mergedSymlinks === null) return harness(PACKAGES_UNREADABLE_REASON);
     for (const rel of spec.mergedSymlinks) {

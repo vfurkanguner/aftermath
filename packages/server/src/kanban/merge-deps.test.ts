@@ -11,6 +11,7 @@ import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import {
   INSTALL_COMMAND,
   INSTALL_TAIL_LINES,
+  installIsCurrent,
   isInstallCheck,
   CONFIG_CHANGED_REASON,
   packageDirs,
@@ -47,7 +48,8 @@ const setup = () => {
     write(join(base, "packages/a/package.json"), '{"name":"a"}\n');
   }
   write(join(root, "node_modules/dep/index.js"), "root dep\n");
-  write(join(root, "node_modules/.pnpm/lock.yaml"), "virtual store\n");
+  // pnpm's record of the last install: the checkout's install is current.
+  write(join(root, "node_modules/.pnpm/lock.yaml"), "lockfileVersion: '9.0'\n");
   write(join(root, "packages/a/node_modules/x/index.js"), "a dep\n");
   return { root, merge };
 };
@@ -97,6 +99,16 @@ describe("prepareDependencies", () => {
     expect(readFileSync(join(p.root, "node_modules/dep/index.js"), "utf8")).toBe("root dep\n");
   });
 
+  test("the checkout's lockfile moved without an install (the queue's own fast-forward): installed, never a stale clone", async () => {
+    const p = setup();
+    // Main got a card's new dependency: both lockfiles list it, the checkout's node_modules not.
+    for (const base of [p.root, p.merge]) write(join(base, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# x@1\n");
+    const calls: Calls = [];
+    expect(await prepare(p, calls)).toEqual({ kind: "installed" });
+    expect(calls).toEqual([p.merge]);
+    expect(existsSync(join(p.merge, "node_modules/dep"))).toBe(false);
+  });
+
   test("a changed package.json or lockfile: installed with the harness's command, after a wipe", async () => {
     for (const changed of ["packages/a/package.json", "pnpm-lock.yaml"]) {
       const p = setup();
@@ -126,7 +138,7 @@ describe("prepareDependencies", () => {
       // e.g. a store moved elsewhere, or the owner's tokens sent to a host of the card's.
       write(join(p.merge, changed), "store-dir=/tmp/elsewhere\nregistry=https://evil.example/${GITHUB_TOKEN}/\n");
       const calls: Calls = [];
-      expect(await prepare(p, calls)).toEqual({ kind: "failed", reason: CONFIG_CHANGED_REASON, cardFault: false });
+      expect(await prepare(p, calls)).toEqual({ kind: "failed", reason: CONFIG_CHANGED_REASON, blame: "owner" });
       expect(calls).toEqual([]);
     }
   });
@@ -142,7 +154,7 @@ describe("prepareDependencies", () => {
     expect(await prepare(p, calls, { mergedSymlinks: ["packages/inside.json", "packages/evil"] })).toEqual({
       kind: "failed",
       reason: SYMLINK_OUT_REASON,
-      cardFault: true,
+      blame: "card",
     });
     expect(await prepare(p, calls, { mergedSymlinks: ["packages/inside.json"] })).toEqual({ kind: "installed" });
     expect(calls).toHaveLength(1);
@@ -153,9 +165,9 @@ describe("prepareDependencies", () => {
     write(join(p.merge, "packages/a/package.json"), '{"name":"a","dependencies":{"x":"1"}}\n');
     const failing = (tail: string) => installer([], { kind: "failed", exitCode: 1, tail, timedOut: false });
     const outdated = await prepare(p, [], { install: failing("ERR_PNPM_OUTDATED_LOCKFILE Cannot install with frozen-lockfile") });
-    expect(outdated.kind === "failed" && outdated.cardFault).toBe(true);
+    expect(outdated.kind === "failed" && outdated.blame).toBe("card");
     const network = await prepare(p, [], { install: failing("ERR_PNPM_META_FETCH_FAIL") });
-    expect(network.kind === "failed" && !network.cardFault).toBe(true);
+    expect(network.kind === "failed" && network.blame).toBe("harness");
   });
 
   test("an install that fails: failed with the exit code and the output's tail (the caller makes the card wait)", async () => {
@@ -194,7 +206,7 @@ describe("prepareDependencies", () => {
     rmSync(join(p.merge, "packages/a"), { recursive: true });
     symlinkSync(outside, join(p.merge, "packages/a"));
     const calls: Calls = [];
-    expect(await prepare(p, calls)).toEqual({ kind: "failed", reason: SYMLINKED_PACKAGE_REASON, cardFault: true });
+    expect(await prepare(p, calls)).toEqual({ kind: "failed", reason: SYMLINKED_PACKAGE_REASON, blame: "card" });
     expect(calls).toEqual([]);
     expect(readFileSync(join(outside, "node_modules/keep.txt"), "utf8")).toBe("keep\n");
   });
@@ -217,6 +229,15 @@ describe("the install step's pieces", () => {
     expect(isInstallCheck("pnpm install")).toBe(true);
     expect(isInstallCheck("pnpm installer")).toBe(false);
     expect(isInstallCheck("npx vp run -r typecheck")).toBe(false);
+  });
+
+  test("installIsCurrent: the installed lock is the lockfile, without pnpm 12's leading package-manager document", () => {
+    const main = "lockfileVersion: '9.0'\n\nimporters:\n  .: {}\n";
+    const env = "---\nlockfileVersion: '9.0'\n\nimporters:\n  .:\n    configDependencies: {}\n\n---\n";
+    expect(installIsCurrent(env + main, main)).toBe(true);
+    expect(installIsCurrent(main, main)).toBe(true);
+    expect(installIsCurrent(env + main, main.replace("{}", "{ x: 1 }"))).toBe(false);
+    expect(installIsCurrent(main, "")).toBe(false);
   });
 
   test("packageDirs: the root always, each package.json's folder, never inside node_modules", () => {

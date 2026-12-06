@@ -11,7 +11,7 @@ import type { RefMove, RefMoveLog } from "../git/sync.js";
 import { mergeTargetIntoCard, mergeTree } from "../git/merge.js";
 import { changedFiles, harnessGit } from "../git/worktree.js";
 import type { CheckOutcome } from "./merge-checks.js";
-import { DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
+import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import {
   AFFECTED_UNIT_TESTS,
   CARD_MERGE_FAILED_REASON,
@@ -448,6 +448,8 @@ const pnpmBase = (f: Fixture) => {
   commitFile(f.root, "package.json", '{"name":"p"}\n');
   mkdirSync(join(f.root, "node_modules", "dep"), { recursive: true });
   writeFileSync(join(f.root, "node_modules", "dep", "index.js"), "dep\n");
+  mkdirSync(join(f.root, "node_modules", ".pnpm"), { recursive: true });
+  writeFileSync(join(f.root, "node_modules", ".pnpm", "lock.yaml"), "lockfileVersion: '9.0'\n");
   git(f.cardPath, "rebase", "-q", "main");
   const base = headOf(f.root);
   f.card.worktree = f.card.worktree === null ? null : { ...f.card.worktree, baseSha: base };
@@ -524,6 +526,30 @@ test("a lockfile the card left out of date is the card's fault: sent back like a
   expect(f.sentBack[0]?.note.startsWith("Dependency install failed (exit 1)\n\nERR_PNPM_OUTDATED_LOCKFILE")).toBe(true);
   expect(f.checkRuns).toEqual([]);
   expect(headOf(f.root)).toBe(f.base);
+});
+
+test("a merge that changes the pnpm config: failed with an attention for the owner (no retry clears it), never sent back", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", ".npmrc": "store-dir=/elsewhere\n" });
+  await approve(f);
+  let installs = 0;
+  const refused: string[] = [];
+  const deps = depsOf(f, {
+    installDeps: (spec) => prepareDependencies({ ...spec, install: () => Effect.sync(() => (installs += 1, { kind: "passed" } as const)) }),
+  });
+  const result = await run(
+    {
+      ...deps,
+      refuse: (id, reason) => Effect.sync(() => void refused.push(reason)).pipe(Effect.andThen(deps.refuse(id, reason))),
+    },
+    f.card.id,
+  );
+  expect(result).toEqual({ kind: "failed", reason: CONFIG_CHANGED_REASON });
+  expect(refused).toEqual([CONFIG_CHANGED_REASON]);
+  expect(installs).toBe(0);
+  expect(f.sentBack).toEqual([]);
+  expect(f.card.column).toBe("done");
+  expect(f.card.mergeState).toBe("failed");
+  expect(f.checkRuns).toEqual([]);
 });
 
 test("no check to run (no touched package for the unit tests): no dependency step either", async () => {

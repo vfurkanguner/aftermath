@@ -481,7 +481,24 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             rootPackages: yield* list(git.realRoot, packageJsons),
           });
           if (installed.kind === "failed") {
-            return installed.cardFault ? yield* failCheck(DEPS_STEP_LABEL, installed.reason) : yield* waiting(installed.reason);
+            if (installed.blame === "card") return yield* failCheck(DEPS_STEP_LABEL, installed.reason);
+            if (installed.blame === "owner") {
+              // No retry clears it: failed with an attention, never sent back (no round spent).
+              const refused = yield* deps.withProject(
+                projectId,
+                Effect.gen(function* () {
+                  const now = yield* deps.card(cardId);
+                  if (now === null || now.column !== "done" || now.mergeState !== "merging") return false;
+                  yield* deps.refuse(cardId, installed.reason);
+                  return true;
+                }),
+              );
+              yield* deps.changed(projectId);
+              return refused
+                ? ({ kind: "failed", reason: installed.reason } as const)
+                : ({ kind: "skipped", reason: "left Done" } as const);
+            }
+            return yield* waiting(installed.reason);
           }
         }
         const run = deps.runCheck ?? runCheck;
