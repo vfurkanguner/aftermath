@@ -485,6 +485,7 @@ export const boardServiceLayer = (
           projectId,
           maxRunning: engine.maxRunning(),
           runningAll: engine.usedSlots(),
+          autoPull,
           cards: cards.map((c) =>
             toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs, reasons, passed, autoPull),
           ),

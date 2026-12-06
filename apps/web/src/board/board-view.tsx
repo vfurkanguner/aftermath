@@ -20,7 +20,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   type BoardMeta,
   type DropIndicator,
-  getAutoPull,
   getBoardCard,
   getDropIndicator,
   getShownLists,
@@ -295,45 +294,50 @@ function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging:
 }
 
 const AUTO_PULL_COPY = "Auto-pull from Todo";
+export const AUTO_PULL_UNREAD_COPY = "Couldn't read auto-pull.";
 
 /**
  * "Auto-pull from Todo" (C1 dispatcher): on, Todo cards start by themselves, in order, when a
- * slot is free and their dependencies are in. Read when the board opens; off until it is known.
+ * slot is free and their dependencies are in. The value comes with each board snapshot, so a
+ * change from another window shows here too; off and disabled until the first one. If the live
+ * updates fail before it is known, the switch says so and offers Retry.
  */
-function AutoPullToggle({ projectId }: { projectId: string }) {
-  const [autoPull, setValue] = useState<boolean | null>(null);
+export function AutoPullToggle({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    setValue(null);
-    void getAutoPull(projectId).then((v) => {
-      if (alive) setValue(v);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [projectId]);
   const onChange = useCallback(
     (next: boolean) => {
       setBusy(true);
-      void setAutoPull(projectId, next).then((v) => {
-        setBusy(false);
-        if (v !== null) setValue(v);
-      });
+      void setAutoPull(projectId, next).then(() => setBusy(false));
     },
     [projectId],
   );
+  const unread = meta.autoPull === null && meta.stale;
   return (
-    <label className="flex shrink-0 items-center gap-2 text-[12px] text-text-muted">
-      <span aria-hidden="true">{AUTO_PULL_COPY}</span>
-      <Switch
-        testId="board-auto-pull"
-        label={AUTO_PULL_COPY}
-        checked={autoPull === true}
-        disabled={autoPull === null || busy}
-        onChange={onChange}
-      />
-    </label>
+    <span className="flex shrink-0 items-center gap-2 text-[12px] text-text-muted">
+      {unread ? (
+        <span data-testid="board-auto-pull-error" role="status" className="flex items-center gap-1.5">
+          {AUTO_PULL_UNREAD_COPY}
+          <button
+            type="button"
+            data-testid="board-auto-pull-retry"
+            onClick={() => retryBoard(projectId)}
+            className="h-6 rounded border border-border px-2 text-[12px] text-text hover:bg-surface-2"
+          >
+            Retry
+          </button>
+        </span>
+      ) : null}
+      <label className="flex items-center gap-2">
+        <span aria-hidden="true">{AUTO_PULL_COPY}</span>
+        <Switch
+          testId="board-auto-pull"
+          label={AUTO_PULL_COPY}
+          checked={meta.autoPull === true}
+          disabled={meta.autoPull === null || busy}
+          onChange={onChange}
+        />
+      </label>
+    </span>
   );
 }
 
@@ -376,7 +380,7 @@ function BoardHeader({
         ) : null}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           <OrphanWorktrees projectId={projectId} />
-          <AutoPullToggle projectId={projectId} />
+          <AutoPullToggle projectId={projectId} meta={meta} />
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
         </div>
       </div>

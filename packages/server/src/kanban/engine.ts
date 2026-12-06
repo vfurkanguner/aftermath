@@ -25,6 +25,7 @@ import {
   TITLE_MAX,
   type TurnToolResult,
   ASK_OWNER_TO_CONTINUE_COPY,
+  ASK_OWNER_TO_START_MORE_COPY,
   type AgentStart,
   UNDONE_BY_OWNER_COPY,
   BOARD_AGENT_RUN_DEPTH_KEY,
@@ -537,6 +538,12 @@ export interface AgentMove {
   readonly caller: TurnCaller;
   /** Remote final wave M1: the calling turn's starter account (undefined: this Mac). */
   readonly starterAccountId: string | undefined;
+  /**
+   * C0 §5: called under the project lock when this move into Review will request a review run;
+   * false refuses the move (`ASK_OWNER_TO_START_MORE_COPY`) before anything changes. The board
+   * tools take one of the turn's start slots here, from the engine's own decision.
+   */
+  readonly reserveReviewStart?: (() => boolean) | undefined;
 }
 
 /** A move's or button's starter as a turn caller (Task 5b fix round 3): an actor without the owner flag is a non-owner. */
@@ -2918,10 +2925,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         readonly agent?: { readonly depth: number; readonly label: string } | undefined;
         /** After a completed run: that run's depth (`pipelineStart`). */
         readonly inherited?: { readonly depth: number } | undefined;
+        /** A move's own read of the pipeline switch (`move`); else the switch as it is now. */
+        readonly pipelineOn?: boolean | undefined;
       },
     ): Effect.Effect<StartInfo | null> =>
       Effect.gen(function* () {
-        if (!reviewWouldStart({ autoPipeline, cardThreadId: card.threadId }) || liveRunOf(card.id) !== undefined) return null;
+        if (!reviewWouldStart({ autoPipeline: p.pipelineOn ?? autoPipeline, cardThreadId: card.threadId }) || liveRunOf(card.id) !== undefined) return null;
         const common = {
           caller: p.caller,
           starterAccountId: p.starterAccountId,
@@ -3294,6 +3303,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const outcome = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
+            // The pipeline switch as this move reads it, once: the depth check, the agent's start
+            // slot, the gate stop and the review request all decide from the same value, so the
+            // owner turning it on meanwhile never starts a review nobody reserved a slot for.
+            const pipelineOn = autoPipeline;
             let card = yield* getCard(cardId);
             const live = liveRunOf(card.id);
             const from = card.column;
@@ -3371,7 +3384,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // C0 §5: a review counts against the depth limit too, except an agent handing in
                 // its own card (its run's turn, or a turn in one of the card's chats). A move into
                 // Review that requests no review (`requestReview` below) starts nothing to limit.
-                const reviewStarts = reviewWouldStart({ autoPipeline, cardThreadId: card.threadId });
+                const reviewStarts = reviewWouldStart({ autoPipeline: pipelineOn, cardThreadId: card.threadId });
                 // The card's chats are read only when the answer matters (past the limit).
                 const ownCard =
                   toColumn === "review" &&
@@ -3380,6 +3393,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   (self || (yield* Threads.cardThreadIds(cardId).pipe(withDb)).includes(agent.callerThreadId));
                 if (agentMoveTooDeep({ toColumn, depth, agentRunDepth, ownCard, reviewStarts })) {
                   return yield* Effect.fail(new AgentMoveRefused({ message: ASK_OWNER_TO_CONTINUE_COPY }));
+                }
+                // C0 §5: the review this move will request takes one of the turn's start slots,
+                // reserved here from the same decision (`pipelineOn`) the request below uses.
+                if (toColumn === "review" && reviewStarts && agent.reserveReviewStart !== undefined && !agent.reserveReviewStart()) {
+                  return yield* Effect.fail(new AgentMoveRefused({ message: ASK_OWNER_TO_START_MORE_COPY }));
                 }
                 if (toColumn !== "review") agentStart = { depth, label: agent.label };
               }
@@ -3396,7 +3414,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               getCard(cardId).pipe(
                 Effect.flatMap((placed) =>
                   Effect.gen(function* () {
-                    const stop = reviewMoveGateStop({ autoPipeline, gates: reviewGates });
+                    const stop = reviewMoveGateStop({ autoPipeline: pipelineOn, gates: reviewGates });
                     if (stop !== null && liveRunOf(placed.id) === undefined) {
                       yield* applyGateStop(placed, stop).pipe(withDb);
                       gateLines = stop.activity;
@@ -3407,6 +3425,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       caller: startCaller,
                       starterAccountId: startAccountId,
                       agent: reviewAgent,
+                      pipelineOn,
                     });
                   }),
                 ),
