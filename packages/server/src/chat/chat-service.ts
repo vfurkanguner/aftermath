@@ -1954,7 +1954,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const policy = sandboxPolicyFor({
             cwd: realpathCached(cwd),
             worktreeGitCommonDir: null,
-            excluded: projectGitDenyPaths(check.gitDir),
+            // P10-R16 as for a worktree turn: the merge worktree's `.git` pointer is not
+            // writable (the harness runs git there after the checks).
+            excluded: [...projectGitDenyPaths(check.gitDir), worktreePointerDenyPath(cwd)],
             prefs: settings.get().sandbox,
             home: homedir(),
             accountConfigDirs: accounts.configDirs(),

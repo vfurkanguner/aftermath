@@ -10,6 +10,7 @@ import {
   commitMerge,
   isAncestor,
   mergedPaths,
+  abortCardMerge,
   mergeTargetIntoCard,
   mergeTree,
   prepareMergeWorktree,
@@ -234,9 +235,10 @@ export interface MergeDeps {
   /**
    * §2 step 5, §2a: the card back to In progress with the note (and, for a conflict, its worktree's
    * `base_sha` moved to the target), the round counted. Called under `withProject` (it must not
-   * take it), only while the card is still in Done.
+   * take it), only while the card is still in Done. False when it did not act (the card left Done,
+   * or a run of it is live): nothing about the card changed.
    */
-  readonly sendBack: (cardId: string, back: SendBack) => Effect.Effect<void>;
+  readonly sendBack: (cardId: string, back: SendBack) => Effect.Effect<boolean>;
   /** `merge.checks.<projectId>`. */
   readonly checks: (projectId: string) => Effect.Effect<ReadonlyArray<string>>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
@@ -362,8 +364,18 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             if (now === "moved") yield* deps.setMerge(cardId, { state: "queued", reason: null });
             if (now !== "same") return null;
             const files = Option.getOrNull(yield* mergeTargetIntoCard(git, worktree.path, targetSha).pipe(Effect.option));
-            if (files === null) return null;
-            yield* deps.sendBack(cardId, { kind: "conflict", note: conflictNote(target.target, files), baseSha: targetSha });
+            if (files === null) {
+              yield* abortCardMerge(git, worktree.path).pipe(Effect.ignore);
+              return null;
+            }
+            const sentBack = yield* deps.sendBack(cardId, { kind: "conflict", note: conflictNote(target.target, files), baseSha: targetSha });
+            if (!sentBack) {
+              // Not sent back (a run of the card is live): the half-done merge leaves the card's
+              // worktree as it was, and the card is queued again for the next pass.
+              yield* abortCardMerge(git, worktree.path).pipe(Effect.ignore);
+              yield* deps.setMerge(cardId, { state: "queued", reason: null });
+              return null;
+            }
             return files;
           }),
         );
@@ -400,13 +412,21 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             const sent = yield* deps.withProject(
               projectId,
               Effect.gen(function* () {
-                if ((yield* unchanged) === "left") return false;
-                yield* deps.sendBack(cardId, { kind: "check-failed", note: checkFailedNote(check.label, outcome), check: check.label });
-                return true;
+                const now = yield* unchanged;
+                if (now === "left") return false;
+                // A commit during the checks: the failure is the old head's, so no round is spent;
+                // queued again, the next pass re-pins and re-checks the new head.
+                if (now === "moved") {
+                  yield* deps.setMerge(cardId, { state: "queued", reason: null });
+                  return false;
+                }
+                return yield* deps.sendBack(cardId, { kind: "check-failed", note: checkFailedNote(check.label, outcome), check: check.label });
               }),
             );
             yield* deps.changed(projectId);
-            return sent ? ({ kind: "check-failed", check: check.label } as const) : ({ kind: "skipped", reason: "left Done" } as const);
+            return sent
+              ? ({ kind: "check-failed", check: check.label } as const)
+              : ({ kind: "skipped", reason: "left Done, or changed during the checks" } as const);
           }
         }
       }

@@ -94,8 +94,13 @@ export const prepareMergeWorktree = (git: HarnessGit, projectId: string, merged:
     // No symlink on the way: the folder is exactly where it should be.
     const real = yield* Effect.promise(() => realpath(parent).catch(() => null));
     if (real !== parent) return null;
+    // The checks ran card code in this folder (sandboxed, its `.git` pointer denied): before any
+    // git runs in it, its links into the project `.git` must be exactly the ones `worktree add`
+    // writes (`worktreeGitDir`), or a rewritten pointer could hand git a planted config. Anything
+    // else is deleted and made again.
     const reusable =
       (yield* Effect.promise(() => isDir(path))) &&
+      git.trustedWorktree(path) &&
       (yield* git
         .run(path, ["rev-parse", "--path-format=absolute", "--show-toplevel"], { readOnly: true })
         .pipe(
@@ -131,6 +136,13 @@ export const mergeTargetIntoCard = (git: HarnessGit, cardPath: string, target: s
       timeoutMs: MERGE_GIT_TIMEOUT_MS,
     });
     return yield* git.records(dir, ["diff", "--name-only", "-z", "--diff-filter=U"]);
+  });
+
+/** Undoes `mergeTargetIntoCard` when the card was not sent back after all (`git merge --abort`). */
+export const abortCardMerge = (git: HarnessGit, cardPath: string) =>
+  Effect.gen(function* () {
+    const dir = yield* git.cardDir(cardPath);
+    yield* git.run(dir, ["merge", "--abort"], { timeoutMs: MERGE_GIT_TIMEOUT_MS });
   });
 
 /** Whether `ancestor` is reachable from `of` (`merge-base --is-ancestor`). */

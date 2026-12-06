@@ -801,7 +801,7 @@ export interface KanbanEngineShape {
    * C3 §2 step 5, §2a: the merge queue sends a card in Done back to In progress (see
    * `MergeDeps.sendBack`). MUST run under `withProject` (it does not take it).
    */
-  readonly mergeSendBack: (cardId: string, back: SendBack) => Effect.Effect<void>;
+  readonly mergeSendBack: (cardId: string, back: SendBack) => Effect.Effect<boolean>;
   /**
    * C3 §2 step 7: a merge moved the project's branch: the dispatcher's reachability is read again
    * on its next pass (`lastRefresh` cleared), and a pass is requested so dependents start now.
@@ -885,6 +885,41 @@ export const enqueueOnDone = (card: Pick<CardRow, "id" | "projectId">, by: Merge
     const auto = parseMergeAuto(yield* Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, card.projectId)));
     const queuedBy = queuedByOnEnterDone({ auto, by });
     if (queuedBy !== null) yield* Cards.enqueueMerge(card.id, queuedBy);
+  });
+
+/**
+ * C3 §2 step 5, §2a: the database side of the merge queue's send-back of a card in Done. For a
+ * conflict the card's worktree `base_sha` becomes the target sha (the base branch is merged into
+ * it, markers left), so its diffs and gates show only its own change. The card goes to In progress
+ * and its merge state is written after the move (`Cards.move` clears it on the way out of Done).
+ * The round counts against `auto_rounds`: with the pipeline on and a round left, the fix run's
+ * prompt is returned (the caller starts it); otherwise the card waits for the owner with the note
+ * as its attention (`failed`, or `rounds-exhausted`) and null is returned.
+ */
+export const mergeSendBackWrite = (
+  card: CardRow,
+  back: SendBack,
+  p: { readonly autoPipeline: boolean; readonly autoRounds: number },
+) =>
+  Effect.gen(function* () {
+    if (back.kind === "conflict") {
+      const worktree = yield* Worktrees.byCard(card.id);
+      if (Option.isSome(worktree)) yield* Worktrees.setBaseSha(worktree.value.id, back.baseSha);
+    }
+    yield* placeCard(card, "in_progress", 0);
+    yield* Cards.setMerge(card.id, {
+      state: back.kind === "conflict" ? "conflict" : "failed",
+      reason: back.kind === "conflict" ? back.note : back.check,
+    });
+    const next = p.autoPipeline ? nextRound(card.autoRounds, p.autoRounds) : null;
+    if (next === null || next.kind === "exhausted") {
+      yield* Cards.setAttention(card.id, next === null ? "failed" : "rounds-exhausted", back.note);
+      yield* CardActivity.add(card.id, next === null ? mergeSentBackLine(back.kind, null, p.autoRounds) : roundsExhaustedLine());
+      return null;
+    }
+    yield* Cards.setAutoRounds(card.id, next.round);
+    yield* CardActivity.add(card.id, mergeSentBackLine(back.kind, next.round, p.autoRounds));
+    return { round: next.round, report: mergeReport(back.kind, back.note) };
   });
 
 /** Whether `dir` resolves (symlinks followed) to `root` or a folder inside it. */
@@ -3139,43 +3174,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
 
     /**
      * C3 §2 step 5, §2a: the merge queue sends a Done card back to work (called under the project
-     * lock). The card goes to In progress; for a conflict its worktree's `base_sha` becomes the
-     * target sha (the base branch is merged into it, markers left). The round counts against
-     * `auto_rounds`: with the pipeline on and a round left a fix run starts with the note; else the
-     * card waits for the owner with the note as its attention. The merge state is written after the
-     * move (`Cards.move` clears it on the way out of Done).
+     * lock; the writes are `mergeSendBackWrite`). With a round left a fix run starts with the note.
+     * False (nothing changed) when the card is no longer in Done or a run of it is live.
      */
     const mergeSendBack: KanbanEngineShape["mergeSendBack"] = (cardId, back) =>
       Effect.gen(function* () {
         const found = yield* Cards.get(cardId).pipe(withDb);
-        if (Option.isNone(found) || found.value.column !== "done" || liveRunOf(cardId) !== undefined) return;
+        if (Option.isNone(found) || found.value.column !== "done" || liveRunOf(cardId) !== undefined) return false;
         const card = found.value;
-        if (back.kind === "conflict") {
-          const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
-          if (Option.isSome(worktree)) yield* Worktrees.setBaseSha(worktree.value.id, back.baseSha).pipe(withDb);
+        const fix = yield* mergeSendBackWrite(card, back, { autoPipeline, autoRounds }).pipe(withDb);
+        if (fix !== null) {
+          // Undo of this fix leaves the note on the card (Resume then has it).
+          yield* requestFix(
+            { ...card, column: "in_progress", attention: "failed", lastError: back.note },
+            { cause: "review", report: fix.report },
+            "local",
+            undefined,
+            { depth: 0 },
+          );
         }
-        yield* placeCard(card, "in_progress", 0).pipe(withDb);
-        yield* Cards.setMerge(cardId, {
-          state: back.kind === "conflict" ? "conflict" : "failed",
-          reason: back.kind === "conflict" ? back.note : back.check,
-        }).pipe(withDb);
-        const next = autoPipeline ? nextRound(card.autoRounds, autoRounds) : null;
-        const placed = { ...card, column: "in_progress" as const };
-        if (next === null || next.kind === "exhausted") {
-          yield* Cards.setAttention(cardId, next === null ? "failed" : "rounds-exhausted", back.note).pipe(withDb);
-          yield* CardActivity.add(cardId, next === null ? mergeSentBackLine(back.kind, null, autoRounds) : roundsExhaustedLine()).pipe(withDb);
-          return;
-        }
-        yield* Cards.setAutoRounds(cardId, next.round).pipe(withDb);
-        // Undo of this fix leaves the note on the card (Resume then has it).
-        yield* requestFix(
-          { ...placed, attention: "failed", lastError: back.note },
-          { cause: "review", report: mergeReport(back.kind, back.note) },
-          "local",
-          undefined,
-          { depth: 0 },
-        );
-        yield* CardActivity.add(cardId, mergeSentBackLine(back.kind, next.round, autoRounds)).pipe(withDb);
+        return true;
       });
 
     /**

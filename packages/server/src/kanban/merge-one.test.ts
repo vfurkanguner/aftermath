@@ -150,6 +150,7 @@ const depsOf = (
         f.card.column = "in_progress";
         f.card.mergeState = back.kind === "conflict" ? "conflict" : "failed";
         if (back.kind === "conflict" && f.card.worktree !== null) f.card.worktree = { ...f.card.worktree, baseSha: back.baseSha };
+        return true;
       }),
     checks: () => Effect.succeed(checks ?? ["true"]),
     sandbox: () => Effect.succeed(null),
@@ -302,6 +303,74 @@ test("a conflict sends the card back with the markers in its worktree and base_s
   git(f.cardPath, "commit", "-q", "--no-edit");
   expect(git(f.cardPath, "diff", "--name-only", target, "HEAD")).toBe("shared.txt");
   expect(git(f.cardPath, "diff", target, "HEAD", "--", "shared.txt")).toContain("+card");
+});
+
+test("a conflict the engine does not send back (a run is live): the merge into the card is undone, the card queued again", async () => {
+  const f = fixture({ "shared.txt": "one\ncard\nthree\n" });
+  await approve(f);
+  commitFile(f.root, "shared.txt", "one\nmain\nthree\n");
+  const cardHead = headOf(f.cardPath);
+  const result = await run(depsOf(f, { sendBack: () => Effect.succeed(false) }), f.card.id);
+  expect(result.kind).toBe("skipped");
+  expect(f.card.column).toBe("done");
+  expect(f.card.mergeState).toBe("queued");
+  expect(headOf(f.cardPath)).toBe(cardHead);
+  expect(git(f.cardPath, "status", "--porcelain")).toBe("");
+  expect(readFileSync(join(f.cardPath, "shared.txt"), "utf8")).toBe("one\ncard\nthree\n");
+});
+
+test("a check fails while the card got a new commit: not sent back (no round spent), queued again", async () => {
+  const f = fixture();
+  await approve(f);
+  const deps = depsOf(f, {
+    check: () => {
+      commitFile(f.cardPath, "src/feature.test.ts", "test\n");
+      return { kind: "failed", exitCode: 1, tail: "old head failed", timedOut: false };
+    },
+  });
+  const result = await run(deps, f.card.id);
+  expect(result.kind).toBe("skipped");
+  expect(f.sentBack).toEqual([]);
+  expect(f.card.column).toBe("done");
+  expect(f.card.mergeState).toBe("queued");
+  expect(headOf(f.root)).toBe(f.base);
+});
+
+test("a merge worktree whose .git pointer was rewritten is not trusted: deleted and made again before git runs there", async () => {
+  const f = fixture();
+  await approve(f);
+  await run(depsOf(f), f.card.id);
+  const mergeDir = join(f.root, ".aftermath", "merge", f.card.projectId);
+  // What a check's code could try: point the worktree's `.git` at a git dir of its own.
+  // A git dir of its own whose work tree is the merge folder, so `rev-parse --show-toplevel` there
+  // still answers the merge folder: only the pointer check (`worktreeGitDir`) tells it apart.
+  const evilRepo = join(dir, `evil${n}`);
+  git(dir, "init", "-q", evilRepo);
+  const evil = join(evilRepo, ".git");
+  git(evilRepo, "config", "core.worktree", mergeDir);
+  writeFileSync(join(mergeDir, ".git"), `gitdir: ${evil}\n`);
+  expect(git(mergeDir, "rev-parse", "--path-format=absolute", "--show-toplevel")).toBe(mergeDir);
+  writeFileSync(join(mergeDir, "leftover.txt"), "x");
+  const path2 = join(f.root, ".aftermath", "worktrees", "after");
+  git(f.root, "worktree", "add", "-q", "-b", "aftermath/after", path2, "main");
+  const base2 = headOf(f.root);
+  commitFile(path2, "src/after.ts", "after\n");
+  const g: Fixture = {
+    ...f,
+    cardPath: path2,
+    base: base2,
+    card: { ...f.card, id: "card-after", mergeState: "queued", worktree: { path: path2, branch: "aftermath/after", baseSha: base2, baseRef: "main" } },
+    moves: [],
+    mergedCalls: [],
+    checkRuns: [],
+    states: [],
+    sentBack: [],
+  };
+  await approve(g);
+  expect((await run(depsOf(g), g.card.id)).kind).toBe("merged");
+  expect(readFileSync(join(mergeDir, ".git"), "utf8")).not.toContain(evil);
+  expect(existsSync(join(mergeDir, "leftover.txt"))).toBe(false);
+  expect(headOf(mergeDir)).toBe(headOf(f.root));
 });
 
 test("a failing check: no move, the card goes back with the command and the output's tail", async () => {

@@ -2118,6 +2118,8 @@ export const MERGE_DIR = ".aftermath/merge";
 
 export interface HarnessGit {
   readonly realRoot: string;
+  /** Whether `path`'s links into the project `.git` are the ones `worktree add` wrote (`worktreeGitDir`). */
+  readonly trustedWorktree: (path: string) => boolean;
   /** A stored card worktree path, checked like every other (`<root>/.aftermath/worktrees/<slug>`). */
   readonly cardDir: (path: string) => Effect.Effect<string, WorktreeError>;
   /**
@@ -2169,6 +2171,7 @@ export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeErro
     ];
     const harness: HarnessGit = {
       realRoot: layout.realRoot,
+      trustedWorktree: (path) => worktreeGitDir(layout.realRoot, path).ok,
       cardDir: (path) =>
         Effect.gen(function* () {
           if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
