@@ -161,6 +161,8 @@ export const fastForward = <E>(
       gitBaseEnv(),
       { mode: "local", timeoutMs: NETWORK_TIMEOUT_MS },
     ).pipe(
+      // A shutdown never kills the checkout half-way: the merge finishes (or times out) first.
+      Effect.uninterruptible,
       Effect.as(null),
       Effect.catch((e: RemoteRunError) =>
         Effect.succeed<FfOutcome>(
@@ -285,6 +287,8 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
       // One background sync per project at a time; the owner's "Fetch now" always runs (a second
       // fast-forward is harmless: it re-checks HEAD under the lock).
       if (trigger !== "manual" && inflight.has(projectId)) return Effect.succeed<SyncResult>({ kind: "busy", fetch: "skipped" });
+      // Only the sync that set the flag clears it (a "Fetch now" beside a background one leaves it).
+      const owns = !inflight.has(projectId);
       inflight.add(projectId);
       return syncOnce(projectId, trigger).pipe(
         Effect.catchCause((cause) =>
@@ -294,7 +298,7 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
                 Effect.as<SyncResult>({ kind: "skipped", fetch: "skipped", reason: "sync failed" }),
               ),
         ),
-        Effect.ensuring(Effect.sync(() => inflight.delete(projectId))),
+        Effect.ensuring(Effect.sync(() => owns && inflight.delete(projectId))),
       );
     });
 
