@@ -1,5 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { isRemoteWindow } from "@/remote/remote-config";
+import {
+  autoSendDelay,
+  type Endpointer,
+  endpointLevel,
+  endpointStatus,
+  endpointStop,
+  endpointText,
+  newEndpointer,
+} from "./auto-send";
 import { COMMAND_PHRASES } from "./commands";
 import { getDictationPrefs } from "./dictation-prefs";
 import { MicrophoneError, type Recorder, startRecorder } from "./recorder";
@@ -8,8 +17,10 @@ import { joinTranscript } from "./transcript";
 /*
  * One dictation at a time, for one composer: the microphone opens, the desktop's on-device
  * recogniser turns the speech into text (shown live above the composer), and when the speaker is
- * done the text goes into that composer at the caret. It is never sent: the owner reads it, edits
- * it and presses Enter. Esc drops it. Nothing is recorded or kept.
+ * done the text goes into that composer at the caret, for the owner to read, edit and send. It is
+ * sent for them only when they ask (Enter or Send now while it listens) or after a silence that
+ * follows speech (Settings › Dictation), shown as a countdown first that Esc stops. Esc otherwise
+ * drops it. Nothing is recorded or kept.
  */
 
 export type DictationPhase = "idle" | "starting" | "listening" | "downloading" | "finishing";
@@ -32,6 +43,12 @@ export interface DictationView {
   readonly volatile: string;
   /** The microphone's level, 0…1. */
   readonly level: number;
+  /** The language it listens in (a BCP-47 tag). */
+  readonly locale: string;
+  /** The auto-send countdown after a silence, while it runs. */
+  readonly countdown: { readonly remainingMs: number; readonly totalMs: number } | null;
+  /** Finishing to send (not only to insert). */
+  readonly sending: boolean;
   /**
    * The last failure, for the composer it happened in (a dictation) or the command bar (a
    * command); cleared by the next dictation or dismissal.
@@ -47,6 +64,9 @@ const IDLE: DictationView = {
   settled: "",
   volatile: "",
   level: 0,
+  locale: "",
+  countdown: null,
+  sending: false,
   error: null,
 };
 /** A dictation left running this long stops by itself (a forgotten toggle must not listen all day). */
@@ -57,6 +77,8 @@ const MAX_COMMAND_MS = 15_000;
 const MAX_CONTEXT_WORDS = 200;
 /** Every command phrase, for the recogniser to expect while it listens for a command. */
 const commandWords: readonly string[] = [...new Set(Object.values(COMMAND_PHRASES).flat())];
+/** How often a listening dictation checks its silence (and moves the countdown). */
+const TICK_MS = 100;
 /** After a stop, the final text comes within this or the live text is taken as it is. */
 const FINISH_TIMEOUT_MS = 8_000;
 /** An error message clears itself after this. */
@@ -95,13 +117,22 @@ interface Session {
   /** Always set for `dictate`; a command may have no chat to act on. */
   readonly panelId: string | null;
   recorder: Recorder | null;
-  /** Released (or stopped) before the microphone was open. */
+  /** Released (or stopped) before the recogniser was started. */
   stopWanted: boolean;
+  /** The recogniser was told to start (`api.start`): a stop from here on finishes at once. */
+  started: boolean;
   cancelled: boolean;
   /** The recogniser's last error, shown if the dictation ends with no text. */
   error: string | null;
   limit: ReturnType<typeof setTimeout> | null;
   finishing: ReturnType<typeof setTimeout> | null;
+  /**
+   * The text is to be sent once inserted: asked (Enter, Send now) or after a silence ("auto":
+   * only if there is text).
+   */
+  send: "asked" | "auto" | null;
+  endpointer: Endpointer;
+  tick: ReturnType<typeof setInterval> | null;
 }
 
 let view: DictationView = IDLE;
@@ -110,7 +141,7 @@ let errorTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 let unlisten: (() => void) | null = null;
 /** Where finished text goes (the composer registers `insertIntoComposer` here, so no import cycle). */
-let sink: ((panelId: string, text: string) => void) | null = null;
+let sink: ((panelId: string, text: string, submit: boolean) => void) | null = null;
 
 const set = (patch: Partial<DictationView>): void => {
   view = { ...view, ...patch };
@@ -128,12 +159,16 @@ export const subscribeDictation = subscribe;
 export const useDictation = (): DictationView => useSyncExternalStore(subscribe, getDictationView);
 export const dictationActive = (): boolean => session !== null;
 
-export const setDictationSink = (fn: (panelId: string, text: string) => void): void => {
+/**
+ * Where finished text goes: into the composer of `panelId`, then (`submit`) sent the way Enter
+ * sends it (queued while a turn runs); `text` may be "" to send what is already there.
+ */
+export const setDictationSink = (fn: (panelId: string, text: string, submit: boolean) => void): void => {
   sink = fn;
 };
 
 /** Puts dictated `text` into the composer of `panelId` (a command that was none falls back here). */
-export const insertDictated = (panelId: string, text: string): void => sink?.(panelId, text);
+export const insertDictated = (panelId: string, text: string): void => sink?.(panelId, text, false);
 
 /** Where a command utterance goes (`command-runner.ts` registers itself, so no import cycle). */
 let commandHandler: ((utterance: string, panelId: string | null) => void) | null = null;
@@ -169,21 +204,54 @@ const end = (s: Session): void => {
   s.recorder = null;
   if (s.limit !== null) clearTimeout(s.limit);
   if (s.finishing !== null) clearTimeout(s.finishing);
+  stopClocks(s);
   if (session !== s) return;
   session = null;
   set({ ...IDLE, error: view.error });
 };
 
-/** Puts the dictation's text into its composer (a command's: runs it), if there is any. */
+/** The silence clock stops (the session finishes or ends). */
+const stopClocks = (s: Session): void => {
+  if (s.tick !== null) clearInterval(s.tick);
+  s.tick = null;
+};
+
+/**
+ * Puts the dictation's text into its composer (a command's: runs it), if there is any, and sends
+ * it when asked or after a silence (never an empty one: Send now with nothing said sends what the
+ * composer holds, as Enter would).
+ */
 const deliver = (s: Session, text: string): void => {
   const clean = text.trim();
-  if (clean === "") {
-    if (s.error !== null) showError(s.panelId, s.error, s.purpose);
-  } else if (s.purpose === "command") {
-    commandHandler?.(clean, s.panelId);
-  } else if (s.panelId !== null) {
-    sink?.(s.panelId, clean);
+  if (s.purpose === "command") {
+    if (clean !== "") commandHandler?.(clean, s.panelId);
+    else if (s.error !== null) showError(s.panelId, s.error, s.purpose);
+    return;
   }
+  const submit = s.send === "asked" || (s.send === "auto" && clean !== "");
+  if (clean === "" && s.error !== null) showError(s.panelId, s.error, s.purpose);
+  if (s.panelId !== null && (clean !== "" || submit)) sink?.(s.panelId, clean, submit);
+};
+
+/** New text: the silence starts over. */
+const onText = (s: Session, settled: string, volatile: string): void => {
+  s.endpointer = endpointText(s.endpointer, joinTranscript(settled, volatile), Date.now());
+  set({ settled, volatile });
+};
+
+/** Every `TICK_MS` while listening: the silence's countdown, and the send when it runs out. */
+const onTick = (s: Session): void => {
+  if (session !== s || view.phase === "finishing") return;
+  const delay = autoSendDelay(getDictationPrefs().autoSendMs, s.purpose, view.mode);
+  const status = endpointStatus(s.endpointer, Date.now(), delay);
+  if (status.kind === "due") {
+    s.send = "auto";
+    stopDictation();
+    return;
+  }
+  const countdown =
+    status.kind === "countdown" && delay !== null ? { remainingMs: status.remainingMs, totalMs: delay } : null;
+  if (countdown?.remainingMs !== view.countdown?.remainingMs) set({ countdown });
 };
 
 const listen = (): void => {
@@ -198,7 +266,7 @@ const listen = (): void => {
         else if (event.state === "listening" && view.phase === "downloading") set({ phase: "listening" });
         break;
       case "text":
-        set({ settled: event.final, volatile: event.volatile });
+        onText(s, event.final, event.volatile);
         break;
       case "error":
         s.error = messageFor(event.reason);
@@ -234,13 +302,18 @@ export const startDictation = async (
     panelId,
     recorder: null,
     stopWanted: false,
+    started: false,
     cancelled: false,
     error: null,
     limit: null,
     finishing: null,
+    send: null,
+    endpointer: newEndpointer(Date.now()),
+    tick: null,
   };
   session = s;
-  set({ ...IDLE, phase: "starting", purpose, panelId, mode });
+  const prefs = getDictationPrefs();
+  set({ ...IDLE, phase: "starting", purpose, panelId, mode, locale: prefs.locale === "" ? navigator.language : prefs.locale });
   listen();
   const readiness = await api.prepare().catch(() => ({ ok: false as const, reason: "helper-failed" as const }));
   if (session !== s || s.cancelled) return;
@@ -254,18 +327,20 @@ export const startDictation = async (
     end(s);
     return;
   }
-  const prefs = getDictationPrefs();
   // A command's own phrases go first: the recogniser then expects "gönder", not "gönderen".
   const words = purpose === "command" ? [...new Set([...commandWords, ...prefs.words])].slice(0, MAX_CONTEXT_WORDS) : prefs.words;
   // The recogniser gets ready while the microphone opens; audio that comes first waits in it.
   api.start(s.id, prefs.locale, words);
+  s.started = true;
   try {
     s.recorder = await startRecorder(
       (pcm) => {
-        if (session === s && !s.cancelled) api.audio(s.id, pcm);
+        if (session === s && !s.cancelled && view.phase !== "finishing") api.audio(s.id, pcm);
       },
       (level) => {
-        if (session === s) set({ level });
+        if (session !== s) return;
+        s.endpointer = endpointLevel(s.endpointer, level, Date.now());
+        set({ level });
       },
     );
   } catch (error) {
@@ -279,24 +354,42 @@ export const startDictation = async (
     s.recorder.close();
     return;
   }
+  // Stopped while the microphone was still opening (it is finishing from what was heard): it
+  // isn't needed any more.
+  if (view.phase === "finishing") {
+    s.recorder.close();
+    s.recorder = null;
+    return;
+  }
   s.limit = setTimeout(() => stopDictation(), purpose === "command" ? MAX_COMMAND_MS : MAX_DICTATION_MS);
+  if (purpose === "dictate") s.tick = setInterval(() => onTick(s), TICK_MS);
   if (view.phase === "starting") set({ phase: "listening" });
   if (s.stopWanted) stopDictation();
 };
 
-/** The speaker is done: the microphone closes, the rest is transcribed, then it goes into the composer. */
-export const stopDictation = (): void => {
+/**
+ * The speaker is done: the microphone closes, the rest is transcribed, then it goes into the
+ * composer; `send` (Enter, the Send button) sends it too.
+ */
+export const stopDictation = (options?: { readonly send?: boolean }): void => {
   const s = session;
   if (s === null || view.phase === "finishing") return;
-  if (s.recorder === null) {
+  if (options?.send === true && s.purpose === "dictate") s.send = "asked";
+  // Before the recogniser was started (the first microphone prompt, a quick tap of a held key):
+  // it ends as soon as the start gets there, with nothing to insert.
+  if (!s.started) {
     s.stopWanted = true;
     return;
   }
-  set({ phase: "finishing", level: 0 });
+  // From here a press always finishes, even while the microphone is still opening: the recogniser
+  // may already be listening (and showing text), and a stop that waited for the microphone was
+  // silently lost when it was slow or never came.
+  stopClocks(s);
+  set({ phase: "finishing", level: 0, countdown: null, sending: s.send !== null });
   // The microphone stays open a moment for the last syllable and hands on what it buffered; only
   // then is the recogniser told the speech is over. A cancel meanwhile closes it at once (`end`).
-  const recorder = s.recorder;
-  void recorder.finish().then(() => {
+  const tail = s.recorder === null ? Promise.resolve() : s.recorder.finish();
+  void tail.then(() => {
     if (session === s && !s.cancelled) bridge()?.stop(s.id);
   });
   s.finishing = setTimeout(() => {
@@ -318,16 +411,43 @@ export const cancelDictation = (): void => {
   end(s);
 };
 
-/** A held key or the button pressed again: stop a running dictation of `panelId`, else start one. */
+/**
+ * Esc: the auto-send countdown is stopped and the dictation goes on, only inserting from now on
+ * unless Send now is asked; a send already finishing only inserts; otherwise the dictation is
+ * dropped.
+ */
+export const escapeDictation = (): void => {
+  const s = session;
+  if (s === null) return;
+  if (s.purpose === "dictate" && view.phase !== "finishing" && view.countdown !== null) {
+    s.endpointer = endpointStop(s.endpointer);
+    set({ countdown: null });
+    return;
+  }
+  // A moment late (the countdown ran out, or Send now was pressed): the text still goes in, unsent.
+  if (s.purpose === "dictate" && view.phase === "finishing" && view.sending) {
+    s.send = null;
+    set({ sending: false });
+    return;
+  }
+  cancelDictation();
+};
+
+/**
+ * The mic button: starts a dictation into `panelId`, or (■) stops the one running. One dictation
+ * runs at a time and ■ shows only on its composer, so ■ stops it whatever `panelId` this copy of
+ * the button was given: a press is never silently dropped over an id mismatch.
+ */
 export const toggleDictation = (panelId: string): void => {
   if (session === null) void startDictation(panelId, "toggle");
-  else if (session.purpose === "dictate" && session.panelId === panelId) stopDictation();
+  else if (session.purpose === "dictate") stopDictation();
 };
 
 /** The window lost focus: a key's release would never arrive, so a live dictation stops now. */
 export const stopOnBlur = (): void => {
   const s = session;
   if (s === null) return;
+  // Not while the microphone opens: the system's microphone prompt takes the focus then.
   if (s.recorder !== null) {
     stopDictation();
     return;
