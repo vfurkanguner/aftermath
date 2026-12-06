@@ -109,7 +109,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { parseMergeAuto, queuedByOnEnterDone, type SendBack } from "./merge-queue.js";
+import { parseMergeAuto, queuedByOnEnterDone, type RevertResult, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -586,6 +586,14 @@ export interface GitHooks {
   readonly fetchNow: (projectId: string) => Effect.Effect<void>;
 }
 
+/** C3: what the merge queue hands the engine at boot (`setMergeHooks`), for the owner's RPCs. */
+export interface MergeHooks {
+  /** A pass of the project's queue (`MergeQueue.kick`). */
+  readonly kick: (projectId: string, retryWaiting: boolean) => Effect.Effect<void>;
+  /** §3: the owner's Revert (`MergeQueue.revert`). */
+  readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
+}
+
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
   readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -817,6 +825,10 @@ export interface KanbanEngineShape {
    * on its next pass (`lastRefresh` cleared), and a pass is requested so dependents start now.
    */
   readonly reachabilityChanged: (projectId: string) => Effect.Effect<void>;
+  /** C3: the merge queue's hooks, set once at boot (never in e2e with the queue off). */
+  readonly setMergeHooks: (hooks: MergeHooks) => void;
+  /** The merge queue's hooks, or null while the queue is off. */
+  readonly mergeHooks: () => MergeHooks | null;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -1131,6 +1143,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     // C2 §5: the git status line per project, filled by the git sync's `refresh` hook.
     const gitStates = new Map<string, BoardGitState>();
     let gitHooks: GitHooks = { refresh: () => Effect.void, fetchNow: () => Effect.void };
+    let mergeHooks: MergeHooks | null = null;
     /** Per project with a refresh running: whether another was requested meanwhile. */
     const gitRefreshing = new Map<string, boolean>();
     const setGit = (projectId: string, state: BoardGitState) =>
@@ -5108,6 +5121,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setGitHooks: (hooks) => {
         gitHooks = hooks;
       },
+      setMergeHooks: (hooks) => {
+        mergeHooks = hooks;
+      },
+      mergeHooks: () => mergeHooks,
       gitOf: (projectId) => gitStates.get(projectId),
       setGit,
       refreshGit,

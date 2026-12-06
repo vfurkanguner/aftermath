@@ -19,6 +19,9 @@ import {
   LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
+  MERGE_CHECK_MAX_CHARS,
+  MERGE_CHECKS_MAX,
+  type MergeSettings,
   PRESET_KINDS,
   PRESET_MAX_CHARS,
   type PresetKind,
@@ -41,7 +44,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { actionErrorCopy, getBoardPresets, setBoardPresets, setMaxRunning, setPipelineSettings } from "@/data/board";
+import {
+  actionErrorCopy,
+  getBoardPresets,
+  getMergeSettings,
+  setBoardPresets,
+  setMaxRunning,
+  setMergeSettings,
+  setPipelineSettings,
+} from "@/data/board";
 import { call } from "@/data/connection";
 import { ConfirmDialog } from "./confirm-dialog";
 
@@ -100,6 +111,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
     <TestSettingsButton projectId={projectId} />
     <AgentSettingsButton projectId={projectId} />
     <PipelineSettingsButton projectId={projectId} />
+    <MergeSettingsButton projectId={projectId} />
     <AllowedFoldersButton projectId={projectId} />
     </>
   );
@@ -1112,6 +1124,152 @@ export function AllowedFoldersButton({ projectId }: { projectId: string }) {
               ))}
             </ul>
           )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+const MERGE_COPY = {
+  open: "Merge",
+  title: "Merge queue",
+  intro:
+    "A card that reaches Done is merged into the branch it started from, one at a time, after the merged code passes these checks. The checks run sandboxed, in order, and stop at the first failure.",
+  auto: "Merge cards in Done automatically",
+  autoHint: "Off: cards stay in Done with a Merge button.",
+  checks: "Merge checks",
+  checksHint: `One command per line, cheapest first; "affected-unit-tests" runs the unit tests of the packages the card touched. Empty: no checks. Dependencies are installed before the checks.`,
+  tooMany: `At most ${MERGE_CHECKS_MAX} checks, each up to ${MERGE_CHECK_MAX_CHARS} characters.`,
+  loadFailed: "Could not load the merge settings.",
+  save: "Save",
+  cancel: "Cancel",
+} as const;
+
+const checksText = (checks: readonly string[]): string => checks.join("\n");
+const checksOf = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((c) => c.trim())
+    .filter((c) => c !== "");
+
+/** "Merge": the project's merge queue settings (`merge.auto`, `merge.checks`); owner only. */
+function MergeSettingsButton({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState(false);
+  const [settings, setSettings] = useState<MergeSettings | null>(null);
+  const [auto, setAuto] = useState(true);
+  const [checks, setChecks] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void getMergeSettings(projectId).then((s) => {
+      if (!live) return;
+      if (s === null) {
+        setError(MERGE_COPY.loadFailed);
+        return;
+      }
+      setError(null);
+      setSettings(s);
+      setAuto(s.auto);
+      setChecks(checksText(s.checks));
+    });
+    return () => {
+      live = false;
+    };
+  }, [open, projectId]);
+
+  const save = async (): Promise<void> => {
+    const list = checksOf(checks);
+    if (list.length > MERGE_CHECKS_MAX || list.some((c) => c.length > MERGE_CHECK_MAX_CHARS)) {
+      setError(MERGE_COPY.tooMany);
+      return;
+    }
+    setBusy(true);
+    const r = await setMergeSettings(projectId, { auto, checks: list });
+    setBusy(false);
+    if (!r.ok) {
+      setError(r.error);
+      return;
+    }
+    setSettings(r.settings);
+    setOpen(false);
+  };
+
+  const loading = settings === null || busy;
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="board-merge-settings-open"
+        onClick={() => {
+          setSettings(null);
+          setError(null);
+          setOpen(true);
+        }}
+        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        {MERGE_COPY.open}
+      </button>
+      <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
+        <DialogContent data-testid="board-merge-settings" className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{MERGE_COPY.title}</DialogTitle>
+            <DialogDescription>{MERGE_COPY.intro}</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                data-testid="merge-settings-auto"
+                className="mt-0.5 size-4 accent-primary"
+                checked={auto}
+                disabled={loading}
+                onChange={(e) => setAuto(e.target.checked)}
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-[12px] text-text">{MERGE_COPY.auto}</span>
+                <span className="text-[11px] text-text-muted">{MERGE_COPY.autoHint}</span>
+              </span>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="flex items-center justify-between gap-2">
+                <span className="text-[12px] text-text">{MERGE_COPY.checks}</span>
+                <button
+                  type="button"
+                  data-testid="merge-settings-reset"
+                  disabled={loading}
+                  onClick={() => settings !== null && setChecks(checksText(settings.defaultChecks))}
+                  className="text-[11px] text-text-muted hover:text-text disabled:opacity-50"
+                >
+                  {RESET_TO_DEFAULT_COPY}
+                </button>
+              </span>
+              <Textarea
+                data-testid="merge-settings-checks"
+                value={checks}
+                rows={4}
+                disabled={loading}
+                className="font-mono text-[12px] md:text-[12px]"
+                onChange={(e) => setChecks(e.target.value)}
+              />
+              <span className="text-[11px] text-text-muted">{MERGE_COPY.checksHint}</span>
+            </label>
+          </div>
+          {error === null ? null : (
+            <p role="alert" className="text-[12px] text-danger">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+              {MERGE_COPY.cancel}
+            </Button>
+            <Button type="button" size="sm" data-testid="merge-settings-save" disabled={loading} onClick={() => void save()}>
+              {MERGE_COPY.save}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </>

@@ -385,7 +385,7 @@ function BoardHeader({
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
         </div>
       </div>
-      <GitStatusLine projectId={projectId} git={meta.git} />
+      <GitStatusLine projectId={projectId} git={meta.git} mergeQueue={meta.mergeQueue} mergePaused={meta.mergePaused} />
       <p data-testid="board-hint" className="mt-1 text-[12px] text-text-muted">
         {HINT}
       </p>

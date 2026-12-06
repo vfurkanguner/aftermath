@@ -20,6 +20,7 @@ import {
   type MergeQueueDeps,
   parseMergeChecks,
   parseMergePaused,
+  type RevertCard,
 } from "./merge-queue.js";
 
 /*
@@ -131,10 +132,65 @@ export const startMergeQueue = (
           return out;
         }).pipe(withDb, orElse<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>([])),
       lastMerge: (projectId, cardId, since) => GitRefMoves.lastMergeOf(projectId, cardId, since).pipe(withDb),
+      revertCard: (cardId) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return null;
+          // The worktree row stays after its removal (state `removed`): its branch names the merge.
+          const w = yield* Worktrees.byCard(cardId);
+          const card: RevertCard = {
+            id: row.value.id,
+            projectId: row.value.projectId,
+            title: row.value.title,
+            column: row.value.column,
+            mergeState: row.value.mergeState,
+            mergedSha: row.value.mergedSha,
+            branch: Option.isSome(w) ? w.value.branch : null,
+          };
+          return card;
+        }).pipe(withDb, orElse<RevertCard | null>(null)),
+      mergeRef: (projectId, cardId) =>
+        GitRefMoves.lastMergeOf(projectId, cardId, 0).pipe(
+          withDb,
+          Effect.map((move) => move?.ref ?? null),
+          orElse<string | null>(null),
+        ),
+      openFixCard: (card, fix) =>
+        Effect.gen(function* () {
+          const made = yield* boardService.create({
+            projectId: card.projectId,
+            column: "todo",
+            title: fix.title,
+            description: fix.body,
+          });
+          yield* CardActivity.add(card.id, `Fix card opened: ${fix.title}`).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
+          yield* board.changed(card.projectId);
+          return made.id;
+        }).pipe(orElse<string | null>(null)),
       paused: (projectId) =>
         Settings.get(projectKey(MERGE_PAUSED_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergePaused), orElse(true)),
     };
     const queue = makeMergeQueue(deps, scope);
+    // The owner's Merge, Revert and Pause RPCs reach the queue through the engine.
+    board.setMergeHooks({
+      kick: queue.kick,
+      revert: (cardId, reason) =>
+        queue.revert(cardId, reason).pipe(
+          Effect.tap((result) =>
+            result.kind === "reverted"
+              ? CardActivity.add(cardId, `Merge reverted as ${result.sha.slice(0, 7)}`).pipe(withDb, Effect.asVoid, orElse<void>(undefined))
+              : result.kind === "needs-card"
+                ? CardActivity.add(cardId, `Revert needs a card: ${result.cause}`).pipe(withDb, Effect.asVoid, orElse<void>(undefined))
+                : Effect.void,
+          ),
+          // The header's git line follows the moved branch.
+          Effect.tap((result) =>
+            result.kind === "reverted"
+              ? deps.revertCard(cardId).pipe(Effect.flatMap((c) => (c === null ? Effect.void : board.refreshGit(c.projectId))))
+              : Effect.void,
+          ),
+        ),
+    });
 
     // Board changes: a pass of that project's queued cards (every project on `ALL_PROJECTS`).
     const subscription = yield* board.subscribe.pipe(Scope.provide(scope));

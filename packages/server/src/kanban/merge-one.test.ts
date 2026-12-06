@@ -840,6 +840,9 @@ test("the worker merges the queue in order, one at a time, and skips waiting car
     cards: () => Effect.sync(() => [...cards.values()].map((c) => ({ ...c }))),
     lastMerge: () => Effect.succeed(null),
     paused: () => Effect.succeed(false),
+    revertCard: () => Effect.succeed(null),
+    mergeRef: () => Effect.succeed(null),
+    openFixCard: () => Effect.succeed(null),
   };
   await Effect.runPromise(
     Effect.scoped(
