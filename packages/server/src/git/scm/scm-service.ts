@@ -1,4 +1,4 @@
-import { chmod, cp, lstat, mkdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -300,6 +300,9 @@ export const discard = (repo: ScmRepo, paths: readonly string[], entries: Readon
     if (untracked.length === 0 && tracked.length === 0) {
       return yield* Effect.fail(refused("changed", "Only staged changes here: unstage them first"));
     }
+    for (const e of [...tracked, ...untracked]) {
+      if (!(yield* parentInside(repo, e.path))) return yield* Effect.fail(refused("bad-path", `${e.path} is not inside the repository`));
+    }
     const before = new Map<string, DiscardedFile["before"]>();
     for (const e of [...tracked, ...untracked]) before.set(e.path, yield* snapshotOf(repo, e.path, true));
     if (tracked.length > 0) {
@@ -316,6 +319,24 @@ export const discard = (repo: ScmRepo, paths: readonly string[], entries: Readon
     return files;
   });
 
+/**
+ * Whether `path`'s parent folder (its nearest existing ancestor) is inside the repo, symlinks
+ * resolved: a folder swapped for a symlink since the discard (in a card worktree, by an agent)
+ * would otherwise carry the restore outside the repository.
+ */
+const parentInside = (repo: ScmRepo, path: string) =>
+  Effect.promise(async () => {
+    const root = await realpath(repo.dir).catch(() => repo.dir);
+    let dir = dirname(join(repo.dir, path));
+    for (;;) {
+      const real = await realpath(dir).catch(() => null);
+      if (real !== null) return real === root || real.startsWith(`${root}/`);
+      const up = dirname(dir);
+      if (up === dir) return false;
+      dir = up;
+    }
+  });
+
 const sameSnapshot = (a: DiscardedFile["after"], b: DiscardedFile["after"]) =>
   a === null || b === null ? a === b : a.sha === b.sha && a.mode === b.mode;
 
@@ -327,6 +348,9 @@ export const undoDiscard = (repo: ScmRepo, files: ReadonlyArray<DiscardedFile>) 
       const now = yield* snapshotOf(repo, f.path, false).pipe(Effect.catch(() => Effect.succeed({ sha: "?", mode: "?" })));
       if (!sameSnapshot(now, f.after)) {
         return yield* Effect.fail(refused("changed", `${f.path} changed since the discard; nothing was restored`));
+      }
+      if (!(yield* parentInside(repo, f.path))) {
+        return yield* Effect.fail(refused("changed", `${f.path}'s folder is now a link out of the repository; nothing was restored`));
       }
     }
     for (const f of files) {

@@ -64,9 +64,15 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const targetRef = useRef(target);
   targetRef.current = target;
 
-  const refresh = useCallback(async () => {
-    if (inflight.current) return;
+  /** A refresh asked for while one runs (a target switch, an action): one more pass after it. */
+  const again = useRef(false);
+  const refresh = useCallback(async (): Promise<void> => {
+    if (inflight.current) {
+      again.current = true;
+      return;
+    }
     inflight.current = true;
+    again.current = false;
     const t = targetRef.current;
     try {
       const [s, list, u] = await Promise.all([
@@ -82,6 +88,10 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       setNow(Date.now());
     } finally {
       inflight.current = false;
+    }
+    if (again.current) {
+      again.current = false;
+      await refresh();
     }
   }, [projectId]);
 

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ScmRefused } from "@aftermath/contracts";
@@ -182,6 +182,20 @@ test("undo discard refuses when the file changed since", async () => {
   writeFileSync(join(path, "a.txt"), "someone else\n");
   expect(await refusal(Scm.undoDiscard(repo, files))).toContain("changed since the discard");
   expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("someone else\n");
+});
+
+test("undo discard never writes through a folder swapped for a link out of the repo", async () => {
+  const { path, repo } = project();
+  mkdirSync(join(path, "x"));
+  writeFileSync(join(path, "x", "f.txt"), "mine\n");
+  const s = await run(Scm.readStatus(repo));
+  const files = await run(Scm.discard(repo, ["x/f.txt"], s.entries));
+  const outside = join(dir, `outside-${n}`);
+  mkdirSync(outside);
+  rmSync(join(path, "x"), { recursive: true, force: true });
+  symlinkSync(outside, join(path, "x"));
+  expect(await refusal(Scm.undoDiscard(repo, files))).toContain("link out of the repository");
+  expect(existsSync(join(outside, "f.txt"))).toBe(false);
 });
 
 test("branches: create, list, switch; bad names refused", async () => {
