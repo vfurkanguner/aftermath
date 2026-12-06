@@ -262,3 +262,41 @@ test("git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", async
   await screenshot(e.page, "git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", "board");
   evidence("git-sync-undo-last-sync-restores-the-old-head-and-never-loses-work", { before, next, third, owner });
 });
+
+// G2 follow-up: a ref lock the owner's own git holds made `git merge --ff-only` check the new tree
+// out and stage it, then fail on the ref: new files on the old HEAD, a "dirty" checkout nobody
+// made. Now the sync reads the lock as busy before git runs, and retries once it is gone.
+test("git-sync-a-ref-lock-the-owner-holds-is-busy-never-a-half-moved-tree", async () => {
+  test.setTimeout(SYNC_MS * 5);
+  const e = await setupP13(tr, LOOP_ENV, makeClonedRepo);
+  const before = git(e.repo, "rev-parse", "HEAD");
+  await expect.poll(async () => (await gitStatus(e.page, e.projectId)).state, { timeout: SYNC_MS, ...POLL }).toBe("branch");
+
+  // The owner's git holds `main`'s ref lock; the remote moves on. The loop fetches (1 behind) but
+  // never moves: HEAD, index and tree all stay as they were.
+  const lock = join(e.repo, ".git", "refs", "heads", "main.lock");
+  writeFileSync(lock, "");
+  const next = pushCommit("remote-1.txt");
+  await expect
+    .poll(async () => await gitStatus(e.page, e.projectId), { timeout: SYNC_MS, ...POLL })
+    .toMatchObject({ state: "branch", branch: "main", behind: 1, ahead: 0, dirty: 0 });
+  await sleep(PASSES_MS);
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);
+  expect(git(e.repo, "status", "--porcelain")).toBe("");
+  expect(git(e.repo, "diff", "--cached", "--name-only")).toBe("");
+  expect((await gitStatus(e.page, e.projectId)).dirty).toBe(0);
+  // Nothing moved, so there is nothing to undo.
+  expect(await undoLastSync(e.page, e.projectId)).toBe("nothing to undo");
+
+  // The lock goes away: the next pass fast-forwards, clean.
+  rmSync(lock);
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
+  expect(git(e.repo, "rev-parse", "HEAD^")).toBe(before);
+  expect(git(e.repo, "status", "--porcelain")).toBe("");
+  await expect
+    .poll(async () => await gitStatus(e.page, e.projectId), { timeout: SYNC_MS, ...POLL })
+    .toMatchObject({ state: "branch", branch: "main", ahead: 0, behind: 0, dirty: 0 });
+
+  await screenshot(e.page, "git-sync-a-ref-lock-the-owner-holds-is-busy-never-a-half-moved-tree", "board");
+  evidence("git-sync-a-ref-lock-the-owner-holds-is-busy-never-a-half-moved-tree", { before, next });
+});
