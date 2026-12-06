@@ -713,6 +713,9 @@ test("pipeline-test-turn-deletes-test", async () => {
 test("pipeline-test-turn-rewrites-artifacts", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The merge queue (C3) would take the card out of Done again: its default checks cannot pass in
+  // the fixture repo, and a failed check sends the card back. This test is about the settle only.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   // Implement writes card.txt and two artifacts; the review approves all three.
   const c = await rpcCard(e.page, e.projectId, "pipe-artrecord art");
   await rpcMove(e.page, c.id, "in_progress", 0);
