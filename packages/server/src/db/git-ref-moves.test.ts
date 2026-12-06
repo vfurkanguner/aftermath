@@ -108,8 +108,15 @@ test("C3: a merge reads back as merge:<cardId>, a reason this build does not kno
       expect(yield* GitRefMoves.lastMergeOf(p.id, "card-1", 21)).toBeNull();
       expect(yield* GitRefMoves.lastMergeOf(p.id, "card-2", 0)).toBeNull();
       const sql = yield* SqlClient.SqlClient;
-      // A newer build's reasons (a revert, anything else) and a bare `merge:` are not syncs.
-      for (const reason of ["revert:card-1", "rebase", "merge:"]) {
+      // C3 §3: a revert reads back as `revert:<cardId>` and is not the card's merge.
+      yield* GitRefMoves.record(
+        { projectId: p.id, ref: "refs/heads/main", oldSha: A, newSha: B, reason: GitRefMoves.revertReason("card-1") },
+        25,
+      );
+      expect((yield* GitRefMoves.last(p.id))?.reason).toBe("revert:card-1");
+      expect(yield* GitRefMoves.lastMergeOf(p.id, "card-1", 0)).toMatchObject({ id: merge });
+      // A newer build's reasons and a bare `merge:` or `revert:` are not syncs.
+      for (const reason of ["rebase", "merge:", "revert:"]) {
         yield* sql`INSERT INTO git_ref_moves (project_id, ref, old_sha, new_sha, reason, at)
           VALUES (${p.id}, 'refs/heads/main', ${A}, ${B}, ${reason}, 30)`;
         expect((yield* GitRefMoves.last(p.id))?.reason).toBe("other");

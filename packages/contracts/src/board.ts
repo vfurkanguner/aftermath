@@ -793,6 +793,24 @@ export class CardNotFound extends Schema.TaggedError<CardNotFound>()("CardNotFou
   cardId: Schema.String,
 }) {}
 
+/** C3: the owner's Merge or Revert did nothing: why (shown as the toast). */
+export class MergeRefused extends Schema.TaggedError<MergeRefused>()("MergeRefused", {
+  reason: Schema.String,
+}) {}
+
+/** C3 §3: `RevertCardMerge`'s outcome; `fixCardId` is the fix card opened in Todo (null: not made). */
+export const RevertCardMergeResult = Schema.Struct({
+  outcome: Schema.Literals(["reverted", "needs-card"]),
+  /** The revert commit (`reverted` only). */
+  revertSha: Schema.NullOr(Schema.String),
+  fixCardId: Schema.NullOr(Schema.String),
+});
+export type RevertCardMergeResult = typeof RevertCardMergeResult.Type;
+
+/** `SetMergeQueuePaused`. */
+export const MergeQueuePaused = Schema.Struct({ projectId: Schema.String, paused: Schema.Boolean });
+export type MergeQueuePaused = typeof MergeQueuePaused.Type;
+
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
   reason: Schema.Literals(["running", "starting", "queued", "not-interrupted", "not-in-progress"]),
 }) {}
@@ -1111,6 +1129,32 @@ export const BoardRpcs = RpcGroup.make(
   Rpc.make("SetBoardAutoPull", {
     payload: { projectId: Schema.String, autoPull: Schema.Boolean },
     success: BoardAutoPull,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * C3 (owner only): the Merge button on a card in Done (auto merge off, or after a failure): the
+   * card joins the merge queue as the owner's (no approval check). A card that is merged,
+   * reverted, already in the queue or not in Done fails `MergeRefused`.
+   */
+  Rpc.make("MergeCard", {
+    payload: { cardId: Schema.String },
+    error: Schema.Union([CardNotFound, MergeRefused, DbError]),
+  }),
+  /**
+   * C3 §3 (owner only): Revert on a merged card. The revert commit lands on the branch the card
+   * was merged into (verified, `--ff-only`) and a fix card "Fix: <title>" opens in Todo with
+   * `reason`; when the queue cannot revert (`needs-card`), nothing moves and the fix card says to
+   * revert by hand. Not merged, the checkout elsewhere, or the queue off: `MergeRefused`.
+   */
+  Rpc.make("RevertCardMerge", {
+    payload: { cardId: Schema.String, reason: Schema.optionalKey(Schema.String) },
+    success: RevertCardMergeResult,
+    error: Schema.Union([CardNotFound, MergeRefused, DbError]),
+  }),
+  /** C3 (owner only): "Pause merge queue" (`merge.paused.<projectId>`); unpausing runs a pass. */
+  Rpc.make("SetMergeQueuePaused", {
+    payload: { projectId: Schema.String, paused: Schema.Boolean },
+    success: MergeQueuePaused,
     error: Schema.Union([NotFound, DbError]),
   }),
   /**
