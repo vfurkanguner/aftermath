@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
+import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
 import { DbError } from "./errors.js";
 import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
 
@@ -169,6 +170,8 @@ export const AppSettings = Schema.Struct({
   notify: NotifySettings,
   sandbox: SandboxPrefs,
   device: DevicePrefs,
+  /** The browser pane (spec 2026-12-07); absent from an older host: the defaults. */
+  browser: BrowserPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<BrowserPrefs>(BROWSER_DEFAULTS))),
   /** Absent from an older host: its keep-awake was the app's whole life ("always"). */
   power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
   /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
@@ -212,6 +215,7 @@ export const SettingsRpcs = RpcGroup.make(
       notify: Schema.optionalKey(NotifySettings),
       sandbox: Schema.optionalKey(SandboxPrefs),
       device: Schema.optionalKey(DevicePrefs),
+      browser: Schema.optionalKey(BrowserPrefs),
       power: Schema.optionalKey(PowerPrefs),
       selfUpdate: Schema.optionalKey(SelfUpdatePrefs),
     },

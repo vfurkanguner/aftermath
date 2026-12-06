@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AftermathRpcs, DEVICE_PATH, FILES_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
 import { REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
@@ -39,6 +39,8 @@ import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, remoteWallClock, Serv
 import { dbLayer } from "./db/client.js";
 import { DeviceService, deviceHandlersLayer, deviceServiceLayer, simulatorHandlersLayer } from "./device/device-service.js";
 import { deviceToolsProvider } from "./device/mcp-tools.js";
+import { browserToolsProvider } from "./browser/mcp-tools.js";
+import { followShellBrowser, makeShellBrowser } from "./browser/shell-browser.js";
 import { deviceAuditPath } from "./device/audit.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
@@ -48,6 +50,9 @@ import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { startGitSync } from "./git/sync-boot.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
+import { frameHandlersLayer } from "./handlers/frames.js";
+import { frameRoute } from "./frames/frame-route.js";
+import { htmlRendersLayer } from "./frames/html-renders.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
 import { resolveAccountFor } from "./accounts/resolve.js";
@@ -266,8 +271,8 @@ const rawPathname = (url: string): string => {
 
 // Runs for every request including the WebSocket upgrade; a refusal is written
 // straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` and
-// `TEST_REPORT_PATH` and `DEVICE_PATH` pass without the token: those routes check their own
-// capability.
+// `TEST_REPORT_PATH` and `DEVICE_PATH`, and paths under `FRAME_PATH/`, pass without the token:
+// those routes check their own capability.
 const tokenGuard = (token: string, remoteGate: (request: { url: string; headers: Readonly<Record<string, string | undefined>> }) => boolean) =>
   HttpRouter.middleware(
     (effect) =>
@@ -275,6 +280,8 @@ const tokenGuard = (token: string, remoteGate: (request: { url: string; headers:
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = rawPathname(request.url);
         if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
+        // An HTML render's files: the cap in the path is the capability (`frames/frame-route.ts`).
+        if (path.startsWith(`${FRAME_PATH}/`)) return yield* effect;
         // The client proxy (`/remote/<hostId>/…`): loopback Host, the app's Origin, the full token or that host's window token.
         if (isRemotePath(path)) return remoteGate(request) ? yield* effect : HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
         // Sign-in (`/api/auth/*`, `/auth/*`): the attempt and Better Auth's origin/CSRF checks guard them.
@@ -423,6 +430,10 @@ export const startServer = (
       ),
       Effect.tapError(() => close),
     );
+    // HTML render (spec 2026-12-07): the frame caps, served by `/frame` on this loopback app only.
+    const renders = yield* Layer.buildWithScope(htmlRendersLayer.pipe(Layer.provide(Layer.succeedContext(db))), scope).pipe(
+      Effect.tapError(() => close),
+    );
     const engine = yield* Layer.buildWithScope(
       chat.pipe(Layer.provide(Layer.succeedContext(media))),
       scope,
@@ -563,6 +574,11 @@ export const startServer = (
         stagingDir: join(opts.dataDir, "device-installs"),
       }),
     );
+    // The browser pane (spec 2026-12-07): `aftermath-browser` on an owner chat's turn while "Let
+    // Claude use the browser" is on; each call reaches the calling chat's own browser in the main.
+    const shellBrowser = makeShellBrowser(opts.shellPort);
+    if (opts.shellPort.connected) yield* followShellBrowser(shellBrowser, opts.shellPort.messages).pipe(Effect.forkIn(scope));
+    chatService.addTurnTools(browserToolsProvider({ browser: shellBrowser, prefs: () => appSettings.get().browser }));
 
     // The access table (remote access, Task 9): one registry for both apps. The RPC protocol is
     // made here so the LAN app serves the same RPC server, behind its own signature guard.
@@ -684,6 +700,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(engine)),
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
+      frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
@@ -755,6 +772,7 @@ export const startServer = (
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)), Layer.provide(Layer.succeedContext(capAccess)));
     const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(capAccess)));
     const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)));
+    const frames = frameRoute.pipe(Layer.provide(Layer.succeedContext(renders)));
     const signIn = authRoute.pipe(Layer.provide(Layer.succeedContext(auth)));
     // A host's window holds a token scoped to that host (fix round 1, I4); its own RPCs are a small server of their own.
     const windowTokens = makeWindowTokens();
@@ -776,7 +794,7 @@ export const startServer = (
     );
     const remoteGate = makeRemoteGate({ fullToken: opts.token, tokens: windowTokens, rendererUrl: process.env.AFTERMATH_RENDERER_URL || undefined });
     // Every loopback route runs as this Mac's own window (`Local`).
-    const app = Layer.mergeAll(rpc, windowRpc, rpcRoute, files, reports, deviceStream, signIn, proxy).pipe(
+    const app = Layer.mergeAll(rpc, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy).pipe(
       Layer.provide(tokenGuard(opts.token, remoteGate)),
       Layer.provide(localCallerMiddleware),
     );

@@ -510,6 +510,8 @@ export const notifierLayer = (params: NotifierParams) =>
               case "google-client-cleared":
               // Sleep and wake are the board's (`KanbanEngine.onPower`).
               case "power":
+              // The browser pane's answers are the browser tools' (`browser/shell-browser.ts`).
+              case "browser-result":
                 return Effect.void;
             }
           }),
