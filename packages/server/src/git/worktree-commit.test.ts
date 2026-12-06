@@ -149,3 +149,27 @@ test("refused with an empty message", async () => {
   writeFileSync(join(tree, "e.txt"), "e\n");
   expect(Exit.isFailure(await Effect.runPromiseExit(commitWorktreeChanges(tree, "  ")))).toBe(true);
 });
+
+test("the commit never carries generated e2e output, staged or not; it stays in the tree", async () => {
+  const tree = card();
+  mkdirSync(join(tree, "e2e", "artifacts", "phase-1"), { recursive: true });
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "keep.png"), "png\n");
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "gone.json"), "{}\n");
+  git(tree, "add", ".");
+  git(tree, "commit", "-q", "-m", "artifacts");
+  const before = out(tree, "rev-parse", "HEAD");
+  // A test run's churn: one rewritten (and staged by an agent), one deleted, one new.
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "keep.png"), "png 2\n");
+  git(tree, "add", "e2e/artifacts/phase-1/keep.png");
+  rmSync(join(tree, "e2e", "artifacts", "phase-1", "gone.json"));
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "new.png"), "new\n");
+  writeFileSync(join(tree, "work.ts"), "work\n");
+  const head = await Effect.runPromise(commitWorktreeChanges(tree, MESSAGE));
+  expect(out(tree, "diff", "--name-only", before, head)).toBe("work.ts");
+  // The churn is left in the worktree, uncommitted.
+  expect([...(await Effect.runPromise(uncommittedPaths(tree)))].sort()).toEqual([
+    "e2e/artifacts/phase-1/gone.json",
+    "e2e/artifacts/phase-1/keep.png",
+    "e2e/artifacts/phase-1/new.png",
+  ]);
+});

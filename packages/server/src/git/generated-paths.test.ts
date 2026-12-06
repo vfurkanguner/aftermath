@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { isGeneratedPath, onlyGenerated, WITHOUT_GENERATED_PATHSPECS } from "./generated-paths.js";
+import {
+  GENERATED_ONLY_PATHSPECS,
+  isGeneratedPath,
+  onlyGenerated,
+  WITHOUT_GENERATED_PATHSPECS,
+} from "./generated-paths.js";
 
 describe("isGeneratedPath", () => {
   it.each([
@@ -21,6 +26,7 @@ describe("isGeneratedPath", () => {
 describe("WITHOUT_GENERATED_PATHSPECS", () => {
   it("is the whole worktree minus each generated folder", () => {
     expect(WITHOUT_GENERATED_PATHSPECS).toEqual([":/", ":(top,exclude)e2e/artifacts"]);
+    expect(GENERATED_ONLY_PATHSPECS).toEqual([":(top)e2e/artifacts"]);
   });
 });
 

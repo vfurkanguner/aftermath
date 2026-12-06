@@ -149,15 +149,31 @@ test("an untracked nested repository is named in the refusal", async () => {
   expect(await Effect.runPromise(readDiffGates(join(root, "nowhere"), baseSha))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
 });
 
-test("generated e2e output (e2e/artifacts) is not scanned for secrets; a rule file there still counts", async () => {
+test("generated e2e output (e2e/artifacts): uncommitted churn is not scanned, a committed secret is; a rule file there counts", async () => {
   mkdirSync(join(tree, "e2e", "artifacts", "phase-1"), { recursive: true });
   writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "rejects-bad-token.json"), `{"token":"${ghp}"}\n`);
-  const got = await gates();
-  expect(got.secrets.filter((s) => s.file.startsWith("e2e/artifacts/"))).toEqual([]);
-  // The same token in a real spec is still found.
+  // A test run's uncommitted churn: not the card's work, not scanned.
+  expect((await gates()).secrets.filter((s) => s.file.startsWith("e2e/artifacts/"))).toEqual([]);
+  // The same token in a real spec is found.
   writeFileSync(join(tree, "e2e", "token.spec.ts"), `const t = "${ghp}";\n`);
   expect((await gates()).secrets).toContainEqual({ file: "e2e/token.spec.ts", line: 1, kind: "GitHub token", masked: "ghp_…" });
+  rmSync(join(tree, "e2e", "token.spec.ts"));
+  // Committed by the card, it is the card's change: found, at its committed line.
+  git(tree, "add", "e2e/artifacts");
+  git(tree, "commit", "-q", "-m", "artifact");
+  expect((await gates()).secrets).toContainEqual({
+    file: "e2e/artifacts/phase-1/rejects-bad-token.json",
+    line: 1,
+    kind: "GitHub token",
+    masked: "ghp_…",
+  });
+  // A committed artifact git calls binary (`-diff`) is read from the commit.
+  writeFileSync(join(tree, ".gitattributes"), "*.log -diff\n");
+  writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "run.log"), `ok\nkey=${aws}\n`);
+  git(tree, "add", ".gitattributes", "e2e/artifacts");
+  git(tree, "commit", "-q", "-m", "log");
+  expect((await gates()).secrets).toContainEqual({ file: "e2e/artifacts/phase-1/run.log", line: 2, kind: "AWS access key id", masked: "AKIA…" });
+  // A rule file there is still listed, committed or not.
   writeFileSync(join(tree, "e2e", "artifacts", "phase-1", "CLAUDE.md"), "rules\n");
   expect((await gates()).ruleFiles).toContain("e2e/artifacts/phase-1/CLAUDE.md");
-  rmSync(join(tree, "e2e"), { recursive: true, force: true });
 });

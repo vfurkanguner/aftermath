@@ -41,3 +41,6 @@ export const WITHOUT_GENERATED_PATHSPECS: ReadonlyArray<string> = [
   ":/",
   ...GENERATED_DIRS.map((dir) => `:(top,exclude)${dir}`),
 ];
+
+/** Pathspecs (after `--`) for the generated folders only: a `:(top)` per folder. */
+export const GENERATED_ONLY_PATHSPECS: ReadonlyArray<string> = GENERATED_DIRS.map((dir) => `:(top)${dir}`);
