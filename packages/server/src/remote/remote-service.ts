@@ -214,6 +214,18 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       let port: number | null = null;
       let running: Scope.Closeable | null = null;
       let problem: RemoteProblem | null = null;
+      /**
+       * Tailscale spec: the same-user check is refusing tailnet connections for want of a whois
+       * answer. Kept apart from `problem` (the advert's), and shown over it while it lasts: the owner
+       * must learn why tailnet connections fail even while the advert is in trouble.
+       */
+      let checkFailed = false;
+      /**
+       * A rebind (a reach change, the tailnet address moving) stopped the listener and could not start
+       * it again: remote access is meant to be On. The tailnet poll keeps trying; an explicit Off or a
+       * sign-out drops it.
+       */
+      let rebindPending = false;
       const storedNotice = yield* withSql(settingsDb.get(NOTICE_KEY));
       let notice: RemoteNotice | null = Option.getOrUndefined(storedNotice) === "identity-reset" ? "identity-reset" : null;
       /** The On in progress, so a sign-out can cancel it instead of waiting behind it. */
@@ -286,7 +298,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         connected: [...present.values()].flatMap((p) =>
           p.info === undefined ? [] : [{ accountId: p.info.accountId, name: p.info.accountName, deviceName: p.info.deviceName, owner: p.info.owner }],
         ),
-        problem,
+        problem: checkFailed ? "tailnet-check-failed" : problem,
         notice,
       });
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
@@ -387,14 +399,10 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
 
       /** The same-user check's state shows to the owner: refusing for want of an answer is a problem. */
       const checkAnswered = (answered: boolean) => {
-        if (!answered && problem === null) {
-          problem = "tailnet-check-failed";
-          log("Tailscale could not say who is connecting; tailnet connections are refused");
-          runScoped(publish);
-        } else if (answered && problem === "tailnet-check-failed") {
-          problem = null;
-          runScoped(publish);
-        }
+        if (answered === !checkFailed) return;
+        checkFailed = !answered;
+        if (checkFailed) log("Tailscale could not say who is connecting; tailnet connections are refused");
+        runScoped(publish);
       };
       /**
        * Who may connect at all (Tailscale spec), before a byte is read. A connection is a tailnet one
@@ -424,13 +432,18 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           Scope.provide(scope),
         );
 
-      /** Re-reads the tailnet (interfaces, then the MagicDNS name when one is up); publishes a change. */
-      const refreshTailnet = Effect.promise(async () => {
-        const addresses = tailscale.addresses();
-        if (addresses.length === 0) return null;
-        const status = await tailscale.status();
-        return { addresses, dnsName: status?.dnsName ?? null };
-      }).pipe(
+      /**
+       * Re-reads the tailnet; publishes a change. The interfaces always; the CLI (`status`, for the
+       * MagicDNS name) only with `withCli`, i.e. while remote access is On or turning on (spec: the CLI
+       * runs only then). While Off the last known name is kept.
+       */
+      const refreshTailnet = (withCli: boolean) =>
+        Effect.promise(async () => {
+          const addresses = tailscale.addresses();
+          if (addresses.length === 0) return null;
+          const dnsName = withCli ? ((await tailscale.status())?.dnsName ?? null) : (tailnet?.dnsName ?? null);
+          return { addresses, dnsName };
+        }).pipe(
         Effect.flatMap((next) => {
           if (JSON.stringify(next) === JSON.stringify(tailnet)) return Effect.void;
           tailnet = next;
@@ -522,7 +535,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         const id = yield* identityFor(sealer);
         identity = id;
         yield* Effect.promise(() => nameReady);
-        yield* refreshTailnet;
+        yield* refreshTailnet(true);
         // Finalizers in parallel: a sign-out closes the listener without waiting on the advert's guard.
         const scope = yield* Scope.make("parallel");
         const host = wantedHost();
@@ -594,6 +607,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         control = null;
         boundHost = null;
         if (problem !== null) problem = null;
+        checkFailed = false;
         // Off (or a sign-out) closes the pairing window: `/pair` is gone with the listener.
         return pairing.close.pipe(
           Effect.andThen(publish),
@@ -630,6 +644,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         // Remote final wave I1: a device paired before the last sign-out never reconnects.
         if (!(yield* finishPendingEnd)) return yield* new RemoteUnavailable({ reason: "pairings-not-ended" });
         if (running === null) yield* start;
+        rebindPending = false;
         yield* withSql(setHostEnabled(true));
       });
 
@@ -647,6 +662,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
                 return yield* exit;
               })
             : Effect.gen(function* () {
+                rebindPending = false;
                 yield* stop;
                 if (identity !== undefined) yield* withSql(setHostEnabled(false));
               }),
@@ -719,8 +735,33 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
        * `tailscale-only` listener follows its address: bound once it appears, rebound when it changes,
        * waiting (`tailnet-missing`) when it goes.
        */
+      /** Stop, then start again; a start that fails leaves `rebindPending` for the poll to retry. */
+      const restart = Effect.gen(function* () {
+        yield* stop;
+        yield* start.pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              rebindPending = true;
+              log("remote access could not start again after a rebind; retrying");
+            }),
+          ),
+        );
+        rebindPending = false;
+      });
       const pollTailnet = Effect.gen(function* () {
-        yield* refreshTailnet;
+        yield* refreshTailnet(running !== null || rebindPending);
+        if (running === null && rebindPending) {
+          // A rebind that failed: try again (remote access is meant to be On).
+          return yield* Semaphore.withPermit(
+            lock,
+            Effect.gen(function* () {
+              if (running !== null || !rebindPending) return;
+              yield* start;
+              rebindPending = false;
+              log("remote access is back after a failed rebind");
+            }).pipe(Effect.catch(() => Effect.void)),
+          ).pipe(Effect.ensuring(publish));
+        }
         if (running === null || reach !== "tailscale-only" || wantedHost() === boundHost) return;
         yield* Semaphore.withPermit(
           lock,
@@ -728,15 +769,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             const next = wantedHost();
             if (running === null || reach !== "tailscale-only" || next === boundHost) return;
             log(next === null ? "the tailnet address went away; waiting for Tailscale" : "binding the tailnet address");
-            yield* stop;
-            yield* start.pipe(Effect.catch(() => Effect.sync(() => log("remote access could not bind the tailnet address"))));
+            yield* restart.pipe(Effect.catch(() => Effect.void));
           }),
         ).pipe(Effect.ensuring(publish));
       });
       yield* Effect.forever(Effect.sleep(config.tailnetPollMs ?? TAILNET_POLL_MS).pipe(Effect.andThen(pollTailnet.pipe(safely("the tailnet poll"))))).pipe(
         Effect.forkScoped,
       );
-      if (running === null) yield* refreshTailnet.pipe(safely("reading the tailnet"));
+      // Off at boot: the interfaces only (no CLI while remote access is off).
+      if (running === null) yield* refreshTailnet(false).pipe(safely("reading the tailnet"));
 
       const setReach: RemoteServiceShape["setReach"] = (next, check) =>
         Semaphore.withPermit(
@@ -747,13 +788,12 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             const rebind = next !== reach || (check && !sameUserCheck);
             reach = next;
             sameUserCheck = check;
-            if (!check && problem === "tailnet-check-failed") problem = null;
+            if (!check) checkFailed = false;
             yield* withSql(settingsDb.set(REACH_KEY, next));
             yield* withSql(settingsDb.set(SAME_USER_KEY, check ? "on" : "off"));
             if (!rebind || running === null) return;
             log("rebinding remote access for its new reach");
-            yield* stop;
-            yield* start;
+            yield* restart;
           }).pipe(Effect.catchDefect(() => unavailable("listen-failed"))),
         ).pipe(Effect.ensuring(publish));
 

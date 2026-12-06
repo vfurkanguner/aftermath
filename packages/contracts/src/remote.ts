@@ -750,8 +750,9 @@ export const RemoteRpcs = RpcGroup.make(
     error: Schema.Union([RemoteUnavailable, DbError]),
   }),
   /**
-   * Any signed device (`open`): the host's tailnet routes (IPv4, IPv6, then the MagicDNS name), so a
-   * paired Mac can reach it away from the LAN. Empty while remote access is off or `lan-only`.
+   * Any signed device (`open`): the host's tailnet routes (the IPv4 tailnet addresses the listener
+   * answers on, then the MagicDNS name; never IPv6, which is not bound), so a paired Mac can reach it
+   * away from the LAN. Empty while remote access is off or `lan-only`.
    */
   Rpc.make("GetHostRoutes", { payload: {}, success: Schema.Array(HostRoute), error: DbError }),
 );

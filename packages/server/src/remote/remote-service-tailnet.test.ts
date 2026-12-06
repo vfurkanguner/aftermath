@@ -208,3 +208,36 @@ test.skipIf(!SH_WORKS)("the headless VPS: always Tailscale only, another reach i
       }),
     { fixedReach: "tailscale-only" },
   ));
+
+test.skipIf(!SH_WORKS)("while Off the tailnet is read from the interfaces only: the CLI is never run", () =>
+  withHost((remote, tn) =>
+    Effect.gen(function* () {
+      const off = yield* stateWhen(remote, (s) => s.tailnet !== null);
+      expect(off).toMatchObject({ on: false, tailnet: { addresses: [LOOPBACK], dnsName: null } });
+      // Several poll ticks pass with remote access Off.
+      yield* Effect.sleep(POLL_MS * 5);
+      expect(tn.calls()).toEqual([]);
+      // On: the CLI is asked for the MagicDNS name.
+      yield* remote.setReach("tailscale-only", true);
+      yield* remote.setOn(true);
+      expect((yield* stateWhen(remote, (s) => s.on && s.tailnet?.dnsName != null)).tailnet?.dnsName).toBe(DNS_NAME);
+      expect(tn.calls()).toContain("status --json");
+    }),
+  ));
+
+test.skipIf(!SH_WORKS)("a rebind that cannot bind stays meant-to-be-On: the poll retries until it binds again", () =>
+  withHost((remote, tn) =>
+    Effect.gen(function* () {
+      yield* remote.setReach("tailscale-only", true);
+      yield* remote.setOn(true);
+      const port = (yield* stateWhen(remote, (s) => s.on)).port!;
+      // The tailnet address moves to one this Mac cannot bind: the rebind fails, remote access drops.
+      tn.setIface("127.0.0.2");
+      yield* stateWhen(remote, (s) => !s.on);
+      expect(yield* hello(port)).toBe("refused");
+      // The address comes back: the poll starts it again, without the owner touching anything.
+      tn.setIface(LOOPBACK);
+      expect((yield* stateWhen(remote, (s) => s.on && s.problem === null)).port).toBe(port);
+      expect(yield* helloEventually(port, 200)).toBe(200);
+    }),
+  ));
