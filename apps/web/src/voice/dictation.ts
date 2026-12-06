@@ -11,7 +11,7 @@ import {
 } from "./auto-send";
 import { COMMAND_PHRASES } from "./commands";
 import { getDictationPrefs } from "./dictation-prefs";
-import { MicrophoneError, type Recorder, startRecorder } from "./recorder";
+import { MicrophoneError, type Recorder, startFakeRecorder, startRecorder } from "./recorder";
 import { joinTranscript } from "./transcript";
 
 /*
@@ -102,6 +102,7 @@ export const DICTATION_MESSAGES = {
   "speech-denied":
     "Aftermath can't use speech recognition. Allow it in System Settings › Privacy & Security › Speech Recognition.",
   analyzer: "Speech recognition failed. Try again.",
+  nothingHeard: "Nothing was heard to send. Try again.",
 } as const;
 
 type MessageKey = keyof typeof DICTATION_MESSAGES;
@@ -131,6 +132,11 @@ interface Session {
    * only if there is text).
    */
   send: "asked" | "auto" | null;
+  /**
+   * The last non-empty text the panel showed. A recogniser that ends with nothing after showing
+   * words (the legacy one's empty final after an auto-send's silence) must not lose them.
+   */
+  shown: string;
   endpointer: Endpointer;
   tick: ReturnType<typeof setInterval> | null;
 }
@@ -222,20 +228,31 @@ const stopClocks = (s: Session): void => {
  * composer holds, as Enter would).
  */
 const deliver = (s: Session, text: string): void => {
-  const clean = text.trim();
   if (s.purpose === "command") {
+    const clean = text.trim();
     if (clean !== "") commandHandler?.(clean, s.panelId);
     else if (s.error !== null) showError(s.panelId, s.error, s.purpose);
     return;
   }
+  // Ending with nothing after showing words is the recogniser's loss, not the speaker's: what the
+  // panel showed goes in (and is sent), as it would have with Send now.
+  const clean = text.trim() !== "" ? text.trim() : s.shown;
   const submit = s.send === "asked" || (s.send === "auto" && clean !== "");
-  if (clean === "" && s.error !== null) showError(s.panelId, s.error, s.purpose);
+  if (clean === "") {
+    if (s.error !== null) showError(s.panelId, s.error, s.purpose);
+    // Never close looking sent when nothing was: an auto-send with no text says so.
+    else if (s.send === "auto") showError(s.panelId, DICTATION_MESSAGES.nothingHeard, s.purpose);
+  }
   if (s.panelId !== null && (clean !== "" || submit)) sink?.(s.panelId, clean, submit);
 };
 
 /** New text: the silence starts over. */
 const onText = (s: Session, settled: string, volatile: string): void => {
-  s.endpointer = endpointText(s.endpointer, joinTranscript(settled, volatile), Date.now());
+  const text = joinTranscript(settled, volatile);
+  // Finishing, a recogniser's last word of nothing doesn't blank what the panel shows.
+  if (text === "" && view.phase === "finishing") return;
+  if (text !== "") s.shown = text;
+  s.endpointer = endpointText(s.endpointer, text, Date.now());
   set({ settled, volatile });
 };
 
@@ -308,6 +325,7 @@ export const startDictation = async (
     limit: null,
     finishing: null,
     send: null,
+    shown: "",
     endpointer: newEndpointer(Date.now()),
     tick: null,
   };
@@ -333,16 +351,15 @@ export const startDictation = async (
   api.start(s.id, prefs.locale, words);
   s.started = true;
   try {
-    s.recorder = await startRecorder(
-      (pcm) => {
-        if (session === s && !s.cancelled && view.phase !== "finishing") api.audio(s.id, pcm);
-      },
-      (level) => {
-        if (session !== s) return;
-        s.endpointer = endpointLevel(s.endpointer, level, Date.now());
-        set({ level });
-      },
-    );
+    const onChunk = (pcm: Uint8Array): void => {
+      if (session === s && !s.cancelled && view.phase !== "finishing") api.audio(s.id, pcm);
+    };
+    const onLevel = (level: number): void => {
+      if (session !== s) return;
+      s.endpointer = endpointLevel(s.endpointer, level, Date.now());
+      set({ level });
+    };
+    s.recorder = readiness.fakeMicrophone === true ? startFakeRecorder(onChunk, onLevel) : await startRecorder(onChunk, onLevel);
   } catch (error) {
     api.cancel(s.id);
     end(s);

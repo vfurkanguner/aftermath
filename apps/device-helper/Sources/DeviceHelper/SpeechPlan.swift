@@ -136,6 +136,13 @@ private let homeRegions = [
     "ms": "my", "ca": "es", "yue": "cn", "wuu": "cn", "fa": "ir", "sl": "si", "et": "ee",
 ]
 
+/// The text of a legacy request's final result. `SFSpeechRecognizer` may end a request that heard
+/// speech and then seconds of silence with an empty final (the end of audio after an auto-send's
+/// silence): the words it had shown as partials are kept rather than lost.
+func legacyFinalText(_ final: String, lastPartial: String) -> String {
+    final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? lastPartial : final
+}
+
 /// Joins two pieces of transcript: one space between them, except where either side is in a script
 /// written without spaces between words (Chinese, Japanese, Thai, Lao, Khmer, Myanmar, Tibetan).
 func joinTranscript(_ head: String, _ tail: String) -> String {
