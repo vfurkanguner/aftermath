@@ -342,6 +342,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RevokeAccount: HOST_ONLY,
   ResetIdentity: HOST_ONLY,
   ListRemoteAudit: HOST_ONLY,
+  // Tailscale: the owner's reach setting; any signed device may learn the host's tailnet routes.
+  SetRemoteReach: HOST_ONLY,
+  GetHostRoutes: OPEN,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,

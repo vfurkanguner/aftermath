@@ -3,7 +3,7 @@ import { type ClientRequestArgs, request as httpRequest } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { HELLO_CHALLENGE_PARAM, HELLO_PATH, REMOTE_DIAL_TIMEOUT_MS, REMOTE_TS_SKEW_MS } from "@aftermath/contracts";
-import { DialError, dialDetached, type LanRoute, type RemoteDialerShape } from "./dialer.js";
+import { DialError, dialDetached, type RemoteRoute, type RemoteDialerShape } from "./dialer.js";
 import { hostProofPayload } from "./signing.js";
 
 /*
@@ -46,7 +46,7 @@ export type ProofResult =
 export const pinKeyOf = (hostPub: string): KeyObject => createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: hostPub }, format: "jwk" });
 
 /** One GET over an already-dialed socket: status, `Date` and a bounded body. */
-const getOver = (socket: Duplex, route: LanRoute, path: string): Promise<{ status: number; date: string | undefined; body: string }> =>
+const getOver = (socket: Duplex, route: RemoteRoute, path: string): Promise<{ status: number; date: string | undefined; body: string }> =>
   new Promise((resolve, reject) => {
     const req = httpRequest({
       method: "GET",
@@ -75,7 +75,7 @@ const getOver = (socket: Duplex, route: LanRoute, path: string): Promise<{ statu
 /** The host's proof at `route`, on a connection of its own. */
 export const proveHost = async (o: {
   readonly dialer: RemoteDialerShape;
-  readonly route: LanRoute;
+  readonly route: RemoteRoute;
   readonly hostId: string;
   readonly pin: KeyObject;
   readonly now: () => number;
@@ -116,15 +116,15 @@ export class ClockSkew extends Error {}
  */
 export const provenConnection = async (o: {
   readonly dialer: RemoteDialerShape;
-  readonly routes: readonly LanRoute[];
+  readonly routes: readonly RemoteRoute[];
   readonly hostId: string;
   readonly pin: KeyObject;
   readonly now: () => number;
   /** The addresses this host proved before: a failing proof there is final (see the rule above). */
-  readonly trusted: (route: LanRoute) => boolean;
+  readonly trusted: (route: RemoteRoute) => boolean;
   /** An address that answered with another host id (it was reassigned): the caller stops trusting it. */
-  readonly onForeign?: (route: LanRoute) => void;
-}): Promise<{ readonly socket: Duplex; readonly route: LanRoute; readonly proven: LanRoute }> => {
+  readonly onForeign?: (route: RemoteRoute) => void;
+}): Promise<{ readonly socket: Duplex; readonly route: RemoteRoute; readonly proven: RemoteRoute }> => {
   let mismatched = false;
   let skewed = false;
   for (const route of o.routes) {
@@ -142,7 +142,8 @@ export const provenConnection = async (o: {
       continue;
     }
     if (proof.kind === "unreachable") continue;
-    const proven: LanRoute = { kind: "lan", address: proof.address, port: route.port };
+    // The literal the proof reached keeps the route's kind (a MagicDNS name proves at a tailnet literal).
+    const proven: RemoteRoute = { kind: route.kind, address: proof.address, port: route.port };
     try {
       const socket = await dialDetached(o.dialer, proven);
       return { socket, route, proven };

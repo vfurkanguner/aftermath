@@ -132,6 +132,8 @@ export const boot = (
       testClockOffsetFile: config.testClockOffsetFile,
       testLooseForceAskMcp: config.testLooseForceAskMcp,
       testDnsSd: config.testDnsSd,
+      testTailnetIface: config.testTailnetIface,
+      testTailscaleCli: config.testTailscaleCli,
       testRemoteVerifyDelayMs: config.testRemoteVerifyDelayMs,
       testPairingWindowMs: config.testPairingWindowMs,
       testDeviceName: config.testDeviceName,
