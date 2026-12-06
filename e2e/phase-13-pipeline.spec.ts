@@ -747,7 +747,13 @@ test("pipeline-test-turn-artifacts-churn", async () => {
   expect(committed).toEqual(["card.txt", "e2e/card.spec.ts"]);
   expect(gitOut("show", "HEAD:e2e/artifacts/phase-2/other.json")).toBe('{"phase":2}');
   // It stays in the worktree, uncommitted, and nothing else does.
-  const status = gitOut("status", "--porcelain", "--untracked-files=all").split("\n").map((l) => l.slice(3)).sort();
+  // Raw output: each `XY path` line starts with a space for a worktree-only change, so no trim.
+  const status = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: tree })
+    .toString()
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => l.slice(3))
+    .sort();
   expect(status).toEqual(["e2e/artifacts/phase-1/shot.json", "e2e/artifacts/phase-2/other.json", "e2e/artifacts/phase-9/new.json"]);
   await screenshot(e.page, "pipeline-test-turn-artifacts-churn", "done");
   evidence("pipeline-test-turn-artifacts-churn", { cardId: c.id, column: "done", committed, uncommitted: status, runs: await runsOf(e, c.id) });
