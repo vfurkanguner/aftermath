@@ -121,6 +121,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ),
       // Attribution (remote-access Task 11): a paired account's message, stop and answer carry it as
       // the actor, named as this host stored it; this Mac's own window carries none.
+      // Scheduled tasks §2: the service makes an unattended scheduled chat an ordinary owner chat once
+      // the owner's message is accepted (sent now, or sent later from the queue).
       SendMessage: ({ threadId, text, attachmentIds }) =>
         Effect.all([currentActor, currentRemote]).pipe(
           // Task 5b fix round 2: whether the sender is the host's owner (the device tools follow it).

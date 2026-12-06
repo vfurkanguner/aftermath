@@ -137,6 +137,8 @@ export const boot = (
       testFailEndPairingsFile: config.testFailEndPairingsFile,
       testFailUnpairAllFile: config.testFailUnpairAllFile,
       testClockOffsetFile: config.testClockOffsetFile,
+      testSchedulerClockFile: config.testSchedulerClockFile,
+      testSchedulerTickMs: config.testSchedulerTickMs,
       testLooseForceAskMcp: config.testLooseForceAskMcp,
       testDnsSd: config.testDnsSd,
       testTailnetIface: config.testTailnetIface,

@@ -1,0 +1,378 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SCHEDULE_CONTINUE_TEXT, type ScheduledTaskInput } from "@aftermath/contracts";
+import { Effect, PubSub, Stream } from "effect";
+import type { SqlClient } from "effect/sql";
+import { afterEach, expect, test } from "vite-plus/test";
+import { toThread } from "../chat/chat-service.js";
+import { dbLayer } from "../db/client.js";
+import * as Projects from "../db/projects.js";
+import * as Threads from "../db/threads.js";
+import { makeScheduler, type TurnEnded } from "./scheduler.js";
+import * as Store from "./store.js";
+
+/** Scheduled tasks §3: the scheduler on a real DB, with fake chat, board and engine seams. */
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const boot = <A>(body: Effect.Effect<A, unknown, SqlClient.SqlClient | import("effect").Scope.Scope>): Promise<A> => {
+  const dir = mkdtempSync(join(tmpdir(), "scheduler-"));
+  dirs.push(dir);
+  return Effect.runPromise(body.pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie));
+};
+
+const TZ = "Europe/Istanbul";
+/** Monday 2026-12-07 08:59 in Istanbul. */
+const MONDAY_0859 = Date.parse("2026-12-07T05:59:00Z");
+const MINUTE = 60_000;
+const HOUR = 3_600_000;
+
+const eventually = (check: () => Effect.Effect<boolean, unknown, SqlClient.SqlClient>, what: string) =>
+  Effect.gen(function* () {
+    for (let i = 0; i < 400; i++) {
+      if (yield* check()) return;
+      yield* Effect.sleep(5);
+    }
+    return yield* Effect.die(new Error(`timed out waiting for ${what}`));
+  });
+
+const rig = Effect.gen(function* () {
+  const db = yield* Effect.context<SqlClient.SqlClient>();
+  const project = yield* Projects.insertOrGet({ name: "proj", path: "/tmp/proj" });
+  const clock = { now: MONDAY_0859 };
+  const ends = yield* PubSub.unbounded<TurnEnded>();
+  const sent: Array<{ threadId: string; text: string; turnId: string }> = [];
+  const threads: Array<{ id: string; title: string; scheduled: { taskId: string; maxTurns: number | null } }> = [];
+  const cards: Array<{ title: string; description: string; label: string; column: string }> = [];
+  const slots = { used: 0, max: 2, held: new Set<string>() };
+  const blocks = new Map<string, { kind: "login" } | { kind: "rate-limit"; untilMs: number }>();
+  let n = 0;
+  const scheduler = yield* makeScheduler({
+    db,
+    now: () => clock.now,
+    tickMs: 3_600_000,
+    chat: {
+      modelsOf: () => ["default"],
+      createThread: (p) =>
+        Effect.gen(function* () {
+          n += 1;
+          // A real thread row, so the unattended flag can be read back.
+          const row = yield* Threads.insert({
+            id: `thread-${n}`,
+            projectId: p.projectId,
+            title: p.title,
+            agent: p.agent,
+            model: p.model,
+            permissionMode: p.permissionMode,
+            accountId: p.accountId,
+            scheduled: p.scheduled,
+          }).pipe(Effect.provideContext(db));
+          threads.push({ id: row.id, title: p.title, scheduled: p.scheduled });
+          return { id: row.id };
+        }),
+      send: (threadId, text) =>
+        Effect.sync(() => {
+          n += 1;
+          const turnId = `turn-${n}`;
+          sent.push({ threadId, text, turnId });
+          return { turnId };
+        }),
+      turnEnds: Stream.fromPubSub(ends),
+    },
+    board: {
+      createCard: (p) =>
+        Effect.sync(() => {
+          cards.push({ title: p.title, description: p.description, label: p.createdByTask.label, column: p.column });
+          return { id: `card-${cards.length}` };
+        }),
+    },
+    engine: {
+      acquireSlot: (key) =>
+        Effect.sync(() => {
+          if (slots.held.has(key)) return true;
+          if (slots.used >= slots.max) return false;
+          slots.used += 1;
+          slots.held.add(key);
+          return true;
+        }),
+      releaseSlot: (key) =>
+        Effect.sync(() => {
+          if (slots.held.delete(key)) slots.used -= 1;
+        }),
+      dispatchHeld: () => false,
+      accountBlockOf: (id) => blocks.get(id) ?? null,
+      classifyFailure: (_a, text) => Effect.succeed(text?.includes("rate") === true ? "rate-limit" : "permanent"),
+      changes: Stream.never,
+    },
+    resolveAccount: (_agent, accountId) => Effect.succeed(accountId ?? "acc-default"),
+    log: () => Effect.void,
+  });
+  const end = (e: Omit<TurnEnded, "type">) => {
+    const ended: TurnEnded = { type: "turn-ended", ...e };
+    return PubSub.publish(ends, ended);
+  };
+  const input = (over: Partial<ScheduledTaskInput> = {}): ScheduledTaskInput => ({
+    projectId: project.id,
+    title: "Daily report",
+    prompt: "Summarise {{project}} on {{date}}",
+    trigger: "cron",
+    scheduleText: "every weekday at 9:00",
+    timezone: TZ,
+    target: "chat",
+    agent: "claude",
+    model: "default",
+    permissionMode: "auto",
+    ...over,
+  });
+  const runsOf = (taskId: string) => Store.listRuns(taskId, 100);
+  return { scheduler, clock, sent, threads, cards, slots, blocks, end, input, runsOf, project };
+});
+
+test("saves plain words with the next 3 runs, and refuses words it cannot read", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input());
+      expect(task.words).toBe("Weekdays at 09:00");
+      expect(task.cron).toBe("0 9 * * 1-5");
+      expect(task.nextRuns.map((ms) => new Date(ms).toISOString())).toEqual([
+        "2026-12-07T06:00:00.000Z",
+        "2026-12-08T06:00:00.000Z",
+        "2026-12-09T06:00:00.000Z",
+      ]);
+      const bad = yield* r.scheduler.save(r.input({ scheduleText: "whenever" })).pipe(Effect.flip);
+      expect(bad).toMatchObject({ _tag: "ScheduleInvalid", field: "schedule" });
+    }),
+  );
+});
+
+test("a due slot runs once in an unattended chat; a second tick claims nothing more", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input());
+      yield* r.scheduler.tick;
+      expect(r.sent).toEqual([]);
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      yield* r.scheduler.tick;
+      expect(r.threads).toHaveLength(1);
+      expect(r.sent).toHaveLength(1);
+      expect(r.sent[0]?.text).toBe("Summarise proj on 2026-12-07");
+      expect(r.threads[0]?.scheduled).toEqual({ taskId: task.id, maxTurns: null });
+      const thread = yield* Threads.get(r.threads[0]?.id ?? "");
+      expect(thread._tag === "Some" && thread.value.unattended).toBe(true);
+      expect(thread._tag === "Some" && thread.value.scheduledTask).toEqual({ id: task.id, title: "Daily report" });
+      const runs = yield* r.runsOf(task.id);
+      expect(runs.map((x) => [x.trigger, x.status])).toEqual([["schedule", "running"]]);
+      expect(r.slots.used).toBe(1);
+    }),
+  );
+});
+
+test("the turn's end finishes the run and frees its slot", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* r.scheduler.start;
+      const task = yield* r.scheduler.save(r.input());
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      const turn = r.sent[0];
+      if (turn === undefined) throw new Error("no send");
+      yield* r.end({ threadId: turn.threadId, turnId: turn.turnId, outcome: "completed" });
+      yield* eventually(() => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "done");
+      expect(r.slots.used).toBe(0);
+      const view = (yield* r.scheduler.list(r.project.id))[0];
+      expect(view?.lastRun?.status).toBe("done");
+      expect(view?.activeRun).toBeNull();
+    }),
+  );
+});
+
+test("a slot while the previous run still goes is skipped (overlap)", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ scheduleText: "every hour" }));
+      r.clock.now += MINUTE; // 09:00
+      yield* r.scheduler.tick;
+      r.clock.now += HOUR; // 10:00, the first still running
+      yield* r.scheduler.tick;
+      const runs = yield* r.runsOf(task.id);
+      expect(runs.map((x) => x.status)).toEqual(["skipped-overlap", "running"]);
+      const refused = yield* r.scheduler.runNow(task.id).pipe(Effect.flip);
+      expect(refused).toMatchObject({ _tag: "ScheduledRunRefused", reason: "overlap" });
+    }),
+  );
+});
+
+test("after 30 h asleep: older slots are missed and the newest runs once as a catch-up", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ scheduleText: "every day at 9:00" }));
+      r.clock.now = Date.parse("2026-12-08T12:00:00Z"); // Tuesday 15:00: Monday's and Tuesday's 09:00 passed
+      yield* r.scheduler.tick;
+      const runs = yield* r.runsOf(task.id);
+      expect(runs.map((x) => [new Date(x.scheduledFor).toISOString(), x.trigger, x.status])).toEqual([
+        ["2026-12-08T06:00:00.000Z", "catch-up", "running"],
+        ["2026-12-07T06:00:00.000Z", "schedule", "missed"],
+      ]);
+      expect(r.sent).toHaveLength(1);
+      // The next slot is Wednesday's, not another catch-up.
+      const view = (yield* r.scheduler.list(r.project.id))[0];
+      expect(new Date(view?.nextRunAt ?? 0).toISOString()).toBe("2026-12-09T06:00:00.000Z");
+    }),
+  );
+});
+
+test("a slot older than 12 h is only recorded as missed", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ scheduleText: "every day at 9:00" }));
+      r.clock.now = MONDAY_0859 + 14 * HOUR; // 23:00, 14 h late
+      yield* r.scheduler.tick;
+      expect((yield* r.runsOf(task.id)).map((x) => x.status)).toEqual(["missed"]);
+      expect(r.sent).toEqual([]);
+    }),
+  );
+});
+
+test("no free slot: the run waits, then starts once one frees", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      r.slots.max = 0;
+      const task = yield* r.scheduler.save(r.input());
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      let runs = yield* r.runsOf(task.id);
+      expect([runs[0]?.status, runs[0]?.waitingFor]).toEqual(["waiting", "slot"]);
+      r.slots.max = 1;
+      yield* r.scheduler.tick;
+      runs = yield* r.runsOf(task.id);
+      expect([runs[0]?.status, runs[0]?.waitingFor]).toEqual(["running", null]);
+    }),
+  );
+});
+
+test("a rate limit: the run waits for the account, then continues in the same chat", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* r.scheduler.start;
+      const task = yield* r.scheduler.save(r.input());
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      const first = r.sent[0];
+      if (first === undefined) throw new Error("no send");
+      r.blocks.set("acc-default", { kind: "rate-limit", untilMs: r.clock.now + HOUR });
+      yield* r.end({ threadId: first.threadId, turnId: first.turnId, outcome: "failed", message: "rate limited" });
+      yield* eventually(() => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.waitingFor === "rate-limit")), "waiting");
+      expect(r.slots.used).toBe(0);
+      r.blocks.clear();
+      yield* r.scheduler.tick;
+      expect(r.sent.map((s) => [s.threadId, s.text])).toEqual([
+        [first.threadId, "Summarise proj on 2026-12-07"],
+        [first.threadId, SCHEDULE_CONTINUE_TEXT],
+      ]);
+      expect((yield* r.runsOf(task.id))[0]?.retries).toBe(1);
+    }),
+  );
+});
+
+test("a card target makes one To do card labelled by the task", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ target: "card", trigger: "manual" }));
+      expect(task.nextRunAt).toBeNull();
+      const run = yield* r.scheduler.runNow(task.id);
+      expect(run).toMatchObject({ trigger: "manual", status: "done", cardId: "card-1" });
+      expect(r.cards).toEqual([
+        { title: "Daily report (2026-12-07)", description: "Summarise proj on 2026-12-07", label: "scheduled task “Daily report”", column: "todo" },
+      ]);
+    }),
+  );
+});
+
+test("the daily cap skips scheduled slots past it", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* r.scheduler.start;
+      const task = yield* r.scheduler.save(r.input({ scheduleText: "every hour", dailyCap: 1 }));
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      const first = r.sent[0];
+      if (first === undefined) throw new Error("no send");
+      yield* r.end({ threadId: first.threadId, turnId: first.turnId, outcome: "completed" });
+      yield* eventually(() => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "done");
+      r.clock.now += HOUR;
+      yield* r.scheduler.tick;
+      expect((yield* r.runsOf(task.id)).map((x) => x.status)).toEqual(["skipped-cap", "done"]);
+    }),
+  );
+});
+
+test("a one-time task runs once and turns itself off", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ trigger: "once", runAt: MONDAY_0859 + 30 * MINUTE }));
+      expect(task.words).toBe("Once on 2026-12-07 at 09:29");
+      r.clock.now += 31 * MINUTE;
+      yield* r.scheduler.tick;
+      yield* r.scheduler.tick;
+      expect(r.sent).toHaveLength(1);
+      const view = (yield* r.scheduler.list(r.project.id))[0];
+      expect([view?.enabled, view?.nextRunAt]).toEqual([false, null]);
+    }),
+  );
+});
+
+test("a restart: a running chat run is failed, a claimed one starts", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ scheduleText: "every hour" }));
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      // A second scheduler on the same DB is the restarted server.
+      const again = yield* rig;
+      yield* again.scheduler.start;
+      const runs = yield* r.runsOf(task.id);
+      expect([runs[0]?.status, runs[0]?.error]).toEqual(["failed", "Aftermath restarted during the run."]);
+    }),
+  );
+});
+
+test("the owner writing in the chat makes it attended", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ maxTurns: 7 }));
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      const id = r.threads[0]?.id ?? "";
+      expect(yield* Threads.unattendedOf(id)).toEqual({ unattended: true, maxTurns: 7 });
+      expect(yield* Threads.clearUnattended(id)).toBe(true);
+      expect(yield* Threads.unattendedOf(id)).toEqual({ unattended: false, maxTurns: null });
+      expect(yield* Threads.clearUnattended(id)).toBe(false);
+      expect(task.maxTurns).toBe(7);
+      // The renderer's view carries the task link (glyph, chip) and the flag only while set.
+      const row = yield* Threads.get(id);
+      if (row._tag !== "Some") throw new Error("no thread");
+      const viewed = toThread(row.value, "idle", false);
+      expect(viewed.scheduledTask).toEqual({ id: task.id, title: "Daily report" });
+      expect(viewed.unattended).toBeUndefined();
+      const unattendedView = toThread({ ...row.value, unattended: true }, "idle", false);
+      expect(unattendedView.unattended).toBe(true);
+    }),
+  );
+});

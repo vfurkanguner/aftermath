@@ -703,10 +703,12 @@ export const agentToolsLayer = Layer.effectDiscard(
     // make cards nor start runs, nor write the card's progress note.
     // The card tools need the setting; C1 §7: a card's turn gets `board_set_progress` regardless.
     // Neither, and the turn gets no server at all.
-    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, origin }) => {
+    chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, unattended, origin }) => {
       if (!board.hasBoard(projectId) || engine.isReviewThread(threadId)) return [];
       const has = { manage: engine.agentSettings().agentsManageCards, progress: cardTurn };
-      return has.manage || has.progress ? [serverFor(threadId, turnId, caller, starterAccountId, origin, cardTurn, has)] : [];
+      // Scheduled tasks §2: an unattended scheduled chat's moves are never the owner's either.
+      const notOwner = cardTurn || unattended;
+      return has.manage || has.progress ? [serverFor(threadId, turnId, caller, starterAccountId, origin, notOwner, has)] : [];
     });
   }),
 );

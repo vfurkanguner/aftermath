@@ -42,6 +42,12 @@ export const CardRow = Schema.Struct({
   createdByThreadId: Schema.NullOr(Schema.String),
   createdByAgent: Schema.NullOr(AgentId),
   /**
+   * Scheduled tasks (0039): who made the card when no agent did (`scheduled task “Daily report”`),
+   * and the scheduled run that made it (a restart never makes it twice). Null otherwise.
+   */
+  createdByLabel: Schema.NullOr(Schema.String),
+  createdByTaskRun: Schema.NullOr(Schema.String),
+  /**
    * Pipeline (0023): automatic returns to In progress (a review's `changes`, a failed test) since
    * the owner last moved, resumed, retried or replied; bounded by `board.autoRounds`.
    */
@@ -93,6 +99,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode, account_id AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_by_run_id AS createdByRunId, created_by_thread_id AS createdByThreadId, created_by_agent AS createdByAgent,
+  created_by_label AS createdByLabel, created_by_task_run AS createdByTaskRun,
   auto_rounds AS autoRounds, COALESCE(depends_on, '[]') AS dependsOn, non_owner_author AS nonOwnerAuthor,
   merge_state AS mergeState, merge_reason AS mergeReason, merge_queued_at AS mergeQueuedAt,
   merge_queued_by AS mergeQueuedBy, merged_sha AS mergedSha,
@@ -194,6 +201,14 @@ export const get = (id: string) => byId(id).pipe(Effect.orDie);
 
 export const byThread = (threadId: string) => byThreadId(threadId).pipe(Effect.orDie);
 
+const byTaskRunId = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: CardRow,
+  execute: (runId) => query(`SELECT ${COLUMNS} FROM cards WHERE created_by_task_run = ? LIMIT 1`, [runId]),
+});
+/** Scheduled tasks: the card a scheduled run made, if it made one. */
+export const byTaskRun = (runId: string) => byTaskRunId(runId).pipe(Effect.orDie);
+
 export const insert = (c: {
   readonly id: string;
   readonly projectId: string;
@@ -208,15 +223,18 @@ export const insert = (c: {
   readonly accountId: string;
   /** Set for a card an agent makes with the board tools (see `CardRow.createdBy*`). */
   readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
+  /** Scheduled tasks: see `CardRow.createdByLabel` / `createdByTaskRun`. */
+  readonly createdByTask?: { readonly label: string; readonly runId: string };
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
     const by = c.createdBy;
+    const task = c.createdByTask;
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
-        created_by_run_id, created_by_thread_id, created_by_agent, created_at, updated_at)
+        created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
-        ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${now}, ${now})`;
+        ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 

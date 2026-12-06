@@ -353,6 +353,9 @@ export const toThread = (
   ...(row.card === undefined ? {} : { card: row.card }),
   // Agent import: an imported chat says so (sidebar glyph, header chip).
   ...(row.origin === undefined ? {} : { origin: row.origin }),
+  // Scheduled tasks: a run's chat says so (sidebar glyph, header chip), and while it is unattended.
+  ...(row.scheduledTask === undefined ? {} : { scheduledTask: row.scheduledTask }),
+  ...(row.unattended === true ? { unattended: true as const } : {}),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -397,6 +400,8 @@ export type TurnToolsProvider = (turn: {
   readonly starterAccountId: string | undefined;
   /** C1 §7: the thread is a card's (its implement thread, or a review or test run's: `Threads.isCardThread`). */
   readonly cardTurn: boolean;
+  /** Scheduled tasks §2: an unattended scheduled chat (no card): never the owner's own chat. */
+  readonly unattended: boolean;
   /** Who started the turn: the owner's own message, a board run, or the agent unprompted. */
   readonly origin: TurnOrigin;
 }) => ReadonlyArray<TurnToolServer>;
@@ -621,7 +626,21 @@ export interface ChatServiceShape {
      * `createThread`'s do. Default false: card and review chats start sandboxed (unattended).
      */
     readonly ownerChat?: boolean | undefined;
+    /**
+     * Scheduled tasks: a run's chat. It runs unattended (the card-turn profile, `maxTurns` per
+     * turn) until the owner's own message in it is accepted (`sendMessage`). Start it with `ownerChat` false: sandboxed.
+     */
+    readonly scheduled?: { readonly taskId: string; readonly maxTurns: number | null } | undefined;
   }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
+  /**
+   * Scheduled tasks (internal): the scheduler's message to a run's chat. Unlike `sendMessage`
+   * (whose owner message, once accepted, makes an unattended scheduled chat an ordinary owner chat),
+   * it leaves the chat unattended.
+   */
+  readonly sendScheduled: (
+    threadId: string,
+    text: string,
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   /**
    * Agent import: a root Claude chat continued from an outside session, on `accountId` (a live
    * account of the claude kind), with the agent's default model, `auto` mode and the owner chat's
@@ -821,8 +840,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let writableRoots: ReadonlyArray<string> = [];
       /** Auto-mode approvals: never offered as a remembered folder (the credential roots, the data dir). */
       let forbiddenRoots: ReadonlyArray<string> = [];
-      /** C0 §1: a card's (or its review's or test's) thread: rule-file writes are refused (set with `configRoots`). */
+      /**
+       * C0 §1: the card-turn profile (set with `configRoots`): rule-file writes refused, questions
+       * refused, the allowlisted env, the whole-tree kill. A card's (or its review's or test's)
+       * thread, and an unattended scheduled chat (scheduled tasks §2).
+       */
       let cardTurn = false;
+      /** The thread is a card's (`Threads.isCardThread`): what the turn tools see as `cardTurn`. */
+      let cardThread = false;
+      /** Scheduled tasks §2: an unattended scheduled chat (no card); its turn cap, if any. */
+      let unattendedChat = false;
+      let turnMaxTurns: number | null = null;
       let terminalWritten = false;
       let released = false;
       /** Set once the agent wrote text, reasoning or a tool call in this turn. */
@@ -1177,7 +1205,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           ? []
           : [...tempWriteRoots(), ...withoutProjectClaudeConfig(settings.get().sandbox.extraWritePaths)];
         forbiddenRoots = [...accounts.configDirs(), opts.dataDir];
-        cardTurn = yield* Threads.isCardThread(threadId).pipe(withDb);
+        cardThread = yield* Threads.isCardThread(threadId).pipe(withDb);
+        const scheduled = yield* Threads.unattendedOf(threadId).pipe(withDb);
+        unattendedChat = scheduled.unattended && !cardThread;
+        turnMaxTurns = unattendedChat ? scheduled.maxTurns : null;
+        cardTurn = cardThread || unattendedChat;
         // Fills the hook's in-memory copy (`AllowedPaths.cachedPaths`), which every hook call reads
         // afresh: `add`/`remove` drop it at once, and a missing copy counts as no folder (every
         // outside write goes to the gate, which reads the table on every ask and refills it).
@@ -1241,7 +1273,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               sandboxed: sandboxOn,
               caller: turn.caller,
               starterAccountId: turn.accountId,
-              cardTurn,
+              cardTurn: cardThread,
+              unattended: unattendedChat,
               origin: turn.origin,
             });
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
@@ -1289,6 +1322,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
               // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
               ...(cardTurn ? { cardTurn: true } : {}),
+              // Scheduled tasks §3: an unattended scheduled chat's turn cap.
+              ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
             };
 
             const write = (event: AgentEvent) =>
@@ -1499,6 +1534,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       queuedId?: string,
       /** An unprompted turn (`RunningTurn.unprompted`): `text` and `attachmentIds` are empty. */
       unprompted = false,
+      /** Scheduled tasks: the scheduler's own message (`sendScheduled`): the chat stays unattended. */
+      scheduled = false,
     ) =>
       Effect.gen(function* () {
         // A card's chat runs on its card's account, whoever sends (a board run, or the owner
@@ -1587,6 +1624,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             queuedId === undefined ? undefined : consumeQueued(threadId, queuedId),
           );
           bound = false;
+          // Scheduled tasks §2: the owner's own message (this Mac or the owner's remote account,
+          // sent now or from the queue) was accepted: an unattended scheduled chat becomes an
+          // ordinary owner chat before this turn reads its profile. A refused send changes nothing.
+          if (!unprompted && !scheduled && origin === "owner" && turn.caller !== "remote-non-owner") {
+            const cleared = yield* Threads.clearUnattended(threadId).pipe(withDb);
+            if (cleared) yield* hub.workspaceChanged;
+          }
           yield* FiberSet.run(
             fibers,
             Effect.interruptible(
@@ -1752,6 +1796,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           parentThreadId: p.parentThreadId ?? null,
           hidden: p.hidden ?? false,
           ...(sandbox === undefined ? {} : { sandbox }),
+          ...(p.scheduled === undefined ? {} : { scheduled: p.scheduled }),
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
@@ -1964,6 +2009,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       addProject,
       createThread,
       importThread,
+      sendScheduled: (threadId, text) =>
+        sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       renameThread,
       setPinned,
       setAccount,

@@ -50,6 +50,9 @@ import { startGitSync } from "./git/sync-boot.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
+import { resolveAccountFor } from "./accounts/resolve.js";
+import { scheduledHandlersLayer } from "./handlers/scheduled.js";
+import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
@@ -158,6 +161,10 @@ export interface StartServerOptions {
   readonly testScopedGrowHoldMs?: number | undefined;
   /** E2E (`AFTERMATH_TEST_CLOCK_OFFSET_FILE`): an offset added to the remote wall clock while the file exists. */
   readonly testClockOffsetFile?: string | undefined;
+  /** E2E (`AFTERMATH_TEST_SCHEDULER_CLOCK_FILE`): an offset added to the scheduled tasks' clock while the file exists. */
+  readonly testSchedulerClockFile?: string | undefined;
+  /** E2E (`AFTERMATH_TEST_SCHEDULER_TICK_MS`): the scheduler's tick. */
+  readonly testSchedulerTickMs?: number | undefined;
   /** E2E only (fake-API tier): a non-owner's turn runs without `strictMcpConfig` (remote final wave I4's proof). */
   readonly testLooseForceAskMcp?: boolean | undefined;
   /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
@@ -634,6 +641,37 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
 
+    // Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md): the schedule lives in the DB; this
+    // claims due slots on a tick, on boot and on wake, and runs them on the board's slots. Started
+    // with the board below (after its restart resume), never before the listener is up.
+    const scheduler = yield* (() => {
+      const board = Context.get(kanban, KanbanEngine);
+      const boardService = Context.get(kanban, BoardService);
+      return makeScheduler({
+        db,
+        now: remoteWallClock(opts.testSchedulerClockFile),
+        tickMs: opts.testSchedulerTickMs ?? SCHEDULER_TICK_MS,
+        chat: {
+          modelsOf: (agent) => chatService.getAgents().find((a) => a.id === agent)?.models.map((m) => m.id),
+          // Sandboxed like a card chat (`ownerChat` false), unattended until the owner writes in it.
+          createThread: (p) => chatService.createThreadInternal({ ...p, ownerChat: false }),
+          // Never the owner's message: the chat stays unattended.
+          send: (threadId, text) => chatService.sendScheduled(threadId, text),
+          turnEnds: chatService.activity.pipe(Stream.filter((a) => a.type === "turn-ended")),
+        },
+        board: { createCard: (p) => boardService.create(p) },
+        engine: {
+          acquireSlot: board.acquireExternalSlot,
+          releaseSlot: board.releaseExternalSlot,
+          dispatchHeld: board.dispatchHeld,
+          accountBlockOf: board.accountBlockOf,
+          classifyFailure: board.classifyRunFailure,
+          changes: Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
+        },
+        resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
+        log: (line) => Effect.logInfo(line),
+      });
+    })();
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,
@@ -662,6 +700,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
       ),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
+      scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
@@ -807,10 +846,12 @@ export const startServer = (
         mergeQueue === null ? undefined : (projectId) => mergeQueue.kick(projectId, true),
       );
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
+      // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
+      yield* scheduler.start.pipe(Scope.provide(scope));
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>
           message.type === "power"
-            ? board.onPower(message.event)
+            ? Effect.andThen(board.onPower(message.event), scheduler.onPower(message.event))
             : message.type === "window-state" && message.focused
               ? gitSync.onFocus
               : Effect.void,

@@ -21,9 +21,9 @@ const boot = <A>(body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<
   return Effect.runPromise(body.pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie));
 };
 
-test("0038_scm_undo is the last migration, numbered without gaps", () => {
+test("0038_scm_undo is in the list, numbered without gaps", () => {
   const keys = Object.keys(migrations);
-  expect(keys.at(-1)).toBe("0038_scm_undo");
+  expect(keys[37]).toBe("0038_scm_undo");
   keys.forEach((key, i) => expect(key.slice(0, 4)).toBe(String(i + 1).padStart(4, "0")));
 });
 
