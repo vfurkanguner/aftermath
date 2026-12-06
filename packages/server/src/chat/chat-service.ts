@@ -323,7 +323,7 @@ interface ThreadQueueView {
 const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined };
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
-const toThread = (
+export const toThread = (
   row: ThreadRow,
   status: Thread["status"],
   withUsage: boolean,
@@ -351,6 +351,8 @@ const toThread = (
   parentThreadId: row.parentThreadId,
   hidden: row.hidden,
   ...(row.card === undefined ? {} : { card: row.card }),
+  // Agent import: an imported chat says so (sidebar glyph, header chip).
+  ...(row.origin === undefined ? {} : { origin: row.origin }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */

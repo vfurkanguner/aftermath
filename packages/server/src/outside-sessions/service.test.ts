@@ -6,7 +6,7 @@ import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { AccountService, type AccountServiceShape } from "../accounts/account-service.js";
-import { ChatService, type ChatServiceShape } from "../chat/chat-service.js";
+import { ChatService, type ChatServiceShape, toThread } from "../chat/chat-service.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
@@ -155,6 +155,8 @@ test("an idle session is continued in place: the chat resumes it, history import
       expect(rows.map((m) => m.body).join()).not.toContain(KEY);
       const row = yield* Threads.get(r.threadId);
       expect(row._tag === "Some" && row.value.origin).toBe("terminal");
+      // The workspace's thread carries it too (the sidebar glyph and header chip read it there).
+      expect(row._tag === "Some" && toThread(row.value, "idle", true).origin).toBe("terminal");
       // Idempotent, and gone from the list.
       expect(yield* svc.importSession(projectId, "claude-default", IDLE)).toEqual({ threadId: r.threadId, forked: false });
       expect((yield* svc.list(projectId)).map((s) => s.sessionId)).toEqual([LIVE]);
