@@ -2,8 +2,9 @@
 // newline-delimited JSON, recognises nothing. The desktop runs it under Electron as Node when
 // AFTERMATH_TEST_SPEECH_HELPER points here.
 //
-// - ready: available, locales en-US and tr-TR (en-US installed).
-// - start: preparing, then listening. Locale "xx-XX" fails with unsupported-locale instead.
+// - ready: available, locales en-US, tr-TR and is-IS (en-US installed).
+// - start: preparing, then listening. Locale "xx-XX" fails with unsupported-locale instead, and
+//   "is-IS" with locale-unavailable (this Mac isn't offered its model).
 // - audio: the first chunk shows "hello" as volatile text; from the fifth on, "hello from" is
 //   settled and "the stand-in" volatile.
 // - stop: done with "hello from the stand-in", or AFTERMATH_TEST_SPEECH_SAY's text (only if audio
@@ -31,7 +32,10 @@ const note = (o) => {
 
 let session = null;
 
-out({ type: "ready", available: true, locales: ["en-US", "tr-TR"], installed: ["en-US"] });
+out({ type: "ready", available: true, locales: ["en-US", "tr-TR", "is-IS"], installed: ["en-US"] });
+
+/** Locales whose `start` fails at once, and the reason. */
+const FAILING = { "xx-XX": "unsupported-locale", "is-IS": "locale-unavailable" };
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   let msg;
@@ -55,8 +59,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (session !== null && !session.done) out({ type: "done", id: session.id, text: "", cancelled: true });
       session = { id: msg.id, chunks: 0, done: false };
       out({ type: "state", id: msg.id, state: "preparing" });
-      if (msg.locale === "xx-XX") {
-        out({ type: "error", id: msg.id, reason: "unsupported-locale", detail: "xx-XX" });
+      if (Object.hasOwn(FAILING, msg.locale)) {
+        out({ type: "error", id: msg.id, reason: FAILING[msg.locale], detail: msg.locale });
         out({ type: "done", id: msg.id, text: "", cancelled: false });
         session.done = true;
         return;

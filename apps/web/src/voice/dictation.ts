@@ -3,6 +3,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { COMMAND_PHRASES } from "./commands";
 import { getDictationPrefs } from "./dictation-prefs";
 import { MicrophoneError, type Recorder, startRecorder } from "./recorder";
+import { joinTranscript } from "./transcript";
 
 /*
  * One dictation at a time, for one composer: the microphone opens, the desktop's on-device
@@ -73,7 +74,11 @@ export const DICTATION_MESSAGES = {
   "mic-missing": "No microphone was found.",
   "mic-failed": "The microphone couldn't be opened.",
   "unsupported-locale": "On-device dictation doesn't support this language. Choose another in Settings › Dictation.",
+  "locale-unavailable":
+    "This Mac doesn't offer an on-device speech model for this language. Choose another in Settings › Dictation.",
   assets: "The speech model for this language couldn't be downloaded. Check the connection and try again.",
+  "speech-denied":
+    "Aftermath can't use speech recognition. Allow it in System Settings › Privacy & Security › Speech Recognition.",
   analyzer: "Speech recognition failed. Try again.",
 } as const;
 
@@ -81,12 +86,8 @@ type MessageKey = keyof typeof DICTATION_MESSAGES;
 const messageFor = (reason: string): string =>
   reason in DICTATION_MESSAGES ? DICTATION_MESSAGES[reason as MessageKey] : DICTATION_MESSAGES.analyzer;
 
-/** Joins settled and live text with one space. */
-export const joinTranscript = (head: string, tail: string): string => {
-  const a = head.trim();
-  const b = tail.trim();
-  return a === "" ? b : b === "" ? a : `${a} ${b}`;
-};
+/** Joins settled and live text (see `transcript.ts`). */
+export { joinTranscript };
 
 interface Session {
   readonly id: string;
