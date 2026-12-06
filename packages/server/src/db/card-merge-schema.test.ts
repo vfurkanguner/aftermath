@@ -55,9 +55,9 @@ const seedCard = (dataDir: string, column: "done" | "test" | "in_progress" = "te
 
 const read = (id: string) => Cards.get(id).pipe(Effect.map(Option.getOrThrow));
 
-test("0036_card_merge is the last migration, numbered without gaps", () => {
+test("0036_card_merge is in the list, numbered without gaps", () => {
   const keys = Object.keys(migrations);
-  expect(keys.at(-1)).toBe("0036_card_merge");
+  expect(keys[35]).toBe("0036_card_merge");
   keys.forEach((key, i) => expect(key.slice(0, 4)).toBe(String(i + 1).padStart(4, "0")));
 });
 

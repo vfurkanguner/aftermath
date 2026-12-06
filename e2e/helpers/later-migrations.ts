@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0037_outside_sessions: the index `threads_origin_session`, then `threads.origin`,
+ *   `threads.origin_session_id`, `messages.imported`;
  * - 0036_card_merge: `cards.merge_state`, `cards.merge_reason`, `cards.merge_queued_at`,
  *   `cards.merge_queued_by`, `cards.merged_sha`;
  * - 0035_git_ref_moves: `git_ref_moves` (and its index `git_ref_moves_by_project`);
@@ -41,8 +43,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0036_card_merge`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 36;
+/** The newest migration this helper undoes (`0037_outside_sessions`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 37;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -70,8 +72,16 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     db.exec('DROP TABLE "git_ref_moves"');
     dropped.push("git_ref_moves");
   }
-  // 0036, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, then 0026: plain columns (no index names them).
+  // 0037: the unique index first, since SQLite refuses to drop a column an index names.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'threads_origin_session'").get() !== undefined) {
+    db.exec('DROP INDEX "threads_origin_session"');
+    dropped.push("threads_origin_session");
+  }
+  // 0037, 0036, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, then 0026: plain columns (no index names them).
   for (const [table, column] of [
+    ["threads", "origin_session_id"],
+    ["threads", "origin"],
+    ["messages", "imported"],
     ["cards", "merged_sha"],
     ["cards", "merge_queued_by"],
     ["cards", "merge_queued_at"],
