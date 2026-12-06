@@ -261,6 +261,16 @@ export const markActive = (id: string) =>
     yield* sql`UPDATE worktrees SET state = 'active', removed_at = NULL WHERE id = ${id}`;
   }).pipe(Effect.asVoid, Effect.orDie);
 
+/**
+ * C3 §2a: the merge queue sent the card back with its base branch merged in: its diffs and gates
+ * (`changedFiles(path, baseSha)`) then read only the card's own change against that target sha.
+ */
+export const setBaseSha = (id: string, baseSha: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE worktrees SET base_sha = ${baseSha} WHERE id = ${id}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
 /** A `creating` row whose add was rolled back: nothing of it exists on disk. */
 export const deleteCreating = (id: string) =>
   Effect.gen(function* () {

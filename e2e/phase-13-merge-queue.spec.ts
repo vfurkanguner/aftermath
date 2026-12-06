@@ -14,11 +14,12 @@
 // so the owner's moves into Done pass the gates and the commit-before-Done at once. The agent's and
 // the pipeline's routes into Done (`queuedBy: pipeline`) are covered in phase-13-agent-tools
 // (`agent-move-to-done`).
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, column, rpcCard, rpcMove } from "./helpers/board";
-import { closeP13, disposeP13, newP13Tracker, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
+import { boardSnapshot, column, git, rpcCard, rpcMove } from "./helpers/board";
+import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -142,4 +143,193 @@ test("merge-queue-auto-off-leaves-done-cards-unqueued", async () => {
     kept: brief(off.get("merge kept card")),
     enteredWithAutoOff: null,
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Task 2: the worker merges (`mergeOne`). The queue's worker is on here (`AFTERMATH_TEST_MERGE_QUEUE=on`;
+// every other e2e launch keeps it off, `AFTERMATH_TEST_PIPELINE_DEFAULT=off`). The card's worktree and its
+// commit are seeded while the app is closed (no agent run needed), the card queued by the owner
+// (no approval check) with `merge.checks` = [] (no install/typecheck in the fixture). The relaunch
+// runs the boot pass.
+//
+// How this can fail (written before the code):
+// - the queue never picks the card up at boot, or merges the branch name instead of the pinned head;
+// - the branch is moved some other way than a fast-forward to the merge commit (parents M, H), or
+//   the move is not logged as `merge:<cardId>`;
+// - the card's worktree and branch stay after the merge;
+// - a conflict moves the branch, or does not send the card back with the markers and base_sha = M;
+// - a checkout on another branch is merged into anyway.
+// ---------------------------------------------------------------------------------------------
+
+const QUEUE_ON = { AFTERMATH_TEST_MERGE_QUEUE: "on" };
+
+type Seeded = { cardId: string; worktree: string; branch: string; base: string; head: string; target: string };
+
+/**
+ * The app closed: a card worktree at `<repo>/.aftermath/worktrees/<slug>` on `aftermath/<slug>`
+ * from the checkout's HEAD with `files` committed, its row, the card in Done queued by the owner,
+ * and `merge.checks.<projectId>` = [].
+ */
+function seedQueuedCard(e: P13Env, cardId: string, slug: string, files: Record<string, string>): Seeded {
+  const repo = realpathSync(e.repo);
+  const target = git(repo, "symbolic-ref", "--short", "HEAD");
+  const base = git(repo, "rev-parse", "HEAD");
+  const branch = `aftermath/${slug}`;
+  const worktree = join(repo, ".aftermath", "worktrees", slug);
+  mkdirSync(join(repo, ".aftermath", "worktrees"), { recursive: true });
+  appendFileSync(join(repo, ".git", "info", "exclude"), "/.aftermath/\n");
+  git(repo, "worktree", "add", "-q", "-b", branch, worktree, base);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(worktree, name)), { recursive: true });
+    writeFileSync(join(worktree, name), content);
+    git(worktree, "add", name);
+  }
+  git(worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `card ${slug}`);
+  const head = git(worktree, "rev-parse", "HEAD");
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(
+      `INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, removed_at, origin)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0, 'active', ?, NULL, 'card')`,
+    ).run(`wt-${slug}`, e.projectId, cardId, worktree, branch, `refs/heads/${target}`, base, new Date().toISOString());
+    db.prepare(
+      `UPDATE cards SET column_id = 'done', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?,
+         merge_queued_by = 'owner' WHERE id = ?`,
+    ).run(Date.now(), cardId);
+    db.prepare(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(`merge.checks.${e.projectId}`, "[]");
+  } finally {
+    db.close();
+  }
+  return { cardId, worktree, branch, base, head, target };
+}
+
+/** The project's logged ref moves, oldest first. */
+function refMoves(dataDir: string, projectId: string): Array<{ ref: string; old_sha: string; new_sha: string; reason: string }> {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT ref, old_sha, new_sha, reason FROM git_ref_moves WHERE project_id = ? ORDER BY id")
+      .all(projectId) as Array<{ ref: string; old_sha: string; new_sha: string; reason: string }>;
+  } finally {
+    db.close();
+  }
+}
+
+function worktreeBaseSha(dataDir: string, cardId: string): string | null {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT base_sha FROM worktrees WHERE card_id = ?").get(cardId) as { base_sha: string } | undefined;
+    return row?.base_sha ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+const MERGE_MS = 30_000;
+
+test("merge-queue-merges-a-queued-card-fast-forward-and-cleans-up", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const card = await rpcCard(e.page, e.projectId, "merge clean card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, card.id, "merge-clean", { "src/feature.ts": "export const feature = 1;\n" });
+  e = await relaunchP13(tr, e);
+
+  // The boot pass merges it: merged, with the merge commit that is now the checkout's HEAD.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("merge clean card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  const merged = (await mergeOf(e.page, e.projectId)).get("merge clean card")!;
+  const repo = realpathSync(e.repo);
+  const head = git(repo, "rev-parse", "HEAD");
+  expect(merged.mergedSha).toBe(head);
+  // A real merge of the pinned head into the target (parents M then H), reached by a fast-forward:
+  // the branch is still checked out, the card's file is in the checkout, nothing left changed.
+  expect(git(repo, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([s.base, s.head]);
+  expect(git(repo, "symbolic-ref", "--short", "HEAD")).toBe(s.target);
+  expect(readFileSync(join(repo, "src/feature.ts"), "utf8")).toBe("export const feature = 1;\n");
+  expect(git(repo, "status", "--porcelain")).toBe("");
+  // Logged before the move as the card's merge (never offered as "Undo last sync").
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([
+    { ref: `refs/heads/${s.target}`, old_sha: s.base, new_sha: head, reason: `merge:${s.cardId}` },
+  ]);
+  // The card stays in Done; its worktree and branch are gone.
+  await expect(column(e.page, "done").getByText("merge clean card")).toBeVisible({ timeout: UI_MS });
+  await expect.poll(() => existsSync(s.worktree), { timeout: MERGE_MS, ...POLL }).toBe(false);
+  await expect
+    .poll(() => git(repo, "branch", "--list", s.branch), { timeout: MERGE_MS, ...POLL })
+    .toBe("");
+  await screenshot(e.page, "merge-queue-merges-a-queued-card-fast-forward-and-cleans-up", "merged");
+  evidence("merge-queue-merges-a-queued-card-fast-forward-and-cleans-up", {
+    state: merged.state,
+    parents: "base,card-head",
+    logged: `merge:${s.cardId}`,
+    worktreeRemoved: true,
+  });
+});
+
+test("merge-queue-conflict-sends-the-card-back-with-markers", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const card = await rpcCard(e.page, e.projectId, "merge conflict card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, card.id, "merge-conflict", { "src/app.ts": "export const a = 2; // the card\n" });
+  // The target moves on with a different change to the same line.
+  const repo = realpathSync(e.repo);
+  writeFileSync(join(repo, "src/app.ts"), "export const a = 3; // main\n");
+  git(repo, "add", "src/app.ts");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "main moves on");
+  const target = git(repo, "rev-parse", "HEAD");
+  e = await relaunchP13(tr, e);
+
+  // Back to work: In progress, the conflict note on the card, nothing merged into the target.
+  await waitColumn(e.page, "merge conflict card", "in_progress", MERGE_MS);
+  await expect(column(e.page, "in_progress").getByText("merge conflict card")).toBeVisible({ timeout: UI_MS });
+  const back = (await mergeOf(e.page, e.projectId)).get("merge conflict card")!;
+  expect(back.state).toBe("conflict");
+  expect(back.reason).toBe(`Conflict with ${s.target} in: src/app.ts. Resolve the markers and commit the merge.`);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(target);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  // The card's worktree holds the target merged in, markers left; its base is the target now.
+  const text = readFileSync(join(s.worktree, "src/app.ts"), "utf8");
+  expect(text).toContain("<<<<<<<");
+  expect(text).toContain(">>>>>>>");
+  expect(git(s.worktree, "rev-parse", "MERGE_HEAD")).toBe(target);
+  expect(git(s.worktree, "rev-parse", "HEAD")).toBe(s.head);
+  expect(worktreeBaseSha(e.dataDir, s.cardId)).toBe(target);
+  await screenshot(e.page, "merge-queue-conflict-sends-the-card-back-with-markers", "sent-back");
+  evidence("merge-queue-conflict-sends-the-card-back-with-markers", {
+    column: "in_progress",
+    state: back.state,
+    baseShaIsTarget: true,
+    targetMoved: false,
+  });
+});
+
+test("merge-queue-waits-while-the-checkout-is-on-another-branch", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const card = await rpcCard(e.page, e.projectId, "merge waiting card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, card.id, "merge-waiting", { "src/feature.ts": "export const feature = 1;\n" });
+  const repo = realpathSync(e.repo);
+  git(repo, "checkout", "-q", "-b", "elsewhere");
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("merge waiting card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("waiting");
+  const waiting = (await mergeOf(e.page, e.projectId)).get("merge waiting card")!;
+  expect(waiting.reason).toBe(`the checkout is on elsewhere, not ${s.target}`);
+  // Nothing moved: neither the target nor the branch the checkout is on; the card stays in Done.
+  expect(git(repo, "rev-parse", s.target)).toBe(s.base);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(s.base);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  expect(existsSync(s.worktree)).toBe(true);
+  await expect(column(e.page, "done").getByText("merge waiting card")).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "merge-queue-waits-while-the-checkout-is-on-another-branch", "waiting");
+  evidence("merge-queue-waits-while-the-checkout-is-on-another-branch", { state: waiting.state, reason: waiting.reason });
 });

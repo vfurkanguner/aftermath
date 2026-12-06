@@ -48,7 +48,8 @@ import { dockHandlersLayer } from "./handlers/dock.js";
 import { startGitSync } from "./git/sync-boot.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
-import { boardServiceLayer } from "./kanban/board-service.js";
+import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
+import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
@@ -105,6 +106,8 @@ export interface StartServerOptions {
   readonly testGitSyncGapMs?: number | undefined;
   /** E2E only: "Run the pipeline automatically"'s default (see `ServerConfig.testPipelineDefault`). */
   readonly testPipelineDefault?: boolean | undefined;
+  /** E2E only: false keeps the merge queue's worker off (see `ServerConfig.testMergeQueue`). */
+  readonly testMergeQueue?: boolean | undefined;
   /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
   readonly testNewChatSandbox?: "on" | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
@@ -734,13 +737,25 @@ export const startServer = (
       // desktop's sleep and wake reach the board (`power` over the shell port).
       const board = Context.get(kanban, KanbanEngine);
       // C2 §3: fetch and fast-forward clean checkouts (every 5 min, on app focus, before a start).
+      // C3: the merge queue (boot reconcile, then a pass per project); waiting cards retried on
+      // each git sync cycle.
+      const mergeQueue =
+        opts.testMergeQueue === false
+          ? null
+          : yield* startMergeQueue(db, board, Context.get(kanban, BoardService), Context.get(engine, ChatService), scope);
       // First: it sets the dispatcher's pre-start hook, so the resume below (which may dispatch)
       // never starts a card from an unsynced checkout.
-      const gitSync = yield* startGitSync(db, board, scope, {
-        testAllowFileProtocol: opts.testGitFileRemote === true,
-        intervalMs: opts.testGitSyncIntervalMs,
-        minGapMs: opts.testGitSyncGapMs,
-      });
+      const gitSync = yield* startGitSync(
+        db,
+        board,
+        scope,
+        {
+          testAllowFileProtocol: opts.testGitFileRemote === true,
+          intervalMs: opts.testGitSyncIntervalMs,
+          minGapMs: opts.testGitSyncGapMs,
+        },
+        mergeQueue === null ? undefined : (projectId) => mergeQueue.kick(projectId, true),
+      );
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>

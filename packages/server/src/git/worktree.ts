@@ -2108,3 +2108,130 @@ export const commitWorktreeChanges = (path: string, message: string): Effect.Eff
     if (!FULL_SHA.test(head)) return yield* fail("git-error", "bad-head");
     return head;
   });
+
+// ---------------------------------------------------------------------------------------------
+// C3 merge queue (`git/merge.ts`): git as the harness.
+// ---------------------------------------------------------------------------------------------
+
+/** The merge queue's own folder under the project's `.aftermath/` (never a card's cwd). */
+export const MERGE_DIR = ".aftermath/merge";
+
+export interface HarnessGit {
+  readonly realRoot: string;
+  /** Whether `path`'s links into the project `.git` are the ones `worktree add` wrote (`worktreeGitDir`). */
+  readonly trustedWorktree: (path: string) => boolean;
+  /** A stored card worktree path, checked like every other (`<root>/.aftermath/worktrees/<slug>`). */
+  readonly cardDir: (path: string) => Effect.Effect<string, WorktreeError>;
+  /**
+   * One git call in `dir`: stdout. No hook, no filter driver, attributes from the empty tree (the
+   * same env as a checkout of card content); `owner`: the owner's attributes (reads like `status`).
+   * A non-zero exit fails `git-error`.
+   */
+  readonly run: (
+    dir: string,
+    args: readonly string[],
+    opts?: { readonly timeoutMs?: number; readonly readOnly?: boolean; readonly owner?: boolean; readonly input?: string },
+  ) => Effect.Effect<string, WorktreeError>;
+  /** Like `run`, NUL-separated stdout as records (owner attributes, read-only). */
+  readonly records: (dir: string, args: readonly string[]) => Effect.Effect<ReadonlyArray<string>, WorktreeError>;
+  /**
+   * Exit 0 → `ok`, exit 1 → not `ok` (`merge-base --is-ancestor`, `merge-tree`), with stdout
+   * either way (its first `GIT_MAX_BUFFER` bytes); any other end fails.
+   */
+  readonly test: (
+    dir: string,
+    args: readonly string[],
+    opts?: { readonly timeoutMs?: number },
+  ) => Effect.Effect<{ readonly ok: boolean; readonly stdout: string }, WorktreeError>;
+  /**
+   * One git call whose exit is the answer (`merge-tree`, `merge`): its exit code, stdout (first
+   * `GIT_MAX_BUFFER` bytes) and stderr, whatever the code, with every known path in stderr
+   * replaced. Only a timeout, an overflow or a missing git fails.
+   */
+  readonly exec: (
+    dir: string,
+    args: readonly string[],
+    opts?: { readonly timeoutMs?: number },
+  ) => Effect.Effect<{ readonly code: number; readonly stdout: string; readonly stderr: string }, WorktreeError>;
+  /** `-c user.name=…`, `-c user.email=…` for what the owner's git config lacks (`HARNESS_COMMITTER`). */
+  readonly identity: ReadonlyArray<string>;
+}
+
+/**
+ * C3: the merge queue's git, checked like every entry point (`layoutOf`: no git at all in an
+ * unsafe repo). Hooks off (`GLOBAL_FLAGS`), every filter driver emptied, no signing.
+ */
+export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeError> =>
+  Effect.gen(function* () {
+    const paths = makeResolver();
+    const layout = yield* layoutOf(paths, root);
+    const { env, ownerEnv } = yield* safeEnv([layout.realRoot]);
+    const opts = { notEngine: true } as const;
+    const configured = (key: string) =>
+      runGit(layout.realRoot, ["config", "--get", key], ownerEnv, { ...opts, readOnly: true }).pipe(
+        Effect.map((out) => out.trim() !== ""),
+        Effect.catchIf((e: GitRunError) => isExit(e) && e.exitCode === EXIT_CONFIG_NONE, () => Effect.succeed(false)),
+        Effect.catch(toWorktreeError),
+      );
+    const identity = [
+      ...((yield* configured("user.name")) ? [] : ["-c", `user.name=${HARNESS_COMMITTER.name}`]),
+      ...((yield* configured("user.email")) ? [] : ["-c", `user.email=${HARNESS_COMMITTER.email}`]),
+      "-c",
+      "commit.gpgsign=false",
+    ];
+    const harness: HarnessGit = {
+      realRoot: layout.realRoot,
+      trustedWorktree: (path) => worktreeGitDir(layout.realRoot, path).ok,
+      cardDir: (path) =>
+        Effect.gen(function* () {
+          if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
+          const dir = yield* checkedPath(makeResolver(), layout, path);
+          if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+          return dir;
+        }),
+      run: (dir, args, o = {}) =>
+        runGit(dir, args, o.owner === true ? ownerEnv : env, {
+          ...opts,
+          ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
+          ...(o.readOnly === true ? { readOnly: true } : {}),
+          ...(o.input === undefined ? {} : { input: Buffer.from(o.input, "utf8") }),
+        }).pipe(Effect.catch(toWorktreeError)),
+      records: (dir, args) => gitRecords(dir, args, ownerEnv),
+      test: (dir, args, o = {}) =>
+        Effect.suspend(() => {
+          let out = "";
+          return runGit(dir, args, env, {
+            ...opts,
+            ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
+            onStdout: (chunk) => {
+              if (out.length < GIT_MAX_BUFFER) out += chunk.toString("utf8");
+            },
+          }).pipe(
+            Effect.as(true),
+            Effect.catchIf((e: GitRunError) => isExit(e) && e.exitCode === 1, () => Effect.succeed(false)),
+            Effect.map((ok) => ({ ok, stdout: out })),
+            Effect.catch(toWorktreeError),
+          );
+        }),
+      exec: (dir, args, o = {}) =>
+        Effect.suspend(() => {
+          let out = "";
+          return runGit(dir, args, env, {
+            ...opts,
+            ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
+            onStdout: (chunk) => {
+              if (out.length < GIT_MAX_BUFFER) out += chunk.toString("utf8");
+            },
+          }).pipe(
+            Effect.map(() => ({ code: 0, stdout: out, stderr: "" })),
+            Effect.catchIf(
+              (e: GitRunError) => isExit(e) && e.exitCode !== null,
+              (e) => Effect.succeed({ code: e.exitCode ?? 1, stdout: out, stderr: scrub(e.stderr, [layout.realRoot, dir]) }),
+            ),
+            Effect.catch(toWorktreeError),
+          );
+        }),
+      identity,
+    };
+    return harness;
+  });

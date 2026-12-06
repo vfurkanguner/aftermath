@@ -24,6 +24,8 @@ export const startGitSync = (
   scope: Scope.Scope,
   /** E2E only (`ServerConfig.testGit*`): a `file://` remote, a shorter loop and gap. */
   test: { readonly testAllowFileProtocol?: boolean; readonly intervalMs?: number | undefined; readonly minGapMs?: number | undefined } = {},
+  /** C3: after each project's sync in a cycle (the merge queue's retry of its waiting cards). */
+  afterSync?: (projectId: string) => Effect.Effect<void>,
 ): Effect.Effect<GitSync> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
@@ -84,6 +86,7 @@ export const startGitSync = (
           last: (projectId) => GitRefMoves.last(projectId).pipe(withDb),
         },
         onChange: board.refreshGit,
+        ...(afterSync === undefined ? {} : { afterSync }),
         testAllowFileProtocol: test.testAllowFileProtocol === true,
         ...(test.intervalMs === undefined ? {} : { intervalMs: test.intervalMs }),
         ...(test.minGapMs === undefined ? {} : { minGapMs: test.minGapMs }),

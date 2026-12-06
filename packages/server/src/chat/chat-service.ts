@@ -572,6 +572,13 @@ export interface ChatServiceShape {
    */
   readonly turnSandbox: (threadId: string, turnId: string) => SandboxPolicy | null | undefined;
   /**
+   * C3 §2 step 4: the sandbox a merge check runs under (card code runs there): the same policy a
+   * sandboxed turn of the project gets with `cwd` (the merge worktree) as its cwd, no git dir
+   * writable, no account's config readable. Always built, whatever the sandbox mode; undefined
+   * when it cannot be (the check then does not run).
+   */
+  readonly harnessSandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | undefined>;
+  /**
    * Internal: `sendMessage` for a card run (origin `board`). `turnMcpServers`: MCP servers for
    * this turn only (a test run's `e2e mcp`).
    */
@@ -1938,6 +1945,27 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const entry = turnSandboxes.get(threadId);
         return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
+      harnessSandbox: (projectId, cwd) =>
+        Effect.gen(function* () {
+          const project = yield* Projects.get(projectId).pipe(withDb);
+          if (Option.isNone(project)) return undefined;
+          const check = projectGitDir(project.value.path);
+          if (!check.ok) return undefined;
+          const policy = sandboxPolicyFor({
+            cwd: realpathCached(cwd),
+            worktreeGitCommonDir: null,
+            // P10-R16 as for a worktree turn: the merge worktree's `.git` pointer is not
+            // writable (the harness runs git there after the checks).
+            excluded: [...projectGitDenyPaths(check.gitDir), worktreePointerDenyPath(cwd)],
+            prefs: settings.get().sandbox,
+            home: homedir(),
+            accountConfigDirs: accounts.configDirs(),
+            dataDir: opts.dataDir,
+            turnConfigDir: null,
+            projectRoots: [project.value.path, ...(yield* Worktrees.heldPaths(projectId).pipe(withDb))],
+          });
+          return policy.ok ? policy.policy : undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined)),
       interruptTurn,
       turnActivity,
       shiftTurnClocks,
