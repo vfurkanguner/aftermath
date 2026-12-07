@@ -76,7 +76,6 @@ import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/schedul
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { RUN_LIVE_REASON } from "./kanban/merge-queue.js";
-import * as Cards from "./db/cards.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
