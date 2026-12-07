@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Layer, Option } from "effect";
+import { Deferred, Effect, Fiber, Layer, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
@@ -141,6 +141,38 @@ describe("an archived card leaves Backlog only by Restore", () => {
         expect(yield* archiveWrite("card-1", false)).toBe("restored");
         yield* engine.move({ cardId: "card-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false });
         expect(yield* card()).toMatchObject({ column: "todo", attention: null });
+      }),
+    );
+  });
+});
+
+describe("Follow-ups A: the queue lands the card Merge → Done while the owner's drag waits for the lock", () => {
+  test("the drag to Done leaves the card in Done, merged (never pulled back into Merge)", async () => {
+    await withEngine("merge", (engine, projectId) =>
+      Effect.gen(function* () {
+        // The merge queue is in use: hooks set, auto-merge on by default.
+        engine.setMergeHooks({ kick: () => Effect.void, revert: () => Effect.die("unused") });
+        yield* Cards.enqueueMerge("card-1", "pipeline");
+        const locked = yield* Deferred.make<void>();
+        // The queue's landing, under the project lock: it holds the lock while the drag reads the
+        // card (still in Merge, not merged) and then waits for it.
+        const queue = yield* Effect.forkChild(
+          engine.withProject(
+            projectId,
+            Effect.gen(function* () {
+              yield* Deferred.succeed(locked, undefined);
+              yield* Effect.sleep("300 millis");
+              const now = Option.getOrThrow(yield* Cards.get("card-1"));
+              yield* Cards.move("card-1", "done", now.rank);
+              yield* Cards.setMerge("card-1", { state: "merged", reason: null, mergedSha: "c".repeat(40) });
+            }),
+          ),
+        );
+        yield* Deferred.await(locked);
+        // The owner's drag to Done: with the queue in use it lands in Merge (as read before the lock).
+        yield* engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false });
+        yield* Fiber.join(queue);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: "merged" });
       }),
     );
   });
