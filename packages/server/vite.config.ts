@@ -48,6 +48,11 @@ const CEREMONY_MODULE = "virtual:aftermath-ceremony-bundle";
 const CEREMONY_RESOLVED = `\0${CEREMONY_MODULE}`;
 const CEREMONY_ENTRY = fileURLToPath(new URL("./src/auth/ceremony-client.ts", import.meta.url));
 const CEREMONY_TARGET = "es2022";
+/**
+ * Server sources built for the browser, never loaded by the server process: the bundling rule
+ * (scripts/check-packaging-externals.mjs) leaves their imports out.
+ */
+export const BROWSER_ENTRIES: ReadonlyArray<string> = [CEREMONY_ENTRY];
 const ceremonyBundle = {
   name: "aftermath-ceremony-bundle",
   resolveId(id: string) {
@@ -132,6 +137,10 @@ export default defineConfig({
       "rou3",
       "set-cookie-parser",
       "uncrypto",
+      // MCP Apps proxy client (`mcp-apps/proxy.ts`): pure JS, bundled with the transports it
+      // uses (stdio, SSE, streamable HTTP) and their pure-JS tree. The SDK stays a declared
+      // dependency only as the agent SDK's runtime peer (RUNTIME_PEERS).
+      /^@modelcontextprotocol\//,
     ],
   },
 });

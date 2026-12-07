@@ -4,6 +4,7 @@ import { describe, expect, test } from "vite-plus/test";
 import type { SavedApproval } from "../db/card-runs.js";
 import {
   AFFECTED_UNIT_TESTS,
+  PACKAGING_EXTERNALS,
   DEFAULT_MERGE_CHECKS,
   approvalCovers,
   mergeButtonRefusal,
@@ -161,7 +162,7 @@ describe("settings", () => {
   });
   test("merge.checks: a JSON list of commands, else the default", () => {
     // No install entry: the harness installs before the checks (merge-deps.ts); the task cache off.
-    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS]);
+    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS, PACKAGING_EXTERNALS]);
     expect(parseMergeChecks(Option.none())).toEqual(DEFAULT_MERGE_CHECKS);
     expect(parseMergeChecks(Option.some('["make check", " npm test "]'))).toEqual(["make check", "npm test"]);
     expect(parseMergeChecks(Option.some("[]"))).toEqual([]);

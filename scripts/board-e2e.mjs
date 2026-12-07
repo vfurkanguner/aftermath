@@ -19,6 +19,10 @@
 //    record stays, the suite's children may still write), and at the start of every next run
 //    while a record is left (a SIGKILL, a failed restore).
 //
+// A card that touches a package.json, the lockfile, a Vite config or the externals checks also gets
+// the packaging externals check after the build (scripts/board-e2e/packaging.mjs): one more result
+// of the report, so a bundle that `npm run package` would refuse fails the card here (exit 1).
+//
 // Before the specs, phase 13's fixture web project gets its dependencies and WebKit once
 // (scripts/board-e2e/web-fixture.mjs): copied from the main checkout, else installed, else ERROR.
 //
@@ -55,6 +59,7 @@ import {
   testCount,
 } from "./board-e2e/select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
+import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
@@ -254,7 +259,7 @@ function ownScreenshots() {
 }
 
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
-function writeReport(jsonDir, output, selection, notes, runExit) {
+function writeReport(jsonDir, output, selection, notes, runExit, checks) {
   const lanes = readLaneReports(jsonDir);
   if (lanes.length === 0)
     fail(`e2e/run.mjs wrote no Playwright report (exit ${runExit ?? "signal"})`);
@@ -262,6 +267,7 @@ function writeReport(jsonDir, output, selection, notes, runExit) {
   const translated = toReportDocument(lanes, {
     skipped: selection.skipped,
     notes,
+    checks,
     screenshotOf: (file, title) => own.get(`${file.split("/").pop()}\u0000${title}`) ?? null,
   });
   // Screenshots the board can keep: copied under results/; one that cannot be copied is left out.
@@ -293,6 +299,9 @@ const selection = selectSpecs({
 const grep = grepOf(selection);
 const notes = selectionNotes(selection);
 if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
+const packagingBecause = packagingTriggers(changed.map((c) => c.path));
+if (packagingBecause.length > 0)
+  console.log(`  check packaging externals  (changed: ${packagingBecause.join(", ")})`);
 
 console.log(
   `board-e2e: ${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)`,
@@ -319,6 +328,7 @@ if (opts.dryRun) {
         changed: changed.map((c) => c.path),
         tests: testCount(selection),
         grep,
+        packagingCheck: packagingBecause,
         ...selection,
         notes,
       },
@@ -344,6 +354,12 @@ if (!existsSync(join(root, "node_modules", ".bin", "playwright"))) {
 }
 if (opts.build && (await run("npx", ["vp", "run", "-r", "build"])) !== 0)
   fail("the build failed (npx vp run -r build)");
+// After the build, before the suite: a refused bundle is the card's failure, reported with the tests.
+const checks = [];
+if (packagingBecause.length > 0) {
+  console.log(`\n$ node scripts/check-packaging-externals.mjs${opts.build ? " --no-build" : ""}`);
+  checks.push(packagingResult(runPackagingCheck({ root, built: opts.build })));
+}
 // Electron fetches its binary on first use: once, here, not in every parallel lane at once.
 const electronMissing = ensureElectron({ root });
 if (electronMissing !== null) fail(electronMissing);
@@ -398,7 +414,7 @@ const runExit = await run(
 );
 let doc;
 try {
-  doc = writeReport(jsonDir, output, selection, notes, runExit);
+  doc = writeReport(jsonDir, output, selection, notes, runExit, checks);
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();

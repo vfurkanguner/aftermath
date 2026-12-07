@@ -824,7 +824,7 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   const auto = e.page.getByTestId("merge-settings-auto");
   const checks = e.page.getByTestId("merge-settings-checks");
   await expect(auto).toBeChecked({ timeout: UI_MS });
-  await expect(checks).toHaveValue("npx vp run --no-cache -r typecheck\naffected-unit-tests");
+  await expect(checks).toHaveValue("npx vp run --no-cache -r typecheck\naffected-unit-tests\npackaging-externals");
   await auto.uncheck();
   await checks.fill("  make check  \n\nnpm test\n");
   await screenshot(e.page, "merge-queue-board-settings-merge-button-and-pause", "settings");
