@@ -17,6 +17,7 @@ import {
   RPC_PATH,
   REMOTE_CLOSE,
   UNPAIR_PATH,
+  contractVersionText,
 } from "@aftermath/contracts";
 import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import { Context, Duration, Effect, Layer, type Scope, Stream } from "effect";
@@ -377,7 +378,7 @@ const helloRoute = (identity: HostIdentity, now: () => number) =>
         const c = new URL(request.url, "http://lan").searchParams.get(HELLO_CHALLENGE_PARAM);
         if (c === null || c.length === 0 || c.length > HELLO_CHALLENGE_MAX || !CHALLENGE.test(c)) return unauthorized();
         const sig = identity.sign(hostProofPayload(identity.hostId, c)).toString("base64url");
-        return HttpServerResponse.jsonUnsafe({ hostId: identity.hostId, sig }, { status: HTTP_OK, headers: { ...NO_STORE_CLOSE, date: new Date(now()).toUTCString() } });
+        return HttpServerResponse.jsonUnsafe({ hostId: identity.hostId, sig, contract: contractVersionText() }, { status: HTTP_OK, headers: { ...NO_STORE_CLOSE, date: new Date(now()).toUTCString() } });
       }),
     ),
   );

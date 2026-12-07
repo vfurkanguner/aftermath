@@ -24,7 +24,7 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
       GetHostRoutes: () => remote.hostRoutes.pipe(dbBoundary("GetHostRoutes")),
       WatchRemoteHost: () => remote.watch.pipe(dbBoundaryStream("WatchRemoteHost")),
       DismissRemoteNotice: () => remote.dismissNotice.pipe(dbBoundary("DismissRemoteNotice")),
-      OpenPairingWindow: () => remote.openPairing.pipe(dbBoundary("OpenPairingWindow")),
+      OpenPairingWindow: ({ phone }) => remote.openPairing(phone).pipe(dbBoundary("OpenPairingWindow")),
       ClosePairingWindow: () => remote.closePairing.pipe(dbBoundary("ClosePairingWindow")),
       DecidePairing: ({ requestId, decision, grants, sameAs }) =>
         remote.decidePairing(requestId, decision, grants, sameAs).pipe(dbBoundary("DecidePairing")),

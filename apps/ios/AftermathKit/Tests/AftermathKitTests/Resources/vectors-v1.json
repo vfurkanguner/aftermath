@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "inputs": {
+    "hostSeed": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+    "deviceD": "ya-p2EW6dRZrXCFXZ7HWk05Qw9s26JsSe4piKxIPZyE",
+    "phoneKexD": "Hy49TFtqeYgfLj1MW2p5iB8uPUxbanmIHy49TFtqeYg",
+    "hostKexD": "ChssPU5fYHGCk6S1xtfo-QobLD1OX2BxgpOktcbX6Pk",
+    "hostId": "mazpxkyvryu5uz6u2yjn45woqy",
+    "deviceId": "dXRlc3QtZGV2aWNlLWlkLTE",
+    "hostNonce": "ERERERERERERERERERERERERERERERERERERERERERE",
+    "clientNonce": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+    "qrToken": "MzMzMzMzMzMzMzMzMzMzMw",
+    "request": {
+      "hostId": "mazpxkyvryu5uz6u2yjn45woqy",
+      "method": "GET",
+      "pathAndQuery": "/rpc",
+      "ts": "1765000000000",
+      "nonce": "RERERERERERERERERERERA"
+    },
+    "challenge": "phone-challenge-1",
+    "envelopeNonce": "VVVVVVVVVVVVVVVV",
+    "envelopePlain": "{\"v\":1,\"kind\":\"approval\",\"hostId\":\"mazpxkyvryu5uz6u2yjn45woqy\",\"hostName\":\"Studio\",\"threadId\":\"t1\",\"title\":\"aftermath · Fix login\",\"body\":\"Needs approval: Bash `npm test`\",\"ts\":1765000000000}",
+    "pairUrl": "aftermath://pair?v=2&h=mazpxkyvryu5uz6u2yjn45woqy&k=11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo&n=Studio+%C2%B7+Mac&a=192.168.1.20%3A52345%2C100.101.102.103%3A52345&t=MzMzMzMzMzMzMzMzMzMzMw"
+  },
+  "expected": {
+    "hostPub": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    "devicePub": "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk",
+    "phoneKexPub": "BL18c7iLLptM7aYgIrLai-Exk6W1btwm5994QuJM0LXrBgWtp72oOsaiuA1-MUBA-kf_Frg7rIXO2wFEUbt85xo",
+    "hostKexPub": "BBYLBhUVnrvff9SxGU1CsphsayzMrXmVIbizJikrZBmzk6IOEkrSpW7Op0-NroTY2R0PWsSjPyISJtFoHNElUso",
+    "canonical": "YWZ0ZXJtYXRoLXJlcS12MQptYXpweGt5dnJ5dTV1ejZ1MnlqbjQ1d29xeQpHRVQKL3JwYwoxNzY1MDAwMDAwMDAwClJFUkVSRVJFUkVSRVJFUkVSRVJFUkE",
+    "hostProofSig": "zAvVwHMQ2GiNqQcLny0sAT8SD-rwEF6sMWDlpSU2QZ6TDgbKmAnQP8KP3BbaQeorYnqBTfuBLAbX0HXnpP_WCQ",
+    "sas": "380031",
+    "qrMac": "E4Qh3YgIDm4u8gX9u_Byjear5QjrumxTHbm-Oe5aNxk",
+    "pushKey": "XtWhYOfdu6cfD3oZxHJYliGcOKOLB7x0rchmC6zsq9M",
+    "envelope": "VVVVVVVVVVVVVVVVt_1bLEXfw-2agMxVcsl7Q2yAfHCPUDs8QhRd8AzJnhT4JNYMpBHw_v_3O5dtNCEo7fipcBTBMh-3Xjo_XbrFGMz8nHbiPsiptAFz_BYSF0OVr8mi2sniRX5WFgBDT1mkiVvUX8nmrh4DGQRGwn6DwjkQZD7IsGeWaSPC9uh1hjqPBGnQ7pjrhsOdEhjD6GKueTmw2yHbaJvkjYGZ82cq-8L_r4aJ0_MXq30MMAb8L5ygJ4s-BvA1El6go8HUe-x2-UGyPdckg2-7rtwXfBh2Lg",
+    "requestSig": "oXkbTY1Y81kOBXALRubU2yJy7MgUA9xvupqOL_g-IulFH4TPAFm_YBwY072-DsjAp8iWMhlBl0nmwIOunIb1ww"
+  }
+}
