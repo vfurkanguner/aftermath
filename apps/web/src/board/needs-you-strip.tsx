@@ -1,6 +1,6 @@
 import { type NeedsYou, needsYouHeading, needsYouOf } from "@aftermath/contracts";
-import { CircleAlert } from "lucide-react";
-import { memo, useCallback, useState } from "react";
+import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { findBoardCardByTitle, mergeCard, moveCard, resumeCard, useBoardAutoRounds, useBoardCard } from "@/data/board";
 import { cn } from "@/lib/utils";
@@ -68,7 +68,7 @@ const NeedsYouRow = memo(function NeedsYouRow({ projectId, cardId }: { projectId
         type="button"
         data-testid="needs-you-open"
         onClick={() => openDrawer(cardId)}
-        className="max-w-[40%] shrink-0 truncate text-left font-medium text-text hover:underline"
+        className="h-6 max-w-[40%] shrink-0 truncate text-left font-medium text-text hover:underline"
         title={card.title}
       >
         {card.title}
@@ -97,25 +97,60 @@ const NeedsYouRow = memo(function NeedsYouRow({ projectId, cardId }: { projectId
   );
 });
 
+/**
+ * A board shorter than this (a bottom panel beside a chat, a small window) shows the strip folded to
+ * its heading: open, its rows would take the height the columns need, and the cards would be
+ * pushed out of the pane. The owner can still open it there; a taller board shows it open.
+ */
+export const SHORT_BOARD_PX = 520;
+
 /** The strip: nothing at all while no card needs the owner. */
 export function NeedsYouStrip({ projectId, cardIds }: { projectId: string; cardIds: readonly string[] }) {
-  if (cardIds.length === 0) return null;
+  const ref = useRef<HTMLElement>(null);
+  const [boardHeight, setBoardHeight] = useState<number | null>(null);
+  // The owner's own choice wins over the board's height.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const shown = cardIds.length > 0;
+  useLayoutEffect(() => {
+    const root = ref.current?.closest(".board-root");
+    if (!shown || !(root instanceof HTMLElement)) return;
+    setBoardHeight(root.getBoundingClientRect().height);
+    const observer = new ResizeObserver(() => setBoardHeight(root.getBoundingClientRect().height));
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [shown]);
+  if (!shown) return null;
+  const open = chosen ?? (boardHeight === null || boardHeight >= SHORT_BOARD_PX);
+  const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section
+      ref={ref}
       data-testid="needs-you-strip"
       data-count={cardIds.length}
+      data-open={open ? "true" : "false"}
       aria-label={needsYouHeading(cardIds.length)}
-      className="mt-2 rounded-md border border-border bg-surface-2 px-3 py-1.5"
+      className="mt-2 rounded-md border border-border bg-surface-2 px-3 py-1"
     >
-      <h3 className={cn("flex items-center gap-1.5 text-[12px] font-medium text-text")}>
-        <CircleAlert className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
-        <span data-testid="needs-you-title">{needsYouHeading(cardIds.length)}</span>
+      <h3 className={cn("text-[12px] font-medium text-text")}>
+        <button
+          type="button"
+          data-testid="needs-you-toggle"
+          aria-expanded={open}
+          onClick={() => setChosen(!open)}
+          className="flex h-6 w-full items-center gap-1.5 text-left"
+        >
+          <CircleAlert className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+          <span data-testid="needs-you-title">{needsYouHeading(cardIds.length)}</span>
+          <Chevron className="ml-auto size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+        </button>
       </h3>
-      <ul className="max-h-40 overflow-y-auto">
-        {cardIds.map((id) => (
-          <NeedsYouRow key={id} projectId={projectId} cardId={id} />
-        ))}
-      </ul>
+      {open ? (
+        <ul className="max-h-40 overflow-y-auto">
+          {cardIds.map((id) => (
+            <NeedsYouRow key={id} projectId={projectId} cardId={id} />
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }
