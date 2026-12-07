@@ -48,6 +48,11 @@ public enum RpcFailure: Error, Equatable, Sendable {
             case "NotFound": return "Not found on the Mac."
             case "AccessRemoved": return "Your access to this project was removed."
             case "DbError": return "The Mac couldn't read its database."
+            case "ThreadBusy": return "A turn is already running."
+            case "ApprovalNotPending": return "That request was already answered."
+            case "ApprovalOwnerOnly": return "Only the Mac's owner can answer this."
+            case "OwnerOnlySetting": return "Only the Mac's owner can do that."
+            case "MediaUnavailable": return "The file isn't available."
             default:
                 if let m = error["message"]?.stringValue, !m.isEmpty { return m }
                 return "The Mac refused: \(tag)"

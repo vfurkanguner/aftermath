@@ -5,6 +5,8 @@ import Foundation
 public protocol HostTransport: Sendable {
     func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse)
     func webSocket(_ url: URL, headers: [String: String], timeout: TimeInterval) -> TextSocket
+    /// A plain HTTP request (a signed `/files?cap=` GET).
+    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
 public final class URLSessionTransport: HostTransport, @unchecked Sendable {
@@ -17,6 +19,12 @@ public final class URLSessionTransport: HostTransport, @unchecked Sendable {
     public func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "GET"
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HostError.badAnswer }
+        return (data, http)
+    }
+
+    public func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw HostError.badAnswer }
         return (data, http)
@@ -156,6 +164,9 @@ public actor HostConnection {
     var wake: CheckedContinuation<Void, Never>?
     var sleepCount = 0
     var client: RpcClient?
+    /// The live connection's route and signer (its clock offset), for signed `/files` requests.
+    var live: (route: String, signer: RequestSigner)?
+    var dialed: [String: RequestSigner] = [:]
     var subscribers: [UUID: AsyncStream<RpcClient>.Continuation] = [:]
     var stateWatchers: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
     public private(set) var state: ConnectionState = .stopped
@@ -244,11 +255,14 @@ public actor HostConnection {
                 let (connected, route) = try await dialAny()
                 if Task.isCancelled { await connected.close(); return }
                 client = connected
+                live = dialed[route].map { (route, $0) }
+                dialed = [:]
                 set(.connected(route: route))
                 let began = ContinuousClock.now
                 for c in subscribers.values { c.yield(connected) }
                 await connected.waitClosed()
                 client = nil
+                live = nil
                 if Task.isCancelled { return }
                 set(.connecting)
                 // A link that dropped at once is not dialed again at once.
@@ -316,6 +330,7 @@ public actor HostConnection {
         let hint = ContractCheck(contract: hello.contract)
         if hint != .ok { throw HostError.contract(hint) }
         let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
+        dialed[route] = signer
         guard let url = URL(string: "ws://\(route)\(Wire.rpcPath)") else { throw HostError.unreachable("Bad address \(route)") }
         let headers = try signer.headers(method: "GET", pathAndQuery: Wire.rpcPath)
         let socket = transport.webSocket(url, headers: headers, timeout: 8)
@@ -360,6 +375,43 @@ public actor HostConnection {
         let before = host.routes
         host.learn(routes)
         if host.routes != before { onHostChange?(host) }
+    }
+}
+
+// MARK: steering and files
+
+public extension HostConnection {
+    /// The connected client, or `RpcFailure.disconnected` while there is none.
+    func connectedClient() throws -> RpcClient {
+        guard let client else { throw RpcFailure.disconnected }
+        return client
+    }
+
+    /// Runs a steering call on the live connection.
+    @discardableResult
+    func perform(_ call: SteerCall) async throws -> JSONValue? {
+        try await connectedClient().perform(call)
+    }
+
+    /// A GET for `pathAndQuery` (a grant's `/files?cap=…`) on the live route, signed now: each
+    /// fetch carries its own signature (spec §7.4), as `/files` sits behind the same guard as `/rpc`.
+    func signedRequest(_ pathAndQuery: String, timeout: TimeInterval = 30) throws -> URLRequest {
+        guard let live else { throw RpcFailure.disconnected }
+        guard pathAndQuery.hasPrefix("/"), let url = URL(string: "http://\(live.route)\(pathAndQuery)") else { throw HostError.badAnswer }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        for (name, value) in try live.signer.headers(method: "GET", pathAndQuery: pathAndQuery) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return request
+    }
+
+    /// Fetches a signed file.
+    func fetchFile(_ pathAndQuery: String) async throws -> Data {
+        let request = try signedRequest(pathAndQuery)
+        let (data, response) = try await transport.fetch(request)
+        guard response.statusCode == 200 else { throw FileLoadError.status(response.statusCode) }
+        return data
     }
 }
 

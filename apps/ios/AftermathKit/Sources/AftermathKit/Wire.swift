@@ -17,6 +17,9 @@ public enum Wire {
     public static let helloPath = "/hello"
     public static let pairPath = "/pair"
     public static let rpcPath = "/rpc"
+    /// `FILES_PATH` and `FILE_CAP_PARAM` (`packages/contracts/src/media.ts`).
+    public static let filesPath = "/files"
+    public static let fileCapParam = "cap"
     public static let pairProtocolVersion = 2
     public static let pairCodeDigits = 6
     public static let pairNonceBytes = 32

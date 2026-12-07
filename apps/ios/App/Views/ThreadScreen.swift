@@ -1,7 +1,8 @@
 import AftermathKit
 import SwiftUI
 
-/// A thread's live transcript, read-only in M2 (spec §7.3, §7.4).
+/// A thread's live transcript and its controls (spec §7.3, §7.4): composer, queue, Stop, inline
+/// approvals, subagent Stop.
 struct ThreadScreen: View {
     let host: HostModel
     let threadId: String
@@ -39,15 +40,12 @@ struct ThreadScreen: View {
         }
         .navigationTitle(host.thread(threadId)?.title ?? "Thread")
         .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            if !host.isConnected {
-                Text(host.stateText)
-                    .font(.footnote)
-                    .padding(8)
-                    .frame(maxWidth: .infinity)
-                    .background(.thinMaterial)
-            }
+            ComposerBar(host: host, model: model)
         }
+        .environment(model)
+        .environment(host)
         .onAppear { model.follow(host.connection) }
         .onDisappear { model.stop() }
         .accessibilityIdentifier("thread-screen")
@@ -67,6 +65,7 @@ struct TurnSection: View {
             }
             footer
         }
+        .environment(\.turnRunning, turn.state == .running)
     }
 
     @ViewBuilder var footer: some View {
@@ -120,9 +119,13 @@ struct UserBubble: View {
                         .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
                 }
                 ForEach(turn.userAttachments, id: \.id) { a in
-                    Label(a.name, systemImage: a.kind == "image" ? "photo" : "doc")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if a.kind == "image" {
+                        AttachmentImage(attachment: a)
+                    } else {
+                        Label(a.name, systemImage: "doc")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if let actor = turn.userActor {
                     Text("by \(actor.name) (remote)").font(.caption2).foregroundStyle(.tertiary)
@@ -164,6 +167,7 @@ struct SegmentView: View {
                     Spacer()
                     if call.output == nil { ProgressView().controlSize(.mini) }
                     Text(steps == 1 ? "1 step" : "\(steps) steps").font(.caption).foregroundStyle(.secondary)
+                    SubagentStopButton(runId: call.toolCallId)
                 }
             }
         }
@@ -196,7 +200,7 @@ struct PartRow: View {
         case let .tool(tool):
             ToolRow(tool: tool)
         case let .approval(approval):
-            ApprovalRow(approval: approval)
+            ApprovalCard(approval: approval)
         case let .notice(_, text):
             Text(text).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         }
@@ -254,48 +258,23 @@ struct ToolRow: View {
     }
 }
 
-/// An approval, read-only in M2 (answering comes with M3).
-struct ApprovalRow: View {
-    let approval: ApprovalPart
+/// Stop for one subagent, shown while the host lists it as running (`Thread.subagents`).
+struct SubagentStopButton: View {
+    let runId: String
+    @Environment(ThreadModel.self) private var model
+    @Environment(HostModel.self) private var host
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: approval.decision == nil ? "hand.raised" : "checkmark.shield")
-                    .foregroundStyle(approval.decision == nil ? .orange : .secondary)
-                Text(title).font(.subheadline.weight(.semibold))
+        if host.thread(model.threadId)?.subagents.contains(where: { $0.id == runId && $0.isRunning }) == true {
+            Button { model.stopSubagent(runId, on: host.connection) } label: {
+                Image(systemName: "stop.circle")
             }
-            if let path = approval.path {
-                Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
-            } else if let command = approval.input["command"]?.stringValue {
-                Text("$ \(command)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
-            }
-            Text(status).font(.caption).foregroundStyle(approval.decision == nil ? .orange : .secondary)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(approval.decision == nil ? 0.12 : 0.05), in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityIdentifier("approval-\(approval.requestId)")
-    }
-
-    var title: String {
-        switch approval.toolName {
-        case "AskUserQuestion": return "Question"
-        case "ExitPlanMode": return "Plan to approve"
-        default: return "\(approval.toolName) needs approval"
-        }
-    }
-
-    var status: String {
-        let by = approval.decidedBy.map { " by \($0.name) (remote)" } ?? ""
-        switch approval.decision {
-        case nil: return "Waiting — answer on the Mac"
-        case "approve"?: return "Approved\(by)"
-        case "approve-always"?: return "Always allowed\(by)"
-        case "approve-folder"?: return "Allowed for this folder\(by)"
-        case "deny"?: return approval.feedback.map { "Sent back\(by): \($0)" } ?? "Denied\(by)"
-        case "cancelled"?: return "Cancelled"
-        case let other?: return other
+            .buttonStyle(.borderless)
+            .tint(.red)
+            .disabled(model.stoppingSubagents.contains(runId) || !host.isConnected)
+            .accessibilityLabel("Stop subagent")
+            .accessibilityIdentifier("subagent-stop-\(runId)")
         }
     }
 }
+

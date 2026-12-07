@@ -121,6 +121,18 @@ final class FakeHost: HostTransport, @unchecked Sendable {
         return (Data(JSONValue.object(body).compactText.utf8), response)
     }
 
+    private var _fetched: [URLRequest] = []
+    /// Signed HTTP requests (`/files`), in order.
+    var fetched: [URLRequest] { lock.withLock { _fetched } }
+    /// Answers a fetch: (status, body).
+    var files: @Sendable (URLRequest) -> (Int, Data) = { _ in (404, Data()) }
+
+    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        lock.withLock { _fetched.append(request) }
+        let (status, body) = files(request)
+        return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!)
+    }
+
     func webSocket(_ url: URL, headers: [String: String], timeout: TimeInterval) -> TextSocket {
         let socket = FakeSocket()
         let route = "\(url.host!):\(url.port!)"
