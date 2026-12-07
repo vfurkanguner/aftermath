@@ -30,6 +30,8 @@ export const packagingResult = ({ exit, output }) => {
   return {
     titlePath: [PACKAGING_CHECK_TITLE],
     file: PACKAGING_CHECK_SCRIPT,
+    // A check, not a test: never re-run at main's head (report.mjs `failedTests`).
+    check: true,
     status: passed ? "passed" : "failed",
     attempts: [passed ? {} : { error: { message: `${PACKAGING_CHECK_SCRIPT} exited ${exit ?? "without starting"}\n\n${tail}` } }],
   };

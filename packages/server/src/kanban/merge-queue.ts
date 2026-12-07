@@ -211,16 +211,32 @@ export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [
 const decodeChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 /**
+ * The default lists of earlier releases, as saved (their install entry already dropped). Any edit
+ * in Board settings stores an explicit list, so a board saved before `packaging-externals` joined
+ * the default would keep merging without it (follow-ups B). A saved list equal to one of these was
+ * never the owner's own choice: it reads as today's default.
+ */
+const FORMER_DEFAULT_CHECKS: ReadonlyArray<ReadonlyArray<string>> = [
+  ["npx vp run -r typecheck", AFFECTED_UNIT_TESTS],
+  ["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS],
+];
+
+const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) => a.length === b.length && a.every((c, i) => c === b[i]);
+
+/**
  * `merge.checks.<projectId>`: a JSON list of commands, run in order (trimmed). Unset, unreadable,
  * or with a blank entry: the default. An empty list runs no checks. A `pnpm install` entry (saved
- * before the install became the harness's step) is dropped: the harness installs.
+ * before the install became the harness's step) is dropped: the harness installs. A list equal to an
+ * earlier release's default (`FORMER_DEFAULT_CHECKS`) is today's default.
  */
 export const parseMergeChecks = (raw: Option.Option<string>): ReadonlyArray<string> => {
   if (Option.isNone(raw)) return DEFAULT_MERGE_CHECKS;
   const decoded = decodeChecks(raw.value);
   if (Option.isNone(decoded)) return DEFAULT_MERGE_CHECKS;
   const checks = decoded.value.map((c) => c.trim());
-  return checks.some((c) => c === "") ? DEFAULT_MERGE_CHECKS : checks.filter((c) => !isInstallCheck(c));
+  if (checks.some((c) => c === "")) return DEFAULT_MERGE_CHECKS;
+  const kept = checks.filter((c) => !isInstallCheck(c));
+  return FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? DEFAULT_MERGE_CHECKS : kept;
 };
 
 /**

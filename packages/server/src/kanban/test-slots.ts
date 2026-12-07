@@ -141,3 +141,33 @@ export const suiteWorkersFor = (parallel: number): number =>
  */
 export const suiteTimeoutFor = (baseMs: number, parallel: number): number =>
   Math.round((baseMs * LONE_RUN_WORKERS) / suiteWorkersFor(parallel));
+
+/**
+ * The timeout a suite actually gets (follow-ups B, finding 1): only a suite told its share
+ * (`E2E_PARALLEL_RUNS`, unsandboxed suites only) takes fewer workers, so only it gets the scaled
+ * timeout. A sandboxed suite keeps every worker and the owner's timeout: a hung one holds its test
+ * slot no longer than when it runs alone.
+ */
+export const suiteTimeoutOf = (baseMs: number, parallel: number, sharesWorkers: boolean): number =>
+  sharesWorkers ? suiteTimeoutFor(baseMs, parallel) : baseMs;
+
+/**
+ * Whether a queued run gives the promotion something it may claim (its no-DB-read early exit): any
+ * queued run while an agent slot is free; with every agent slot taken, only a test run not yet
+ * known to need its test-writing turn (follow-ups B: one that `wantsTurn` waits for an agent slot,
+ * as `testClaimable` says, so it must not cost every promotion a DB read).
+ */
+export const promotable = (
+  run: { readonly phase: string; readonly kind: string; readonly wantsTurn?: boolean },
+  agentFull: boolean,
+): boolean => run.phase === "queued" && (!agentFull || (run.kind === "test" && run.wantsTurn !== true));
+
+/**
+ * A queued test run's app key once the project's App settings changed (follow-ups B): the key it
+ * waits on is the one its next set-up would take, not the one of its earlier claim. Never claimed
+ * (`undefined`): it stays unknown until its set-up reads the settings.
+ */
+export const refreshedAppKey = (
+  current: string | null | undefined,
+  app: { readonly url: string } | null,
+): string | null | undefined => (current === undefined ? undefined : appKeyOf(app));
