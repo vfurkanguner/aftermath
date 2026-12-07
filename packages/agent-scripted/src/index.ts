@@ -717,7 +717,13 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
                   Effect.map(({ view, result }): ReadonlyArray<AgentEvent> => [
                     ...(view === null
                       ? []
-                      : [{ type: "mcp-app-view", toolCallId, ...view, connection: step.unreachable === true ? null : connection } as AgentEvent]),
+                      : [{ type: "mcp-app-view", toolCallId, ...view, connection:
+                            step.unreachable === true
+                              ? null
+                              : step.brokenConnection === true
+                                ? { type: "stdio", command: join(ctx.cwd, ".no-such-mcp-server"), args: [], env: {} }
+                                : connection,
+                        } as AgentEvent]),
                     // A marker, not an event: the hold before the result.
                     { type: "hold" } as unknown as AgentEvent,
                     ...(view === null ? [] : [{ type: "mcp-app-result", toolCallId, result: result as Schema.Json } as AgentEvent]),

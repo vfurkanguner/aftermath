@@ -24,6 +24,8 @@ import { makeGitRepo } from "./helpers/project";
  *    while the chat keeps the owner's own text.
  *  - mcp-app-read-only: a view whose server Aftermath cannot reach shows the note, and its call is
  *    refused without reaching the server.
+ *  - mcp-app-connect-fails-read-only: a server whose connection exists but fails to dial is shown
+ *    read-only with the note too.
  *  - mcp-app-fast-tool-keeps-structured-result: a tool that returns before the view's handshake
  *    still hands the view its structured result.
  */
@@ -210,4 +212,22 @@ test("mcp-app-fast-tool-keeps-structured-result", async () => {
   const turnId = await sendRpc(page, thread.id, "mfast");
   await waitTurnEnd(launched.dataDir, thread.id, turnId, TURN_MS);
   await expect(frameIn(panel).locator("#count")).toHaveText("7", { timeout: UI_MS });
+});
+
+test("mcp-app-connect-fails-read-only", async () => {
+  // The host has a connection for the server, but its own dial fails (a server that cannot take a
+  // second connection): the view is read-only with the note, decided by trying, not by a config.
+  const { launched, page, repo, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "MCP app broken", { permissionMode: "auto" });
+  const panel = await openThreadPanel(page, thread);
+  const turnId = await sendRpc(page, thread.id, "mbroken");
+  await waitTurnEnd(launched.dataDir, thread.id, turnId, TURN_MS);
+  const view = viewIn(panel);
+  await expect(view).toHaveAttribute("data-interactive", "false", { timeout: UI_MS });
+  await expect(panel.getByTestId("mcp-app-read-only")).toHaveText("This view is read-only: Aftermath can't connect to counter on its own.");
+  const frame = frameIn(panel);
+  await expect(frame.locator("#count")).toHaveText("2", { timeout: UI_MS });
+  await frame.locator("#inc").click();
+  await expect(frame.locator("#status")).toHaveText("refused: This view is read-only.", { timeout: UI_MS });
+  expect(logOf(repo)).toEqual(["show_counter 2"]);
 });

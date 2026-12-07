@@ -72,6 +72,15 @@ describe("app tracker", () => {
     expect(apps.concerns([resultEvent])).toBe(false);
   });
 
+  it("hands the tool row over before any read: the view follows", async () => {
+    const calls: string[] = [];
+    const apps = makeAppTracker(() => fakeQuery(calls));
+    const first = [call("mcp__weather_app__forecast")];
+    expect(apps.immediate(first, none).map((e) => e.type)).toEqual(["tool-call"]);
+    expect(calls).toEqual([]);
+    expect((await apps.views(first)).map((e) => e.type)).toEqual(["mcp-app-view"]);
+  });
+
   it("leaves plain and unknown tools alone", async () => {
     const calls: string[] = [];
     const apps = makeAppTracker(() => fakeQuery(calls));

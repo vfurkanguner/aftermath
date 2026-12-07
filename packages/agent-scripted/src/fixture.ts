@@ -165,6 +165,11 @@ const McpAppStep = Schema.Struct({
   input: Schema.Json,
   holdMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   unreachable: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The view's connection names a command that cannot start, as for a server that refuses a second
+   * connection: the host has a config but its own dial fails.
+   */
+  brokenConnection: Schema.optionalKey(Schema.Boolean),
 });
 
 export const Step = Schema.Union([

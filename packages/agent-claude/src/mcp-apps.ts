@@ -73,6 +73,13 @@ export interface AppTracker {
    * result signal before that call's `tool-result`. Resolves `out` itself when nothing applies.
    */
   readonly expand: (out: ReadonlyArray<AgentEvent>, msg: SDKMessage) => Promise<ReadonlyArray<AgentEvent>>;
+  /**
+   * The part of `expand` that waits on nothing: `out` with the result signals in place. The tool
+   * row goes to the chat at once; the views (`views`) follow it.
+   */
+  readonly immediate: (out: ReadonlyArray<AgentEvent>, msg: SDKMessage) => ReadonlyArray<AgentEvent>;
+  /** The views of `out`'s view-bearing calls, read now (status, then the resource). */
+  readonly views: (out: ReadonlyArray<AgentEvent>) => Promise<ReadonlyArray<AgentEvent>>;
   /** Whether `out` holds anything `expand` would act on (the fast path skips the promise). */
   readonly concerns: (out: ReadonlyArray<{ readonly type: string; readonly name?: string; readonly toolCallId?: string }>) => boolean;
 }
@@ -171,6 +178,29 @@ export const makeAppTracker = (query: () => AppQuery): AppTracker => {
     return { type: "mcp-app-result", toolCallId, result: boundResult({ ...result, isError: block.is_error === true || result["isError"] === true }) };
   };
 
+  function immediate(out: ReadonlyArray<AgentEvent>, msg: SDKMessage): ReadonlyArray<AgentEvent> {
+    const next: AgentEvent[] = [];
+    for (const event of out) {
+      if (event.type === "tool-result" && viewed.has(event.toolCallId)) {
+        const result = resultOf(event.toolCallId, msg);
+        if (result !== null) next.push(result);
+        viewed.delete(event.toolCallId);
+      }
+      next.push(event);
+    }
+    return next;
+  }
+
+  async function views(out: ReadonlyArray<AgentEvent>): Promise<ReadonlyArray<AgentEvent>> {
+    const found: AgentEvent[] = [];
+    for (const event of out) {
+      if (event.type !== "tool-call" || splitMcpToolName(event.name) === null) continue;
+      const view = await viewOf(event.toolCallId, event.name);
+      if (view !== null) found.push(view);
+    }
+    return found;
+  }
+
   return {
     concerns: (out) =>
       out.some(
@@ -178,23 +208,8 @@ export const makeAppTracker = (query: () => AppQuery): AppTracker => {
           (e.type === "tool-call" && typeof e.name === "string" && splitMcpToolName(e.name) !== null) ||
           (e.type === "tool-result" && e.toolCallId !== undefined && viewed.has(e.toolCallId)),
       ),
-    expand: async (out, msg) => {
-      const next: AgentEvent[] = [];
-      for (const event of out) {
-        if (event.type === "tool-result" && viewed.has(event.toolCallId)) {
-          const result = resultOf(event.toolCallId, msg);
-          if (result !== null) next.push(result);
-          viewed.delete(event.toolCallId);
-          next.push(event);
-          continue;
-        }
-        next.push(event);
-        if (event.type === "tool-call" && splitMcpToolName(event.name) !== null) {
-          const view = await viewOf(event.toolCallId, event.name);
-          if (view !== null) next.push(view);
-        }
-      }
-      return next;
-    },
+    immediate,
+    views,
+    expand: async (out, msg) => [...immediate(out, msg), ...(await views(out))],
   };
 };

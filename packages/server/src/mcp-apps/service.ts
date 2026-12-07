@@ -37,6 +37,14 @@ const DB_MESSAGE = "A database error occurred.";
 /** A view may send at most this many requests per window. */
 const RATE_MAX = 20;
 const RATE_WINDOW_MS = 10_000;
+/**
+ * Whether the host can really reach a view's server is learnt by dialling it (`tools/list`), not by
+ * a config existing: a server that needs OAuth, refuses a second instance or lacks an env var it got
+ * from the CLI fails here. `open` waits at most `PROBE_WAIT_MS` (a slow start is not a failure); a
+ * success is kept, a failure is retried after `PROBE_FAILURE_TTL_MS`.
+ */
+const PROBE_WAIT_MS = 5_000;
+const PROBE_FAILURE_TTL_MS = 30_000;
 
 export const READ_ONLY_MESSAGE = (server: string) => `This view is read-only: Aftermath can't connect to ${server} on its own.`;
 
@@ -78,6 +86,40 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
       /** threadId → server → the last context a view of it shared. */
       const contexts = new Map<string, Map<string, string>>();
       const rates = new Map<string, number[]>();
+      /** (cwd, server, connection) → the last dial's outcome. */
+      const probes = new Map<string, { readonly ok: boolean; readonly at: number }>();
+      const probeKey = (cwd: string, server: string, connection: McpConnection) => JSON.stringify([cwd, server, connection]);
+      const noteProbe = (key: string, ok: boolean) => {
+        probes.delete(key);
+        probes.set(key, { ok, at: Date.now() });
+        while (probes.size > 256) {
+          const oldest = probes.keys().next();
+          if (oldest.done === true) break;
+          probes.delete(oldest.value);
+        }
+      };
+      /** True: reachable (or still connecting after the wait); false: the dial failed. */
+      const probe = (cwd: string, server: string, connection: McpConnection) =>
+        Effect.promise(async () => {
+          const key = probeKey(cwd, server, connection);
+          const known = probes.get(key);
+          if (known !== undefined && (known.ok || Date.now() - known.at < PROBE_FAILURE_TTL_MS)) return known.ok;
+          const dial = proxy.listTools(cwd, server, connection).then(
+            () => {
+              noteProbe(key, true);
+              return true;
+            },
+            () => {
+              noteProbe(key, false);
+              return false;
+            },
+          );
+          const wait = new Promise<boolean>((resolve) => {
+            const t = setTimeout(() => resolve(true), PROBE_WAIT_MS);
+            t.unref?.();
+          });
+          return Promise.race([dial, wait]);
+        });
 
       // `ui/update-model-context`: the owner's next message carries it, once.
       chat.addTurnInputPrefix((threadId) => {
@@ -151,6 +193,9 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
             const row = yield* rowOf(threadId, toolCallId);
             const place = yield* placeOf(row);
             const connection = yield* connectionOf(row, place.projectPath);
+            const owned = place.thread.card === undefined && place.thread.unattended !== true;
+            // Read-only with its note unless the host's own connection really works (card spec).
+            const reachableNow = connection !== null && owned ? yield* probe(place.cwd, row.server, connection) : false;
             return {
               url: renders.grantApp(place.thread.projectId, row.html, row.csp),
               toolName: row.tool,
@@ -158,7 +203,7 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
               toolInput: row.toolInput,
               toolResult: row.result,
               prefersBorder: row.prefersBorder,
-              interactive: connection !== null && place.thread.card === undefined && place.thread.unattended !== true,
+              interactive: reachableNow,
             };
           }),
         );
@@ -167,10 +212,15 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
         dbBoundary(
           Effect.gen(function* () {
             const { row, place, connection } = yield* reachable(threadId, toolCallId);
+            const key = probeKey(place.cwd, row.server, connection);
             const tools = yield* Effect.tryPromise({
               try: () => proxy.listTools(place.cwd, row.server, connection),
-              catch: () => new McpAppUnavailable({ reason: "read-only", message: READ_ONLY_MESSAGE(row.server) }),
+              catch: () => {
+                noteProbe(key, false);
+                return new McpAppUnavailable({ reason: "read-only", message: READ_ONLY_MESSAGE(row.server) });
+              },
             });
+            noteProbe(key, true);
             const tool = tools.find((t) => t.name === name);
             if (tool === undefined || !appCallable(tool._meta)) {
               return yield* unavailable("not-app-tool", `${name} is not a tool this view may call.`);

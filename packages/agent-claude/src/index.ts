@@ -1130,8 +1130,12 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           if (s.apps.concerns(out as ReadonlyArray<{ readonly type: string }>)) {
             const events = out.filter((e): e is AgentEvent => e.type !== "credential-source");
             const rest = out.filter((e) => e.type === "credential-source");
-            return Stream.fromEffect(Effect.promise(() => s.apps.expand(events, msg))).pipe(
-              Stream.flatMap((expanded) => Stream.fromIterable<MapOutput>([...rest, ...expanded])),
+            // The frame's events (its tool rows) go out at once; a call's view follows when read.
+            return Stream.concat(
+              Stream.fromIterable<MapOutput>([...rest, ...s.apps.immediate(events, msg)]),
+              Stream.fromEffect(Effect.promise(() => s.apps.views(events))).pipe(
+                Stream.flatMap((views) => Stream.fromIterable<MapOutput>(views)),
+              ),
             );
           }
           // A result that answers another message (work the agent did on its own, which this

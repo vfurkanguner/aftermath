@@ -30,7 +30,7 @@ let seq = 0;
 
 const run = (
   mode: PermissionMode,
-  opts: { readonly card?: boolean; readonly answer?: "approve" | "deny"; readonly always?: ReadonlyArray<string>; readonly turnEndsFirst?: boolean } = {},
+  opts: { readonly card?: boolean; readonly answer?: "approve" | "deny"; readonly always?: ReadonlyArray<string>; readonly turnEndsFirst?: boolean; readonly deleted?: boolean } = {},
 ): Promise<{ readonly result: ApproveOutcome; readonly requests: number; readonly status: string }> => {
   const layer = approvalGateLayer.pipe(
     Layer.provideMerge(threadHubLayer),
@@ -70,14 +70,16 @@ const run = (
           Effect.map((events) => events.flatMap((e) => (e.body.type === "approval-request" ? [e.body.requestId] : []))),
         );
       let requests: ReadonlyArray<string> = [];
-      if (opts.answer !== undefined) {
+      if (opts.answer !== undefined || opts.deleted === true) {
         for (let i = 0; i < 50 && requests.length === 0; i += 1) {
           yield* Effect.sleep("10 millis");
           requests = yield* requestsOf();
         }
         // Another turn of the thread ends (or is interrupted) while the view's ask waits.
         if (opts.turnEndsFirst === true) yield* gate.cancelAll(threadId);
-        yield* gate.respond(threadId, requests[0]!, opts.answer);
+        // The thread is deleted while the view's ask waits: it ends now, nobody answers it.
+        if (opts.deleted === true) yield* gate.cancelAppAsks(threadId);
+        else yield* gate.respond(threadId, requests[0]!, opts.answer!);
       }
       const result = yield* Fiber.join(fiber);
       requests = yield* requestsOf();
@@ -108,4 +110,8 @@ test("a card's view is refused: nobody owns the click", async () => {
 
 test("a turn's end leaves a view's ask waiting for the owner", async () => {
   expect(await run("ask", { answer: "approve", turnEndsFirst: true })).toMatchObject({ result: "allow", requests: 1 });
+});
+
+test("deleting the thread ends a view's waiting ask at once", async () => {
+  expect(await run("ask", { deleted: true })).toMatchObject({ result: "deny", requests: 1 });
 });

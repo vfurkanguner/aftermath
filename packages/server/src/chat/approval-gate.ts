@@ -730,6 +730,11 @@ export class ApprovalGate extends Context.Service<
      */
     readonly approveAppCall: (threadId: string, turnId: string, ask: ToolAsk) => Effect.Effect<ApproveOutcome>;
     /**
+     * MCP Apps: the thread's views' own asks end now (→ deny), with nothing written: the thread is
+     * being deleted. Their RPCs answer "not allowed" at once instead of after the 10-minute timeout.
+     */
+    readonly cancelAppAsks: (threadId: string) => Effect.Effect<void>;
+    /**
      * Cancels every pending request of the thread's turns (→ deny) and closes it for new ones. A
      * view's own asks (`approveAppCall`) are left waiting: they belong to no turn.
      */
@@ -1079,6 +1084,15 @@ export const approvalGateLayer = Layer.effect(
         }),
       );
 
+    const cancelAppAsks = (threadId: string) =>
+      Effect.gen(function* () {
+        for (const [requestId, request] of pendingOf(threadId)) {
+          if (request.app !== true) continue;
+          pending.delete(requestId);
+          yield* Deferred.succeed(request.deferred, "deny");
+        }
+      });
+
     const beginTurn = (threadId: string, turnId: string) =>
       Effect.sync(() => {
         openTurns.set(threadId, turnId);
@@ -1090,6 +1104,7 @@ export const approvalGateLayer = Layer.effect(
       approveAppCall,
       respond,
       cancelAll,
+      cancelAppAsks,
       stats: () => ({ pending: pending.size, openTurns: openTurns.size }),
     });
   }),

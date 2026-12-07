@@ -1694,8 +1694,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 thread,
                 project.value,
                 // MCP Apps: a view's `ui/update-model-context` rides on the owner's next message
-                // (the agent reads it; the chat shows the owner's own text).
-                { text: !unprompted && origin === "owner" ? `${inputPrefixFor(threadId)}${text}` : text, attachments: turnAttachments },
+                // (the agent reads it; the chat shows the owner's own text). Never on a remote
+                // non-owner's turn: the context is the owner's, and the reply goes to that person.
+                {
+                  text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner" ? `${inputPrefixFor(threadId)}${text}` : text,
+                  attachments: turnAttachments,
+                },
                 turn,
               ),
             ),
@@ -2002,6 +2006,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* Effect.gen(function* () {
           const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
           if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
+          // MCP Apps: a view's asks belong to no turn, so no turn's end cancels them: the chat's do now.
+          yield* gate.cancelAppAsks(threadId);
+          mcpConnections.forgetThread(threadId);
           yield* Threads.remove(threadId).pipe(withDb);
           // The chat is gone: so is its open session, and every background subagent in it.
           background.closeThread(threadId, registry.get(deleted.agent));
