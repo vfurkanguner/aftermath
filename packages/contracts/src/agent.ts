@@ -25,6 +25,8 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "Agent",
   // Phase 13 (agent card tools): the board's read-only listing; its create/move/update ask in ask mode.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_list_cards`,
+  // "Needs you": one card's status, read-only.
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_card_status`,
   // Kanban agent pipeline: a review run's verdict only records it; a review never stops to ask.
   `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
 ];

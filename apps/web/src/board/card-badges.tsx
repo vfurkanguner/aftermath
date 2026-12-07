@@ -1,5 +1,13 @@
-import { type BoardCard, type CardMerge, sandboxSkipsCopy, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
-import { LockIcon } from "lucide-react";
+import {
+  type BoardCard,
+  type CardMerge,
+  NEEDS_YOU_KINDS,
+  roundsText,
+  sandboxSkipsCopy,
+  TESTS_PASSED_COPY,
+  WAITING_FOR_TEST_RUN_COPY,
+} from "@aftermath/contracts";
+import { CircleAlert, LockIcon, RotateCw } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { resumeCard, useBoardGitBranch } from "@/data/board";
@@ -37,6 +45,10 @@ const ACCOUNT_NEEDS_LOGIN = "Account needs login";
 const WAITING_FOR_LOGIN = "Waiting for account login";
 
 export const dependsOnLabel = (n: number): string => `Depends on ${n} card${n === 1 ? "" : "s"}`;
+/** "Needs you": the rounds chip's tooltip. */
+export const roundsLabel = (used: number, max: number): string => `Automatic rounds used: ${used} of ${max}`;
+/** The badges that are a stored attention waiting for the owner: they carry the alert icon. */
+const NEEDS_YOU_BADGES: ReadonlySet<string> = new Set(NEEDS_YOU_KINDS);
 
 /** Quiet text beside a lamp: no box, no fill (unslop audit item 6). */
 const STATE_CLASS = "inline-flex h-5 items-center gap-1.5 text-[11px] leading-none text-text-muted";
@@ -58,6 +70,9 @@ export const CardBadges = memo(function CardBadges({
   testing = false,
   todoWaiting = null,
   dependencyCount = 0,
+  rounds = 0,
+  maxRounds = 0,
+  attentionNote = null,
 }: {
   badge: BoardCard["badge"];
   queuePosition: number | null;
@@ -79,6 +94,11 @@ export const CardBadges = memo(function CardBadges({
   todoWaiting?: BoardCard["todoWaiting"];
   /** How many cards this one depends on (`dependsOn`): any at all shows the lock (spec). */
   dependencyCount?: number;
+  /** "Needs you": automatic rounds used since the owner last acted (`2/3` against `maxRounds`). */
+  rounds?: number;
+  maxRounds?: number;
+  /** The attention's message (`BoardCard.attentionNote`): the badge's tooltip. */
+  attentionNote?: string | null;
 }) {
   const waitingText = todoWaitingText(todoWaiting);
   const retrying = badge === "queued" ? retryText(waitingFor, retryAt) : null;
@@ -92,14 +112,24 @@ export const CardBadges = memo(function CardBadges({
     testsPassed === null &&
     sandboxSkipped === 0 &&
     waitingText === null &&
+    rounds === 0 &&
     !lockAlone
   )
     return null;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
       {badge !== null ? (
-        <span data-testid="card-badge" data-kind={badge} className={cn(STATE_CLASS, failedTone(badge) && "text-danger")}>
-          <RunLamp state={BADGE_LAMP[badge]} aria-hidden="true" />
+        <span
+          data-testid="card-badge"
+          data-kind={badge}
+          title={NEEDS_YOU_BADGES.has(badge) ? (attentionNote ?? undefined) : undefined}
+          className={cn(STATE_CLASS, failedTone(badge) && "text-danger", NEEDS_YOU_BADGES.has(badge) && !failedTone(badge) && "text-warn")}
+        >
+          {NEEDS_YOU_BADGES.has(badge) ? (
+            <CircleAlert data-testid="card-attention-icon" className="size-3 shrink-0" aria-hidden="true" />
+          ) : (
+            <RunLamp state={BADGE_LAMP[badge]} aria-hidden="true" />
+          )}
           {badgeText({ badge, queuePosition, liveKind, testing })}
         </span>
       ) : null}
@@ -144,6 +174,19 @@ export const CardBadges = memo(function CardBadges({
             <LockIcon data-testid="card-dependency-lock" className="size-3 shrink-0" aria-hidden="true" />
           ) : null}
           {waitingText}
+        </span>
+      ) : null}
+      {rounds > 0 && maxRounds > 0 ? (
+        <span
+          data-testid="card-rounds"
+          data-used={rounds}
+          data-max={maxRounds}
+          title={roundsLabel(rounds, maxRounds)}
+          aria-label={roundsLabel(rounds, maxRounds)}
+          className={cn(STATE_CLASS, "font-mono", rounds >= maxRounds && "text-warn")}
+        >
+          <RotateCw className="size-3 shrink-0" aria-hidden="true" />
+          {roundsText(rounds, maxRounds)}
         </span>
       ) : null}
       {testsPassed !== null ? (

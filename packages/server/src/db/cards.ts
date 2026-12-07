@@ -616,6 +616,14 @@ export const neighbours = (projectId: string, column: BoardColumn) =>
     Effect.orDie,
   );
 
+/** "Needs you": the projects that have at least one card (one indexed scan). */
+export const projectIdsWithCards = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ projectId: string }>`SELECT DISTINCT project_id AS projectId FROM cards`;
+    return rows.map((r) => r.projectId);
+  }).pipe(Effect.orDie);
+
 export const countByProject = (projectId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

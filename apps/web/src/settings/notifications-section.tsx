@@ -29,6 +29,12 @@ const KIND_ROWS: ReadonlyArray<{
   },
   { key: "turnCompleted", label: "Turn finished" },
   { key: "turnFailed", label: "Turn failed" },
+  {
+    key: "boardNeedsYou",
+    label: "Board card needs you",
+    hint: "A card is stuck waiting for you, or a merge queue is paused or failing.",
+  },
+  { key: "boardMerged", label: "Board card merged" },
   { key: "sound", label: "Sound" },
 ];
 const WHEN_LABEL: Readonly<Record<NotifyWhen, string>> = {
@@ -77,7 +83,7 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
           <Switch
             testId={`notify-toggle-${key}`}
             label={label}
-            checked={notify[key]}
+            checked={notify[key] ?? true}
             onChange={(next) => update({ [key]: next })}
           />
         </Row>
