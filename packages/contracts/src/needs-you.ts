@@ -1,0 +1,171 @@
+import { AUTO_ROUNDS_DEFAULT, type BoardCard, type PreviousFindingStatus, type ReviewFinding } from "./board.js";
+
+/*
+ * "Needs you" (2026-12-07): which cards wait for the owner, why, and the one action that unblocks
+ * each. Stuck is a state, not a stage: no column of its own. The board's strip, the card badges,
+ * the notifier and `board_card_status` all read this one mapping, so they never disagree. Pure.
+ *
+ * A card needs the owner when its badge is a stored attention (the badge shows one only while
+ * nothing of the card is live: a fix run that already started is not stuck), or when it sits in
+ * Merge with a merge the queue refused.
+ */
+
+export const NEEDS_YOU_KINDS = [
+  "rounds-exhausted",
+  "rule-file",
+  "review-error",
+  "harness-error",
+  "secret-found",
+  "tests-failed",
+  "test-error",
+  "failed",
+  "interrupted",
+  "merge",
+  "cancelled",
+] as const;
+export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
+
+/**
+ * The one action a row offers. `resume`: `ResumeCard` (In progress: Resume; Review: Retry review /
+ * let rule files through; Test (e2e): Run tests again). `merge`: `MergeCard`. `move-to-todo`: a
+ * move into Todo. `open-card`: open another card (`targetTitle`, the harness card). `open`: the
+ * card's drawer.
+ */
+export type NeedsYouAction = "resume" | "merge" | "move-to-todo" | "open-card" | "open";
+
+export interface NeedsYou {
+  readonly kind: NeedsYouKind;
+  /** What is wrong, in a few words ("Automatic rounds used up (3/3)"). */
+  readonly reason: string;
+  readonly action: NeedsYouAction;
+  /** The action's button text. */
+  readonly actionLabel: string;
+  /** `open-card` only: the title of the card to open. */
+  readonly targetTitle?: string;
+}
+
+export const NEEDS_YOU_TITLE = "Needs you";
+export const needsYouHeading = (n: number): string => `${NEEDS_YOU_TITLE} (${n})`;
+
+const REASON: Readonly<Record<Exclude<NeedsYouKind, "rounds-exhausted" | "merge">, string>> = {
+  "rule-file": "Changes rule files: needs your go-ahead",
+  "review-error": "The review ended without a verdict",
+  "harness-error": "Harness error (not the card's code)",
+  "secret-found": "Its change adds a secret",
+  "tests-failed": "Tests failed",
+  "test-error": "The tests could not run",
+  failed: "The run failed",
+  interrupted: "The run was interrupted",
+  cancelled: "Cancelled: parked until you move it",
+};
+
+export const RESTART_WITH_FINDINGS = "Restart with the findings";
+export const LET_THROUGH = "Let through & review";
+export const OPEN_HARNESS_CARD = "Open the harness card";
+export const MOVE_TO_TODO = "Move to Todo";
+export const MERGE_AGAIN = "Merge again";
+export const OPEN_CARD = "Open";
+
+/** `2/3`: the rounds a card used of the automatic rounds per card. */
+export const roundsText = (used: number, max: number): string => `${used}/${max}`;
+
+/** The harness card a stopped card's message names: `see the Todo card “<title>”`. */
+const HARNESS_CARD = /the Todo card “([^”]+)”/;
+export const harnessCardTitleOf = (note: string | undefined): string | null => note?.match(HARNESS_CARD)?.[1] ?? null;
+
+const ATTENTION_BADGES: ReadonlySet<string> = new Set(NEEDS_YOU_KINDS);
+
+/** The column's own way of trying the step again, or null when it has none. */
+const retryOf = (column: BoardCard["column"], badge: string): Pick<NeedsYou, "action" | "actionLabel"> | null => {
+  switch (column) {
+    case "in_progress":
+      return badge === "interrupted" || badge === "failed" || badge === "harness-error" || badge === "test-error"
+        ? { action: "resume", actionLabel: "Resume" }
+        : badge === "secret-found"
+          ? { action: "resume", actionLabel: "Resume to remove it" }
+          : badge === "tests-failed" || badge === "rounds-exhausted"
+            ? { action: "resume", actionLabel: RESTART_WITH_FINDINGS }
+            : null;
+    case "review":
+      return badge === "rule-file"
+        ? { action: "resume", actionLabel: LET_THROUGH }
+        : badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted" || badge === "harness-error"
+          ? { action: "resume", actionLabel: "Retry review" }
+          : null;
+    case "test":
+      return badge === "interrupted" || badge === "failed" || badge === "test-error"
+        ? { action: "resume", actionLabel: "Run tests again" }
+        : null;
+    default:
+      return null;
+  }
+};
+
+const OPEN: Pick<NeedsYou, "action" | "actionLabel"> = { action: "open", actionLabel: OPEN_CARD };
+
+/**
+ * The card's "Needs you" row, or null when it does not wait for the owner. `maxRounds`: the
+ * board's automatic rounds per card (`Board.autoRounds`).
+ */
+export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFAULT): NeedsYou | null => {
+  const badge = card.badge;
+  if (badge !== null && ATTENTION_BADGES.has(badge)) {
+    const kind = badge as Exclude<NeedsYouKind, "merge">;
+    if (kind === "cancelled") return { kind, reason: REASON.cancelled, action: "move-to-todo", actionLabel: MOVE_TO_TODO };
+    const reason =
+      kind === "rounds-exhausted"
+        ? `Automatic rounds used up (${roundsText(card.rounds ?? maxRounds, maxRounds)})`
+        : REASON[kind];
+    if (kind === "harness-error") {
+      const harness = card.harnessCard ?? harnessCardTitleOf(card.attentionNote);
+      if (harness !== null) return { kind, reason, action: "open-card", actionLabel: OPEN_HARNESS_CARD, targetTitle: harness };
+    }
+    return { kind, reason, ...(retryOf(card.column, kind) ?? OPEN) };
+  }
+  const merge = card.merge;
+  if (card.column === "merge" && badge === null && merge !== null && (merge.state === "failed" || merge.state === "conflict")) {
+    const reason =
+      merge.state === "conflict"
+        ? "Merge conflict"
+        : merge.reason === null
+          ? "Not merged"
+          : `Not merged: ${merge.reason}`;
+    return { kind: "merge", reason, action: "merge", actionLabel: MERGE_AGAIN };
+  }
+  return null;
+};
+
+/**
+ * The card's needs-you state as a key (`kind@column`): a notification is sent at most once per
+ * card per key, and again only after the card left that state. Null: it does not need the owner.
+ */
+export const needsYouKey = (card: BoardCard, maxRounds?: number): string | null => {
+  const n = needsYouOf(card, maxRounds);
+  return n === null ? null : `${n.kind}@${card.column}`;
+};
+
+/** The cards of a board that need the owner, in board order. */
+export const needsYouCards = (
+  cards: ReadonlyArray<BoardCard>,
+  maxRounds?: number,
+): ReadonlyArray<{ readonly card: BoardCard; readonly needs: NeedsYou }> =>
+  cards.flatMap((card) => {
+    const needs = needsYouOf(card, maxRounds);
+    return needs === null ? [] : [{ card, needs }];
+  });
+
+/** A review finding's state across rounds: new in the last review, or carried over as still not fixed. */
+export type FindingRound = "new" | "not-fixed";
+
+/**
+ * Which findings of a report were carried over: an anchored re-review lists its new findings,
+ * then every previous finding it checked `not-fixed` (`ReviewReport`).
+ */
+export const findingRounds = (report: {
+  readonly findings: ReadonlyArray<ReviewFinding>;
+  readonly previous?: ReadonlyArray<{ readonly status: PreviousFindingStatus }> | undefined;
+}): ReadonlyArray<FindingRound> => {
+  const carried = (report.previous ?? []).filter((p) => p.status === "not-fixed").length;
+  const firstCarried = Math.max(0, report.findings.length - carried);
+  return report.findings.map((_, i) => (i >= firstCarried ? "not-fixed" : "new"));
+};

@@ -122,6 +122,7 @@ export const AGENT_RUN_DEPTH_MAX = 10;
 export const AGENT_BOARD_SERVER_NAME = "aftermath-board";
 export const BOARD_TOOL_NAMES = [
   "board_list_cards",
+  "board_card_status",
   "board_create_card",
   "board_move_card",
   "board_update_card",
@@ -711,9 +712,27 @@ export const BoardCard = Schema.Struct({
    * since the card's `baseSha` ("Base is 12 commits behind main"); null when none (or unknown).
    */
   baseBehind: Schema.NullOr(PositiveInt),
+  /**
+   * "Needs you" (2026-12-07): the automatic rounds the card has used since the owner last acted on
+   * it (`CardDetail.autoRounds`), shown against `Board.autoRounds` (`2/3`). Absent: none used.
+   */
+  rounds: Schema.optionalKey(PositiveInt),
+  /**
+   * "Needs you": with a stored attention only, its message (`last_error`: the raw reason of a
+   * harness error, the review's error, …) cut to `ATTENTION_NOTE_MAX`. Agent or tool output:
+   * render as text only. Absent: no attention, or no message.
+   */
+  attentionNote: Schema.optionalKey(Schema.String),
+  /**
+   * "Needs you": a harness error that stopped the card names the "Harness: …" Todo card at the end
+   * of its message, which `attentionNote` may cut off: its title, read from the whole message.
+   */
+  harnessCard: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
+/** `BoardCard.attentionNote`'s longest length, in characters. */
+export const ATTENTION_NOTE_MAX = 300;
 
 /**
  * C2 §5: the project checkout's git line on the board header. `note` is why the checkout was not
@@ -747,6 +766,8 @@ export const Board = Schema.Struct({
    * says whether a move to Done lands in Merge (`landingColumn`).
    */
   mergeAuto: Schema.Boolean,
+  /** "Automatic rounds per card" (`board.autoRounds`): the `3` of a card's `2/3`. Absent: the default. */
+  autoRounds: Schema.optionalKey(PositiveInt),
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),
 });

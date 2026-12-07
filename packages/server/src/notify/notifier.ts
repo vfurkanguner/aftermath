@@ -1,10 +1,11 @@
-import type {
-  AppSettings,
-  NotifyKind,
-  SERVER_TO_SHELL,
-  SHELL_TO_SERVER,
-  ShellEvent,
-  TurnFailureReason,
+import {
+  type AppSettings,
+  boardNoticeEnabled,
+  type NotifyKind,
+  type SERVER_TO_SHELL,
+  type SHELL_TO_SERVER,
+  type ShellEvent,
+  type TurnFailureReason,
 } from "@aftermath/contracts";
 import { Cause, Context, Duration, Effect, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -13,7 +14,8 @@ import * as Events from "../db/events.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { SettingsService } from "../settings/settings-service.js";
-import { type NotificationText, type NotificationTextKind, notificationText, remoteConnectedText, replyText, remoteThreadText, summaryText, testText } from "./copy.js";
+import type { BoardNotice } from "./board-notices.js";
+import { boardNoticeText, type NotificationText, type NotificationTextKind, notificationText, remoteConnectedText, replyText, remoteThreadText, summaryText, testText } from "./copy.js";
 import { Presence } from "./presence.js";
 import { ShellPort } from "./shell-port.js";
 
@@ -106,6 +108,12 @@ export interface NotifierShape {
    * the owner chose "always").
    */
   readonly remoteThread: (activity: { readonly kind: "approval" | "turn-finished"; readonly hostName: string; readonly title: string; readonly projectName: string }) => Effect.Effect<void>;
+  /**
+   * "Needs you" (2026-12-07): a board notice (already coalesced by `BoardNoticeTracker`). Its
+   * switch (`boardNoticeEnabled`) and `when` apply; a click opens the card's chat when it has one.
+   * Shown beside any chat's live notification, never replacing it.
+   */
+  readonly boardNotice: (notice: BoardNotice) => Effect.Effect<void>;
   /** Diagnostics `notify.timers` (summary + target prune fibers) / `notify.targets`. */
   readonly stats: () => { readonly timers: number; readonly targets: number };
 }
@@ -567,8 +575,39 @@ export const notifierLayer = (params: NotifierParams) =>
           post({ type: "notify", notificationId: crypto.randomUUID(), ...remoteThreadText(a.kind, a), silent: silent() });
         });
 
+      const boardNotice: NotifierShape["boardNotice"] = (notice) =>
+        Effect.gen(function* () {
+          if (!port.connected || !boardNoticeEnabled(settings.get().notify, notice.kind)) return;
+          // Names are read before the lock, like a thread event's.
+          const project = yield* Projects.get(notice.projectId).pipe(withDb, Effect.orElseSucceed(() => Option.none()));
+          const text = boardNoticeText(notice.kind, {
+            title: notice.title ?? undefined,
+            reason: notice.reason ?? undefined,
+            projectName: Option.getOrUndefined(project)?.name,
+          });
+          yield* locked(
+            Effect.suspend(() => {
+              if (!boardNoticeEnabled(settings.get().notify, notice.kind)) return Effect.void;
+              // The board has no panel presence: "background" waits for the app to be away; the
+              // default also tells a focused app (the board may well be closed).
+              if (settings.get().notify.when === "background" && focusedVisible()) return Effect.void;
+              // Only the owner pauses the queue: in front of the app, they just did it themselves.
+              if (notice.kind === "queue-paused" && focusedVisible()) return Effect.void;
+              const notificationId = crypto.randomUUID();
+              post({ type: "notify", notificationId, ...text, silent: silent() });
+              shown.push(Date.now());
+              if (notice.threadId !== null) {
+                const target = { threadId: notice.threadId, projectId: notice.projectId, cardId: notice.cardId };
+                remember(notificationId, target, "turn-failed", null, true);
+              }
+              return syncPruner();
+            }),
+          );
+        }).pipe(guarded("board"));
+
       return {
         shellEvents: Stream.fromPubSub(shellHub),
+        boardNotice,
         sendTest,
         remoteConnected,
         remoteThread,

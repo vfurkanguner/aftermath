@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   AccountInvalid,
+  ATTENTION_NOTE_MAX,
+  harnessCardTitleOf,
   type AccountNotFound,
   type Actor,
   actorActivityLine,
@@ -397,6 +399,12 @@ export const boardServiceLayer = (
       return { badge, queuePosition: badge === "queued" ? queuePosition : null, liveKind: live?.kind ?? null };
     };
 
+    /** "Needs you": a stored attention's message, one line, cut to `ATTENTION_NOTE_MAX`. */
+    const attentionNote = (text: string): string => {
+      const line = text.replace(/\s+/g, " ").trim();
+      return line.length <= ATTENTION_NOTE_MAX ? line : `${line.slice(0, ATTENTION_NOTE_MAX - 1).trimEnd()}…`;
+    };
+
     const toBoardCard = (
       card: CardRow,
       worktree: WorktreeRow | undefined,
@@ -457,6 +465,13 @@ export const boardServiceLayer = (
                 position: mergePositions.get(card.id) ?? null,
               },
         baseBehind: card.column === "done" || card.column === "merge" ? null : (baseBehind?.get(card.id) ?? null),
+        ...(card.autoRounds > 0 ? { rounds: card.autoRounds } : {}),
+        ...(card.attention !== null && card.lastError !== null && card.lastError.trim() !== ""
+          ? { attentionNote: attentionNote(card.lastError) }
+          : {}),
+        ...(card.attention === "harness-error" && harnessCardTitleOf(card.lastError ?? undefined) !== null
+          ? { harnessCard: harnessCardTitleOf(card.lastError ?? undefined) as string }
+          : {}),
         updatedAt: card.updatedAt,
       };
     };
@@ -534,6 +549,7 @@ export const boardServiceLayer = (
           git: git?.git ?? null,
           mergePaused,
           mergeAuto,
+          autoRounds: engine.agentSettings().autoRounds,
           cards: cards.map((c) =>
             toBoardCard(
               c,

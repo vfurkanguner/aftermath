@@ -74,7 +74,8 @@ import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
 import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
-import { KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
+import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
+import { RUN_LIVE_REASON } from "./kanban/merge-queue.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
@@ -87,6 +88,8 @@ import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.
 import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
 import { notifyHandlersLayer } from "./notify/handlers.js";
+import { BoardNoticeTracker } from "./notify/board-notices.js";
+import { BOARD_NOTICES_THROTTLE_MS, watchBoardNotices } from "./notify/board-notices-watch.js";
 import { Notifier, type NotifyInput, notifierLayer } from "./notify/notifier.js";
 import { Presence, presenceLayer } from "./notify/presence.js";
 import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
@@ -981,6 +984,22 @@ export const startServer = (
         mergeQueue === null ? undefined : (projectId) => mergeQueue.kick(projectId, true),
       );
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
+      // "Needs you" (2026-12-07): stuck cards, merges and a paused or stuck merge queue notify,
+      // coalesced per card and state. Background: its first pass reads every board.
+      {
+        const boardService = Context.get(kanban, BoardService);
+        const notifier = Context.get(notify, Notifier);
+        yield* watchBoardNotices({
+          signals: Effect.map(board.subscribe, Stream.fromSubscription),
+          all: ALL_PROJECTS,
+          projectsWithCards: Cards.projectIdsWithCards().pipe(Effect.provideContext(db)),
+          snapshot: boardService.snapshot,
+          notify: notifier.boardNotice,
+          tracker: new BoardNoticeTracker((reason) => reason === RUN_LIVE_REASON),
+          throttleMs: BOARD_NOTICES_THROTTLE_MS,
+          log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
+        }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+      }
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));
       yield* opts.shellPort.messages.pipe(

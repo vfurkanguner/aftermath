@@ -1,5 +1,7 @@
 import {
+  AUTO_ROUNDS_DEFAULT,
   BOARD_COLUMNS,
+  needsYouOf,
   landingColumn,
   CARD_TITLE_MAX,
   type Board,
@@ -73,6 +75,10 @@ export interface BoardMeta {
    * two are ("Resume all paused"); null otherwise.
    */
   readonly paused: PausedGroup | null;
+  /** "Needs you" (2026-12-07): the cards waiting for the owner (`needsYouOf`), in board order. */
+  readonly needsYou: readonly string[];
+  /** "Automatic rounds per card" (`Board.autoRounds`): the `3` of a card's `2/3`. */
+  readonly autoRounds: number;
 }
 
 
@@ -99,6 +105,8 @@ const LOADING_META: BoardMeta = Object.freeze({
   mergePaused: false,
   mergeAuto: null,
   paused: null,
+  needsYou: EMPTY_IDS,
+  autoRounds: AUTO_ROUNDS_DEFAULT,
 });
 const MISSING_TAG = "NotFound";
 
@@ -341,6 +349,8 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.mergeAuto === next.mergeAuto &&
     prev.paused?.accountId === next.paused?.accountId &&
     prev.paused?.count === next.paused?.count &&
+    sameIds(prev.needsYou, next.needsYou) &&
+    prev.autoRounds === next.autoRounds &&
     sameGit(prev.git, next.git)
   ) {
     return;
@@ -356,8 +366,11 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   let needsApproval = 0;
   let firstNeedsApproval: string | null = null;
   let mergeQueue = 0;
+  const autoRounds = board.autoRounds ?? AUTO_ROUNDS_DEFAULT;
+  const needsYou: string[] = [];
   for (const card of board.cards) {
     if (inMergeQueue(card.merge)) mergeQueue += 1;
+    if (needsYouOf(card, autoRounds) !== null) needsYou.push(card.id);
     if (card.badge === "needs-approval") {
       needsApproval += 1;
       firstNeedsApproval ??= card.id;
@@ -398,6 +411,8 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     mergePaused: board.mergePaused,
     mergeAuto: board.mergeAuto,
     paused: pausedGroup(board.cards),
+    needsYou,
+    autoRounds,
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -510,6 +525,12 @@ export const useBoardMergePaused = (projectId: string): boolean => {
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergePaused ?? false);
 };
 
+/** "Needs you": the board's automatic rounds per card (a card's `2/3`). */
+export const useBoardAutoRounds = (projectId: string): number => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.autoRounds ?? AUTO_ROUNDS_DEFAULT);
+};
+
 /** C3: the project's auto merge (`Board.mergeAuto`); null until the first snapshot. */
 export const useBoardMergeAuto = (projectId: string): boolean | null => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
@@ -569,6 +590,14 @@ export const useDropIndicator = (projectId: string, column: BoardColumn): DropIn
 
 export const getBoardCard = (projectId: string, id: string): BoardCard | undefined =>
   entries.get(projectId)?.cards.get(id);
+
+/** "Needs you": the board's open card with this title (the harness card a stuck card names), else undefined. */
+export const findBoardCardByTitle = (projectId: string, title: string): BoardCard | undefined => {
+  const cards = entries.get(projectId)?.cards;
+  if (cards === undefined) return undefined;
+  for (const card of cards.values()) if (card.title === title && card.column !== "done") return card;
+  return undefined;
+};
 
 export const getShownLists = (projectId: string): ColumnLists => entries.get(projectId)?.shown ?? emptyLists();
 
