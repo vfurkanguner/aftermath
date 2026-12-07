@@ -5,7 +5,7 @@ import { MAX_TEST_RUNS_DEFAULT, parseMaxTestRuns, waitingForTestSlotCopy } from 
 import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 import { runSuite, type SuiteOutcome } from "./test-run.js";
-import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable } from "./test-slots.js";
+import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable, testWaitingFor, turnTakesSlotNow } from "./test-slots.js";
 
 /*
  * Owner rule (2026-12-07): at most 3 e2e runs at once, across projects; a suite takes no agent
@@ -219,4 +219,27 @@ test("exclusive keys: held by one run at a time, given back with every key the r
   expect(testClaimable({ testSlotFree: true, agentSlotFree: true, wantsTurn: false, keyHeld: true })).toBe(false);
   keys.release("a");
   expect(keys.take(key, "b")).toBe(true);
+});
+
+test("why a test run waits: the slot, then its App URL, then its account, then an agent slot for its turn", () => {
+  const free = { testSlotFree: true, keyHeld: false, accountLimited: false, wantsTurn: false, agentSlotFree: true };
+  expect(testWaitingFor(free)).toBeNull();
+  expect(testWaitingFor({ ...free, testSlotFree: false, keyHeld: true })).toBe("test-run");
+  expect(testWaitingFor({ ...free, keyHeld: true, accountLimited: true })).toBe("app-url");
+  expect(testWaitingFor({ ...free, accountLimited: true })).toBe("rate-limit");
+  // A suite-only run never waits for an agent slot; a test-writing run says it does.
+  expect(testWaitingFor({ ...free, agentSlotFree: false })).toBeNull();
+  expect(testWaitingFor({ ...free, wantsTurn: true, agentSlotFree: false })).toBe("agent-slot");
+  expect(testWaitingFor({ ...free, wantsTurn: true })).toBeNull();
+});
+
+test("a test-writing run with every agent slot taken goes back to waiting and is not re-claimed until one frees", () => {
+  // Claimed slotless while the agent slots are full (a suite-only run would just go on)…
+  expect(testClaimable({ testSlotFree: true, agentSlotFree: false, wantsTurn: false })).toBe(true);
+  // …its set-up says it needs its turn: no slot now, so it waits…
+  expect(turnTakesSlotNow({ agentSlotFree: false })).toBe(false);
+  // …and is not claimed again (no set-up loop) until an agent slot frees.
+  expect(testClaimable({ testSlotFree: true, agentSlotFree: false, wantsTurn: true })).toBe(false);
+  expect(testClaimable({ testSlotFree: true, agentSlotFree: true, wantsTurn: true })).toBe(true);
+  expect(turnTakesSlotNow({ agentSlotFree: true })).toBe(true);
 });

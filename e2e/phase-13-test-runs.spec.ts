@@ -37,6 +37,8 @@ import {
   COPY_WAITING_TEST,
   copyWaitingTestSlot,
   COPY_APP_URL_BUSY,
+  COPY_WAITING_AGENT_SLOT,
+  COPY_WAITING_APP_URL,
   makeE2eRepo,
   relaunchP13,
   SUITE_PIDS_FILE,
@@ -332,6 +334,79 @@ test("test-run-three-at-once", async () => {
   await waitColumn(e.page, "e2e-pass fourth", "done", TEST_RUN_MS);
   expect(await runsOf(e, fourth.id)).toEqual(["test:completed"]);
   evidence("test-run-three-at-once", { running: 3, fourthWaited: true, fourthAfter: "test:completed" });
+});
+
+test("test-run-suite-only-while-agents-busy", async () => {
+  // A suite takes no agent slot: with the one agent slot held by a turn that never ends, a
+  // suite-only test run still starts and passes (before, it waited for an agent slot).
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxRunning: 1 })).ok).toBe(true);
+  await setTestSettings(e, { suiteUnsandboxed: true, testTurn: "never" });
+  const agent = await rpcCard(e.page, e.projectId, "hang agent");
+  const suite = await rpcCard(e.page, e.projectId, "e2e-pass suite while busy");
+  await rpcMove(e.page, agent.id, "in_progress", 0);
+  await expect(card(e.page, "hang agent")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 1 of 1", { timeout: UI_MS });
+  await rpcMove(e.page, suite.id, "test", 0);
+  await waitColumn(e.page, "e2e-pass suite while busy", "done", TEST_RUN_MS);
+  expect(await runsOf(e, suite.id)).toEqual(["test:completed"]);
+  // The agent kept its slot all along.
+  await expect(card(e.page, "hang agent")).toHaveAttribute("data-badge", "running");
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 1 of 1");
+  evidence("test-run-suite-only-while-agents-busy", { agentSlots: 1, agentHeld: true, suite: "test:completed" });
+});
+
+test("test-run-turn-waits-for-agent-slot", async () => {
+  // A test run whose test-writing turn is due takes an agent slot; with none free it waits and
+  // says so, and starts once the slot frees.
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxRunning: 1 })).ok).toBe(true);
+  const agent = await rpcCard(e.page, e.projectId, "hang agent");
+  const tester = await rpcCard(e.page, e.projectId, "e2e-pass needs a turn");
+  await rpcMove(e.page, agent.id, "in_progress", 0);
+  await expect(card(e.page, "hang agent")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
+  await rpcMove(e.page, tester.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  const waits = card(e.page, "e2e-pass needs a turn").locator('[data-testid="card-waiting-for"][data-kind="agent-slot"]');
+  await expect(waits).toHaveText(COPY_WAITING_AGENT_SLOT, { timeout: TEST_RUN_MS });
+  await expect(card(e.page, "e2e-pass needs a turn")).toHaveAttribute("data-badge", "queued");
+  expect((await detailOf(e, tester.id)).card.waitingFor).toBe("agent-slot");
+  await screenshot(e.page, "test-run-turn-waits-for-agent-slot", "waits");
+  // The agent stops: the slot frees and the test run goes on to Done.
+  await rpcMove(e.page, agent.id, "review", 0, true);
+  await waitColumn(e.page, "e2e-pass needs a turn", "done", TEST_RUN_MS);
+  expect(await runsOf(e, tester.id)).toEqual(["test:completed"]);
+  evidence("test-run-turn-waits-for-agent-slot", { waitingFor: "agent-slot", after: "test:completed" });
+});
+
+test("test-run-app-url-one-at-a-time", async () => {
+  // A project that starts its app at one App URL tests one card there at a time: the second
+  // waits for the URL (never "Something else is already serving the App URL").
+  test.setTimeout(TEST_RUN_MS * 3);
+  const port = await freePort();
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { appStartCommand: appCommand(port), appUrl: `http://127.0.0.1:${port}` });
+  const holder = await rpcCard(e.page, e.projectId, "hang url holder");
+  const second = await rpcCard(e.page, e.projectId, "e2e-pass url second");
+  await rpcMove(e.page, holder.id, "test", 0);
+  await expect(card(e.page, "hang url holder")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
+  await rpcMove(e.page, second.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  const waits = card(e.page, "e2e-pass url second").locator('[data-testid="card-waiting-for"][data-kind="app-url"]');
+  await expect(waits).toHaveText(COPY_WAITING_APP_URL, { timeout: TEST_RUN_MS });
+  expect((await detailOf(e, second.id)).card.waitingFor).toBe("app-url");
+  await screenshot(e.page, "test-run-app-url-one-at-a-time", "second-waits");
+  // The holder leaves Test: the second one gets the URL, starts its app there and passes.
+  await rpcMove(e.page, holder.id, "review", 0, true);
+  await waitColumn(e.page, "e2e-pass url second", "done", TEST_RUN_MS);
+  expect((await detailOf(e, second.id)).lastError).not.toBe(COPY_APP_URL_BUSY);
+  expect(await runsOf(e, second.id)).toEqual(["test:completed"]);
+  evidence("test-run-app-url-one-at-a-time", { waitingFor: "app-url", after: "test:completed" });
 });
 
 // ---------------------------------------------------------------- K-R13: the sandboxed suite

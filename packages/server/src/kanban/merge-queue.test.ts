@@ -3,8 +3,11 @@ import { Option } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import type { SavedApproval } from "../db/card-runs.js";
 import {
+  AFFECTED_E2E_TESTS,
   AFFECTED_UNIT_TESTS,
+  affectedFormOf,
   DEFAULT_MERGE_CHECKS,
+  resolveChecks,
   approvalCovers,
   mergeButtonRefusal,
   mergePreconditions,
@@ -197,5 +200,42 @@ describe("mergeButtonRefusal (the owner's Merge button)", () => {
     for (const s of ["queued", "merging", "waiting"] as const) {
       expect(mergeButtonRefusal({ column: "done", mergeState: s })).toBe("the card is already in the merge queue");
     }
+  });
+});
+
+describe("merge checks run the affected tests, never a whole suite (owner rule 2026-12-07)", () => {
+  const paths = ["packages/server/src/kanban/engine.ts", "apps/web/src/board/card-badges.tsx", "docs/x.md"];
+  const hasPackage = () => true;
+  const e2e = { base: "abc123", hasFile: (rel: string) => rel === "scripts/board-e2e.mjs" };
+
+  test("whole-suite commands are recognised; filtered ones are the owner's selection", () => {
+    for (const c of ["npx vp test", "vp test --run", "npx vp test run --passWithNoTests", "npx vp run -r test", "pnpm test", "npm run test", "vitest run"])
+      expect(affectedFormOf(c), c).toBe(AFFECTED_UNIT_TESTS);
+    for (const c of ["npx vp run e2e", "vp run e2e:all", "pnpm e2e", "node e2e/run.mjs --all", "AFTERMATH_E2E_TARGET=dev node e2e/run.mjs"])
+      expect(affectedFormOf(c), c).toBe(AFFECTED_E2E_TESTS);
+    for (const c of ["npx vp test packages/server", "node e2e/run.mjs --grep foo", "npx vp run --no-cache -r typecheck", "pnpm lint"])
+      expect(affectedFormOf(c), c).toBeNull();
+  });
+
+  test("a whole unit suite runs as the touched packages' tests, its label saying so", () => {
+    expect(resolveChecks(["npx vp test"], paths, hasPackage, e2e)).toEqual([
+      { label: "unit tests: apps/web (affected only; configured: npx vp test)", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
+      { label: "unit tests: packages/server (affected only; configured: npx vp test)", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
+    ]);
+  });
+
+  test("affected e2e tests: the Test column's selector against the merge's base; a whole e2e suite runs as that", () => {
+    const selector = { label: "e2e tests: affected", dir: "", command: "node scripts/board-e2e.mjs --base abc123 --output .aftermath/merge-e2e" };
+    expect(resolveChecks([AFFECTED_E2E_TESTS], paths, hasPackage, e2e)).toEqual([selector]);
+    expect(resolveChecks(["npx vp run e2e:all"], paths, hasPackage, e2e)).toEqual([
+      { ...selector, label: "e2e tests: affected (affected only; configured: npx vp run e2e:all)" },
+    ]);
+    // No selector in the merged tree (another project): never the whole e2e suite instead.
+    expect(resolveChecks(["npx vp run e2e"], paths, hasPackage, { base: "abc123", hasFile: () => false })).toEqual([]);
+  });
+
+  test("the defaults stay typecheck and the affected unit tests; other commands run as written", () => {
+    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS]);
+    expect(resolveChecks(["pnpm lint"], paths, hasPackage, e2e)).toEqual([{ label: "pnpm lint", dir: "", command: "pnpm lint" }]);
   });
 });

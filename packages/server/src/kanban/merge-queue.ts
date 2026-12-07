@@ -143,6 +143,39 @@ export const parseMergePaused = (raw: Option.Option<string>): boolean => Option.
  * merge step against the card's changed files).
  */
 export const AFFECTED_UNIT_TESTS = "affected-unit-tests";
+/**
+ * Stands for "the e2e tests the card's change affects" in `merge.checks`: the project's selector
+ * (`scripts/board-e2e.mjs`, the Test column's own command) against the merge's base, never the
+ * whole suite unless the selection states why. Not a default: the Test column already ran them on
+ * the card's tree, and the checks run sandboxed (an Electron suite cannot start there).
+ */
+export const AFFECTED_E2E_TESTS = "affected-e2e-tests";
+/** The project's e2e selector, relative to the merged tree's root. */
+const E2E_SELECTOR = "scripts/board-e2e.mjs";
+
+/**
+ * Owner rule (2026-12-07): merge checks run the affected tests, never a whole suite. A check that is
+ * exactly a whole-suite command runs as its affected form: the unit suite as `AFFECTED_UNIT_TESTS`,
+ * the e2e suite as `AFFECTED_E2E_TESTS`. A command with its own filters (a path, `--grep`) is the
+ * owner's selection and runs as written. Null: not a whole-suite command.
+ */
+const WHOLE_UNIT_SUITE: ReadonlyArray<RegExp> = [
+  /^(?:npx\s+)?vp\s+test(?:\s+(?:--run|run))?(?:\s+--passWithNoTests)?$/,
+  /^(?:npx\s+)?vp\s+run\s+(?:--no-cache\s+)?(?:-r\s+)?test$/,
+  /^(?:npx\s+)?vitest(?:\s+run)?(?:\s+--run)?$/,
+  /^(?:pnpm|npm)\s+(?:run\s+)?test$/,
+];
+const WHOLE_E2E_SUITE: ReadonlyArray<RegExp> = [
+  /^(?:npx\s+)?vp\s+run\s+e2e(?::[\w-]+)?$/,
+  /^(?:pnpm|npm)\s+(?:run\s+)?e2e(?::[\w-]+)?$/,
+  /^(?:AFTERMATH_E2E_\w+=\S+\s+)*node\s+e2e\/run\.mjs(?:\s+--all)?$/,
+];
+export const affectedFormOf = (command: string): typeof AFFECTED_UNIT_TESTS | typeof AFFECTED_E2E_TESTS | null => {
+  const c = command.trim().replace(/\s+/g, " ");
+  if (WHOLE_UNIT_SUITE.some((re) => re.test(c))) return AFFECTED_UNIT_TESTS;
+  if (WHOLE_E2E_SUITE.some((re) => re.test(c))) return AFFECTED_E2E_TESTS;
+  return null;
+};
 
 /**
  * The default checks, cheapest first (the Aftermath repository's). The dependency install is not
@@ -190,23 +223,44 @@ export interface ResolvedCheck {
 const UNIT_TEST_COMMAND = "npx vp test --run --passWithNoTests";
 const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
 
+/** Where the affected e2e check writes its report, relative to the merge worktree. */
+const MERGE_E2E_OUTPUT = ".aftermath/merge-e2e";
+
 /**
  * The checks to run, in order: each configured command at the root (a `pnpm install` entry
  * dropped: the harness installs); `AFFECTED_UNIT_TESTS`
  * becomes the unit tests of every package (`packages/*`, `apps/*` with a `package.json` in the
- * merged tree) a path of the merge touches, by name.
+ * merged tree) a path of the merge touches, by name; `AFFECTED_E2E_TESTS` becomes the project's e2e
+ * selector against `base` (the merge's target), or nothing when the merged tree has none. A
+ * whole-suite command runs as its affected form (`affectedFormOf`), its label saying so.
  */
 export const resolveChecks = (
   checks: ReadonlyArray<string>,
   paths: ReadonlyArray<string>,
   hasPackage: (dir: string) => boolean,
+  e2e: { readonly base: string; readonly hasFile: (rel: string) => boolean } | null = null,
 ): ReadonlyArray<ResolvedCheck> =>
-  checks.flatMap((command): ReadonlyArray<ResolvedCheck> => {
+  checks.flatMap((configured): ReadonlyArray<ResolvedCheck> => {
     // A leftover install entry is the harness's step now (`prepareDependencies`), never a check.
-    if (isInstallCheck(command)) return [];
-    if (command !== AFFECTED_UNIT_TESTS) return [{ label: command, dir: "", command }];
-    const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))].filter(hasPackage).sort();
-    return dirs.map((dir) => ({ label: `unit tests: ${dir}`, dir, command: UNIT_TEST_COMMAND }));
+    if (isInstallCheck(configured)) return [];
+    const rewritten = configured === AFFECTED_UNIT_TESTS || configured === AFFECTED_E2E_TESTS ? null : affectedFormOf(configured);
+    const command = rewritten ?? configured;
+    const note = rewritten === null ? "" : ` (affected only; configured: ${configured})`;
+    if (command === AFFECTED_UNIT_TESTS) {
+      const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))].filter(hasPackage).sort();
+      return dirs.map((dir) => ({ label: `unit tests: ${dir}${note}`, dir, command: UNIT_TEST_COMMAND }));
+    }
+    if (command === AFFECTED_E2E_TESTS) {
+      if (e2e === null || !e2e.hasFile(E2E_SELECTOR)) return [];
+      return [
+        {
+          label: `e2e tests: affected${note}`,
+          dir: "",
+          command: `node ${E2E_SELECTOR} --base ${e2e.base} --output ${MERGE_E2E_OUTPUT}`,
+        },
+      ];
+    }
+    return [{ label: command, dir: "", command }];
   });
 
 /** §2 step 6: the target moved during the checks this many times → `failed`. */
@@ -460,7 +514,10 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
+        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")), {
+          base: targetSha,
+          hasFile: (rel) => existsSync(join(path, rel)),
+        });
         /** 5. Back to work with the note; the round is counted. */
         const failCheck = (label: string, note: string) =>
           Effect.gen(function* () {
@@ -737,7 +794,10 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
+        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")), {
+          base: targetSha,
+          hasFile: (rel) => existsSync(join(path, rel)),
+        });
         if (resolved.length > 0) {
           // The dependencies, as for a merge: the harness's step, outside the sandbox. A harness
           // failure moves nothing and is the owner's to retry; a revert whose own dependency

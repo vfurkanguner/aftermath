@@ -232,7 +232,7 @@ import {
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
-import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable } from "./test-slots.js";
+import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable, testWaitingFor, turnTakesSlotNow } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 
@@ -1215,12 +1215,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     };
 
     let lastBroadcastSlots = 0;
-    /** The project's boards; every board too when the slots in use changed (`runningAll`). */
+    let lastBroadcastTestSlots = 0;
+    /**
+     * The project's boards; every board too when the slots in use changed (`runningAll`), or the
+     * test slots held (global: another project's waiting Test card now reads "(N running)").
+     */
     const changed = (projectId: string) =>
       Effect.suspend(() => {
         const used = usedSlots();
-        const all = used !== lastBroadcastSlots;
+        const tests = activeTests.size;
+        const all = used !== lastBroadcastSlots || tests !== lastBroadcastTestSlots;
         lastBroadcastSlots = used;
+        lastBroadcastTestSlots = tests;
         return PubSub.publish(signals, all ? ALL_PROJECTS : projectId).pipe(Effect.asVoid);
       });
 
@@ -2496,7 +2502,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Effect.gen(function* () {
                 if (!stillStarting(run)) return true;
                 run.wantsTurn = true;
-                if (!dispatchHeld && usedSlots() < maxRunning) {
+                if (turnTakesSlotNow({ agentSlotFree: !dispatchHeld && usedSlots() < maxRunning })) {
                   run.slotless = false;
                   return false;
                 }
@@ -5205,12 +5211,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run === undefined || run.phase !== "queued") return null;
         if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
-          if (!testSlotFree()) return "test-run";
-          // Review finding 1: another test run of the project serves its App URL.
-          if (appKeyHeld(run)) return "app-url";
-          if (accountLimited(run.accountId)) return "rate-limit";
-          // Review finding 2: its test-writing turn waits for an agent slot.
-          return run.wantsTurn === true && (dispatchHeld || usedSlots() >= maxRunning) ? "agent-slot" : null;
+          return testWaitingFor({
+            testSlotFree: testSlotFree(),
+            keyHeld: appKeyHeld(run),
+            accountLimited: accountLimited(run.accountId),
+            wantsTurn: run.wantsTurn === true,
+            agentSlotFree: !dispatchHeld && usedSlots() < maxRunning,
+          });
         }
         if (accountNeedsLogin(run.accountId)) return "account-login";
         return accountLimitedUntil(run.accountId) !== null ? "rate-limit" : null;

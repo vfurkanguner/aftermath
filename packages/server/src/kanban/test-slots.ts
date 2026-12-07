@@ -99,3 +99,30 @@ export const testClaimable = (p: {
   /** Its exclusive key (its app's URL), when known, is held by another run. */
   readonly keyHeld?: boolean;
 }): boolean => p.testSlotFree && p.keyHeld !== true && (p.agentSlotFree || !p.wantsTurn);
+
+/**
+ * Why a waiting test run is not started (the engine's `waitingForOf`, shown on its card), in this
+ * order: every test slot is taken ("Waiting for a test slot (N running)"); another test run of the
+ * project serves its App URL; its account is rate limited; its test-writing turn waits for an agent
+ * slot. Null: nothing holds it (it starts with the next promotion, or waits for its thread).
+ */
+export const testWaitingFor = (p: {
+  readonly testSlotFree: boolean;
+  readonly keyHeld: boolean;
+  readonly accountLimited: boolean;
+  readonly wantsTurn: boolean;
+  readonly agentSlotFree: boolean;
+}): "test-run" | "app-url" | "rate-limit" | "agent-slot" | null => {
+  if (!p.testSlotFree) return "test-run";
+  if (p.keyHeld) return "app-url";
+  if (p.accountLimited) return "rate-limit";
+  return p.wantsTurn && !p.agentSlotFree ? "agent-slot" : null;
+};
+
+/**
+ * A claimed test run whose set-up says it needs its test-writing turn: it takes an agent slot now
+ * when one is free; else it goes back to waiting (its test slot given back, `wantsTurn` kept), and
+ * `testClaimable` claims it again only once an agent slot is free too (never a claim → set-up →
+ * requeue loop while the agent slots stay full).
+ */
+export const turnTakesSlotNow = (p: { readonly agentSlotFree: boolean }): boolean => p.agentSlotFree;

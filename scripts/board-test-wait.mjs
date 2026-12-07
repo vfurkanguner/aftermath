@@ -67,7 +67,14 @@ async function main(argv) {
     else throw new Error(`unknown argument ${a}`);
   }
   const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(opts.db, { readOnly: true });
+  let db;
+  try {
+    db = new DatabaseSync(opts.db, { readOnly: true });
+  } catch (e) {
+    // A card's sandbox cannot read the app's data dir: run this from your own terminal.
+    console.error(`board-test-wait: cannot open ${opts.db} (${e?.message ?? e}); pass --db, or run it outside a sandbox`);
+    process.exit(2);
+  }
   try {
     const rows = db
       .prepare(
