@@ -37,6 +37,7 @@ import {
   newP13Tracker,
   p13,
   relaunchP13,
+  COPY_WAITING_TEST,
   RUN_TESTS_AGAIN,
   setCardWorktreeState,
   setupP13,
@@ -599,13 +600,17 @@ test("run-tests-again-after-removal", async () => {
   expect(setCardWorktreeState(e.dataDir, k.id, "removal-failed")).toBe(1);
   setCardState(e.dataDir, k.id, "test", "interrupted", null);
   e = await relaunchP13(tr, e);
-  // Another card's test holds the project, so this card's test waits.
+  // One test slot (the default is 3, owner rule 2026-12-07): another card's test holds it, so this
+  // card's test waits. With a free slot it would start at once and fail on its half-removed tree.
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxTestRuns: 1 })).ok).toBe(true);
   const holder = await rpcCard(e.page, e.projectId, "hang holder");
   await rpcMove(e.page, holder.id, "test", 0);
   await expect(card(e.page, "hang holder")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
   await card(e.page, "e2e-pass removed tree").getByTestId("card-run-tests").click();
   await sleep(PAST_WINDOW_MS);
   await expect(card(e.page, "e2e-pass removed tree")).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
+  // A waiting test run is `queued`, and says what it waits for.
+  await expect(card(e.page, "e2e-pass removed tree").getByTestId("card-waiting-for")).toHaveText(COPY_WAITING_TEST);
   // The removal retry goes through; the waiting test is cancelled after it (K-R5).
   const removed = await rawRpc(e.page, "RemoveWorktree", { cardId: k.id, force: true, deleteBranch: false });
   expect(removed.ok).toBe(true);
