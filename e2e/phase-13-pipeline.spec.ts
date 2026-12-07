@@ -1531,7 +1531,10 @@ test("gate-secret-before-done-and-resume", async () => {
 });
 
 // How it could fail: e2e/artifacts no longer count as product changes, and the secret gate skips
-// them too, so a token in an evidence file the test turn wrote walks on to Done.
+// them too, so a token in an evidence file the test turn wrote walks on to Done. Since the
+// harness-failures change (68768052) a secret pattern only in generated output (e2e/artifacts) is
+// the harness's: the card still stops (Review, `harness-error`, out of Test and Done until the owner
+// looks), but no round is spent and no fix starts.
 test("gate-secret-in-e2e-artifact", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, NO_PIPELINE_ENV);
@@ -1547,14 +1550,20 @@ test("gate-secret-in-e2e-artifact", async () => {
       },
       { timeout: TEST_RUN_MS * 2, ...POLL },
     )
-    .toEqual(["in_progress", "secret-found"]);
+    .toEqual(["review", "harness-error"]);
   const d = await pipelineDetail(e, c.id);
+  expect(d.lastError).toContain("only in generated output");
   expect(d.lastError).toContain("e2e/artifacts/phase-1/evidence.json:2 (GitHub token, ghp_…)");
   expect(d.lastError).not.toContain(SECRET_BODY);
-  expect(d.activity.map((a) => a.text)).toContain("Secret found → back to In progress");
-  await expect(card(e.page, "pipe-artsecret one")).toHaveAttribute("data-badge", "secret-found", { timeout: UI_MS });
+  // The harness's stop: no round spent, no fix run.
+  expect(d.autoRounds).toBe(0);
+  expect((await runsOf(e, c.id)).some((r) => r.startsWith("fix:"))).toBe(false);
+  await expect(card(e.page, "pipe-artsecret one")).toHaveAttribute("data-badge", "harness-error", { timeout: UI_MS });
+  // Still blocked: it never walks on to Done.
+  await sleep(PAST_WINDOW_MS);
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("review");
   await screenshot(e.page, "gate-secret-in-e2e-artifact", "stopped");
-  evidence("gate-secret-in-e2e-artifact", { cardId: c.id, column: "in_progress", badge: "secret-found" });
+  evidence("gate-secret-in-e2e-artifact", { cardId: c.id, column: "review", badge: "harness-error" });
 });
 
 const SECRET_LINE = "Secret found → back to In progress";
