@@ -10,6 +10,18 @@ public enum RpcTag {
     public static let getHostRoutes = "GetHostRoutes"
     public static let watchWorkspace = "WatchWorkspace"
     public static let subscribeThread = "SubscribeThread"
+    /// iPhone M4: this phone's APNs registration (`{ token, env }`) and switches.
+    public static let registerPush = "RegisterPush"
+    public static let unregisterPush = "UnregisterPush"
+    public static let setPushPrefs = "SetPushPrefs"
+    public static let getPushPrefs = "GetPushPrefs"
+}
+
+/// `RegisterPush`'s payload (iPhone spec §6.5): the APNs token (hex) and its gateway.
+public enum PushRegistration {
+    public static func payload(token: Data, sandbox: Bool) -> JSONValue {
+        .object(["token": .string(token.map { String(format: "%02x", $0) }.joined()), "env": .string(sandbox ? "sandbox" : "production")])
+    }
 }
 
 /// `GetHostInfo`: `{ contract: "<major>.<minor>", hostName }`.

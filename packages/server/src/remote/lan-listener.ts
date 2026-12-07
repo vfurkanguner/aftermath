@@ -17,6 +17,8 @@ import {
   PAIR_PATH,
   REFUSAL_UNPAIRED,
   RPC_PATH,
+  RPC_ONCE_BODY_MAX,
+  RPC_ONCE_PATH,
   REMOTE_CLOSE,
   UNPAIR_PATH,
   contractVersionText,
@@ -468,6 +470,11 @@ export interface LanListenerConfig {
   readonly noiseKey?: ((caller: RemoteCaller, body: { pub?: unknown; sig?: unknown }) => Effect.Effect<NoiseBinding | "bad" | "taken">) | undefined;
   /** Noise spec: whether this device may send signed requests in plaintext (see `transportAllows`). */
   readonly plaintextAllowed?: ((deviceId: string) => Effect.Effect<boolean>) | undefined;
+  /**
+   * iPhone M4: a signed `POST /rpc-once` (a notification's Approve / Deny), its JSON body at most
+   * `RPC_ONCE_BODY_MAX`; answers the handler's status and JSON. Absent: no `/rpc-once`.
+   */
+  readonly rpcOnce?: ((caller: RemoteCaller, body: unknown) => Effect.Effect<{ readonly status: number; readonly body: unknown }>) | undefined;
 }
 
 /** The RPC server's WebSocket upgrade, as `RpcServer.makeProtocolWithHttpEffectWebsocket` makes it. */
@@ -524,6 +531,31 @@ const noiseKeyRoute = (noiseKey: NonNullable<LanListenerConfig["noiseKey"]>, tra
     ),
   );
 
+/** `POST /rpc-once` (iPhone M4): one bounded JSON body, one answer; an over-long or broken body is a 400. */
+const rpcOnceRoute = (rpcOnce: NonNullable<LanListenerConfig["rpcOnce"]>, tracker: ConnectionTracker) =>
+  HttpRouter.use((router) =>
+    router.add(
+      "POST",
+      RPC_ONCE_PATH,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+        const caller = tracker.callerOf.get(incoming);
+        if (caller === undefined) return unauthorized();
+        const raw = yield* Effect.promise(() => boundedBody(incoming, RPC_ONCE_BODY_MAX));
+        if (raw === undefined) return HttpServerResponse.empty({ status: HTTP_BAD_REQUEST, headers: CLOSE });
+        let body: unknown;
+        try {
+          body = JSON.parse(raw.toString("utf8"));
+        } catch {
+          return HttpServerResponse.empty({ status: HTTP_BAD_REQUEST, headers: CLOSE });
+        }
+        const answer = yield* rpcOnce(caller, body);
+        return HttpServerResponse.jsonUnsafe(answer.body, { status: answer.status, headers: { "cache-control": "no-store" } });
+      }),
+    ),
+  );
+
 /** `POST /unpair`: the device ends (`config.unpair`), its other sockets close after the answer. */
 const unpairRoute = (unpair: (caller: RemoteCaller) => Effect.Effect<void>, tracker: ConnectionTracker, code: number) =>
   HttpRouter.use((router) =>
@@ -567,7 +599,9 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<LanControl, n
     const unpair = config.unpair;
     const withUnpair = unpair === undefined ? withCaps : Layer.merge(withCaps, unpairRoute(unpair, tracker, REMOTE_CLOSE.unpaired));
     const noiseKey = config.noiseKey;
-    const routes = noiseKey === undefined ? withUnpair : Layer.merge(withUnpair, noiseKeyRoute(noiseKey, tracker));
+    const withNoiseKey = noiseKey === undefined ? withUnpair : Layer.merge(withUnpair, noiseKeyRoute(noiseKey, tracker));
+    const rpcOnce = config.rpcOnce;
+    const routes = rpcOnce === undefined ? withNoiseKey : Layer.merge(withNoiseKey, rpcOnceRoute(rpcOnce, tracker));
     const app = routes.pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed, config.plaintextAllowed)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(

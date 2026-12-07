@@ -4,6 +4,8 @@ import SwiftUI
 
 @main
 struct AftermathApp: App {
+    /// iPhone M4: the APNs token and the notification categories (set up before any scene).
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -46,6 +48,19 @@ struct RootView: View {
         }
         .sheet(item: $model.pairing) { flow in
             PairView(flow: flow)
+        }
+        // A tapped notification (or a failed Approve / Deny) opens its thread.
+        .sheet(item: $model.openThread) { open in
+            if let host = model.hosts.first(where: { $0.id == open.hostId }) {
+                NavigationStack {
+                    ThreadScreen(host: host, threadId: open.threadId)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button("Done") { model.openThread = nil }
+                            }
+                        }
+                }
+            }
         }
     }
 }

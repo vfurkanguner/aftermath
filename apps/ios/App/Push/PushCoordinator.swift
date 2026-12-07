@@ -1,0 +1,123 @@
+import AftermathKit
+import Foundation
+import UIKit
+import UserNotifications
+
+/// Notifications on the phone (iPhone spec §6.4): the categories, the APNs token, and what a tap
+/// or an action does. Approve needs the phone unlocked (`.authenticationRequired`); Deny works from
+/// the lock screen. Both run in the background: one signed `POST /rpc-once` to the host, and a local
+/// notification "Couldn't reach <host>. Open to answer." when that fails. The handler reads the
+/// hosts and the device key from the Keychain itself, so it works on a background launch before
+/// any screen exists.
+@MainActor
+final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = PushCoordinator()
+
+    /// The APNs token once iOS hands it over; `onToken` hears it (and every later one).
+    private(set) var token: Data?
+    var onToken: ((Data) -> Void)?
+    /// A tapped notification's thread, for the app to open (`hostId`, `threadId`).
+    var onOpenThread: ((String, String) -> Void)?
+    private(set) var pendingOpen: (hostId: String, threadId: String)?
+
+    /// A debug build talks to APNs' sandbox (its `aps-environment` is `development`).
+    static var sandbox: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    func install() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let approve = UNNotificationAction(identifier: PushWire.actionApprove, title: "Approve", options: [.authenticationRequired])
+        let deny = UNNotificationAction(identifier: PushWire.actionDeny, title: "Deny", options: [])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: PushWire.categoryApproval, actions: [approve, deny], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: PushWire.categoryTurn, actions: [], intentIdentifiers: [], options: []),
+        ])
+    }
+
+    /// Asks once (iOS remembers the answer), then registers with APNs.
+    func requestPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            guard granted else { return }
+            Task { @MainActor in UIApplication.shared.registerForRemoteNotifications() }
+        }
+    }
+
+    func received(token: Data) {
+        self.token = token
+        onToken?(token)
+    }
+
+    func takePendingOpen() -> (hostId: String, threadId: String)? {
+        defer { pendingOpen = nil }
+        return pendingOpen
+    }
+
+    // MARK: UNUserNotificationCenterDelegate
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        let hostId = info[PushWire.infoHostId] as? String
+        let threadId = info[PushWire.infoThreadId] as? String
+        let requestId = info[PushWire.infoRequestId] as? String
+        if let decision = RpcOnce.Decision(action: response.actionIdentifier) {
+            guard let hostId, let threadId, let requestId else { return }
+            await Self.answer(hostId: hostId, threadId: threadId, requestId: requestId, decision: decision)
+            return
+        }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier, let hostId, let threadId else { return }
+        await MainActor.run {
+            if let open = onOpenThread { open(hostId, threadId) } else { pendingOpen = (hostId, threadId) }
+        }
+    }
+
+    /// The action's one request; a failure posts a local notification that opens the thread.
+    nonisolated static func answer(hostId: String, threadId: String, requestId: String, decision: RpcOnce.Decision) async {
+        let store = HostStore(store: SharedKeychain.store())
+        guard let host = store.hosts().first(where: { $0.hostId == hostId }) else { return }
+        let outcome: RpcOnce.Outcome
+        if let key = try? DeviceKeyStore.loadOrCreate(store: KeychainStore(), soft: AppModel.useSoftKeys) {
+            outcome = await RpcOnce.send(host: host, key: key, threadId: threadId, requestId: requestId, decision: decision, post: RpcOnce.urlSessionPost())
+        } else {
+            outcome = .unreachable
+        }
+        guard outcome == .unreachable else { return }
+        let content = UNMutableNotificationContent()
+        content.title = host.hostName
+        content.body = "Couldn't reach \(host.hostName). Open to answer."
+        content.threadIdentifier = "\(hostId):\(threadId)"
+        content.categoryIdentifier = PushWire.categoryTurn
+        content.userInfo = [PushWire.infoHostId: hostId, PushWire.infoThreadId: threadId]
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "rpc-once-\(requestId)", content: content, trigger: nil))
+    }
+}
+
+/// A thread a notification asks to open.
+struct OpenThread: Identifiable, Equatable {
+    let hostId: String
+    let threadId: String
+    var id: String { "\(hostId):\(threadId)" }
+}
+
+/// The UIKit side the token arrives on.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        MainActor.assumeIsolated { PushCoordinator.shared.install() }
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        MainActor.assumeIsolated { PushCoordinator.shared.received(token: deviceToken) }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
+}

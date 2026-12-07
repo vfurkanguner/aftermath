@@ -1,0 +1,139 @@
+import { PUSH_PREFS_DEFAULT } from "@aftermath/contracts";
+import { Effect } from "effect";
+import { expect, test } from "vite-plus/test";
+import type { PushTarget } from "../db/push.js";
+import type { PushMessage } from "./apns.js";
+import { approvalWhat, type FlaggedCard, makePushNotifier, type PushNotifierDeps } from "./push-notifier.js";
+
+const target = (deviceId: string, accountId: string, isOwner: boolean, prefs = PUSH_PREFS_DEFAULT): PushTarget => ({
+  deviceId,
+  accountId,
+  isOwner,
+  token: "a".repeat(64),
+  env: "sandbox",
+  keySealed: "k",
+  prefs,
+});
+
+const OWNER_PHONE = target("phone-owner", "owner", true);
+const ADA_PHONE = target("phone-ada", "ada", false);
+
+/** p1 is granted to Ada, p2 is not; t1 (card c1) is in p1, t2 in p2. */
+const setup = (over: Partial<PushNotifierDeps> & { targets?: readonly PushTarget[]; watching?: Set<string>; flagged?: FlaggedCard[] } = {}) => {
+  const sent: Array<{ deviceId: string; message: PushMessage }> = [];
+  const flagged = over.flagged ?? [];
+  const deps: PushNotifierDeps = {
+    host: over.host ?? Effect.succeed({ hostId: "host", hostName: "Mac Studio" }),
+    targets: Effect.sync(() => over.targets ?? [OWNER_PHONE, ADA_PHONE]),
+    deliver: (t, message) => Effect.sync(() => void sent.push({ deviceId: t.deviceId, message })),
+    granted: (_a, isOwner, projectId) => Effect.succeed(isOwner || projectId === "p1"),
+    isWatching: (deviceId, threadId) => over.watching?.has(`${deviceId}/${threadId}`) ?? false,
+    threadInfo: (threadId) =>
+      Effect.succeed(
+        threadId === "t1"
+          ? { projectId: "p1", projectName: "aftermath", title: "Fix login", cardId: "c1" }
+          : threadId === "t2"
+            ? { projectId: "p2", projectName: "secret", title: "Hidden", cardId: undefined }
+            : undefined,
+      ),
+    flaggedCards: () => Effect.sync(() => [...flagged]),
+    lastReply: () => Effect.succeed("3 files changed.\nAll tests pass."),
+    now: () => 42,
+  };
+  return { notifier: makePushNotifier(deps), sent, flagged };
+};
+
+const run = <A>(e: Effect.Effect<A>) => Effect.runPromise(e);
+const ask = (threadId: string, requestId = "r1") => ({ type: "approval-requested" as const, threadId, requestId, toolName: "Bash", input: { command: "npm test" }, at: 1 });
+
+test("an approval goes to every phone that may see the project, with the request id", async () => {
+  const { notifier, sent } = setup();
+  await run(notifier.onActivity(ask("t1")));
+  expect(sent.map((s) => s.deviceId)).toEqual(["phone-owner", "phone-ada"]);
+  expect(sent[0]!.message).toMatchObject({ kind: "approval", requestId: "r1", title: "aftermath · Fix login", body: "Needs approval: Bash `npm test`", hostName: "Mac Studio", cardId: "c1" });
+  sent.length = 0;
+  // An ungranted project: only the owner's phone hears of it.
+  await run(notifier.onActivity(ask("t2", "r2")));
+  expect(sent.map((s) => s.deviceId)).toEqual(["phone-owner"]);
+});
+
+test("the approvals switch off: no approval push", async () => {
+  const { notifier, sent } = setup({ targets: [target("p", "owner", true, { ...PUSH_PREFS_DEFAULT, approvals: false })] });
+  await run(notifier.onActivity(ask("t1")));
+  expect(sent).toEqual([]);
+});
+
+test("a resolved approval goes only to the phones that got it, as Answered", async () => {
+  const { notifier, sent } = setup();
+  await run(notifier.onActivity(ask("t2", "r9")));
+  sent.length = 0;
+  await run(notifier.onActivity({ type: "approval-resolved", threadId: "t2", requestId: "r9" }));
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ deviceId: "phone-owner", message: { kind: "approval-resolved", requestId: "r9", body: "Answered" } });
+  sent.length = 0;
+  // Only once; an unknown request nothing.
+  await run(notifier.onActivity({ type: "approval-resolved", threadId: "t2", requestId: "r9" }));
+  expect(sent).toEqual([]);
+});
+
+test("a finished turn is not pushed to a phone watching the thread", async () => {
+  const { notifier, sent } = setup({ watching: new Set(["phone-owner/t1"]) });
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u1", outcome: "completed", at: 1 }));
+  expect(sent.map((s) => s.deviceId)).toEqual(["phone-ada"]);
+  expect(sent[0]!.message).toMatchObject({ kind: "turn-finished", body: "Turn finished: 3 files changed. All tests pass." });
+  sent.length = 0;
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u2", outcome: "failed", at: 1 }));
+  expect(sent.map((s) => [s.deviceId, s.message.kind, s.message.body])).toEqual([["phone-ada", "turn-failed", "Turn failed"]]);
+  sent.length = 0;
+  // An interrupted turn (the owner's Stop) says nothing.
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u3", outcome: "interrupted", interruptReason: "user", at: 1 }));
+  expect(sent).toEqual([]);
+});
+
+test("a card's attention flag pushes once per set; cleared and set again pushes again; boot flags never", async () => {
+  const stuck: FlaggedCard = { cardId: "c1", projectId: "p1", projectName: "aftermath", title: "Fix login", threadId: "t1", attention: "failed" };
+  const boot: FlaggedCard = { cardId: "c0", projectId: "p1", projectName: "aftermath", title: "Old", threadId: null, attention: "interrupted" };
+  const { notifier, sent, flagged } = setup({ flagged: [boot] });
+  await run(notifier.seed);
+  await run(notifier.onBoardChange("p1"));
+  expect(sent).toEqual([]);
+  flagged.push(stuck);
+  await run(notifier.onBoardChange("p1"));
+  expect(sent.map((s) => [s.deviceId, s.message.kind, s.message.body])).toEqual([
+    ["phone-owner", "card-stuck", "Card stuck: Fix login · needs you"],
+    ["phone-ada", "card-stuck", "Card stuck: Fix login · needs you"],
+  ]);
+  sent.length = 0;
+  // Still flagged (another reason): no second push.
+  flagged[1] = { ...stuck, attention: "tests-failed" };
+  await run(notifier.onBoardChange("p1"));
+  expect(sent).toEqual([]);
+  // Cleared, then set again.
+  flagged.splice(1, 1);
+  await run(notifier.onBoardChange("p1"));
+  flagged.push(stuck);
+  await run(notifier.onBoardChange("*"));
+  expect(sent).toHaveLength(2);
+});
+
+test("the watchdog stopping a card's turn is a stuck card", async () => {
+  const { notifier, sent } = setup({ targets: [OWNER_PHONE] });
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u1", outcome: "interrupted", interruptReason: "watchdog-idle", at: 1 }));
+  expect(sent.map((s) => s.message.kind)).toEqual(["card-stuck"]);
+  // A thread with no card: nothing.
+  sent.length = 0;
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t2", turnId: "u1", outcome: "interrupted", interruptReason: "watchdog-total", at: 1 }));
+  expect(sent).toEqual([]);
+});
+
+test("no host identity yet: nothing is sent", async () => {
+  const { notifier, sent } = setup({ host: Effect.succeed(undefined) });
+  await run(notifier.onActivity(ask("t1")));
+  expect(sent).toEqual([]);
+});
+
+test("the approval line names the tool and its command", () => {
+  expect(approvalWhat("Bash", { command: "npm test\nmore" })).toBe("Bash `npm test`");
+  expect(approvalWhat("Write", { file_path: "/a/b.ts" })).toBe("Write `/a/b.ts`");
+  expect(approvalWhat("Mystery", 3)).toBe("Mystery");
+});

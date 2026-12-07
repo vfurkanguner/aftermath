@@ -30,6 +30,19 @@ import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { LanTcpDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
+import { readFileSync } from "node:fs";
+import * as Cards from "./db/cards.js";
+import * as Events from "./db/events.js";
+import * as Projects from "./db/projects.js";
+import * as Threads from "./db/threads.js";
+import { readHost } from "./db/remote.js";
+import { pushHandlersLayer } from "./handlers/push.js";
+import { captureTransport, http2Transport } from "./push/apns.js";
+import { runPushNotifier } from "./push/push-notifier.js";
+import { PushService, pushServiceLayer } from "./push/push-service.js";
+import { handleRpcOnce } from "./push/rpc-once.js";
+import { ThreadWatchers, threadWatchersLayer } from "./push/watchers.js";
+import { RemoteService } from "./remote/remote-service.js";
 import { localCallerMiddleware } from "./remote/caller.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
@@ -152,6 +165,10 @@ export interface StartServerOptions {
   readonly testFailPasskeyInsertFile?: string | undefined;
   /** E2E only: the LAN listener binds this (loopback) instead of `LAN_BIND_HOST`. */
   readonly testRemoteBind?: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_APNS=capture:<dir>`): APNs requests are written there, never sent. */
+  readonly testApnsCaptureDir?: string | undefined;
+  /** `AFTERMATH_IOS_BUNDLE_ID`: the APNs topic (forks). */
+  readonly iosBundleId?: string | undefined;
   /** E2E only: the advert's service type instead of `BONJOUR_SERVICE_TYPE`. */
   readonly testBonjourType?: string | undefined;
   /** E2E only: the raw LAN bytes are appended to this file. */
@@ -605,6 +622,33 @@ export const startServer = (
     ).pipe(Effect.onError(() => close));
     const rpcProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
 
+    // iPhone push (spec §6): the APNs client (or the E2E capture), the phones' registrations, and
+    // which device watches which thread (a watched thread's finished turn is not pushed to it).
+    const push = yield* Layer.buildWithScope(
+      Layer.mergeAll(
+        pushServiceLayer({
+          sealer: opts.secrets?.sealer,
+          transport:
+            opts.testApnsCaptureDir === undefined
+              ? http2Transport()
+              : captureTransport(opts.testApnsCaptureDir, () => {
+                  try {
+                    return readFileSync(join(opts.testApnsCaptureDir!, "gone"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l !== "");
+                  } catch {
+                    return [];
+                  }
+                }),
+          bundleId: opts.iosBundleId,
+        }),
+        threadWatchersLayer,
+      ).pipe(Layer.provide(Layer.succeedContext(db))),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    const registry = Context.get(access, RemoteAccessRegistry);
+    const withDb = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideContext(effect, db);
+    const projectOfThread = (threadId: string) =>
+      withDb(Threads.get(threadId)).pipe(Effect.map((t) => (Option.isSome(t) ? t.value.projectId : undefined)));
+
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -633,9 +677,65 @@ export const startServer = (
         tailscale: makeTailscale({ e2e: opts.testRemoteBind !== undefined, testIface: opts.testTailnetIface, testCli: opts.testTailscaleCli }),
         fixedReach: opts.remoteFixedReach,
         tailnetPollMs: opts.testTailnetIface === undefined ? undefined : TEST_TAILNET_POLL_MS,
+        // iPhone M4: a notification's Approve / Deny (`RespondToApproval` approve|deny only).
+        rpcOnce: (caller, body) =>
+          handleRpcOnce(
+            {
+              projectOfThread,
+              granted: registry.isGranted,
+              respond: (threadId, requestId, decision, actor, isOwner) => chatService.respondToApproval(threadId, requestId, decision, actor, isOwner),
+            },
+            caller,
+            body,
+          ),
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
+    // The phone notifier: approvals, finished turns, stuck cards, to every phone that may see them.
+    {
+      const pushService = Context.get(push, PushService);
+      const watchers = Context.get(push, ThreadWatchers);
+      const remoteService = Context.get(remote, RemoteService);
+      const board = Context.get(kanban, KanbanEngine);
+      yield* runPushNotifier(
+        {
+          host: withDb(readHost).pipe(
+            Effect.flatMap((row) => (row === undefined ? Effect.succeed(undefined) : Effect.map(remoteService.hostName, (hostName) => ({ hostId: row.hostId, hostName })))),
+          ),
+          targets: pushService.targets,
+          deliver: pushService.deliver,
+          granted: registry.isGranted,
+          isWatching: watchers.isWatching,
+          threadInfo: (threadId) =>
+            withDb(
+              Effect.gen(function* () {
+                const thread = yield* Threads.get(threadId);
+                if (Option.isNone(thread)) return undefined;
+                const card = Option.getOrUndefined(yield* Cards.byThread(threadId));
+                const project = Option.getOrUndefined(yield* Projects.get(thread.value.projectId));
+                return { projectId: thread.value.projectId, projectName: project?.name, title: card?.title ?? thread.value.title, cardId: card?.id };
+              }),
+            ),
+          flaggedCards: () =>
+            withDb(
+              Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                return yield* sql<{ cardId: string; projectId: string; projectName: string | null; title: string; threadId: string | null; attention: string }>`
+                  SELECT c.id AS cardId, c.project_id AS projectId, p.name AS projectName, c.title, c.thread_id AS threadId, c.attention
+                  FROM cards c LEFT JOIN projects p ON p.id = c.project_id WHERE c.attention IS NOT NULL`;
+              }).pipe(
+                Effect.map((rows) => rows.map((r) => ({ ...r, projectName: r.projectName ?? undefined }))),
+                Effect.orDie,
+              ),
+            ),
+          lastReply: (threadId, turnId) => withDb(Events.lastReplyOfTurn(threadId, turnId)),
+        },
+        {
+          activity: chatService.activity,
+          boardChanges: Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
+        },
+      ).pipe(Scope.provide(scope), Effect.onError(() => close));
+    }
     // Pairing, the client's side (this Mac pairs with a host): discovery and the `/pair` dialer.
     const pairingClient = yield* Layer.buildWithScope(
       pairingClientLayer({
@@ -706,7 +806,9 @@ export const startServer = (
         dataDir: opts.dataDir,
         startedAt: new Date().toISOString(),
       }).pipe(Layer.provide(Layer.succeedContext(terminals))),
+      pushHandlersLayer.pipe(Layer.provide(Layer.succeedContext(push))),
       chatHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(push)),
         Layer.provide(Layer.succeedContext(worktreeChats)),
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),

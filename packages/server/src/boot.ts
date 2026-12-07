@@ -129,6 +129,8 @@ export const boot = (
       testAuthAttemptTtlMs: config.testAuthAttemptTtlMs,
       testFailPasskeyInsertFile: config.testFailPasskeyInsertFile,
       testRemoteBind: config.testRemoteBind,
+      testApnsCaptureDir: config.testApnsCaptureDir,
+      iosBundleId: config.iosBundleId,
       testBonjourType: config.testBonjourType,
       testLanTap: config.testLanTap,
       testDropAccessTag: config.testDropAccessTag,

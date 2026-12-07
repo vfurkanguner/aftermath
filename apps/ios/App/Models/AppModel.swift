@@ -20,20 +20,33 @@ final class AppModel {
     var showHostList = false
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
 
+    /// A notification tapped (or an action that failed): the thread to open.
+    var openThread: OpenThread?
+
     init() {
+        // The device key stays in the app's own items; the hosts and their push keys go to the group
+        // the Notification Service Extension shares (spec §6.2), carried over from older builds.
         secrets = KeychainStore()
-        store = HostStore(store: secrets)
+        store = HostStore(store: SharedKeychain.store())
+        store.adopt(from: secrets)
         do {
             deviceKey = try DeviceKeyStore.loadOrCreate(store: secrets, soft: Self.useSoftKeys)
         } catch {
             keyFailure = error.localizedDescription
         }
         hosts = store.hosts().sorted { $0.pairedAt < $1.pairedAt }.map(makeHost)
+        let push = PushCoordinator.shared
+        push.onToken = { [weak self] token in
+            for host in self?.hosts ?? [] { host.registerPush(token: token) }
+        }
+        push.onOpenThread = { [weak self] hostId, threadId in self?.openThread = OpenThread(hostId: hostId, threadId: threadId) }
+        if let pending = push.takePendingOpen() { openThread = OpenThread(hostId: pending.hostId, threadId: pending.threadId) }
+        if !hosts.isEmpty { push.requestPermission() }
     }
 
     /// Debug builds only (spec §4): `-AftermathSoftKeys YES` uses a software key kept in the
     /// Keychain, as the simulator has no Secure Enclave. Compiled out of Release.
-    static var useSoftKeys: Bool {
+    nonisolated static var useSoftKeys: Bool {
         #if DEBUG
         return UserDefaults.standard.bool(forKey: "AftermathSoftKeys") || !SecureEnclaveDeviceKey.isAvailable
         #else
@@ -50,6 +63,7 @@ final class AppModel {
             try? store.update(updated.hostId) { $0 = updated }
         }
         if deviceKey != nil { host.start() }
+        if let token = PushCoordinator.shared.token { host.registerPush(token: token) }
         return host
     }
 
@@ -87,6 +101,8 @@ final class AppModel {
         }
         hosts.append(makeHost(host))
         showHostList = false
+        // Spec §5.3 step 4: after pairing, ask for notifications and register for push.
+        PushCoordinator.shared.requestPermission()
     }
 
     // MARK: connections

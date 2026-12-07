@@ -218,6 +218,10 @@ export interface ServerConfig {
   readonly testFailPasskeyInsertFile: string | undefined;
   /** E2E only (`AFTERMATH_TEST_REMOTE_BIND`, exactly `127.0.0.1`): the LAN listener binds loopback. */
   readonly testRemoteBind: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_APNS=capture:<absolute dir>`): APNs requests are written there, never sent. */
+  readonly testApnsCaptureDir?: string | undefined;
+  /** `AFTERMATH_IOS_BUNDLE_ID` (forks): the APNs topic; the default bundle id when absent or malformed. */
+  readonly iosBundleId?: string | undefined;
   /**
    * E2E only (`AFTERMATH_TEST_BONJOUR_TYPE`, `_aftermath-e2e-<id>._tcp`): the advert's service type, one
    * per test, so a test host and a real one never see each other (the owner accepted it showing on
@@ -304,6 +308,7 @@ export const readConfig = (
       dataDir: launch.dataDir || DEFAULT_DATA_DIR,
       profile,
       version,
+      iosBundleId: bundleIdOf(env.AFTERMATH_IOS_BUNDLE_ID),
       selfUpdate: selfUpdateLaunchOf(env),
       failBoot: false,
       scriptedAgentDir: undefined,
@@ -386,6 +391,8 @@ export const readConfig = (
     testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
     testFailPasskeyInsertFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE),
     testRemoteBind: env.AFTERMATH_TEST_REMOTE_BIND === LOOPBACK_HOST ? LOOPBACK_HOST : undefined,
+    testApnsCaptureDir: testAbsolutePath(env.AFTERMATH_TEST_APNS?.startsWith("capture:") === true ? env.AFTERMATH_TEST_APNS.slice("capture:".length) : undefined),
+    iosBundleId: bundleIdOf(env.AFTERMATH_IOS_BUNDLE_ID),
     testBonjourType: TEST_BONJOUR_TYPE.test(env.AFTERMATH_TEST_BONJOUR_TYPE ?? "") ? env.AFTERMATH_TEST_BONJOUR_TYPE : undefined,
     testLanTap: testAbsolutePath(env.AFTERMATH_TEST_LAN_TAP),
     testDnsSd: testAbsolutePath(env.AFTERMATH_TEST_DNS_SD),
@@ -499,6 +506,10 @@ const testLoopbackUrl = (raw: string | undefined): string | undefined => {
 };
 
 /** An absolute, normalised path; else `undefined`. */
+/** A reverse-DNS bundle id (`ai.example.app`); anything else is ignored. */
+const bundleIdOf = (raw: string | undefined): string | undefined =>
+  raw !== undefined && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(raw) && raw.length <= 155 ? raw : undefined;
+
 const testAbsolutePath = (raw: string | undefined): string | undefined =>
   raw !== undefined && isAbsolute(raw) && normalize(raw) === raw ? raw : undefined;
 

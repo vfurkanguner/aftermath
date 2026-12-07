@@ -131,6 +131,8 @@ export interface RemoteServiceConfig {
   readonly fixedReach?: RemoteReach | undefined;
   /** The tailnet poll's period; `TAILNET_POLL_MS` when absent (E2E with the fake interface: shorter). */
   readonly tailnetPollMs?: number | undefined;
+  /** iPhone M4: `POST /rpc-once` on the LAN app (a notification's Approve / Deny). */
+  readonly rpcOnce?: ((caller: RemoteCaller, body: unknown) => Effect.Effect<{ readonly status: number; readonly body: unknown }>) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -601,6 +603,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             pairingOpen: pairing.isOpen,
             presence,
             unpair: unpairDevice,
+            rpcOnce: config.rpcOnce,
             now: config.now,
             noiseKey: (caller, body) =>
               withSql(

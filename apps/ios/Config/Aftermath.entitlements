@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- iPhone spec §6: push (development for Debug; an App Store export rewrites it to production). -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- The app's own group first (where its device key already lives), then the one shared with the
+	     Notification Service Extension. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)co.getaftermath.ios</string>
+		<string>$(AppIdentifierPrefix)co.getaftermath.ios.shared</string>
+	</array>
+</dict>
+</plist>
