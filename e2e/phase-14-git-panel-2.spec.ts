@@ -1,0 +1,197 @@
+// Git panel part 2 (spec 2026-12-07-git-panel-part-2-design.md), on the real built app with the
+// scripted agent: hunk staging, the ✨ draft, the History graph, a merge conflict resolved in the
+// panel, and the PR card from a stand-in `gh` (`AFTERMATH_TEST_GH_BIN`). The project is a clone of
+// a local bare remote (allowed only by the e2e switch `AFTERMATH_TEST_GIT_FILE_REMOTE`).
+//
+// How this can fail (written before the code):
+// - a hunk's Stage stages the whole file, the other hunk, or nothing;
+// - ✨ commits, leaves the box empty, or runs without being clicked;
+// - History lists commits out of topo order, draws a merge on one lane, or a commit's diff is empty;
+// - Take theirs leaves the file unmerged, keeps markers, or writes ours;
+// - the PR card blocks the panel when `gh` answers, or shows no checks.
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import { git } from "./helpers/board";
+import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
+import { p14 } from "./helpers/phase14";
+
+const { screenshot, record, writeReport } = p14;
+const tr = newP13Tracker();
+const UI_MS = 20_000;
+const ENV = {
+  AFTERMATH_TEST_GIT_FILE_REMOTE: "on",
+  AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS: String(60 * 60_000),
+};
+
+const LINES = Array.from({ length: 20 }, (_, i) => `export const v${i + 1} = ${i + 1};`);
+
+/** A clone of a bare `main` whose `src/app.ts` has 20 lines. */
+function makeClonedRepo(): string {
+  const parent = mkdtempSync(join(tmpdir(), "aftermath-scm2-"));
+  const bare = join(parent, "remote.git");
+  const seed = join(parent, "seed");
+  git(parent, "init", "-q", "--bare", "-b", "main", bare);
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  mkdirSync(join(seed, "src"));
+  writeFileSync(join(seed, "src/app.ts"), `${LINES.join("\n")}\n`);
+  git(seed, "add", ".");
+  git(seed, "commit", "-q", "-m", "init");
+  git(seed, "remote", "add", "origin", bare);
+  git(seed, "push", "-q", "-u", "origin", "main");
+  const repo = mkdtempSync(join(parent, "proj-"));
+  git(parent, "clone", "-q", bare, repo);
+  git(repo, "config", "user.name", "Owner");
+  git(repo, "config", "user.email", "owner@example.invalid");
+  git(repo, "config", "commit.gpgsign", "false");
+  return repo;
+}
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+async function openPanel(page: Page) {
+  await page.getByTestId("board-git-scm").click({ timeout: UI_MS });
+  const panel = page.getByTestId("scm-panel");
+  await expect(panel).toHaveAttribute("data-state", "ok", { timeout: UI_MS });
+  return panel;
+}
+
+const row = (page: Page, group: string, path: string) =>
+  page.locator(`[data-testid="scm-row"][data-group="${group}"][data-path="${path}"]`);
+const idle = (page: Page) => expect(page.getByTestId("scm-panel")).not.toHaveAttribute("data-busy", /.+/, { timeout: UI_MS });
+
+test("git-panel-2-hunk-stage-and-draft", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, ENV, makeClonedRepo);
+  const head = git(e.repo, "rev-parse", "HEAD");
+  // Two hunks: line 2 and line 19.
+  const edited = LINES.map((l, i) => (i === 1 ? "export const v2 = 200;" : i === 18 ? "export const v19 = 1900;" : l));
+  writeFileSync(join(e.repo, "src/app.ts"), `${edited.join("\n")}\n`);
+  const page = e.page;
+  await openPanel(page);
+  await row(page, "changes", "src/app.ts").locator("button").first().click();
+  await expect(page.getByTestId("scm-hunk")).toHaveCount(2, { timeout: UI_MS });
+
+  // Stage only the first hunk.
+  await page.getByTestId("scm-hunk").first().getByTestId("scm-hunk-stage").click();
+  await idle(page);
+  await expect.poll(() => git(e.repo, "diff", "--cached", "--no-color"), { timeout: UI_MS }).toContain("v2 = 200");
+  expect(git(e.repo, "diff", "--cached", "--no-color")).not.toContain("1900");
+  expect(git(e.repo, "diff", "--no-color")).toContain("v19 = 1900");
+  await expect(row(page, "staged", "src/app.ts")).toBeVisible({ timeout: UI_MS });
+  await expect(row(page, "changes", "src/app.ts")).toBeVisible();
+
+  // ✨ fills the box from the staged diff; nothing is committed.
+  await expect(page.getByTestId("scm-message")).toHaveValue("");
+  await page.getByTestId("scm-draft").click();
+  await expect(page.getByTestId("scm-message")).toHaveValue(/^Update src\/app\.ts\n\nDrafted by the scripted agent \(haiku\)\.$/, { timeout: UI_MS });
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(head);
+  await page.getByTestId("scm-commit").click();
+  await expect(page.getByTestId("scm-notice")).toContainText("Committed", { timeout: UI_MS });
+  expect(git(e.repo, "log", "-1", "--format=%s")).toBe("Update src/app.ts");
+  // The second hunk is still a change on disk, not in the commit.
+  expect(git(e.repo, "show", "--no-color", "HEAD")).not.toContain("1900");
+});
+
+test("git-panel-2-history-graph", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, ENV, () => {
+    const repo = makeClonedRepo();
+    git(repo, "checkout", "-q", "-b", "side");
+    writeFileSync(join(repo, "side.txt"), "side\n");
+    git(repo, "add", "side.txt");
+    git(repo, "commit", "-q", "-m", "side work");
+    git(repo, "checkout", "-q", "main");
+    writeFileSync(join(repo, "main.txt"), "main\n");
+    git(repo, "add", "main.txt");
+    git(repo, "commit", "-q", "-m", "main work");
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side");
+    return repo;
+  });
+  const page = e.page;
+  await openPanel(page);
+  await page.getByTestId("scm-tab-history").click();
+  const rows = page.getByTestId("scm-log-row");
+  await expect(rows).toHaveCount(4, { timeout: UI_MS });
+  await expect(rows.first()).toContainText("merge side");
+  await expect(rows.first()).toContainText("main");
+  // The side commit sits on its own lane.
+  await expect(page.locator('[data-testid="scm-log-row"][data-lane="1"]')).toHaveCount(1);
+  await rows.nth(1).click();
+  const detail = page.getByTestId("scm-commit-detail");
+  await expect(detail).toBeVisible({ timeout: UI_MS });
+  await expect(detail.getByTestId("scm-commit-file")).toHaveCount(1);
+  await expect(detail.getByTestId("scm-commit-file").first()).toHaveAttribute("data-path", /^(side|main)\.txt$/);
+});
+
+test("git-panel-2-conflict-take-theirs", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, ENV, () => {
+    const repo = makeClonedRepo();
+    git(repo, "checkout", "-q", "-b", "theirs");
+    writeFileSync(join(repo, "src/app.ts"), "export const theirs = true;\n");
+    git(repo, "commit", "-q", "-am", "theirs");
+    git(repo, "checkout", "-q", "main");
+    writeFileSync(join(repo, "src/app.ts"), "export const ours = true;\n");
+    git(repo, "commit", "-q", "-am", "ours");
+    try {
+      git(repo, "merge", "theirs");
+    } catch {
+      // The conflict is the point.
+    }
+    return repo;
+  });
+  const page = e.page;
+  await openPanel(page);
+  await expect(page.getByTestId("scm-conflict-banner")).toContainText("Merge branch 'theirs'", { timeout: UI_MS });
+  await row(page, "conflicts", "src/app.ts").locator("button").first().click();
+  const editor = page.getByTestId("scm-conflict-editor");
+  await expect(editor).toBeVisible({ timeout: UI_MS });
+  await expect(editor.getByTestId("scm-conflict-region")).toHaveCount(1);
+  // Picking Theirs in the region shows the result; Save stays off while markers remain.
+  await expect(editor.getByTestId("scm-conflict-save")).toBeDisabled();
+  await editor.getByTestId("scm-region-theirs").click();
+  await expect(editor.getByTestId("scm-conflict-result")).toHaveValue("export const theirs = true;\n");
+  await editor.getByTestId("scm-conflict-save").click();
+  await idle(page);
+  await expect.poll(() => git(e.repo, "ls-files", "-u"), { timeout: UI_MS }).toBe("");
+  expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const theirs = true;\n");
+  await expect(row(page, "staged", "src/app.ts")).toBeVisible({ timeout: UI_MS });
+  // The resolve is in the Undo stack.
+  await expect(page.getByTestId("scm-undo-item").first()).toContainText("Resolve src/app.ts (edited)");
+});
+
+test("git-panel-2-pr-card", async () => {
+  test.setTimeout(120_000);
+  const bin = join(mkdtempSync(join(tmpdir(), "aftermath-gh-")), "gh");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+case "$2" in
+view) echo '{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","title":"Panel PR","isDraft":false,"reviewDecision":"","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc","baseRefName":"main"}' ;;
+checks) echo '[{"name":"build","state":"SUCCESS","bucket":"pass","link":"https://example.invalid/1","workflow":"CI"},{"name":"test","state":"FAILURE","bucket":"fail","link":"","workflow":"CI"}]'; exit 1 ;;
+esac
+`,
+  );
+  chmodSync(bin, 0o755);
+  const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
+  const page = e.page;
+  await openPanel(page);
+  const card = page.getByTestId("scm-pr");
+  await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
+  await expect(card.getByTestId("scm-pr-link")).toHaveText("#7 Panel PR");
+  await expect(card.getByTestId("scm-pr-checks")).toHaveText("1 failing");
+  await expect(card.getByTestId("scm-pr-check")).toHaveCount(2);
+  // The rest of the panel works alongside it.
+  writeFileSync(join(e.repo, "x.txt"), "x\n");
+  await expect(row(page, "untracked", "x.txt")).toBeVisible({ timeout: UI_MS });
+});
