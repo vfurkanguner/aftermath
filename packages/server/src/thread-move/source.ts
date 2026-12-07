@@ -1,7 +1,7 @@
 import { copyFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type MovePeer, type MoveRefusal, type ThreadBundleV1, ThreadMoveRefused } from "@aftermath/contracts";
-import { Effect, Option } from "effect";
+import { Cause, Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
@@ -84,14 +84,14 @@ const writeMessages = (threadId: string, path: string) =>
 
 export interface Begun {
   readonly manifest: ThreadBundleV1;
-  readonly threadIds: ReadonlyArray<string>;
 }
 
 /**
- * Freezes the thread's tree and builds its bundle. Refused while anything runs (`busy`), while
- * the card runs or is queued to merge (`card-busy`), or for a worktree git cannot carry.
+ * Freezes the thread's tree and records the move (no manifest yet): quick, so a route can answer
+ * at once. Refused while anything runs (`busy`), while the card runs or is queued to merge
+ * (`card-busy`), or while the thread already moves (`moving`).
  */
-export const beginOut = (deps: SourceDeps, p: { readonly threadId: string; readonly moveId: string; readonly peer: MovePeer; readonly mode: Moves.MoveMode }) =>
+export const claimOut = (deps: SourceDeps, p: { readonly threadId: string; readonly moveId: string; readonly peer: MovePeer; readonly mode: Moves.MoveMode }) =>
   Effect.gen(function* () {
     const tree = yield* treeOf(p.threadId);
     if (Option.isNone(tree)) return yield* Effect.fail(refused("failed"));
@@ -106,9 +106,55 @@ export const beginOut = (deps: SourceDeps, p: { readonly threadId: string; reado
     }
     const threadIds = [root.id, ...childIds];
     yield* deps.chat.claimForMove(threadIds).pipe(Effect.mapError(() => refused("busy")));
-    const staging = stagingDir(deps.dataDir, "out", p.moveId);
-    const built = yield* Effect.gen(function* () {
+    yield* Effect.gen(function* () {
       for (const id of threadIds) yield* Moves.setThreadMove(id, "moving", p.peer);
+      yield* Moves.insert({
+        moveId: p.moveId,
+        direction: "out",
+        mode: p.mode,
+        threadId: root.id,
+        sourceThreadId: root.id,
+        threadIds,
+        title: root.title,
+        peer: p.peer,
+        state: "moving",
+        bytesTotal: 0,
+        manifest: null,
+        now: Date.now(),
+      });
+    }).pipe(
+      Effect.onError(() =>
+        Effect.gen(function* () {
+          for (const id of threadIds) {
+            yield* Moves.setThreadMove(id, null, null);
+            yield* deps.chat.setMoveHold(id, null);
+          }
+        }).pipe(Effect.ignore),
+      ),
+    );
+    yield* deps.chat.workspaceChanged;
+    return { title: root.title, threadId: root.id };
+  }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));
+
+/**
+ * Builds a claimed move's bundle (staging, git capture, hashes) and stores its manifest. Slow for a
+ * large worktree: a route runs it on a fiber of its own. A failure aborts the move (the threads
+ * unfreeze) with the refusal as its error, which the puller reads when it asks again.
+ */
+export const buildOut = (deps: SourceDeps, moveId: string) =>
+  Effect.gen(function* () {
+    const claimed = yield* Moves.get(moveId, "out");
+    if (claimed === null || claimed.state !== "moving" || claimed.threadId === null) return yield* Effect.fail(refused("failed"));
+    if (claimed.manifest !== null) return JSON.parse(claimed.manifest) as ThreadBundleV1;
+    const p = { moveId };
+    const threadIds = threadIdsOf(claimed);
+    const root = Option.getOrUndefined(yield* Threads.get(claimed.threadId));
+    if (root === undefined) return yield* Effect.fail(refused("failed"));
+    const project = yield* Projects.get(root.projectId);
+    if (Option.isNone(project)) return yield* Effect.fail(refused("failed"));
+    const card = yield* Cards.byThread(root.id);
+    const staging = stagingDir(deps.dataDir, "out", moveId);
+    const built = yield* Effect.gen(function* () {
       yield* Effect.promise(() => ensureStaging(staging));
       const parts: { name: string; path: string }[] = [];
       // Threads and their messages.
@@ -245,39 +291,38 @@ export const beginOut = (deps: SourceDeps, p: { readonly threadId: string; reado
       };
       yield* Effect.promise(() => writeFile(join(staging, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 }));
       const total = partList.reduce((n, x) => n + x.size, 0);
-      yield* Moves.insert({
-        moveId: p.moveId,
-        direction: "out",
-        mode: p.mode,
-        threadId: root.id,
-        sourceThreadId: root.id,
-        title: root.title,
-        peer: p.peer,
-        state: "moving",
-        bytesTotal: total,
-        manifest: JSON.stringify(manifest),
-        now: Date.now(),
-      });
+      // Cancelled while building (an abort or the stale sweep won the race): nothing is stored.
+      const still = yield* Moves.get(moveId, "out");
+      if (still?.state !== "moving") {
+        yield* Effect.promise(() => removeStaging(staging));
+        return yield* Effect.fail(refused("refused"));
+      }
+      yield* Moves.update(moveId, "out", { manifest: JSON.stringify(manifest), bytesTotal: total }, Date.now());
       return manifest;
     }).pipe(
-      Effect.provideService(SqlClient.SqlClient, deps.sql),
-      Effect.onError(() =>
+      Effect.onError((cause) =>
         Effect.gen(function* () {
-          for (const id of threadIds) {
-            yield* Moves.setThreadMove(id, null, null);
-            yield* deps.chat.setMoveHold(id, null);
-          }
-          yield* Effect.promise(() => removeStaging(staging));
-        }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql), Effect.ignore),
+          const failure = Cause.findErrorOption(cause);
+          const reason = Option.isSome(failure) && failure.value instanceof ThreadMoveRefused ? failure.value.reason : "failed";
+          yield* abortOut(deps, moveId, reason);
+        }).pipe(Effect.ignore),
       ),
     );
-    yield* deps.chat.workspaceChanged;
-    return { manifest: built, threadIds } satisfies Begun;
+    return built;
   }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));
+
+/** Claim and build in one go (the push: it runs on this machine's own runner). */
+export const beginOut = (deps: SourceDeps, p: { readonly threadId: string; readonly moveId: string; readonly peer: MovePeer; readonly mode: Moves.MoveMode }) =>
+  Effect.gen(function* () {
+    yield* claimOut(deps, p);
+    const manifest = yield* buildOut(deps, p.moveId);
+    return { manifest } satisfies Begun;
+  });
 
 /** The tree's thread ids as the manifest recorded them. */
 const threadIdsOf = (row: Moves.MoveRow): string[] => {
   try {
+    if (row.threadIds !== null) return (JSON.parse(row.threadIds) as unknown[]).filter((x): x is string => typeof x === "string");
     const manifest = JSON.parse(row.manifest ?? "{}") as { threads?: { id: string }[] };
     return (manifest.threads ?? []).map((t) => t.id);
   } catch {
@@ -324,7 +369,7 @@ export const commitOut = (deps: SourceDeps, moveId: string, peer: MovePeer, targ
           projectId = card.value.projectId;
           yield* Cards.remove(card.value.id);
         }
-        yield* Moves.update(moveId, "out", { state: "committed", error: null, title: row.title, ...(targetThreadId === null ? {} : {}) }, Date.now());
+        yield* Moves.update(moveId, "out", { state: "committed", error: null, peerThreadId: targetThreadId }, Date.now());
       }),
     ).pipe(Effect.orDie);
     for (const id of ids) yield* deps.chat.setMoveHold(id, "moved");

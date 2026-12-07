@@ -21,6 +21,10 @@ export interface MoveRow {
   readonly mode: MoveMode;
   readonly threadId: string | null;
   readonly sourceThreadId: string | null;
+  /** Source: the tree's thread ids (JSON), known from the claim, before the manifest exists. */
+  readonly threadIds: string | null;
+  /** Source: the thread the target made (from its commit). */
+  readonly peerThreadId: string | null;
   readonly title: string;
   readonly peerName: string;
   readonly peerHostId: string | null;
@@ -39,6 +43,7 @@ export interface MoveRow {
 }
 
 const COLUMNS = `move_id AS moveId, direction, mode, thread_id AS threadId, source_thread_id AS sourceThreadId,
+  thread_ids AS threadIds, peer_thread_id AS peerThreadId,
   title, peer_name AS peerName, peer_host_id AS peerHostId, state, bytes_done AS bytesDone,
   bytes_total AS bytesTotal, error, manifest, imported, resumed, worktree_removed AS worktreeRemoved,
   created_at AS createdAt, updated_at AS updatedAt`;
@@ -52,6 +57,7 @@ export const insert = (r: {
   readonly mode: MoveMode;
   readonly threadId: string | null;
   readonly sourceThreadId: string | null;
+  readonly threadIds?: ReadonlyArray<string>;
   readonly title: string;
   readonly peer: MovePeer;
   readonly state: string;
@@ -60,9 +66,10 @@ export const insert = (r: {
   readonly now: number;
 }) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
-    sql`INSERT INTO thread_moves (move_id, direction, mode, thread_id, source_thread_id, title, peer_name, peer_host_id,
+    sql`INSERT INTO thread_moves (move_id, direction, mode, thread_id, source_thread_id, thread_ids, title, peer_name, peer_host_id,
           state, bytes_total, manifest, created_at, updated_at)
-        VALUES (${r.moveId}, ${r.direction}, ${r.mode}, ${r.threadId}, ${r.sourceThreadId}, ${r.title}, ${r.peer.name},
+        VALUES (${r.moveId}, ${r.direction}, ${r.mode}, ${r.threadId}, ${r.sourceThreadId},
+          ${r.threadIds === undefined ? null : JSON.stringify(r.threadIds)}, ${r.title}, ${r.peer.name},
           ${r.peer.hostId}, ${r.state}, ${r.bytesTotal}, ${r.manifest}, ${r.now}, ${r.now})
         ON CONFLICT (move_id, direction) DO NOTHING`,
   ).pipe(Effect.asVoid, Effect.orDie);
@@ -113,6 +120,7 @@ export const update = (
     resumed: boolean;
     worktreeRemoved: boolean;
     title: string;
+    peerThreadId: string | null;
   }>,
   now: number,
 ) =>
@@ -133,6 +141,7 @@ export const update = (
     if (patch.resumed !== undefined) set("resumed", patch.resumed ? 1 : 0);
     if (patch.worktreeRemoved !== undefined) set("worktree_removed", patch.worktreeRemoved ? 1 : 0);
     if (patch.title !== undefined) set("title", patch.title);
+    if (patch.peerThreadId !== undefined) set("peer_thread_id", patch.peerThreadId);
     set("updated_at", now);
     return sql.unsafe(`UPDATE thread_moves SET ${sets.join(", ")} WHERE move_id = ? AND direction = ?`, [...params, moveId, direction]);
   }).pipe(Effect.asVoid, Effect.orDie);

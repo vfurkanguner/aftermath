@@ -21,7 +21,7 @@ import * as Moves from "../db/thread-moves.js";
 import { appendAudit } from "../remote/audit.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import type { PeerHttp } from "./client.js";
-import { abortOut, beginOut, commitOut, resumedOut, type SourceDeps } from "./source.js";
+import { abortOut, buildOut, claimOut, commitOut, resumedOut, type SourceDeps } from "./source.js";
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
 import { dropStagingIn, finalizeIn, type Imported, importBundle, rollbackIn, type TargetDeps } from "./target.js";
 
@@ -62,6 +62,8 @@ export interface MoveRouteAnswer {
 
 export interface MoveRoutes {
   readonly outBegin: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
+  /** Pull: the manifest once built (`200`), `202` while it builds, `409 { reason }` once it failed. */
+  readonly outStatus: (moveId: string) => Effect.Effect<MoveRouteAnswer>;
   readonly outPart: (moveId: string, part: string, offset: number) => Effect.Effect<MoveRouteAnswer>;
   readonly outCommit: (caller: RemoteCaller, moveId: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
   readonly outAbort: (caller: RemoteCaller, moveId: string) => Effect.Effect<MoveRouteAnswer>;
@@ -79,7 +81,8 @@ export interface ThreadMoveShape {
   readonly continueHere: (hostId: string, threadId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
   /** Push: sends this machine's idle thread to a paired host; answers once it is frozen here. */
   readonly moveTo: (threadId: string, hostId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
-  readonly cancel: (moveId: string) => Effect.Effect<void, NotFound>;
+  /** `fromHost`: a host's window may cancel only this Mac's moves from that host. */
+  readonly cancel: (moveId: string, fromHost?: string) => Effect.Effect<void, NotFound>;
   readonly watch: Stream.Stream<ReadonlyArray<ThreadMoveView>>;
   readonly routes: MoveRoutes;
 }
@@ -244,8 +247,6 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         }
       });
 
-    const writeImported = (moveId: string, imported: Imported) =>
-      Moves.update(moveId, "in", { state: "imported", imported: JSON.stringify(imported), threadId: imported.rootThreadId }, now()).pipe(withSql);
     const importedOf = (row: Moves.MoveRow | null): Imported | null => {
       try {
         return row?.imported == null ? null : (JSON.parse(row.imported) as Imported);
@@ -262,27 +263,76 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         yield* publish;
       });
 
+    /** Target: the import's own row update, written in the import's transaction (`importBundle`). */
+    const recordImported = (moveId: string) => (imported: Imported) =>
+      Moves.update(moveId, "in", { state: "imported", imported: JSON.stringify(imported), threadId: imported.rootThreadId }, now());
+
+    /**
+     * Pull: polls the source for the manifest (`202` while it builds); stores it once valid. Null
+     * when the move ended (refused, aborted there, or a manifest that fails the checks).
+     */
+    const awaitManifest = (moveId: string, peer: PeerHttp) =>
+      Effect.gen(function* () {
+        let wait = BACKOFF_START_MS;
+        for (;;) {
+          const r = yield* tryPromise(() => peer.json("GET", `/thread-move/out/${moveId}`)).pipe(Effect.option);
+          if (Option.isSome(r) && r.value.status === 202) {
+            yield* sleep(IMPORT_POLL_MS);
+            wait = BACKOFF_START_MS;
+            continue;
+          }
+          if (Option.isSome(r) && r.value.status === 409) {
+            yield* failIn(moveId, reasonOf(r.value.body));
+            return null;
+          }
+          if (Option.isSome(r) && r.value.status === 404) {
+            yield* failIn(moveId, "refused");
+            return null;
+          }
+          if (Option.isSome(r) && r.value.status === 200) {
+            const manifest = Option.getOrNull(decodeManifest(r.value.body));
+            if (manifest === null || manifest.moveId !== moveId || bundleProblem(manifest) !== null) {
+              yield* tryPromise(() => peer.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
+              yield* failIn(moveId, "refused");
+              return null;
+            }
+            yield* Effect.promise(() => writeFile(join(stagingDir(config.dataDir, "in", moveId), "manifest.json"), JSON.stringify(manifest), { mode: 0o600 }));
+            yield* Moves.update(moveId, "in", { manifest: JSON.stringify(manifest), bytesTotal: manifest.parts.reduce((n, x) => n + x.size, 0), title: manifest.threads[0]!.title }, now()).pipe(withSql);
+            yield* publish;
+            return manifest;
+          }
+          yield* sleep(wait);
+          wait = Math.min(wait * 2, BACKOFF_MAX_MS);
+        }
+      });
+
     /** Pull, on this Mac: fetch → import → commit there → usable here. Resumable from its row. */
     const runPull = (moveId: string, hostId: string): Effect.Effect<void> =>
       Effect.scoped(
         Effect.gen(function* () {
+          const first = yield* Moves.get(moveId, "in").pipe(withSql);
+          if (first === null) return;
+          const peer = yield* peerOf(hostId);
+          // The source builds the bundle on its own fiber: ask for the manifest until it is ready.
+          if (first.state === "fetching" && first.manifest === null) {
+            const ready = yield* awaitManifest(moveId, peer);
+            if (ready === null) return;
+          }
           const row = yield* Moves.get(moveId, "in").pipe(withSql);
           const manifest = loadManifest(row);
           if (row === null || manifest === null) return;
-          const peer = yield* peerOf(hostId);
           if (row.state === "fetching") {
             const fetched = yield* fetchParts(moveId, manifest, peer).pipe(Effect.result);
             if (fetched._tag === "Failure") {
               yield* tryPromise(() => peer.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
               return yield* failIn(moveId, fetched.failure.reason);
             }
-            const imported = yield* importBundle(targetDeps, manifest).pipe(Effect.result);
+            const imported = yield* importBundle(targetDeps, manifest, recordImported(moveId)).pipe(Effect.result);
             if (imported._tag === "Failure") {
               yield* tryPromise(() => peer.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
               yield* audit("move-abort", null, { moveId, reason: imported.failure.reason });
               return yield* failIn(moveId, imported.failure.reason);
             }
-            yield* writeImported(moveId, imported.success);
             yield* publish;
           }
           const current = yield* Moves.get(moveId, "in").pipe(withSql);
@@ -297,6 +347,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
               Effect.orElseSucceed(() => ({ done: false as const })),
             ),
           );
+          // The stale sweep may have kept the import meanwhile: then nothing here changes.
+          if ((yield* Moves.get(moveId, "in").pipe(withSql))?.state !== "imported") return;
           if (answer !== 204) {
             yield* rollbackIn(targetDeps, imported);
             yield* Moves.update(moveId, "in", { state: "aborted", error: "refused" }, now()).pipe(withSql);
@@ -320,30 +372,25 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           yield* Effect.addFinalizer(() => Effect.sync(p.release));
           const answer = yield* tryPromise(() => p.json("POST", "/thread-move/out", { threadId })).pipe(Effect.mapError(() => refused("offline")));
           if (answer.status === 409) return yield* Effect.fail(refused(reasonOf(answer.body)));
-          if (answer.status !== 200) return yield* Effect.fail(refused(answer.status === 404 ? "refused" : "failed"));
-          const manifest = Option.getOrNull(decodeManifest(answer.body));
-          if (manifest === null || bundleProblem(manifest) !== null) {
-            const moveId = typeof (answer.body as { moveId?: unknown } | null)?.moveId === "string" ? (answer.body as { moveId: string }).moveId : null;
-            if (moveId !== null && MOVE_ID.test(moveId)) yield* tryPromise(() => p.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
-            return yield* Effect.fail(refused("refused"));
-          }
-          const moveId = manifest.moveId;
+          // `202`: the source froze the thread and builds its bundle; the runner asks for it.
+          if (answer.status !== 202) return yield* Effect.fail(refused(answer.status === 404 ? "refused" : "failed"));
+          const started = answer.body as { moveId?: unknown; title?: unknown; threadId?: unknown } | null;
+          const moveId = typeof started?.moveId === "string" && MOVE_ID.test(started.moveId) ? started.moveId : null;
+          if (moveId === null) return yield* Effect.fail(refused("refused"));
           const existing = yield* Moves.get(moveId, "in").pipe(withSql);
           if (existing === null) {
-            const staging = stagingDir(config.dataDir, "in", moveId);
-            yield* Effect.promise(() => ensureStaging(staging));
-            yield* Effect.promise(() => writeFile(join(staging, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 }));
+            yield* Effect.promise(() => ensureStaging(stagingDir(config.dataDir, "in", moveId)));
             yield* Moves.insert({
               moveId,
               direction: "in",
               mode: "pull",
               threadId: null,
-              sourceThreadId: manifest.threads[0]!.id,
-              title: manifest.threads[0]!.title,
+              sourceThreadId: typeof started?.threadId === "string" ? started.threadId : threadId,
+              title: typeof started?.title === "string" ? started.title.slice(0, 500) : "",
               peer: { name: p.name, hostId },
               state: "fetching",
-              bytesTotal: manifest.parts.reduce((n, x) => n + x.size, 0),
-              manifest: JSON.stringify(manifest),
+              bytesTotal: 0,
+              manifest: null,
               now: now(),
             }).pipe(withSql);
             yield* audit("move-begin", null, { moveId, from: p.name });
@@ -358,6 +405,13 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const runPush = (moveId: string, hostId: string): Effect.Effect<void> =>
       Effect.scoped(
         Effect.gen(function* () {
+          const claimed = yield* Moves.get(moveId, "out").pipe(withSql);
+          if (claimed === null) return;
+          if (claimed.state === "moving" && claimed.manifest === null) {
+            const built = yield* buildOut(sourceDeps, moveId).pipe(Effect.result);
+            yield* publish;
+            if (built._tag === "Failure") return;
+          }
           const row = yield* Moves.get(moveId, "out").pipe(withSql);
           const manifest = loadManifest(row);
           if (row === null || manifest === null) return;
@@ -472,7 +526,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           if (p === null) return yield* Effect.fail(refused("offline"));
           yield* Effect.addFinalizer(() => Effect.sync(p.release));
           const moveId = randomUUID();
-          yield* beginOut(sourceDeps, { threadId, moveId, peer: { name: p.name, hostId }, mode: "push" });
+          // Only the claim here (quick); the runner builds the bundle, then uploads it.
+          yield* claimOut(sourceDeps, { threadId, moveId, peer: { name: p.name, hostId }, mode: "push" });
           yield* audit("move-begin", null, { moveId, to: p.name });
           yield* FiberMap.run(runners, `out:${moveId}`, runPush(moveId, hostId), { onlyIfMissing: true });
           yield* publish;
@@ -480,13 +535,18 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         }),
       );
 
-    const cancel: ThreadMoveShape["cancel"] = (moveId) =>
+    const cancel: ThreadMoveShape["cancel"] = (moveId, fromHost) =>
       Effect.gen(function* () {
-        const out = yield* Moves.get(moveId, "out").pipe(withSql);
+        const ownOut = yield* Moves.get(moveId, "out").pipe(withSql);
         const inn = yield* Moves.get(moveId, "in").pipe(withSql);
+        // A host's window reaches only the moves into this Mac from that host (what it watches).
+        const out = fromHost === undefined ? ownOut : null;
+        if (fromHost !== undefined && inn?.peerHostId !== fromHost) return yield* Effect.fail(new NotFound({ what: "move", id: moveId }));
         if (out === null && inn === null) return yield* Effect.fail(new NotFound({ what: "move", id: moveId }));
         if (out !== null && out.state === "moving") {
           yield* FiberMap.remove(runners, `out:${moveId}`);
+          // A bundle still being built stops too (it would write into a cancelled move).
+          yield* FiberMap.remove(runners, `build:${moveId}`);
           // The runner may have committed just before it stopped: a committed move is never undone.
           const still = yield* Moves.get(moveId, "out").pipe(withSql);
           if (still?.state !== "moving") return yield* publish;
@@ -550,17 +610,31 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           Effect.gen(function* () {
             const threadId = typeof body === "object" && body !== null ? (body as { threadId?: unknown }).threadId : undefined;
             if (typeof threadId !== "string") return notFound;
-            // The same thread already moving to a puller: its manifest again (the answer was lost).
+            // The same thread already moving to a puller: the same move again (the answer was lost).
             const live = yield* Moves.liveOutOf(threadId).pipe(withSql);
-            if (live !== null && live.mode === "pull") return ok(JSON.parse(live.manifest ?? "null"));
+            if (live !== null && live.mode === "pull") return { status: 202, body: { moveId: live.moveId, title: live.title, threadId: live.threadId } };
+            if (live !== null) return conflict("moving");
+            // Claimed now (quick: the thread is frozen and the move recorded); the bundle is built on
+            // a fiber of its own, however long the worktree takes, and fetched by `GET …/<id>`.
             const moveId = randomUUID();
-            const begun = yield* beginOut(sourceDeps, { threadId, moveId, peer: { name: caller.name, hostId: null }, mode: "pull" }).pipe(Effect.result);
-            if (begun._tag === "Failure") return conflict(begun.failure.reason);
+            const claimed = yield* claimOut(sourceDeps, { threadId, moveId, peer: { name: caller.name, hostId: null }, mode: "pull" }).pipe(Effect.result);
+            if (claimed._tag === "Failure") return conflict(claimed.failure.reason);
             yield* audit("move-begin", caller, { moveId, to: caller.name });
+            yield* FiberMap.run(runners, `build:${moveId}`, buildOut(sourceDeps, moveId).pipe(Effect.ignore, Effect.andThen(publish)), { onlyIfMissing: true });
             yield* publish;
-            return ok(begun.success.manifest);
+            return { status: 202, body: { moveId, title: claimed.success.title, threadId: claimed.success.threadId } };
           }),
         ),
+      outStatus: (moveId) =>
+        Effect.gen(function* () {
+          const row = yield* Moves.get(moveId, "out").pipe(withSql);
+          if (row === null || row.mode !== "pull") return notFound;
+          if (row.state === "aborted") return conflict(isRefusal(row.error) ? row.error : "refused");
+          if (row.state !== "moving") return conflict("refused");
+          yield* touch(moveId, "out");
+          if (row.manifest === null) return { status: 202, body: { state: "building" } };
+          return ok(JSON.parse(row.manifest));
+        }),
       outPart: (moveId, part, offset) =>
         Effect.gen(function* () {
           const row = yield* Moves.get(moveId, "out").pipe(withSql);
@@ -594,6 +668,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         owner(
           caller,
           Effect.gen(function* () {
+            yield* FiberMap.remove(runners, `build:${moveId}`);
             const aborted = yield* abortOut(sourceDeps, moveId, "refused");
             if (aborted) yield* audit("move-abort", caller, { moveId });
             progress.delete(`out:${moveId}`);
@@ -697,9 +772,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
                 return;
               }
             }
-            const imported = yield* importBundle(targetDeps, manifest).pipe(Effect.result);
+            const imported = yield* importBundle(targetDeps, manifest, recordImported(moveId)).pipe(Effect.result);
             if (imported._tag === "Failure") return yield* failIn(moveId, imported.failure.reason);
-            yield* writeImported(moveId, imported.success);
             progress.delete(`in:${moveId}`);
             yield* publish;
           }).pipe(
@@ -822,6 +896,22 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     });
     const sweep = Effect.gen(function* () {
       for (const row of yield* Moves.list().pipe(withSql)) {
+        // A pull's bundle whose build died with the process: the puller hears "failed".
+        if (row.direction === "out" && row.mode === "pull" && row.state === "moving" && row.manifest === null && !(yield* FiberMap.has(runners, `build:${row.moveId}`))) {
+          yield* abortOut(sourceDeps, row.moveId, "failed");
+          yield* audit("move-abort", null, { moveId: row.moveId, reason: "build-lost" });
+        }
+        // Imported here, and the source never said commit or abort for a day (wiped, unpaired, never
+        // back): the threads are kept, usable here. A copy that may also live on there beats a
+        // thread that lives nowhere; nothing is ever rolled back without the source's own abort.
+        if (row.direction === "in" && row.state === "imported" && now() - row.updatedAt > STALE_MS) {
+          const imported = importedOf(row);
+          yield* FiberMap.remove(runners, `in:${row.moveId}`);
+          if (imported !== null) yield* finalizeIn(targetDeps, imported);
+          yield* Moves.update(row.moveId, "in", { state: "committed", error: "kept" }, now()).pipe(withSql);
+          yield* dropStagingIn(config.dataDir, row.moveId);
+          yield* audit("move-commit", null, { moveId: row.moveId, reason: "kept-stale" });
+        }
         if (row.direction === "out" && row.mode === "pull" && row.state === "moving" && now() - row.updatedAt > STALE_MS) {
           yield* abortOut(sourceDeps, row.moveId, "failed");
           yield* audit("move-abort", null, { moveId: row.moveId, reason: "stale" });

@@ -52,7 +52,7 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
         Stream.unwrap(
           Effect.map(windowHost, (hostId) => moves.watch.pipe(Stream.map((all) => all.filter((m) => m.direction === "in" && m.peer.hostId === hostId)))),
         ).pipe(dbBoundaryStream("WatchHostMoves")),
-      CancelHostMove: ({ moveId }) => windowHost.pipe(Effect.andThen(moves.cancel(moveId)), dbBoundary("CancelHostMove")),
+      CancelHostMove: ({ moveId }) => windowHost.pipe(Effect.flatMap((hostId) => moves.cancel(moveId, hostId)), dbBoundary("CancelHostMove")),
       SaveWindowLayout: ({ layout }) =>
         windowHost.pipe(
           Effect.flatMap((hostId) => saveLayoutFor(hostId, layout)),

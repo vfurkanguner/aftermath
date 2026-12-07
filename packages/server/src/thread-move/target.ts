@@ -148,7 +148,16 @@ const fill = (template: string, values: Record<string, string>) => template.repl
  * Imports a staged bundle. Refused (nothing changed) when no project here has the repository, the
  * git state cannot land, or a part is malformed; every partial step is undone on failure.
  */
-export const importBundle = (deps: TargetDeps, manifest: ThreadBundleV1) =>
+export const importBundle = (
+  deps: TargetDeps,
+  manifest: ThreadBundleV1,
+  /**
+   * Written in the import's own transaction (the move's row says `imported`): the rows and the
+   * record commit together, so a crash or a cancel never leaves rows nothing knows of, and a
+   * restart never imports twice.
+   */
+  record: (imported: Imported) => Effect.Effect<void, never, SqlClient.SqlClient> = () => Effect.void,
+) =>
   Effect.gen(function* () {
     const staging = stagingDir(deps.dataDir, "in", manifest.moveId);
     const part = (name: string) => partPath(staging, name);
@@ -181,7 +190,10 @@ export const importBundle = (deps: TargetDeps, manifest: ThreadBundleV1) =>
     let applied: Applied | null = null;
     const attachmentFiles: string[] = [];
     const sessionFiles: string[] = [];
+    /** Set once the transaction committed: from then on the rows and their files stand. */
+    let committed = false;
     const undo = Effect.gen(function* () {
+      if (committed) return;
       for (const f of [...attachmentFiles, ...sessionFiles]) yield* Effect.promise(() => rm(f, { force: true }));
       if (applied !== null && manifest.git !== null) yield* rollbackApply(projectRoot, applied, manifest.git.tipSha);
     });
@@ -265,6 +277,17 @@ export const importBundle = (deps: TargetDeps, manifest: ThreadBundleV1) =>
         });
       const cardEntry = manifest.card;
       const cardId = cardEntry === null ? null : randomUUID();
+      const imported: Imported = {
+        projectId,
+        projectRoot,
+        threadIds: [...threadIds.values()],
+        rootThreadId: threadIds.get(root.id)!,
+        cardId,
+        applied,
+        tipSha: manifest.git?.tipSha ?? null,
+        attachmentFiles,
+        sessionFiles,
+      };
       const sql = yield* SqlClient.SqlClient;
       const now = new Date().toISOString();
       yield* sql
@@ -341,24 +364,15 @@ export const importBundle = (deps: TargetDeps, manifest: ThreadBundleV1) =>
                 VALUES (${randomUUID()}, ${projectId}, ${cardId}, ${threadIds.get(root.id)!}, ${done.path}, ${done.branch}, NULL,
                   ${manifest.git.baseSha}, ${manifest.git.baseDirty ? 1 : 0}, 'active', ${now}, ${cardEntry === null ? manifest.git.origin : "card"})`;
             }
+            yield* record(imported);
           }),
         )
         .pipe(Effect.mapError(() => refused("failed")));
+      committed = true;
 
       for (const id of threadIds.values()) yield* deps.chat.setMoveHold(id, "arriving");
       yield* deps.chat.workspaceChanged;
       if (cardId !== null) yield* deps.boardChanged(projectId);
-      const imported: Imported = {
-        projectId,
-        projectRoot,
-        threadIds: [...threadIds.values()],
-        rootThreadId: threadIds.get(root.id)!,
-        cardId,
-        applied,
-        tipSha: manifest.git?.tipSha ?? null,
-        attachmentFiles,
-        sessionFiles,
-      };
       return imported;
     }).pipe(Effect.onError(() => undo));
   }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));

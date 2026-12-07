@@ -76,6 +76,7 @@ const peerHttp = (from: string, to: string): PeerHttp => {
     const { side, id, rest } = split(path);
     const r = routes();
     if (side === "out" && id === undefined) return r.outBegin(caller, body);
+    if (side === "out" && rest === undefined && method === "GET") return r.outStatus(id!);
     if (side === "out" && rest === "commit") return r.outCommit(caller, id!, body);
     if (side === "out" && rest === "abort") return r.outAbort(caller, id!);
     if (side === "out" && rest === "resumed") return r.outResumed(id!);
@@ -312,6 +313,8 @@ test("push: A moves its own thread to B (a host that never dials A)", async () =
   expect(Option.getOrThrow(await run(B, Threads.get(newId))).title).toBe("Chat push-a");
   expect(readFileSync(join(B.repo, ".aftermath", "worktrees", "push-a", "a.txt"), "utf8")).toBe("uncommitted\n");
   expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move?.state).toBe("moved");
+  // The source records the thread the target made.
+  expect((await run(A, Moves.get(moveId, "out")))?.peerThreadId).toBe(newId);
   // The import ran on the target's own fiber (asked again while it ran), and exactly once.
   expect(importStatuses[0]).toBe(202);
   expect(importStatuses.at(-1)).toBe(200);
@@ -332,6 +335,9 @@ test("an imported move is not cancelled on the target: only the source may undo 
   );
   await Effect.runPromise(B.moves.cancel(moveId));
   expect(await moveState(B, moveId, "in")).toBe("imported");
+  // A host's window reaches only its own host's moves.
+  const other = await Effect.runPromiseExit(B.moves.cancel(moveId, "host-elsewhere"));
+  expect(Exit.isFailure(other)).toBe(true);
   expect(Option.isSome(await run(B, Threads.get("t-imported")))).toBe(true);
 });
 

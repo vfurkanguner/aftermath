@@ -1042,6 +1042,8 @@ const threadMoveMigration = Effect.gen(function* () {
     mode TEXT NOT NULL CHECK (mode IN ('pull','push')),
     thread_id TEXT,
     source_thread_id TEXT,
+    thread_ids TEXT,
+    peer_thread_id TEXT,
     title TEXT NOT NULL,
     peer_name TEXT NOT NULL,
     peer_host_id TEXT,

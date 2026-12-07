@@ -79,6 +79,7 @@ export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
         if (segments.length > 4 || (id !== undefined && !MOVE_ID.test(id))) return HttpServerResponse.empty({ status: 404 });
         if (`/${segments.slice(0, 2).join("/")}` === THREAD_MOVE_OUT_PATH && side === "out") {
           if (id === undefined && method === "POST") return answer(yield* r.outBegin(caller.value, yield* body()));
+          if (id !== undefined && rest === undefined && method === "GET") return caller.value.isOwner ? answer(yield* r.outStatus(id)) : HttpServerResponse.empty({ status: 404 });
           if (id !== undefined && rest === "commit" && method === "POST") return answer(yield* r.outCommit(caller.value, id, yield* body()));
           if (id !== undefined && rest === "abort" && method === "POST") return answer(yield* r.outAbort(caller.value, id));
           if (id !== undefined && rest === "resumed" && method === "POST") return caller.value.isOwner ? answer(yield* r.outResumed(id)) : HttpServerResponse.empty({ status: 404 });
