@@ -17,8 +17,11 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { projectHead } from "../chat/git.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
+import type { GitRefMoveRow } from "../db/git-ref-moves.js";
+import * as Worktrees from "../db/worktrees.js";
+import { undoCardSync } from "../git/card-sync.js";
 import { projectGitStatus } from "../git/status.js";
-import { type RefMoveLog, undoLastMove } from "../git/sync.js";
+import { type RefMoveLog, type UndoOutcome, undoLastMove } from "../git/sync.js";
 import { KanbanEngine } from "../kanban/engine.js";
 import { getLayout, putLayout } from "../db/layouts.js";
 import { workdirFor } from "../workdir.js";
@@ -79,6 +82,24 @@ export const dockHandlersLayer = DockRpcs.toLayer(
       discard: (id) => GitRefMoves.discard(id).pipe(withSql),
       last: (projectId) => GitRefMoves.last(projectId).pipe(withSql),
     };
+    /**
+     * "Undo last sync" of a card's update from main (`card-sync.ts`), under the git lock: never
+     * while the card has a live run (its agent works on that branch); the card's base goes back
+     * with the branch, so its diff and stale-base badge read as before the update.
+     */
+    const undoCardUpdate = (projectId: string, root: string, last: GitRefMoveRow): Effect.Effect<UndoOutcome> =>
+      Effect.gen(function* () {
+        const cardId = GitRefMoves.cardSyncCardOf(last.reason);
+        if (cardId === null) return { kind: "refused", reason: "nothing to undo" } as const;
+        if (engine.liveRunOf(cardId) !== undefined) return { kind: "refused", reason: "the card is running" } as const;
+        const worktree = yield* Worktrees.byCard(cardId).pipe(withSql, Effect.orDie);
+        if (Option.isNone(worktree)) return { kind: "refused", reason: "the card has no worktree" } as const;
+        const undone = yield* undoCardSync(projectId, root, last, worktree.value.path, moves);
+        if (undone.outcome.kind === "undone" && undone.base !== null) {
+          yield* Worktrees.setBaseSha(worktree.value.id, undone.base).pipe(withSql, Effect.orDie);
+        }
+        return undone.outcome;
+      });
     return {
       GetLayout: ({ hostId }: { hostId?: string }) => getLayoutFor(hostId).pipe(withSql, dbBoundary("GetLayout")),
       SaveLayout: ({ layout, hostId }: { layout: SaveLayoutEnvelope; hostId?: string }) =>
@@ -106,7 +127,12 @@ export const dockHandlersLayer = DockRpcs.toLayer(
       UndoLastGitMove: ({ projectId }: { projectId: string }) =>
         workdirFor(projectId).pipe(
           withSql,
-          Effect.flatMap((workdir) => engine.withGit(projectId, undoLastMove(projectId, workdir.path, moves))),
+          Effect.flatMap((workdir) =>
+            engine.withGit(
+              projectId,
+              undoLastMove(projectId, workdir.path, moves, (last) => undoCardUpdate(projectId, workdir.path, last)),
+            ),
+          ),
           Effect.flatMap((outcome) =>
             outcome.kind === "refused"
               ? Effect.fail(new GitUndoRefused({ reason: outcome.reason }))

@@ -1058,6 +1058,18 @@ const cardCancelledMigration = rebuildCardsAttention({
 });
 
 /**
+ * 0049 (2026-12-07, a card's branch updated from main before a run): `cards.attention` gains
+ * `main-conflict` (a Review or Test run found merging main into the card's branch conflicts: the
+ * card waits for its owner). Idempotent.
+ */
+const cardMainConflictMigration = rebuildCardsAttention({
+  tag: "0049",
+  present: "'main-conflict'",
+  anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error','cancelled'`,
+  added: "'main-conflict'",
+});
+
+/**
  * 0046 (Merge column, owner decision 2026-12-07): `cards.column_id` gains `merge`, between `test`
  * and `done`. The C3 merge queue lives there and Done means "on main". Cards in Done that the queue
  * still holds (`queued`, `merging`, `waiting`) or that it refused there (`failed`, `conflict`) move
@@ -1165,4 +1177,5 @@ export const migrations = {
   "0046_merge_column": mergeColumnMigration,
   "0047_push": pushMigration,
   "0048_thread_move": threadMoveMigration,
+  "0049_card_main_conflict": cardMainConflictMigration,
 };

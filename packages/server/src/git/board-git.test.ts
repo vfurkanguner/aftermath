@@ -85,6 +85,15 @@ test("boardGitLine: Undo is offered only while the branch still points where the
   expect(line({ last: move(), heads: null }).canUndo).toBe(false);
 });
 
+test("boardGitLine: a card's update from main is offered for Undo while its branch still points at the merge", () => {
+  const cardMove = move({ reason: "card-sync:c1", ref: "refs/heads/aftermath/c1", oldSha: A, newSha: B });
+  expect(line({ last: cardMove, lastRefHead: B }).canUndo).toBe(true);
+  expect(line({ last: cardMove, lastRefHead: A }).canUndo).toBe(false);
+  expect(line({ last: cardMove, lastRefHead: null }).canUndo).toBe(false);
+  // The checkout's own branch does not matter for a card's move.
+  expect(line({ last: cardMove, lastRefHead: B, heads: null }).canUndo).toBe(true);
+});
+
 test("readBoardGit: the status line, and each card's base counted against HEAD (> 0 only)", async () => {
   const repo = join(dir, "r1");
   git(dir, "init", "-q", "-b", "main", repo);

@@ -22,16 +22,18 @@ export const NEEDS_YOU_KINDS = [
   "interrupted",
   "merge",
   "cancelled",
+  "main-conflict",
 ] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 /**
  * The one action a row offers. `resume`: `ResumeCard` (In progress: Resume; Review: Retry review /
  * let rule files through; Test (e2e): Run tests again). `merge`: `MergeCard`. `move-to-todo`: a
- * move into Todo. `open-card`: open another card (`targetTitle`, the harness card). `open`: the
+ * move into Todo. `move-to-in-progress`: a move into In progress (its agent then merges main and
+ * resolves the conflicts: `main-conflict`). `open-card`: open another card (`targetTitle`, the harness card). `open`: the
  * card's drawer.
  */
-export type NeedsYouAction = "resume" | "merge" | "move-to-todo" | "open-card" | "open";
+export type NeedsYouAction = "resume" | "merge" | "move-to-todo" | "move-to-in-progress" | "open-card" | "open";
 
 export interface NeedsYou {
   readonly kind: NeedsYouKind;
@@ -57,12 +59,14 @@ const REASON: Readonly<Record<Exclude<NeedsYouKind, "rounds-exhausted" | "merge"
   failed: "The run failed",
   interrupted: "The run was interrupted",
   cancelled: "Cancelled: parked until you move it",
+  "main-conflict": "Merging main conflicts",
 };
 
 export const RESTART_WITH_FINDINGS = "Restart with the findings";
 export const LET_THROUGH = "Let through & review";
 export const OPEN_HARNESS_CARD = "Open the harness card";
 export const MOVE_TO_TODO = "Move to Todo";
+export const MOVE_TO_IN_PROGRESS = "Move to In progress";
 export const MERGE_AGAIN = "Merge again";
 export const OPEN_CARD = "Open";
 
@@ -112,6 +116,9 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
   if (badge !== null && ATTENTION_BADGES.has(badge)) {
     const kind = badge as Exclude<NeedsYouKind, "merge">;
     if (kind === "cancelled") return { kind, reason: REASON.cancelled, action: "move-to-todo", actionLabel: MOVE_TO_TODO };
+    if (kind === "main-conflict") {
+      return { kind, reason: REASON["main-conflict"], action: "move-to-in-progress", actionLabel: MOVE_TO_IN_PROGRESS };
+    }
     const reason =
       kind === "rounds-exhausted"
         ? `Automatic rounds used up (${roundsText(card.rounds ?? maxRounds, maxRounds)})`

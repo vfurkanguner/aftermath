@@ -25,6 +25,8 @@ export type BoardGitInputs = {
   readonly last: GitRefMoveRow | null;
   readonly syncEnabled: boolean;
   readonly fetchPaused: boolean;
+  /** The last move's ref as it points now, when the last move is a card's update from main (else null). */
+  readonly lastRefHead?: string | null;
 };
 
 /**
@@ -38,8 +40,12 @@ export const boardGitLine = (i: BoardGitInputs): BoardGit => {
   if (decision.kind === "skip") note = decision.reason === "up to date" ? null : decision.reason;
   else if (!i.syncEnabled) note = "sync is off";
   else if (i.heads !== null && undoneSync(i.last, i.heads)) note = "last sync was undone";
+  // A card's update from main (`card-sync.ts`) is undone in its worktree: its branch must still
+  // point at the merge.
   const canUndo =
-    i.last !== null && i.last.reason === "sync" && i.heads !== null && i.heads.ref === i.last.ref && i.heads.head === i.last.newSha;
+    i.last !== null &&
+    ((i.last.reason === "sync" && i.heads !== null && i.heads.ref === i.last.ref && i.heads.head === i.last.newSha) ||
+      (i.last.reason.startsWith("card-sync:") && i.lastRefHead === i.last.newSha));
   return { status: i.status, note, fetchPaused: i.fetchPaused, canUndo };
 };
 
@@ -62,6 +68,13 @@ const baseBehindOf = (realRoot: string, bases: ReadonlyArray<CardBase>) =>
     return out;
   });
 
+/** Where `ref` points now (a full sha), or null. */
+const refHead = (realRoot: string, ref: string) =>
+  runRemoteGit(realRoot, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], gitBaseEnv(), { mode: "local", readOnly: true }).pipe(
+    Effect.map((s) => (FULL_SHA.test(s.trim()) ? s.trim() : null)),
+    Effect.catch((_: RemoteRunError) => Effect.succeed(null)),
+  );
+
 /** Reads the project's git line and its cards' stale bases from the checkout at `root`. */
 export const readBoardGit = (
   root: string,
@@ -78,7 +91,18 @@ export const readBoardGit = (
     const context =
       status.state === "no-git" || status.state === "unsafe-repo" ? Option.none() : yield* projectReadContext(root).pipe(Effect.option);
     const heads = Option.isNone(context) ? null : Option.getOrNull(yield* readHeads(context.value.realRoot).pipe(Effect.option));
-    const git = boardGitLine({ status, heads, last: opts.last, syncEnabled: opts.syncEnabled, fetchPaused: opts.fetchPaused });
+    const lastRefHead =
+      Option.isSome(context) && opts.last !== null && opts.last.reason.startsWith("card-sync:")
+        ? yield* refHead(context.value.realRoot, opts.last.ref)
+        : null;
+    const git = boardGitLine({
+      status,
+      heads,
+      last: opts.last,
+      syncEnabled: opts.syncEnabled,
+      fetchPaused: opts.fetchPaused,
+      lastRefHead,
+    });
     const baseBehind =
       Option.isSome(context) && heads !== null && FULL_SHA.test(heads.head)
         ? yield* baseBehindOf(context.value.realRoot, opts.bases)

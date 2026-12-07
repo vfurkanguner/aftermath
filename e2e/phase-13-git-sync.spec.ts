@@ -14,6 +14,8 @@
 //   move), Fetch now does not fetch-and-sync, Undo last sync in the header does not restore the
 //   old HEAD (or its confirmation hides that started cards keep their base), or a card started
 //   before the sync does not say its base is behind.
+// - (2026-12-07) a card that comes back to a run column after main moved on is still run on its
+//   old base (its branch lacks main), the merge is made as the owner, or the stale-base badge stays.
 //
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the project is a
 // clone of a local bare repo (allowed only by the e2e switch `AFTERMATH_TEST_GIT_FILE_REMOTE`),
@@ -22,9 +24,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { git, rpcCard } from "./helpers/board";
+import { git, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc, rpcSession } from "./helpers/observe";
-import { disposeP13, newP13Tracker, p13, setupP13, sleep } from "./helpers/phase13";
+import { disposeP13, newP13Tracker, p13, START_UNDO_MS, setupP13, sleep, waitColumn } from "./helpers/phase13";
 import { pipelineDetail } from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -320,6 +322,65 @@ test("git-sync-board-header-fetch-now-undo-and-stale-base", async () => {
 
   await screenshot(page, "git-sync-board-header-fetch-now-undo-and-stale-base", "board");
   evidence("git-sync-board-header-fetch-now-undo-and-stale-base", { card: a.id, before, next, third });
+});
+
+// 2026-12-07: a card whose branch exists takes main before its next run (here: a move into Test).
+// The merge is Aftermath's own commit on the card's branch, its base moves to main (the stale-base
+// badge goes) and the move is offered as "Undo last sync". The project has no e2e setup, so the test
+// run itself then stops; the update happens before that.
+test("git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", async () => {
+  test.setTimeout(DISPATCH_MS * 6);
+  const e = await setupP13(tr, DISPATCH_ENV, makeClonedRepo);
+  const page: Page = e.page;
+  await expect(page.getByTestId("board-git-line")).toHaveText(/^main · ↓0 ↑0 · clean · /, { timeout: SYNC_MS });
+
+  // One run of the card: it gets its worktree and ends in Review (the pipeline is off).
+  const a = await rpcCard(page, e.projectId, "echo A");
+  await rpcMove(page, a.id, "in_progress", 0);
+  await waitColumn(page, "echo A", "review", START_UNDO_MS + DISPATCH_MS);
+  const worktree = (await pipelineDetail(e, a.id)).worktree!;
+  // The card's own commit on its branch.
+  writeFileSync(join(worktree.path, "card.txt"), "card\n");
+  git(worktree.path, "add", "card.txt");
+  git(worktree.path, "-c", "user.name=o", "-c", "user.email=o@o", "commit", "-q", "-m", "card work");
+  const cardHead = git(worktree.path, "rev-parse", "HEAD");
+
+  // Main moves on (a hotfix): the checkout follows, the card's base is now behind.
+  const next = pushCommit("hotfix.txt");
+  await page.getByTestId("board-git-fetch").click();
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
+  const cardEl = page.locator(`[data-testid="board-card-handle"][data-card-id="${a.id}"]`);
+  await expect(cardEl.getByTestId("card-stale-base")).toHaveText("Base is 1 commit behind main", { timeout: SYNC_MS });
+  await screenshot(page, "git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", "behind");
+
+  // Into Test: before the run, main is merged into the card's branch.
+  await rpcMove(page, a.id, "test", 0, true);
+  const mainParent = () => {
+    try {
+      return git(e.repo, "rev-parse", `${worktree.branch}^2`);
+    } catch {
+      return "";
+    }
+  };
+  await expect.poll(mainParent, { timeout: START_UNDO_MS + DISPATCH_MS, ...POLL }).toBe(next);
+  expect(git(e.repo, "rev-parse", `${worktree.branch}^1`)).toBe(cardHead);
+  expect(git(e.repo, "log", "-1", "--format=%an|%s", worktree.branch)).toBe(`Aftermath|Merge main into ${worktree.branch}`);
+  expect(readFileSync(join(worktree.path, "hotfix.txt"), "utf8")).toBe("hotfix.txt\n");
+  expect(readFileSync(join(worktree.path, "card.txt"), "utf8")).toBe("card\n");
+  // Main itself never moved.
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(next);
+  // The card's base is main now: the badge goes; the merge is offered as "Undo last sync".
+  await expect.poll(async () => (await pipelineDetail(e, a.id)).worktree?.baseSha, { timeout: SYNC_MS, ...POLL }).toBe(next);
+  await expect(cardEl.getByTestId("card-stale-base")).toHaveCount(0, { timeout: SYNC_MS });
+  await expect(page.getByTestId("board-git-undo")).toBeVisible({ timeout: SYNC_MS });
+
+  await screenshot(page, "git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", "board");
+  evidence("git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", {
+    card: a.id,
+    cardHead,
+    next,
+    merged: git(e.repo, "rev-parse", worktree.branch),
+  });
 });
 
 // G2 follow-up: a ref lock the owner's own git holds made `git merge --ff-only` check the new tree

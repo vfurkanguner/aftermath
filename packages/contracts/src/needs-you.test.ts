@@ -66,6 +66,8 @@ describe("needsYouOf: the strip's row per attention kind", () => {
     ["failed", "in_progress", "failed", "The run failed", "resume", "Resume"],
     ["interrupted", "test", "interrupted", "The run was interrupted", "resume", "Run tests again"],
     ["cancelled", "backlog", "cancelled", "Cancelled: parked until you move it", "move-to-todo", "Move to Todo"],
+    ["main-conflict", "review", "main-conflict", "Merging main conflicts", "move-to-in-progress", "Move to In progress"],
+    ["main-conflict", "test", "main-conflict", "Merging main conflicts", "move-to-in-progress", "Move to In progress"],
   ];
   test.each(rows)("%s in %s", (badge, column, kind, reason, action, label) => {
     const needs = needsYouOf(boardCard({ badge, column }), 3);

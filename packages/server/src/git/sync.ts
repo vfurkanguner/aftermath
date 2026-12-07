@@ -278,9 +278,19 @@ const branchOf = (ref: string) => ref.replace(/^refs\/heads\//, "");
  * count). Then `git reset --keep <oldSha>` (git itself also refuses to lose a local change), logged
  * as an `undo` move first. Every check is re-read here, just before the reset.
  */
-export const undoLastMove = <E>(projectId: string, root: string, moves: RefMoveLog<E>): Effect.Effect<UndoOutcome, E> =>
+export const undoLastMove = <E>(
+  projectId: string,
+  root: string,
+  moves: RefMoveLog<E>,
+  /**
+   * 2026-12-07: the undo of a card's update from main (`card-sync:<cardId>`, `card-sync.ts`), run
+   * in that card's worktree; absent: such a move is not undone here.
+   */
+  cardSync?: (last: GitRefMoveRow) => Effect.Effect<UndoOutcome, E>,
+): Effect.Effect<UndoOutcome, E> =>
   Effect.gen(function* () {
     const last = yield* moves.last(projectId);
+    if (last !== null && last.reason.startsWith("card-sync:") && cardSync !== undefined) return yield* cardSync(last);
     // Only a sync is undone here: an undo, a merge (C3, `merge:<cardId>`: reverted by its own
     // action) or a reason this build does not know is never offered as "Undo last sync".
     if (last === null || last.reason !== "sync") return refused("nothing to undo");

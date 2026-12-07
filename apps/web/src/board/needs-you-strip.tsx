@@ -32,6 +32,9 @@ const runAction = async (
     case "move-to-todo":
       await moveCard(cardId, "todo", 0);
       return;
+    case "move-to-in-progress":
+      await moveCard(cardId, "in_progress", 0);
+      return;
     case "open-card": {
       const target = needs.targetTitle === undefined ? undefined : findBoardCardByTitle(projectId, needs.targetTitle);
       openDrawer(target?.id ?? cardId);

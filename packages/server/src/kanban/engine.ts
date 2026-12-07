@@ -17,6 +17,8 @@ import {
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
   BOARD_AUTO_PIPELINE_KEY,
+  BOARD_UPDATE_FROM_MAIN_KEY,
+  UPDATE_FROM_MAIN_DEFAULT,
   BOARD_AUTO_ROUNDS_KEY,
   BOARD_WATCHDOG_KEY,
   ROUNDS_EXHAUSTED_COPY,
@@ -89,6 +91,9 @@ import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
+import * as GitRefMoves from "../db/git-ref-moves.js";
+import { cardSyncAction, cardSyncActivity, cardSyncTurnOf, updateCardFromMain } from "../git/card-sync.js";
+import { DISPATCH_WAIT_MS } from "../git/sync.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as Threads from "../db/threads.js";
@@ -594,6 +599,11 @@ export interface LiveRun {
    * pauses its retry again with a fresh reset. In memory only.
    */
   limitBypass?: boolean;
+  /**
+   * 2026-12-07: an In progress run whose branch could not take main cleanly: its prompt starts
+   * with this note (merge main, resolve the conflicts). Set by the start's update from main.
+   */
+  mainNote?: string;
 }
 
 /**
@@ -870,6 +880,8 @@ export interface KanbanEngineShape {
     readonly agentRunDepth: number;
     /** "Run the pipeline automatically". */
     readonly autoPipeline: boolean;
+    /** `UPDATE_FROM_MAIN_COPY`: a card's branch takes main before a run. */
+    readonly updateFromMain: boolean;
     /** "Automatic rounds per card". */
     readonly autoRounds: number;
     /** C1 §4: the watchdog's limits (minutes). */
@@ -886,6 +898,7 @@ export interface KanbanEngineShape {
    */
   readonly setPipelineSettings: (p: {
     readonly autoPipeline?: boolean;
+    readonly updateFromMain?: boolean;
     readonly autoRounds?: number;
     /** C1 §4: out of `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX` fails `CardInvalid("watchdog")`. */
     readonly watchdog?: WatchdogLimits;
@@ -1266,6 +1279,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       opts.pipelineDefault ?? AUTO_PIPELINE_DEFAULT,
     );
     let autoRounds = parseAutoRounds(yield* Settings.get(BOARD_AUTO_ROUNDS_KEY).pipe(withDb));
+    let updateFromMain = parseFlag(yield* Settings.get(BOARD_UPDATE_FROM_MAIN_KEY).pipe(withDb), UPDATE_FROM_MAIN_DEFAULT);
     /** C1 §5: the desktop's last `suspend` and the wake after it (`onPower`). */
     let power: PowerWindow = { suspendAtMs: null, resumeAtMs: null };
     /**
@@ -2026,6 +2040,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     ? null
                     : Option.getOrNull(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb)),
                 );
+          // 2026-12-07: a conflict with main the update left to this In progress run comes first.
+          const sentText = run.mainNote === undefined ? text : `${run.mainNote}\n\n${text}`;
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
           const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
           // A review's thread is not the implementer's: the card's unsent images stay unsent.
@@ -2043,7 +2059,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* forget(run);
             return "gone" as const;
           }
-          const sent = yield* chat.sendFromBoard(threadId, text, images, mcp, run.caller, run.starterAccountId).pipe(Effect.result);
+          const sent = yield* chat.sendFromBoard(threadId, sentText, images, mcp, run.caller, run.starterAccountId).pipe(Effect.result);
           if (sent._tag === "Failure") {
             const error = sent.failure;
             if (error._tag === "ThreadBusy") {
@@ -2673,6 +2689,99 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }),
       );
 
+    /** The ref-move log (C2 §4), for a card's update from main. */
+    const refMoves = {
+      record: (move: GitRefMoves.GitRefMove) => GitRefMoves.record(move).pipe(withDb),
+      discard: (id: number) => GitRefMoves.discard(id).pipe(withDb),
+      last: (projectId: string) => GitRefMoves.last(projectId).pipe(withDb),
+    };
+
+    /**
+     * 2026-12-07: before a run of a card whose branch exists, main is merged into it when it is
+     * behind (`card-sync.ts`): outside every lock (the branch moves under `withGit`), waiting at
+     * most `DISPATCH_WAIT_MS` (past it the run goes on with its old base). The worktree row as the
+     * run uses it (its base moved to main after a merge), or null when the run does not start: a
+     * Review or Test run whose merge conflicts leaves the card waiting for its owner.
+     */
+    const updateFromMainBeforeRun = (run: LiveRun, root: string, w: WorktreeRow): Effect.Effect<WorktreeRow | null> =>
+      Effect.gen(function* () {
+        const turn = cardSyncTurnOf(run.kind);
+        if (!updateFromMain || turn === null) return w;
+        const result = yield* updateCardFromMain({
+          projectId: run.projectId,
+          cardId: run.cardId,
+          root,
+          worktree: { path: w.path, branch: w.branch, baseRef: w.baseRef, baseSha: w.baseSha },
+          moves: refMoves,
+          withGit: (effect) => withGit(run.projectId, effect),
+        }).pipe(
+          Effect.timeoutOption(Duration.millis(DISPATCH_WAIT_MS)),
+          Effect.map((r) => Option.getOrElse(r, () => ({ kind: "skipped", reason: "timed out" }) as const)),
+        );
+        yield* logRun(run.id, `main-update:${result.kind}${result.kind === "skipped" ? `:${result.reason}` : ""}`);
+        const line = cardSyncActivity(result);
+        if (line !== null) {
+          yield* CardActivity.add(run.cardId, line).pipe(
+            withDb,
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} main-update line not recorded`),
+            ),
+          );
+        }
+        if (result.kind === "merged" || result.kind === "base-moved") {
+          // The card's diff now starts at main: the stale-base badge goes.
+          yield* Worktrees.setBaseSha(w.id, result.baseSha).pipe(withDb);
+          yield* refreshGit(run.projectId);
+          return { ...w, baseSha: result.baseSha };
+        }
+        const action = cardSyncAction(turn, result);
+        if (action.kind === "note") run.mainNote = action.note;
+        if (action.kind === "wait") {
+          yield* stopAtMainConflict(run, action.message);
+          return null;
+        }
+        return w;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card run ${run.id} main-update failed (database)`).pipe(Effect.as(w)),
+        ),
+      );
+
+    /**
+     * A Review or Test run whose card cannot take main cleanly: the run ends `failed` (never
+     * retried) and the card stays in its column with `main-conflict`, waiting for its owner.
+     */
+    const stopAtMainConflict = (run: LiveRun, message: string) =>
+      withProject(
+        run.projectId,
+        Effect.gen(function* () {
+          if (!stillStarting(run)) return;
+          yield* settle(
+            run,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const ok = yield* CardRuns.setState(run.id, ["pending", "queued"], "failed", {
+                      error: message,
+                      failureClass: NOT_RETRIED,
+                      endedAt: now(),
+                      ...(run.turnId === null ? { startedAt: null } : {}),
+                    });
+                    if (!ok) return;
+                    yield* Cards.setAttention(run.cardId, "main-conflict", message);
+                  }),
+                )
+                .pipe(Effect.orDie);
+            }).pipe(withDb),
+          );
+          yield* logRun(run.id, "main-conflict");
+        }),
+      ).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote));
+
     /** A claimed run: worktree, thread, then the turn. Forked; never awaited by an RPC. */
     const start = (run: LiveRun): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -2717,11 +2826,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           );
           if (removing) return;
         }
-        const worktree = yield* ensureWorktree(card.value, project.value.path, run).pipe(
+        const ensured = yield* ensureWorktree(card.value, project.value.path, run).pipe(
           Effect.mapError((e) => START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE),
         );
         // Cancelled during git: no thread is made.
         if (!stillStarting(run)) return;
+        // A branch that exists takes what landed on main first (outside every lock, bounded).
+        const worktree = yield* updateFromMainBeforeRun(run, project.value.path, ensured);
+        if (worktree === null || !stillStarting(run)) return;
         /** Review convergence: the last `changes` verdict this review checks first (set below). */
         let anchor: ReviewAnchor | null = null;
         if (run.kind === "review") {
@@ -4897,6 +5009,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* Settings.set(BOARD_AUTO_PIPELINE_KEY, String(p.autoPipeline)).pipe(withDb);
           autoPipeline = p.autoPipeline;
         }
+        // From the next run's start on.
+        if (p.updateFromMain !== undefined) {
+          yield* Settings.set(BOARD_UPDATE_FROM_MAIN_KEY, String(p.updateFromMain)).pipe(withDb);
+          updateFromMain = p.updateFromMain;
+        }
         // A lower limit applies from the next automatic return; rounds already counted stay.
         if (rounds !== undefined) {
           yield* Settings.set(BOARD_AUTO_ROUNDS_KEY, String(rounds)).pipe(withDb);
@@ -5782,7 +5899,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       cancelWaitingTest,
       hideCardThreads: cardThreads.hideCard,
       setMaxRunning,
-      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline, autoRounds, watchdog }),
+      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog }),
       agentStarts: (projectIds) =>
         Stream.unwrap(
           Effect.gen(function* () {

@@ -1115,6 +1115,7 @@ export const setBoardPresets = async (
 /** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
 export const setPipelineSettings = async (patch: {
   readonly autoPipeline?: boolean;
+  readonly updateFromMain?: boolean;
   readonly autoRounds?: number;
   readonly watchdog?: WatchdogLimits;
 }): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {

@@ -1,0 +1,229 @@
+import { Effect } from "effect";
+import { cardSyncReason, type GitRefMoveRow } from "../db/git-ref-moves.js";
+import { isGeneratedPath } from "./generated-paths.js";
+import { mergeTree } from "./merge.js";
+import { moveRef, type RefMoveLog, readHeads, type UndoOutcome } from "./sync.js";
+import { HARNESS_COMMITTER, harnessGit } from "./worktree.js";
+
+/*
+ * 2026-12-07 (card "Pipeline: geri dönen kartın branch'i başlamadan önce main ile güncellensin"):
+ * before a run of a card whose branch already exists (In progress, Review, Test), the branch takes
+ * what landed on main since it was made, so a card coming back is never reviewed or tested on an
+ * old main.
+ *
+ * - `updateCardFromMain`: main is the project checkout's branch the card was made from (its HEAD;
+ *   the stale-base badge counts against the same commit). Nothing touches the card's tree until the
+ *   merge is known to be clean: `merge-tree --write-tree` decides (a conflict moves nothing), then
+ *   `commit-tree` makes "Merge <main> into <branch>" as Aftermath (never the owner's identity),
+ *   then the card's branch moves onto it with `merge --ff-only` through the sync's own runner
+ *   (`moveRef`: written to the ref-move log first as `card-sync:<cardId>`, so "Undo last sync"
+ *   can take it back). Uncommitted changes (the harness's `.aftermath/` and generated e2e output
+ *   aside: not product changes) leave the branch as it is.
+ * - `cardSyncAction` (pure): what the run does with a conflict. An In progress turn gets it (its
+ *   prompt starts with the note to merge main and resolve it); a Review or Test turn does not run:
+ *   the card waits for its owner (`main-conflict`).
+ * - `undoCardSync`: "Undo last sync" of a `card-sync` move: `git reset --keep` back in the card's
+ *   worktree, only while its branch still points at the merge and nothing is changed.
+ */
+
+/** Which column's run the update is for (`setup` runs take none: they write no product code). */
+export type CardSyncTurn = "work" | "review" | "test";
+
+export const cardSyncTurnOf = (kind: string): CardSyncTurn | null =>
+  kind === "review" ? "review" : kind === "test" ? "test" : kind === "setup" ? null : "work";
+
+export type CardSyncResult =
+  /** The branch already has main and its base is main's commit: nothing to do. */
+  | { readonly kind: "up-to-date" }
+  /** The branch already had main (the agent merged it): only the recorded base catches up. */
+  | { readonly kind: "base-moved"; readonly baseSha: string }
+  /** Main merged in: the branch moved `oldSha` → `newSha`; the card's base is now main's `baseSha`. */
+  | { readonly kind: "merged"; readonly oldSha: string; readonly newSha: string; readonly baseSha: string; readonly main: string }
+  /** Merging main conflicts: nothing moved. */
+  | { readonly kind: "conflict"; readonly main: string; readonly mainSha: string }
+  /** Not updated (the reason is for the log and the card's activity). */
+  | { readonly kind: "skipped"; readonly reason: string };
+
+export type CardSyncAction =
+  | { readonly kind: "go" }
+  /** The run starts with `note` before its prompt. */
+  | { readonly kind: "note"; readonly note: string }
+  /** The run does not start; the card waits for its owner with `message`. */
+  | { readonly kind: "wait"; readonly message: string };
+
+export const mergeMainMessage = (main: string, branch: string): string => `Merge ${main} into ${branch}`;
+
+export const conflictNote = (main: string, mainSha: string): string =>
+  `Before anything else: this card's branch is behind ${main}, and merging ${main} into it conflicts. ` +
+  `Run \`git merge ${mainSha}\` (${main} as it is now), resolve the conflicts, commit the merge, then carry on with the task below.`;
+
+export const conflictWaitMessage = (main: string): string =>
+  `Merging ${main} into this card's branch conflicts, so it was not run on an old ${main}. ` +
+  `Move it to In progress: its agent merges ${main} and resolves the conflicts.`;
+
+/** What the run does with the update's result. */
+export const cardSyncAction = (turn: CardSyncTurn, result: CardSyncResult): CardSyncAction => {
+  if (result.kind !== "conflict") return { kind: "go" };
+  return turn === "work"
+    ? { kind: "note", note: conflictNote(result.main, result.mainSha) }
+    : { kind: "wait", message: conflictWaitMessage(result.main) };
+};
+
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const HARNESS_DIR = ".aftermath/";
+const GIT_TIMEOUT_MS = 60_000;
+/** Aftermath's own identity on the merge commit, whatever the owner's git config says. */
+const AFTERMATH_IDENTITY = [
+  "-c",
+  `user.name=${HARNESS_COMMITTER.name}`,
+  "-c",
+  `user.email=${HARNESS_COMMITTER.email}`,
+  "-c",
+  "commit.gpgsign=false",
+] as const;
+
+const skipped = (reason: string): CardSyncResult => ({ kind: "skipped", reason });
+const sha = (s: string): string | null => (FULL_SHA.test(s.trim()) ? s.trim() : null);
+
+/** Uncommitted changes that count: the harness's `.aftermath/` and generated e2e output left out. */
+export const countsAsDirty = (porcelainRecord: string): boolean => {
+  if (porcelainRecord.length <= 3) return false;
+  const path = porcelainRecord.slice(3);
+  return !path.startsWith(HARNESS_DIR) && !isGeneratedPath(path);
+};
+
+export interface CardSyncInput {
+  readonly projectId: string;
+  readonly cardId: string;
+  /** The project checkout. */
+  readonly root: string;
+  /** The card's worktree row: its path, branch, the branch it was made from and its base. */
+  readonly worktree: {
+    readonly path: string;
+    readonly branch: string;
+    readonly baseRef: string | null;
+    readonly baseSha: string;
+  };
+  readonly moves: RefMoveLog;
+  /** The engine's git lock (`withGit`): the branch moves under it, as the sync's fast-forward does. */
+  readonly withGit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+}
+
+/** Updates the card's branch from main when it is behind (see the header). Never fails. */
+export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSyncResult> =>
+  Effect.gen(function* () {
+    const git = yield* harnessGit(input.root);
+    const dir = yield* git.cardDir(input.worktree.path);
+    const main = yield* readHeads(git.realRoot);
+    const mainSha = sha(main.head);
+    if (mainSha === null || !main.ref.startsWith("refs/heads/")) return skipped("the project checkout is not on a branch");
+    const mainBranch = main.ref.slice("refs/heads/".length);
+    // Only the branch the card was made from: a checkout switched to another branch is not main.
+    if (input.worktree.baseRef !== null && input.worktree.baseRef !== mainBranch) {
+      return skipped(`the project checkout is on ${mainBranch}, not ${input.worktree.baseRef}`);
+    }
+    const card = yield* readHeads(dir);
+    const cardRef = `refs/heads/${input.worktree.branch}`;
+    const head = sha(card.head);
+    if (head === null || card.ref !== cardRef) return skipped("the card's worktree is not on its branch");
+    const contains = yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", mainSha, head]);
+    if (contains.ok) {
+      if (input.worktree.baseSha === mainSha) return { kind: "up-to-date" } as const;
+      const baseOnMain = FULL_SHA.test(input.worktree.baseSha)
+        ? (yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", input.worktree.baseSha, mainSha])).ok
+        : false;
+      return baseOnMain ? ({ kind: "base-moved", baseSha: mainSha } as const) : ({ kind: "up-to-date" } as const);
+    }
+    // The owner took the last update of this branch back: left alone until main moves on (then the
+    // newest move is no longer that undo).
+    const last = yield* input.moves.last(input.projectId);
+    if (last !== null && last.reason === "undo" && last.ref === cardRef && last.newSha === head) {
+      return skipped("its last update from main was undone");
+    }
+    const status = yield* git.records(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+    if (status.some(countsAsDirty)) return skipped("uncommitted changes in the card's worktree");
+    const tree = yield* mergeTree(git, head, mainSha);
+    if (tree.kind === "conflict") return { kind: "conflict", main: mainBranch, mainSha } as const;
+    if (tree.kind === "error") return skipped(tree.message);
+    const merged = sha(
+      yield* git.run(
+        git.realRoot,
+        [...AFTERMATH_IDENTITY, "commit-tree", tree.tree, "-p", head, "-p", mainSha, "-F", "-"],
+        { input: `${mergeMainMessage(mainBranch, input.worktree.branch)}\n`, timeoutMs: GIT_TIMEOUT_MS },
+      ),
+    );
+    if (merged === null) return skipped("git made no merge commit");
+    const moved = yield* input.withGit(
+      Effect.gen(function* () {
+        // Re-read under the lock: an agent's commit since the merge was made is never dropped.
+        const now = yield* readHeads(dir);
+        if (now.ref !== cardRef || now.head !== head) return "changed" as const;
+        return yield* moveRef(dir, input.moves, {
+          move: { projectId: input.projectId, ref: cardRef, oldSha: head, newSha: merged, reason: cardSyncReason(input.cardId) },
+          args: ["merge", "--ff-only", "--no-autostash", "--no-edit", "-q", merged],
+        });
+      }),
+    );
+    if (moved === "changed") return skipped("the card's branch moved meanwhile");
+    if (moved === "busy") return skipped("git is busy");
+    if (moved === "failed") return skipped("git did not apply the merge");
+    return { kind: "merged", oldSha: head, newSha: merged, baseSha: mainSha, main: mainBranch } as const;
+  }).pipe(
+    // A git failure (typed) leaves the branch as it is; the run goes on with its old base.
+    Effect.catch(() => Effect.succeed(skipped("git failed"))),
+  );
+
+/** The card's activity line for a result, or null when it says nothing new. */
+export const cardSyncActivity = (result: CardSyncResult): string | null => {
+  switch (result.kind) {
+    case "merged":
+      return `Merged ${result.main} into the card's branch before the run.`;
+    case "conflict":
+      return `Merging ${result.main} into the card's branch conflicts.`;
+    case "skipped":
+      return result.reason === "uncommitted changes in the card's worktree"
+        ? "Not updated from main: the worktree has uncommitted changes; the run uses the old base."
+        : null;
+    default:
+      return null;
+  }
+};
+
+/**
+ * "Undo last sync" of a `card-sync` move. MUST run under the engine's `withGit(projectId)` lock.
+ * Refused unless the card's worktree is still on that branch at the merge and nothing is changed
+ * (the harness's own and generated output aside). Then `git reset --keep <oldSha>` in the
+ * worktree, logged as an `undo` first. `base`: the card's base to restore, the merge base of the
+ * branch's old head and the main commit merged in.
+ */
+export const undoCardSync = (
+  projectId: string,
+  root: string,
+  last: GitRefMoveRow,
+  worktreePath: string,
+  moves: RefMoveLog,
+): Effect.Effect<{ readonly outcome: UndoOutcome; readonly base: string | null }> =>
+  Effect.gen(function* () {
+    const refused = (reason: string) => ({ outcome: { kind: "refused", reason } as UndoOutcome, base: null });
+    if (!FULL_SHA.test(last.oldSha) || !FULL_SHA.test(last.newSha)) return refused("nothing to undo");
+    const git = yield* harnessGit(root);
+    const dir = yield* git.cardDir(worktreePath);
+    const heads = yield* readHeads(dir);
+    const branch = last.ref.replace(/^refs\/heads\//, "");
+    if (heads.ref !== last.ref) return refused(`the card's worktree is not on ${branch}`);
+    if (heads.head !== last.newSha) return refused(`${branch} moved on since the update`);
+    const status = yield* git.records(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+    if (status.some(countsAsDirty)) return refused("the card's worktree has local changes");
+    const mainParent = sha(yield* git.run(git.realRoot, ["rev-parse", "--verify", `${last.newSha}^2`], { readOnly: true }));
+    const moved = yield* moveRef(dir, moves, {
+      move: { projectId, ref: last.ref, oldSha: last.newSha, newSha: last.oldSha, reason: "undo" },
+      args: ["reset", "--keep", "-q", last.oldSha],
+    });
+    if (moved === "busy") return refused("git is busy; try again");
+    if (moved === "failed") return refused("git refused the undo");
+    const base =
+      mainParent === null ? null : sha(yield* git.run(git.realRoot, ["merge-base", last.oldSha, mainParent], { readOnly: true }));
+    return { outcome: { kind: "undone", ref: last.ref, fromSha: last.newSha, toSha: last.oldSha } as UndoOutcome, base };
+  }).pipe(
+    Effect.catch(() => Effect.succeed({ outcome: { kind: "refused", reason: "git did not answer" } as UndoOutcome, base: null })),
+  );
