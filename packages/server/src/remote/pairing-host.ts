@@ -1,6 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, type ECDH } from "node:crypto";
 import {
   DEVICE_ID_BITS,
+  P256_POINT_BYTES,
+  PAIR_PROTOCOL_VERSION_V2,
+  PAIR_QR_TOKEN_BITS,
+  PHONE_PAIR_URL_PREFIX,
+  type DeviceKeyAlg,
   NotFound,
   PairingNotConfirmed,
   PAIR_EMAIL_MAX,
@@ -24,7 +29,7 @@ import { SqlClient } from "effect/sql";
 import type { AuthServiceShape } from "../auth/auth-service.js";
 import { verifyGoogleIdToken, type VerifiedGoogle } from "./google-verify.js";
 import type { HostIdentity } from "./identity.js";
-import { commit, idTokenNonce, sas } from "./sas.js";
+import { commit, derivePushKey, idTokenNonce, makePushKex, qrMac, qrMacMatches, sas, sasV2 } from "./sas.js";
 
 /*
  * The host's side of pairing (remote-access spec, "Pairing protocol"), on `/pair`: one plain
@@ -46,6 +51,14 @@ import { commit, idTokenNonce, sas } from "./sas.js";
  * class only when a verified, nonce-bound Google `sub` equals the host owner's. Another person is
  * matched to its account by verified `sub`; otherwise the owner links it to a known person ("Same
  * person as …") or makes a new account. Nonces and the ID token are never logged or stored.
+ *
+ * Pairing v2 (iPhone spec §5.2), `hello.v = 2`, a phone: `{ v: 2, deviceName, appVersion,
+ * deviceKind: "phone", devicePubAlg: "p256", devicePub, pushKexPub, commit, qrMac? }`; step 2 adds
+ * `hostPushKexPub`; no Google round; the code is `sasV2`. A `qrMac` keyed with the token of a window
+ * opened by "Pair a phone" makes the request the owner's (`verification: "qr"`); without one (or a
+ * wrong one) it is another person's, as an unverified Mac. An approval stores the key algorithm, the
+ * device kind and the push key derived from both key-agreement keys (sealed). The QR token is never
+ * logged or stored.
  */
 
 const B64URL = "base64url";
@@ -82,10 +95,21 @@ interface Hello {
   readonly account: { readonly name: string; readonly email: string | null };
   readonly devicePub: string;
   readonly commit: string;
+  /** Pairing v2 (a phone). */
+  readonly phone?: { readonly alg: DeviceKeyAlg; readonly pushKexPub: string; readonly qrMac: unknown };
 }
+
+const parseHelloV2 = (m: Record<string, unknown>): Hello | undefined => {
+  if (!text(m.deviceName, PAIR_NAME_MAX) || !text(m.appVersion, PAIR_NAME_MAX)) return undefined;
+  if (m.deviceKind !== "phone" || m.devicePubAlg !== "p256") return undefined;
+  if (!isB64url(m.devicePub, P256_POINT_BYTES) || !isB64url(m.pushKexPub, P256_POINT_BYTES) || !isB64url(m.commit, SHA256_BYTES)) return undefined;
+  const deviceName = m.deviceName.trim();
+  return { deviceName, account: { name: deviceName, email: null }, devicePub: m.devicePub, commit: m.commit, phone: { alg: "p256", pushKexPub: m.pushKexPub, qrMac: m.qrMac } };
+};
 
 const parseHello = (raw: unknown): Hello | undefined => {
   const m = record(raw);
+  if (m !== undefined && m.v === PAIR_PROTOCOL_VERSION_V2) return parseHelloV2(m);
   const account = record(m?.account);
   if (m === undefined || account === undefined || m.v !== PAIR_PROTOCOL_VERSION) return undefined;
   if (!text(m.deviceName, PAIR_NAME_MAX) || !text(m.appVersion, PAIR_NAME_MAX)) return undefined;
@@ -107,7 +131,15 @@ interface Session {
   /** A refusal of it is under way (audited once, counted once). */
   refusing: boolean;
   /** What an approval stores. */
-  approval: { devicePub: string; deviceName: string; name: string; email: string | null; googleSub: string | null } | null;
+  approval: {
+    devicePub: string;
+    deviceName: string;
+    name: string;
+    email: string | null;
+    googleSub: string | null;
+    /** A phone: what its row and push key need. */
+    phone: { readonly alg: DeviceKeyAlg; readonly kex: ECDH; readonly pushKexPub: string; readonly hostNonce: string; readonly clientNonce: string } | null;
+  } | null;
   readonly ended: Deferred.Deferred<End>;
 }
 
@@ -119,6 +151,8 @@ interface PeerFailures {
   dropped: number;
   /** A reveal that did not match its commitment (review M3: never the user's "Codes don't match"). */
   commitment: number;
+  /** A phone whose `qrMac` did not match this window's QR token (it went on as another person). */
+  qr: number;
 }
 
 interface Window {
@@ -127,6 +161,8 @@ interface Window {
   refusals: number;
   session: Session | null;
   readonly peerFailures: PeerFailures;
+  /** "Pair a phone": the QR code's one-time token (base64url); null for "Pair a device". */
+  readonly qrToken: string | null;
 }
 
 export interface PairingHostDeps {
@@ -144,16 +180,23 @@ export interface PairingHostDeps {
    */
   readonly announceGranted: (accountId: string, projectIds: readonly string[]) => Effect.Effect<void>;
   readonly log: (line: string) => void;
+  /** The `address:port` routes a phone's QR lists (LAN, then tailnet). */
+  readonly phoneRoutes?: () => readonly string[];
+  /** Seals a phone's push key for `device_push_keys` (the Keychain data key). */
+  readonly sealPushKey?: (key: Uint8Array) => string;
 }
 
 export interface PairingHost {
-  /** Opens (or reopens, fresh) the window; the caller checked that remote access is on. */
-  readonly open: Effect.Effect<void>;
+  /**
+   * Opens (or reopens, fresh) the window; the caller checked that remote access is on. `phone`: the
+   * window also carries a QR token ("Pair a phone").
+   */
+  readonly open: (phone?: boolean) => Effect.Effect<void>;
   /** Closes the window; a pending request is refused `closed`. */
   readonly close: Effect.Effect<void>;
   readonly isOpen: () => boolean;
   /** For `RemoteHostState.pairing`. */
-  readonly state: () => { readonly closesAt: number; readonly connecting: boolean; readonly pending: PairingRequest | null } | null;
+  readonly state: () => { readonly closesAt: number; readonly connecting: boolean; readonly pending: PairingRequest | null; readonly phoneUrl?: string } | null;
   readonly decide: (
     requestId: string,
     decision: "approve" | "deny",
@@ -210,7 +253,9 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
               );
       const f = current.peerFailures;
       const summary =
-        f.busy + f.dropped + f.commitment === 0 ? Effect.void : audit(AUDIT_DENY, null, null, { reason: PEER_FAILURES, busy: f.busy, dropped: f.dropped, commitment: f.commitment });
+        f.busy + f.dropped + f.commitment + f.qr === 0
+          ? Effect.void
+          : audit(AUDIT_DENY, null, null, { reason: PEER_FAILURES, busy: f.busy, dropped: f.dropped, commitment: f.commitment, qr: f.qr });
       return ending.pipe(Effect.andThen(summary), Effect.andThen(deps.publish));
     });
 
@@ -245,13 +290,36 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       else yield* deps.publish;
     });
 
-  const open = Effect.gen(function* () {
-    yield* closeWindow("closed");
-    const timer = setTimeout(() => Effect.runFork(closeWindow("timeout")), deps.windowMs);
-    timer.unref();
-    window = { closesAt: Date.now() + deps.windowMs, timer, refusals: 0, session: null, peerFailures: { busy: 0, dropped: 0, commitment: 0 } };
-    yield* deps.publish;
-  });
+  const open = (phone?: boolean) =>
+    Effect.gen(function* () {
+      yield* closeWindow("closed");
+      const timer = setTimeout(() => Effect.runFork(closeWindow("timeout")), deps.windowMs);
+      timer.unref();
+      window = {
+        closesAt: Date.now() + deps.windowMs,
+        timer,
+        refusals: 0,
+        session: null,
+        peerFailures: { busy: 0, dropped: 0, commitment: 0, qr: 0 },
+        qrToken: phone === true ? randomId(PAIR_QR_TOKEN_BITS / 8) : null,
+      };
+      yield* deps.publish;
+    });
+
+  /** The link the QR code shows (iPhone spec §5.1): `aftermath://pair?v=2&h=&k=&n=&a=&t=`. */
+  const phoneUrl = (token: string): string | undefined => {
+    const identity = deps.identity();
+    if (identity === undefined) return undefined;
+    const params = new URLSearchParams({
+      v: String(PAIR_PROTOCOL_VERSION_V2),
+      h: identity.hostId,
+      k: identity.publicKeyRaw,
+      n: deps.hostName(),
+      a: (deps.phoneRoutes?.() ?? []).join(","),
+      t: token,
+    });
+    return `${PHONE_PAIR_URL_PREFIX}?${params.toString()}`;
+  };
 
   /**
    * The account an approval lands on, and what is written, in one transaction.
@@ -312,10 +380,28 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
           }
         }
         const deviceId = randomId(DEVICE_ID_BYTES);
-        yield* sql`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at)
-          VALUES (${deviceId}, ${accountId}, ${a.deviceName}, ${a.devicePub}, ${now})`;
+        const phone = a.phone;
+        yield* sql`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, key_alg, device_kind)
+          VALUES (${deviceId}, ${accountId}, ${a.deviceName}, ${a.devicePub}, ${now}, ${phone?.alg ?? "ed25519"}, ${phone === null ? "mac" : "phone"})`;
+        if (phone !== null) {
+          // The push key (iPhone spec §6.2): derived now (the host's key-agreement key lives only in
+          // this session), sealed with the Keychain data key; without a sealer there is no push.
+          const identity = deps.identity();
+          if (deps.sealPushKey !== undefined && identity !== undefined) {
+            const key = derivePushKey({
+              ownPrivate: phone.kex,
+              peerPub: phone.pushKexPub,
+              hostNonce: phone.hostNonce,
+              clientNonce: phone.clientNonce,
+              hostId: identity.hostId,
+              deviceId,
+            });
+            yield* sql`INSERT INTO device_push_keys (device_id, key_sealed, created_at) VALUES (${deviceId}, ${deps.sealPushKey(key)}, ${now})`;
+            key.fill(0);
+          }
+        }
         yield* sql`INSERT INTO remote_audit (at, event, account_id, device_id, detail)
-          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: request.kind, verification: request.verification, account: existing ? "existing" : "new", grants: request.kind === "person" ? grants.length : null })})`;
+          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: request.kind, verification: request.verification, account: existing ? "existing" : "new", grants: request.kind === "person" ? grants.length : null, ...(phone === null ? {} : { deviceKind: "phone" }) })})`;
         const won = yield* Deferred.succeed(session.ended, { kind: "approved", deviceId, pairedAs: request.kind });
         if (!won) return yield* new NotFound({ what: "pairing request", id: request.requestId });
         return { deviceId, accountId, existing, added };
@@ -441,7 +527,9 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       const hello = first.kind === "msg" ? parseHello(first.value) : undefined;
       if (hello === undefined) return yield* dropped;
       const hostNonce = randomId(NONCE_BYTES);
-      yield* send({ hostId: identity.hostId, hostPub: identity.publicKeyRaw, hostNonce, hostName: deps.hostName() });
+      // A phone: a fresh key-agreement key for its push key (step 2 carries its point).
+      const kex = hello.phone === undefined ? undefined : makePushKex();
+      yield* send({ hostId: identity.hostId, hostPub: identity.publicKeyRaw, hostNonce, hostName: deps.hostName(), ...(kex === undefined ? {} : { hostPushKexPub: kex.pub }) });
 
       // Step 3 (optional: a browser round), then step 4, both by `PAIR_REVEAL_TIMEOUT_MS` after hello
       // (review M3a: a silent peer cannot hold the one slot for the whole window).
@@ -449,7 +537,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       const left = () => Math.max(0, revealBy - Date.now());
       let reply = yield* next(left());
       let idToken: string | undefined;
-      if (reply.kind === "msg" && typeof reply.value?.googleIdToken === "string") {
+      if (hello.phone === undefined && reply.kind === "msg" && typeof reply.value?.googleIdToken === "string") {
         idToken = reply.value.googleIdToken;
         reply = yield* next(Math.min(PAIR_STEP_TIMEOUT_MS, left()));
       }
@@ -474,34 +562,61 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       }
       const owner = yield* deps.auth.owner;
       const ownerSub = owner._tag === "Some" ? owner.value.googleSub : null;
-      const kind: PairedAs = verified !== undefined && ownerSub !== null && verified.sub === ownerSub ? "owner" : "person";
+      // A phone that scanned this window's QR code is the owner's device (iPhone spec §5.2): the token
+      // travelled optically from the owner's unlocked screen. A wrong MAC goes on as another person.
+      const qrToken = current.qrToken;
+      const phone = hello.phone;
+      const qrOwner =
+        phone !== undefined &&
+        qrToken !== null &&
+        owner._tag === "Some" &&
+        phone.qrMac !== undefined &&
+        qrMacMatches(qrMac(qrToken, { hostId: identity.hostId, alg: phone.alg, devicePub: hello.devicePub, pushKexPub: phone.pushKexPub }), phone.qrMac);
+      if (phone !== undefined && phone.qrMac !== undefined && !qrOwner) current.peerFailures.qr += 1;
+      const kind: PairedAs = qrOwner || (verified !== undefined && ownerSub !== null && verified.sub === ownerSub) ? "owner" : "person";
+      // The QR owner lands on the owner's account, found by the owner's own `sub` (when Google is set up).
+      const matchSub = qrOwner ? ownerSub : (verified?.sub ?? null);
       const holders =
-        verified === undefined
+        matchSub === null
           ? []
           : yield* withSql(
               Effect.gen(function* () {
                 const sql = yield* SqlClient.SqlClient;
                 return yield* sql<{ id: string; kind: string; revoked: number }>`SELECT id, kind, revoked_at IS NOT NULL AS revoked
-                  FROM remote_accounts WHERE google_sub = ${verified.sub}`;
+                  FROM remote_accounts WHERE google_sub = ${matchSub}`;
               }),
             ).pipe(Effect.orDie);
       const matched = holders.filter((h) => h.kind === kind && h.revoked === 0);
       const matchedId = matched[0]?.id ?? null;
       // A person: the account it matched, else the known people it may be linked to ("Same person as").
       const accounts = kind === "person" ? yield* personAccounts(matchedId) : [];
-      const name = verified?.name ?? hello.account.name;
-      const email = verified === undefined ? hello.account.email : verified.email;
-      session.approval = { devicePub: hello.devicePub, deviceName: hello.deviceName, name, email, googleSub: verified?.sub ?? null };
+      const ownerValue = owner._tag === "Some" ? owner.value : undefined;
+      const name = qrOwner && ownerValue !== undefined ? ownerValue.name : (verified?.name ?? hello.account.name);
+      const email = qrOwner && ownerValue !== undefined ? ownerValue.email : verified === undefined ? hello.account.email : verified.email;
+      session.approval = {
+        devicePub: hello.devicePub,
+        deviceName: hello.deviceName,
+        name,
+        email,
+        googleSub: matchSub,
+        phone:
+          phone === undefined || kex === undefined ? null : { alg: phone.alg, kex: kex.ecdh, pushKexPub: phone.pushKexPub, hostNonce, clientNonce },
+      };
+      const code =
+        phone === undefined || kex === undefined
+          ? sas(identity.publicKeyRaw, hello.devicePub, hostNonce, clientNonce)
+          : sasV2({ alg: phone.alg, hostPub: identity.publicKeyRaw, devicePub: hello.devicePub, pushKexPub: phone.pushKexPub, hostPushKexPub: kex.pub, hostNonce, clientNonce });
       session.request = {
         requestId: randomId(ACCOUNT_ID_BYTES),
         account: { name, email },
-        verification: verified === undefined ? "none" : "google",
+        verification: qrOwner ? "qr" : verified === undefined ? "none" : "google",
         kind,
+        ...(phone === undefined ? {} : { deviceKind: "phone" as const }),
         matchedAccountId: matchedId,
         // Review M5: the owner is told this verified account was revoked here before.
         previouslyRevoked: holders.some((h) => h.revoked === 1),
         deviceName: hello.deviceName,
-        code: sas(identity.publicKeyRaw, hello.devicePub, hostNonce, clientNonce),
+        code,
         clientConfirmed: false,
         accounts,
       };
@@ -545,7 +660,15 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     state: () =>
       window === null
         ? null
-        : { closesAt: window.closesAt, connecting: window.session !== null && window.session.request === null, pending: window.session?.request ?? null },
+        : (() => {
+            const url = window.qrToken === null ? undefined : phoneUrl(window.qrToken);
+            return {
+              closesAt: window.closesAt,
+              connecting: window.session !== null && window.session.request === null,
+              pending: window.session?.request ?? null,
+              ...(url === undefined ? {} : { phoneUrl: url }),
+            };
+          })(),
     decide,
     route,
   };

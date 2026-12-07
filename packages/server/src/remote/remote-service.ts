@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, networkInterfaces } from "node:os";
 import {
   ADVERT_RETRY_DELAYS_MS,
   BONJOUR_TXT_VERSION,
@@ -126,7 +126,8 @@ export interface RemoteServiceShape {
   /** Emits at once, then on every change. */
   readonly watch: Stream.Stream<RemoteHostState>;
   /** The owner opens the pairing window (remote access must be on, the owner signed in). */
-  readonly openPairing: Effect.Effect<void, NotSignedIn | RemoteOff>;
+  /** `phone`: "Pair a phone" (the window also carries a QR token, iPhone spec §5.1). */
+  readonly openPairing: (phone?: boolean) => Effect.Effect<void, NotSignedIn | RemoteOff>;
   readonly closePairing: Effect.Effect<void>;
   /** The owner's answer to the pending pairing request. */
   readonly decidePairing: (
@@ -385,6 +386,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         publish,
         announceGranted: config.announceGranted ?? (() => Effect.void),
         log,
+        phoneRoutes: () => phoneRoutes(),
+        ...(config.sealer === undefined ? {} : { sealPushKey: (key: Uint8Array) => config.sealer!.seal(key) }),
       });
       pairingHost = pairing;
 
@@ -810,17 +813,39 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         return [...covered, ...names].map((address): HostRoute => ({ kind: "tailnet", address, port: listenPort }));
       });
 
+      /**
+       * The `address:port` routes a phone's QR code lists (iPhone spec §5.1): the LAN IPv4 addresses
+       * the listener answers on (a specific bind: itself), then the tailnet routes.
+       */
+      const phoneRoutes = (): readonly string[] => {
+        const listening = boundHost;
+        if (running === null || listening === null || port === null) return [];
+        const tailnetV4 = new Set(tailscale.addresses());
+        const lan =
+          reach === "tailscale-only"
+            ? []
+            : listening === LAN_BIND_HOST
+              ? Object.values(networkInterfaces())
+                  .flatMap((list) => list ?? [])
+                  .filter((i) => i.family === "IPv4" && !i.internal && !tailnetV4.has(i.address))
+                  .map((i) => i.address)
+              : [listening];
+        const tail = Effect.runSync(hostRoutes).map((r) => r.address);
+        return [...new Set([...lan, ...tail])].map((address) => `${address}:${port}`);
+      };
+
       const dismissNotice = Effect.gen(function* () {
         notice = null;
         yield* withSql(settingsDb.set(NOTICE_KEY, ""));
         yield* publish;
       });
 
-      const openPairing = Effect.gen(function* () {
-        if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
-        if (running === null) return yield* new RemoteOff();
-        yield* pairing.open;
-      });
+      const openPairing = (phone?: boolean) =>
+        Effect.gen(function* () {
+          if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
+          if (running === null) return yield* new RemoteOff();
+          yield* pairing.open(phone);
+        });
 
       const revokeDevice: RemoteServiceShape["revokeDevice"] = (deviceId) =>
         Effect.gen(function* () {
