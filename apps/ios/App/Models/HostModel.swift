@@ -98,4 +98,24 @@ final class HostModel: Identifiable {
     func thread(_ id: String) -> ThreadSummary? {
         workspace?.projects.lazy.flatMap(\.threads).first { $0.id == id }
     }
+
+    /// The host's contract version as last read (Settings), nil before the first dial.
+    var contract: String? { paired.contract }
+
+    /// The contract-major mismatch, if any (the "Update Aftermath" banner).
+    var updateNeeded: ContractCheck? {
+        if case let .updateNeeded(check) = state { return check }
+        return nil
+    }
+
+    /// The workspace's projects, in the host's order (the board's project picker).
+    var projects: [Project] { workspace?.projects.map(\.project) ?? [] }
+
+    /// "Unpair this iPhone": the signed `POST /unpair`; throws when the host can't be reached.
+    func unpair() async throws {
+        try await connection.unpair()
+        for t in tasks { t.cancel() }
+        tasks = []
+        state = .unpaired
+    }
 }

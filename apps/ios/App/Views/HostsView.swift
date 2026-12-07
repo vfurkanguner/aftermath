@@ -34,6 +34,9 @@ struct HostsView: View {
             }
         }
         .navigationTitle("Aftermath")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
+        }
         .overlay {
             if model.hosts.isEmpty {
                 ContentUnavailableView("No Mac yet", systemImage: "laptopcomputer.and.iphone", description: Text("Pair this iPhone with a Mac running Aftermath."))
@@ -70,6 +73,20 @@ struct HostRow: View {
         case .updateNeeded, .unpaired: return .red
         case .unreachable, .stopped: return .gray
         }
+    }
+}
+
+/// The gear that opens Settings (a sheet over whatever shows).
+struct SettingsButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            model.showSettings = true
+        } label: {
+            Label("Settings", systemImage: "gearshape")
+        }
+        .accessibilityIdentifier("settings-button")
     }
 }
 

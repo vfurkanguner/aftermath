@@ -5,6 +5,8 @@ import Foundation
 public protocol HostTransport: Sendable {
     func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse)
     func webSocket(_ url: URL, headers: [String: String], timeout: TimeInterval) -> TextSocket
+    /// A plain HTTP request (a signed `/files?cap=` GET).
+    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
 public final class URLSessionTransport: HostTransport, @unchecked Sendable {
@@ -17,6 +19,12 @@ public final class URLSessionTransport: HostTransport, @unchecked Sendable {
     public func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "GET"
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HostError.badAnswer }
+        return (data, http)
+    }
+
+    public func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw HostError.badAnswer }
         return (data, http)
@@ -156,6 +164,9 @@ public actor HostConnection {
     var wake: CheckedContinuation<Void, Never>?
     var sleepCount = 0
     var client: RpcClient?
+    /// The live connection's route and signer (its clock offset), for signed `/files` requests.
+    var live: (route: String, signer: RequestSigner)?
+    var dialed: [String: RequestSigner] = [:]
     var subscribers: [UUID: AsyncStream<RpcClient>.Continuation] = [:]
     var stateWatchers: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
     public private(set) var state: ConnectionState = .stopped
@@ -244,11 +255,14 @@ public actor HostConnection {
                 let (connected, route) = try await dialAny()
                 if Task.isCancelled { await connected.close(); return }
                 client = connected
+                live = dialed[route].map { (route, $0) }
+                dialed = [:]
                 set(.connected(route: route))
                 let began = ContinuousClock.now
                 for c in subscribers.values { c.yield(connected) }
                 await connected.waitClosed()
                 client = nil
+                live = nil
                 if Task.isCancelled { return }
                 set(.connecting)
                 // A link that dropped at once is not dialed again at once.
@@ -313,9 +327,11 @@ public actor HostConnection {
 
     func dial(_ route: String) async throws -> RpcClient {
         let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+        noteContract(hello.contract)
         let hint = ContractCheck(contract: hello.contract)
         if hint != .ok { throw HostError.contract(hint) }
         let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
+        dialed[route] = signer
         guard let url = URL(string: "ws://\(route)\(Wire.rpcPath)") else { throw HostError.unreachable("Bad address \(route)") }
         let headers = try signer.headers(method: "GET", pathAndQuery: Wire.rpcPath)
         let socket = transport.webSocket(url, headers: headers, timeout: 8)
@@ -324,6 +340,7 @@ public actor HostConnection {
         // The signed re-check (spec §3). A host without `GetHostInfo` (contract 1.0) keeps the hint.
         do {
             let info = try await withTimeout(8) { try await client.call(RpcTag.getHostInfo, as: HostInfo.self) }
+            noteContract(info.contract)
             let check = ContractCheck(contract: info.contract)
             if check != .ok {
                 await client.close()
@@ -361,6 +378,101 @@ public actor HostConnection {
         host.learn(routes)
         if host.routes != before { onHostChange?(host) }
     }
+
+    /// Keeps the contract the host last said (Settings shows it, also when it is another major).
+    func noteContract(_ contract: String?) {
+        guard let contract, contract != host.contract else { return }
+        host.contract = contract
+        onHostChange?(host)
+    }
+}
+
+// MARK: unpairing
+
+public extension HostConnection {
+    /// "Unpair this iPhone" (spec §7.3): a signed `POST /unpair` ends this device on the host,
+    /// then the connection stops. Tried on the live route first, then each route in dial order
+    /// (each after a `/hello` for the host's clock). A `401` that says the pairing already ended
+    /// counts as done. Throws when no route took it; the connection is left as it was.
+    func unpair() async throws {
+        var order: [String] = []
+        for r in [live?.route].compactMap({ $0 }) + host.dialOrder where !order.contains(r) { order.append(r) }
+        var last: Error = HostError.unreachable("No address for \(host.hostName)")
+        for route in order {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let signer: RequestSigner
+                if let live, live.route == route {
+                    signer = live.signer
+                } else {
+                    let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+                    signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
+                }
+                guard let url = URL(string: "http://\(route)\(Wire.unpairPath)") else { continue }
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+                request.httpMethod = "POST"
+                request.httpBody = Data()
+                for (name, value) in try signer.headers(method: "POST", pathAndQuery: Wire.unpairPath) {
+                    request.setValue(value, forHTTPHeaderField: name)
+                }
+                let response: HTTPURLResponse
+                do { (_, response) = try await transport.fetch(request) } catch {
+                    throw HostError.unreachable("Can't reach \(route)")
+                }
+                if Self.unpairDone(status: response.statusCode, refusal: response.value(forHTTPHeaderField: Wire.headerRefusal)) {
+                    await stop()
+                    set(.unpaired)
+                    return
+                }
+                last = HostError.unreachable("\(route) answered \(response.statusCode)")
+            } catch let e as HostError {
+                last = e
+            }
+        }
+        throw last
+    }
+
+    /// `204` (ended now) or `401 unpaired` (ended before): either way this device is no longer paired.
+    static func unpairDone(status: Int, refusal: String?) -> Bool {
+        (200 ..< 300).contains(status) || (status == 401 && refusal == Wire.refusalUnpaired)
+    }
+}
+
+// MARK: steering and files
+
+public extension HostConnection {
+    /// The connected client, or `RpcFailure.disconnected` while there is none.
+    func connectedClient() throws -> RpcClient {
+        guard let client else { throw RpcFailure.disconnected }
+        return client
+    }
+
+    /// Runs a steering call on the live connection.
+    @discardableResult
+    func perform(_ call: SteerCall) async throws -> JSONValue? {
+        try await connectedClient().perform(call)
+    }
+
+    /// A GET for `pathAndQuery` (a grant's `/files?cap=…`) on the live route, signed now: each
+    /// fetch carries its own signature (spec §7.4), as `/files` sits behind the same guard as `/rpc`.
+    func signedRequest(_ pathAndQuery: String, timeout: TimeInterval = 30) throws -> URLRequest {
+        guard let live else { throw RpcFailure.disconnected }
+        guard pathAndQuery.hasPrefix("/"), let url = URL(string: "http://\(live.route)\(pathAndQuery)") else { throw HostError.badAnswer }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        for (name, value) in try live.signer.headers(method: "GET", pathAndQuery: pathAndQuery) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return request
+    }
+
+    /// Fetches a signed file.
+    func fetchFile(_ pathAndQuery: String) async throws -> Data {
+        let request = try signedRequest(pathAndQuery)
+        let (data, response) = try await transport.fetch(request)
+        guard response.statusCode == 200 else { throw FileLoadError.status(response.statusCode) }
+        return data
+    }
 }
 
 // MARK: following streams across reconnects
@@ -376,6 +488,20 @@ public extension HostConnection {
             do {
                 for try await batch in client.stream(RpcTag.subscribeThread, payload, of: ThreadEvent.self) {
                     await apply(batch)
+                }
+            } catch let f as RpcFailure {
+                if f != .disconnected { await failed(f) }
+            } catch {}
+        }
+    }
+
+    /// Follows one project's board (`WatchBoard`): each snapshot as it comes, on every connection.
+    nonisolated func followBoard(_ projectId: String, apply: @escaping @Sendable (BoardSnapshot) async -> Void, failed: @escaping @Sendable (RpcFailure) async -> Void = { _ in }) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            do {
+                for try await batch in client.stream(RpcTag.watchBoard, .object(["projectId": .string(projectId)]), of: BoardSnapshot.self) {
+                    if let last = batch.last { await apply(last) }
                 }
             } catch let f as RpcFailure {
                 if f != .disconnected { await failed(f) }

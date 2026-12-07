@@ -3,6 +3,7 @@ import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useEffect, useState } from "react";
 import { useColumnIds, useDropIndicator } from "@/data/board";
 import { BoardCard } from "./board-card";
+import { MergeColumnTools } from "./merge-column-tools";
 import { NewCard } from "./new-card";
 
 /** Below a card's own priority, so a card under the pointer wins over its column. */
@@ -13,7 +14,7 @@ const COLUMN_ACCEPT = "card";
  * A column mounts its first cards with the board and the rest in steps, one task each (phase 13
  * perf): mounting a full board (1 000 cards) at once was one long task of 90-110 ms. The first
  * step covers a column's tallest view; a step is small enough to stay well under 50 ms with all
- * six columns stepping together.
+ * seven columns stepping together.
  */
 const FIRST_MOUNT = 24;
 const MOUNT_STEP = 32;
@@ -87,6 +88,7 @@ export const BoardColumn = memo(function BoardColumn({
         {column === "backlog" || column === "todo" ? (
           <NewCard projectId={projectId} column={column} label={label} />
         ) : null}
+        {column === "merge" ? <MergeColumnTools projectId={projectId} /> : null}
       </header>
       <div
         ref={ref}

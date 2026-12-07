@@ -940,6 +940,15 @@ const scheduledTasksMigration = Effect.gen(function* () {
  * cascades) and put back.
  */
 const rebuildCardsAttention = (p: { readonly tag: string; readonly present: string; readonly anchor: string; readonly added: string }) =>
+  rebuildCardsCheck({ tag: p.tag, present: p.present, anchor: p.anchor, replacement: `${p.anchor},${p.added}` });
+
+/**
+ * `cards` rebuilt with one CHECK list changed: `anchor` (the list the table already has) becomes
+ * `replacement`. Skipped when the DDL already holds `present`. The new table is the stored DDL with
+ * only that text changed; the children are saved in temp tables first (dropping `cards` cascades)
+ * and put back.
+ */
+const rebuildCardsCheck = (p: { readonly tag: string; readonly present: string; readonly anchor: string; readonly replacement: string }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const cardsSql = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'`;
@@ -949,9 +958,7 @@ const rebuildCardsAttention = (p: { readonly tag: string; readonly present: stri
     if (!ddl.includes(p.anchor) || !header.test(ddl)) {
       return yield* Effect.die(new Error(`${p.tag}: cards table not as expected`));
     }
-    const next = ddl
-      .replace(header, "CREATE TABLE cards_next (")
-      .replace(p.anchor, `${p.anchor},${p.added}`);
+    const next = ddl.replace(header, "CREATE TABLE cards_next (").replace(p.anchor, p.replacement);
     yield* sql.unsafe(next);
     const columns = (yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`)
       .map((c) => `"${c.name}"`)
@@ -1024,6 +1031,52 @@ const mcpAppViewsMigration = Effect.gen(function* () {
   )`;
 });
 
+/**
+ * 0044 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
+ * worktree a review run's verdict was given on (every verdict, not only an approve). A review
+ * requested while the content still matches the last `changes` verdict's is not run again. NULL:
+ * none recorded (older rows, or no verdict). Idempotent.
+ */
+const runReviewedFingerprintMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "reviewed_fingerprint")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN reviewed_fingerprint TEXT`;
+  }
+});
+
+/**
+ * 0045 (owner-chat stop and cancel): `cards.attention` gains `cancelled` (the owner had the card
+ * cancelled from their own chat: it waits in Backlog, never pulled or merged, until the owner moves
+ * it again). Idempotent.
+ */
+const cardCancelledMigration = rebuildCardsAttention({
+  tag: "0045",
+  present: "'cancelled'",
+  anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error'`,
+  added: "'cancelled'",
+});
+
+/**
+ * 0046 (Merge column, owner decision 2026-12-07): `cards.column_id` gains `merge`, between `test`
+ * and `done`. The C3 merge queue lives there and Done means "on main". Cards in Done that the queue
+ * still holds (`queued`, `merging`, `waiting`) or that it refused there (`failed`, `conflict`) move
+ * to Merge, keeping their rank (unique within Done, so within the empty Merge too) and their merge
+ * state; merged (and reverted, never queued) ones stay in Done. Idempotent: the rebuild is guarded
+ * and the move finds nothing the second time.
+ */
+const mergeColumnMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* rebuildCardsCheck({
+    tag: "0046",
+    present: "'test','merge','done'",
+    anchor: "'review','test','done'",
+    replacement: "'review','test','merge','done'",
+  });
+  yield* sql`UPDATE cards SET column_id = 'merge'
+    WHERE column_id = 'done' AND merge_state IN ('queued','merging','waiting','failed','conflict')`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1068,5 +1121,8 @@ export const migrations = {
   "0041_mcp_app_views": mcpAppViewsMigration,
   "0042_iphone_devices": iphoneDevicesMigration,
   "0043_noise_keys": noiseKeysMigration,
-  "0044_push": pushMigration,
+  "0044_run_reviewed_fingerprint": runReviewedFingerprintMigration,
+  "0045_card_cancelled": cardCancelledMigration,
+  "0046_merge_column": mergeColumnMigration,
+  "0047_push": pushMigration,
 };

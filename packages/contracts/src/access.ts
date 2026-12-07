@@ -264,6 +264,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UndoStart: project("card"),
   ResumeCard: project("card"),
   StopCard: project("card"),
+  ResumeCardNow: project("card"),
+  ResumeAllPaused: project("project"),
   AddCardImage: project("card-attachment"),
   RemoveCardImage: project("card"),
   RemoveWorktree: project("card"),

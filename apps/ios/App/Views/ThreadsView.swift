@@ -29,6 +29,9 @@ struct ThreadsView: View {
                     }
                     .listStyle(.insetGrouped)
                 }
+            } else if let check = host.updateNeeded {
+                UpdateBanner(hostName: host.name, check: check, contract: host.contract)
+                    .padding()
             } else {
                 VStack(spacing: 12) {
                     if host.isConnected || host.state == .connecting {
@@ -44,6 +47,20 @@ struct ThreadsView: View {
         }
         .navigationTitle(host.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    BoardView(host: host)
+                } label: {
+                    Label("Board", systemImage: "rectangle.split.3x1")
+                }
+                .disabled(host.projects.isEmpty)
+                .accessibilityIdentifier("board-button")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                SettingsButton()
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if host.workspace != nil, !host.isConnected {
                 Text(host.stateText)

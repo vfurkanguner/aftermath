@@ -26,6 +26,8 @@ export const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   "secret-found": "failed",
   // The harness's failure, not the card's: the owner (or the harness card) acts.
   "harness-error": "needs-you",
+  // The owner cancelled it: parked in Backlog until the owner moves it again.
+  cancelled: "idle",
 };
 
 const TESTING = "Testing…";
@@ -46,6 +48,7 @@ export const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   "rule-file": "Rule files changed",
   "secret-found": "Secret found",
   "harness-error": "Harness error",
+  cancelled: "Cancelled",
 };
 
 export interface BadgeInput {

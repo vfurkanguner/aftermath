@@ -421,7 +421,7 @@ export const setTestReport = (id: string, report: TestReport) =>
   }).pipe(Effect.asVoid, Effect.orDie);
 
 /**
- * The Done cards of a project whose newest test run passed: their passed count and duration (the
+ * The Merge and Done cards of a project whose newest test run passed: their passed count and duration (the
  * board's "Tests passed" note). One query per board read; a row that does not decode is skipped.
  */
 export const passedTestSummaries = (projectId: string) =>
@@ -429,7 +429,7 @@ export const passedTestSummaries = (projectId: string) =>
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{ readonly cardId: string; readonly report: string }>`
       SELECT r.card_id AS cardId, r.test_report AS report FROM card_runs r JOIN cards c ON c.id = r.card_id
-      WHERE c.project_id = ${projectId} AND c.column_id = 'done' AND r.kind = 'test' AND r.state = 'completed'
+      WHERE c.project_id = ${projectId} AND c.column_id IN ('merge','done') AND r.kind = 'test' AND r.state = 'completed'
         AND r.test_report IS NOT NULL
         AND r.seq = (SELECT MAX(r2.seq) FROM card_runs r2 WHERE r2.card_id = r.card_id AND r2.kind = 'test')`;
     const out = new Map<string, { readonly passed: number; readonly durationMs: number }>();
@@ -544,6 +544,55 @@ export const replaceApproval = (cardId: string, expected: Pick<SavedApproval, "h
     if (current === null || current.head !== expected.head || current.treeSha256 !== expected.treeSha256) return false;
     yield* sql`UPDATE card_runs SET approval = ${JSON.stringify(next)} WHERE id = ${row.id} AND approval = ${row.approval}`;
     return true;
+  }).pipe(Effect.orDie);
+
+/** The worktree a review's verdict was given on (0044 `reviewed_fingerprint`). */
+export const ReviewedFingerprint = Schema.Struct({ head: Schema.String, treeSha256: Schema.String });
+export type ReviewedFingerprint = typeof ReviewedFingerprint.Type;
+const decodeFingerprint = Schema.decodeUnknownOption(Schema.fromJsonString(ReviewedFingerprint));
+
+/** Saves the worktree a review run's verdict was given on; written with the run's end. */
+export const setReviewedFingerprint = (runId: string, fingerprint: ReviewedFingerprint | null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const json = fingerprint === null ? null : JSON.stringify({ head: fingerprint.head, treeSha256: fingerprint.treeSha256 });
+    yield* sql`UPDATE card_runs SET reviewed_fingerprint = ${json} WHERE id = ${runId}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/** The card's last verdict (`lastVerdict`): the review run that gave it, its report and worktree. */
+export interface LastVerdict {
+  readonly runId: string;
+  /** The review's own thread (null: none recorded). */
+  readonly threadId: string | null;
+  readonly report: ReviewReport;
+  /** Null: not recorded (a row from before 0044). */
+  readonly fingerprint: ReviewedFingerprint | null;
+}
+
+/**
+ * Review convergence: the card's newest review that ended with a verdict (`completed`, its report
+ * decodes), other than `exceptRunId` (the review now starting), or null. A review that failed, was
+ * stopped or cancelled gives none, so it never hides the verdict before it. Its `changes` findings
+ * are what the next fix run must address and the next review checks first.
+ */
+export const lastVerdict = (cardId: string, exceptRunId: string | null = null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly threadId: string | null; readonly report: string; readonly fingerprint: string | null }>`
+      SELECT id, thread_id AS threadId, review_report AS report, reviewed_fingerprint AS fingerprint FROM card_runs
+      WHERE card_id = ${cardId} AND kind = 'review' AND state = 'completed' AND review_report IS NOT NULL
+        AND id <> ${exceptRunId ?? ""}
+      ORDER BY seq DESC LIMIT 1`;
+    const row = rows[0];
+    if (row === undefined) return null;
+    const report = decodeReview(row.report);
+    if (Option.isNone(report)) return null;
+    return {
+      runId: row.id,
+      threadId: row.threadId,
+      report: report.value,
+      fingerprint: row.fingerprint === null ? null : Option.getOrNull(decodeFingerprint(row.fingerprint)),
+    } satisfies LastVerdict;
   }).pipe(Effect.orDie);
 
 /**

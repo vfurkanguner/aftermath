@@ -18,7 +18,6 @@ import { projectKey } from "../kanban/e2e-config.js";
 import {
   cleanMergeChecks,
   DEFAULT_MERGE_CHECKS,
-  mergeButtonRefusal,
   parseMergeAuto,
   parseMergeChecks,
   parseMergePaused,
@@ -32,7 +31,7 @@ import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
-import { callerOf, KanbanEngine } from "../kanban/engine.js";
+import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
@@ -87,6 +86,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         Effect.map((stored) => ({ ...stored, defaults: { ...DEFAULT_PRESETS } })),
       );
     const cardLine = (cardId: string, line: string) => (actor: Actor) => CardActivity.addAfter(cardId, actorActivityLine(line, actor), actor);
+    /** "Resumed now by the owner", or the remote account's "Resumed now" line. */
+    const resumedNowLine = (cardId: string, actor: Actor | undefined) =>
+      (actor === undefined
+        ? CardActivity.add(cardId, CardActivity.RESUMED_NOW_BY_OWNER_LINE)
+        : cardLine(cardId, CardActivity.RESUMED_NOW_LINE)(actor)
+      ).pipe(Effect.provideContext(db));
     const threadLine = (threadId: string, line: string) => (actor: Actor) =>
       Effect.flatMap(RemoteActivity.threadSubject(threadId), (thread) =>
         thread === undefined ? Effect.void : RemoteActivity.addAfter({ projectId: thread.projectId, threadId, subject: thread.title, line, actor }),
@@ -177,6 +182,25 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(board.cardView(cardId)),
           dbBoundary("StopCard"),
         ),
+      // 2026-12-07 "Resume now" / "Resume all paused": a paused run starts before its reset.
+      ResumeCardNow: ({ cardId }) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) =>
+            engine.resumeNow(cardId).pipe(Effect.tap((resumed) => (resumed ? resumedNowLine(cardId, actor) : Effect.void))),
+          ),
+          Effect.andThen(board.cardView(cardId)),
+          dbBoundary("ResumeCardNow"),
+        ),
+      ResumeAllPaused: ({ projectId, accountId }) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) =>
+            engine
+              .resumeAllPaused(projectId, accountId)
+              .pipe(Effect.tap((cardIds) => Effect.forEach(cardIds, (cardId) => resumedNowLine(cardId, actor), { discard: true }))),
+          ),
+          Effect.map((cardIds) => ({ resumed: cardIds.length })),
+          dbBoundary("ResumeAllPaused"),
+        ),
       AddCardImage: ({ cardId, attachmentId }) =>
         Effect.all([currentActor, isRemoteNonOwner]).pipe(
           Effect.flatMap(([actor, nonOwner]) =>
@@ -236,7 +260,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("SetBoardAutoPull"),
         ),
       // C3 (owner only by access class): the Merge button. The card joins the queue as the
-      // owner's, under the project lock (a move out of Done meanwhile wins).
+      // owner's, under the project lock (a move out of Merge or Done meanwhile wins).
       MergeCard: ({ cardId }) =>
         Effect.gen(function* () {
           const row = yield* Cards.get(cardId);
@@ -244,13 +268,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           const projectId = row.value.projectId;
           const refusal = yield* engine.withProject(
             projectId,
-            Effect.gen(function* () {
-              const now = yield* Cards.get(cardId);
-              if (Option.isNone(now)) return "card gone";
-              const why = mergeButtonRefusal(now.value);
-              if (why !== null) return why;
-              return (yield* Cards.enqueueMerge(cardId, "owner")) ? null : "the card is already in the merge queue";
-            }),
+            ownerMergeWrite(cardId),
           );
           if (refusal !== null) return yield* Effect.fail(new MergeRefused({ reason: refusal }));
           yield* CardActivity.add(cardId, "Queued for merge by the owner");

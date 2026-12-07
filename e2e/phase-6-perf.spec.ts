@@ -374,7 +374,7 @@ test("perf-board-drag-200", { tag: PERF_TAG }, async () => {
   await openBoard(page, projectId);
   // Every column's centre must be on screen: the drag crosses all six without auto-scroll.
   const cols = (await page.getByTestId("board-columns").boundingBox())!;
-  for (const col of ["backlog", "todo", "in_progress", "review", "test", "done"]) {
+  for (const col of ["backlog", "todo", "in_progress", "review", "test", "merge", "done"]) {
     const x = await columnCentreX(page, col);
     expect(x > cols.x && x < cols.x + cols.width, `${col} is on screen`).toBe(true);
   }

@@ -10,6 +10,15 @@ public enum RpcTag {
     public static let getHostRoutes = "GetHostRoutes"
     public static let watchWorkspace = "WatchWorkspace"
     public static let subscribeThread = "SubscribeThread"
+    public static let sendMessage = "SendMessage"
+    public static let queueMessage = "QueueMessage"
+    public static let removeQueuedMessage = "RemoveQueuedMessage"
+    public static let sendQueuedNow = "SendQueuedNow"
+    public static let respondToApproval = "RespondToApproval"
+    public static let interruptTurn = "InterruptTurn"
+    public static let stopSubagent = "StopSubagent"
+    public static let grantMedia = "GrantMedia"
+    public static let watchBoard = "WatchBoard"
     /// iPhone M4: this phone's APNs registration (`{ token, env }`) and switches.
     public static let registerPush = "RegisterPush"
     public static let unregisterPush = "UnregisterPush"
@@ -88,6 +97,35 @@ public struct ThreadCardRef: Codable, Equatable, Sendable {
     public let attention: String?
 }
 
+/// `QueuedMessage`: a message waiting for the running turn to end (sent by the host, in order).
+public struct QueuedMessage: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let text: String
+    public let createdAt: String?
+
+    public init(id: String, text: String, createdAt: String? = nil) {
+        self.id = id
+        self.text = text
+        self.createdAt = createdAt
+    }
+}
+
+/// `SubagentRun`: one of the running turn's subagents; `id` is the `Agent` call's tool call id.
+public struct SubagentRun: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let description: String
+    /// `running`, `done` or `failed` (anything else reads as not running).
+    public let state: String
+
+    public var isRunning: Bool { state == "running" }
+
+    public init(id: String, description: String, state: String) {
+        self.id = id
+        self.description = description
+        self.state = state
+    }
+}
+
 public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let projectId: String
@@ -101,9 +139,15 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let parentThreadId: String?
     public let hidden: Bool
     public let card: ThreadCardRef?
+    /// Messages waiting for the running turn, oldest first (empty when none).
+    public let queue: [QueuedMessage]
+    /// Why the queue waits for Send now (`failed`, `interrupted`, `unsent`); nil while it sends on its own.
+    public let queuePaused: String?
+    /// The running turn's subagents (empty when none).
+    public let subagents: [SubagentRun]
 
     enum CodingKeys: String, CodingKey {
-        case id, projectId, title, model, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card
+        case id, projectId, title, model, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents
     }
 
     public init(from decoder: Decoder) throws {
@@ -120,9 +164,16 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         parentThreadId = try? c.decodeIfPresent(String.self, forKey: .parentThreadId)
         hidden = (try? c.decodeIfPresent(Bool.self, forKey: .hidden)) ?? false
         card = try? c.decodeIfPresent(ThreadCardRef.self, forKey: .card)
+        // One odd entry is dropped, not the thread.
+        queue = ((try? c.decodeIfPresent([JSONValue].self, forKey: .queue)) ?? []).compactMap { try? $0.decode(QueuedMessage.self) }
+        queuePaused = try? c.decodeIfPresent(String.self, forKey: .queuePaused)
+        subagents = ((try? c.decodeIfPresent([JSONValue].self, forKey: .subagents)) ?? []).compactMap { try? $0.decode(SubagentRun.self) }
     }
 
-    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil) {
+    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = []) {
+        self.queue = queue
+        self.queuePaused = queuePaused
+        self.subagents = subagents
         self.id = id
         self.projectId = projectId
         self.title = title

@@ -1,25 +1,28 @@
-// C3 merge queue, Task 1: a card that enters Done joins its project's merge queue (`merge_state =
-// queued`, in `merge_queued_at` order); leaving Done takes it out; `merge.auto.<projectId>` off
-// keeps cards in Done unqueued. (Merging itself is Task 2, revert Task 3, the board's badges,
-// buttons and settings Task 4, at the end.)
+// C3 merge queue, Task 1 (2026-12-07: the Merge column): a card moved to Done goes to Merge and
+// joins its project's merge queue (`merge_state = queued`, in `merge_queued_at` order); leaving
+// Merge takes it out; `merge.auto.<projectId>` off passes Merge through (Done as before, unqueued).
+// Done means "on main": only the queue moves a card there, once its merge landed. (Merging itself
+// is Task 2, revert Task 3, the board's badges, buttons and settings Task 4, at the end.)
 //
 // How this can fail (written before the code):
-// - a card entering Done is not queued, or is queued with the wrong `queuedBy` (the owner's own
-//   move must read `owner`: it later skips only the approval check);
-// - queue positions do not follow the order cards entered Done;
-// - a card moved out of Done keeps a stale merge state, or the rest of the queue keeps its gap;
-// - a card coming back into Done is not queued afresh (behind the others);
-// - `merge.auto` off still queues, or the board loses the merge field across a restart.
+// - a card moved to Done lands in Done (not on main), is not queued, or is queued with the wrong
+//   `queuedBy` (the owner's own move must read `owner`: it later skips only the approval check);
+// - queue positions do not follow the order cards entered Merge;
+// - a card moved out of Merge keeps a stale merge state, or the rest of the queue keeps its gap;
+// - a card coming back into Merge is not queued afresh (behind the others);
+// - `merge.auto` off still queues (or leaves the card stuck in Merge), or the board loses the merge
+//   field across a restart.
 //
 // Each test runs the app on a fresh scratch home and data dir; the cards never ran (no worktree),
-// so the owner's moves into Done pass the gates and the commit-before-Done at once. The agent's and
-// the pipeline's routes into Done (`queuedBy: pipeline`) are covered in phase-13-agent-tools
-// (`agent-move-to-done`).
+// so the owner's moves into Merge pass the gates and the commit-before-Done at once. The queue's
+// worker runs paused in Task 1 (a card with no worktree has nothing to merge and would go straight
+// on to Done). The agent's and the pipeline's routes into Done (`queuedBy: pipeline`) are covered in
+// phase-13-agent-tools (`agent-move-to-done`) and phase-13-merge-column.
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, cardDetail, column, git, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, column, dragCard, git, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
 import { pipelineDetail } from "./helpers/pipeline";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
 
@@ -62,31 +65,37 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 test("merge-queue-owner-moves-into-done-queue-in-order", async () => {
-  test.setTimeout(90_000);
-  const e = await setupP13(tr);
+  test.setTimeout(120_000);
+  // The worker on, paused: cards with nothing to merge stay queued in Merge.
+  let e = await setupP13(tr, QUEUE_ON);
+  await closeP13(tr, e);
+  writeSetting(e.dataDir, `merge.paused.${e.projectId}`, "true");
+  e = await relaunchP13(tr, e);
   const first = await rpcCard(e.page, e.projectId, "merge first card");
   const second = await rpcCard(e.page, e.projectId, "merge second card");
   await rpcCard(e.page, e.projectId, "merge todo card");
 
-  // Nothing is queued before a card reaches Done.
+  // Nothing is queued before a card reaches Merge.
   const before = await mergeOf(e.page, e.projectId);
   expect([...before.values()]).toEqual([null, null, null]);
 
-  // The owner moves two cards into Done, one after the other: both queued, by the owner, in that order.
+  // The owner moves two cards to Done, one after the other: both land in Merge (not on main yet),
+  // queued by the owner, in that order.
   await rpcMove(e.page, first.id, "done", 0);
   // Apart in time (the queue's order is `merge_queued_at`, in ms).
   await sleep(50);
   await rpcMove(e.page, second.id, "done", 0);
-  await waitColumn(e.page, "merge first card", "done");
-  await waitColumn(e.page, "merge second card", "done");
-  await expect(column(e.page, "done").getByText("merge first card")).toBeVisible({ timeout: UI_MS });
-  await expect(column(e.page, "done").getByText("merge second card")).toBeVisible({ timeout: UI_MS });
+  await waitColumn(e.page, "merge first card", "merge");
+  await waitColumn(e.page, "merge second card", "merge");
+  await expect(column(e.page, "merge").getByText("merge first card")).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("merge second card")).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "done").getByText("merge first card")).toHaveCount(0);
   const queued = await mergeOf(e.page, e.projectId);
   expect(queued.get("merge first card")).toEqual({ state: "queued", reason: null, queuedBy: "owner", mergedSha: null, position: 1 });
   expect(queued.get("merge second card")).toEqual({ state: "queued", reason: null, queuedBy: "owner", mergedSha: null, position: 2 });
   expect(queued.get("merge todo card")).toBeNull();
-  // A reorder within Done keeps both places (the queue follows the time they entered, not the rank).
-  await rpcMove(e.page, first.id, "done", 1);
+  // A reorder within Merge keeps both places (the queue follows the time they entered, not the rank).
+  await rpcMove(e.page, first.id, "merge", 1);
   const reordered = await mergeOf(e.page, e.projectId);
   expect([brief(reordered.get("merge first card")), brief(reordered.get("merge second card"))]).toEqual([
     "queued:owner:1",
@@ -94,7 +103,7 @@ test("merge-queue-owner-moves-into-done-queue-in-order", async () => {
   ]);
   await screenshot(e.page, "merge-queue-owner-moves-into-done-queue-in-order", "queued");
 
-  // The first leaves Done: out of the queue (no stale state), and the second moves up.
+  // The first leaves Merge: out of the queue (no stale state), and the second moves up.
   await rpcMove(e.page, first.id, "todo", 0);
   await waitColumn(e.page, "merge first card", "todo");
   await expect
@@ -103,9 +112,9 @@ test("merge-queue-owner-moves-into-done-queue-in-order", async () => {
   const left = await mergeOf(e.page, e.projectId);
   expect(brief(left.get("merge second card"))).toBe("queued:owner:1");
 
-  // Back into Done: queued afresh, behind the card already waiting.
+  // Back toward Done: into Merge, queued afresh, behind the card already waiting.
   await rpcMove(e.page, first.id, "done", 0);
-  await waitColumn(e.page, "merge first card", "done");
+  await waitColumn(e.page, "merge first card", "merge");
   const back = await mergeOf(e.page, e.projectId);
   expect([brief(back.get("merge second card")), brief(back.get("merge first card"))]).toEqual([
     "queued:owner:1",
@@ -120,25 +129,33 @@ test("merge-queue-owner-moves-into-done-queue-in-order", async () => {
 });
 
 test("merge-queue-auto-off-leaves-done-cards-unqueued", async () => {
-  test.setTimeout(120_000);
-  let e = await setupP13(tr);
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  await closeP13(tr, e);
+  writeSetting(e.dataDir, `merge.paused.${e.projectId}`, "true");
+  e = await relaunchP13(tr, e);
   const kept = await rpcCard(e.page, e.projectId, "merge kept card");
   await rpcMove(e.page, kept.id, "done", 0);
-  await waitColumn(e.page, "merge kept card", "done");
+  await waitColumn(e.page, "merge kept card", "merge");
   expect(brief((await mergeOf(e.page, e.projectId)).get("merge kept card"))).toBe("queued:owner:1");
 
   // `merge.auto` off (written while the app is closed). The queued card keeps its place across the
-  // restart; a card entering Done now is not queued.
+  // restart; Merge is passed through now: a card moved to Done (or to Merge) lands in Done, unqueued.
   await closeP13(tr, e);
   setMergeAuto(e.dataDir, e.projectId, false);
   e = await relaunchP13(tr, e);
   expect(brief((await mergeOf(e.page, e.projectId)).get("merge kept card"))).toBe("queued:owner:1");
+  await expect(e.page.getByTestId("board-merge-passed-through")).toBeVisible({ timeout: UI_MS });
   const manual = await rpcCard(e.page, e.projectId, "merge manual card");
   await rpcMove(e.page, manual.id, "done", 0);
   await waitColumn(e.page, "merge manual card", "done");
   await expect(column(e.page, "done").getByText("merge manual card")).toBeVisible({ timeout: UI_MS });
+  const through = await rpcCard(e.page, e.projectId, "merge through card");
+  await rpcMove(e.page, through.id, "merge", 0);
+  await waitColumn(e.page, "merge through card", "done");
   const off = await mergeOf(e.page, e.projectId);
   expect(off.get("merge manual card")).toBeNull();
+  expect(off.get("merge through card")).toBeNull();
   expect(brief(off.get("merge kept card"))).toBe("queued:owner:1");
   await screenshot(e.page, "merge-queue-auto-off-leaves-done-cards-unqueued", "auto-off");
   evidence("merge-queue-auto-off-leaves-done-cards-unqueued", {
@@ -169,7 +186,7 @@ type Seeded = { cardId: string; worktree: string; branch: string; base: string; 
 
 /**
  * The app closed: a card worktree at `<repo>/.aftermath/worktrees/<slug>` on `aftermath/<slug>`
- * from the checkout's HEAD with `files` committed, its row, the card in Done queued by the owner,
+ * from the checkout's HEAD with `files` committed, its row, the card in Merge queued by the owner,
  * and `merge.checks.<projectId>` = `checks` ([] by default).
  */
 function seedQueuedCard(
@@ -178,6 +195,8 @@ function seedQueuedCard(
   slug: string,
   files: Record<string, string>,
   checks: ReadonlyArray<string> = [],
+  /** 2026-12-07: `review` leaves the card in Code Review, not queued (the owner moves it on). */
+  at: "merge" | "review" = "merge",
 ): Seeded {
   const repo = realpathSync(e.repo);
   const target = git(repo, "symbolic-ref", "--short", "HEAD");
@@ -201,10 +220,14 @@ function seedQueuedCard(
       `INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, removed_at, origin)
        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0, 'active', ?, NULL, 'card')`,
     ).run(`wt-${slug}`, e.projectId, cardId, worktree, branch, `refs/heads/${target}`, base, new Date().toISOString());
-    db.prepare(
-      `UPDATE cards SET column_id = 'done', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?,
-         merge_queued_by = 'owner' WHERE id = ?`,
-    ).run(Date.now(), cardId);
+    if (at === "merge") {
+      db.prepare(
+        `UPDATE cards SET column_id = 'merge', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?,
+           merge_queued_by = 'owner' WHERE id = ?`,
+      ).run(Date.now(), cardId);
+    } else {
+      db.prepare("UPDATE cards SET column_id = 'review' WHERE id = ?").run(cardId);
+    }
     db.prepare(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     ).run(`merge.checks.${e.projectId}`, JSON.stringify(checks));
@@ -264,8 +287,9 @@ test("merge-queue-merges-a-queued-card-fast-forward-and-cleans-up", async () => 
   expect(refMoves(e.dataDir, e.projectId)).toEqual([
     { ref: `refs/heads/${s.target}`, old_sha: s.base, new_sha: head, reason: `merge:${s.cardId}` },
   ]);
-  // The card stays in Done; its worktree and branch are gone.
+  // On main, so the queue moved the card from Merge into Done; its worktree and branch are gone.
   await expect(column(e.page, "done").getByText("merge clean card")).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("merge clean card")).toHaveCount(0);
   await expect.poll(() => existsSync(s.worktree), { timeout: MERGE_MS, ...POLL }).toBe(false);
   await expect
     .poll(() => git(repo, "branch", "--list", s.branch), { timeout: MERGE_MS, ...POLL })
@@ -332,12 +356,12 @@ test("merge-queue-waits-while-the-checkout-is-on-another-branch", async () => {
     .toBe("waiting");
   const waiting = (await mergeOf(e.page, e.projectId)).get("merge waiting card")!;
   expect(waiting.reason).toBe(`the checkout is on elsewhere, not ${s.target}`);
-  // Nothing moved: neither the target nor the branch the checkout is on; the card stays in Done.
+  // Nothing moved: neither the target nor the branch the checkout is on; the card stays in Merge.
   expect(git(repo, "rev-parse", s.target)).toBe(s.base);
   expect(git(repo, "rev-parse", "HEAD")).toBe(s.base);
   expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
   expect(existsSync(s.worktree)).toBe(true);
-  await expect(column(e.page, "done").getByText("merge waiting card")).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("merge waiting card")).toBeVisible({ timeout: UI_MS });
   await screenshot(e.page, "merge-queue-waits-while-the-checkout-is-on-another-branch", "waiting");
   evidence("merge-queue-waits-while-the-checkout-is-on-another-branch", { state: waiting.state, reason: waiting.reason });
 });
@@ -411,11 +435,13 @@ test("merge-queue-revert-lands-a-revert-commit-and-opens-a-fix-card", async () =
     reason: `revert:${s.cardId}`,
   });
 
-  // The card reads reverted (still in Done); the fix card is in Todo with the reason and the merge sha.
+  // The card reads reverted and is no longer in Done (2026-12-07: Backlog, its fix card carrying the
+  // work); the fix card is in Todo with the reason and the merge sha.
   await expect
     .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: UI_MS, ...POLL })
     .toBe("reverted");
-  await expect(column(e.page, "done").getByText(title, { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "backlog").getByText(title, { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "done").getByText(title, { exact: true })).toHaveCount(0);
   await expect(column(e.page, "todo").getByText(`Fix: ${title}`, { exact: true })).toBeVisible({ timeout: UI_MS });
   const fix = await cardDetail(e.page, result.fixCardId!);
   expect(fix.card.title).toBe(`Fix: ${title}`);
@@ -479,16 +505,21 @@ test("merge-queue-conflicting-revert-moves-nothing-and-opens-a-fix-card", async 
 
 test("merge-queue-merge-revert-and-pause-rpcs-refuse-with-a-reason", async () => {
   test.setTimeout(90_000);
-  // The queue's worker is off here (the default e2e launch).
+  // The queue's worker is off here (the default e2e launch): Merge is passed through.
   const e = await setupP13(tr);
   const todo = await rpcCard(e.page, e.projectId, "merge rpc todo card");
   const done = await rpcCard(e.page, e.projectId, "merge rpc done card");
   await rpcMove(e.page, done.id, "done", 0);
   await waitColumn(e.page, "merge rpc done card", "done");
+  expect((await mergeOf(e.page, e.projectId)).get("merge rpc done card")).toBeNull();
 
-  // Merge: only a card in Done that is not already queued, merged or reverted.
+  // Merge: only a card in Merge (or one that passed it into Done) not already queued, merged or
+  // reverted. The Done card goes back into Merge, queued.
   const notDone = await rpcDetailed(e.page, "MergeCard", { cardId: todo.id });
-  expect(notDone.ok ? null : [notDone.tag, notDone.error?.reason]).toEqual(["MergeRefused", "the card is not in Done"]);
+  expect(notDone.ok ? null : [notDone.tag, notDone.error?.reason]).toEqual(["MergeRefused", "the card is not in Merge or Done"]);
+  const first = await rpcDetailed(e.page, "MergeCard", { cardId: done.id });
+  expect(first.ok ? null : first.tag).toBeNull();
+  await waitColumn(e.page, "merge rpc done card", "merge");
   const queued = await rpcDetailed(e.page, "MergeCard", { cardId: done.id });
   expect(queued.ok ? null : [queued.tag, queued.error?.reason]).toEqual(["MergeRefused", "the card is already in the merge queue"]);
   const missing = await rpcDetailed(e.page, "MergeCard", { cardId: "no-such-card" });
@@ -505,7 +536,7 @@ test("merge-queue-merge-revert-and-pause-rpcs-refuse-with-a-reason", async () =>
   expect(resumed.ok ? resumed.value : resumed.tag).toEqual({ projectId: e.projectId, paused: false });
   expect(brief((await mergeOf(e.page, e.projectId)).get("merge rpc done card"))).toBe("queued:owner:1");
   await expect(column(e.page, "todo").getByText("merge rpc todo card", { exact: true })).toBeVisible({ timeout: UI_MS });
-  await expect(column(e.page, "done").getByText("merge rpc done card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("merge rpc done card", { exact: true })).toBeVisible({ timeout: UI_MS });
   evidence("merge-queue-merge-revert-and-pause-rpcs-refuse-with-a-reason", {
     mergeNotDone: "MergeRefused",
     mergeQueued: "MergeRefused",
@@ -523,7 +554,7 @@ test("merge-queue-merge-revert-and-pause-rpcs-refuse-with-a-reason", async () =>
 // How this can fail (written before the code):
 // - a saved `pnpm install` entry still runs as a (sandboxed, failing) check;
 // - the merge worktree has no node_modules when the checks run, or a symlink to the checkout's;
-// - a failed install sends the card back / counts a round instead of leaving it waiting in Done;
+// - a failed install sends the card back / counts a round instead of leaving it waiting in Merge;
 // - a card that changes the pnpm config gets pnpm run with its own `.npmrc`, or waits forever.
 // ---------------------------------------------------------------------------------------------
 
@@ -598,8 +629,8 @@ test("merge-queue-failed-dependency-install-waits-in-done", async () => {
   const waiting = (await mergeOf(e.page, e.projectId)).get("merge deps broken card")!;
   expect(waiting.reason).toBe("dependency install: the harness could not install the dependencies");
   expect((await cardDetail(e.page, s.cardId)).lastError).toContain("Dependency install failed");
-  // The harness's failure: never sent back (still in Done, its worktree and base untouched), nothing merged.
-  await expect(column(e.page, "done").getByText("merge deps broken card")).toBeVisible({ timeout: UI_MS });
+  // The harness's failure: never sent back (still in Merge, its worktree and base untouched), nothing merged.
+  await expect(column(e.page, "merge").getByText("merge deps broken card")).toBeVisible({ timeout: UI_MS });
   await expect(column(e.page, "in_progress").getByText("merge deps broken card")).toHaveCount(0);
   const repo = realpathSync(e.repo);
   expect(git(repo, "rev-parse", "HEAD")).toBe(s.base);
@@ -631,7 +662,7 @@ test("merge-queue-pnpm-config-change-fails-for-the-owner", async () => {
     .toBe("failed");
   const failed = (await mergeOf(e.page, e.projectId)).get("merge npmrc card")!;
   expect(failed.reason).toContain("the merge changes the pnpm config");
-  await expect(column(e.page, "done").getByText("merge npmrc card")).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("merge npmrc card")).toBeVisible({ timeout: UI_MS });
   expect(git(realpathSync(e.repo), "rev-parse", "HEAD")).toBe(s.base);
   expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
   await screenshot(e.page, "merge-queue-pnpm-config-change-fails-for-the-owner", "failed");
@@ -699,7 +730,7 @@ test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", asy
   expect(await runsOf(e, dep.id)).toEqual([]);
   await screenshot(e.page, "merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", "queued");
 
-  // Resume from the header: both merge, the first first; the second lands on top of it.
+  // Resume from the Merge column's header: both merge, the first first; the second lands on top of it.
   await pause.click();
   await expect(pause).toHaveText("Pause merge queue", { timeout: UI_MS });
   await expect
@@ -718,6 +749,9 @@ test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", asy
   expect(refMoves(e.dataDir, e.projectId).map((r) => r.reason)).toEqual([`merge:${one.id}`, `merge:${two.id}`]);
   await expect(mergeBadge(e.page, "merge one card")).toHaveText(`Merged as ${oneSha.slice(0, 7)}`, { timeout: UI_MS });
   await expect(mergeBadge(e.page, "merge two card")).toHaveText(`Merged as ${twoSha.slice(0, 7)}`, { timeout: UI_MS });
+  // Merged: both moved from Merge into Done (on main).
+  await expect(column(e.page, "done").getByText("merge one card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "done").getByText("merge two card", { exact: true })).toBeVisible({ timeout: UI_MS });
   await expect(e.page.getByTestId("board-git-line")).not.toContainText("merge queue", { timeout: UI_MS });
   // Merged cards offer Revert, not Merge.
   await expect(card(e.page, "merge one card").getByTestId("card-revert")).toBeVisible();
@@ -767,6 +801,8 @@ test("merge-queue-board-revert-from-the-card-opens-a-fix-card", async () => {
 
   await expect(mergeBadge(e.page, title)).toHaveText("Reverted", { timeout: UI_MS });
   await expect(card(e.page, title).getByTestId("card-revert")).toHaveCount(0);
+  // Never left in Done: Backlog, the fix card carrying the work.
+  await expect(column(e.page, "backlog").getByText(title, { exact: true })).toBeVisible({ timeout: UI_MS });
   await expect(column(e.page, "todo").getByText(`Fix: ${title}`, { exact: true })).toBeVisible({ timeout: UI_MS });
   expect(git(repo, "log", "-1", "--format=%s")).toMatch(/^Revert "Merge /);
   expect(existsSync(join(repo, "src/feature.ts"))).toBe(false);
@@ -805,7 +841,8 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   });
   expect(tooMany.ok ? null : [tooMany.tag, tooMany.error?.reason]).toEqual(["CardInvalid", "merge-checks"]);
 
-  // Auto merge off: a card entering Done is not queued and offers Merge; Merge queues it.
+  // Auto merge off: a card moved to Done passes Merge, is not queued and offers Merge; Merge puts
+  // it back into Merge, queued.
   const c = await rpcCard(e.page, e.projectId, "merge button card");
   await rpcMove(e.page, c.id, "done", 0);
   await waitColumn(e.page, "merge button card", "done");
@@ -813,12 +850,13 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   await expect(merge).toHaveText("Merge", { timeout: UI_MS });
   await expect(mergeBadge(e.page, "merge button card")).toHaveCount(0);
   await merge.click();
+  await waitColumn(e.page, "merge button card", "merge");
   await expect(mergeBadge(e.page, "merge button card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
   await expect(merge).toHaveCount(0);
   expect(brief((await mergeOf(e.page, e.projectId)).get("merge button card"))).toBe("queued:owner:1");
   await expect(e.page.getByTestId("board-git-line")).toContainText("merge queue 1", { timeout: UI_MS });
 
-  // Pause and resume from the header; the snapshot carries it.
+  // Pause and resume from the Merge column's header; the snapshot carries it.
   const pause = e.page.getByTestId("board-merge-pause");
   await expect(pause).toHaveText("Pause merge queue");
   await pause.click();
@@ -834,5 +872,71 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
     checks: ["make check", "npm test"],
     mergeButtonQueued: true,
     pauseRoundTrip: true,
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Owner decision 2026-12-07: the Merge column on the board. Dragging a card to Done puts it in
+// Merge (in the queue); the column's header holds Pause/Resume; the queue moves it into Done only
+// once its merge landed (Done = on main), and a Todo card depending on it waits until then.
+//
+// How this can fail (written before the code):
+// - the drop lands in Done before the merge (Done not on main), or in Merge without a queue place;
+// - the dependent starts while its dependency is only in Merge;
+// - the merged card stays in Merge, or reaches Done without `Merged as <sha7>`.
+// ---------------------------------------------------------------------------------------------
+
+test("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", async () => {
+  test.setTimeout(240_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "merge column card", { column: "backlog" });
+  const dep = await rpcCard(e.page, e.projectId, "echo after merge column", { column: "todo", dependsOn: [c.id] });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, c.id, "merge-column", { "src/column.ts": "export const column = 1;\n" }, [], "review");
+  writeSetting(e.dataDir, `merge.paused.${e.projectId}`, "true");
+  e = await relaunchP13(tr, e);
+  const autoPull = await rpcDetailed(e.page, "SetBoardAutoPull", { projectId: e.projectId, autoPull: true });
+  expect(autoPull.ok).toBe(true);
+
+  // The owner drags the card from Code Review onto Done: it lands in Merge, queued as the owner's.
+  await expect(column(e.page, "merge").getByTestId("board-merge-paused")).toHaveText("Merge queue paused", { timeout: UI_MS });
+  await dragCard(e.page, "merge column card", "done", 0);
+  await waitColumn(e.page, "merge column card", "merge");
+  await expect(column(e.page, "merge").getByText("merge column card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "done").getByText("merge column card", { exact: true })).toHaveCount(0);
+  await expect(mergeBadge(e.page, "merge column card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
+  expect(brief((await mergeOf(e.page, e.projectId)).get("merge column card"))).toBe("queued:owner:1");
+  // In Merge is not on main: the dependent waits.
+  await expect(card(e.page, "echo after merge column").getByTestId("card-todo-waiting")).toContainText("merge column card", {
+    timeout: UI_MS,
+  });
+  expect(await runsOf(e, dep.id)).toEqual([]);
+  await screenshot(e.page, "merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", "in-merge");
+
+  // Resume from the Merge column's header: merged, then moved into Done by the queue.
+  await column(e.page, "merge").getByTestId("board-merge-pause").click();
+  await waitColumn(e.page, "merge column card", "done", MERGE_MS);
+  const merged = (await mergeOf(e.page, e.projectId)).get("merge column card")!;
+  expect(merged.state).toBe("merged");
+  const repo = realpathSync(e.repo);
+  expect(merged.mergedSha).toBe(git(repo, "rev-parse", "HEAD"));
+  expect(git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([s.base, s.head]);
+  await expect(mergeBadge(e.page, "merge column card")).toHaveText(`Merged as ${merged.mergedSha!.slice(0, 7)}`, { timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("merge column card", { exact: true })).toHaveCount(0);
+  // Done: the dependent starts.
+  await expect.poll(async () => (await runsOf(e, dep.id))[0] ?? null, { timeout: MERGE_MS, ...POLL }).toMatch(/^first:/);
+  // A reorder within Done keeps it there, merged: never pulled back into the queue.
+  await rpcMove(e.page, c.id, "done", 1);
+  await sleep(1_000);
+  expect((await mergeOf(e.page, e.projectId)).get("merge column card")?.state).toBe("merged");
+  await expect(column(e.page, "done").getByText("merge column card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(card(e.page, "merge column card").getByTestId("card-revert")).toBeVisible();
+  await screenshot(e.page, "merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", "in-done");
+  evidence("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", {
+    droppedOnDone: "merge",
+    queued: "queued:owner:1",
+    dependentWaitedInMerge: true,
+    afterMerge: "done",
+    dependentStarted: true,
   });
 });

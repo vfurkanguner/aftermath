@@ -1,5 +1,6 @@
 import {
   BOARD_COLUMNS,
+  landingColumn,
   CARD_TITLE_MAX,
   type Board,
   type BoardCard,
@@ -22,6 +23,7 @@ import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
 import { call, onConnected } from "./connection";
 import { isRemoteWindow, localCall } from "@/remote/remote-config";
+import { type PausedGroup, pausedGroup } from "@/board/paused-runs";
 
 /*
  * The kanban board's store (phase 6). One entry per project, shared by every component of that
@@ -44,6 +46,7 @@ import { isRemoteWindow, localCall } from "@/remote/remote-config";
 
 export type BoardLoadState = "loading" | "ready" | "missing";
 
+
 export interface BoardMeta {
   readonly state: BoardLoadState;
   readonly maxRunning: number;
@@ -65,7 +68,13 @@ export interface BoardMeta {
   readonly mergePaused: boolean;
   /** C3: cards entering Done join the merge queue by themselves; null until the first snapshot. */
   readonly mergeAuto: boolean | null;
+  /**
+   * 2026-12-07: the account with the most runs paused on a retry or a rate limit, when at least
+   * two are ("Resume all paused"); null otherwise.
+   */
+  readonly paused: PausedGroup | null;
 }
+
 
 export type ColumnLists = Readonly<Record<BoardColumn, readonly string[]>>;
 
@@ -89,6 +98,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   mergeQueue: 0,
   mergePaused: false,
   mergeAuto: null,
+  paused: null,
 });
 const MISSING_TAG = "NotFound";
 
@@ -329,6 +339,8 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.mergeQueue === next.mergeQueue &&
     prev.mergePaused === next.mergePaused &&
     prev.mergeAuto === next.mergeAuto &&
+    prev.paused?.accountId === next.paused?.accountId &&
+    prev.paused?.count === next.paused?.count &&
     sameGit(prev.git, next.git)
   ) {
     return;
@@ -385,6 +397,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     mergeQueue,
     mergePaused: board.mergePaused,
     mergeAuto: board.mergeAuto,
+    paused: pausedGroup(board.cards),
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -491,6 +504,12 @@ export const useBoardGitBranch = (projectId: string): string | null => {
   });
 };
 
+/** C3: "Pause merge queue" is on for the project (the Merge column's header). */
+export const useBoardMergePaused = (projectId: string): boolean => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergePaused ?? false);
+};
+
 /** C3: the project's auto merge (`Board.mergeAuto`); null until the first snapshot. */
 export const useBoardMergeAuto = (projectId: string): boolean | null => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
@@ -585,10 +604,22 @@ export const holdLists = (projectId: string): (() => void) => {
   };
 };
 
+/**
+ * 2026-12-07: the column a move to `toColumn` will land in, as the server decides it
+ * (`landingColumn`): Done goes through Merge while the merge queue is in use (`Board.mergeAuto`, the
+ * effective value), so the card is shown there at once instead of jumping back from Done. Unknown
+ * (no snapshot yet, or the card not here): as asked.
+ */
+const landingOf = (entry: Entry, id: string, toColumn: BoardColumn): BoardColumn => {
+  const card = entry.cards.get(id);
+  const auto = entry.meta.mergeAuto;
+  return card === undefined || auto === null ? toColumn : landingColumn(toColumn, auto, card.column, card.merge?.state === "merged");
+};
+
 /** Shows the card at a place while held (the stop confirm); the release puts the truth back. */
 export const previewPlacement = (projectId: string, id: string, toColumn: BoardColumn, toIndex: number): void => {
   const entry = entries.get(projectId);
-  if (entry !== undefined) showLists(entry, placed(entry.shown, id, toColumn, toIndex));
+  if (entry !== undefined) showLists(entry, placed(entry.shown, id, landingOf(entry, id, toColumn), toIndex));
 };
 
 /** Moves the drop indicator; only the column it leaves and the one it enters re-render. */
@@ -634,7 +665,7 @@ const MOVE_ERROR_COPY: Readonly<Record<string, string>> = {
   Disconnected: "The connection dropped. The move may not have been saved; checking once it is back.",
 };
 const MOVE_ERROR_FALLBACK = "Could not move the card.";
-/** C0 §3: a move into Test (e2e) or Done the diff gates refused (`CardInvalid` reasons). */
+/** C0 §3: a move into Test (e2e), Merge or Done the diff gates refused (`CardInvalid` reasons). */
 const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "secret-found": "The card's changes add a secret: remove it first. The card says where.",
   "rule-file": "The card changes rule files: let them through from the card first.",
@@ -817,9 +848,11 @@ export const moveCard = async (
     return { ok: false, tag: "CardNotFound", reason: null };
   }
   const before = entry.cards.get(cardId);
-  const sendIndex = serverIndex(entry, cardId, toColumn, toIndex);
+  // The server decides the landing column again (Done → Merge); the preview follows the same rule.
+  const shownColumn = landingOf(entry, cardId, toColumn);
+  const sendIndex = serverIndex(entry, cardId, shownColumn, toIndex);
   // Laid over the server's lists, so it is counted in them.
-  const placement: Placement = { column: toColumn, index: sendIndex, confirmAt: null };
+  const placement: Placement = { column: shownColumn, index: sendIndex, confirmAt: null };
   entry.placements.delete(cardId);
   entry.placements.set(cardId, placement);
   syncShown(entry);
@@ -941,6 +974,28 @@ export const openTestReport = async (cardId: string): Promise<string | null> => 
   }
   window.open(url.toString(), "_blank", "noopener");
   return null;
+};
+
+/** `ResumeCardNow` ("Resume now" on a paused run); a fixed-copy toast on failure. */
+export const resumeCardNow = async (cardId: string): Promise<boolean> => {
+  const r = await call((c) => c.ResumeCardNow({ cardId }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  const entry = entryOfCard(cardId);
+  if (entry !== undefined) upsertCard(entry, r.value);
+  return true;
+};
+
+/** `ResumeAllPaused` (every paused run of the project on one account); a fixed-copy toast on failure. */
+export const resumeAllPaused = async (projectId: string, accountId: string): Promise<boolean> => {
+  const r = await call((c) => c.ResumeAllPaused({ projectId, accountId }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  return true;
 };
 
 /** `StopCard`; a fixed-copy toast on failure. */

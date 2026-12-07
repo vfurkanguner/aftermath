@@ -19,10 +19,35 @@ import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "
  * a prompt, a path or git output.
  */
 
-/** The columns, in board order. */
-export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "done"] as const;
+/**
+ * The columns, in board order. 2026-12-07: Merge (the C3 merge queue) sits between Test and Done,
+ * and Done means "on main": only the harness moves a card into Done, once its merge landed. A
+ * project whose merge queue is off (`merge.auto` off, or its worker not running) passes Merge
+ * through. A card with nothing to merge (no worktree, no commits, a project that is not a git
+ * checkout) still enters Merge and goes on to Done when the queue reaches it (not while paused).
+ */
+export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"] as const;
 export const BoardColumn = Schema.Literals(BOARD_COLUMNS);
 export type BoardColumn = typeof BoardColumn.Type;
+/**
+ * 2026-12-07: where a move asked for `asked` lands, for a card now in `from`. With the merge queue
+ * in use (`Board.mergeAuto`), Done is reached only through Merge (`done` → `merge`): only the harness
+ * moves a card into Done, once its merge landed. Without it, Merge is passed through (`merge` →
+ * `done`). A move within the card's own column (a reorder in Done or Merge) stays there: a card
+ * already on main is never pulled back into the queue by a reorder. A `merged` card (on main) moved
+ * to Merge or Done lands in Done: it can never wait in Merge, where the queue would not take it.
+ */
+export const landingColumn = (asked: BoardColumn, inUse: boolean, from: BoardColumn, merged = false): BoardColumn =>
+  merged && (asked === "merge" || asked === "done")
+    ? "done"
+    : asked === from
+      ? asked
+      : asked === "done" && inUse
+        ? "merge"
+        : asked === "merge" && !inUse
+          ? "done"
+          : asked;
+
 /** The UI label of each column, in sentence case. */
 export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   backlog: "Backlog",
@@ -30,6 +55,7 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   in_progress: "In progress",
   review: "Code Review",
   test: "Test (e2e)",
+  merge: "Merge",
   done: "Done",
 };
 
@@ -44,7 +70,9 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * `secret-found`: its change adds a secret, so it is back in In progress to remove it.
  * `harness-error` (0040): a check failed because of the harness, not the card's code (a check
  * that could not run, a sandbox denial, a missing tool, a check's own timeout): no automatic round
- * is spent, and the message carries the raw reason.
+ * is spent, and the message carries the raw reason. `cancelled` (0045): the owner had the card
+ * cancelled from their own chat (`board_stop_card` with `cancel`): it waits in Backlog, never
+ * pulled or merged, until the owner moves it again.
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -56,6 +84,7 @@ export const CARD_ATTENTIONS = [
   "rule-file",
   "secret-found",
   "harness-error",
+  "cancelled",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -97,6 +126,8 @@ export const BOARD_TOOL_NAMES = [
   "board_move_card",
   "board_update_card",
   "board_set_progress",
+  "board_stop_card",
+  "board_resume_card",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -382,11 +413,31 @@ export const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
 /** Spec decision 2: a review that changed the worktree (its `HEAD` or `git status`) is discarded. */
 export const REVIEW_CHANGED_WORKTREE_COPY = "The reviewer changed the worktree.";
 
-/** A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`). */
+/**
+ * Review convergence: what an anchored re-review says about one finding of the card's last
+ * `changes` verdict. `not-fixed` keeps the finding open with its stored severity (the harness's,
+ * never the reviewer's); `fixed` and `no-longer-applies` close it.
+ */
+export const PREVIOUS_FINDING_STATUSES = ["fixed", "not-fixed", "no-longer-applies"] as const;
+export type PreviousFindingStatus = (typeof PREVIOUS_FINDING_STATUSES)[number];
+export const PreviousFindingCheck = Schema.Struct({
+  /** The finding's number (1-based) in the last `changes` verdict's findings. */
+  finding: PositiveInt,
+  status: Schema.Literals(PREVIOUS_FINDING_STATUSES),
+  note: Schema.optionalKey(Schema.String),
+});
+export type PreviousFindingCheck = typeof PreviousFindingCheck.Type;
+
+/**
+ * A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`).
+ * After an anchored re-review, `findings` holds its new findings followed by every previous finding
+ * it checked `not-fixed` (as stored), and `previous` the check of each previous finding.
+ */
 export const ReviewReport = Schema.Struct({
   verdict: Schema.Literals(["approve", "changes"]),
   summary: Schema.String,
   findings: Schema.Array(ReviewFinding),
+  previous: Schema.optionalKey(Schema.Array(PreviousFindingCheck)),
 });
 export type ReviewReport = typeof ReviewReport.Type;
 
@@ -491,6 +542,7 @@ export const CardBadge = Schema.Literals([
   "rule-file",
   "secret-found",
   "harness-error",
+  "cancelled",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -689,7 +741,11 @@ export const Board = Schema.Struct({
   git: Schema.NullOr(BoardGit),
   /** C3: "Pause merge queue" is on for the project (`merge.paused.<projectId>`). */
   mergePaused: Schema.Boolean,
-  /** C3: cards entering Done join the merge queue (`merge.auto.<projectId>`); off, Done cards offer Merge. */
+  /**
+   * C3: cards entering Done join the merge queue (`merge.auto.<projectId>`); off, Done cards offer
+   * Merge. 2026-12-07: the effective value: false too while the queue's worker does not run, so it
+   * says whether a move to Done lands in Merge (`landingColumn`).
+   */
   mergeAuto: Schema.Boolean,
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),
@@ -1101,6 +1157,21 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String },
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * "Resume now": the card's queued run that waits on its `not_before` (a retry's backoff, a rate
+   * limit's reset) starts as soon as a slot is free. An account still limited pauses it again.
+   */
+  Rpc.make("ResumeCardNow", {
+    payload: { cardId: Schema.String },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /** "Resume all paused": every paused run of the project on `accountId`, as `ResumeCardNow`. */
+  Rpc.make("ResumeAllPaused", {
+    payload: { projectId: Schema.String, accountId: Schema.String },
+    success: Schema.Struct({ resumed: NonNegativeInt }),
+    error: Schema.Union([DbError]),
   }),
   Rpc.make("AddCardImage", {
     payload: { cardId: Schema.String, attachmentId: Schema.String },

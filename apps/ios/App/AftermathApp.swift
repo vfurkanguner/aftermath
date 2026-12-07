@@ -62,5 +62,8 @@ struct RootView: View {
                 }
             }
         }
+        .sheet(isPresented: $model.showSettings) {
+            SettingsView()
+        }
     }
 }

@@ -393,18 +393,20 @@ export const setAccount = (id: string, accountId: string) =>
   }).pipe(Effect.orDie);
 
 /**
- * Fails with `RankTaken` when another card of the column holds the rank. C3: a move across the Done
- * boundary (out of Done, or into it) clears the merge-queue state, whatever route moved it, so a
- * card that left Done is out of the queue (an in-flight merge re-checks the column before its
- * move) and one entering Done starts clean (`enqueueMerge` queues it). `merged_sha` stays.
+ * Fails with `RankTaken` when another card of the column holds the rank. C3: a move across the
+ * Merge/Done boundary (out of Merge or Done to a work column, or into them from one) clears the
+ * merge-queue state, whatever route moved it, so a card that left the queue is out of it (an
+ * in-flight merge re-checks the column before its move) and one entering Merge starts clean
+ * (`enqueueMerge` queues it). Merge → Done (the harness, once the merge landed) keeps it, so a Done
+ * card shows "Merged as …". `merged_sha` stays.
  */
 export const move = (id: string, column: BoardColumn, rank: string) =>
   writeRaw(
     (sql, now) => sql`UPDATE cards SET
-        merge_state = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_state END,
-        merge_reason = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_reason END,
-        merge_queued_at = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_at END,
-        merge_queued_by = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_by END,
+        merge_state = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_state END,
+        merge_reason = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_reason END,
+        merge_queued_at = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_queued_at END,
+        merge_queued_by = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_queued_by END,
         harness_reason = CASE WHEN column_id <> ${column} THEN NULL ELSE harness_reason END,
         harness_count = CASE WHEN column_id <> ${column} THEN 0 ELSE harness_count END,
         column_id = ${column}, rank = ${rank}, updated_at = ${now}
@@ -415,8 +417,10 @@ export const move = (id: string, column: BoardColumn, rank: string) =>
 export const MERGE_QUEUE_STATES: ReadonlyArray<(typeof MERGE_STATES)[number]> = ["queued", "merging", "waiting"];
 
 /**
- * C3 §1: queues a card in Done for merging (`queued`, now, by whom). A card outside Done, or already
- * in the queue (queued, merging, waiting), is left alone. Returns whether it was queued.
+ * C3 §1: queues a card in Merge for merging (`queued`, now, by whom). A card outside Merge, already
+ * in the queue (queued, merging, waiting), already merged (2026-12-07: on main, never queued again
+ * until it goes back to work, which clears the state), or `cancelled` by the owner (until the owner moves it
+ * again, which clears that), is left alone. Returns whether it was queued.
  */
 export const enqueueMerge = (id: string, by: MergeQueuedBy) =>
   Effect.gen(function* () {
@@ -424,8 +428,8 @@ export const enqueueMerge = (id: string, by: MergeQueuedBy) =>
     const rows = yield* sql.unsafe<{ readonly id: string }>(
       `UPDATE cards SET merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?1, merge_queued_by = ?2,
          updated_at = ?3
-       WHERE id = ?4 AND column_id = 'done'
-         AND (merge_state IS NULL OR merge_state NOT IN (${MERGE_QUEUE_STATES.map((s) => `'${s}'`).join(", ")}))
+       WHERE id = ?4 AND column_id = 'merge' AND (attention IS NULL OR attention <> 'cancelled')
+         AND (merge_state IS NULL OR merge_state NOT IN (${[...MERGE_QUEUE_STATES, "merged"].map((s) => `'${s}'`).join(", ")}))
        RETURNING id`,
       [Date.now(), by, new Date().toISOString(), id],
     );
@@ -443,6 +447,14 @@ export const setMerge = (
   write(
     (sql, now) => sql`UPDATE cards SET merge_state = ${m.state}, merge_reason = ${m.reason},
         merged_sha = COALESCE(${m.mergedSha ?? null}, merged_sha), updated_at = ${now}
+      WHERE id = ${id}`,
+  );
+
+/** 2026-12-07: the card leaves the merge queue's books (nothing to merge): no merge state, no reason. */
+export const clearMerge = (id: string) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET merge_state = NULL, merge_reason = NULL, merge_queued_at = NULL,
+        merge_queued_by = NULL, updated_at = ${now}
       WHERE id = ${id}`,
   );
 

@@ -10,7 +10,7 @@ import {
   submitRefusal,
   VERDICT_APPROVE_EMPTY_DIFF,
   VERDICT_APPROVE_WITH_BLOCKERS,
-  VERDICT_CHANGES_WITHOUT_FINDINGS,
+  VERDICT_CHANGES_WITHOUT_BLOCKERS,
 } from "./review-tool.js";
 
 /** Kanban agent pipeline (Task 3): the review run's verdict tool. */
@@ -49,7 +49,7 @@ test("parseReviewInput accepts a verdict, with findings defaulting to none", () 
     findings: [],
   });
   const exactly = JSON.stringify(Array.from({ length: REVIEW_FINDINGS_MAX }, () => ({ severity: "nit", text: "n" })));
-  const full = parseReviewInput({ verdict: "changes", summary: "x".repeat(REVIEW_TEXT_MAX), findings: exactly });
+  const full = parseReviewInput({ verdict: "approve", summary: "x".repeat(REVIEW_TEXT_MAX), findings: exactly });
   expect(typeof full).toBe("object");
   expect(
     parseReviewInput({
@@ -64,8 +64,8 @@ test("parseReviewInput accepts a verdict, with findings defaulting to none", () 
   });
   // A scripted turn hands numbers as strings; a finding's unknown keys are dropped.
   expect(
-    parseReviewInput({ verdict: "changes", summary: "s", findings: '[{"line":"7","severity":"nit","text":"t","extra":1}]' }),
-  ).toEqual({ verdict: "changes", summary: "s", findings: [{ line: 7, severity: "nit", text: "t" }] });
+    parseReviewInput({ verdict: "changes", summary: "s", findings: '[{"line":"7","severity":"major","text":"t","extra":1}]' }),
+  ).toEqual({ verdict: "changes", summary: "s", findings: [{ line: 7, severity: "major", text: "t" }] });
 });
 
 // C0 §4: a verdict must agree with its findings. How it could fail: a reviewer approves while
@@ -92,17 +92,22 @@ test("parseReviewInput refuses a verdict its findings contradict", () => {
       { severity: "nit", text: "n" },
     ],
   });
-  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: "[]" })).toBe(VERDICT_CHANGES_WITHOUT_FINDINGS);
-  expect(parseReviewInput({ verdict: "changes", summary: "s" })).toBe(VERDICT_CHANGES_WITHOUT_FINDINGS);
-  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: one("nit") })).toEqual({
+  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: "[]" })).toBe(VERDICT_CHANGES_WITHOUT_BLOCKERS);
+  expect(parseReviewInput({ verdict: "changes", summary: "s" })).toBe(VERDICT_CHANGES_WITHOUT_BLOCKERS);
+  // Review convergence: minor and nit findings alone never send a card back.
+  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: one("nit") })).toBe(VERDICT_CHANGES_WITHOUT_BLOCKERS);
+  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: light })).toBe(VERDICT_CHANGES_WITHOUT_BLOCKERS);
+  expect(parseReviewInput({ verdict: "changes", summary: "s", findings: one("major") })).toEqual({
     verdict: "changes",
     summary: "s",
-    findings: [{ file: "a.ts", line: 1, severity: "nit", text: "t" }],
+    findings: [{ file: "a.ts", line: 1, severity: "major", text: "t" }],
   });
   expect(VERDICT_APPROVE_WITH_BLOCKERS).toBe(
-    "approve cannot carry blocker or major findings: use changes, or downgrade findings you accept.",
+    "approve cannot leave a blocker or major finding open (a new one, or a previous one not fixed): use changes, or downgrade findings you accept.",
   );
-  expect(VERDICT_CHANGES_WITHOUT_FINDINGS).toBe("changes needs at least one finding saying what to change.");
+  expect(VERDICT_CHANGES_WITHOUT_BLOCKERS).toBe(
+    "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness opens a follow-up card listing them.",
+  );
   expect(VERDICT_APPROVE_EMPTY_DIFF).toBe("nothing to approve: the card has no changes since its base.");
 });
 
@@ -134,6 +139,7 @@ test("reviewToolServer: one tool, parse errors never reach submit", async () => 
     ["verdict", true],
     ["summary", true],
     ["findings", false],
+    ["previous", false],
   ]);
   expect(tool.params[0]!.values).toEqual(["approve", "changes"]);
   const bad = await Effect.runPromise(tool.call({ verdict: "nope", summary: "s" }));
@@ -142,4 +148,113 @@ test("reviewToolServer: one tool, parse errors never reach submit", async () => 
   const good = await Effect.runPromise(tool.call({ verdict: "approve", summary: "s", findings: "[]" }));
   expect(good).toEqual({ text: "ok", isError: false });
   expect(got).toEqual([{ verdict: "approve", summary: "s", findings: [] }]);
+});
+
+/*
+ * Review convergence: an anchored re-review checks each finding of the card's last `changes`
+ * verdict. How it could fail: each round finds a different set of issues and never converges, or a
+ * reviewer quietly drops an unfixed major (or downgrades it) and approves.
+ */
+const PRIOR = [
+  { file: "src/a.ts", line: 3, severity: "major", text: "PRIOR-MAJOR" },
+  { severity: "minor", text: "PRIOR-MINOR" },
+] as const;
+const prior = PRIOR.map((f) => ({ ...f }));
+
+test("anchored re-review: every previous finding must be checked once", () => {
+  const base = { verdict: "approve", summary: "s", findings: "[]" };
+  // No check at all, one missing, one twice, out of range, a bad status: each refused.
+  expect(parseReviewInput(base, prior)).toMatch(/previous must check every finding of the last review \(1 to 2\)/);
+  expect(parseReviewInput({ ...base, previous: '[{"finding":1,"status":"fixed"}]' }, prior)).toMatch(/previous must check/);
+  expect(
+    parseReviewInput({ ...base, previous: '[{"finding":1,"status":"fixed"},{"finding":1,"status":"fixed"}]' }, prior),
+  ).toMatch(/checked twice/);
+  expect(parseReviewInput({ ...base, previous: '[{"finding":3,"status":"fixed"}]' }, prior)).toMatch(/from 1 to 2/);
+  expect(
+    parseReviewInput({ ...base, previous: '[{"finding":1,"status":"done"},{"finding":2,"status":"fixed"}]' }, prior),
+  ).toMatch(/status must be one of fixed, not-fixed, no-longer-applies/);
+  expect(parseReviewInput({ ...base, previous: "nope" }, prior)).toMatch(/previous must be a JSON array/);
+  // A first review (no prior findings) ignores `previous`.
+  expect(parseReviewInput({ ...base, previous: "nope" })).toEqual({ verdict: "approve", summary: "s", findings: [] });
+});
+
+test("anchored re-review: everything fixed approves and records the checks", () => {
+  const got = parseReviewInput(
+    {
+      verdict: "approve",
+      summary: "s",
+      previous: '[{"finding":2,"status":"no-longer-applies","note":"file removed"},{"finding":"1","status":"fixed"}]',
+    },
+    prior,
+  );
+  expect(got).toEqual({
+    verdict: "approve",
+    summary: "s",
+    findings: [],
+    previous: [
+      { finding: 1, status: "fixed" },
+      { finding: 2, status: "no-longer-applies", note: "file removed" },
+    ],
+  });
+});
+
+test("anchored re-review: an unfixed major still blocks, with its stored severity", () => {
+  const previous = '[{"finding":1,"status":"not-fixed"},{"finding":2,"status":"fixed"}]';
+  // The reviewer cannot approve past it, nor downgrade it: the harness keeps the stored major.
+  expect(parseReviewInput({ verdict: "approve", summary: "s", previous }, prior)).toBe(VERDICT_APPROVE_WITH_BLOCKERS);
+  expect(parseReviewInput({ verdict: "changes", summary: "s", previous }, prior)).toEqual({
+    verdict: "changes",
+    summary: "s",
+    findings: [{ file: "src/a.ts", line: 3, severity: "major", text: "PRIOR-MAJOR" }],
+    previous: [
+      { finding: 1, status: "not-fixed" },
+      { finding: 2, status: "fixed" },
+    ],
+  });
+});
+
+test("anchored re-review: only minor left open (old or new) approves, carrying them", () => {
+  const previous = '[{"finding":1,"status":"fixed"},{"finding":2,"status":"not-fixed"}]';
+  const findings = '[{"severity":"nit","text":"NEW-NIT"}]';
+  expect(parseReviewInput({ verdict: "changes", summary: "s", previous, findings }, prior)).toBe(
+    VERDICT_CHANGES_WITHOUT_BLOCKERS,
+  );
+  expect(parseReviewInput({ verdict: "approve", summary: "s", previous, findings }, prior)).toEqual({
+    verdict: "approve",
+    summary: "s",
+    findings: [
+      { severity: "nit", text: "NEW-NIT" },
+      { severity: "minor", text: "PRIOR-MINOR" },
+    ],
+    previous: [
+      { finding: 1, status: "fixed" },
+      { finding: 2, status: "not-fixed" },
+    ],
+  });
+  // A new major anywhere still blocks.
+  const major = '[{"severity":"major","text":"NEW-MAJOR"}]';
+  expect(parseReviewInput({ verdict: "approve", summary: "s", previous, findings: major }, prior)).toBe(
+    VERDICT_APPROVE_WITH_BLOCKERS,
+  );
+});
+
+test("reviewToolServer passes the prior findings to the parse", async () => {
+  const got: unknown[] = [];
+  const server = reviewToolServer(
+    (report) =>
+      Effect.sync(() => {
+        got.push(report);
+        return { text: "ok", isError: false };
+      }),
+    prior,
+  );
+  const tool = server.tools[0]!;
+  const missing = await Effect.runPromise(tool.call({ verdict: "approve", summary: "s" }));
+  expect(missing.isError).toBe(true);
+  expect(got).toHaveLength(0);
+  const ok = await Effect.runPromise(
+    tool.call({ verdict: "approve", summary: "s", previous: '[{"finding":1,"status":"fixed"},{"finding":2,"status":"fixed"}]' }),
+  );
+  expect(ok.isError).toBe(false);
+  expect(got).toHaveLength(1);
 });

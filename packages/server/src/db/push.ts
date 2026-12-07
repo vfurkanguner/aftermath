@@ -11,7 +11,7 @@ import { SqlClient } from "effect/sql";
  * Sending also reads live devices only, so even a missed delete could never reach a revoked phone.
  */
 
-/** 0044 (iPhone spec §6.5). */
+/** 0047 (iPhone spec §6.5). */
 export const pushMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE TABLE push_registrations (

@@ -105,6 +105,27 @@ final class AppModel {
         PushCoordinator.shared.requestPermission()
     }
 
+    // MARK: unpairing
+
+    /// Settings (spec §7.3).
+    var showSettings = false
+
+    /// Ends the pairing on the host (`/unpair`), then forgets it here. Throws when the host can't
+    /// be reached; `forget` then drops it here only.
+    func unpair(_ host: HostModel) async throws {
+        try await host.unpair()
+        forget(host)
+    }
+
+    /// Drops a host from this iPhone: its connection, and its Keychain entries (the pairing and
+    /// its push key). The device key stays: it is this iPhone's, not the host's.
+    func forget(_ host: HostModel) {
+        host.stop()
+        try? store.remove(host.id)
+        hosts.removeAll { $0.id == host.id }
+        if hosts.count <= 1 { showHostList = false }
+    }
+
     // MARK: connections
 
     func reconnectAll() {

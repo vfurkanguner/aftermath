@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_stop_card", "input": {} },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_stop_card", "input": { "cancel": "true" } },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_resume_card", "input": {} },
+    { "type": "text", "text": "Tried to stop myself." }
+  ]
+}
