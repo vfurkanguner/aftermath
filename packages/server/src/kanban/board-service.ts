@@ -438,6 +438,7 @@ export const boardServiceLayer = (
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
         testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
+        ...(card.column === "done" && card.sandboxSkipCount > 0 ? { sandboxSkipped: card.sandboxSkipCount } : {}),
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
         dependsOn: card.dependsOn,
@@ -710,6 +711,7 @@ export const boardServiceLayer = (
         const worktree = Option.getOrUndefined(yield* Worktrees.byCard(cardId).pipe(withDb));
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
+        const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
         const result: CardDetail = {
           card: view,
           description: card.description,
@@ -753,6 +755,7 @@ export const boardServiceLayer = (
             }),
           }),
           autoRounds: card.autoRounds,
+          ...(sandboxSkips === null ? {} : { sandboxSkips }),
         };
         return result;
       });

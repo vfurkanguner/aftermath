@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
-import { decodeReport } from "./test-run.js";
+import { decodeReport, reportSkips } from "./test-run.js";
 
 /*
  * Aftermath's own e2e adapter (`scripts/board-e2e.mjs`) turns Playwright's JSON report into the
@@ -27,4 +27,33 @@ test("a negative count makes it unreadable (the runner's own guard still applies
   const doc = JSON.parse(readFileSync(GOLDEN, "utf8")) as { run: { summary: { failed: number } } };
   doc.run.summary.failed = -1;
   expect(Option.isNone(decodeReport(JSON.stringify(doc)))).toBe(true);
+});
+
+test("skipped tests are listed with their reason, never as passes", () => {
+  const doc = Option.getOrThrow(
+    decodeReport(
+      JSON.stringify({
+        schemaVersion: "report-1",
+        run: {
+          durationMs: 10,
+          summary: { selected: 4, passed: 1, failed: 0 },
+          results: [
+            { titlePath: ["passes"], file: "a.e2e.ts", status: "passed" },
+            { titlePath: ["needs a browser"], file: "a.e2e.ts", status: "skipped", annotations: [{ type: "skip", description: "no browser in the sandbox" }] },
+            { titlePath: ["later"], status: "skipped", attempts: [{ error: { message: "test.skip()" } }] },
+            { titlePath: ["bare"], status: "skipped" },
+            { titlePath: ["not selected"], status: "skipped", selected: false },
+          ],
+        },
+      }),
+    ),
+  );
+  expect(reportSkips(doc)).toEqual({
+    skipped: [
+      { name: "a.e2e.ts › needs a browser", reason: "no browser in the sandbox" },
+      { name: "later", reason: "test.skip()" },
+      { name: "bare", reason: "skipped (no reason given)" },
+    ],
+    omitted: 0,
+  });
 });

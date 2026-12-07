@@ -1,6 +1,6 @@
 import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX } from "@aftermath/contracts";
 import { Cause, type Context, Effect, Option, Scope, Stream } from "effect";
-import type { SqlClient } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import type { ChatServiceShape } from "../chat/chat-service.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
@@ -14,6 +14,7 @@ import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktre
 import type { BoardServiceShape } from "./board-service.js";
 import { projectKey } from "./e2e-config.js";
 import { ALL_PROJECTS, type KanbanEngineShape } from "./engine.js";
+import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
 import {
   makeMergeQueue,
   type MergeCard,
@@ -97,6 +98,30 @@ export const startMergeQueue = (
           yield* CardActivity.add(cardId, `Merge refused: ${reason}`);
         }).pipe(withDb),
       sendBack: board.mergeSendBack,
+      harnessFailure: (cardId, failure) =>
+        SqlClient.SqlClient.pipe(
+          Effect.flatMap((sql) =>
+            sql.withTransaction(
+              Effect.gen(function* () {
+                const card = yield* Cards.get(cardId);
+                if (Option.isNone(card)) return { stopped: false, harnessCardId: null, message: failure.detail } as HarnessOutcome;
+                return yield* harnessFailureWrite(card.value, failure);
+              }),
+            ),
+          ),
+          withDb,
+          Effect.orDie,
+          Effect.tap((out) => (out.harnessCardId === null ? Effect.void : board.requestDispatch())),
+        ),
+      checksPassed: (cardId, skips) =>
+        Effect.gen(function* () {
+          const card = yield* Cards.get(cardId);
+          if (Option.isNone(card)) return;
+          yield* Cards.setSandboxSkips(cardId, skips);
+          yield* clearHarnessStreak(card.value);
+          // The harness failure is behind it: its flag goes with it.
+          if (card.value.attention === "harness-error") yield* Cards.setAttention(cardId, null, null);
+        }).pipe(withDb),
       checks: (projectId) =>
         Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),

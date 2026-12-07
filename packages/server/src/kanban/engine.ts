@@ -200,6 +200,7 @@ import {
   RULE_FILES_ACCEPTED_LINE,
   type GateStop,
   type GateStopOutcome,
+  SECRET_GATE_LABEL,
   gateStop,
   resumeReadsRuleFiles,
   reviewMoveGateStop,
@@ -230,6 +231,7 @@ import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewTo
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
+import { harnessFailureWrite } from "./harness-write.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -955,6 +957,9 @@ export const enqueueOnDone = (card: Pick<CardRow, "id" | "projectId">, by: Merge
  * prompt is returned (the caller starts it); otherwise the card waits for the owner with the note
  * as its attention (`failed`, or `rounds-exhausted`) and null is returned.
  */
+/** A gate stop's log tag: a secret's reason (`secret`, `secret-in-test`), else its kind. */
+const gateLogKind = (outcome: GateStopOutcome): string => (outcome.kind === "secret" ? outcome.reason : outcome.kind);
+
 export const mergeSendBackWrite = (
   card: CardRow,
   back: SendBack,
@@ -1857,7 +1862,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const gates = yield* cardGates(run.cardId);
         if ("unread" in gates) return gates;
-        return { gate: gateOutcome(gates) };
+        const gate = gateOutcome(gates);
+        if (gate.kind === "clean") yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
+        return { gate };
       });
 
     /** C0 §4: the card's changes since its base (git, never under the lock); null: unread. */
@@ -2057,6 +2064,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const applyGateStop = (card: CardRow, stop: GateStop) =>
       Effect.gen(function* () {
         if (card.column !== stop.column) yield* placeCard(card, stop.column, 0);
+        if (stop.harness !== undefined) {
+          // The harness's (a gate on generated output): its attention and streak, never a round.
+          const out = yield* harnessFailureWrite(card, stop.harness);
+          if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+          return;
+        }
         yield* Cards.setAttention(card.id, stop.attention, stop.message);
         if (stop.fixRound !== null) yield* Cards.setAutoRounds(card.id, stop.fixRound);
       });
@@ -2086,7 +2099,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       ...(run.turnId === null ? { startedAt: null } : {}),
                     });
                     if (!ok) return null;
-                    yield* logRun(run.id, `gate:${outcome.kind}`);
+                    yield* logRun(run.id, `gate:${gateLogKind(outcome)}`);
                     const current = yield* Cards.get(run.cardId);
                     if (Option.isNone(current)) return null;
                     const card = current.value;
@@ -2166,7 +2179,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // never starts the secret's fix).
                 const step = yield* gateStopWrite(card, gateStop, !retry);
                 if (step !== null) decided.step = step;
-                yield* logRun(run.id, `gate:${gateStop.kind}`);
+                yield* logRun(run.id, `gate:${gateLogKind(gateStop)}`);
               } else if (card !== null && to === "review") {
                 // C0 §3/§4: unreviewed product code (changed after the approval, or no approval at
                 // all): to Code Review with the finding (Retry review starts the review), whatever
@@ -2392,6 +2405,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* stopAtGate(run, gate);
             return;
           }
+          // The gate passed: a harness failure it had before is no longer "in a row".
+          yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
           if (!stillStarting(run)) return;
         }
         if (run.kind === "test") {

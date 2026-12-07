@@ -1,6 +1,7 @@
 import { join } from "node:path";
-import type { SandboxPolicy } from "@aftermath/contracts";
+import { SANDBOX_SKIP_MARKER, type SandboxPolicy, type SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { parseSandboxSkips } from "./harness-failures.js";
 import { KILL_GRACE_MS, sandboxedChildEnv, seatbeltProfile, spawnGroup } from "./test-run.js";
 
 /*
@@ -18,7 +19,8 @@ export const CHECK_TAIL_LINES = 80;
 const TAIL_BYTES = 64 * 1024;
 
 export type CheckOutcome =
-  | { readonly kind: "passed" }
+  /** `skips`: the tests the check skipped (`parseSandboxSkips`); absent when none. */
+  | { readonly kind: "passed"; readonly skips?: SandboxSkips }
   | { readonly kind: "failed"; readonly exitCode: number | null; readonly tail: string; readonly timedOut: boolean };
 
 /** The last `CHECK_TAIL_LINES` lines of `text` (a trailing newline dropped). */
@@ -54,9 +56,12 @@ export const runCheck = (spec: {
     timeoutMs: spec.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS,
   });
 
+/** The sandbox-skip marker lines kept (whole, wherever they are in the output). */
+const SKIP_LINES_MAX = 500;
+
 /**
  * One harness command in its own process group (a timeout or an interrupt kills the whole tree):
- * passed on exit 0, else failed with the output's tail.
+ * passed on exit 0 (with the tests it skipped), else failed with the output's tail.
  */
 export const runGroup = (spec: {
   readonly cwd: string;
@@ -72,11 +77,24 @@ export const runGroup = (spec: {
       ...(spec.sandboxProfile === undefined ? {} : { sandboxProfile: spec.sandboxProfile }),
     });
     let tail = "";
-    const take = (chunk: Buffer) => {
-      tail = (tail + chunk.toString("utf8")).slice(-TAIL_BYTES);
+    // Skip markers are printed early (when a test file is collected), so the tail may have lost
+    // them: every marker line is kept on its own, per stream.
+    const skipLines: string[] = [];
+    const partial = { out: "", err: "" };
+    const scan = (stream: "out" | "err", text: string, flush: boolean) => {
+      const lines = (partial[stream] + text).split("\n");
+      partial[stream] = flush ? "" : (lines.pop() ?? "");
+      for (const line of lines) {
+        if (skipLines.length < SKIP_LINES_MAX && line.includes(SANDBOX_SKIP_MARKER)) skipLines.push(line);
+      }
     };
-    child.stdout?.on("data", take);
-    child.stderr?.on("data", take);
+    const take = (stream: "out" | "err") => (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      tail = (tail + text).slice(-TAIL_BYTES);
+      scan(stream, text, false);
+    };
+    child.stdout?.on("data", take("out"));
+    child.stderr?.on("data", take("err"));
     let timedOut = false;
     let done = false;
     let killTimer: NodeJS.Timeout | undefined;
@@ -108,7 +126,12 @@ export const runGroup = (spec: {
       clearTimeout(timer);
       if (killTimer !== undefined) clearTimeout(killTimer);
       signal.removeEventListener("abort", stop);
-      if (code === 0 && !timedOut) return resume(Effect.succeed({ kind: "passed" }));
+      if (code === 0 && !timedOut) {
+        scan("out", "", true);
+        scan("err", "", true);
+        const skips = parseSandboxSkips(skipLines.join("\n"));
+        return resume(Effect.succeed(skips === null ? { kind: "passed" } : { kind: "passed", skips }));
+      }
       resume(Effect.succeed({ kind: "failed", exitCode: code, tail: tailLines(tail), timedOut }));
     };
     child.on("error", (e) => {

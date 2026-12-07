@@ -3,7 +3,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 /*
- * MCP Apps (0040): one row per tool call that has a view. The chat engine is the only writer; the
+ * MCP Apps (0041): one row per tool call that has a view. The chat engine is the only writer; the
  * `McpApps` service reads. The HTML is third-party and only ever served on `/frame` with its CSP.
  */
 

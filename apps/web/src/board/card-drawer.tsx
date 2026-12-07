@@ -112,7 +112,13 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
 
         {detail !== null && live !== undefined ? (
           <div className={SLOT}>
-            <CardTests card={live} report={detail.testReport} lastError={detail.lastError} onError={d.setActionError} />
+            <CardTests
+              card={live}
+              report={detail.testReport}
+              sandboxSkips={detail.sandboxSkips ?? null}
+              lastError={detail.lastError}
+              onError={d.setActionError}
+            />
           </div>
         ) : null}
 
