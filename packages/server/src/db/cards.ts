@@ -415,8 +415,9 @@ export const move = (id: string, column: BoardColumn, rank: string) =>
 export const MERGE_QUEUE_STATES: ReadonlyArray<(typeof MERGE_STATES)[number]> = ["queued", "merging", "waiting"];
 
 /**
- * C3 §1: queues a card in Done for merging (`queued`, now, by whom). A card outside Done, or already
- * in the queue (queued, merging, waiting), is left alone. Returns whether it was queued.
+ * C3 §1: queues a card in Done for merging (`queued`, now, by whom). A card outside Done, already
+ * in the queue (queued, merging, waiting), or `cancelled` by the owner (until the owner moves it
+ * again, which clears that), is left alone. Returns whether it was queued.
  */
 export const enqueueMerge = (id: string, by: MergeQueuedBy) =>
   Effect.gen(function* () {
@@ -424,7 +425,7 @@ export const enqueueMerge = (id: string, by: MergeQueuedBy) =>
     const rows = yield* sql.unsafe<{ readonly id: string }>(
       `UPDATE cards SET merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?1, merge_queued_by = ?2,
          updated_at = ?3
-       WHERE id = ?4 AND column_id = 'done'
+       WHERE id = ?4 AND column_id = 'done' AND (attention IS NULL OR attention <> 'cancelled')
          AND (merge_state IS NULL OR merge_state NOT IN (${MERGE_QUEUE_STATES.map((s) => `'${s}'`).join(", ")}))
        RETURNING id`,
       [Date.now(), by, new Date().toISOString(), id],

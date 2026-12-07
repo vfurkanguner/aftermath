@@ -22,6 +22,7 @@ import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
 import { call, onConnected } from "./connection";
 import { isRemoteWindow, localCall } from "@/remote/remote-config";
+import { type PausedGroup, pausedGroup } from "@/board/paused-runs";
 
 /*
  * The kanban board's store (phase 6). One entry per project, shared by every component of that
@@ -44,6 +45,7 @@ import { isRemoteWindow, localCall } from "@/remote/remote-config";
 
 export type BoardLoadState = "loading" | "ready" | "missing";
 
+
 export interface BoardMeta {
   readonly state: BoardLoadState;
   readonly maxRunning: number;
@@ -65,7 +67,13 @@ export interface BoardMeta {
   readonly mergePaused: boolean;
   /** C3: cards entering Done join the merge queue by themselves; null until the first snapshot. */
   readonly mergeAuto: boolean | null;
+  /**
+   * 2026-12-07: the account with the most runs paused on a retry or a rate limit, when at least
+   * two are ("Resume all paused"); null otherwise.
+   */
+  readonly paused: PausedGroup | null;
 }
+
 
 export type ColumnLists = Readonly<Record<BoardColumn, readonly string[]>>;
 
@@ -89,6 +97,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   mergeQueue: 0,
   mergePaused: false,
   mergeAuto: null,
+  paused: null,
 });
 const MISSING_TAG = "NotFound";
 
@@ -329,6 +338,8 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.mergeQueue === next.mergeQueue &&
     prev.mergePaused === next.mergePaused &&
     prev.mergeAuto === next.mergeAuto &&
+    prev.paused?.accountId === next.paused?.accountId &&
+    prev.paused?.count === next.paused?.count &&
     sameGit(prev.git, next.git)
   ) {
     return;
@@ -385,6 +396,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     mergeQueue,
     mergePaused: board.mergePaused,
     mergeAuto: board.mergeAuto,
+    paused: pausedGroup(board.cards),
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -941,6 +953,28 @@ export const openTestReport = async (cardId: string): Promise<string | null> => 
   }
   window.open(url.toString(), "_blank", "noopener");
   return null;
+};
+
+/** `ResumeCardNow` ("Resume now" on a paused run); a fixed-copy toast on failure. */
+export const resumeCardNow = async (cardId: string): Promise<boolean> => {
+  const r = await call((c) => c.ResumeCardNow({ cardId }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  const entry = entryOfCard(cardId);
+  if (entry !== undefined) upsertCard(entry, r.value);
+  return true;
+};
+
+/** `ResumeAllPaused` (every paused run of the project on one account); a fixed-copy toast on failure. */
+export const resumeAllPaused = async (projectId: string, accountId: string): Promise<boolean> => {
+  const r = await call((c) => c.ResumeAllPaused({ projectId, accountId }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  return true;
 };
 
 /** `StopCard`; a fixed-copy toast on failure. */

@@ -42,6 +42,7 @@ import {
   closeP13,
   disposeP13,
   newP13Tracker,
+  type P13Env,
   p13,
   relaunchP13,
   setupP13,
@@ -2186,4 +2187,182 @@ test("progress-note-carries-to-the-next-run", async () => {
   await expect(drawer.getByTestId("drawer-progress-text")).toHaveText(PROGRESS_NOTE, { timeout: UI_MS });
   await screenshot(e.page, "progress-note-carries-to-the-next-run", "drawer");
   evidence("progress-note-carries-to-the-next-run", { cardId: c.id, noteChars: PROGRESS_NOTE.length, secondPromptStartsWithNote: true });
+});
+
+// ------------------------------------------------------------ 2026-12-07: the owner's chat stops, cancels, resumes
+
+const OWNER_CHAT_ONLY_COPY =
+  "Only the owner's own chat can stop, cancel or resume a card's run. Ask the owner (the card's Stop or Resume now on the board).";
+const forOwner = (chatTitle: string) => `by Claude for the owner (chat “${chatTitle}”)`;
+const activityOf = async (e: P13Env, cardId: string) => (await pipelineDetail(e, cardId)).activity.map((a) => a.text);
+/** The owner asks Claude in a new chat of their own; the turn's tool results (isError each). */
+const askOwnerChat = async (e: P13Env, title: string, text: string) => {
+  const chat = await createThread(e.page, e.projectId, title);
+  const turn = await sendRpc(e.page, chat.id, text);
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  return storedEvents(e.dataDir, chat.id).filter((ev) => ev.type === "tool-result");
+};
+
+// How it could fail: the board tool refuses the owner's own chat ("The card's agent is running");
+// the run is stopped without the stop intent, so the relaunch's C1 resume starts it again; or the
+// activity does not say who stopped it for whom.
+test("owner-chat-stop-not-resumed-after-restart", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { agentsManageCards: true });
+  const title = "hang stopped";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:running"]);
+  const results = await askOwnerChat(e, "stop chat", `ownerstop ${c.id}`);
+  expect(results.map((r) => r.body.isError === true)).toEqual([false]);
+  await waitRuns(e, c.id, ["first:interrupted"], UI_MS);
+  expect(runRows(e.dataDir, c.id)[0]).toMatchObject({ kind: "first", state: "interrupted", error: "user" });
+  await expect.poll(() => activityOf(e, c.id), { timeout: UI_MS, ...POLL }).toContain(`Stopped ${forOwner("stop chat")}`);
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  // The relaunch (resume after restart is on by default) leaves it stopped.
+  e = await relaunchP13(tr, e);
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, c.id)).toEqual(["first:interrupted"]);
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  await screenshot(e.page, "owner-chat-stop-not-resumed-after-restart", "stopped");
+  evidence("owner-chat-stop-not-resumed-after-restart", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
+// How it could fail: the cancel is refused while the card runs; the card stays in In progress or
+// loses the `cancelled` mark (the dispatcher or the merge queue could take it again); or a later
+// move by an agent that is not the owner's takes it on.
+test("owner-chat-cancel-parks-card", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { agentsManageCards: true });
+  const title = "hang cancelled";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:running"]);
+  const results = await askOwnerChat(e, "cancel chat", `ownercancel ${c.id}`);
+  expect(results.map((r) => r.body.isError === true)).toEqual([false]);
+  await waitRuns(e, c.id, ["first:stopped"], UI_MS);
+  const cardLoc = card(e.page, title);
+  await expect(cardLoc).toHaveAttribute("data-column", "backlog", { timeout: UI_MS });
+  await expect(cardLoc).toHaveAttribute("data-badge", "cancelled", { timeout: UI_MS });
+  const lines = await activityOf(e, c.id);
+  expect(lines).toContain(`Stopped ${forOwner("cancel chat")}`);
+  expect(lines.some((l) => l.startsWith(`Cancelled ${forOwner("cancel chat")}`))).toBe(true);
+  await screenshot(e.page, "owner-chat-cancel-parks-card", "cancelled");
+  // Not resumed, not unmarked by a restart.
+  e = await relaunchP13(tr, e);
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, c.id)).toEqual(["first:stopped"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("backlog");
+  expect(d.card.badge).toBe("cancelled");
+  expect((d.card as { merge?: unknown }).merge ?? null).toBeNull();
+  // The owner's own move takes it on again: the mark goes.
+  await rpcMove(e.page, c.id, "todo", 0);
+  await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "cancelled", { timeout: UI_MS });
+  evidence("owner-chat-cancel-parks-card", { cardId: c.id, runs: await runsOf(e, c.id), column: "todo" });
+});
+
+// How it could fail: Resume now leaves `not_before` (the run waits for the reset anyway); the
+// account's rate limit still holds the run; or a run that hits the limit again spends a round or a
+// retry instead of pausing with a fresh reset.
+test("owner-resume-now-starts-paused-runs", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setBoardSettings(e.page, { agentsManageCards: true });
+  const a = await rpcCard(e.page, e.projectId, "fail-hitlimit resumed");
+  await rpcMove(e.page, a.id, "in_progress", 0);
+  await waitRuns(e, a.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  expect(runRows(e.dataDir, a.id)[0]!.notBefore!).toBeGreaterThan(Date.now() + 60_000);
+  // A second card of the same account waits on the rate limit (no `not_before` of its own).
+  const bTitle = "fail-hitlimit again";
+  const b = await rpcCard(e.page, e.projectId, bTitle);
+  await rpcMove(e.page, b.id, "in_progress", 1);
+  await waitRuns(e, b.id, ["first:queued"], PIPELINE_MS);
+  await expect(card(e.page, bTitle).getByTestId("card-waiting-for")).toHaveAttribute("data-kind", "rate-limit", { timeout: UI_MS });
+
+  // The owner's chat: Resume now on the retry. Its `continue` turn runs at once and completes.
+  const results = await askOwnerChat(e, "resume chat", `ownerresume ${a.id}`);
+  expect(results.map((r) => r.body.isError === true)).toEqual([false]);
+  await expect
+    .poll(async () => (await runsOf(e, a.id)).includes("continue:completed"), { timeout: PIPELINE_MS, ...POLL })
+    .toBe(true);
+  expect(await activityOf(e, a.id)).toContain(`Resumed now ${forOwner("resume chat")}`);
+
+  // The drawer's Resume now on the other card: it starts into the limit, fails, and is paused
+  // again with a fresh reset; no round and no retry are spent.
+  const drawer = await openPipelineDrawer(e, bTitle);
+  await drawer.getByTestId("drawer-resume-now").click();
+  await waitRuns(e, b.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  const [retry, failed] = runRows(e.dataDir, b.id);
+  expect(failed).toMatchObject({ kind: "first", state: "failed", failureClass: "rate-limit" });
+  expect(retry).toMatchObject({ kind: "continue", state: "queued", retryCount: 0 });
+  expect(retry!.notBefore!).toBeGreaterThan(Date.now());
+  const d = await pipelineDetail(e, b.id);
+  expect(d.autoRounds).toBe(0);
+  expect(d.lastError).toBeNull();
+  expect(d.activity.map((x) => x.text)).toContain("Resumed now by the owner");
+  await screenshot(e.page, "owner-resume-now-starts-paused-runs", "paused-again");
+  evidence("owner-resume-now-starts-paused-runs", { resumed: await runsOf(e, a.id), pausedAgain: await runsOf(e, b.id) });
+});
+
+// How it could fail: the board offers nothing while several runs wait on one account's reset, or
+// the button resumes only one of them.
+test("owner-resume-all-paused", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  const x = await rpcCard(e.page, e.projectId, "fail-hitlimit first");
+  await rpcMove(e.page, x.id, "in_progress", 0);
+  await waitRuns(e, x.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  const y = await rpcCard(e.page, e.projectId, "fail-hitlimit second");
+  await rpcMove(e.page, y.id, "in_progress", 1);
+  await waitRuns(e, y.id, ["first:queued"], PIPELINE_MS);
+  const button = e.page.getByTestId("board-resume-all-paused");
+  await expect(button).toHaveAttribute("data-count", "2", { timeout: UI_MS });
+  await screenshot(e.page, "owner-resume-all-paused", "offered");
+  await button.click();
+  await expect
+    .poll(async () => (await runsOf(e, x.id)).includes("continue:completed"), { timeout: PIPELINE_MS, ...POLL })
+    .toBe(true);
+  await waitRuns(e, y.id, ["continue:queued", "first:failed"], PIPELINE_MS);
+  expect(await activityOf(e, x.id)).toContain("Resumed now by the owner");
+  expect(await activityOf(e, y.id)).toContain("Resumed now by the owner");
+  evidence("owner-resume-all-paused", { x: await runsOf(e, x.id), y: await runsOf(e, y.id) });
+});
+
+// How it could fail: a card's own turn (or any caller that is not the owner's own chat) stops,
+// cancels or resumes runs by itself.
+test("owner-chat-tools-refused-in-card-turn", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  await setBoardSettings(e.page, { agentsManageCards: true });
+  const c = await rpcCard(e.page, e.projectId, "pipe-selfstop one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"], PIPELINE_MS);
+  const threadId = await threadOfCard(e, c.id);
+  const results = storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "tool-result");
+  expect(results.map((r) => r.body.isError === true)).toEqual([true, true, true]);
+  for (const r of results) expect(String(r.body.output)).toBe(OWNER_CHAT_ONLY_COPY);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("in_progress");
+  expect(d.card.badge).not.toBe("cancelled");
+  evidence("owner-chat-tools-refused-in-card-turn", { cardId: c.id, refused: results.length });
+});
+
+// The owner's own Stop is unchanged: the run ends `interrupted` (`user`), with no "for the owner" line.
+test("owner-ui-stop-unchanged", async () => {
+  test.setTimeout(PIPELINE_MS);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "hang uistop");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:running"]);
+  const stopped = await rawRpc(e.page, "StopCard", { cardId: c.id });
+  expect(stopped.ok).toBe(true);
+  await waitRuns(e, c.id, ["first:interrupted"], UI_MS);
+  expect(runRows(e.dataDir, c.id)[0]).toMatchObject({ state: "interrupted", error: "user" });
+  expect((await activityOf(e, c.id)).some((l) => l.includes("for the owner"))).toBe(false);
+  evidence("owner-ui-stop-unchanged", { cardId: c.id, runs: await runsOf(e, c.id) });
 });
