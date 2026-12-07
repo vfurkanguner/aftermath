@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-device",
+      "tool": "device_launch_app",
+      "input": {
+        "app": "{{promptWord.1}}"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

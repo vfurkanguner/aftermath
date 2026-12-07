@@ -76,6 +76,8 @@ const SCREEN_MAX = 1600;
 const COPY_TAKEN = (title: string) =>
   `This chat's device is now in use by "${title}". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.`;
 const COPY_ENDED = "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.";
+/** Card 2026-12-08: an owner chat that never opened a device still gets the server; its calls say how to open one. */
+const COPY_NONE = "This chat has no device open. Open one with device_list and device_open, or the owner opens one in this chat's Device tab (side panel).";
 const COPY_IOS_TREE = "device_ui_tree works on Android only. On iOS, use device_screenshot.";
 const COPY_OFF = "The owner turned off Let Claude use the device: the device tools do nothing now.";
 const COPY_SETTING = "Let Claude use the device";
@@ -535,11 +537,12 @@ test.describe.serial("device tools", () => {
 
   test("device-tools-scoped-ios", async () => {
     test.setTimeout(TEST_MS);
-    // Review Focus 4, fix round 3: a turn gets the device tools only while its chat owns an open
-    // device. B never opened one: no server at all. I's turn is running when the owner shuts the
-    // simulator down from Terminal: its next call says so; I's next turn gets no server.
+    // Review Focus 4: a chat's tools reach its own device only. Card 2026-12-08: these are owner
+    // chats, so every turn gets the server (device_open is how Claude opens one); a call without a
+    // device of the chat's own is refused saying why. B never opened one. I's turn is running when
+    // the owner shuts the simulator down from Terminal: its next call says so, and so does I's next turn.
     const none = await turn(chats.B, "shot");
-    expect([none[0]!.isError, none[0]!.output]).toEqual([true, NO_SERVER]);
+    expect([none[0]!.isError, none[0]!.output]).toEqual([true, COPY_NONE]);
     const mid = await send(chats.I, "midtoggle");
     await until(() => callsOf(chats.I, mid.turnId).some((c) => c.output !== ""), TURN_MS, "the turn's first screenshot");
     simctl("shutdown", SIM().udid);
@@ -552,7 +555,7 @@ test.describe.serial("device tools", () => {
       [true, COPY_ENDED],
     ]);
     const after = await turn(chats.I, "shot");
-    expect([after[0]!.isError, after[0]!.output]).toEqual([true, NO_SERVER]);
+    expect([after[0]!.isError, after[0]!.output]).toEqual([true, COPY_ENDED]);
     expect(simState(sims!.set, SIM().udid), "no fixture simulator left booted").toBe("shutdown");
     evidence("device-tools-scoped-ios", { none: none[0]!.output, midTurnAfterShutdown: midCalls[1]!.output, nextTurn: after[0]!.output });
   });
@@ -931,7 +934,7 @@ test.describe.serial("device tools", () => {
     const off = await turn(chats.K, "tools");
     expect(off[0]!.output, "no aftermath-device on the turn").not.toContain(SERVER);
     const shotOff = await turn(chats.K, "shot");
-    expect([shotOff[0]!.isError, shotOff[0]!.output]).toEqual([true, `no ${SERVER} server on this turn`]);
+    expect([shotOff[0]!.isError, shotOff[0]!.output]).toEqual([true, NO_SERVER]);
     await toggle.click();
     await expect(toggle).toBeChecked();
     // Review M5: turned off in the middle of a turn: its next call is refused.
@@ -954,10 +957,11 @@ test.describe.serial("device tools", () => {
 
   test("device-tools-scoped-android", async () => {
     test.setTimeout(TEST_MS);
-    // Review Focus 4, fix round 3: a chat's tools reach its own device only, and a turn gets them
-    // only while its chat owns an open device. What happens during a turn (a take-over, a close)
-    // is refused per call with copy saying so (the `midtoggle` turn: a screenshot, a barrier that
-    // another chat's `release` turn opens, a second screenshot).
+    // Review Focus 4: a chat's tools reach its own device only. Card 2026-12-08: these owner chats
+    // get the server on every turn, so a chat without a device of its own is refused per call,
+    // saying why (none, taken by whom, ended), never handed another device. What happens during a
+    // turn (a take-over, a close) is refused per call likewise (the `midtoggle` turn: a screenshot,
+    // a barrier that another chat's `release` turn opens, a second screenshot).
     const midTurn = async (chat: string, between: () => Promise<void>, releaser: string): Promise<ToolOutcome[]> => {
       const mid = await send(chat, "midtoggle");
       await until(() => callsOf(chat, mid.turnId).some((c) => c.output !== ""), TURN_MS, "the turn's first screenshot");
@@ -967,7 +971,7 @@ test.describe.serial("device tools", () => {
       return callsOf(chat, mid.turnId);
     };
     const none = await turn(chats.B, "shot");
-    expect([none[0]!.isError, none[0]!.output], "a chat without a device gets no device server").toEqual([true, NO_SERVER]);
+    expect([none[0]!.isError, none[0]!.output], "a chat without a device is told how to open one").toEqual([true, COPY_NONE]);
     // B takes K's device over during K's turn: K's next call refuses, naming B.
     let takenK: Opened | null = null;
     const fromK = await midTurn(chats.K, async () => {
@@ -978,11 +982,11 @@ test.describe.serial("device tools", () => {
       [true, COPY_TAKEN(TITLES.B)],
     ]);
     const kNext = await turn(chats.K, "press home");
-    expect([kNext[0]!.isError, kNext[0]!.output], "K owns no device now").toEqual([true, NO_SERVER]);
+    expect([kNext[0]!.isError, kNext[0]!.output], "K owns no device now").toEqual([true, COPY_TAKEN(TITLES.B)]);
     const fromB = await shot(chats.B, "device-tools-scoped-android--b-owns-k");
     expect(pngSize(fromB.file)).toEqual(fit(opened.K!.screen.width, opened.K!.screen.height));
     // Review I5: B also takes N, then closes N's tab during a turn while K stays open in B: B's
-    // tools say N is closed; they never move to K on their own (B's next turn gets no server).
+    // tools say N is closed; they never move to K on their own (B's next turn is told N ended).
     const takenN = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.N!.deviceSessionId, chatKey: chats.B });
     const fromBClosing = await midTurn(chats.B, async () => {
       await rpc!.ok("CloseDevice", { deviceSessionId: takenN.deviceSessionId });
@@ -992,17 +996,17 @@ test.describe.serial("device tools", () => {
       [true, COPY_ENDED],
     ]);
     const bNext = await turn(chats.B, "tap 10 10");
-    expect([bNext[0]!.isError, bNext[0]!.output], "no hand-over to K").toEqual([true, NO_SERVER]);
+    expect([bNext[0]!.isError, bNext[0]!.output], "no hand-over to K").toEqual([true, COPY_ENDED]);
     // B opens K again in its tab: the tools reach K again.
     const reopened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_K, chatKey: chats.B }, 60_000);
     expect(reopened.deviceSessionId).toBe(takenK!.deviceSessionId);
     await shot(chats.B, "device-tools-scoped-android--b-reopened-k");
-    // B closes K too: no device, no server; K's chat names nobody else's device.
+    // B closes K too: no device of its own; K's chat names nobody else's device.
     await rpc!.ok("CloseDevice", { deviceSessionId: takenK!.deviceSessionId });
     const closed = await turn(chats.B, "tap 10 10");
-    expect([closed[0]!.isError, closed[0]!.output]).toEqual([true, NO_SERVER]);
+    expect([closed[0]!.isError, closed[0]!.output]).toEqual([true, COPY_ENDED]);
     const fromKAfter = await turn(chats.K, "shot");
-    expect([fromKAfter[0]!.isError, fromKAfter[0]!.output]).toEqual([true, NO_SERVER]);
+    expect([fromKAfter[0]!.isError, fromKAfter[0]!.output]).toEqual([true, COPY_ENDED]);
     // Every device call the app made named only the fixtures; owner AVD files are unchanged.
     const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreign, adbSerials);
     expect(audited.violations, "a device call outside the fixtures").toEqual([]);

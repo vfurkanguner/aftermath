@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEVICE_INSTALL_TOOL, PLAN_TOOL, type PermissionMode, PROGRESS_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
+import { DEVICE_INSTALL_TOOL, DEVICE_SANDBOXED_BUILD_COPY, PLAN_TOOL, type PermissionMode, PROGRESS_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { planAutoApprovedLine } from "../db/card-activity.js";
 import { physicalPath } from "../fs/physical-path.js";
@@ -651,6 +651,18 @@ describe("decide: no asks in card turns (C1 §6)", () => {
       kind: "ask",
       reason: "ask-mode",
       allowAlways: true,
+    });
+  });
+
+  test("card 2026-12-08: a sandboxed chat's install of an Xcode project is refused without asking", () => {
+    expect(decide(input(DEVICE_INSTALL_TOOL, { project: "/p/App.xcodeproj", scheme: "App" }, { cardTurn: false }))).toEqual({
+      kind: "deny",
+      message: DEVICE_SANDBOXED_BUILD_COPY,
+    });
+    // A build path still asks, project or not.
+    expect(decide(input(DEVICE_INSTALL_TOOL, { path: "/p/App.app", project: "/p/App.xcodeproj" }, { cardTurn: false }))).toMatchObject({
+      kind: "ask",
+      reason: "device-install",
     });
   });
 
