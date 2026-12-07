@@ -365,7 +365,7 @@
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Aftermath;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Aftermath scans the pairing code your Mac shows.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Aftermath scans the pairing code your Mac shows, and takes the photos you attach to a new chat.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Aftermath connects to the Macs you pair with on your network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -395,7 +395,7 @@
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Aftermath;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Aftermath scans the pairing code your Mac shows.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Aftermath scans the pairing code your Mac shows, and takes the photos you attach to a new chat.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Aftermath connects to the Macs you pair with on your network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

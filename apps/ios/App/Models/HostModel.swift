@@ -108,6 +108,10 @@ final class HostModel: Identifiable {
         return nil
     }
 
+    /// "New chat" and "New card" (spec §12): only on a host that advertises them (contract ≥ 1.2,
+    /// as last read; an older host on the same major keeps working without them).
+    var offersNewChat: Bool { HostFeatures.newChat(contract: paired.contract) && updateNeeded == nil }
+
     /// The workspace's projects, in the host's order (the board's project picker).
     var projects: [Project] { workspace?.projects.map(\.project) ?? [] }
 
