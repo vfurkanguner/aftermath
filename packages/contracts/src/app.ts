@@ -108,6 +108,14 @@ export const KEYCHAIN_DIR = "keychain";
 export const DATA_KEY_BYTES = 32;
 /** The owner's Google OAuth client (a Desktop-type client: id and secret). */
 export const GoogleClient = Schema.Struct({ clientId: Schema.String, clientSecret: Schema.String });
+/**
+ * MCP servers (Settings, per project): the secret env and header values of Aftermath-managed
+ * servers, by `<server id>/<env|header>/<key>`. Held by the desktop main in the Keychain, handed to
+ * the server at start and rewritten whole on every change; never on disk in the clear, in the
+ * database or in a log line.
+ */
+export const McpSecrets = Schema.Record(Schema.String, Schema.String);
+export type McpSecrets = typeof McpSecrets.Type;
 /** The longest client id or secret Settings → Sign-in accepts (Google's are far shorter). */
 export const GOOGLE_CLIENT_FIELD_MAX = 512;
 export type GoogleClient = typeof GoogleClient.Type;
@@ -128,6 +136,8 @@ export const SERVER_CONFIG = Schema.Struct({
   dataKey: Schema.optionalKey(Schema.String),
   /** Remote access: the owner's Google OAuth client, from the Keychain; the server keeps it in memory only. */
   googleClient: Schema.optionalKey(GoogleClient),
+  /** MCP servers (Settings, per project): the managed servers' secret values, from the Keychain; memory only. */
+  mcpSecrets: Schema.optionalKey(McpSecrets),
 });
 export type SERVER_CONFIG = typeof SERVER_CONFIG.Type;
 
@@ -160,6 +170,8 @@ export const SERVER_TO_SHELL = Schema.Union([
     args: Schema.Record(Schema.String, Schema.String),
     allowlist: Schema.Array(Schema.String),
   }),
+  /** MCP servers: the managed servers' secrets changed; the main keeps all of them in the Keychain. */
+  Schema.Struct({ type: Schema.Literal("mcp-secrets"), values: McpSecrets }),
 ]);
 export type SERVER_TO_SHELL = typeof SERVER_TO_SHELL.Type;
 

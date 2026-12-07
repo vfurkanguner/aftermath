@@ -60,3 +60,30 @@ export const withTurnMcp = (
   }
   return merged;
 };
+
+/**
+ * The project's Aftermath-managed servers (Settings › MCP servers, an owner chat's turn) added to
+ * the option, a same-named shared server replaced; the option unchanged when there are none. The
+ * option beats the CLI's own config on a name (the precedence probe above), so these win over the
+ * user's and the repo's servers too; `withTurnMcp` runs after this and wins over them. Values may
+ * be secrets: copied into the option only, never logged.
+ */
+export const withProjectMcp = (
+  option: Options["mcpServers"] | undefined,
+  project: TurnContext["projectMcpServers"],
+): Options["mcpServers"] | undefined => {
+  if (project === undefined) return option;
+  const names = Object.keys(project);
+  if (names.length === 0) return option;
+  const merged = Object.create(null) as Record<string, McpServerConfig>;
+  if (option !== undefined) for (const name of Object.keys(option)) merged[name] = option[name] as McpServerConfig;
+  for (const name of names) {
+    const server = project[name];
+    if (server === undefined) continue;
+    merged[name] =
+      server.type === "stdio"
+        ? { type: "stdio", command: server.command, args: [...server.args], env: { ...server.env } }
+        : { type: server.type, url: server.url, headers: { ...server.headers } };
+  }
+  return merged;
+};

@@ -260,10 +260,20 @@ export interface HeartbeatSignal {
 }
 
 /**
+ * MCP servers (Settings, per project): the MCP servers the agent's CLI started for the turn and
+ * their status (Claude's `system/init` frame). NOT an `EventBody`: the server keeps the latest per
+ * project in memory for Settings and drops it from the thread.
+ */
+export interface McpStatusSignal {
+  readonly type: "mcp-status";
+  readonly servers: ReadonlyArray<{ readonly name: string; readonly status: string }>;
+}
+
+/**
  * The bodies an adapter may emit. Only the server emits `user-message`,
  * `turn-started`, `approval-*`, `notice` and `turn-interrupted`.
  */
-export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | McpAppViewSignal | McpAppResultSignal | Extract<
+export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | McpStatusSignal | McpAppViewSignal | McpAppResultSignal | Extract<
   EventBody,
   {
     readonly type:
