@@ -1,0 +1,184 @@
+import CryptoKit
+import Foundation
+import Security
+
+/// Small secrets by key: the Keychain in the app, memory in tests.
+public protocol SecretStore: Sendable {
+    func get(_ key: String) -> Data?
+    func set(_ key: String, _ data: Data) throws
+    func delete(_ key: String)
+}
+
+public struct StoreError: Error, Equatable {
+    public let status: OSStatus
+}
+
+/// Generic-password items of one service, readable after first unlock, never leaving this device.
+public struct KeychainStore: SecretStore {
+    public let service: String
+    public let accessGroup: String?
+
+    public init(service: String = "co.getaftermath.ios", accessGroup: String? = nil) {
+        self.service = service
+        self.accessGroup = accessGroup
+    }
+
+    func base(_ key: String) -> [String: Any] {
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
+        if let accessGroup { q[kSecAttrAccessGroup as String] = accessGroup }
+        return q
+    }
+
+    public func get(_ key: String) -> Data? {
+        var q = base(key)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? Data
+    }
+
+    public func set(_ key: String, _ data: Data) throws {
+        let update: [String: Any] = [kSecValueData as String: data]
+        var status = SecItemUpdate(base(key) as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = base(key)
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw StoreError(status: status) }
+    }
+
+    public func delete(_ key: String) {
+        SecItemDelete(base(key) as CFDictionary)
+    }
+}
+
+public final class MemoryStore: SecretStore, @unchecked Sendable {
+    let lock = NSLock()
+    var items: [String: Data] = [:]
+
+    public init() {}
+
+    public func get(_ key: String) -> Data? { lock.withLock { items[key] } }
+    public func set(_ key: String, _ data: Data) throws { lock.withLock { items[key] = data } }
+    public func delete(_ key: String) { lock.withLock { _ = items.removeValue(forKey: key) } }
+}
+
+/// A host this phone is paired with (spec §5.3 step 4).
+public struct PairedHost: Codable, Equatable, Sendable, Identifiable {
+    public let hostId: String
+    public let hostPub: String
+    public var hostName: String
+    public let deviceId: String
+    /// `address:port`, in the QR's order (LAN, then tailnet).
+    public var routes: [String]
+    /// The route that answered last: tried first.
+    public var lastGoodRoute: String?
+    public let owner: Bool
+    public let pairedAt: Date
+
+    public var id: String { hostId }
+
+    public init(hostId: String, hostPub: String, hostName: String, deviceId: String, routes: [String], lastGoodRoute: String? = nil, owner: Bool, pairedAt: Date = Date()) {
+        self.hostId = hostId
+        self.hostPub = hostPub
+        self.hostName = hostName
+        self.deviceId = deviceId
+        self.routes = routes
+        self.lastGoodRoute = lastGoodRoute
+        self.owner = owner
+        self.pairedAt = pairedAt
+    }
+
+    /// Routes to dial, in order: last good, then the rest as stored (LAN before tailnet).
+    public var dialOrder: [String] {
+        var out: [String] = []
+        for r in [lastGoodRoute].compactMap({ $0 }) + routes where !out.contains(r) { out.append(r) }
+        return out
+    }
+
+    /// Adds tailnet routes the host handed over (`GetHostRoutes`), after the ones already known.
+    public mutating func learn(_ more: [HostRoute]) {
+        for r in more.map(\.text) where !routes.contains(r) { routes.append(r) }
+    }
+}
+
+/// The paired hosts and their push keys, in a `SecretStore`.
+public final class HostStore: @unchecked Sendable {
+    static let hostsKey = "hosts.v1"
+    let store: SecretStore
+    let lock = NSLock()
+
+    public init(store: SecretStore) { self.store = store }
+
+    public func hosts() -> [PairedHost] {
+        lock.withLock { read() }
+    }
+
+    func read() -> [PairedHost] {
+        guard let data = store.get(Self.hostsKey) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([PairedHost].self, from: data)) ?? []
+    }
+
+    func write(_ hosts: [PairedHost]) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try store.set(Self.hostsKey, encoder.encode(hosts))
+    }
+
+    /// Adds or replaces (re-pairing the same host keeps one entry).
+    public func save(_ host: PairedHost) throws {
+        try lock.withLock {
+            var all = read().filter { $0.hostId != host.hostId }
+            all.append(host)
+            try write(all)
+        }
+    }
+
+    public func update(_ hostId: String, _ change: (inout PairedHost) -> Void) throws {
+        try lock.withLock {
+            var all = read()
+            guard let i = all.firstIndex(where: { $0.hostId == hostId }) else { return }
+            change(&all[i])
+            try write(all)
+        }
+    }
+
+    public func remove(_ hostId: String) throws {
+        try lock.withLock {
+            try write(read().filter { $0.hostId != hostId })
+            store.delete(pushKeyKey(hostId))
+        }
+    }
+
+    func pushKeyKey(_ hostId: String) -> String { "pushkey.\(hostId)" }
+
+    public func savePushKey(_ key: SymmetricKey, hostId: String) throws {
+        try store.set(pushKeyKey(hostId), key.withUnsafeBytes { Data($0) })
+    }
+
+    public func pushKey(hostId: String) -> SymmetricKey? {
+        store.get(pushKeyKey(hostId)).map { SymmetricKey(data: $0) }
+    }
+}
+
+/// The phone's one signing key (spec §4): made once, kept in the store (a Secure Enclave blob, or
+/// a software key's scalar when `soft`).
+public enum DeviceKeyStore {
+    static func key(soft: Bool) -> String { soft ? "devicekey.soft" : "devicekey.se" }
+
+    public static func loadOrCreate(store: SecretStore, soft: Bool) throws -> any DeviceKey {
+        let name = key(soft: soft)
+        if let data = store.get(name) {
+            if soft, let k = try? SoftDeviceKey(rawRepresentation: data) { return k }
+            if !soft, let k = try? SecureEnclaveDeviceKey(dataRepresentation: data) { return k }
+        }
+        let made: any DeviceKey = soft ? SoftDeviceKey() : try SecureEnclaveDeviceKey()
+        try store.set(name, made.storedRepresentation)
+        return made
+    }
+}
