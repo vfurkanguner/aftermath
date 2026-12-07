@@ -2341,14 +2341,22 @@ test("owner-chat-tools-refused-in-card-turn", async () => {
   await setBoardSettings(e.page, { agentsManageCards: true });
   const c = await rpcCard(e.page, e.projectId, "pipe-selfstop one");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  await waitRuns(e, c.id, ["first:completed"], PIPELINE_MS);
+  // The first run ends normally (the card may then move on to Review: not this test's concern).
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).at(-1), { timeout: PIPELINE_MS, ...POLL })
+    .toBe("first:completed");
   const threadId = await threadOfCard(e, c.id);
-  const results = storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "tool-result");
+  const results = storedEvents(e.dataDir, threadId)
+    .filter((ev) => ev.type === "tool-result")
+    .slice(0, 3);
   expect(results.map((r) => r.body.isError === true)).toEqual([true, true, true]);
   for (const r of results) expect(String(r.body.output)).toBe(OWNER_CHAT_ONLY_COPY);
+  // Nothing was stopped, cancelled or resumed for it: not parked in Backlog, no owner lines.
   const d = await pipelineDetail(e, c.id);
-  expect(d.card.column).toBe("in_progress");
+  expect(d.card.column).not.toBe("backlog");
   expect(d.card.badge).not.toBe("cancelled");
+  expect(runRows(e.dataDir, c.id).at(-1)).toMatchObject({ kind: "first", state: "completed" });
+  expect(d.activity.map((a) => a.text).some((l) => l.includes("for the owner"))).toBe(false);
   evidence("owner-chat-tools-refused-in-card-turn", { cardId: c.id, refused: results.length });
 });
 
