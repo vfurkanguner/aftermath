@@ -1,6 +1,6 @@
 import { SCM_MESSAGE_MAX, type ScmPr, ScmRefused } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { CHECKS_PENDING_EXIT, isNoPr, parseChecks, parsePrView, PR_CHECK_FIELDS, PR_CREATE_TIMEOUT_MS, PR_VIEW_FIELDS, runGh, unavailable } from "../gh.js";
+import { CHECKS_PENDING_EXIT, checksFrom, isNoPr, parsePrView, PR_CHECK_FIELDS, PR_CREATE_TIMEOUT_MS, PR_VIEW_FIELDS, runGh, unavailable } from "../gh.js";
 import { readHeads } from "../sync.js";
 import { isPlainBranchName } from "./paths.js";
 import { type ScmRepo, scmRead, scmReadValue, scmToRefused } from "./scm-service.js";
@@ -18,6 +18,8 @@ type BranchFacts = {
   /** The PR's default base: the remote's HEAD branch, else main / master. */
   readonly base: string;
   readonly upstream: string;
+  /** The branch's name on its remote (`branch.<name>.merge`); the local name when it has none. */
+  readonly head: string;
   readonly ahead: number;
 };
 
@@ -43,18 +45,23 @@ const branchFacts = (repo: ScmRepo) =>
       }
     }
     let ahead = 0;
+    let head = branch;
     if (upstream !== "") {
       const n = yield* scmReadValue(repo, ["rev-list", "--count", "@{upstream}..HEAD"]).pipe(Effect.catch(() => Effect.succeed("0")));
       ahead = Number(n) || 0;
+      // A local `feat` tracking `origin/feature-x`: gh must look for `feature-x`.
+      const merge = yield* scmReadValue(repo, ["config", "--get", `branch.${branch}.merge`]).pipe(Effect.catch(() => Effect.succeed("")));
+      const remoteName = merge.startsWith("refs/heads/") ? merge.slice("refs/heads/".length) : "";
+      if (isPlainBranchName(remoteName)) head = remoteName;
     }
-    return { branch, base: base || "main", upstream, ahead } satisfies BranchFacts;
+    return { branch, base: base || "main", upstream, head, ahead } satisfies BranchFacts;
   });
 
 export const prStatus = (repo: ScmRepo): Effect.Effect<ScmPr, ScmRefused> =>
   Effect.gen(function* () {
     const facts = yield* branchFacts(repo);
     if (facts === null) return { state: "no-branch" } as const;
-    const view = yield* runGh(repo.dir, ["pr", "view", facts.branch, "--json", PR_VIEW_FIELDS]);
+    const view = yield* runGh(repo.dir, ["pr", "view", facts.head, "--json", PR_VIEW_FIELDS]);
     if (!view.ok) {
       if (isNoPr(view)) {
         return {
@@ -68,9 +75,11 @@ export const prStatus = (repo: ScmRepo): Effect.Effect<ScmPr, ScmRefused> =>
       return unavailable(view);
     }
     const pr = yield* Effect.try({ try: () => parsePrView(view.stdout), catch: () => refused("gh", "gh answered something unreadable") });
-    const checksRun = yield* runGh(repo.dir, ["pr", "checks", String(pr.number), "--json", PR_CHECK_FIELDS], { acceptExit: [CHECKS_PENDING_EXIT, 1] });
-    const checks = checksRun.ok ? yield* Effect.try({ try: () => parseChecks(checksRun.stdout), catch: () => refused("gh", "gh answered something unreadable") }).pipe(Effect.catch(() => Effect.succeed([]))) : [];
-    return { state: "pr", branch: facts.branch, ...pr, checks } as const;
+    const checksRun = yield* runGh(repo.dir, ["pr", "checks", String(pr.number), "--json", PR_CHECK_FIELDS], { acceptExit: [CHECKS_PENDING_EXIT] });
+    const checks = checksFrom(checksRun);
+    return checks === null
+      ? ({ state: "pr", branch: facts.branch, ...pr, checks: [], checksUnavailable: true } as const)
+      : ({ state: "pr", branch: facts.branch, ...pr, checks } as const);
   });
 
 const readable = (branch: string) => {
@@ -111,7 +120,7 @@ export const prCreate = (repo: ScmRepo, input: { readonly title: string; readonl
     if (facts.branch === input.base) return yield* Effect.fail(refused("not-allowed", `${facts.branch} is the base branch; switch to a feature branch`));
     if (facts.upstream === "") return yield* Effect.fail(refused("no-upstream", "Publish the branch first"));
     if (facts.ahead > 0) return yield* Effect.fail(refused("not-allowed", "Push your commits first"));
-    const args = ["pr", "create", "--head", facts.branch, "--base", input.base, "--title", title, "--body-file", "-", ...(input.draft ? ["--draft"] : [])];
+    const args = ["pr", "create", "--head", facts.head, "--base", input.base, "--title", title, "--body-file", "-", ...(input.draft ? ["--draft"] : [])];
     const r = yield* runGh(repo.dir, args, { stdin: input.body, timeoutMs: PR_CREATE_TIMEOUT_MS });
     if (!r.ok) {
       const why = unavailable(r);

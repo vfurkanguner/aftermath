@@ -96,6 +96,7 @@ import { cardSyncStep, cardSyncTurnFor, updateCardFromMain, withMainNote } from 
 import { DISPATCH_WAIT_MS } from "../git/sync.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
+import * as ThreadMoves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
@@ -1129,6 +1130,9 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
 /** `MergeCard` on a card the owner cancelled: it stays out of the queue until they move it. */
 export const MERGE_CANCELLED_REASON = "the card was cancelled: move it first";
 
+/** `MergeCard` on a card whose chat is moving to (or arriving from) another machine. */
+export const MERGE_THREAD_MOVING_REASON = "the card's chat is moving to another machine";
+
 /**
  * C3 `MergeCard` (the owner's Merge, "Merge now"), under the project lock: why it did nothing, or
  * null once the card is queued as the owner's. 2026-12-07: a card that passed Merge into Done (the
@@ -1143,6 +1147,8 @@ export const ownerMergeWrite = (cardId: string) =>
     if (why !== null) return why;
     // The owner's cancel keeps a card out of the queue until they move it again.
     if (now.value.attention === "cancelled") return MERGE_CANCELLED_REASON;
+    // A thread move captures the worktree and then deletes the card: no merge may run in it.
+    if (yield* ThreadMoves.isFrozen(now.value.threadId)) return MERGE_THREAD_MOVING_REASON;
     const fromDone = now.value.column === "done";
     if (fromDone) yield* placeCard(now.value, "merge", 0);
     if (yield* Cards.enqueueMerge(cardId, "owner")) return null;
@@ -3404,13 +3410,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       /** Each Todo card's `dependsOn` as the picker sees it (re-checked at its start). */
       const pickedDeps = new Map<string, ReadonlyArray<string>>();
       const projectOfCard = new Map<string, string>();
+      // A card whose chat a thread move holds waits: its run would fail ThreadBusy (and requeue)
+      // until the move ends, and a committed move deletes the card under it.
+      const moveFrozen = yield* ThreadMoves.frozenThreadIds().pipe(withDb);
       for (const project of projects) {
         if (!(yield* autoPullOf(project.id))) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
         }
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
-        const todo = cards.filter((c) => c.column === "todo" && !heldFromDispatch.has(c.id));
+        const todo = cards.filter((c) => c.column === "todo" && !heldFromDispatch.has(c.id) && (c.threadId === null || !moveFrozen.has(c.threadId)));
         if (todo.length === 0) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
@@ -4146,6 +4155,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // Remote final wave M1: and the account behind it (an agent's: its calling turn's starter).
         const startAccountId = agent !== undefined ? agent.starterAccountId : actor?.accountId;
         const first = yield* getCard(cardId);
+        // Thread move follow-up (2026-12-07): while its chat moves to another machine (or arrives
+        // here), the card stays put. The bundle carries its column, the move captures its worktree,
+        // and a committed move deletes it: a run, a merge or a new column now would be lost or race.
+        if (yield* ThreadMoves.isFrozen(first.threadId).pipe(withDb)) return yield* Effect.fail(new CardBusy({ reason: "moving" }));
         // 2026-12-07 (Merge column): Done is reached only through Merge when the project's merge
         // queue is in use (the owner's drag, an agent's move and the pipeline's alike); without
         // it, Merge is passed through. Everything below decides from where the card really goes.

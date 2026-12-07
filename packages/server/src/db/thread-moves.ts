@@ -38,6 +38,10 @@ export interface MoveRow {
   readonly imported: string | null;
   readonly resumed: boolean;
   readonly worktreeRemoved: boolean;
+  /** Source (0050): the worktree the bundle took, removed after "resumed" even if its thread went. */
+  readonly worktreeId: string | null;
+  /** Source (0050): an aborted push whose target has not yet confirmed the abort (retried). */
+  readonly peerAbort: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -46,10 +50,10 @@ const COLUMNS = `move_id AS moveId, direction, mode, thread_id AS threadId, sour
   thread_ids AS threadIds, peer_thread_id AS peerThreadId,
   title, peer_name AS peerName, peer_host_id AS peerHostId, state, bytes_done AS bytesDone,
   bytes_total AS bytesTotal, error, manifest, imported, resumed, worktree_removed AS worktreeRemoved,
-  created_at AS createdAt, updated_at AS updatedAt`;
+  worktree_id AS worktreeId, peer_abort AS peerAbort, created_at AS createdAt, updated_at AS updatedAt`;
 
-type Raw = Omit<MoveRow, "resumed" | "worktreeRemoved"> & { resumed: number; worktreeRemoved: number };
-const toRow = (r: Raw): MoveRow => ({ ...r, resumed: r.resumed !== 0, worktreeRemoved: r.worktreeRemoved !== 0 });
+type Raw = Omit<MoveRow, "resumed" | "worktreeRemoved" | "peerAbort"> & { resumed: number; worktreeRemoved: number; peerAbort: number };
+const toRow = (r: Raw): MoveRow => ({ ...r, resumed: r.resumed !== 0, worktreeRemoved: r.worktreeRemoved !== 0, peerAbort: r.peerAbort !== 0 });
 
 export const insert = (r: {
   readonly moveId: string;
@@ -121,6 +125,8 @@ export const update = (
     worktreeRemoved: boolean;
     title: string;
     peerThreadId: string | null;
+    worktreeId: string | null;
+    peerAbort: boolean;
   }>,
   now: number,
 ) =>
@@ -142,6 +148,8 @@ export const update = (
     if (patch.worktreeRemoved !== undefined) set("worktree_removed", patch.worktreeRemoved ? 1 : 0);
     if (patch.title !== undefined) set("title", patch.title);
     if (patch.peerThreadId !== undefined) set("peer_thread_id", patch.peerThreadId);
+    if (patch.worktreeId !== undefined) set("worktree_id", patch.worktreeId);
+    if (patch.peerAbort !== undefined) set("peer_abort", patch.peerAbort ? 1 : 0);
     set("updated_at", now);
     return sql.unsafe(`UPDATE thread_moves SET ${sets.join(", ")} WHERE move_id = ? AND direction = ?`, [...params, moveId, direction]);
   }).pipe(Effect.asVoid, Effect.orDie);
@@ -159,7 +167,21 @@ export const threadMoveState = (threadId: string) =>
     Effect.orDie,
   );
 
-export const setAgentNote = (threadId: string, note: string | null) =>
+/**
+ * Threads frozen by a move in progress (`moving` on the source, `arriving` on the target): the
+ * board leaves their cards alone (no dispatch, move or merge) until the move ends.
+ */
+export const frozenThreadIds = () =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql<{ id: string }>`SELECT id FROM threads WHERE move_state IN ('moving', 'arriving')`).pipe(
+    Effect.map((rows) => new Set(rows.map((r) => r.id))),
+    Effect.orDie,
+  );
+
+/** Whether a move in progress freezes the thread (see `frozenThreadIds`). */
+export const isFrozen = (threadId: string | null) =>
+  threadId === null ? Effect.succeed(false) : threadMoveState(threadId).pipe(Effect.map((s) => s === "moving" || s === "arriving"));
+
+export const setAgentNote =(threadId: string, note: string | null) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE threads SET agent_note = ${note} WHERE id = ${threadId}`).pipe(Effect.asVoid, Effect.orDie);
 
 /** The one-time note, cleared as it is read (a turn takes it once). */

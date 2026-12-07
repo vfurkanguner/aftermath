@@ -167,4 +167,25 @@ export const PR_VIEW_FIELDS = "number,url,state,title,isDraft,reviewDecision,mer
 export const PR_CHECK_FIELDS = "name,state,bucket,link,workflow";
 /** `gh pr checks` exits 8 while checks are pending; its JSON is still complete. */
 export const CHECKS_PENDING_EXIT = 8;
+/** `gh pr checks` also exits 1 when the PR has no checks at all (and for real errors). */
+export const CHECKS_NONE_EXIT = 1;
+const NO_CHECKS = /no checks reported/i;
+
+/**
+ * `gh pr checks`' answer: its list, or null when the fetch failed. Exit 1 counts only with a JSON
+ * list or gh's "no checks reported", since gh also exits 1 for network and rate-limit errors.
+ */
+export const checksFrom = (r: GhResult): ScmPrCheck[] | null => {
+  const list = (): ScmPrCheck[] | null => {
+    try {
+      const j = JSON.parse(r.stdout) as unknown;
+      return Array.isArray(j) ? parseChecks(r.stdout) : null;
+    } catch {
+      return null;
+    }
+  };
+  if (r.ok) return r.stdout.trim() === "" ? [] : list();
+  if (r.failure !== "exit" || r.exitCode !== CHECKS_NONE_EXIT) return null;
+  return list() ?? (NO_CHECKS.test(r.stderr) ? [] : null);
+};
 export const PR_CREATE_TIMEOUT_MS = CREATE_TIMEOUT_MS;

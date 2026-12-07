@@ -230,7 +230,28 @@ export type DiscardedFile = {
   readonly before: { readonly sha: string; readonly mode: string } | null;
   /** What the discard left (raw hash, not written); null when nothing (an untracked file). */
   readonly after: { readonly sha: string; readonly mode: string } | null;
+  /**
+   * A resolved conflict only: the unmerged index stages before the resolve. Undo puts them back,
+   * so the file is a conflict again (not just its markers on disk over a resolved index).
+   */
+  readonly stages?: ReadonlyArray<{ readonly mode: string; readonly sha: string; readonly stage: 1 | 2 | 3 }>;
 };
+
+const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const INDEX_MODE = /^1[0-7]{5}$/;
+
+/** `git ls-files -u -z -- path`: one stage per record (`mode sha stage\tpath`). */
+const unmergedStages = (repo: ScmRepo, path: string) =>
+  read(repo, ["ls-files", "-u", "-z", "--", path]).pipe(
+    Effect.mapError(toRefused(repo, "git could not read the conflict")),
+    Effect.map((out) =>
+      out
+        .split("\0")
+        .map((rec) => /^(\d+) ([0-9a-f]+) ([123])\t(.*)$/s.exec(rec))
+        .filter((m): m is RegExpExecArray => m !== null && m[4] === path)
+        .map((m) => ({ mode: m[1] ?? "", sha: m[2] ?? "", stage: Number(m[3]) as 1 | 2 | 3 })),
+    ),
+  );
 
 const fsOk = <A>(f: () => Promise<A>) =>
   Effect.promise(() =>
@@ -385,6 +406,9 @@ export const undoDiscard = (repo: ScmRepo, files: ReadonlyArray<DiscardedFile>) 
       if (!(yield* parentInside(repo, f.path))) {
         return yield* Effect.fail(refused("changed", `${f.path}'s folder is now a link out of the repository; nothing was restored`));
       }
+      if (f.stages !== undefined && !f.stages.every((s) => OBJECT_ID.test(s.sha) && INDEX_MODE.test(s.mode) && [1, 2, 3].includes(s.stage))) {
+        return yield* Effect.fail(refused("bad-path", "The undo record is not valid"));
+      }
     }
     for (const f of files) {
       const full = join(repo.dir, f.path);
@@ -410,6 +434,14 @@ export const undoDiscard = (repo: ScmRepo, files: ReadonlyArray<DiscardedFile>) 
           await chmod(full, before.mode === "100755" ? 0o755 : 0o644);
         }
       });
+    }
+    // A resolve: the index gets its unmerged stages back (mode 0 first drops the resolved entry).
+    for (const f of files) {
+      if (f.stages === undefined || f.stages.length === 0) continue;
+      const lines = [`0 ${"0".repeat(f.stages[0]?.sha.length ?? 40)}\t${f.path}`, ...f.stages.map((s) => `${s.mode} ${s.sha} ${s.stage}\t${f.path}`)];
+      yield* write(repo, ["update-index", "--index-info"], { stdin: `${lines.join("\n")}\n` }).pipe(
+        Effect.mapError(toRefused(repo, "git could not reopen the conflict")),
+      );
     }
   });
 
@@ -976,8 +1008,9 @@ export const resolutionLabel = (path: string, resolution: ScmResolution): string
 
 /**
  * S8: take a side or the given content, then `git add` (`git rm` when the chosen side deleted
- * the file). The working file is snapshotted first and `record`ed once it changed (Undo puts the
- * bytes back; the index stays resolved).
+ * the file). The working file and its unmerged index stages are snapshotted first and `record`ed
+ * once the file changed (Undo puts the bytes and the conflict stages back). Content is refused
+ * for a link: the write would follow it.
  */
 export const resolveConflict = (
   repo: ScmRepo,
@@ -1001,6 +1034,11 @@ export const resolveConflict = (
     if (Option.isSome(st) && !st.value.isFile() && !st.value.isSymbolicLink()) {
       return yield* Effect.fail(refused("not-allowed", `${path} is not a regular file`));
     }
+    // Writing content through a link would change its target (maybe outside the repository).
+    if (resolution.kind === "content" && Option.isSome(st) && st.value.isSymbolicLink()) {
+      return yield* Effect.fail(refused("not-allowed", `${path} is a link; take a side instead`));
+    }
+    const stages = yield* unmergedStages(repo, path);
     const before = yield* snapshotOf(repo, path, true);
     const git = (args: readonly string[]) => write(repo, args).pipe(Effect.mapError(toRefused(repo, "git could not resolve the file")), Effect.asVoid);
     const step = Effect.gen(function* () {
@@ -1024,7 +1062,7 @@ export const resolveConflict = (
     });
     const outcome = yield* Effect.exit(step);
     const after = yield* snapshotOf(repo, path, false).pipe(Effect.catch(() => Effect.succeed(before)));
-    if (!sameSnapshot(before, after)) yield* record([{ path, untracked: false, before, after }]);
+    if (!sameSnapshot(before, after)) yield* record([{ path, untracked: false, before, after, stages }]);
     if (outcome._tag === "Failure") return yield* Effect.failCause(outcome.cause);
   });
 

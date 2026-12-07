@@ -1,6 +1,6 @@
 import type { ScmConflictSides, ScmResolution } from "@aftermath/contracts";
 import { useEffect, useMemo, useState } from "react";
-import { type ConflictChoice, conflictCount, hasMarkers, parseConflicts, resolveSegments } from "./scm-part2-view";
+import { type ConflictChoice, conflictCount, conflictSideLabels, hasMarkers, parseConflicts, resolveSegments } from "./scm-part2-view";
 
 /*
  * Git panel part 2 §S8: the merge editor, loaded only when a conflict is opened. Each conflict
@@ -15,11 +15,14 @@ const PICK = "h-5 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface-2 
 
 export default function ConflictEditor({
   sides,
+  operation,
   readOnly,
   onResolve,
   onClose,
 }: {
   sides: ScmConflictSides;
+  /** merge, rebase, cherry-pick, revert: a rebase names its sides the other way round. */
+  operation: string | null;
   readOnly: boolean;
   onResolve: (resolution: ScmResolution) => void;
   onClose: () => void;
@@ -43,6 +46,7 @@ export default function ConflictEditor({
     setEdited(false);
   };
 
+  const labels = conflictSideLabels(operation);
   const markers = hasMarkers(result);
   const textual = !sides.binary && !sides.tooLarge && sides.working !== null;
   let k = -1;
@@ -52,10 +56,10 @@ export default function ConflictEditor({
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{sides.path}</span>
         <button type="button" data-testid="scm-conflict-ours" className={BTN} disabled={readOnly} onClick={() => onResolve({ kind: "ours" })}>
-          Take ours
+          {labels.takeOurs}
         </button>
         <button type="button" data-testid="scm-conflict-theirs" className={BTN} disabled={readOnly} onClick={() => onResolve({ kind: "theirs" })}>
-          Take theirs
+          {labels.takeTheirs}
         </button>
         <button type="button" className={BTN} onClick={onClose}>
           Close
@@ -86,18 +90,18 @@ export default function ConflictEditor({
                       disabled={readOnly}
                       onClick={() => choose(index, c)}
                     >
-                      {c === "ours" ? "Ours" : c === "theirs" ? "Theirs" : "Both"}
+                      {c === "ours" ? labels.ours : c === "theirs" ? labels.theirs : "Both"}
                     </button>
                   ))}
                 </div>
                 <div className="grid grid-cols-2 gap-px bg-border font-mono text-[11px]">
                   <pre className="overflow-auto whitespace-pre bg-bg px-2 py-1">
-                    <span className="text-text-muted">ours {s.oursLabel}</span>
+                    <span className="text-text-muted">{labels.ours.toLowerCase()} {s.oursLabel}</span>
                     {"\n"}
                     {s.ours.join("\n")}
                   </pre>
                   <pre className="overflow-auto whitespace-pre bg-bg px-2 py-1">
-                    <span className="text-text-muted">theirs {s.theirsLabel}</span>
+                    <span className="text-text-muted">{labels.theirs.toLowerCase()} {s.theirsLabel}</span>
                     {"\n"}
                     {s.theirs.join("\n")}
                   </pre>
