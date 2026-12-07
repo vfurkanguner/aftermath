@@ -555,6 +555,8 @@ export interface ChatServiceShape {
     /** A plan's answer (`ExitPlanMode`): the mode to go on in, or the feedback. */
     plan?: PlanAnswer,
   ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
+  /** The tool a pending request of the thread asks about; undefined when none is pending. */
+  readonly pendingApprovalTool: (threadId: string, requestId: string) => string | undefined;
   readonly subscribeThread: (
     threadId: string,
     afterSeq: number,
@@ -2186,6 +2188,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       stopSubagent,
       respondToApproval: (threadId, requestId, decision, actor, actorIsOwner, answers, plan) =>
         gate.respond(threadId, requestId, decision, actor, actorIsOwner, answers, plan),
+      pendingApprovalTool: gate.pendingTool,
       subscribeThread,
     });
   }),

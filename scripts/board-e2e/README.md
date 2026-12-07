@@ -57,4 +57,4 @@ A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). 
 
 ## Tests
 
-`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`).
+`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`), the iOS simulator rig's per-checkout DerivedData, `.xctestrun` pick and stale-log sweep (`ios-devices.test.mjs`).
