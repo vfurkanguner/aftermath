@@ -857,6 +857,8 @@ export const startServer = (
       makeScmHandlers({ testAllowFileProtocol: opts.testGitFileRemote === true }).pipe(
         Layer.provide(Layer.succeedContext(db)),
         Layer.provide(Layer.succeedContext(kanban)),
+        // Part 2 §S6: the ✨ draft runs on the default account through the agent registry.
+        Layer.provide(Layer.succeedContext(engine)),
       ),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).

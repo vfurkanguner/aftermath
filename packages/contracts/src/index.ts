@@ -25,6 +25,7 @@ export * from "./push.js";
 export * from "./mcp-guard.js";
 export * from "./outside-sessions.js";
 export * from "./scm.js";
+export * from "./scm-patch.js";
 export * from "./schedule.js";
 export * from "./scheduled.js";
 export * from "./browser.js";

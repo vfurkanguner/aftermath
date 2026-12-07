@@ -1,19 +1,25 @@
-import { chmod, cp, lstat, mkdir, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import {
   DIFF_FILE_MAX_BYTES,
+  DIFF_MAX_FILES,
+  DIFF_TOTAL_MAX_BYTES,
   type DiffFile,
+  type LineSelection,
+  SCM_CONFLICT_SIDE_MAX,
   SCM_MAX_ENTRIES,
   SCM_MESSAGE_MAX,
   type ScmBranch,
   type ScmEntry,
   ScmRefused,
+  type ScmResolution,
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { gitBaseEnv } from "../env.js";
 import { fetchUpstream, isAllowedRemoteUrl, type RemoteError, type RemoteRunError, runRemoteGit } from "../remote.js";
 import { mergeFastForward, moveRef, type RefMoveLog, readHeads } from "../sync.js";
+import { patchHash, type SelectError, selectPatch } from "./patch-select.js";
 import { isAppPath, isPlainBranchName, isSafeRepoPath } from "./paths.js";
 import { type ParsedStatus, parsePorcelainV2 } from "./porcelain-v2.js";
 
@@ -668,3 +674,361 @@ export const pullMove = <E>(
     }
     return { message: `Pulled ${plan.behind} commit${plan.behind === 1 ? "" : "s"}` };
   });
+
+// ---------------------------------------------------------------------------------------------
+// Part 2 (spec `2026-12-07-git-panel-part-2-design.md`).
+// ---------------------------------------------------------------------------------------------
+
+/** S4: one file's diff with the hash a selection must come back with. */
+export const fileDiffWithHash = (repo: ScmRepo, entry: ScmEntry | undefined, path: string, side: "staged" | "unstaged") =>
+  fileDiff(repo, entry, path, side).pipe(Effect.map((file) => ({ file, patchHash: patchHash(file.patch) })));
+
+const SELECT_ERROR: Record<SelectError, string> = {
+  empty: "Select some changed lines first",
+  unsupported: "This change can only be staged as a whole file",
+  eol: "The last line's missing newline can't be split from the lines around it; select the whole hunk",
+  "whole-file": "Creating or deleting a file can't be split; use the whole file",
+};
+
+export type SelectionRequest = {
+  readonly path: string;
+  readonly side: "staged" | "unstaged";
+  readonly patchHash: string;
+  readonly action: "stage" | "unstage" | "discard";
+  readonly selection: LineSelection;
+};
+
+/**
+ * S4: stage / unstage / discard the selected lines of one file, under the caller's `withGit`. The
+ * diff is read again and must still hash to what the panel rendered ("changed on disk, refresh").
+ * A discard snapshots the file first and `record`s it (the Undo stack) once it changed, also when
+ * git failed part-way.
+ */
+export const applySelection = (
+  repo: ScmRepo,
+  entries: ReadonlyArray<ScmEntry>,
+  req: SelectionRequest,
+  record: (files: ReadonlyArray<DiscardedFile>) => Effect.Effect<void> = () => Effect.void,
+) =>
+  Effect.gen(function* () {
+    yield* checkPaths([req.path]);
+    const entry = entries.find((e) => e.path === req.path);
+    if (entry === undefined) return yield* Effect.fail(refused("changed", "This file has no changes any more; refresh"));
+    if (entry.kind === "unmerged") return yield* Effect.fail(refused("not-allowed", "Resolve the conflict first"));
+    if (entry.submodule) return yield* Effect.fail(refused("not-allowed", "A submodule can't be staged by lines"));
+    const wantSide = req.action === "unstage" ? "staged" : "unstaged";
+    if (req.side !== wantSide) return yield* Effect.fail(refused("not-allowed", `Lines are ${req.action}d from the ${wantSide} diff`));
+    if (req.action === "unstage" && entry.kind === "renamed") {
+      return yield* Effect.fail(refused("not-allowed", "A renamed file is unstaged as a whole file"));
+    }
+    if (req.action === "discard" && entry.kind === "untracked") {
+      return yield* Effect.fail(refused("not-allowed", "Discard a new file as a whole file"));
+    }
+    const current = yield* fileDiff(repo, entry, req.path, req.side);
+    if (patchHash(current.patch) !== req.patchHash) {
+      return yield* Effect.fail(refused("changed", "This file changed on disk; refresh and select again"));
+    }
+    if (current.kind !== "text" || current.patch === null) return yield* Effect.fail(refused("not-allowed", SELECT_ERROR.unsupported));
+    const built = selectPatch(current.patch, req.selection, req.action === "stage" ? "forward" : "reverse");
+    if ("error" in built) return yield* Effect.fail(refused("not-allowed", SELECT_ERROR[built.error]));
+    const apply = (args: readonly string[]) =>
+      write(repo, ["apply", ...args, "--recount", "--whitespace=nowarn", "-"], { stdin: built.patch }).pipe(
+        Effect.mapError(toRefused(repo, "git could not apply the selected lines")),
+        Effect.asVoid,
+      );
+    if (req.action === "stage") return yield* apply(["--cached"]);
+    if (req.action === "unstage") return yield* apply(["--cached", "-R"]);
+    if (!(yield* parentInside(repo, req.path))) return yield* Effect.fail(refused("bad-path", `${req.path} is not inside the repository`));
+    const before = yield* snapshotOf(repo, req.path, true);
+    const outcome = yield* Effect.exit(apply(["-R"]));
+    const after = yield* snapshotOf(repo, req.path, false).pipe(Effect.catch(() => Effect.succeed(before)));
+    if (!sameSnapshot(before, after)) yield* record([{ path: req.path, untracked: false, before, after }]);
+    if (outcome._tag === "Failure") return yield* Effect.failCause(outcome.cause);
+  });
+
+export const selectionLabel = (req: SelectionRequest): string => {
+  const n = req.selection.old.length + req.selection.new.length;
+  return `Discard ${n} line${n === 1 ? "" : "s"} in ${req.path}`;
+};
+
+// S6: the staged diff a ✨ draft reads.
+
+const DRAFT_READ_MAX = 8 * 1024 * 1024;
+
+/** The staged change as a draft's input: `--stat`, then the patch, binaries left out, capped. */
+export const stagedForDraft = (repo: ScmRepo, max: number) =>
+  Effect.gen(function* () {
+    const stat = yield* read(repo, ["diff", "--cached", "--no-color", "--stat=120", "-M"]).pipe(
+      Effect.mapError(toRefused(repo, "git could not read the staged change")),
+    );
+    if (stat.trim() === "") return yield* Effect.fail(refused("nothing-staged", "Stage some changes first"));
+    const patch = yield* read(repo, ["diff", "--cached", ...DIFF_FLAGS, "-M"], { maxBuffer: DRAFT_READ_MAX }).pipe(
+      Effect.catchIf(
+        (e: RemoteRunError) => e.failure === "overflow",
+        () => Effect.succeed(""),
+      ),
+      Effect.mapError(toRefused(repo, "git could not read the staged change")),
+    );
+    return { stat: stat.trim(), patch: capPatch(patch, max) };
+  });
+
+/** Whole files only, binaries as one line, until `max` bytes; then how many were left out. */
+export const capPatch = (patch: string, max: number): string => {
+  const files = patch.split(/^(?=diff --git )/m).filter((f) => f !== "");
+  const out: string[] = [];
+  let size = 0;
+  let left = 0;
+  for (const f of files) {
+    const text = BINARY.test(f) ? `${f.split("\n")[0] ?? ""}\n(binary file, content not shown)\n` : f;
+    if (size + text.length > max) {
+      left += 1;
+      continue;
+    }
+    out.push(text);
+    size += text.length;
+  }
+  if (left > 0) out.push(`… ${left} more file${left === 1 ? "" : "s"} not shown\n`);
+  return out.join("");
+};
+
+// S7: history.
+
+const FIELD = "\x1f";
+const SHA_ARG = /^[0-9a-f]{4,64}$/;
+
+export type LogEntry = {
+  readonly sha: string;
+  readonly parents: ReadonlyArray<string>;
+  readonly author: string;
+  readonly at: number;
+  readonly refs: string;
+  readonly subject: string;
+};
+
+/** The first `count` commits in topo order (every branch and remote on the project checkout). */
+export const logEntries = (repo: ScmRepo, count: number): Effect.Effect<LogEntry[], ScmRefused> =>
+  Effect.gen(function* () {
+    const head = yield* readValue(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+    if (head === "") return [];
+    const refs = repo.isProject ? ["--exclude=aftermath/*", "--branches", "--exclude=*/aftermath/*", "--remotes"] : [];
+    const out = yield* read(
+      repo,
+      ["log", "--topo-order", "-z", `--max-count=${count}`, `--format=%H${FIELD}%P${FIELD}%an${FIELD}%at${FIELD}%D${FIELD}%s`, "HEAD", ...refs, "--"],
+      { maxBuffer: STATUS_MAX_BUFFER },
+    ).pipe(Effect.mapError(toRefused(repo, "git log failed")));
+    return out
+      .split("\0")
+      .filter((r) => r.trim() !== "")
+      .map((r) => {
+        const [sha = "", parents = "", author = "", at = "0", refsText = "", subject = ""] = r.replace(/^\n/, "").split(FIELD);
+        return { sha, parents: parents === "" ? [] : parents.split(" "), author, at: Number(at) * 1000, refs: refsText, subject };
+      });
+  });
+
+/** S7: a commit's message, parents and files against its first parent (the empty tree for a root). */
+export const commitDetail = (repo: ScmRepo, sha: string) =>
+  Effect.gen(function* () {
+    if (!SHA_ARG.test(sha)) return yield* Effect.fail(refused("not-allowed", "Not a commit"));
+    const full = yield* readValue(repo, ["rev-parse", "--verify", "-q", `${sha}^{commit}`]);
+    if (full === "") return yield* Effect.fail(refused("changed", "That commit is not in this repository"));
+    const meta = yield* read(repo, ["show", "-s", `--format=%H${FIELD}%P${FIELD}%an${FIELD}%ae${FIELD}%at${FIELD}%B`, full, "--"]).pipe(
+      Effect.mapError(toRefused(repo, "git show failed")),
+    );
+    const [, parentsText = "", author = "", email = "", at = "0", ...rest] = meta.split(FIELD);
+    const parents = parentsText.trim() === "" ? [] : parentsText.trim().split(" ");
+    const base = parents[0] ?? (yield* read(repo, ["hash-object", "-t", "tree", "/dev/null"]).pipe(
+      Effect.map((s) => s.trim()),
+      Effect.mapError(toRefused(repo, "git could not name the empty tree")),
+    ));
+    const names = yield* read(repo, ["diff", "--name-status", "-z", "-M", base, full, "--"], { maxBuffer: STATUS_MAX_BUFFER }).pipe(
+      Effect.mapError(toRefused(repo, "git diff failed")),
+    );
+    const fields = names.split("\0");
+    const listed: { path: string; origPath?: string }[] = [];
+    for (let i = 0; i < fields.length; ) {
+      const status = fields[i] ?? "";
+      if (status === "") break;
+      if (status.startsWith("R") || status.startsWith("C")) {
+        listed.push({ origPath: fields[i + 1] ?? "", path: fields[i + 2] ?? "" });
+        i += 3;
+      } else {
+        listed.push({ path: fields[i + 1] ?? "" });
+        i += 2;
+      }
+    }
+    const truncated = listed.length > DIFF_MAX_FILES;
+    const shown = listed.slice(0, DIFF_MAX_FILES);
+    const patch = yield* read(repo, ["diff", ...DIFF_FLAGS, "-M", base, full, "--"], { maxBuffer: DRAFT_READ_MAX }).pipe(
+      Effect.map((p): string | null => p),
+      Effect.catchIf(
+        (e: RemoteRunError) => e.failure === "overflow",
+        () => Effect.succeed(null),
+      ),
+      Effect.mapError(toRefused(repo, "git diff failed")),
+    );
+    const chunks = patch === null ? [] : patch.split(/^(?=diff --git )/m).filter((c) => c !== "");
+    const zipped = chunks.length === listed.length;
+    let total = 0;
+    const files: DiffFile[] = shown.map((f, i) => {
+      const chunk = zipped ? (chunks[i] ?? null) : null;
+      if (chunk === null || total + chunk.length > DIFF_TOTAL_MAX_BYTES) {
+        return {
+          path: f.path,
+          ...(f.origPath === undefined ? {} : { oldPath: f.origPath }),
+          status: "modified",
+          kind: "text",
+          additions: null,
+          deletions: null,
+          patch: null,
+          omitted: "total-cap",
+        } satisfies DiffFile;
+      }
+      if (chunk.length > DIFF_FILE_MAX_BYTES) return toDiffFile(f.path, f.origPath, null, true);
+      total += chunk.length;
+      return toDiffFile(f.path, f.origPath, chunk, false);
+    });
+    return { sha: full, parents, author, email, at: Number(at) * 1000, message: rest.join(FIELD).trim(), files, truncated };
+  });
+
+// S8: conflicts.
+
+const MARKERS = /^(?:<{7}|>{7})(?: |$)/m;
+const OPERATIONS = [
+  ["merge", "MERGE_HEAD"],
+  ["rebase", "REBASE_HEAD"],
+  ["cherry-pick", "CHERRY_PICK_HEAD"],
+  ["revert", "REVERT_HEAD"],
+] as const;
+
+export const conflictState = (repo: ScmRepo, entries: ReadonlyArray<ScmEntry>) =>
+  Effect.gen(function* () {
+    let operation: (typeof OPERATIONS)[number][0] | null = null;
+    let otherSha: string | null = null;
+    for (const [op, ref] of OPERATIONS) {
+      const sha = yield* readValue(repo, ["rev-parse", "--verify", "-q", ref]);
+      if (sha !== "") {
+        operation = op;
+        otherSha = sha;
+        break;
+      }
+    }
+    let otherLabel: string | null = otherSha === null ? null : otherSha.slice(0, 7);
+    if (operation === "merge") {
+      const msgPath = yield* readValue(repo, ["rev-parse", "--git-path", "MERGE_MSG"]);
+      const text = yield* fsOk(() => readFile(isAbsolute(msgPath) ? msgPath : join(repo.dir, msgPath), "utf8"));
+      const first = Option.isSome(text) ? (text.value.split("\n")[0] ?? "").trim() : "";
+      if (first !== "") otherLabel = first;
+    }
+    const branch = yield* readValue(repo, ["symbolic-ref", "--short", "-q", "HEAD"]);
+    return {
+      operation,
+      otherSha,
+      otherLabel,
+      branch: branch === "" ? null : branch,
+      files: entries.filter((e) => e.kind === "unmerged").map((e) => ({ path: e.path, x: e.x, y: e.y })),
+    };
+  });
+
+/** One index stage of a conflicted file; null when the side has no such file. */
+const stageText = (repo: ScmRepo, n: 1 | 2 | 3, path: string) =>
+  read(repo, ["cat-file", "blob", `:${n}:${path}`], { maxBuffer: SCM_CONFLICT_SIDE_MAX }).pipe(
+    Effect.map((s): { text: string | null; tooLarge: boolean } => ({ text: s, tooLarge: false })),
+    Effect.catch((e: RemoteRunError) =>
+      e.failure === "overflow" ? Effect.succeed({ text: null, tooLarge: true }) : Effect.succeed({ text: null, tooLarge: false }),
+    ),
+  );
+
+export const conflictSides = (repo: ScmRepo, entries: ReadonlyArray<ScmEntry>, path: string) =>
+  Effect.gen(function* () {
+    yield* checkPaths([path]);
+    const entry = entries.find((e) => e.path === path);
+    if (entry?.kind !== "unmerged") return yield* Effect.fail(refused("changed", `${path} has no conflict any more; refresh`));
+    const [base, ours, theirs] = [yield* stageText(repo, 1, path), yield* stageText(repo, 2, path), yield* stageText(repo, 3, path)];
+    let working: string | null = null;
+    let tooLarge = base.tooLarge || ours.tooLarge || theirs.tooLarge;
+    if (yield* parentInside(repo, path)) {
+      const full = join(repo.dir, path);
+      const st = yield* fsOk(() => lstat(full));
+      if (Option.isSome(st) && st.value.isFile()) {
+        if (st.value.size > SCM_CONFLICT_SIDE_MAX) tooLarge = true;
+        else {
+          const text = yield* fsOk(() => readFile(full, "utf8"));
+          working = Option.isSome(text) ? text.value : null;
+        }
+      }
+    }
+    const texts = [base.text, ours.text, theirs.text, working];
+    const binary = texts.some((t) => t?.includes("\0") === true);
+    const hide = binary || tooLarge;
+    return {
+      path,
+      base: hide ? null : base.text,
+      ours: hide ? null : ours.text,
+      theirs: hide ? null : theirs.text,
+      working: hide ? null : working,
+      binary,
+      tooLarge,
+    };
+  });
+
+export const resolutionLabel = (path: string, resolution: ScmResolution): string =>
+  `Resolve ${path} (${resolution.kind === "content" ? "edited" : resolution.kind})`;
+
+/**
+ * S8: take a side or the given content, then `git add` (`git rm` when the chosen side deleted
+ * the file). The working file is snapshotted first and `record`ed once it changed (Undo puts the
+ * bytes back; the index stays resolved).
+ */
+export const resolveConflict = (
+  repo: ScmRepo,
+  entries: ReadonlyArray<ScmEntry>,
+  path: string,
+  resolution: ScmResolution,
+  record: (files: ReadonlyArray<DiscardedFile>) => Effect.Effect<void> = () => Effect.void,
+) =>
+  Effect.gen(function* () {
+    yield* checkPaths([path]);
+    const entry = entries.find((e) => e.path === path);
+    if (entry?.kind !== "unmerged") return yield* Effect.fail(refused("changed", `${path} has no conflict any more; refresh`));
+    if (resolution.kind === "content" && MARKERS.test(resolution.content)) {
+      return yield* Effect.fail(refused("not-allowed", "Conflict markers remain in the result"));
+    }
+    if (resolution.kind === "content" && resolution.content.length > SCM_CONFLICT_SIDE_MAX) {
+      return yield* Effect.fail(refused("not-allowed", "The result is too large"));
+    }
+    if (!(yield* parentInside(repo, path))) return yield* Effect.fail(refused("bad-path", `${path} is not inside the repository`));
+    const st = yield* fsOk(() => lstat(join(repo.dir, path)));
+    if (Option.isSome(st) && !st.value.isFile() && !st.value.isSymbolicLink()) {
+      return yield* Effect.fail(refused("not-allowed", `${path} is not a regular file`));
+    }
+    const before = yield* snapshotOf(repo, path, true);
+    const git = (args: readonly string[]) => write(repo, args).pipe(Effect.mapError(toRefused(repo, "git could not resolve the file")), Effect.asVoid);
+    const step = Effect.gen(function* () {
+      if (resolution.kind === "content") {
+        yield* Effect.tryPromise({
+          try: () => writeFile(join(repo.dir, path), resolution.content),
+          catch: () => refused("git-error", `${path} could not be written`),
+        });
+        yield* git(["add", "--", path]);
+        return;
+      }
+      const n = resolution.kind === "ours" ? 2 : 3;
+      const side = yield* readValue(repo, ["rev-parse", "--verify", "-q", `:${n}:${path}`]);
+      if (side === "") {
+        // That side deleted the file.
+        yield* git(["rm", "-q", "--ignore-unmatch", "--", path]);
+        return;
+      }
+      yield* git(["checkout", resolution.kind === "ours" ? "--ours" : "--theirs", "--", path]);
+      yield* git(["add", "--", path]);
+    });
+    const outcome = yield* Effect.exit(step);
+    const after = yield* snapshotOf(repo, path, false).pipe(Effect.catch(() => Effect.succeed(before)));
+    if (!sameSnapshot(before, after)) yield* record([{ path, untracked: false, before, after }]);
+    if (outcome._tag === "Failure") return yield* Effect.failCause(outcome.cause);
+  });
+
+/** For the other part 2 modules (`pr.ts`): a local read-only git call, and its one-value form. */
+export const scmRead = read;
+export const scmReadValue = readValue;
+export const scmToRefused = toRefused;

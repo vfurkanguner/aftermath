@@ -1,16 +1,23 @@
 import {
-  type DiffFile,
+  type LineSelection,
   SCM_POLL_MS,
   type ScmBranch,
   type ScmCardTarget,
+  type ScmConflictSides,
+  type ScmConflictState,
+  type ScmFileDiffResult,
+  type ScmResolution,
   type ScmStatus,
   type ScmTarget,
   type ScmUndoEntry,
 } from "@aftermath/contracts";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { call } from "@/data/connection";
-import { FileDiffBody } from "@/review/file-diff";
+import { PrCard } from "./pr-card";
+import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
+import { ScmHistory } from "./scm-history";
+import { conflictCardText } from "./scm-part2-view";
 import {
   agoText,
   discardConfirmText,
@@ -39,6 +46,10 @@ const ROW_BTN = "h-5 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface
 const PROJECT: ScmTarget = { kind: "project" };
 
 type Selected = { readonly path: string; readonly side: "staged" | "unstaged" };
+type LinesRequest = { readonly action: SelectionAction; readonly selection: LineSelection; readonly what: string };
+
+/** Part 2 §S8: the merge editor is its own chunk, loaded when a conflict is opened. */
+const ConflictEditor = lazy(() => import("./conflict-editor"));
 type Notice = { readonly kind: "ok" | "error"; readonly text: string };
 
 const targetValue = (t: ScmTarget): string => (t.kind === "project" ? "project" : `card:${t.cardId}`);
@@ -50,7 +61,15 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const [targets, setTargets] = useState<ReadonlyArray<ScmCardTarget>>([]);
   const [undo, setUndo] = useState<ReadonlyArray<ScmUndoEntry>>([]);
   const [selected, setSelected] = useState<Selected | null>(null);
-  const [diff, setDiff] = useState<DiffFile | null>(null);
+  const [diff, setDiff] = useState<ScmFileDiffResult | null>(null);
+  const [view, setView] = useState<"changes" | "history">("changes");
+  const [discardLines, setDiscardLines] = useState<LinesRequest | null>(null);
+  const [drafting, setDrafting] = useState(false);
+  const [pendingDraft, setPendingDraft] = useState<string | null>(null);
+  const [prNonce, setPrNonce] = useState(0);
+  const [historyNonce, setHistoryNonce] = useState(0);
+  const [conflicts, setConflicts] = useState<ScmConflictState | null>(null);
+  const [conflictSides, setConflictSides] = useState<ScmConflictSides | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -108,6 +127,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
     setStatus(null);
     setSelected(null);
     setDiff(null);
+    setConflictSides(null);
     void refresh();
   }, [refresh, target]);
 
@@ -127,6 +147,23 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const groups = useMemo(() => (ok === null ? [] : groupsOf(ok.entries)), [ok]);
   const staged = ok === null ? 0 : stagedCount(ok.entries);
   const readOnly = ok === null || ok.writeBlock !== null || busy !== null;
+  const conflictPaths = useMemo(() => (ok === null ? "" : ok.entries.filter((e) => e.kind === "unmerged").map((e) => e.path).join("\0")), [ok]);
+
+  // Part 2 §S8: what is being merged, re-read whenever the conflicted files change.
+  useEffect(() => {
+    if (conflictPaths === "") {
+      setConflicts(null);
+      setConflictSides(null);
+      return;
+    }
+    let alive = true;
+    void call((c) => c.ScmConflicts({ projectId, target })).then((r) => {
+      if (alive && r.ok) setConflicts(r.value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, target, conflictPaths]);
 
   // The selected file's diff, re-read whenever the status changes (it may have changed on disk).
   const selectedStillListed =
@@ -186,7 +223,56 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const undoEntry = (id: number) => act("undo", () => call((c) => c.ScmUndo({ projectId, target, id })), () => "Undone");
   const fetchNow = () => act("fetch", () => call((c) => c.ScmFetch({ projectId, target })), (r) => r.message);
   const pull = () => act("pull", () => call((c) => c.ScmPull({ projectId, target })), (r) => r.message);
-  const push = () => act("push", () => call((c) => c.ScmPush({ projectId, target })), (r) => r.message);
+  const push = () =>
+    act("push", () => call((c) => c.ScmPush({ projectId, target })), (r) => r.message).then(() => {
+      // A push may have made a PR possible, or moved its checks.
+      setPrNonce((n) => n + 1);
+      setHistoryNonce((n) => n + 1);
+    });
+
+  /** Part 2 §S4: lines or a hunk of the shown diff; carries the hash of the patch it rendered. */
+  const applyLines = (req: LinesRequest) => {
+    if (selected === null || diff === null) return Promise.resolve(false);
+    const { path, side } = selected;
+    const patchHash = diff.patchHash;
+    return act(req.action, () =>
+      call((c) => c.ScmApplySelection({ projectId, target, path, side, patchHash, action: req.action, selection: req.selection })),
+    );
+  };
+  const onLinesAction = (action: SelectionAction, selection: LineSelection, what: string) => {
+    if (action === "discard") setDiscardLines({ action, selection, what });
+    else void applyLines({ action, selection, what });
+  };
+
+  /** Part 2 §S6: ✨ fills the box; it never commits. A message already typed is replaced only on confirm. */
+  const draft = async () => {
+    setDrafting(true);
+    setNotice(null);
+    const r = await call((c) => c.ScmDraftMessage({ projectId, target }));
+    setDrafting(false);
+    if (!r.ok) {
+      setNotice({ kind: "error", text: errorText(r.error) });
+      return;
+    }
+    if (message.trim() === "") setMessage(r.value.message);
+    else setPendingDraft(r.value.message);
+  };
+
+  const openConflict = async (path: string) => {
+    setSelected(null);
+    const r = await call((c) => c.ScmConflictFile({ projectId, target, path }));
+    if (r.ok) setConflictSides(r.value);
+    else setNotice({ kind: "error", text: errorText(r.error) });
+  };
+  const resolve = (path: string, resolution: ScmResolution) =>
+    act("resolve", () => call((c) => c.ScmResolve({ projectId, target, path, resolution })), () => `Resolved ${path}`).then((done) => {
+      if (done) setConflictSides(null);
+    });
+  const askAgent = () => {
+    if (conflicts === null) return;
+    const { title, description } = conflictCardText(conflicts);
+    void act("ask-agent", () => call((c) => c.CreateCard({ projectId, column: "todo", title, description })), () => "Card created in Todo");
+  };
 
   const openBranches = async () => {
     setBranchesOpen((o) => !o);
@@ -273,6 +359,24 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
             </button>
           </div>
         ) : null}
+        {ok !== null && target.kind === "project" ? <PrCard projectId={projectId} visible={visible} nonce={prNonce} readOnly={readOnly} /> : null}
+        {ok !== null ? (
+          <div role="tablist" className="flex gap-1 text-[12px]">
+            {(["changes", "history"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                data-testid={`scm-tab-${v}`}
+                aria-selected={view === v}
+                onClick={() => setView(v)}
+                className={`h-6 rounded px-2 ${view === v ? "bg-surface-2 text-text" : "text-text-muted hover:text-text"}`}
+              >
+                {v === "changes" ? "Changes" : "History"}
+              </button>
+            ))}
+          </div>
+        ) : null}
         {branchesOpen && target.kind === "project" ? (
           <div data-testid="scm-branch-menu" className="flex max-h-48 flex-col gap-1 overflow-auto rounded border border-border bg-surface p-1">
             <div className="flex items-center gap-1">
@@ -329,7 +433,8 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         ) : null}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      {view === "history" && ok !== null ? <ScmHistory projectId={projectId} target={target} nonce={historyNonce} /> : null}
+      <div className={`min-h-0 flex-1 overflow-auto ${view === "history" && ok !== null ? "hidden" : ""}`}>
         {status === null ? <div className="px-3 py-3 text-text-muted">Loading…</div> : null}
         {status !== null && status.state !== "ok" ? (
           <div data-testid="scm-unavailable" className="px-3 py-3 text-text-muted">
@@ -363,6 +468,16 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  data-testid="scm-draft"
+                  className={BTN}
+                  disabled={ok.writeBlock !== null || staged === 0 || drafting || busy !== null}
+                  title={staged === 0 ? "Stage some changes first" : "Draft a message from the staged changes"}
+                  onClick={() => void draft()}
+                >
+                  {drafting ? "Drafting…" : "✨ Draft"}
+                </button>
+                <button
+                  type="button"
                   data-testid="scm-commit"
                   className={BTN}
                   disabled={readOnly || staged === 0 || message.trim() === ""}
@@ -376,6 +491,18 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                 </span>
               </div>
             </div>
+            {conflicts !== null && conflicts.files.length > 0 ? (
+              <div data-testid="scm-conflict-banner" className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[12px]">
+                <span className="min-w-0 flex-1 truncate text-warn">
+                  {conflicts.operation === null ? "Conflicts" : `${conflicts.operation[0]?.toUpperCase()}${conflicts.operation.slice(1)}`}
+                  {conflicts.otherLabel !== null ? `: ${conflicts.otherLabel}` : ""} · {conflicts.files.length} conflicted file
+                  {conflicts.files.length === 1 ? "" : "s"}
+                </span>
+                <button type="button" data-testid="scm-ask-agent" className={BTN} disabled={busy !== null} onClick={askAgent}>
+                  Ask an agent to resolve
+                </button>
+              </div>
+            ) : null}
             {ok.truncated ? <div className="px-3 py-1 text-[11px] text-warn">Too many changes: only the first ones are listed.</div> : null}
             {groups.length === 0 ? (
               <div data-testid="scm-clean" className="px-3 py-3 text-text-muted">
@@ -388,19 +515,42 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                 group={g}
                 readOnly={readOnly}
                 selected={selected}
-                onSelect={(row) => setSelected({ path: row.entry.path, side: row.side })}
+                onSelect={(row) => {
+                  if (row.group === "conflicts") {
+                    void openConflict(row.entry.path);
+                    return;
+                  }
+                  setConflictSides(null);
+                  setSelected({ path: row.entry.path, side: row.side });
+                }}
                 onStage={(paths) => void stage(paths)}
                 onUnstage={(paths) => void unstage(paths)}
                 onDiscard={(paths) => setDiscarding(paths)}
               />
             ))}
             {selected !== null && diff !== null ? (
-              <div data-testid="scm-diff" data-path={diff.path} className="border-t border-border">
+              <div data-testid="scm-diff" data-path={diff.file.path} className="border-t border-border">
                 <div className="sticky top-0 z-10 bg-bg px-3 py-1 font-mono text-[12px] text-text-muted">
-                  {diff.path} · {selected.side}
+                  {diff.file.path} · {selected.side}
                 </div>
-                <FileDiffBody file={diff} diffStyle="unified" />
+                <ScmDiffView
+                  file={diff.file}
+                  side={selected.side}
+                  untracked={ok.entries.some((e) => e.path === selected.path && e.kind === "untracked")}
+                  readOnly={readOnly}
+                  onAction={onLinesAction}
+                />
               </div>
+            ) : null}
+            {conflictSides !== null ? (
+              <Suspense fallback={<div className="px-3 py-2 text-text-muted">Loading the merge editor…</div>}>
+                <ConflictEditor
+                  sides={conflictSides}
+                  readOnly={readOnly}
+                  onResolve={(r) => void resolve(conflictSides.path, r)}
+                  onClose={() => setConflictSides(null)}
+                />
+              </Suspense>
             ) : null}
           </>
         ) : null}
@@ -436,6 +586,32 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         testId="scm-discard-confirm"
         onConfirm={() => discarding !== null && void discard(discarding)}
         onCancel={() => setDiscarding(null)}
+      />
+      <ConfirmDialog
+        open={discardLines !== null}
+        title="Discard lines"
+        description={discardLines === null ? "" : `Discard ${discardLines.what === "hunk" ? "this hunk" : discardLines.what} in ${selected?.path ?? "this file"}? You can undo this.`}
+        confirmLabel="Discard"
+        danger
+        busy={busy === "discard"}
+        testId="scm-discard-lines-confirm"
+        onConfirm={() => {
+          if (discardLines === null) return;
+          void applyLines(discardLines).then(() => setDiscardLines(null));
+        }}
+        onCancel={() => setDiscardLines(null)}
+      />
+      <ConfirmDialog
+        open={pendingDraft !== null}
+        title="Replace your message?"
+        description={pendingDraft ?? ""}
+        confirmLabel="Replace"
+        testId="scm-draft-confirm"
+        onConfirm={() => {
+          if (pendingDraft !== null) setMessage(pendingDraft);
+          setPendingDraft(null);
+        }}
+        onCancel={() => setPendingDraft(null)}
       />
       <ConfirmDialog
         open={switching !== null}

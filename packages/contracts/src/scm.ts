@@ -120,9 +120,141 @@ export class ScmRefused extends Schema.TaggedError<ScmRefused>()("ScmRefused", {
     "timeout",
     "not-allowed",
     "git-error",
+    /** Part 2: the ✨ draft's model call failed. */
+    "model-error",
+    /** Part 2: `gh` is missing, signed out or failed. */
+    "gh",
   ]),
   message: Schema.String,
 }) {}
+
+// ---------------------------------------------------------------------------------------------
+// Part 2 (spec `2026-12-07-git-panel-part-2-design.md`): S4–S8.
+// ---------------------------------------------------------------------------------------------
+
+/** ✨ drafts read at most this much of the staged diff. */
+export const SCM_DRAFT_DIFF_MAX = 50_000;
+/** The panel re-reads a PR's state this often while visible (ms). */
+export const SCM_PR_POLL_MS = 60_000;
+/** History pages are at most this long. */
+export const SCM_LOG_PAGE_MAX = 200;
+/** History lists at most this many commits. */
+export const SCM_LOG_MAX = 5_000;
+/** A conflict side larger than this is not sent (`tooLarge`). */
+export const SCM_CONFLICT_SIDE_MAX = 1_000_000;
+
+export const ScmFileDiffResult = Schema.Struct({
+  file: DiffFile,
+  /** The rendered patch's hash; a selection is applied only while the diff still has it. */
+  patchHash: Schema.String,
+});
+export type ScmFileDiffResult = typeof ScmFileDiffResult.Type;
+
+const LineNumbers = Schema.Array(NonNegativeInt).check(Schema.isMaxLength(100_000));
+export const ScmLineSelection = Schema.Struct({ old: LineNumbers, new: LineNumbers });
+
+export const ScmPrCheck = Schema.Struct({
+  name: Schema.String,
+  /** `gh pr checks`' bucket: pass, fail, pending, skipping, cancel. */
+  bucket: Schema.String,
+  link: Schema.String,
+  workflow: Schema.String,
+});
+export type ScmPrCheck = typeof ScmPrCheck.Type;
+
+export const ScmPr = Schema.Union([
+  /** `gh` missing, signed out or failing: a hint, never a block. */
+  Schema.Struct({ state: Schema.Literal("unavailable"), reason: Schema.Literals(["no-gh", "no-auth", "error"]), hint: Schema.String }),
+  Schema.Struct({ state: Schema.Literal("no-branch") }),
+  /** No PR for the branch yet. `pushed`: the branch is on its remote and not ahead (Create allowed). */
+  Schema.Struct({
+    state: Schema.Literal("none"),
+    branch: Schema.String,
+    base: Schema.String,
+    pushed: Schema.Boolean,
+    isBase: Schema.Boolean,
+  }),
+  Schema.Struct({
+    state: Schema.Literal("pr"),
+    branch: Schema.String,
+    number: NonNegativeInt,
+    url: Schema.String,
+    title: Schema.String,
+    /** OPEN, CLOSED, MERGED. */
+    prState: Schema.String,
+    isDraft: Schema.Boolean,
+    reviewDecision: Schema.String,
+    mergeable: Schema.String,
+    mergeStateStatus: Schema.String,
+    headRefOid: Schema.String,
+    baseRefName: Schema.String,
+    checks: Schema.Array(ScmPrCheck),
+  }),
+]);
+export type ScmPr = typeof ScmPr.Type;
+
+export const ScmLaneSegment = Schema.Struct({ from: NonNegativeInt, to: NonNegativeInt, color: NonNegativeInt });
+export type ScmLaneSegment = typeof ScmLaneSegment.Type;
+export const ScmLogRow = Schema.Struct({
+  sha: Schema.String,
+  parents: Schema.Array(Schema.String),
+  author: Schema.String,
+  /** Epoch ms. */
+  at: Schema.Number,
+  /** `%D`: "HEAD -> main, origin/main, tag: v1". */
+  refs: Schema.String,
+  subject: Schema.String,
+  lane: NonNegativeInt,
+  color: NonNegativeInt,
+  top: Schema.Array(ScmLaneSegment),
+  bottom: Schema.Array(ScmLaneSegment),
+  width: NonNegativeInt,
+});
+export type ScmLogRow = typeof ScmLogRow.Type;
+
+export const ScmCommitDetail = Schema.Struct({
+  sha: Schema.String,
+  parents: Schema.Array(Schema.String),
+  author: Schema.String,
+  email: Schema.String,
+  at: Schema.Number,
+  message: Schema.String,
+  files: Schema.Array(DiffFile),
+  /** More files than the cap: the rest are not listed. */
+  truncated: Schema.Boolean,
+});
+export type ScmCommitDetail = typeof ScmCommitDetail.Type;
+
+export const ScmConflictState = Schema.Struct({
+  operation: Schema.NullOr(Schema.Literals(["merge", "rebase", "cherry-pick", "revert"])),
+  /** The commit being brought in (MERGE_HEAD and friends), when one is. */
+  otherSha: Schema.NullOr(Schema.String),
+  /** "Merge branch 'feature'", from MERGE_MSG's first line; else the short sha. */
+  otherLabel: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Schema.String),
+  files: Schema.Array(Schema.Struct({ path: Schema.String, x: Schema.String, y: Schema.String })),
+});
+export type ScmConflictState = typeof ScmConflictState.Type;
+
+export const ScmConflictSides = Schema.Struct({
+  path: Schema.String,
+  /** null: the side has no such file (added on one side, deleted on the other). */
+  base: Schema.NullOr(Schema.String),
+  ours: Schema.NullOr(Schema.String),
+  theirs: Schema.NullOr(Schema.String),
+  /** The file on disk with its conflict markers; null when absent. */
+  working: Schema.NullOr(Schema.String),
+  binary: Schema.Boolean,
+  tooLarge: Schema.Boolean,
+});
+export type ScmConflictSides = typeof ScmConflictSides.Type;
+
+export const ScmResolution = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("ours") }),
+  Schema.Struct({ kind: Schema.Literal("theirs") }),
+  Schema.Struct({ kind: Schema.Literal("content"), content: Schema.String }),
+]);
+export type ScmResolution = typeof ScmResolution.Type;
 
 const Paths = Schema.Array(Schema.String).check(Schema.isMaxLength(SCM_MAX_PATHS));
 const Errors = Schema.Union([ScmRefused, NotFound, DbError]);
@@ -133,7 +265,7 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmTargets", { payload: { projectId: Schema.String }, success: Schema.Array(ScmCardTarget), error: Errors }),
   Rpc.make("ScmFileDiff", {
     payload: { ...Base, path: Schema.String, side: Schema.Literals(["staged", "unstaged"]) },
-    success: DiffFile,
+    success: ScmFileDiffResult,
     error: Errors,
   }),
   Rpc.make("ScmStage", { payload: { ...Base, paths: Paths }, error: Errors }),
@@ -158,4 +290,42 @@ export const ScmRpcs = RpcGroup.make(
   /** Fetch, then fast-forward only. */
   Rpc.make("ScmPull", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
   Rpc.make("ScmFetch", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
+  /** S4: stage / unstage / discard the selected lines of one file, if its diff still has `patchHash`. */
+  Rpc.make("ScmApplySelection", {
+    payload: {
+      ...Base,
+      path: Schema.String,
+      side: Schema.Literals(["staged", "unstaged"]),
+      patchHash: Schema.String,
+      action: Schema.Literals(["stage", "unstage", "discard"]),
+      selection: ScmLineSelection,
+    },
+    error: Errors,
+  }),
+  /** S6: a commit message drafted from the staged diff by a fast model with no tools. Never commits. */
+  Rpc.make("ScmDraftMessage", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
+  /** S5: the current branch's pull request through `gh` (project checkout only). */
+  Rpc.make("ScmPrStatus", { payload: { projectId: Schema.String }, success: ScmPr, error: Errors }),
+  Rpc.make("ScmPrDraft", {
+    payload: { projectId: Schema.String },
+    success: Schema.Struct({ title: Schema.String, body: Schema.String, base: Schema.String }),
+    error: Errors,
+  }),
+  Rpc.make("ScmPrCreate", {
+    payload: { projectId: Schema.String, title: Schema.String, body: Schema.String, draft: Schema.Boolean, base: Schema.String },
+    success: Schema.Struct({ url: Schema.String, number: NonNegativeInt }),
+    error: Errors,
+  }),
+  /** S7: a page of history (topo order) with its graph lanes. */
+  Rpc.make("ScmLog", {
+    payload: { ...Base, skip: NonNegativeInt, limit: NonNegativeInt },
+    success: Schema.Struct({ commits: Schema.Array(ScmLogRow), hasMore: Schema.Boolean }),
+    error: Errors,
+  }),
+  Rpc.make("ScmCommitDetail", { payload: { ...Base, sha: Schema.String }, success: ScmCommitDetail, error: Errors }),
+  /** S8: the unmerged files and what is being merged. */
+  Rpc.make("ScmConflicts", { payload: Base, success: ScmConflictState, error: Errors }),
+  Rpc.make("ScmConflictFile", { payload: { ...Base, path: Schema.String }, success: ScmConflictSides, error: Errors }),
+  /** Snapshot (undoable), then ours / theirs / the given content, then `git add`. */
+  Rpc.make("ScmResolve", { payload: { ...Base, path: Schema.String, resolution: ScmResolution }, error: Errors }),
 );

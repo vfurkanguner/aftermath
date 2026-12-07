@@ -2,6 +2,9 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   NotFound,
+  SCM_DRAFT_DIFF_MAX,
+  SCM_LOG_MAX,
+  SCM_LOG_PAGE_MAX,
   SCM_UNDO_LIST,
   type ScmEntry,
   ScmRefused,
@@ -12,12 +15,16 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
+import { AccountService } from "../accounts/account-service.js";
+import { AgentRegistry } from "../agents/registry.js";
 import * as Cards from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
 import * as Projects from "../db/projects.js";
 import * as ScmUndo from "../db/scm-undo.js";
 import * as Worktrees from "../db/worktrees.js";
 import { projectGitDir, workdirGitCheck } from "../git/project-git-dir.js";
+import { layoutLanes } from "../git/scm/graph-lanes.js";
+import * as Pr from "../git/scm/pr.js";
 import * as Scm from "../git/scm/scm-service.js";
 import { NO_MOVE_LOG, type RefMoveLog } from "../git/sync.js";
 import { projectReadContext } from "../git/worktree.js";
@@ -70,16 +77,51 @@ export type ScmEngine = Pick<
   "withGit" | "liveRunOf" | "suiteRunningOf" | "refreshGit" | "changed" | "resume" | "move"
 >;
 
-export type ScmOptions = { readonly testAllowFileProtocol?: boolean };
+/** Part 2 §S6: a one-shot draft (system, prompt) → text; fails with the owner's reason. */
+export type ScmDrafter = (system: string, prompt: string) => Effect.Effect<string, string>;
+
+export type ScmOptions = { readonly testAllowFileProtocol?: boolean; readonly drafter?: ScmDrafter };
+
+/** The fast, cheap model the ✨ draft asks (an alias the CLI resolves). */
+export const DRAFT_MODEL = "haiku";
+
+export const DRAFT_SYSTEM =
+  "You write git commit messages. Reply with the commit message only: a subject line of at most 72 characters in the imperative mood, " +
+  "then, only when it helps, a blank line and a short body wrapped at 72 columns that says why. No code fences, no quotes, no preamble.";
+
+/** The ✨ draft's model call: the `claude` agent's `draftText` on its default account. */
+const registryDrafter = Effect.gen(function* () {
+  const registry = yield* AgentRegistry;
+  const accounts = yield* AccountService;
+  const drafter: ScmDrafter = (system, prompt) =>
+    Effect.gen(function* () {
+      const adapter = registry.get("claude");
+      if (adapter.draftText === undefined) return yield* Effect.fail("This agent can't draft messages");
+      const account = yield* accounts.defaultFor("claude");
+      const context = yield* accounts.contextFor(account.id).pipe(Effect.mapError(() => "The default account is not usable"));
+      return yield* adapter.draftText({ account: context, system, prompt, model: DRAFT_MODEL }).pipe(Effect.mapError((e) => e.message));
+    });
+  return drafter;
+});
 
 export const makeScmHandlers = (opts: ScmOptions = {}) =>
   ScmRpcs.toLayer(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const engine = yield* KanbanEngine;
-      return buildScmHandlers(sql, engine, opts);
+      const drafter = opts.drafter ?? (yield* registryDrafter);
+      return buildScmHandlers(sql, engine, { ...opts, drafter });
     }),
   );
+
+/** A model's reply as a commit message: fences and quotes stripped, trimmed, capped. */
+export const cleanDraft = (text: string): string => {
+  let t = text.trim();
+  const fenced = /^```[a-z]*\n([\s\S]*?)\n```$/i.exec(t);
+  if (fenced !== null) t = (fenced[1] ?? "").trim();
+  if (/^".*"$/s.test(t)) t = t.slice(1, -1).trim();
+  return t.slice(0, 8_000);
+};
 
 export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, opts: ScmOptions = {}) => {
       const withSql = Effect.provideService(SqlClient.SqlClient, sql);
@@ -242,8 +284,118 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             const r = yield* repoFor(projectId, target);
             const status = yield* Scm.readStatus(r.repo);
             const entry = status.entries.find((e) => e.path === path);
-            return yield* Scm.fileDiff(r.repo, entry, path, side);
+            return yield* Scm.fileDiffWithHash(r.repo, entry, path, side);
           }).pipe(dbBoundary("ScmFileDiff")),
+
+        ScmApplySelection: ({ projectId, target, path, side, patchHash, action, selection }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              Effect.suspend(() => {
+                // As a whole-file discard: only a discard that changed the file re-runs review.
+                let changed = false;
+                const req = { path, side, patchHash, action, selection };
+                return locked(
+                  r,
+                  Effect.gen(function* () {
+                    const status = yield* Scm.readStatus(r.repo);
+                    yield* Scm.applySelection(r.repo, status.entries, req, (files) => {
+                      changed = true;
+                      return undoLog(projectId, target).add("discard", Scm.selectionLabel(req), JSON.stringify({ files })).pipe(Effect.asVoid);
+                    });
+                  }),
+                ).pipe(Effect.ensuring(Effect.suspend(() => after(r, changed))));
+              }),
+            ),
+            dbBoundary("ScmApplySelection"),
+          ),
+
+        ScmDraftMessage: ({ projectId, target }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, target);
+            const staged = yield* Scm.stagedForDraft(r.repo, SCM_DRAFT_DIFF_MAX);
+            const drafter = opts.drafter;
+            if (drafter === undefined) return yield* Effect.fail(new ScmRefused({ reason: "model-error", message: "Drafting is not available" }));
+            const prompt = `Write the commit message for this staged change.\n\n${staged.stat}\n\n${staged.patch}`;
+            const text = yield* drafter(DRAFT_SYSTEM, prompt).pipe(
+              Effect.mapError((why) => new ScmRefused({ reason: "model-error", message: `The draft failed: ${why}` })),
+            );
+            const message = cleanDraft(text);
+            if (message === "") return yield* Effect.fail(new ScmRefused({ reason: "model-error", message: "The draft came back empty" }));
+            return { message };
+          }).pipe(dbBoundary("ScmDraftMessage")),
+
+        ScmPrStatus: ({ projectId }) =>
+          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prStatus(r.repo)), dbBoundary("ScmPrStatus")),
+
+        ScmPrDraft: ({ projectId }) =>
+          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prDraft(r.repo)), dbBoundary("ScmPrDraft")),
+
+        ScmPrCreate: ({ projectId, title, body, draft, base }) =>
+          // Not under `withGit`: it moves no ref and writes nothing in the repository.
+          writableFor(projectId, { kind: "project" }).pipe(
+            Effect.flatMap((r) => Pr.prCreate(r.repo, { title, body, draft, base })),
+            dbBoundary("ScmPrCreate"),
+          ),
+
+        ScmLog: ({ projectId, target, skip, limit }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, target);
+            const page = Math.min(Math.max(limit, 1), SCM_LOG_PAGE_MAX);
+            const want = Math.min(skip + page + 1, SCM_LOG_MAX);
+            if (skip >= SCM_LOG_MAX) return { commits: [], hasMore: false };
+            const entries = yield* Scm.logEntries(r.repo, want);
+            // Lanes from the first commit, so this page joins the ones above it.
+            const lanes = layoutLanes(entries);
+            const commits = entries.slice(skip, skip + page).map((e, i) => {
+              const row = lanes[skip + i];
+              return {
+                ...e,
+                lane: row?.lane ?? 0,
+                color: row?.color ?? 0,
+                top: row?.top ?? [],
+                bottom: row?.bottom ?? [],
+                width: row?.width ?? 1,
+              };
+            });
+            return { commits, hasMore: entries.length > skip + page };
+          }).pipe(dbBoundary("ScmLog")),
+
+        ScmCommitDetail: ({ projectId, target, sha }) =>
+          repoFor(projectId, target).pipe(Effect.flatMap((r) => Scm.commitDetail(r.repo, sha)), dbBoundary("ScmCommitDetail")),
+
+        ScmConflicts: ({ projectId, target }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, target);
+            const status = yield* Scm.readStatus(r.repo);
+            return yield* Scm.conflictState(r.repo, status.entries);
+          }).pipe(dbBoundary("ScmConflicts")),
+
+        ScmConflictFile: ({ projectId, target, path }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, target);
+            const status = yield* Scm.readStatus(r.repo);
+            return yield* Scm.conflictSides(r.repo, status.entries, path);
+          }).pipe(dbBoundary("ScmConflictFile")),
+
+        ScmResolve: ({ projectId, target, path, resolution }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              Effect.suspend(() => {
+                let changed = false;
+                return locked(
+                  r,
+                  Effect.gen(function* () {
+                    const status = yield* Scm.readStatus(r.repo);
+                    yield* Scm.resolveConflict(r.repo, status.entries, path, resolution, (files) => {
+                      changed = true;
+                      return undoLog(projectId, target).add("discard", Scm.resolutionLabel(path, resolution), JSON.stringify({ files })).pipe(Effect.asVoid);
+                    });
+                  }),
+                ).pipe(Effect.ensuring(Effect.suspend(() => after(r, changed))));
+              }),
+            ),
+            dbBoundary("ScmResolve"),
+          ),
 
         ScmStage: ({ projectId, target, paths }) =>
           writableFor(projectId, target).pipe(
