@@ -26,8 +26,10 @@
   --text-muted: #9b9b9b;
   --accent: #2f2f2f;
   --accent-foreground: #ececec;
-  /* 5.2:1 on --surface-2 (#ef4444 read 3.7:1: the UI audit's axe:color-contrast); fills use --danger-fill. */
-  --danger: #f26969;
+  --danger: #ef4444;
+  /* Small danger text on a surface (Settings' Remove buttons): #ef4444 reads 3.7:1 on --surface-2,
+     this 5.2:1 (the UI audit's axe:color-contrast). The theme's --danger itself is unchanged. */
+  --danger-text: #f26969;
   --ok: #22c55e;
   /* Usage (phase 5b): chart bars (5.0:1 on --surface), the active bar, gridlines, warnings. */
   --chart-bar: #8a8a8a;
@@ -200,6 +202,7 @@
   color-scheme: light;
   --tint: #007aff;
   --danger: #c4000f;
+  --danger-text: var(--danger);
   --ok: #1a6e2f;
   --warn: #9c4500;
   --tag-image-fg: #6d3fd1;
@@ -296,6 +299,7 @@
   --color-text: var(--text);
   --color-text-muted: var(--text-muted);
   --color-danger: var(--danger);
+  --color-danger-text: var(--danger-text);
   --color-ok: var(--ok);
   --color-chart-bar: var(--chart-bar);
   --color-chart-bar-active: var(--chart-bar-active);

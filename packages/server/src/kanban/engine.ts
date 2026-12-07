@@ -232,7 +232,15 @@ import {
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, E2E_PARALLEL_RUNS_ENV, runSuite, type SuiteOutcome } from "./test-run.js";
-import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable, testWaitingFor, turnTakesSlotNow } from "./test-slots.js";
+import {
+  appKeyOf,
+  ExclusiveKeys,
+  suiteTimeoutFor,
+  TestSlots,
+  testClaimable,
+  testWaitingFor,
+  turnTakesSlotNow,
+} from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 
@@ -2013,6 +2021,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const policy = suiteSandboxPolicy(setup.unsandboxed, () =>
               run.threadId === null || run.turnId === null ? undefined : chat.turnSandbox(run.threadId, run.turnId),
             );
+            /** The suites running as this one starts, itself included (see `extraEnv` below). */
+            const parallelSuites = Math.max(1, suiteFibers.size);
             const suiteOutcome: SuiteOutcome =
               policy === undefined
                 ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
@@ -2022,7 +2032,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
               reportDir:
                 reportsRoot === null ? join(setup.worktree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, run.id) : join(reportsRoot, run.id),
-              timeoutMs: setup.timeoutMs,
+              // Fewer workers when it shares the machine, so a longer timeout (`suiteTimeoutFor`).
+              timeoutMs: suiteTimeoutFor(setup.timeoutMs, parallelSuites),
               app: setup.app,
               sandbox: policy === null ? null : { policy, doctorCommand: yield* doctorCommand(setup.worktree) },
               // The suite takes its share of the machine: the suites running as it starts, itself
@@ -2030,7 +2041,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // not count) (`E2E_PARALLEL_RUNS_ENV`). Read once: a suite already running keeps its
               // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
               // keeps every worker.
-              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(Math.max(1, suiteFibers.size)) },
+              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites) },
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).

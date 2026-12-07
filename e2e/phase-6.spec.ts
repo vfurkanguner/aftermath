@@ -79,8 +79,7 @@ const PROMOTE_SLACK_MS = 500;
 const IDLE_AFTER_STOP_MS = 2_000;
 const LAYOUT_SAVE_MS = 10_000;
 const SHA7 = 7;
-/** `--danger` of the default (dark) theme, #f26969. */
-const DANGER_RGB = "rgb(242, 105, 105)";
+const DANGER_RGB = "rgb(239, 68, 68)";
 /** M6: one copy for every `unsupported` cause (git version, attributes, object format, size). */
 const UNSUPPORTED_COPY = "This repository or git version can't host card worktrees safely; create the worktree with your own git.";
 const CONTINUE = "Continue the task.";

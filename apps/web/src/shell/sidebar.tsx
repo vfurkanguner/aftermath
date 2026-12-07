@@ -305,6 +305,8 @@ function ThreadRow({
   /** Set by the menu's Rename: the menu must not take focus back from the input it opens. */
   const renaming = useRef(false);
   const pending = useRef(false);
+  /** The row: a closed menu gives focus back here, never to its hidden trigger. */
+  const rowRef = useRef<HTMLButtonElement | null>(null);
   const pinned = thread.pinnedAt !== undefined;
   const stop = () => {
     setEditing(false);
@@ -339,6 +341,7 @@ function ThreadRow({
   return (
     <div className="group/thread relative ml-3 w-[calc(100%-0.75rem)]">
     <button
+      ref={rowRef}
       type="button"
       // On the row itself, not its wrapper: the menu and dialog portals nest in the wrapper and
       // a right-click inside them would bubble up and reopen the menu.
@@ -493,9 +496,14 @@ function ThreadRow({
           align="start"
           side="right"
           onCloseAutoFocus={(e) => {
-            if (!renaming.current) return;
-            renaming.current = false;
+            // Never back to the trigger: it is hidden and out of the tree (`opensMenu`), so the
+            // arrows would stop moving through the rows. Rename keeps its input's focus.
             e.preventDefault();
+            if (renaming.current) {
+              renaming.current = false;
+              return;
+            }
+            rowRef.current?.focus();
           }}
         >
           <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned)}>
@@ -559,9 +567,12 @@ function ChildRow({
   const state = childState(thread);
   const deletable = childDeletable(thread);
   const title = thread.card?.title ?? thread.title;
+  /** The row: a closed menu gives focus back here, never to its hidden trigger. */
+  const rowRef = useRef<HTMLButtonElement | null>(null);
   return (
     <div className="group/thread relative mt-0.5 ml-7 w-[calc(100%-1.75rem)]">
       <button
+        ref={rowRef}
         type="button"
         onContextMenu={(e) => {
           e.preventDefault();
@@ -644,7 +655,15 @@ function ChildRow({
                 <EllipsisIcon className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" side="right">
+            <DropdownMenuContent
+              align="start"
+              side="right"
+              onCloseAutoFocus={(e) => {
+                // Never back to the hidden trigger (`opensMenu`): back to the row.
+                e.preventDefault();
+                rowRef.current?.focus();
+              }}
+            >
               <DropdownMenuItem
                 data-testid="thread-menu-delete"
                 variant="destructive"

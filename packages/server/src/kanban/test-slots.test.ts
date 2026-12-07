@@ -5,7 +5,16 @@ import { MAX_TEST_RUNS_DEFAULT, parseMaxTestRuns, waitingForTestSlotCopy } from 
 import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 import { runSuite, type SuiteOutcome } from "./test-run.js";
-import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable, testWaitingFor, turnTakesSlotNow } from "./test-slots.js";
+import {
+  appKeyOf,
+  ExclusiveKeys,
+  suiteTimeoutFor,
+  suiteWorkersFor,
+  TestSlots,
+  testClaimable,
+  testWaitingFor,
+  turnTakesSlotNow,
+} from "./test-slots.js";
 
 /*
  * Owner rule (2026-12-07): at most 3 e2e runs at once, across projects; a suite takes no agent
@@ -242,4 +251,15 @@ test("a test-writing run with every agent slot taken goes back to waiting and is
   expect(testClaimable({ testSlotFree: true, agentSlotFree: false, wantsTurn: true })).toBe(false);
   expect(testClaimable({ testSlotFree: true, agentSlotFree: true, wantsTurn: true })).toBe(true);
   expect(turnTakesSlotNow({ agentSlotFree: true })).toBe(true);
+});
+
+test("a suite sharing the machine gets its timeout scaled by its share of the workers", () => {
+  // Review 5, finding 1: 1 worker of 4 runs ~4× longer; a lone run keeps the owner's timeout.
+  const base = 40 * 60_000;
+  expect(suiteWorkersFor(1)).toBe(4);
+  expect(suiteWorkersFor(2)).toBe(2);
+  expect(suiteWorkersFor(3)).toBe(1);
+  expect(suiteTimeoutFor(base, 1)).toBe(base);
+  expect(suiteTimeoutFor(base, 2)).toBe(base * 2);
+  expect(suiteTimeoutFor(base, 3)).toBe(base * 4);
 });

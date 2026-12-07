@@ -126,3 +126,18 @@ export const testWaitingFor = (p: {
  * requeue loop while the agent slots stay full).
  */
 export const turnTakesSlotNow = (p: { readonly agentSlotFree: boolean }): boolean => p.agentSlotFree;
+
+/** The workers one suite uses alone (Aftermath's functional lane; scripts/board-e2e/workers.mjs). */
+export const LONE_RUN_WORKERS = 4;
+
+/** The workers a suite takes among `parallel` running suites (itself included): 4 / n, at least 1. */
+export const suiteWorkersFor = (parallel: number): number =>
+  parallel > 1 ? Math.max(1, Math.floor(LONE_RUN_WORKERS / parallel)) : LONE_RUN_WORKERS;
+
+/**
+ * A suite's timeout when it shares the machine (review 5, finding 1): the owner's timeout is sized
+ * for a lone run, so a suite that starts with fewer workers (and keeps them) gets it scaled by the
+ * same factor (1 of 4 workers: 4× the time). A lone run keeps the owner's timeout.
+ */
+export const suiteTimeoutFor = (baseMs: number, parallel: number): number =>
+  Math.round((baseMs * LONE_RUN_WORKERS) / suiteWorkersFor(parallel));

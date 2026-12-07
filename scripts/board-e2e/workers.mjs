@@ -8,6 +8,8 @@
 // keeps all 4 (a whole-suite run stays inside its timeout). `AFTERMATH_E2E_WORKERS` set by the
 // caller wins. Read once at start: a suite already running keeps its workers when others start
 // (with three: at most 4 + 2 + 1 apps, not 12).
+// The board scales such a run's timeout by the same factor (server `suiteTimeoutFor`: 1 of 4
+// workers, 4× the owner's timeout), so a shared run is never cut off for being slower.
 
 export const LONE_RUN_WORKERS = 4;
 export const PARALLEL_RUNS_ENV = "E2E_PARALLEL_RUNS";
