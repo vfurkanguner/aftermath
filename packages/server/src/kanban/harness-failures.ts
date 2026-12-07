@@ -95,22 +95,28 @@ export interface CheckFailure {
 }
 
 /**
- * A failed merge check's class. In order: the check's own timeout; exit 127 or a shell's "not
- * found" (a missing tool); exit 126 (not executable); a spawn error (the check never ran). Then a
- * failure the runner itself reported (`RUNNER_FAILED`) is the card's, whatever else the output
- * says (a card's test may hit EACCES on its own files, or print an unrelated EPERM warning). Only
- * with no runner failure: a sandbox denial; a permission error; a network error (transient); else
- * the card's.
+ * A failed merge check's class. In order: the check's own timeout; exit 127 (a missing tool),
+ * exit 126 (not executable), no exit code with a spawn error: the check never ran. Then a failure
+ * the runner itself reported (`RUNNER_FAILED`) is the card's, whatever else the output says (a
+ * card's test may spawn a missing binary, hit EACCES on its own files, or print an unrelated EPERM
+ * warning). Only with no runner failure: a shell's "not found" (a missing tool); a spawn error; a
+ * sandbox denial; a permission error; a network error (transient); else the card's.
  */
 export const classifyCheckFailure = (f: CheckFailure): Classified => {
   const harness = (reason: HarnessReason, detail: string): Classified => ({ origin: "harness", reason, detail });
   if (f.timedOut) return harness("check-timeout", `${f.label} timed out`);
   const missing = lineMatching(f.tail, MISSING_TOOL);
-  if (f.exitCode === 127 || missing !== null) return harness("missing-tool", missing ?? `${f.label} exited 127`);
-  if (f.exitCode === 126) return harness("not-executable", lineMatching(f.tail, PERMISSION_DENIED) ?? `${f.label} exited 126`);
   const spawn = lineMatching(f.tail, SPAWN_ERROR);
-  if (spawn !== null) return harness("spawn-error", spawn);
+  // The exit code says the check itself never ran: the shell found no command (127), could not
+  // exec it (126), or the process never started (no exit code, a spawn error).
+  if (f.exitCode === 127) return harness("missing-tool", missing ?? `${f.label} exited 127`);
+  if (f.exitCode === 126) return harness("not-executable", lineMatching(f.tail, PERMISSION_DENIED) ?? `${f.label} exited 126`);
+  if (f.exitCode === null && spawn !== null) return harness("spawn-error", spawn);
+  // The runner reported a failure: the tests ran, so the card's code decides (its own code may
+  // spawn a missing binary, or a test may assert on a shell's "command not found").
   if (lineMatching(f.tail, RUNNER_FAILED) !== null) return { origin: "card" };
+  if (missing !== null) return harness("missing-tool", missing);
+  if (spawn !== null) return harness("spawn-error", spawn);
   const sandbox = lineMatching(f.tail, SANDBOX_DENIED);
   if (sandbox !== null) return harness("sandbox-denied", sandbox);
   const permission = lineMatching(f.tail, PERMISSION_DENIED);

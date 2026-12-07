@@ -74,6 +74,11 @@ describe("a merge check's failure", () => {
     // One assertion fails while another test prints an unrelated EPERM warning.
     expect(check("warn: EPERM: operation not permitted, utime '.cache'\nAssertionError: expected 2 to be 3")).toEqual({ origin: "card" });
     expect(check("Error: socket hang up\n  1 failing")).toEqual({ origin: "card" });
+    // The card's code spawns a binary that does not exist: its test fails, a normal exit 1.
+    expect(check(" FAIL  src/git.test.ts > runs\nError: spawn gitx ENOENT\n Tests  1 failed | 2 passed (3)")).toEqual({ origin: "card" });
+    expect(check("AssertionError: expected 'sh: foo: command not found' to be ''\n Tests  1 failed")).toEqual({ origin: "card" });
+    // With no runner failure the same lines are the harness's.
+    expect(check("Error: spawn gitx ENOENT")).toMatchObject({ origin: "harness", reason: "spawn-error" });
     // A check that never ran is still the harness's, whatever the output.
     expect(check("sh: vp: command not found\n Tests  1 failed", 127)).toMatchObject({ origin: "harness", reason: "missing-tool" });
   });

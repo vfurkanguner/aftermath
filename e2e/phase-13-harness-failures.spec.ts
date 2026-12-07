@@ -184,7 +184,11 @@ test("harness-sandbox-skips-show-on-the-card", async () => {
   };
   expect(detail.sandboxSkips).toEqual({ count: 1, tests: [{ name: "needs setuid ps", reason: "the sandbox refuses setuid ps" }] });
 
-  // The drawer says it: the skip is never a silent pass.
+  // The board card says it, without opening anything: never a silent pass.
+  const chip = card(e.page, "harness skips card").getByTestId("card-sandbox-skips");
+  await expect(chip).toHaveText("1 test skipped in the sandbox", { timeout: UI_MS });
+  await expect(chip).toHaveAttribute("data-count", "1");
+  // And the drawer lists which test, and why.
   await card(e.page, "harness skips card").getByTestId("board-card-handle").click();
   const skips = e.page.getByTestId("card-drawer").getByTestId("drawer-sandbox-skips");
   await expect(skips).toBeVisible({ timeout: UI_MS });

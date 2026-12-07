@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Option } from "effect";
-import type { SqlClient } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
@@ -196,7 +196,15 @@ test("sandbox skips are stored and read back; none clears them", async () => {
       const skips = { count: 3, tests: [{ name: "needs ps", reason: "setuid ps is refused" }] };
       yield* Cards.setSandboxSkips("card-1", skips);
       expect(yield* Cards.sandboxSkips("card-1")).toEqual(skips);
+      // The board reads the count straight off the card's row (the "N tests skipped" chip).
+      expect((yield* card()).sandboxSkipCount).toBe(3);
       yield* Cards.setSandboxSkips("card-1", null);
+      expect(yield* Cards.sandboxSkips("card-1")).toBeNull();
+      expect((yield* card()).sandboxSkipCount).toBe(0);
+      // A row that does not decode never breaks the board: it counts none.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE cards SET sandbox_skips = ${"{not json"} WHERE id = ${"card-1"}`;
+      expect((yield* card()).sandboxSkipCount).toBe(0);
       expect(yield* Cards.sandboxSkips("card-1")).toBeNull();
     }),
   );

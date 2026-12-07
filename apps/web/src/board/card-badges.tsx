@@ -1,4 +1,4 @@
-import { type BoardCard, type CardMerge, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
+import { type BoardCard, type CardMerge, sandboxSkipsCopy, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
 import { LockIcon } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
@@ -53,6 +53,7 @@ export const CardBadges = memo(function CardBadges({
   waitingFor,
   retryAt = null,
   testsPassed = null,
+  sandboxSkipped = 0,
   liveKind = null,
   testing = false,
   todoWaiting = null,
@@ -68,6 +69,8 @@ export const CardBadges = memo(function CardBadges({
   retryAt?: BoardCard["retryAt"];
   /** A Done card's passing suite run: "Tests passed", the count and the duration. */
   testsPassed?: BoardCard["testsPassed"];
+  /** A Done card's merge check skipped this many tests in the sandbox: always said, never a silent pass. */
+  sandboxSkipped?: number;
   /** The live run's kind: a starting `setup` run is not a test. */
   liveKind?: BoardCard["liveKind"];
   /** The card is in Test (e2e): a start there is a test request (`Testing…`), not an agent's. */
@@ -87,6 +90,7 @@ export const CardBadges = memo(function CardBadges({
     permissionMode === "auto" &&
     imageCount === 0 &&
     testsPassed === null &&
+    sandboxSkipped === 0 &&
     waitingText === null &&
     !lockAlone
   )
@@ -146,6 +150,11 @@ export const CardBadges = memo(function CardBadges({
         <span data-testid="card-tests-passed" className={STATE_CLASS}>
           {TESTS_PASSED_COPY}
           <span className="font-mono">{passedMeta(testsPassed.passed, testsPassed.durationMs)}</span>
+        </span>
+      ) : null}
+      {sandboxSkipped > 0 ? (
+        <span data-testid="card-sandbox-skips" data-count={sandboxSkipped} className={STATE_CLASS}>
+          {sandboxSkipsCopy(sandboxSkipped)}
         </span>
       ) : null}
       {permissionMode !== "auto" ? (

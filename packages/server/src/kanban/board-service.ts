@@ -438,6 +438,7 @@ export const boardServiceLayer = (
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
         testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
+        ...(card.column === "done" && card.sandboxSkipCount > 0 ? { sandboxSkipped: card.sandboxSkipCount } : {}),
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
         dependsOn: card.dependsOn,

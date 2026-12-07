@@ -95,6 +95,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         waitingFor={card.waitingFor}
         retryAt={card.retryAt}
         testsPassed={card.testsPassed}
+        sandboxSkipped={card.sandboxSkipped ?? 0}
         liveKind={card.liveKind}
         testing={card.column === "test"}
         todoWaiting={card.column === "todo" ? card.todoWaiting : null}

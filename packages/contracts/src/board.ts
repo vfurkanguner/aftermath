@@ -631,6 +631,11 @@ export const BoardCard = Schema.Struct({
    */
   testsPassed: Schema.NullOr(Schema.Struct({ passed: NonNegativeInt, durationMs: NonNegativeInt })),
   /**
+   * In Done only: how many tests the card's last passing merge check skipped in the sandbox
+   * (`SandboxSkips.count`), so a skip never reads as a silent pass on the board. Absent: none.
+   */
+  sandboxSkipped: Schema.optionalKey(NonNegativeInt),
+  /**
    * The kind of the card's live run (window, queued, starting or running), else null: a starting
    * `setup` run reads "Setting up e2e…", a test request "Testing…".
    */

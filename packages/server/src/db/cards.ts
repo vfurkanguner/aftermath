@@ -79,6 +79,8 @@ export const CardRow = Schema.Struct({
    */
   harnessReason: Schema.NullOr(Schema.String),
   harnessCount: Schema.Int,
+  /** How many tests the last passing merge check skipped in the sandbox (`sandbox_skips.count`; 0: none). */
+  sandboxSkipCount: Schema.Int,
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -111,6 +113,8 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   merge_state AS mergeState, merge_reason AS mergeReason, merge_queued_at AS mergeQueuedAt,
   merge_queued_by AS mergeQueuedBy, merged_sha AS mergedSha,
   harness_reason AS harnessReason, harness_count AS harnessCount,
+  CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
+    THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
