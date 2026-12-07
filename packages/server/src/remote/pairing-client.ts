@@ -202,7 +202,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
               VALUES (${row.hostId}, ${row.name}, ${row.hostPub}, ${row.deviceId}, ${row.sealedKey}, ${JSON.stringify([{ address: row.address, port: row.port, kind: routeKindOf(row.address) }])}, ${row.pairedAs}, ${new Date().toISOString()})
               ON CONFLICT(host_id) DO UPDATE SET name = excluded.name, device_id = excluded.device_id,
                 device_key_sealed = excluded.device_key_sealed, last_addresses = excluded.last_addresses, paired_as = excluded.paired_as,
-                paired_at = excluded.paired_at
+                paired_at = excluded.paired_at, host_noise_pub = NULL
               WHERE paired_hosts.host_pub = excluded.host_pub`;
             const rows = yield* s<{ hostPub: string; deviceId: string }>`SELECT host_pub AS hostPub, device_id AS deviceId FROM paired_hosts WHERE host_id = ${row.hostId}`;
             return rows[0]?.hostPub === row.hostPub && rows[0]?.deviceId === row.deviceId;

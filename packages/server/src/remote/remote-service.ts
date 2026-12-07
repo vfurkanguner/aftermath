@@ -24,12 +24,24 @@ import {
   type RemoteReach,
   type RouteKind,
   TAILNET_POLL_MS,
+  LAN_HEADER_TIMEOUT_MS,
+  LAN_PREAUTH_CONNECTIONS_MAX,
 } from "@aftermath/contracts";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
-import { endPairingsMadeBy, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import {
+  deviceTransportOf,
+  endPairingsMadeBy,
+  findEndedDevice,
+  findLiveDevice,
+  findLiveDeviceByNoise,
+  readHost,
+  setDeviceNoisePub,
+  setHostEnabled,
+  setHostPort,
+} from "../db/remote.js";
 import {
   deviceInfo,
   ENDED_HOST_SIGNED_OUT,
@@ -50,6 +62,8 @@ import { openRemotePids, setDnsSdBinary } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity, resetIdentity } from "./identity.js";
 import { type LanCapRoutes, type LanControl, type LanPresence, type LanRpcRoute, serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
+import { secureAcceptor } from "./noise-acceptor.js";
+import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
@@ -551,7 +565,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           return;
         }
         const opened = yield* Effect.gen(function* () {
-          const acceptor = yield* bind(scope, host, port ?? 0);
+          // Noise spec: every connection is offered the IK responder first (after `admit` and the tap).
+          const acceptor = secureAcceptor(yield* bind(scope, host, port ?? 0), {
+            hostId: id.hostId,
+            noise: id.noise,
+            findDevice: (pub) => Effect.runPromise(withSql(findLiveDeviceByNoise(pub))),
+            timeoutMs: LAN_HEADER_TIMEOUT_MS,
+            maxPending: LAN_PREAUTH_CONNECTIONS_MAX,
+            plainTap: config.lanTap === undefined ? undefined : `${config.lanTap}.plain`,
+          });
           if (acceptor.port !== port) {
             port = acceptor.port;
             yield* withSql(setHostPort(acceptor.port));
@@ -578,6 +600,19 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             presence,
             unpair: unpairDevice,
             now: config.now,
+            noiseKey: (caller, body) =>
+              withSql(
+                Effect.gen(function* () {
+                  const device = yield* findLiveDevice(caller.deviceId);
+                  if (device === undefined) return "bad" as const;
+                  if (verifyDeviceBinding(device.keyAlg ?? "ed25519", device.devicePub, caller.deviceId, body) === undefined) return "bad" as const;
+                  if ((yield* setDeviceNoisePub(caller.deviceId, body.pub as string)) === "taken") return "taken" as const;
+                  return id.noiseBinding;
+                }),
+              ),
+            // A Mac never sends app traffic in plaintext; a phone may until it registers a static (iPhone follow-up).
+            plaintextAllowed: (deviceId) =>
+              withSql(deviceTransportOf(deviceId)).pipe(Effect.map((t) => t !== undefined && t.kind === "phone" && t.noisePub === null)),
           }).pipe(Scope.provide(scope));
           control = lan;
           // `tailscale-only` is not advertised: Bonjour does not cross a tailnet, and the LAN must not hear of it.

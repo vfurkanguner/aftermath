@@ -4,6 +4,7 @@ import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { HELLO_CHALLENGE_PARAM, HELLO_PATH, REMOTE_DIAL_TIMEOUT_MS, REMOTE_TS_SKEW_MS } from "@aftermath/contracts";
 import { DialError, dialDetached, type RemoteRoute, type RemoteDialerShape } from "./dialer.js";
+import { type EncryptedDuplex, NoiseRefused } from "./noise-duplex.js";
 import { hostProofPayload } from "./signing.js";
 
 /*
@@ -29,6 +30,15 @@ import { hostProofPayload } from "./signing.js";
  * and drains the real host's `/hello` (its rate limit) can delay the link, never end it.
  */
 
+/*
+ * Noise spec, "Client": with `secure`, every connection here (the proof's and the signed one) is
+ * wrapped in Noise IK right after the dial, before a byte of HTTP. A host that drops the handshake
+ * is `noise-refused`: when no route worked and one refused, `provenConnection` throws `NoiseRefused`
+ * (the link then registers its static again, in plaintext, whose own proof classifies a reset host).
+ */
+/** Wraps a freshly dialed socket in Noise; rejects `NoiseRefused` when the host drops the handshake. */
+export type Secure = (socket: Duplex) => Promise<EncryptedDuplex>;
+
 const B64URL = "base64url";
 const CHALLENGE_BYTES = 32;
 const HTTP_OK = 200;
@@ -41,7 +51,9 @@ export type ProofResult =
   | { readonly kind: "unreachable" }
   /** Another host id answered: this address now belongs to another Mac (no longer trusted, Task 8 fix round 1 M3). */
   | { readonly kind: "foreign" }
-  | { readonly kind: "clock-skew"; readonly address: string };
+  | { readonly kind: "clock-skew"; readonly address: string }
+  /** Reached, but the host dropped the Noise handshake (it does not hold this static, or it is another key). */
+  | { readonly kind: "noise-refused" };
 
 export const pinKeyOf = (hostPub: string): KeyObject => createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: hostPub }, format: "jwk" });
 
@@ -79,6 +91,7 @@ export const proveHost = async (o: {
   readonly hostId: string;
   readonly pin: KeyObject;
   readonly now: () => number;
+  readonly secure?: Secure | undefined;
 }): Promise<ProofResult> => {
   let socket: Duplex;
   try {
@@ -87,6 +100,13 @@ export const proveHost = async (o: {
     return { kind: "unreachable" };
   }
   const address = (socket as Socket).remoteAddress ?? o.route.address;
+  if (o.secure !== undefined) {
+    try {
+      socket = await o.secure(socket);
+    } catch (e) {
+      return e instanceof NoiseRefused ? { kind: "noise-refused" } : { kind: "unreachable" };
+    }
+  }
   const c = randomBytes(CHALLENGE_BYTES).toString(B64URL);
   try {
     const answer = await getOver(socket, o.route, `${HELLO_PATH}?${HELLO_CHALLENGE_PARAM}=${c}`);
@@ -124,9 +144,11 @@ export const provenConnection = async (o: {
   readonly trusted: (route: RemoteRoute) => boolean;
   /** An address that answered with another host id (it was reassigned): the caller stops trusting it. */
   readonly onForeign?: (route: RemoteRoute) => void;
+  readonly secure?: Secure | undefined;
 }): Promise<{ readonly socket: Duplex; readonly route: RemoteRoute; readonly proven: RemoteRoute }> => {
   let mismatched = false;
   let skewed = false;
+  let refused = false;
   for (const route of o.routes) {
     const proof = await proveHost({ ...o, route });
     if (proof.kind === "mismatch") {
@@ -141,17 +163,24 @@ export const provenConnection = async (o: {
       o.onForeign?.(route);
       continue;
     }
+    if (proof.kind === "noise-refused") {
+      refused = true;
+      continue;
+    }
     if (proof.kind === "unreachable") continue;
     // The literal the proof reached keeps the route's kind (a MagicDNS name proves at a tailnet literal).
     const proven: RemoteRoute = { kind: route.kind, address: proof.address, port: route.port };
     try {
-      const socket = await dialDetached(o.dialer, proven);
+      const dialed = await dialDetached(o.dialer, proven);
+      const socket = o.secure === undefined ? dialed : await o.secure(dialed);
       return { socket, route, proven };
-    } catch {
+    } catch (e) {
       // The proven address went away between the proof and the dial: the next route.
+      if (e instanceof NoiseRefused) refused = true;
     }
   }
   if (mismatched) throw new IdentityChanged();
   if (skewed) throw new ClockSkew();
+  if (refused) throw new NoiseRefused("the host refused the handshake");
   throw new DialError({ reason: "unresolved" });
 };

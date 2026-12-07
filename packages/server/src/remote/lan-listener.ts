@@ -12,6 +12,8 @@ import {
   LAN_SOCKETS_PER_DEVICE,
   LAN_UNAUTH_IN_FLIGHT_MAX,
   HEADER_REFUSAL,
+  NOISE_KEY_BODY_MAX,
+  NOISE_KEY_PATH,
   PAIR_PATH,
   REFUSAL_UNPAIRED,
   RPC_PATH,
@@ -25,6 +27,8 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RemoteAcceptor } from "./acceptor.js";
 import { Caller, remoteCallerOf } from "./caller.js";
 import type { HostIdentity } from "./identity.js";
+import { noiseDeviceOf } from "./noise-duplex.js";
+import type { NoiseBinding } from "./noise-keys.js";
 import { recordSignatureCheck } from "./remote-stats.js";
 import { hostProofPayload, type RemoteCaller, type Verifier } from "./signing.js";
 
@@ -383,7 +387,25 @@ const helloRoute = (identity: HostIdentity, now: () => number) =>
     ),
   );
 
-const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: () => boolean, helloAllowed: () => boolean) =>
+/**
+ * Noise spec, "Transport policy": over Noise the signer must be the session's device; over plaintext a
+ * signed request passes only for `/noise-key`, or when `plaintextAllowed` says so (a phone with no
+ * registered static). Absent `plaintextAllowed`: no policy (tests of the layers below).
+ */
+const transportAllows = (incoming: IncomingMessage, path: string, deviceId: string, plaintextAllowed: ((deviceId: string) => Effect.Effect<boolean>) | undefined) => {
+  const session = noiseDeviceOf(incoming.socket);
+  if (session !== undefined) return Effect.succeed(session === deviceId);
+  if (path === NOISE_KEY_PATH || plaintextAllowed === undefined) return Effect.succeed(true);
+  return plaintextAllowed(deviceId).pipe(Effect.catchDefect(() => Effect.succeed(false)));
+};
+
+const lanGuard = (
+  verifier: Verifier,
+  tracker: ConnectionTracker,
+  pairingOpen: () => boolean,
+  helloAllowed: () => boolean,
+  plaintextAllowed: ((deviceId: string) => Effect.Effect<boolean>) | undefined,
+) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
@@ -405,6 +427,7 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
         // An ended device that signed with its own key is told it is unpaired; every other refusal is bare.
         if (caller === "unpaired") return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED, headers: { ...CLOSE, [HEADER_REFUSAL.toLowerCase()]: REFUSAL_UNPAIRED } });
         if (caller === null) return unauthorized();
+        if (!(yield* transportAllows(incoming, path, caller.deviceId, plaintextAllowed))) return unauthorized();
         if (!tracker.authenticate(incoming, caller.deviceId)) return unauthorized();
         tracker.callerOf.set(incoming, caller);
         // The capability routes (`/files`, `/device`, `/test-report`) check each cap against this
@@ -438,6 +461,13 @@ export interface LanListenerConfig {
    * `204`, then closes the device's other sockets with `REMOTE_CLOSE.unpaired`.
    */
   readonly unpair?: ((caller: RemoteCaller) => Effect.Effect<void>) | undefined;
+  /**
+   * Noise spec: a signed `POST /noise-key` registers the caller's static (its body, `{ pub, sig }`);
+   * answers the host's binding, `"bad"` (400: a malformed or unverified binding) or `"taken"` (409).
+   */
+  readonly noiseKey?: ((caller: RemoteCaller, body: { pub?: unknown; sig?: unknown }) => Effect.Effect<NoiseBinding | "bad" | "taken">) | undefined;
+  /** Noise spec: whether this device may send signed requests in plaintext (see `transportAllows`). */
+  readonly plaintextAllowed?: ((deviceId: string) => Effect.Effect<boolean>) | undefined;
 }
 
 /** The RPC server's WebSocket upgrade, as `RpcServer.makeProtocolWithHttpEffectWebsocket` makes it. */
@@ -447,6 +477,52 @@ export type LanCapRoutes = Layer.Layer<never, never, HttpRouter.HttpRouter>;
 export type LanRpcRoute = Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
 
 const HTTP_NO_CONTENT = 204;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_CONFLICT = 409;
+
+/** Reads a bounded body; undefined when it is larger than `max` or ends early. */
+const boundedBody = (incoming: IncomingMessage, max: number): Promise<Buffer | undefined> =>
+  new Promise((resolve) => {
+    const parts: Buffer[] = [];
+    let size = 0;
+    incoming.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > max) {
+        resolve(undefined);
+        incoming.destroy();
+      } else parts.push(c);
+    });
+    incoming.once("end", () => resolve(Buffer.concat(parts)));
+    incoming.once("error", () => resolve(undefined));
+    incoming.once("aborted", () => resolve(undefined));
+  });
+
+/** `POST /noise-key` (Noise spec, "Keys"): the caller's static registered, the host's binding answered. */
+const noiseKeyRoute = (noiseKey: NonNullable<LanListenerConfig["noiseKey"]>, tracker: ConnectionTracker) =>
+  HttpRouter.use((router) =>
+    router.add(
+      "POST",
+      NOISE_KEY_PATH,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+        const caller = tracker.callerOf.get(incoming);
+        if (caller === undefined) return unauthorized();
+        const raw = yield* Effect.promise(() => boundedBody(incoming, NOISE_KEY_BODY_MAX));
+        let body: { pub?: unknown; sig?: unknown } = {};
+        try {
+          const parsed: unknown = raw === undefined ? undefined : JSON.parse(raw.toString("utf8"));
+          if (typeof parsed === "object" && parsed !== null) body = parsed as typeof body;
+        } catch {
+          // a malformed body is a bad binding
+        }
+        const answer = yield* noiseKey(caller, body);
+        if (answer === "bad") return HttpServerResponse.empty({ status: HTTP_BAD_REQUEST, headers: CLOSE });
+        if (answer === "taken") return HttpServerResponse.empty({ status: HTTP_CONFLICT, headers: CLOSE });
+        return HttpServerResponse.jsonUnsafe(answer, { status: HTTP_OK, headers: { "cache-control": "no-store" } });
+      }),
+    ),
+  );
 
 /** `POST /unpair`: the device ends (`config.unpair`), its other sockets close after the answer. */
 const unpairRoute = (unpair: (caller: RemoteCaller) => Effect.Effect<void>, tracker: ConnectionTracker, code: number) =>
@@ -489,8 +565,10 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<LanControl, n
     const withPair = pair === undefined ? withRpc : Layer.merge(withRpc, HttpRouter.use((router) => router.add("GET", PAIR_PATH, pair)));
     const withCaps = config.capRoutes === undefined ? withPair : Layer.merge(withPair, config.capRoutes);
     const unpair = config.unpair;
-    const routes = unpair === undefined ? withCaps : Layer.merge(withCaps, unpairRoute(unpair, tracker, REMOTE_CLOSE.unpaired));
-    const app = routes.pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed)));
+    const withUnpair = unpair === undefined ? withCaps : Layer.merge(withCaps, unpairRoute(unpair, tracker, REMOTE_CLOSE.unpaired));
+    const noiseKey = config.noiseKey;
+    const routes = noiseKey === undefined ? withUnpair : Layer.merge(withUnpair, noiseKeyRoute(noiseKey, tracker));
+    const app = routes.pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed, config.plaintextAllowed)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(
         NodeHttpServer.layer(() => server, {

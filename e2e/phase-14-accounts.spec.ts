@@ -369,7 +369,7 @@ test("revoke-account", async () => {
   const extra = makeDevice();
   const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
   try {
-    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at) VALUES (?, ?, ?, ?, ?)`).run(
+    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, device_kind) VALUES (?, ?, ?, ?, ?, 'phone')`).run(
       extra.deviceId,
       r.cDevice.accountId,
       "Ayşe's iMac",
@@ -621,7 +621,7 @@ test("audit-retention", async () => {
     }
   };
   write((db) => {
-    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at) VALUES (?, ?, 'Chatty', ?, ?)`).run(chatty.deviceId, accountId, chatty.devicePub, old);
+    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, device_kind) VALUES (?, ?, 'Chatty', ?, ?, 'phone')`).run(chatty.deviceId, accountId, chatty.devicePub, old);
     // The oldest row of all: this account's pairing. Then a presence flood past its cap, and activity past its cap.
     db.prepare(`INSERT INTO remote_audit (at, event, account_id, device_id, detail) VALUES (?, 'pair', ?, ?, '{}')`).run(old, accountId, seeded.deviceId);
     const presence = db.prepare(`INSERT INTO remote_audit (at, event, account_id, device_id, detail) VALUES (?, ?, ?, ?, '{}')`);

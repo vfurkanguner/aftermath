@@ -4,6 +4,8 @@ import { Data, Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { Sealer } from "../auth/sealed.js";
 import { endAllPairings, insertHost, readHost, replaceHostIdentity } from "../db/remote.js";
+import type { X25519KeyPair } from "./noise.js";
+import { type NoiseBinding, noiseStaticOf, signBinding } from "./noise-keys.js";
 
 /*
  * The host identity (remote-access spec, "Host identity and the LAN listener"), made on the first
@@ -20,6 +22,10 @@ export interface HostIdentity {
   readonly sign: (data: Buffer) => Buffer;
   /** The persisted LAN port; 0 until the first listen chose one. */
   readonly port: number;
+  /** Noise spec: the host's X25519 static, derived from the host key (never stored). */
+  readonly noise: X25519KeyPair;
+  /** That static, bound to `hostId` by the host key (the `/noise-key` answer). */
+  readonly noiseBinding: NoiseBinding;
 }
 
 const BITS_PER_BYTE = 8;
@@ -53,12 +59,15 @@ const rawPublicKey = (key: KeyObject): string => (key.export({ format: "jwk" }) 
 const identityOf = (row: { hostId: string; port: number }, privateKey: KeyObject): HostIdentity => {
   // A private KeyObject derives its public half without exporting the private bytes.
   const publicKey = createPublicKey(privateKey);
+  const noise = noiseStaticOf(privateKey);
   return {
     hostId: row.hostId,
     publicKey,
     publicKeyRaw: rawPublicKey(publicKey),
     sign: (data) => sign(null, data, privateKey),
     port: row.port,
+    noise,
+    noiseBinding: signBinding(privateKey, row.hostId, noise.publicKey),
   };
 };
 

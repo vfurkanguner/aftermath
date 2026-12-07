@@ -618,6 +618,14 @@ export const LINK_COPY = {
 
 /** A client's signed `POST /unpair` (its sign-out): the host ends that device (`signed-out`). */
 export const UNPAIR_PATH = "/unpair";
+/**
+ * Noise spec: a client's signed `POST /noise-key` (body `{ pub, sig }`, its X25519 static bound to its
+ * device key) answered `{ pub, sig }` (the host's, bound to the host key). The one signed request
+ * the host takes in plaintext from a Mac: it bootstraps the encrypted transport.
+ */
+export const NOISE_KEY_PATH = "/noise-key";
+/** A `/noise-key` body is two short base64url strings; anything bigger is refused. */
+export const NOISE_KEY_BODY_MAX = 1024;
 /** A signing-out client waits at most this long for each host's `/unpair` answer, then deletes its pins anyway. */
 export const UNPAIR_TIMEOUT_MS = 2 * 1000;
 /**
