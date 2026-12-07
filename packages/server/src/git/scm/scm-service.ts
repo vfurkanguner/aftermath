@@ -410,6 +410,12 @@ export const undoDiscard = (repo: ScmRepo, files: ReadonlyArray<DiscardedFile>) 
         return yield* Effect.fail(refused("bad-path", "The undo record is not valid"));
       }
     }
+    // Undoing a resolve reopens the conflict: only while its merge/rebase/cherry-pick/revert is
+    // still in progress. After an abort or a commit, unmerged stages would block every commit.
+    const reopens = files.some((f) => f.stages !== undefined && f.stages.length > 0);
+    if (reopens && (yield* operationInProgress(repo)) === null) {
+      return yield* Effect.fail(refused("changed", "The merge is no longer in progress; nothing was restored"));
+    }
     for (const f of files) {
       const full = join(repo.dir, f.path);
       if (f.before === null) {
@@ -932,18 +938,21 @@ const OPERATIONS = [
   ["revert", "REVERT_HEAD"],
 ] as const;
 
-export const conflictState = (repo: ScmRepo, entries: ReadonlyArray<ScmEntry>) =>
+/** The merge, rebase, cherry-pick or revert in progress (its other commit), or null. */
+const operationInProgress = (repo: ScmRepo) =>
   Effect.gen(function* () {
-    let operation: (typeof OPERATIONS)[number][0] | null = null;
-    let otherSha: string | null = null;
     for (const [op, ref] of OPERATIONS) {
       const sha = yield* readValue(repo, ["rev-parse", "--verify", "-q", ref]);
-      if (sha !== "") {
-        operation = op;
-        otherSha = sha;
-        break;
-      }
+      if (sha !== "") return { operation: op, otherSha: sha };
     }
+    return null;
+  });
+
+export const conflictState = (repo: ScmRepo, entries: ReadonlyArray<ScmEntry>) =>
+  Effect.gen(function* () {
+    const inProgress = yield* operationInProgress(repo);
+    const operation: (typeof OPERATIONS)[number][0] | null = inProgress?.operation ?? null;
+    const otherSha: string | null = inProgress?.otherSha ?? null;
     let otherLabel: string | null = otherSha === null ? null : otherSha.slice(0, 7);
     if (operation === "merge") {
       const msgPath = yield* readValue(repo, ["rev-parse", "--git-path", "MERGE_MSG"]);

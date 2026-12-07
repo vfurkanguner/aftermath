@@ -242,6 +242,21 @@ export const openDevice = (tabId: string, chatKey: string, device: DeviceRef, bo
     });
 };
 
+/**
+ * Card 2026-12-08: Claude opened `device` for the chat (`device_open` / `device_boot`): the tab
+ * (never one live on another device) asks for it like the owner's pick, and the server hands the
+ * chat's own session back. A tab already showing or opening it is left alone.
+ */
+export const showDevice = (tabId: string, chatKey: string, device: DeviceRef): void => {
+  const current = deviceOf(tabId);
+  const showing =
+    (current.phase === "live" || current.phase === "opening") &&
+    current.device.platform === device.platform &&
+    current.device.id === device.id;
+  if (showing || current.phase === "live") return;
+  openDevice(tabId, chatKey, device, false);
+};
+
 /** Stops the tab's boot: the picker shows at once; a session that lands anyway is closed. */
 export const cancelOpen = (tabId: string): void => {
   const current = deviceOf(tabId);

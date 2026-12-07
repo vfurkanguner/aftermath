@@ -2272,9 +2272,12 @@ test("owner-chat-cancel-parks-card", async () => {
   const results = await askOwnerChat(e, "cancel chat", `ownercancel ${c.id}`);
   expect(results.map((r) => r.body.isError === true)).toEqual([false]);
   await waitRuns(e, c.id, ["first:stopped"], UI_MS);
-  const cardLoc = card(e.page, title);
-  await expect(cardLoc).toHaveAttribute("data-column", "backlog", { timeout: UI_MS });
-  await expect(cardLoc).toHaveAttribute("data-badge", "cancelled", { timeout: UI_MS });
+  // Cancelled = archived (2026-12-07): out of the Backlog list, in its closed "Archived" group.
+  await expect(e.page.getByTestId("board-archived-title")).toHaveText("Archived (1)", { timeout: UI_MS });
+  await expect(card(e.page, title)).toHaveCount(0);
+  const parked = await pipelineDetail(e, c.id);
+  expect(parked.card.column).toBe("backlog");
+  expect(parked.card.badge).toBe("cancelled");
   const lines = await activityOf(e, c.id);
   expect(lines).toContain(`Stopped ${forOwner("cancel chat")}`);
   expect(lines.some((l) => l.startsWith(`Cancelled ${forOwner("cancel chat")}`))).toBe(true);
@@ -2287,7 +2290,11 @@ test("owner-chat-cancel-parks-card", async () => {
   expect(d.card.column).toBe("backlog");
   expect(d.card.badge).toBe("cancelled");
   expect((d.card as { merge?: unknown }).merge ?? null).toBeNull();
-  // The owner's own move takes it on again: the mark goes.
+  // Follow-ups E: an archived card leaves Backlog only after Restore; a move alone is refused.
+  expect(await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "todo", toIndex: 0 })).toEqual({ ok: false, tag: "CardInvalid" });
+  expect((await pipelineDetail(e, c.id)).card.badge).toBe("cancelled");
+  // The owner restores it, then their move takes it on again: the mark goes.
+  expect((await rawRpc(e.page, "SetCardArchived", { cardId: c.id, archived: false })).ok).toBe(true);
   await rpcMove(e.page, c.id, "todo", 0);
   await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "cancelled", { timeout: UI_MS });
   evidence("owner-chat-cancel-parks-card", { cardId: c.id, runs: await runsOf(e, c.id), column: "todo" });

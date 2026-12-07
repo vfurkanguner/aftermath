@@ -193,6 +193,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetServerStats: HOST_ONLY,
   // chat
   GetAgents: OPEN,
+  // The handler shows accounts to the owner only; a grantee's chat runs on the host's default.
+  GetNewChatOptions: OPEN,
   WatchWorkspace: filtered("workspace"),
   AddProject: OWNER_REMOTE,
   CreateThread: project("project"),

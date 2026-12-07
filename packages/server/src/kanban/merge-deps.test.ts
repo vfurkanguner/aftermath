@@ -7,6 +7,7 @@ import { SANDBOX_DEFAULTS } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { harnessCheckPolicy } from "../sandbox/harness-policy.js";
+import { requiredTools } from "../test-support/tools.js";
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import {
   INSTALL_COMMAND,
@@ -254,6 +255,24 @@ describe("the install step's pieces", () => {
       npm_config_logs_dir: "/m/node_modules/.cache/aftermath-merge-check/npm-logs",
       npm_config_update_notifier: "false",
     });
+  });
+
+  test("a check's tests must be able to run git: AFTERMATH_REQUIRE_TOOLS=git in its env (follow-ups E)", async () => {
+    // A check where git cannot run then fails, instead of skipping the real-git tests quietly.
+    const out = await Effect.runPromise(
+      runCheck({
+        cwd: tmpdir(),
+        sandbox: null,
+        command: `node -e "process.exit(process.env.AFTERMATH_REQUIRE_TOOLS === 'git' ? 0 : 3)"`,
+      }),
+    );
+    expect(out).toEqual({ kind: "passed" });
+    expect(requiredTools("git")("git")).toBe(true);
+    expect(requiredTools("git")("ps")).toBe(false);
+    expect(requiredTools("1")("ps")).toBe(true);
+    expect(requiredTools(" git , ps ")("ps")).toBe(true);
+    expect(requiredTools(undefined)("git")).toBe(false);
+    expect(requiredTools("")("git")).toBe(false);
   });
 });
 

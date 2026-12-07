@@ -1,13 +1,22 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpathSync, rmSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, sep } from "node:path";
 import {
+  DEVICE_REF_PARAM,
+  DEVICE_SANDBOXED_BUILD_COPY,
   DEVICE_SERVER_NAME,
   DEVICE_TOOL_SCREEN_MAX,
   type DeviceButton,
+  DeviceInUse,
   type DeviceInputEvent,
+  type DeviceList,
+  DeviceUnavailable,
+  type ListedDevice,
+  listedDevices,
+  resolveListedDevice,
   type TurnTool,
   type TurnToolParam,
   type TurnToolResult,
@@ -21,6 +30,7 @@ import { run, simctlArgs, xcrun } from "./discovery.js";
 import type { TurnCaller } from "../chat/chat-service.js";
 import { TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 import { takeApprovedInstall } from "./install-approvals.js";
+import { deviceLaneHolder, type LaneHolder } from "./lane-lock.js";
 import { redactHostPaths } from "./redact.js";
 
 /*
@@ -76,9 +86,41 @@ const DERIVED_DATA = "Library/Developer/Xcode/DerivedData";
 /** Absolute paths in a tool's stderr, replaced before the agent sees it (`redact.ts`). */
 const redact = redactHostPaths;
 
+/** An Xcode build for the simulator: a cold build of a real app takes minutes. */
+const XCODE_BUILD_MS = 20 * 60_000;
+const XCODE_PROJECT = /\.(xcodeproj|xcworkspace)$/;
+const XCODE_SCHEME = /^[A-Za-z0-9 _.+-]{1,128}$/;
+const BUILD_CONFIGURATION = "Debug";
+const BUILD_DIR_HASH_CHARS = 16;
+const ERROR_LINE_MAX = 300;
+const BUILD_ERROR_LINES = 5;
+
+/** What the Device panel lists, said in every owner-chat tool's description (card 2026-12-08). */
+const PANEL_SCOPE =
+  "The Device panel lists Aftermath's own iOS simulators (its private simulator set: every installed iOS runtime, made with New simulator in the Device tab) and the Android emulators (AVDs) of the AVD home. Simulators of Xcode's default set (Simulator.app, plain xcrun simctl) are not listed and never used: do not boot, install or open apps with simctl or Simulator.app yourself.";
+
+/** Why `DeviceManager.open` failed, as the agent reads it. */
+const OPEN_COPY: Record<DeviceUnavailable["reason"], string> = {
+  "unsupported-xcode": "The Device panel does not support this Xcode version yet.",
+  "foreign-emulator": "An emulator Aftermath did not start runs this AVD. Ask the owner to quit it, then open it again.",
+  "not-found": "That device is gone. List again with device_list.",
+  "boot-failed": "The device did not start. Try again, or ask the owner to check it in the Device tab.",
+  "helper-missing": "This Aftermath build has no device helper: the Device panel cannot show simulators.",
+  "sdk-missing": "The Android SDK was not found.",
+  busy: "The device is starting or stopping. Try again in a moment.",
+  cancelled: "The owner cancelled the boot in the Device tab.",
+  "server-stopping": "Aftermath is quitting.",
+  "owner-only": "Only the owner can start this device.",
+};
+
 /** Tool copy (fixed text; the E2E checks it). */
 export const DEVICE_TOOL_COPY = {
-  none: "This chat has no device open. The owner opens one in this chat's Device tab (side panel).",
+  none: "This chat has no device open. Open one with device_list and device_open, or the owner opens one in this chat's Device tab (side panel).",
+  notListed: (ref: string, list: string) => `"${ref.slice(0, 200)}" is not a device the Device panel lists, so Aftermath does not use it. ${list}`,
+  inUse: (title: string) =>
+    `That device is open in another chat ("${title}"). Aftermath never takes it from there; the owner can Take over in this chat's Device tab.`,
+  lane: (h: LaneHolder) =>
+    `An e2e test run (pid ${h.pid}${h.since === null ? "" : `, since ${h.since}`}) is using the simulators now (its device lane). Aftermath does not boot, open, build, install or launch while it runs, so it never disturbs the test; try again once it has ended.`,
   taken: (title: string) =>
     `This chat's device is now in use by "${title}". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.`,
   ended: "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.",
@@ -209,6 +251,10 @@ export interface DeviceToolsOptions {
    * was checked. Under the data dir, which a sandboxed turn cannot write (R9-1).
    */
   readonly stagingDir: string;
+  /** Where `device_install_app` builds an Xcode project (one DerivedData per project). Default: under the temp dir. */
+  readonly buildsDir?: string;
+  /** The e2e device lane's live holder, or null (a test seam; default `deviceLaneHolder`). */
+  readonly laneHolder?: () => LaneHolder | null;
 }
 
 /** The turn the tools are made for (`TurnToolsProvider`'s input). */
@@ -219,6 +265,10 @@ export interface DeviceToolsTurn {
   /** The turn runs sandboxed: its installs were asked, and must match what the owner approved. */
   readonly sandboxed: boolean;
   readonly caller: TurnCaller;
+  /** A card's thread (implement, review or test run). */
+  readonly cardTurn: boolean;
+  /** An unattended scheduled chat. */
+  readonly unattended: boolean;
 }
 
 /**
@@ -229,16 +279,31 @@ export interface DeviceToolsTurn {
 export const deviceToolsAllowedFor = (caller: TurnCaller): boolean => caller !== "remote-non-owner";
 
 /**
- * The provider the chat service asks at each turn start: `aftermath-device` only while the setting
- * is on AND the chat owns an open device (plan Task 4; fix round 3: a chat without one, every
- * kanban turn included, gets no device server at all). A device closed, shut down or taken over
- * during the turn is refused per call with copy saying so; never another device.
+ * The owner's own chat (card 2026-12-08), with the browser tools' caller rules: from this Mac or
+ * the owner's remote Mac, never a card turn, an unattended scheduled run or a remote grantee.
+ * Only these get the panel tools (`device_list`, `device_boot`, `device_open`), and get
+ * `aftermath-device` whether or not a device is open yet.
+ */
+export const ownerChatDeviceTools = (turn: Pick<DeviceToolsTurn, "caller" | "cardTurn" | "unattended">): boolean =>
+  deviceToolsAllowedFor(turn.caller) && !turn.cardTurn && !turn.unattended;
+
+/**
+ * The provider the chat service asks at each turn start, while the setting is on:
+ * - an owner chat: always `aftermath-device`, with the panel tools (card 2026-12-08);
+ * - any other turn the caller rule allows (a card turn): only while the chat owns an open device
+ *   (plan Task 4; fix round 3: a card turn without one gets no device server at all), without the
+ *   panel tools.
+ * A device closed, shut down or taken over during the turn is refused per call with copy saying so;
+ * never another device.
  */
 export const deviceToolsProvider = (opts: DeviceToolsOptions) => {
   // Fix round 3: copies a crash left mid-install are swept once, at the server's start.
   rmSync(opts.stagingDir, { recursive: true, force: true });
-  return (turn: DeviceToolsTurn): ReadonlyArray<TurnToolServer> =>
-    opts.enabled() && deviceToolsAllowedFor(turn.caller) && opts.devices.hasDevice(turn.threadId) ? [deviceToolServer(opts, turn)] : [];
+  return (turn: DeviceToolsTurn): ReadonlyArray<TurnToolServer> => {
+    if (!opts.enabled() || !deviceToolsAllowedFor(turn.caller)) return [];
+    const owner = ownerChatDeviceTools(turn);
+    return owner || opts.devices.hasDevice(turn.threadId) ? [deviceToolServer(opts, turn, owner)] : [];
+  };
 };
 
 /** Fix round 3: any symlink inside a copied build (a leaf swapped in, or a link out of the bundle) refuses it. */
@@ -263,9 +328,76 @@ const realRoots = (roots: ReadonlyArray<string>): string[] =>
     }
   });
 
-const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): TurnToolServer => {
+/** One listed device, as `device_list` and the refusals name it. */
+const deviceLine = (d: ListedDevice, holder: string | undefined, chatKey: string): string => {
+  const detail = d.platform === "ios" ? d.device.runtime : d.device.api > 0 ? `API ${d.device.api}` : "Android";
+  const state = d.platform === "ios" ? d.device.state.replace("-", " ") : d.device.state;
+  const where = holder === undefined ? "" : holder === chatKey ? " · open in this chat" : " · open in another chat";
+  return `- ${d.name} · ${detail} · ${state}${where} · id ${d.id}`;
+};
+
+/** The Device panel's list as text: the only devices the tools use (card 2026-12-08). */
+export const deviceListText = (list: DeviceList, holderOf: (d: ListedDevice) => string | undefined, chatKey: string): string => {
+  const all = listedDevices(list);
+  const ios = all.filter((d) => d.platform === "ios");
+  const android = all.filter((d) => d.platform === "android");
+  return [
+    "Devices in Aftermath's Device panel (the only ones the device tools use; pass an id to device_open):",
+    "iOS simulators (Aftermath's own simulator set, every installed iOS runtime):",
+    ...(ios.length === 0 ? ["- none: ask the owner to add one with New simulator in the Device tab."] : ios.map((d) => deviceLine(d, holderOf(d), chatKey))),
+    "Android emulators (AVDs):",
+    ...(android.length === 0 ? ["- none"] : android.map((d) => deviceLine(d, holderOf(d), chatKey))),
+    "Simulators of Xcode's default set (Simulator.app, plain xcrun simctl) are not listed and are never used.",
+  ].join("\n");
+};
+
+const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, ownerChat: boolean): TurnToolServer => {
   const chatKey = turn.threadId;
   const { devices } = opts;
+  const laneHolder = opts.laneHolder ?? (() => deviceLaneHolder());
+
+  /** Card 2026-12-08: nothing that boots, builds, installs or launches while the e2e device lane runs. */
+  const laneFree = (): void => {
+    const holder = laneHolder();
+    if (holder !== null) throw new Refused(DEVICE_TOOL_COPY.lane(holder));
+  };
+  const holderOf = (d: ListedDevice): string | undefined => devices.holderOf(d.platform, d.id);
+
+  const list = async (): Promise<TurnToolResult> => {
+    const listed = await devices.list();
+    const holder = laneHolder();
+    const text = deviceListText(listed, holderOf, chatKey);
+    return ok(holder === null ? text : `${text}\n${DEVICE_TOOL_COPY.lane(holder)}`);
+  };
+
+  /**
+   * `device_open` / `device_boot`: the listed device `device` names, opened (booted when needed) as
+   * this chat's device, exactly as the owner's pick in the Device tab would. Never one the panel
+   * does not list, never one another chat holds. The web gives the chat's Device tab the session
+   * once the result is in (`device-auto-open.ts`): `device_open` brings it to the front.
+   */
+  const openListed = async (input: Readonly<Record<string, unknown>>, front: boolean): Promise<TurnToolResult> => {
+    const ref = str(input, DEVICE_REF_PARAM);
+    const listed = await devices.list();
+    const d = resolveListedDevice(listed, ref);
+    if (d === null) throw new Refused(DEVICE_TOOL_COPY.notListed(ref, deviceListText(listed, holderOf, chatKey)));
+    const label = `${d.name} (${d.platform === "ios" ? d.device.runtime : `Android ${d.device.avd}`})`;
+    const current = await devices.toolTarget(chatKey);
+    const already = !("kind" in current) && current.platform === d.platform && current.deviceId === d.id;
+    const shown = front ? "in this chat's Device tab, in front" : "in this chat's Device tab";
+    const next = "device_install_app, device_launch_app, device_open_url, device_screenshot, device_tap and device_type act on it now.";
+    if (already) return ok(`${label} is already this chat's device; it shows ${shown}. ${next}`);
+    laneFree();
+    const running = d.platform === "ios" ? d.device.state === "booted" : d.device.state === "running";
+    try {
+      await devices.open(d.platform, d.id, chatKey);
+    } catch (error) {
+      if (error instanceof DeviceInUse) throw new Refused(DEVICE_TOOL_COPY.inUse(error.title));
+      if (error instanceof DeviceUnavailable) throw new Refused(OPEN_COPY[error.reason]);
+      throw error;
+    }
+    return ok(`${running ? "Opened" : "Booted and opened"} ${label} ${shown}: the owner sees it live. ${next}`);
+  };
 
   /** The chat's device now, or a refusal. */
   const target = async (): Promise<ToolTarget> => {
@@ -521,6 +653,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): Turn
   const launchApp = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
     const t = await actTarget();
     const app = str(input, "app").trim();
+    laneFree();
     if (t.android === null) {
       if (!IOS_BUNDLE.test(app)) throw new Refused(`"${app}" is not a bundle id (like com.example.App).`);
       stillOwned(t);
@@ -573,7 +706,58 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): Turn
    */
   const installApp = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
     const t = await actTarget();
+    const project = typeof input.project === "string" ? input.project.trim() : "";
+    const given = typeof input.path === "string" ? input.path.trim() : "";
+    if (project !== "" && given === "") {
+      laneFree();
+      return installFrom(t, await buildProject(t, project, typeof input.scheme === "string" ? input.scheme.trim() : ""), true);
+    }
     const raw = str(input, "path").trim();
+    laneFree();
+    return installFrom(t, raw, false);
+  };
+
+  /**
+   * Card 2026-12-08: builds an Xcode project (or workspace) of the chat's folders for the simulator
+   * with `xcodebuild`, Debug, into one DerivedData per project under Aftermath's builds dir (as the
+   * iPhone M6 lane does), and returns the built `.app`. Never for a sandboxed chat (the server
+   * would run the project's build scripts outside its sandbox), never for an Android device.
+   */
+  const buildProject = async (t: ToolTarget, raw: string, scheme: string): Promise<string> => {
+    if (turn.sandboxed) throw new Refused(DEVICE_SANDBOXED_BUILD_COPY);
+    if (t.android !== null) throw new Refused("This chat's device is an Android emulator: Xcode projects build for iOS simulators. Give the path of an .apk.");
+    if (raw.length > PATH_MAX_CHARS || !isAbsolute(raw) || !XCODE_PROJECT.test(raw)) {
+      throw new Refused(`"${raw.slice(0, 200)}" is not an absolute path to an .xcodeproj or .xcworkspace.`);
+    }
+    if (!XCODE_SCHEME.test(scheme)) throw new Refused("scheme is required with project: the Xcode scheme that builds the app.");
+    const path = await realpath(raw).catch(() => null);
+    if (path === null) throw new Refused(`There is no Xcode project at ${raw.slice(0, 200)}.`);
+    if (!realRoots(turn.roots).some((root) => under(root, path))) {
+      throw new Refused("That project is outside this chat's folders (its folder, its project and worktrees).");
+    }
+    const derived = join(opts.buildsDir ?? join(tmpdir(), "aftermath-device-builds"), createHash("sha256").update(path).digest("hex").slice(0, BUILD_DIR_HASH_CHARS));
+    const kind = path.endsWith(".xcworkspace") ? "-workspace" : "-project";
+    const built = await run(
+      xcrun(),
+      ["xcodebuild", "build", "-quiet", kind, path, "-scheme", scheme, "-configuration", BUILD_CONFIGURATION, "-sdk", "iphonesimulator", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", derived],
+      XCODE_BUILD_MS,
+    );
+    if (!built.ok) {
+      const errors = `${built.stdout}\n${built.stderr}`.split("\n").filter((l) => /error:/.test(l)).slice(0, BUILD_ERROR_LINES);
+      const why = errors.length > 0 ? errors : [built.stderr.trim().split("\n").pop() ?? ""];
+      throw new Refused(`xcodebuild did not build ${scheme}:\n${why.map((l) => redact(l.trim()).slice(0, ERROR_LINE_MAX)).join("\n")}`);
+    }
+    const products = join(derived, "Build", "Products", `${BUILD_CONFIGURATION}-iphonesimulator`);
+    const apps = (await readdir(products).catch(() => [] as string[])).filter((f) => f.endsWith(".app"));
+    const app = apps.includes(`${scheme}.app`) ? `${scheme}.app` : apps.length === 1 ? apps[0] : undefined;
+    if (app === undefined) {
+      throw new Refused(apps.length === 0 ? `xcodebuild built ${scheme} but made no .app.` : `xcodebuild made several apps (${apps.join(", ")}); pass the one to install as path.`);
+    }
+    return join(products, app);
+  };
+
+  /** Installs the build at `raw`; `built`: Aftermath's own build output (no roots or approval check). */
+  const installFrom = async (t: ToolTarget, raw: string, built: boolean): Promise<TurnToolResult> => {
     if (raw.length === 0 || raw.length > PATH_MAX_CHARS || !isAbsolute(raw)) throw new Refused(`"${raw.slice(0, 200)}" is not an absolute path to a build.`);
     const path = await realpath(raw).catch(() => null);
     const info = path === null ? null : await stat(path).catch(() => null);
@@ -582,9 +766,9 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): Turn
     // in the cwd that leads out is outside), never the shared DerivedData.
     const roots = realRoots([...turn.roots, ...TEMP_WRITE_DIRS]);
     const derived = realRoots([join(homedir(), DERIVED_DATA)]);
-    if (!roots.some((root) => under(root, path)) || derived.some((d) => under(d, path))) throw new Refused(OUTSIDE_ROOTS);
+    if (!built && (!roots.some((root) => under(root, path)) || derived.some((d) => under(d, path)))) throw new Refused(OUTSIDE_ROOTS);
     // Fix round 3: a sandboxed turn's install was approved for one resolved path; only that one installs.
-    if (turn.sandboxed && takeApprovedInstall(chatKey, raw) !== path) {
+    if (!built && turn.sandboxed && takeApprovedInstall(chatKey, raw) !== path) {
       throw new Refused("The build is not the one the owner approved (its path resolves elsewhere now). Ask again.");
     }
     // The install reads a private copy (under the data dir), so what was checked is what installs.
@@ -717,12 +901,42 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): Turn
     },
     {
       name: "device_install_app",
-      description:
-        "Installs a build on this chat's device (only this one): a simulator build's .app folder on iOS, an .apk on Android. Give its absolute path; it must be inside this chat's folder (or its project, a worktree, or a temp dir). For iOS, build into this folder with xcodebuild -derivedDataPath ./build, then pass the .app under build/Build/Products. This is the only way to reach this device: it is not in the default simulator list or adb's devices.",
-      params: [s("path", "the absolute path of the .app (iOS) or .apk (Android)")],
+      description: ownerChat
+        ? "Installs a build on this chat's device (only this one): a simulator build's .app folder on iOS, an .apk on Android. Give its absolute path (inside this chat's folder, its project, a worktree, or a temp dir), or, for iOS, an Xcode project or workspace with its scheme: Aftermath builds it for the simulator (Debug) and installs the app. This is the only way to reach this device: it is not in the default simulator list or adb's devices."
+        : "Installs a build on this chat's device (only this one): a simulator build's .app folder on iOS, an .apk on Android. Give its absolute path; it must be inside this chat's folder (or its project, a worktree, or a temp dir). For iOS, build into this folder with xcodebuild -derivedDataPath ./build, then pass the .app under build/Build/Products. This is the only way to reach this device: it is not in the default simulator list or adb's devices.",
+      params: ownerChat
+        ? [
+            { ...s("path", "the absolute path of the .app (iOS) or .apk (Android); or leave it out and give project and scheme"), required: false },
+            { ...s("project", "iOS: the absolute path of an .xcodeproj or .xcworkspace to build for the simulator"), required: false },
+            { ...s("scheme", "with project: the Xcode scheme that builds the app"), required: false },
+          ]
+        : [s("path", "the absolute path of the .app (iOS) or .apk (Android)")],
       call: guarded("device_install_app", installApp),
     },
   ];
+  if (ownerChat) {
+    const ref = s(DEVICE_REF_PARAM, "the device's id from device_list (a simulator's UDID or an AVD's name)");
+    tools.push(
+      {
+        name: "device_list",
+        description: `The devices of Aftermath's Device panel, with their state, and which is open in this chat. ${PANEL_SCOPE}`,
+        params: [],
+        call: guarded("device_list", () => list()),
+      },
+      {
+        name: "device_boot",
+        description: `Starts a device the Device panel lists (booting it when it is not running) as this chat's device, and puts it in this chat's Device tab without bringing the tab to the front. Use device_open to show it to the owner. ${PANEL_SCOPE}`,
+        params: [ref],
+        call: guarded("device_boot", (input) => openListed(input, false)),
+      },
+      {
+        name: "device_open",
+        description: `Opens a device the Device panel lists (booting it when needed) as this chat's device and shows it live in this chat's Device tab (side panel), which the owner sees. The other device tools then act on it. To show the owner an app: device_open, device_install_app, device_launch_app. A simulator cannot scan a QR code: open such a link with device_open_url. ${PANEL_SCOPE}`,
+        params: [ref],
+        call: guarded("device_open", (input) => openListed(input, true)),
+      },
+    );
+  }
   return { name: DEVICE_SERVER_NAME, tools };
 };
 

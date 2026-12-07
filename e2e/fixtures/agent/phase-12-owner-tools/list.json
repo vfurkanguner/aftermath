@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-device",
+      "tool": "device_list",
+      "input": {}
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

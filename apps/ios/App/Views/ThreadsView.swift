@@ -5,6 +5,9 @@ import SwiftUI
 /// thread waiting for approval has an orange dot.
 struct ThreadsView: View {
     let host: HostModel
+    /// The new-chat sheet, open for a project (nil: it asks for one).
+    @State private var newChat: NewChatTarget?
+    @State private var opened: OpenedThread?
 
     var body: some View {
         Group {
@@ -15,7 +18,7 @@ struct ThreadsView: View {
                 } else {
                     List {
                         ForEach(sections) { section in
-                            Section(section.project.name) {
+                            Section {
                                 ForEach(section.threads) { thread in
                                     NavigationLink {
                                         ThreadScreen(host: host, threadId: thread.id)
@@ -23,6 +26,18 @@ struct ThreadsView: View {
                                         ThreadRow(thread: thread)
                                     }
                                     .accessibilityIdentifier("thread-\(thread.id)")
+                                }
+                            } header: {
+                                HStack {
+                                    Text(section.project.name)
+                                    Spacer()
+                                    if host.offersNewChat {
+                                        Button { newChat = NewChatTarget(projectId: section.project.id) } label: {
+                                            Image(systemName: "square.and.pencil")
+                                        }
+                                        .accessibilityLabel("New chat in \(section.project.name)")
+                                        .accessibilityIdentifier("new-chat-in-\(section.project.id)")
+                                    }
                                 }
                             }
                         }
@@ -60,6 +75,18 @@ struct ThreadsView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 SettingsButton()
             }
+            if host.offersNewChat {
+                ToolbarItem(placement: .topBarTrailing) {
+                    // One project: that one; several: the sheet asks first.
+                    NewChatButton { newChat = NewChatTarget(projectId: host.projects.count == 1 ? host.projects.first?.id : nil) }
+                }
+            }
+        }
+        .sheet(item: $newChat) { target in
+            NewChatSheet(hosts: [host], host: host, projectId: target.projectId) { opened = $0 }
+        }
+        .navigationDestination(item: $opened) { o in
+            ThreadScreen(host: host, threadId: o.threadId, unsent: o.unsent, unsentError: o.unsentError)
         }
         .safeAreaInset(edge: .bottom) {
             if host.workspace != nil, !host.isConnected {
@@ -72,6 +99,12 @@ struct ThreadsView: View {
         }
         .refreshable { host.reconnect() }
     }
+}
+
+/// Where a new-chat sheet opens: a project, or none (it asks).
+struct NewChatTarget: Identifiable {
+    let id = UUID()
+    let projectId: String?
 }
 
 struct ThreadRow: View {

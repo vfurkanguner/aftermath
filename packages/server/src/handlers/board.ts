@@ -20,6 +20,7 @@ import {
   DEFAULT_MERGE_CHECKS,
   parseMergeAuto,
   parseMergeChecks,
+  serializeMergeChecks,
   parseMergePaused,
 } from "../kanban/merge-queue.js";
 import { Effect, Option } from "effect";
@@ -323,7 +324,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             yield* Settings.set(projectKey(MERGE_AUTO_KEY_PREFIX, projectId), auto ? "true" : "false").pipe(Effect.provideContext(db));
           }
           if (cleaned !== undefined) {
-            yield* Settings.set(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId), JSON.stringify(cleaned)).pipe(Effect.provideContext(db));
+            yield* Settings.set(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId), serializeMergeChecks(cleaned)).pipe(Effect.provideContext(db));
           }
           return yield* mergeSettingsOf(projectId);
         }).pipe(dbBoundary("SetMergeSettings")),

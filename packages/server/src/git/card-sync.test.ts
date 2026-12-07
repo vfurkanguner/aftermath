@@ -305,4 +305,18 @@ describe("updateCardFromMain", () => {
     rows.push({ id: rows.length + 1, at: 0, projectId: "p", ref: "refs/heads/aftermath/other", oldSha: "a".repeat(40), newSha: "b".repeat(40), reason: "card-sync:c2" });
     expect(await run(p, log)).toEqual({ kind: "skipped", reason: "its last update from main was undone" });
   });
+
+  test("the hold after an undo ends once main moves on: the next start merges the new main", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "card.txt");
+    commit(p.root, "hotfix.txt");
+    const { rows, log } = memoryLog();
+    expect((await run(p, log)).kind).toBe("merged");
+    const last = rows.at(-1);
+    if (last === undefined) throw new Error("no move");
+    expect((await Effect.runPromise(undoCardSync("p", p.root, last, p.path, log))).outcome.kind).toBe("undone");
+    expect(await run(p, log)).toEqual({ kind: "skipped", reason: "its last update from main was undone" });
+    const newMain = commit(p.root, "hotfix2.txt");
+    expect(await run(p, log)).toMatchObject({ kind: "merged", oldSha: cardHead, baseSha: newMain });
+  });
 });
