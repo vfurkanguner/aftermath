@@ -225,7 +225,9 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
       // Git: the worktree's branch and uncommitted work.
       const worktree = Option.getOrUndefined(yield* Worktrees.byThread(root.id)) ?? (cardId === null ? undefined : Option.getOrUndefined(yield* Worktrees.byCard(cardId)));
       let git: ThreadBundleV1["git"] = null;
+      let worktreeId: string | null = null;
       if (worktree !== undefined && worktree.state === "active") {
+        worktreeId = worktree.id;
         const slug = worktree.branch.replace(/^aftermath\//, "");
         const captured = yield* captureWorktree({ root: project.value.path, worktreePath: worktree.path, slug, storedBaseSha: worktree.baseSha, staging, moveId: p.moveId }).pipe(
           Effect.mapError((e: MoveGitRefused) => refused(e.reason)),
@@ -297,7 +299,9 @@ export const buildOut = (deps: SourceDeps, moveId: string) =>
         yield* Effect.promise(() => removeStaging(staging));
         return yield* Effect.fail(refused("refused"));
       }
-      yield* Moves.update(moveId, "out", { manifest: JSON.stringify(manifest), bytesTotal: total }, Date.now());
+      // The worktree by id: "resumed" removes it even after the stub thread was deleted (which
+      // clears `worktrees.thread_id`) or the card went with the commit (`worktrees.card_id`).
+      yield* Moves.update(moveId, "out", { manifest: JSON.stringify(manifest), bytesTotal: total, worktreeId }, Date.now());
       return manifest;
     }).pipe(
       Effect.onError((cause) =>
@@ -384,11 +388,13 @@ export const resumedOut = (deps: SourceDeps, moveId: string) =>
   Effect.gen(function* () {
     const row = yield* Moves.get(moveId, "out");
     if (row === null || (row.state !== "committed" && row.state !== "done")) return false;
-    if (row.worktreeRemoved || row.threadId === null) return true;
-    const worktree = yield* Worktrees.byThread(row.threadId);
-    const thread = yield* Threads.get(row.threadId);
-    if (Option.isSome(worktree) && Option.isSome(thread) && worktree.value.state === "active") {
-      const project = yield* Projects.get(thread.value.projectId);
+    if (row.worktreeRemoved) return true;
+    // By the id the bundle recorded: the `moved` stub may have been deleted since (which clears
+    // `worktrees.thread_id`). Moves recorded before that column look it up by thread.
+    const worktree =
+      row.worktreeId !== null ? yield* Worktrees.get(row.worktreeId) : row.threadId !== null ? yield* Worktrees.byThread(row.threadId) : Option.none();
+    if (Option.isSome(worktree) && worktree.value.state === "active") {
+      const project = yield* Projects.get(worktree.value.projectId);
       if (Option.isSome(project)) {
         const removed = yield* removeWorktree(project.value.path, worktree.value.path, worktree.value.branch, { force: true, deleteBranch: false }).pipe(Effect.exit);
         if (removed._tag === "Failure") return false;

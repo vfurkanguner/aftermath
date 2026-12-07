@@ -1128,6 +1128,20 @@ const threadMoveMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS thread_moves_thread ON thread_moves(thread_id)`;
 });
 
+/**
+ * 0050 thread move follow-ups (2026-12-07): `worktree_id`, the source's worktree as the bundle took
+ * it (its removal after "resumed" no longer depends on the thread still existing: a deleted `moved`
+ * stub sets `worktrees.thread_id` to NULL); `peer_abort`, a push the source aborted whose target has
+ * not yet confirmed the abort (retried until it answers).
+ */
+const threadMoveFollowUpsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('thread_moves')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("worktree_id")) yield* sql`ALTER TABLE thread_moves ADD COLUMN worktree_id TEXT`;
+  if (!has("peer_abort")) yield* sql`ALTER TABLE thread_moves ADD COLUMN peer_abort INTEGER NOT NULL DEFAULT 0`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1178,4 +1192,5 @@ export const migrations = {
   "0047_push": pushMigration,
   "0048_thread_move": threadMoveMigration,
   "0049_card_main_conflict": cardMainConflictMigration,
+  "0050_thread_move_follow_ups": threadMoveFollowUpsMigration,
 };
