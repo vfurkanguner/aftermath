@@ -1465,6 +1465,10 @@ test("gate-secret-on-review-entry", async () => {
 test("gate-rule-file-stops-then-owner-lets-through", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The merge queue (C3) would take the card out of Done again: its default checks cannot pass in
+  // the fixture repo, and a failed check sends the card back with a fix run (seen 2026-12-07:
+  // "fix:pending" after "test:completed"). This test is about the gate only.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   const c = await rpcCard(e.page, e.projectId, "pipe-rulefile one");
   await rpcMove(e.page, c.id, "in_progress", 0);
   await waitRuns(e, c.id, ["review:failed", "first:completed"]);

@@ -102,7 +102,8 @@ export interface SuiteSpec {
   readonly sandbox: { readonly policy: SandboxPolicy; readonly doctorCommand: string } | null;
   /**
    * Extra env for the suite and the app (after the server's own is dropped): the board's
-   * `E2E_PARALLEL_RUNS_ENV`, so a suite can share the machine with the other test runs.
+   * `E2E_PARALLEL_RUNS_ENV`, so a suite can share the machine with the other test runs. Unsandboxed
+   * suites only: a sandboxed one keeps its minimal env.
    */
   readonly extraEnv?: Readonly<Record<string, string>>;
 }
@@ -657,7 +658,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     };
     const deadline = Date.now() + spec.timeoutMs;
     const timer = setTimeout(() => settle({ kind: "error", message: timedOutCopy(spec.timeoutMs) }), spec.timeoutMs);
-    const appEnv: Record<string, string> = { ...spec.extraEnv, ...(spec.app === null ? {} : { APP_URL: spec.app.url }) };
+    // The board's share hint only for an unsandboxed suite: a sandboxed one gets the minimal env and
+    // the project's declared one, nothing else (K-R13 hardening M2; `test-run-sandbox-minimal-env`).
+    const shareEnv = spec.sandbox === null ? spec.extraEnv : undefined;
+    const appEnv: Record<string, string> = { ...shareEnv, ...(spec.app === null ? {} : { APP_URL: spec.app.url }) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
     const sandboxProfile = spec.sandbox === null ? undefined : seatbeltProfile(spec.sandbox.policy);
