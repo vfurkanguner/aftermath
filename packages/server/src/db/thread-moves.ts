@@ -1,0 +1,210 @@
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import type { MovePeer, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
+
+/*
+ * Thread move (migration 0048): one row per move and side (`out` on the source, `in` on the
+ * target), with its progress; and the move columns on `threads`.
+ */
+
+export type MoveDirection = "out" | "in";
+export type MoveMode = "pull" | "push";
+
+/** Source: `moving` (frozen, staging kept), `committed` (moved, worktree pending), `done`, `aborted`. */
+export type OutState = "moving" | "committed" | "done" | "aborted";
+/** Target: `fetching`, `imported` (arriving), `committed`, `failed`, `aborted`. */
+export type InState = "fetching" | "imported" | "committed" | "failed" | "aborted";
+
+export interface MoveRow {
+  readonly moveId: string;
+  readonly direction: MoveDirection;
+  readonly mode: MoveMode;
+  readonly threadId: string | null;
+  readonly sourceThreadId: string | null;
+  /** Source: the tree's thread ids (JSON), known from the claim, before the manifest exists. */
+  readonly threadIds: string | null;
+  /** Source: the thread the target made (from its commit). */
+  readonly peerThreadId: string | null;
+  readonly title: string;
+  readonly peerName: string;
+  readonly peerHostId: string | null;
+  readonly state: string;
+  readonly bytesDone: number;
+  readonly bytesTotal: number;
+  readonly error: string | null;
+  /** The manifest as JSON (both sides keep it: the source answers it again, the target resumes from it). */
+  readonly manifest: string | null;
+  /** Target: what the import made (JSON `ImportedIds`), for a rollback. */
+  readonly imported: string | null;
+  readonly resumed: boolean;
+  readonly worktreeRemoved: boolean;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+const COLUMNS = `move_id AS moveId, direction, mode, thread_id AS threadId, source_thread_id AS sourceThreadId,
+  thread_ids AS threadIds, peer_thread_id AS peerThreadId,
+  title, peer_name AS peerName, peer_host_id AS peerHostId, state, bytes_done AS bytesDone,
+  bytes_total AS bytesTotal, error, manifest, imported, resumed, worktree_removed AS worktreeRemoved,
+  created_at AS createdAt, updated_at AS updatedAt`;
+
+type Raw = Omit<MoveRow, "resumed" | "worktreeRemoved"> & { resumed: number; worktreeRemoved: number };
+const toRow = (r: Raw): MoveRow => ({ ...r, resumed: r.resumed !== 0, worktreeRemoved: r.worktreeRemoved !== 0 });
+
+export const insert = (r: {
+  readonly moveId: string;
+  readonly direction: MoveDirection;
+  readonly mode: MoveMode;
+  readonly threadId: string | null;
+  readonly sourceThreadId: string | null;
+  readonly threadIds?: ReadonlyArray<string>;
+  readonly title: string;
+  readonly peer: MovePeer;
+  readonly state: string;
+  readonly bytesTotal: number;
+  readonly manifest: string | null;
+  readonly now: number;
+}) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql`INSERT INTO thread_moves (move_id, direction, mode, thread_id, source_thread_id, thread_ids, title, peer_name, peer_host_id,
+          state, bytes_total, manifest, created_at, updated_at)
+        VALUES (${r.moveId}, ${r.direction}, ${r.mode}, ${r.threadId}, ${r.sourceThreadId},
+          ${r.threadIds === undefined ? null : JSON.stringify(r.threadIds)}, ${r.title}, ${r.peer.name},
+          ${r.peer.hostId}, ${r.state}, ${r.bytesTotal}, ${r.manifest}, ${r.now}, ${r.now})
+        ON CONFLICT (move_id, direction) DO NOTHING`,
+  ).pipe(Effect.asVoid, Effect.orDie);
+
+export const get = (moveId: string, direction: MoveDirection) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.unsafe<Raw>(`SELECT ${COLUMNS} FROM thread_moves WHERE move_id = ? AND direction = ?`, [moveId, direction]),
+  ).pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : toRow(rows[0]))),
+    Effect.orDie,
+  );
+
+export const list = () =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe<Raw>(`SELECT ${COLUMNS} FROM thread_moves ORDER BY created_at DESC LIMIT 200`)).pipe(
+    Effect.map((rows) => rows.map(toRow)),
+    Effect.orDie,
+  );
+
+/** The source's live move of a thread (`moving`), if any. */
+export const liveOutOf = (threadId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.unsafe<Raw>(`SELECT ${COLUMNS} FROM thread_moves WHERE direction = 'out' AND thread_id = ? AND state = 'moving'`, [threadId]),
+  ).pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : toRow(rows[0]))),
+    Effect.orDie,
+  );
+
+/** The target's move that brought a thread in, if any. */
+export const inOf = (threadId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.unsafe<Raw>(`SELECT ${COLUMNS} FROM thread_moves WHERE direction = 'in' AND thread_id = ? ORDER BY created_at DESC LIMIT 1`, [threadId]),
+  ).pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : toRow(rows[0]))),
+    Effect.orDie,
+  );
+
+export const update = (
+  moveId: string,
+  direction: MoveDirection,
+  patch: Partial<{
+    state: string;
+    bytesDone: number;
+    bytesTotal: number;
+    error: string | null;
+    threadId: string | null;
+    manifest: string | null;
+    imported: string | null;
+    resumed: boolean;
+    worktreeRemoved: boolean;
+    title: string;
+    peerThreadId: string | null;
+  }>,
+  now: number,
+) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => {
+    const sets: string[] = [];
+    const params: Array<string | number | null> = [];
+    const set = (column: string, value: string | number | null) => {
+      sets.push(`${column} = ?`);
+      params.push(value);
+    };
+    if (patch.state !== undefined) set("state", patch.state);
+    if (patch.bytesDone !== undefined) set("bytes_done", patch.bytesDone);
+    if (patch.bytesTotal !== undefined) set("bytes_total", patch.bytesTotal);
+    if (patch.error !== undefined) set("error", patch.error);
+    if (patch.threadId !== undefined) set("thread_id", patch.threadId);
+    if (patch.manifest !== undefined) set("manifest", patch.manifest);
+    if (patch.imported !== undefined) set("imported", patch.imported);
+    if (patch.resumed !== undefined) set("resumed", patch.resumed ? 1 : 0);
+    if (patch.worktreeRemoved !== undefined) set("worktree_removed", patch.worktreeRemoved ? 1 : 0);
+    if (patch.title !== undefined) set("title", patch.title);
+    if (patch.peerThreadId !== undefined) set("peer_thread_id", patch.peerThreadId);
+    set("updated_at", now);
+    return sql.unsafe(`UPDATE thread_moves SET ${sets.join(", ")} WHERE move_id = ? AND direction = ?`, [...params, moveId, direction]);
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/** Sets a thread's move state and peer (null state clears both). */
+export const setThreadMove = (threadId: string, state: ThreadMoveState | null, peer: MovePeer | null) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql`UPDATE threads SET move_state = ${state}, moved_to = ${state === null || peer === null ? null : JSON.stringify(peer)}
+        WHERE id = ${threadId}`,
+  ).pipe(Effect.asVoid, Effect.orDie);
+
+export const threadMoveState = (threadId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql<{ moveState: string | null }>`SELECT move_state AS moveState FROM threads WHERE id = ${threadId}`).pipe(
+    Effect.map((rows) => rows[0]?.moveState ?? null),
+    Effect.orDie,
+  );
+
+export const setAgentNote = (threadId: string, note: string | null) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE threads SET agent_note = ${note} WHERE id = ${threadId}`).pipe(Effect.asVoid, Effect.orDie);
+
+/** The one-time note, cleared as it is read (a turn takes it once). */
+export const takeAgentNote = (threadId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const rows = yield* sql<{ note: string | null }>`SELECT agent_note AS note FROM threads WHERE id = ${threadId}`;
+        const note = rows[0]?.note ?? null;
+        if (note !== null) yield* sql`UPDATE threads SET agent_note = NULL WHERE id = ${threadId}`;
+        return note;
+      }),
+    ),
+  ).pipe(Effect.orDie);
+
+/** What the UI shows for a row. */
+export const toView = (r: MoveRow): ThreadMoveView => ({
+  moveId: r.moveId,
+  direction: r.direction,
+  threadId: r.threadId,
+  sourceThreadId: r.direction === "in" ? r.sourceThreadId : r.threadId,
+  title: r.title,
+  peer: { name: r.peerName, hostId: r.peerHostId },
+  state: viewState(r),
+  bytesDone: r.bytesDone,
+  bytesTotal: r.bytesTotal,
+  error: r.error,
+});
+
+const viewState = (r: MoveRow): MoveViewState => {
+  if (r.direction === "out") {
+    if (r.state === "moving") return r.bytesDone > 0 ? "transferring" : "preparing";
+    if (r.state === "aborted") return r.error === null ? "cancelled" : "failed";
+    return "done";
+  }
+  switch (r.state) {
+    case "fetching":
+      return r.bytesTotal === 0 ? "preparing" : "transferring";
+    case "imported":
+      return "committing";
+    case "committed":
+      return "done";
+    case "aborted":
+      return "cancelled";
+    default:
+      return "failed";
+  }
+};

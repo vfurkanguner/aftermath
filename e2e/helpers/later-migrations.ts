@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0048_thread_move: `thread_moves`, then `threads.move_state`, `threads.moved_to`,
+ *   `threads.agent_note`;
+ * - 0047_push: the triggers `push_device_ended` and `push_account_ended`, then `push_registrations`
+ *   (its index goes with it) and `push_prefs`;
  * - 0046_merge_column, 0045_card_cancelled: `cards` rebuilds only (the column CHECK gains `merge`,
  *   the attention CHECK `cancelled`), left alone as 0024's and 0028's are: their re-runs skip a
  *   table that already has them, and 0046's move of queued Done cards into Merge finds nothing;
@@ -55,8 +59,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0046_merge_column`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 46;
+/** The newest migration this helper undoes (`0048_thread_move`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 48;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -79,6 +83,24 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0047: its triggers first (they sit on the remote tables, which stay until the end).
+  for (const trigger of ["push_device_ended", "push_account_ended"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(trigger) === undefined) continue;
+    db.exec(`DROP TRIGGER "${trigger}"`);
+    dropped.push(trigger);
+  }
+  // 0048 and 0047: tables (their indexes go with them).
+  for (const table of ["thread_moves", "push_registrations", "push_prefs"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
+    db.exec(`DROP TABLE "${table}"`);
+    dropped.push(table);
+  }
+  // 0048: plain columns.
+  for (const column of ["move_state", "moved_to", "agent_note"]) {
+    if (!hasColumn(db, "threads", column)) continue;
+    db.exec(`ALTER TABLE threads DROP COLUMN "${column}"`);
+    dropped.push(`threads.${column}`);
+  }
   // 0042/0043 and 0041: tables (`device_push_keys` before the remote tables it references).
   for (const table of ["device_push_keys", "mcp_app_views"]) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;

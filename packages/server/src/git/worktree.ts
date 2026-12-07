@@ -2163,7 +2163,14 @@ export interface HarnessGit {
   readonly run: (
     dir: string,
     args: readonly string[],
-    opts?: { readonly timeoutMs?: number; readonly readOnly?: boolean; readonly owner?: boolean; readonly input?: string },
+    opts?: {
+      readonly timeoutMs?: number;
+      readonly readOnly?: boolean;
+      readonly owner?: boolean;
+      readonly input?: string;
+      /** Thread move: `GIT_INDEX_FILE` (a temporary index), added to the hardened env. */
+      readonly indexFile?: string;
+    },
   ) => Effect.Effect<string, WorktreeError>;
   /** Like `run`, NUL-separated stdout as records (owner attributes, read-only). */
   readonly records: (dir: string, args: readonly string[]) => Effect.Effect<ReadonlyArray<string>, WorktreeError>;
@@ -2194,6 +2201,9 @@ export interface HarnessGit {
  * C3: the merge queue's git, checked like every entry point (`layoutOf`: no git at all in an
  * unsafe repo). Hooks off (`GLOBAL_FLAGS`), every filter driver emptied, no signing.
  */
+const withIndexFile = (env: Env, indexFile: string | undefined): Env =>
+  indexFile === undefined ? env : { ...env, GIT_INDEX_FILE: indexFile };
+
 export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeError> =>
   Effect.gen(function* () {
     const paths = makeResolver();
@@ -2223,7 +2233,7 @@ export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeErro
           return dir;
         }),
       run: (dir, args, o = {}) =>
-        runGit(dir, args, o.owner === true ? ownerEnv : env, {
+        runGit(dir, args, withIndexFile(o.owner === true ? ownerEnv : env, o.indexFile), {
           ...opts,
           ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
           ...(o.readOnly === true ? { readOnly: true } : {}),

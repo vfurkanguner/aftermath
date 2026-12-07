@@ -59,7 +59,7 @@ export const localCall = <A, E>(f: (client: WindowClient) => Effect.Effect<A, E>
 };
 
 /** Runs `run` on a socket to this Mac's own server for as long as it lives, again every 2 s after a drop. Returns a disposer. */
-const watchLocal = (run: (client: WindowClient) => Effect.Effect<unknown, unknown>): (() => void) => {
+export const watchLocal = (run: (client: WindowClient) => Effect.Effect<unknown, unknown>): (() => void) => {
   const config = localConfig();
   if (config === undefined) return () => {};
   const fiber = Effect.runFork(

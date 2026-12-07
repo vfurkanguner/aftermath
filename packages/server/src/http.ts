@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
@@ -19,10 +19,14 @@ import { AuthService, authServiceLayer } from "./auth/auth-service.js";
 import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
-import { remoteServiceLayer } from "./remote/remote-service.js";
+import { RemoteService, remoteServiceLayer } from "./remote/remote-service.js";
 import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
-import { discoverRoutes, linkManagerLayer } from "./remote/link-manager.js";
+import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
+import { peerOverLink } from "./thread-move/client.js";
+import { threadMoveRoutes } from "./thread-move/routes.js";
+import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
+import { threadMoveHandlersLayer } from "./handlers/thread-move.js";
 import { proxyRoute } from "./remote/proxy-route.js";
 import { isRemotePath, makeRemoteGate, makeWindowTokens, WindowTokens } from "./remote/window-scope.js";
 import { remoteWindowHandlersLayer } from "./handlers/remote-window.js";
@@ -42,7 +46,6 @@ import { runPushNotifier } from "./push/push-notifier.js";
 import { PushService, pushServiceLayer } from "./push/push-service.js";
 import { handleRpcOnce } from "./push/rpc-once.js";
 import { ThreadWatchers, threadWatchersLayer } from "./push/watchers.js";
-import { RemoteService } from "./remote/remote-service.js";
 import { localCallerMiddleware } from "./remote/caller.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
@@ -652,6 +655,8 @@ export const startServer = (
     const projectOfThread = (threadId: string) =>
       withDb(Threads.get(threadId)).pipe(Effect.map((t) => (Option.isSome(t) ? t.value.projectId : undefined)));
 
+    // Thread move: its LAN routes are mounted now, its service is made once the links exist.
+    let moveRoutes: MoveRoutes | undefined;
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -667,6 +672,8 @@ export const startServer = (
           filesRoute.pipe(Layer.provide(Layer.succeedContext(media)), Layer.provide(Layer.succeedContext(capAccess))),
           testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(capAccess))),
           deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess))),
+          // Thread move (spec 2026-12-07): the other machine's half of a move, owner devices only.
+          threadMoveRoutes(() => moveRoutes),
         ),
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
@@ -774,6 +781,28 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
 
+    // Thread move (spec 2026-12-07-thread-move-design): this machine as the other side sees it.
+    let moveMe = { name: hostname().replace(/\.local$/, ""), hostId: null as string | null };
+    yield* Stream.runForEach(Context.get(remote, RemoteService).watch, (s) =>
+      Effect.sync(() => {
+        moveMe = { name: s.hostName, hostId: s.hostId ?? moveMe.hostId };
+      }),
+    ).pipe(Effect.forkIn(scope));
+    const threadMove = yield* Layer.buildWithScope(
+      threadMoveLayer({
+        dataDir: opts.dataDir,
+        attachmentsDir: Context.get(media, AttachmentStore).dir,
+        chat: chatService,
+        accounts: accountService,
+        me: () => moveMe,
+        peer: (hostId) => Context.get(links, LinkManager).link(hostId).pipe(Effect.flatMap(peerOverLink)),
+        cardBusy: (cardId) => Context.get(kanban, KanbanEngine).liveRunOf(cardId) !== undefined,
+        boardChanged: (projectId) => Context.get(kanban, KanbanEngine).changed(projectId),
+      }).pipe(Layer.provide(Layer.succeedContext(db))),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
+
     // Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md): the schedule lives in the DB; this
     // claims due slots on a tick, on boot and on wake, and runs them on the board's slots. Started
     // with the board below (after its restart resume), never before the listener is up.
@@ -838,6 +867,7 @@ export const startServer = (
       ),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),
+      threadMoveHandlersLayer.pipe(Layer.provide(Layer.succeedContext(threadMove))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
@@ -900,6 +930,7 @@ export const startServer = (
     const windowRpc = RpcServer.layer(RemoteWindowRpcs).pipe(
       Layer.provide(
         remoteWindowHandlersLayer.pipe(
+          Layer.provide(Layer.succeedContext(threadMove)),
           Layer.provide(Layer.succeedContext(links)),
           Layer.provide(Layer.succeedContext(pairingClient)),
           Layer.provide(Layer.succeedContext(kanban)),

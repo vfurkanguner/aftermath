@@ -132,6 +132,21 @@ export const SubagentRun = Schema.Struct({
 });
 export type SubagentRun = typeof SubagentRun.Type;
 
+/** Thread move: the other machine of a move (its host id when it has one, so its window can open). */
+export const MovePeer = Schema.Struct({
+  name: Schema.String,
+  hostId: Schema.NullOr(Schema.String),
+});
+export type MovePeer = typeof MovePeer.Type;
+export const THREAD_MOVE_STATES = ["moving", "moved", "arriving"] as const;
+export type ThreadMoveState = (typeof THREAD_MOVE_STATES)[number];
+/** What `Thread.move` carries: the move's state and the other machine. */
+export const ThreadMoveInfo = Schema.Struct({
+  state: Schema.Literals(THREAD_MOVE_STATES),
+  peer: Schema.NullOr(MovePeer),
+});
+export type ThreadMoveInfo = typeof ThreadMoveInfo.Type;
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -221,6 +236,11 @@ export const Thread = Schema.Struct({
    * and the owner has not written in it yet). Absent: an ordinary chat.
    */
   unattended: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Thread move: `moving` (frozen while another machine takes it), `moved` (read-only here, it
+   * continues on `peer`), `arriving` (imported here, waiting for the source's commit). Absent: normal.
+   */
+  move: Schema.optionalKey(ThreadMoveInfo),
 });
 export type Thread = typeof Thread.Type;
 

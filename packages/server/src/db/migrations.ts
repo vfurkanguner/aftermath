@@ -1077,6 +1077,45 @@ const mergeColumnMigration = Effect.gen(function* () {
     WHERE column_id = 'done' AND merge_state IN ('queued','merging','waiting','failed','conflict')`;
 });
 
+/**
+ * 0048 thread move (spec 2026-12-07-thread-move-design): a thread's move state (`moving` on the
+ * source while another machine takes it, `moved` once it went, `arriving` on the target until the
+ * source commits), the other machine (JSON `{ name, hostId }`), and a one-time note for the agent's
+ * next prompt. `thread_moves`: each move, on either side, with its progress.
+ */
+const threadMoveMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("move_state")) yield* sql`ALTER TABLE threads ADD COLUMN move_state TEXT`;
+  if (!has("moved_to")) yield* sql`ALTER TABLE threads ADD COLUMN moved_to TEXT`;
+  if (!has("agent_note")) yield* sql`ALTER TABLE threads ADD COLUMN agent_note TEXT`;
+  yield* sql`CREATE TABLE IF NOT EXISTS thread_moves (
+    move_id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('out','in')),
+    mode TEXT NOT NULL CHECK (mode IN ('pull','push')),
+    thread_id TEXT,
+    source_thread_id TEXT,
+    thread_ids TEXT,
+    peer_thread_id TEXT,
+    title TEXT NOT NULL,
+    peer_name TEXT NOT NULL,
+    peer_host_id TEXT,
+    state TEXT NOT NULL,
+    bytes_done INTEGER NOT NULL DEFAULT 0,
+    bytes_total INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    manifest TEXT,
+    imported TEXT,
+    resumed INTEGER NOT NULL DEFAULT 0,
+    worktree_removed INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (move_id, direction)
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS thread_moves_thread ON thread_moves(thread_id)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1125,4 +1164,5 @@ export const migrations = {
   "0045_card_cancelled": cardCancelledMigration,
   "0046_merge_column": mergeColumnMigration,
   "0047_push": pushMigration,
+  "0048_thread_move": threadMoveMigration,
 };

@@ -29,7 +29,7 @@ const PRESENCE_KINDS = ["connect", "disconnect", "push"] as const;
 export type AuditKind = Exclude<RemoteAuditKind, "activity">;
 
 const ACTIVITY: RemoteAuditKind = "activity";
-const KINDS = new Set<string>(["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "push"]);
+const KINDS = new Set<string>(["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "push", "move-begin", "move-commit", "move-abort"]);
 
 /**
  * Prunes `remote_audit`: each class (presence, everything else) down to its own cap. `id` is the

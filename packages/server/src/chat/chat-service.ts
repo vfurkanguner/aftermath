@@ -18,6 +18,7 @@ import {
   NotGitRepo,
   type OwnerOnlySetting,
   ThreadBusy,
+  type ThreadMoveState,
   ThreadOnActiveCard,
   TITLE_MAX,
   DEFAULT_MODEL_ID,
@@ -590,6 +591,19 @@ export interface ChatServiceShape {
    */
   readonly addTurnInputPrefix: (provider: (threadId: string) => string) => void;
   /**
+   * Thread move: claims idle threads for a move in one synchronous step (no turn, hold, approval,
+   * subagent or queued message on any of them; `ThreadBusy` otherwise) and holds them `moving`.
+   */
+  readonly claimForMove: (threadIds: ReadonlyArray<string>) => Effect.Effect<void, ThreadBusy>;
+  /**
+   * Thread move: a thread's move hold (`moving`, `arriving`, `moved`) or none. Sends, account moves
+   * and permission changes fail `ThreadBusy` while one is held; a delete only while `moving` or
+   * `arriving` (a `moved` stub may go).
+   */
+  readonly setMoveHold: (threadId: string, state: ThreadMoveState | null) => Effect.Effect<void>;
+  /** Thread move: the workspace stream re-reads (threads it wrote directly). */
+  readonly workspaceChanged: Effect.Effect<void>;
+  /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
    * A test run's suite runs under its test-writing turn's policy, built and checked moments before.
@@ -712,6 +726,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const turns = new Map<string, RunningTurn>();
     /** Threads a delete or an account move holds: a send claiming one fails `ThreadBusy`, as a running one. */
     const held = new Set<string>();
+    /** Thread move: threads frozen for a move, arriving from one, or moved away (read-only). */
+    const moveHeld = new Map<string, ThreadMoveState>();
     const turnToolsProviders: TurnToolsProvider[] = [];
     /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
     const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
@@ -1640,7 +1656,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || held.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
+          if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
           turns.set(threadId, turn);
           // The agent's own later work answers to whoever started this turn (an unprompted turn).
           if (!unprompted) {
@@ -1949,7 +1965,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const target = yield* accounts.contextFor(next);
         // Held like a delete: no turn may start on the old account while the transcript moves.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
+          if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId) || hub.status(threadId) !== "idle") {
             return Effect.fail(new ThreadBusy({ threadId }));
           }
           held.add(threadId);
@@ -1997,12 +2013,40 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* log(`card chat ${threadId} moved to its card's account`);
       });
 
+    const claimForMove: ChatServiceShape["claimForMove"] = (threadIds) =>
+      Effect.gen(function* () {
+        // Queued messages are in the database: read first, then everything in memory at once.
+        for (const id of threadIds) {
+          if ((yield* Queued.list(id).pipe(withDb)).length > 0) return yield* Effect.fail(new ThreadBusy({ threadId: id }));
+        }
+        yield* Effect.suspend(() => {
+          for (const id of threadIds) {
+            if (turns.has(id) || held.has(id) || moveHeld.has(id) || hub.status(id) !== "idle" || hub.subagents(id).length > 0) {
+              return Effect.fail(new ThreadBusy({ threadId: id }));
+            }
+          }
+          for (const id of threadIds) moveHeld.set(id, "moving");
+          return Effect.void;
+        });
+        // The chats' open sessions end (with any background subagent): nothing writes to them now.
+        for (const id of threadIds) {
+          const row = yield* Threads.get(id).pipe(withDb);
+          if (Option.isSome(row)) background.closeThread(id, registry.get(row.value.agent));
+        }
+      });
+    const setMoveHold: ChatServiceShape["setMoveHold"] = (threadId, state) =>
+      Effect.sync(() => {
+        if (state === null) moveHeld.delete(threadId);
+        else moveHeld.set(threadId, state);
+      }).pipe(Effect.andThen(state === null ? startUnprompted(threadId) : Effect.void));
+
     const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
       Effect.gen(function* () {
         const deleted = yield* getThread(threadId);
         // Check-and-claim in one synchronous step, as a send claims its turn: neither can slip past.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
+          const moving = moveHeld.get(threadId);
+          if (turns.has(threadId) || held.has(threadId) || moving === "moving" || moving === "arriving" || hub.status(threadId) !== "idle") {
             return Effect.fail(new ThreadBusy({ threadId }));
           }
           held.add(threadId);
@@ -2086,6 +2130,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       addProject,
       createThread,
       importThread,
+      claimForMove,
+      setMoveHold,
+      workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
       sendScheduled: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       renameThread,
