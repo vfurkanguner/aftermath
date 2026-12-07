@@ -441,10 +441,11 @@ export interface ChatServiceShape {
     readonly title: string;
     readonly accountId?: string | undefined;
   }) => Effect.Effect<Thread, NotFound | InvalidTitle | AccountNotFound | AccountInvalid>;
+  /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly renameThread: (
     threadId: string,
     title: string,
-  ) => Effect.Effect<Thread, NotFound | InvalidTitle>;
+  ) => Effect.Effect<Thread, NotFound | InvalidTitle | ThreadBusy>;
   /** Pins the thread to the top of its project's list, or unpins it. */
   readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
   /**
@@ -468,12 +469,16 @@ export interface ChatServiceShape {
    * (`ThreadOnActiveCard`). A send that starts while it is being deleted fails `ThreadBusy`.
    */
   readonly deleteThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy | ThreadOnActiveCard>;
+  /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly setPermissionMode: (
     threadId: string,
     mode: PermissionMode,
-  ) => Effect.Effect<Thread, NotFound>;
-  /** Persists the thread's sandbox mode; the next turn uses it, a running one never changes. */
-  readonly setSandbox: (threadId: string, mode: SandboxMode) => Effect.Effect<Thread, NotFound>;
+  ) => Effect.Effect<Thread, NotFound | ThreadBusy>;
+  /**
+   * Persists the thread's sandbox mode; the next turn uses it, a running one never changes.
+   * `ThreadBusy` while a thread move holds the thread (see `setMoveHold`).
+   */
+  readonly setSandbox: (threadId: string, mode: SandboxMode) => Effect.Effect<Thread, NotFound | ThreadBusy>;
   /** `actor`: the remote account sending (remote-access Task 11), stored on the user message. */
   readonly sendMessage: (
     threadId: string,
@@ -598,9 +603,10 @@ export interface ChatServiceShape {
    */
   readonly claimForMove: (threadIds: ReadonlyArray<string>) => Effect.Effect<void, ThreadBusy>;
   /**
-   * Thread move: a thread's move hold (`moving`, `arriving`, `moved`) or none. Sends, account moves
-   * and permission changes fail `ThreadBusy` while one is held; a delete only while `moving` or
-   * `arriving` (a `moved` stub may go).
+   * Thread move: a thread's move hold (`moving`, `arriving`, `moved`) or none. Sends, account moves,
+   * renames, and permission and sandbox changes fail `ThreadBusy` while one is held (the other
+   * machine's copy would never see them); a delete only while `moving` or `arriving` (a `moved`
+   * stub may go).
    */
   readonly setMoveHold: (threadId: string, state: ThreadMoveState | null) => Effect.Effect<void>;
   /** Thread move: the workspace stream re-reads (threads it wrote directly). */
@@ -1934,10 +1940,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
       });
 
+    /** A thread a move holds keeps its settings: the other machine's copy would never see a change. */
+    const notMoveHeld = (threadId: string) =>
+      Effect.suspend(() => (moveHeld.has(threadId) ? Effect.fail(new ThreadBusy({ threadId })) : Effect.void));
+
     const renameThread = (threadId: string, rawTitle: string) =>
       Effect.gen(function* () {
         const title = yield* validTitle(rawTitle);
         yield* getThread(threadId);
+        yield* notMoveHeld(threadId);
         yield* Threads.rename(threadId, title).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -2076,6 +2087,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const setPermissionMode = (threadId: string, mode: PermissionMode) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
+        yield* notMoveHeld(threadId);
         yield* Threads.setPermissionMode(threadId, mode).pipe(withDb);
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);
@@ -2084,6 +2096,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const setSandbox = (threadId: string, mode: SandboxMode) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
+        yield* notMoveHeld(threadId);
         // A running turn keeps the policy it started with: it read its row at its start.
         yield* Threads.setSandbox(threadId, mode).pipe(withDb);
         yield* hub.workspaceChanged;

@@ -1,10 +1,10 @@
 import { type ScmCommitDetail, type ScmLogRow, type ScmTarget } from "@aftermath/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call } from "@/data/connection";
 import { FileDiffBody } from "@/review/file-diff";
 import { errorText } from "./scm-view";
-import { LANE_W, nodeX, ROW_H, refChips, segmentPaths } from "./scm-part2-view";
+import { LANE_W, LogPager, nodeX, ROW_H, refChips, segmentPaths } from "./scm-part2-view";
 
 /*
  * Git panel part 2 §S7: the history with its graph. Pages of 100 commits (lanes laid out on the
@@ -21,30 +21,34 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<ScmCommitDetail | null>(null);
-  const loading = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
-
-  const load = useCallback(
-    async (skip: number) => {
-      if (loading.current) return;
-      loading.current = true;
-      const r = await call((c) => c.ScmLog({ projectId, target, skip, limit: PAGE }));
-      loading.current = false;
-      if (!r.ok) {
-        setError(errorText(r.error));
-        return;
-      }
-      setError(null);
-      setRows((old) => (skip === 0 ? r.value.commits : [...old.slice(0, skip), ...r.value.commits]));
-      setHasMore(r.value.hasMore);
-    },
-    [projectId, target],
+  // What the next request asks for; the pager drops answers to requests made before a reset.
+  const source = useRef({ projectId, target });
+  source.current = { projectId, target };
+  const [pager] = useState(
+    () =>
+      new LogPager<ScmLogRow>(
+        async (skip) => {
+          const { projectId: p, target: t } = source.current;
+          const r = await call((c) => c.ScmLog({ projectId: p, target: t, skip, limit: PAGE }));
+          return r.ok ? { ok: true, commits: r.value.commits, hasMore: r.value.hasMore } : { ok: false, error: errorText(r.error) };
+        },
+        (u) => {
+          if ("error" in u) {
+            setError(u.error);
+            return;
+          }
+          setError(null);
+          setRows(u.rows);
+          setHasMore(u.hasMore);
+        },
+      ),
   );
 
   useEffect(() => {
     setOpen(null);
-    void load(0);
-  }, [load, nonce]);
+    void pager.reset();
+  }, [pager, projectId, target, nonce]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -55,8 +59,8 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
   const items = virtualizer.getVirtualItems();
   const last = items.at(-1)?.index ?? 0;
   useEffect(() => {
-    if (hasMore && last >= rows.length - 20) void load(rows.length);
-  }, [hasMore, last, rows.length, load]);
+    if (hasMore && last >= rows.length - 20) void pager.more();
+  }, [hasMore, last, rows.length, pager]);
 
   const show = async (sha: string) => {
     const r = await call((c) => c.ScmCommitDetail({ projectId, target, sha }));

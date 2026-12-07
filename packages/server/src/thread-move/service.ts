@@ -227,9 +227,16 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
                 }),
               ).pipe(Effect.orElseSucceed(() => 0));
               if (status === 404) return yield* Effect.fail(refused("refused"));
-              if (status === 200) {
+              // Progress only when bytes came: a 200 whose stream ended before any (a reset straight
+              // after the headers) backs off like a dropped connection, never a tight loop.
+              if (status === 200 && (yield* Effect.promise(() => sizeOf(path))) > have) {
                 wait = BACKOFF_START_MS;
                 refusals = 0;
+                continue;
+              }
+              if (status === 200) {
+                yield* sleep(wait);
+                wait = Math.min(wait * 2, BACKOFF_MAX_MS);
                 continue;
               }
               if (status !== 0 && ++refusals >= SOURCE_REFUSALS_MAX) return yield* Effect.fail(refused("refused"));
@@ -402,7 +409,36 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
       );
 
     // ---- source: pushing ----------------------------------------------------------------------
-    const runPush = (moveId: string, hostId: string): Effect.Effect<void> =>
+    /**
+     * Push: the target hears the source's abort until it answers (204, or 404: it has no such move).
+     * It may hold an import, frozen `arriving`: an abort lost on a dropped link would leave the
+     * thread there for a day and then keep it, a second writable copy. The row's `peerAbort` stays
+     * set until then, so a restart or the sweep tells it again. Unpaired: there is no one to tell.
+     */
+    const tellAbort = (moveId: string, hostId: string): Effect.Effect<void> =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const p = yield* peerOf(hostId);
+          yield* withBackoff(
+            tryPromise(() => p.json("POST", `/thread-move/in/${moveId}/abort`)).pipe(
+              Effect.map((r) => (r.status === 204 || r.status === 404 ? { done: true as const, value: undefined } : { done: false as const })),
+              Effect.orElseSucceed(() => ({ done: false as const })),
+            ),
+          );
+        }),
+      ).pipe(
+        Effect.catchTag("NotFound", () => Effect.void),
+        Effect.andThen(Moves.update(moveId, "out", { peerAbort: false }, now()).pipe(withSql)),
+        Effect.catchCause(() => Effect.void),
+      );
+    const abortPeer = (moveId: string, hostId: string) =>
+      Moves.update(moveId, "out", { peerAbort: true }, now()).pipe(
+        withSql,
+        Effect.andThen(FiberMap.run(runners, `abort:${moveId}`, tellAbort(moveId, hostId), { onlyIfMissing: true })),
+        Effect.asVoid,
+      );
+
+    const runPush =(moveId: string, hostId: string): Effect.Effect<void> =>
       Effect.scoped(
         Effect.gen(function* () {
           const claimed = yield* Moves.get(moveId, "out").pipe(withSql);
@@ -418,7 +454,7 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const peer = yield* peerOf(hostId);
           const fail = (reason: MoveRefusal) =>
             Effect.gen(function* () {
-              yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/abort`)).pipe(Effect.ignore);
+              yield* abortPeer(moveId, hostId);
               yield* abortOut(sourceDeps, moveId, reason);
               yield* audit("move-abort", null, { moveId, reason });
               progress.delete(`out:${moveId}`);
@@ -550,13 +586,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           // The runner may have committed just before it stopped: a committed move is never undone.
           const still = yield* Moves.get(moveId, "out").pipe(withSql);
           if (still?.state !== "moving") return yield* publish;
-          if (out.mode === "push" && out.peerHostId !== null) {
-            const p = yield* config.peer(out.peerHostId).pipe(Effect.orElseSucceed(() => null));
-            if (p !== null) {
-              yield* tryPromise(() => p.json("POST", `/thread-move/in/${moveId}/abort`)).pipe(Effect.ignore);
-              p.release();
-            }
-          }
+          // The target may have imported already (its answer to `/import` lost): told until it hears.
+          if (out.mode === "push" && out.peerHostId !== null) yield* abortPeer(moveId, out.peerHostId);
           yield* abortOut(sourceDeps, moveId, null);
           yield* audit("move-abort", null, { moveId });
         }
@@ -888,6 +919,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         }
         if (row.direction === "out" && row.mode === "push" && (row.state === "moving" || (row.state === "committed" && !row.worktreeRemoved))) {
           yield* FiberMap.run(runners, `out:${row.moveId}`, runPush(row.moveId, row.peerHostId), { onlyIfMissing: true });
+        }
+        if (row.direction === "out" && row.mode === "push" && row.state === "aborted" && row.peerAbort) {
+          yield* FiberMap.run(runners, `abort:${row.moveId}`, tellAbort(row.moveId, row.peerHostId), { onlyIfMissing: true });
         }
         if (row.direction === "in" && row.mode === "pull" && row.state === "committed" && row.resumed && !row.worktreeRemoved) {
           yield* FiberMap.run(runners, `resumed:${row.moveId}`, tellResumed(row), { onlyIfMissing: true });

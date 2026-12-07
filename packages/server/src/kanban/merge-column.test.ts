@@ -10,12 +10,16 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
+import * as ThreadMoves from "../db/thread-moves.js";
+import * as Threads from "../db/threads.js";
 import { projectKey } from "./e2e-config.js";
 import {
   enqueueOnMerge,
   landingColumn,
+  landingStillHolds,
   landMergedWrite,
   MERGE_CANCELLED_REASON,
+  MERGE_THREAD_MOVING_REASON,
   mergeColumnInUse,
   NOTHING_TO_MERGE_LINE,
   ownerMergeWrite,
@@ -103,6 +107,17 @@ describe("landingColumn: every route into Done goes through Merge", () => {
     expect(landingColumn("done", false, "test")).toBe("done");
     expect(landingColumn("merge", false, "test")).toBe("done");
     expect(landingColumn("review", false, "test")).toBe("review");
+  });
+  test("the landing is checked again under the lock: a card the queue landed meanwhile is not pulled back into Merge", () => {
+    // Read before the lock: in Merge, queued. The owner's drag to Done is a reorder within Merge.
+    const decided = landingColumn("done", true, "merge", false);
+    expect(decided).toBe("merge");
+    // Under the lock: the queue landed it in Done (merged). Moving it to Merge would be wrong.
+    expect(landingStillHolds("done", true, decided, { column: "done", mergeState: "merged" })).toBe(false);
+    // Nothing changed in between: the landing holds.
+    expect(landingStillHolds("done", true, decided, { column: "merge", mergeState: "queued" })).toBe(true);
+    // Started over from the card as it is now, the drag is a reorder within Done.
+    expect(landingColumn("done", true, "done", true)).toBe("done");
   });
   test("a merged card is never queued again (only once it went back to work)", async () => {
     await boot(
@@ -246,6 +261,23 @@ describe("the owner's Merge (MergeCard)", () => {
         yield* Cards.setAttention("card-1", "cancelled", "c");
         expect(yield* ownerMergeWrite("card-1")).toBe(MERGE_CANCELLED_REASON);
         expect(yield* card()).toMatchObject({ column: "done", mergeState: null });
+      }),
+    );
+  });
+  test("a card whose chat a thread move holds is refused and stays put", async () => {
+    await boot(
+      "done",
+      Effect.gen(function* () {
+        yield* Threads.insert({ id: "t-1", projectId, title: "c", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" });
+        yield* Cards.setThread("card-1", "t-1");
+        yield* ThreadMoves.setThreadMove("t-1", "moving", { name: "B", hostId: "host-B" });
+        expect(yield* ownerMergeWrite("card-1")).toBe(MERGE_THREAD_MOVING_REASON);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: null });
+        expect([...(yield* ThreadMoves.frozenThreadIds())]).toEqual(["t-1"]);
+        // Once the move ended (aborted here), the Merge goes through.
+        yield* ThreadMoves.setThreadMove("t-1", null, null);
+        expect(yield* ThreadMoves.isFrozen("t-1")).toBe(false);
+        expect(yield* ownerMergeWrite("card-1")).toBeNull();
       }),
     );
   });

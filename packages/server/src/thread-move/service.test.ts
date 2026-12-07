@@ -58,6 +58,11 @@ let B: Machine;
 const routesOf = new Map<string, MoveRoutes>();
 /** Every answer a target gave to `POST …/import` (push). */
 const importStatuses: number[] = [];
+/** `POST …/in/<id>/abort` calls that fail as a dropped link before one gets through. */
+let abortDrops = 0;
+/** Downloads that answer 200 with no bytes (a reset straight after the headers), and the count of calls. */
+let emptyDownloads = false;
+let downloadCalls = 0;
 
 const run = <A, E>(m: Machine, e: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.runPromise(e.pipe(Effect.provideService(SqlClient.SqlClient, m.sql)) as Effect.Effect<A, E>);
 
@@ -91,11 +96,15 @@ const peerHttp = (from: string, to: string): PeerHttp => {
     name: to,
     hostId: `host-${to}`,
     json: (method, path, body) =>
-      Effect.runPromise(dispatch(method, path, body)).then((a) => {
+      split(path).side === "in" && split(path).rest === "abort" && abortDrops > 0
+        ? Promise.reject(new Error(`dropped (${abortDrops--} left)`))
+        : Effect.runPromise(dispatch(method, path, body)).then((a) => {
         if (path.endsWith("/import")) importStatuses.push(a.status);
         return { status: a.status, body: a.body ?? null };
       }),
     download: async (path, sink) => {
+      downloadCalls++;
+      if (emptyDownloads) return 200;
       const { id, rest, offset } = split(path);
       const a = await Effect.runPromise(routes().outPart(id!, rest!, offset));
       if (a.status !== 200 || a.file === undefined) return a.status;
@@ -351,6 +360,66 @@ test("a busy thread is refused and nothing changes on either side", async () => 
   expect((error as { error?: ThreadMoveRefused } | undefined)?.error?.reason).toBe("busy");
   expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move).toBeUndefined();
   A.busy.delete(threadId);
+});
+
+test("resumed: A's worktree goes even after the owner deleted A's 'moved' stub", async () => {
+  const { threadId, path } = await worktreeChat("stub-gone");
+  const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
+  await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
+  const newId = (await run(B, Moves.get(moveId, "in")))!.threadId!;
+  // The stub goes (a `moved` stub may be deleted): `worktrees.thread_id` becomes NULL.
+  await run(A, Threads.remove(threadId));
+  expect(Option.isNone(await run(A, Worktrees.byThread(threadId)))).toBe(true);
+  expect(existsSync(path)).toBe(true);
+
+  await Effect.runPromise(PubSub.publish(B.activity, { type: "turn-ended", threadId: newId, turnId: "x", outcome: "completed", origin: "owner", at: Date.now() } as ThreadActivity));
+  await until("A's worktree removal", async () => !existsSync(path));
+  await until("A's move marked done", async () => (await moveState(A, moveId, "out")) === "done");
+  expect(Option.getOrThrow(await run(A, Worktrees.get("w-stub-gone"))).state).toBe("removed");
+});
+
+test("push cancelled after the target imported: the abort is told again until the target hears it", async () => {
+  const moveId = "1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9";
+  const imported = { projectId: B.projectId, projectRoot: B.repo, threadIds: ["t-arrived"], rootThreadId: "t-arrived", cardId: null, applied: null, tipSha: null, attachmentFiles: [] };
+  await run(
+    B,
+    Effect.gen(function* () {
+      yield* Threads.insert({ id: "t-arrived", projectId: B.projectId, title: "Arrived", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" });
+      yield* Moves.insert({ moveId, direction: "in", mode: "push", threadId: "t-arrived", sourceThreadId: "t-leaving", title: "Arrived", peer: { name: "A", hostId: null }, state: "imported", bytesTotal: 0, manifest: null, now: Date.now() });
+      yield* Moves.update(moveId, "in", { imported: JSON.stringify(imported) }, Date.now());
+    }),
+  );
+  await run(
+    A,
+    Effect.gen(function* () {
+      yield* Threads.insert({ id: "t-leaving", projectId: A.projectId, title: "Leaving", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" });
+      yield* Moves.setThreadMove("t-leaving", "moving", { name: "B", hostId: "host-B" });
+      yield* Moves.insert({ moveId, direction: "out", mode: "push", threadId: "t-leaving", sourceThreadId: "t-leaving", threadIds: ["t-leaving"], title: "Leaving", peer: { name: "B", hostId: "host-B" }, state: "moving", bytesTotal: 0, manifest: null, now: Date.now() });
+    }),
+  );
+  A.holds.set("t-leaving", "moving");
+  // The link drops for the first two tries.
+  abortDrops = 2;
+  await Effect.runPromise(A.moves.cancel(moveId));
+  expect(await moveState(A, moveId, "out")).toBe("aborted");
+  expect(A.holds.has("t-leaving")).toBe(false);
+  await until("B's abort", async () => (await moveState(B, moveId, "in")) === "aborted");
+  expect(abortDrops).toBe(0);
+  expect(Option.isNone(await run(B, Threads.get("t-arrived")))).toBe(true);
+  await until("A's abort marked told", async () => (await run(A, Moves.get(moveId, "out")))?.peerAbort === false);
+});
+
+test("a download answered 200 with no bytes backs off instead of looping", async () => {
+  const { threadId } = await worktreeChat("empty-dl");
+  emptyDownloads = true;
+  downloadCalls = 0;
+  const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
+  await until("the first download", async () => downloadCalls > 0);
+  await new Promise((r) => setTimeout(r, 1_500));
+  // Backoff from 1 s: a few calls, not a tight loop.
+  expect(downloadCalls).toBeLessThanOrEqual(3);
+  emptyDownloads = false;
+  await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
 });
 
 test("a target without the project refuses after the transfer; the source unfreezes", async () => {

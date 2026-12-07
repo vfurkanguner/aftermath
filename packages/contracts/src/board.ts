@@ -988,7 +988,8 @@ export const MergeSettings = Schema.Struct({
 export type MergeSettings = typeof MergeSettings.Type;
 
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
-  reason: Schema.Literals(["running", "starting", "queued", "not-interrupted", "not-in-progress"]),
+  /** `moving`: the card's chat is moving to (or arriving from) another machine (thread move). */
+  reason: Schema.Literals(["running", "starting", "queued", "not-interrupted", "not-in-progress", "moving"]),
 }) {}
 
 export class UndoExpired extends Schema.TaggedError<UndoExpired>()("UndoExpired", {

@@ -170,6 +170,141 @@ test("git-panel-2-conflict-take-theirs", async () => {
   await expect(page.getByTestId("scm-undo-item").first()).toContainText("Resolve src/app.ts (edited)");
 });
 
+/** A merge of `theirs` into `main` that conflicts on `src/app.ts`. */
+function conflictedMergeRepo(): string {
+  const repo = makeClonedRepo();
+  git(repo, "checkout", "-q", "-b", "theirs");
+  writeFileSync(join(repo, "src/app.ts"), "export const theirs = true;\n");
+  git(repo, "commit", "-q", "-am", "theirs");
+  git(repo, "checkout", "-q", "main");
+  writeFileSync(join(repo, "src/app.ts"), "export const ours = true;\n");
+  git(repo, "commit", "-q", "-am", "ours");
+  try {
+    git(repo, "merge", "theirs");
+  } catch {
+    // The conflict is the point.
+  }
+  return repo;
+}
+
+// Follow-ups D (2026-12-07): Undo of a resolve put the bytes back but left the index resolved,
+// so a commit would have recorded the resolved blob under the markers the owner saw.
+test("git-panel-2-conflict-undo-reopens-the-conflict", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, ENV, conflictedMergeRepo);
+  const page = e.page;
+  await openPanel(page);
+  await row(page, "conflicts", "src/app.ts").locator("button").first().click();
+  const editor = page.getByTestId("scm-conflict-editor");
+  await expect(editor).toBeVisible({ timeout: UI_MS });
+  await editor.getByTestId("scm-conflict-theirs").click();
+  await idle(page);
+  await expect.poll(() => git(e.repo, "ls-files", "-u"), { timeout: UI_MS }).toBe("");
+  await expect(row(page, "staged", "src/app.ts")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("scm-undo-item").first()).toContainText("Resolve src/app.ts (theirs)");
+
+  await page.getByTestId("scm-undo").click();
+  await idle(page);
+  // The file is a conflict again: markers on disk and the three stages back in the index.
+  await expect.poll(() => git(e.repo, "ls-files", "-u", "--", "src/app.ts").split("\n").length, { timeout: UI_MS }).toBe(3);
+  expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toContain("<<<<<<<");
+  await expect(row(page, "conflicts", "src/app.ts")).toBeVisible({ timeout: UI_MS });
+  await expect(row(page, "staged", "src/app.ts")).toHaveCount(0);
+});
+
+// Follow-ups D: during a rebase git's ours is the upstream and theirs is the owner's commit, so the
+// buttons say which is which instead of "Take ours / Take theirs".
+test("git-panel-2-rebase-conflict-names-its-sides", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, ENV, () => {
+    const repo = makeClonedRepo();
+    git(repo, "checkout", "-q", "-b", "upstream");
+    writeFileSync(join(repo, "src/app.ts"), "export const upstream = true;\n");
+    git(repo, "commit", "-q", "-am", "upstream change");
+    git(repo, "checkout", "-q", "main");
+    writeFileSync(join(repo, "src/app.ts"), "export const mine = true;\n");
+    git(repo, "commit", "-q", "-am", "my change");
+    try {
+      git(repo, "rebase", "upstream");
+    } catch {
+      // The conflict is the point.
+    }
+    return repo;
+  });
+  const page = e.page;
+  await openPanel(page);
+  await row(page, "conflicts", "src/app.ts").locator("button").first().click();
+  const editor = page.getByTestId("scm-conflict-editor");
+  await expect(editor).toBeVisible({ timeout: UI_MS });
+  await expect(editor.getByTestId("scm-conflict-ours")).toHaveText("Keep upstream");
+  await expect(editor.getByTestId("scm-conflict-theirs")).toHaveText("Keep my commit");
+  await expect(editor.getByTestId("scm-region-ours")).toHaveText("Upstream");
+  await expect(editor.getByTestId("scm-region-theirs")).toHaveText("My commit");
+  // "Keep my commit" keeps the owner's change (git's theirs during a rebase).
+  await editor.getByTestId("scm-conflict-theirs").click();
+  await idle(page);
+  await expect.poll(() => git(e.repo, "ls-files", "-u"), { timeout: UI_MS }).toBe("");
+  expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const mine = true;\n");
+});
+
+// Follow-ups D: `gh pr checks` also exits 1 for real errors; that is "unavailable", not "No checks".
+test("git-panel-2-pr-checks-unavailable", async () => {
+  test.setTimeout(120_000);
+  const bin = join(mkdtempSync(join(tmpdir(), "aftermath-gh-")), "gh");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+case "$2" in
+view) echo '{"number":8,"url":"https://github.com/o/r/pull/8","state":"OPEN","title":"Flaky CI","isDraft":false,"reviewDecision":"","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc","baseRefName":"main"}' ;;
+checks) echo 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' >&2; exit 1 ;;
+esac
+`,
+  );
+  chmodSync(bin, 0o755);
+  const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
+  const page = e.page;
+  await openPanel(page);
+  const card = page.getByTestId("scm-pr");
+  await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
+  await expect(card.getByTestId("scm-pr-checks")).toHaveText("Checks unavailable");
+  await expect(card.getByTestId("scm-pr-check")).toHaveCount(0);
+});
+
+// Follow-ups D: a local branch tracking a remote branch of another name (`feat` → `origin/feature-x`):
+// gh is asked about `feature-x`, so the PR is found.
+test("git-panel-2-pr-found-by-the-upstream-branch-name", async () => {
+  test.setTimeout(120_000);
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-gh-"));
+  const bin = join(dir, "gh");
+  const seen = join(dir, "args.txt");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+echo "$@" >> ${seen}
+case "$2" in
+view) if [ "$3" = "feature-x" ]; then echo '{"number":9,"url":"https://github.com/o/r/pull/9","state":"OPEN","title":"Feature X","isDraft":false,"reviewDecision":"","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc","baseRefName":"main"}'; else echo "no pull requests found for branch \\"$3\\"" >&2; exit 1; fi ;;
+checks) echo '[]' ;;
+esac
+`,
+  );
+  chmodSync(bin, 0o755);
+  const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, () => {
+    const repo = makeClonedRepo();
+    git(repo, "checkout", "-q", "-b", "feat");
+    writeFileSync(join(repo, "feat.txt"), "feat\n");
+    git(repo, "add", "feat.txt");
+    git(repo, "commit", "-q", "-m", "Add feat");
+    git(repo, "push", "-q", "-u", "origin", "feat:feature-x");
+    return repo;
+  });
+  const page = e.page;
+  await openPanel(page);
+  const card = page.getByTestId("scm-pr");
+  await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
+  await expect(card.getByTestId("scm-pr-link")).toHaveText("#9 Feature X");
+  expect(readFileSync(seen, "utf8")).toContain("pr view feature-x --json");
+});
+
 test("git-panel-2-pr-card", async () => {
   test.setTimeout(120_000);
   const bin = join(mkdtempSync(join(tmpdir(), "aftermath-gh-")), "gh");

@@ -144,6 +144,66 @@ test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", 
   evidence("needs-you-strip", { rows: 3, afterMoveToTodo: 2, findingRounds: ["new", "not-fixed"] });
 });
 
+// Follow-ups A (main is red, finding 1): on a board shorter than SHORT_BOARD_PX (520, a bottom
+// panel or a compact window) the strip starts folded to its heading; its toggle opens it; the
+// owner's choice holds when the board grows back past 520. The board's height is set on its root
+// (the window cannot be made that short: its minimum height is 600).
+test("needs-you-strip-folds-on-a-short-board-and-keeps-the-owners-choice", async () => {
+  test.setTimeout(120_000);
+  let e = await setupP13(tr);
+  const parked = await rpcCard(e.page, e.projectId, "parked card", { column: "backlog" });
+  await closeP13(tr, e);
+  withDb(e, (db) => {
+    db.prepare("UPDATE cards SET attention = 'cancelled' WHERE id = ?").run(parked.id);
+  });
+  e = await relaunchP13(tr, e);
+  const toggle = e.page.getByTestId("needs-you-toggle");
+  const boardHeight = (px: number | null) =>
+    e.page.evaluate((h) => {
+      const root = document.querySelector<HTMLElement>(".board-root");
+      if (root === null) throw new Error("no board root");
+      root.style.flex = h === null ? "" : "none";
+      root.style.height = h === null ? "" : `${h}px`;
+      return root.getBoundingClientRect().height;
+    }, px);
+  /** Two frames: the strip's ResizeObserver has run and React has rendered what it decided. */
+  const settled = () => e.page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+  // A tall board: open, its row listed.
+  await expect(strip(e)).toBeVisible({ timeout: UI_MS });
+  expect(await boardHeight(560)).toBeGreaterThanOrEqual(520);
+  await expect(strip(e)).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+  await expect(row(e, parked.id)).toHaveCount(1);
+
+  // Short: folded to its heading, no rows; the heading still says how many.
+  expect(await boardHeight(400)).toBeLessThan(520);
+  await expect(strip(e)).toHaveAttribute("data-open", "false", { timeout: UI_MS });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(strip(e).getByTestId("needs-you-row")).toHaveCount(0);
+  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (1)");
+  await screenshot(e.page, "needs-you-strip-folds-on-a-short-board-and-keeps-the-owners-choice", "folded");
+
+  // The toggle opens it there.
+  await toggle.click();
+  await expect(strip(e)).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+  await expect(row(e, parked.id)).toHaveCount(1);
+
+  // The owner folds it, and the board grows back: their choice holds (still folded).
+  await toggle.click();
+  await expect(strip(e)).toHaveAttribute("data-open", "false", { timeout: UI_MS });
+  expect(await boardHeight(560)).toBeGreaterThanOrEqual(520);
+  await settled();
+  await expect(strip(e)).toHaveAttribute("data-open", "false");
+  // ...and short again, opened by the owner: still open.
+  await toggle.click();
+  expect(await boardHeight(400)).toBeLessThan(520);
+  await settled();
+  await expect(strip(e)).toHaveAttribute("data-open", "true");
+  await expect(row(e, parked.id)).toHaveCount(1);
+  await boardHeight(null);
+  evidence("needs-you-fold", { short: 400, tall: 560, threshold: 520 });
+});
+
 /** The app closed: the card in Merge, queued by the owner, with a worktree, the project's merge checks, the queue paused. */
 function seedQueuedCard(e: P13Env, cardId: string, slug: string, checks: ReadonlyArray<string>): void {
   const repo = realpathSync(e.repo);

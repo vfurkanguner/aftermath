@@ -99,7 +99,14 @@ const clickInView = async (panel: Locator, selector: string) => {
   await expect
     .poll(
       async () => {
-        const box = JSON.stringify(await frameEl.boundingBox());
+        const read = await frameEl.boundingBox();
+        // No box (the frame detached or hidden while the chat re-renders) is never "still".
+        if (read === null) {
+          last = "";
+          same = 0;
+          return -1;
+        }
+        const box = JSON.stringify(read);
         same = box === last ? same + 1 : 0;
         last = box;
         return same;

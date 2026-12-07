@@ -24,6 +24,8 @@ describe("desiredHidden", () => {
   test.each<["card" | "review", string, string | null, boolean]>([
     ["card", "in_progress", "chat", false],
     ["card", "done", "chat", true],
+    ["card", "merge", "chat", true],
+    ["card", "test", "chat", false],
     ["card", "review", null, true],
     ["review", "review", "chat", true],
   ])("%s in %s under %s -> %s", (kind, column, parentThreadId, expected) => {
@@ -50,6 +52,15 @@ describe("visibilityChanges", () => {
         row("t3", "k3", "card", "todo", "chat", false),
       ]),
     ).toEqual({ hide: ["t2"], show: ["t1"], sweep: ["t2", "r2"] });
+  });
+
+  test("hides and sweeps a card's threads once it enters Merge (handed in, before Done)", () => {
+    expect(
+      visibilityChanges([
+        row("t5", "k5", "card", "merge", "chat", false),
+        row("r5", "k5", "review", "merge", "chat", true),
+      ]),
+    ).toEqual({ hide: ["t5"], show: [], sweep: ["t5", "r5"] });
   });
 
   test("a hide for a null parent never sweeps", () => {
