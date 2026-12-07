@@ -9,12 +9,12 @@ import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
  *
  *   renderer ⇄ client server (proxy, signs) ⇄ HTTP/WS ⇄ [encryption: none on LAN v1] ⇄ RemoteDialer ⇄ … ⇄ RemoteAcceptor ⇄ host
  *
- * Two route kinds, both a plain TCP dial: `lan` (owner: "Yerel ağda şifresiz bağlantı olur.") and
- * `tailnet` (Tailscale spec: a tailnet literal or MagicDNS name, encrypted by WireGuard, by the
- * network, not by Aftermath). The kind drives the dial order and the window's chip.
- * A later `relay` route (`{ kind: "relay", url, hostId }`) must wrap its duplex in end-to-end
- * encryption between the paired keys; its dial result is `EncryptedDuplex`, a branded type no v1
- * code can construct, so plaintext over a relay does not compile:
+ * Two route kinds, both a plain TCP dial: `lan` and `tailnet` (Tailscale spec: a tailnet literal or
+ * MagicDNS name, also encrypted by WireGuard). The kind drives the dial order and the window's chip.
+ * Noise spec (2026-12-07): the link wraps every dialed socket in Noise IK (`noise-duplex.ts`
+ * `initiate`) before any HTTP, on both kinds; the dialer itself stays plain TCP.
+ * A later `relay` route (`{ kind: "relay", url, hostId }`) must return `EncryptedDuplex`, whose only
+ * constructor is `initiate`, so plaintext over a relay does not compile:
  *
  *   type RemoteRoute = LanRoute | { kind: "relay"; url: string; hostId: string }  // relay: later
  *   dial(route: RelayRoute): Effect<EncryptedDuplex, DialError, Scope>
@@ -37,9 +37,8 @@ export interface TailnetRoute {
 }
 export type RemoteRoute = LanRoute | TailnetRoute;
 
-declare const encrypted: unique symbol;
-/** The only duplex a relay route may return (relay phase): constructed by its encryption layer alone. */
-export type EncryptedDuplex = Duplex & { readonly [encrypted]: true };
+/** The only duplex a relay route may return (relay phase): made by `noise-duplex.ts` `initiate` alone. */
+export type { EncryptedDuplex } from "./noise-duplex.js";
 
 export class DialError extends Data.TaggedError("DialError")<{ readonly reason: "unresolved" | "refused" | "timeout" }> {}
 

@@ -185,3 +185,44 @@ export const iphoneDevicesMigration = Effect.gen(function* () {
     created_at TEXT NOT NULL
   )`;
 });
+
+/**
+ * 0043 (Noise spec, "Keys"): a device's registered Noise static (base64url X25519, unique among
+ * live devices, so no device can make another's handshakes map to it) and, on a client, its host's.
+ * A re-pair clears `host_noise_pub` (the pairing upsert); the derived statics change with the keys.
+ */
+export const noiseKeysMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE paired_devices ADD COLUMN noise_pub TEXT`;
+  yield* sql`CREATE UNIQUE INDEX paired_devices_noise_pub ON paired_devices (noise_pub) WHERE noise_pub IS NOT NULL AND revoked_at IS NULL`;
+  yield* sql`ALTER TABLE paired_hosts ADD COLUMN host_noise_pub TEXT`;
+});
+
+/** The live device (device and account not revoked) whose Noise static is `pub`; else undefined. */
+export const findLiveDeviceByNoise = (pub: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ deviceId: string }>`
+      SELECT d.id AS deviceId FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
+      WHERE d.noise_pub = ${pub} AND d.revoked_at IS NULL AND a.revoked_at IS NULL`;
+    return rows.length === 1 ? rows[0]?.deviceId : undefined;
+  }).pipe(Effect.orDie);
+
+/** Registers a live device's static: `taken` when another live device holds it. Idempotent. */
+export const setDeviceNoisePub = (deviceId: string, pub: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const holders = yield* sql<{ id: string }>`SELECT id FROM paired_devices WHERE noise_pub = ${pub} AND revoked_at IS NULL AND id != ${deviceId}`;
+    if (holders.length > 0) return "taken" as const;
+    yield* sql`UPDATE paired_devices SET noise_pub = ${pub} WHERE id = ${deviceId} AND revoked_at IS NULL`;
+    return "ok" as const;
+  }).pipe(Effect.orDie);
+
+/** What the LAN guard needs to judge a plaintext request: the device's kind and whether it registered a static. */
+export const deviceTransportOf = (deviceId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ kind: "mac" | "phone"; noisePub: string | null }>`
+      SELECT device_kind AS kind, noise_pub AS noisePub FROM paired_devices WHERE id = ${deviceId}`;
+    return rows[0];
+  }).pipe(Effect.orDie);
