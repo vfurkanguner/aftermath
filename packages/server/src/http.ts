@@ -78,7 +78,7 @@ import { scheduledHandlersLayer } from "./handlers/scheduled.js";
 import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
-import { RUN_LIVE_REASON } from "./kanban/merge-queue.js";
+import { transientMergeWait } from "./kanban/merge-queue.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
@@ -1026,9 +1026,9 @@ export const startServer = (
           signals: Effect.map(board.subscribe, Stream.fromSubscription),
           all: ALL_PROJECTS,
           projectsWithCards: Cards.projectIdsWithCards().pipe(Effect.provideContext(db)),
-          snapshot: boardService.snapshot,
+          snapshot: boardService.noticeSnapshot,
           notify: notifier.boardNotice,
-          tracker: new BoardNoticeTracker((reason) => reason === RUN_LIVE_REASON),
+          tracker: new BoardNoticeTracker(transientMergeWait),
           throttleMs: BOARD_NOTICES_THROTTLE_MS,
           log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
         }).pipe(Scope.provide(scope), Effect.forkIn(scope));

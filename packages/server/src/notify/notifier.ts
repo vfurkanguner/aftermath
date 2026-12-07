@@ -200,14 +200,16 @@ export const notifierLayer = (params: NotifierParams) =>
        * one leaves the count. Bounded by one window's worth of events: every send or cancel
        * empties it, and the summary fires at most `NOTIFY_WINDOW_MS` after it was armed.
        */
-      const pending = { completed: 0, failed: 0, approvals: new Set<string>() };
+      const pending = { completed: 0, failed: 0, approvals: new Set<string>(), boardMerged: 0, boardNeedsYou: 0 };
       const summary: Timer = { fiber: undefined, generation: 0 };
       const pruner: Timer = { fiber: undefined, generation: 0 };
 
       const silent = () => !settings.get().notify.sound;
       const post = (message: SERVER_TO_SHELL) => port.post(message);
       const focusedVisible = () => window.focused && window.visible;
-      const pendingTotal = () => pending.completed + pending.failed + pending.approvals.size;
+      /** Turn ends and board notices waiting for the summary ("N more updates"). */
+      const pendingUpdates = () => pending.completed + pending.failed + pending.boardMerged + pending.boardNeedsYou;
+      const pendingTotal = () => pendingUpdates() + pending.approvals.size;
 
       /** Stops a timer: its fiber is interrupted outside the lock, and a late wake-up is a no-op. */
       const cancel = (timer: Timer) => {
@@ -315,6 +317,8 @@ export const notifierLayer = (params: NotifierParams) =>
         pending.completed = 0;
         pending.failed = 0;
         pending.approvals.clear();
+        pending.boardMerged = 0;
+        pending.boardNeedsYou = 0;
         return cancel(summary);
       };
 
@@ -324,6 +328,8 @@ export const notifierLayer = (params: NotifierParams) =>
         if (!notify.turnCompleted) pending.completed = 0;
         if (!notify.turnFailed) pending.failed = 0;
         if (!notify.approval) pending.approvals.clear();
+        if (!boardNoticeEnabled(notify, "merged")) pending.boardMerged = 0;
+        if (!boardNoticeEnabled(notify, "needs-you")) pending.boardNeedsYou = 0;
         return pendingTotal() === 0 ? clearSummary() : Effect.void;
       };
 
@@ -337,7 +343,7 @@ export const notifierLayer = (params: NotifierParams) =>
         const applied = applySwitches(notify);
         if (pendingTotal() === 0) return applied;
         if (shown.length >= NOTIFY_MAX_PER_WINDOW) return armSummary(now);
-        const text = summaryText(pending.completed + pending.failed, pending.approvals.size);
+        const text = summaryText(pendingUpdates(), pending.approvals.size);
         post({ type: "notify", notificationId: crypto.randomUUID(), ...text, silent: silent() });
         shown.push(now);
         return clearSummary();
@@ -593,9 +599,18 @@ export const notifierLayer = (params: NotifierParams) =>
               if (settings.get().notify.when === "background" && focusedVisible()) return Effect.void;
               // Only the owner pauses the queue: in front of the app, they just did it themselves.
               if (notice.kind === "queue-paused" && focusedVisible()) return Effect.void;
+              // The sliding window, as for a turn's notification (follow-ups A): a burst (an
+              // account logged out, eight cards failed in one pass) folds into the summary.
+              const now = Date.now();
+              prune(now);
+              if (shown.length >= NOTIFY_MAX_PER_WINDOW) {
+                if (notice.kind === "merged") pending.boardMerged += 1;
+                else pending.boardNeedsYou += 1;
+                return Effect.andThen(armSummary(now), syncPruner());
+              }
               const notificationId = crypto.randomUUID();
               post({ type: "notify", notificationId, ...text, silent: silent() });
-              shown.push(Date.now());
+              shown.push(now);
               if (notice.threadId !== null) {
                 const target = { threadId: notice.threadId, projectId: notice.projectId, cardId: notice.cardId };
                 remember(notificationId, target, "turn-failed", null, true);

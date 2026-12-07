@@ -93,7 +93,9 @@ const retryOf = (column: BoardCard["column"], badge: string): Pick<NeedsYou, "ac
           ? { action: "resume", actionLabel: "Retry review" }
           : null;
     case "test":
-      return badge === "interrupted" || badge === "failed" || badge === "test-error"
+      // A Test card with no live run can always run again (`engine.resume`); a harness stop that
+      // names no harness card included (follow-ups A).
+      return badge === "interrupted" || badge === "failed" || badge === "test-error" || badge === "harness-error"
         ? { action: "resume", actionLabel: "Run tests again" }
         : null;
     default:

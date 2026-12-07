@@ -333,6 +333,16 @@ export const GIT_BUSY_REASON = "git is busy in the checkout";
 export const SANDBOX_UNAVAILABLE_REASON = "the check sandbox is unavailable";
 export const RUN_LIVE_REASON = "a run of the card is live";
 export const CARD_MERGE_FAILED_REASON = "git failed (merge into the card)";
+/**
+ * Follow-ups A: a `waiting` reason the queue clears by itself on its next pass, so it is not the
+ * queue failing (no "Merge queue is stuck" notice): the card's own live run, git busy for a moment
+ * (the owner's `git status` holding the index lock), and git failing to merge the target into the
+ * card (a lock; the sync cycle tries again). Local changes in the checkout are not: they wait for
+ * the owner.
+ */
+export const transientMergeWait = (reason: string | null): boolean =>
+  reason === RUN_LIVE_REASON || reason === GIT_BUSY_REASON || (reason?.startsWith(`${CARD_MERGE_FAILED_REASON}: `) ?? false);
+
 /** A `merge-tree` that failed for another reason than a conflict. */
 export const mergeTreeFailedReason = (message: string): string => `git merge-tree failed: ${message}`;
 

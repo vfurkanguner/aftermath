@@ -65,6 +65,7 @@ describe("needsYouOf: the strip's row per attention kind", () => {
     ["test-error", "test", "test-error", "The tests could not run", "resume", "Run tests again"],
     ["failed", "in_progress", "failed", "The run failed", "resume", "Resume"],
     ["interrupted", "test", "interrupted", "The run was interrupted", "resume", "Run tests again"],
+    ["harness-error", "test", "harness-error", "Harness error (not the card's code)", "resume", "Run tests again"],
     ["cancelled", "backlog", "cancelled", "Cancelled: parked until you move it", "move-to-todo", "Move to Todo"],
   ];
   test.each(rows)("%s in %s", (badge, column, kind, reason, action, label) => {
