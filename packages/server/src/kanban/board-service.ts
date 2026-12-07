@@ -432,6 +432,8 @@ export const boardServiceLayer = (
         badge,
         failureReason: badge === "failed" ? (failureReasons.get(card.id) ?? null) : null,
         waitingFor: badge === "queued" ? engine.waitingForOf(card.id) : null,
+        testRunsRunning:
+          badge === "queued" && engine.waitingForOf(card.id) === "test-run" ? engine.testRunsRunning() : null,
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         queuePosition: state.queuePosition,
         undoRunId: inWindow ? live.id : null,

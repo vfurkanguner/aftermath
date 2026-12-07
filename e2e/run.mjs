@@ -29,6 +29,13 @@
 // `vp run e2e -- --grep x` forwards its args with the literal `--`, and Playwright reads
 // everything after a `--` as file filters: that one separator is dropped.
 //
+// Runs overlap (the board runs up to 3 at once, each in its own card worktree): every test owns
+// its temp HOME, data dir, Electron user-data dir, ports and Bonjour type. The device lane is the
+// one thing that cannot run twice on a machine (real simulators and emulators): it takes the named
+// exclusive lock `device` (helpers/exclusive-lock.mjs) for as long as it runs, so another run's
+// device lane waits for it while everything else goes on. A selection with no device test lists
+// the lane first (as for perf, below) and skips it without the lock.
+//
 // On macOS the run holds a no-idle-sleep assertion (`caffeinate -w <this pid>`), and afterwards it
 // reads the power log: a host that slept or dark-woke during the run freezes the app mid-test (a
 // turn that "stays running", a click that never gets a frame) and wall-clock timeouts expire on
@@ -39,6 +46,7 @@ import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sweepStaleAvdHomes } from "./helpers/avd-fixtures.mjs";
+import { acquireSync, release } from "./helpers/exclusive-lock.mjs";
 import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
 
 const SEPARATOR = "--";
@@ -238,14 +246,15 @@ function planOf(lane) {
 const LIST_TOTAL = /Total: (\d+) tests?/;
 
 /**
- * How many tests the perf lane would run with the caller's filters, listed under the perf lane's
- * env (the config's `@perf` grep) without running anything; null when unknown (the gate stays).
+ * How many tests a lane would run with the caller's filters, listed under the lane's env (its
+ * config: the perf lane's `@perf` grep, the device lane's specs) without running anything; null
+ * when unknown (the perf gate, or the device lock, stays).
  */
-function perfSelection(laneArgs) {
+function laneSelection(lane, laneArgs) {
   const listed = spawnSync(
     playwright,
-    ["test", "-c", config, ...args, ...laneArgs, `--last-failed-file=${lastRunFileOf("perf")}`, "--list", "--pass-with-no-tests"],
-    { cwd: root, encoding: "utf8", env: { ...process.env, AFTERMATH_E2E_TARGET: target, [LANE_ENV]: "perf" } },
+    ["test", "-c", config, ...args, ...laneArgs, `--last-failed-file=${lastRunFileOf(lane)}`, "--list", "--pass-with-no-tests"],
+    { cwd: root, encoding: "utf8", env: { ...process.env, AFTERMATH_E2E_TARGET: target, [LANE_ENV]: lane } },
   );
   if (listed.status !== 0) return null;
   const m = LIST_TOTAL.exec(listed.stdout ?? "");
@@ -272,12 +281,29 @@ for (const lane of LANES) {
     continue;
   }
   if (lane === "perf") {
-    if (perfSelection(plan) === 0) {
+    if (laneSelection("perf", plan) === 0) {
       lanes[lane] = { status: SKIPPED, exitCode: 0, reason: "no @perf test selected" };
       console.log(`\n=== perf lane: no @perf test selected, skipped (no load gate) ===`);
       continue;
     }
     loadGateWaitMs = loadGate();
+  }
+  if (lane === "device") {
+    if (laneSelection("device", plan) === 0) {
+      lanes[lane] = { status: SKIPPED, exitCode: 0, reason: "no device test selected" };
+      console.log(`\n=== device lane: no device test selected, skipped (no device lock) ===`);
+      continue;
+    }
+    const waited = acquireSync("device", {
+      onWait: (owner) => console.log(`\n=== device lane: waiting for the device lock (held by pid ${owner?.pid ?? "?"}) ===`),
+    });
+    if (waited > 1000) console.log(`device lock taken after ${minutes(waited)} min`);
+    try {
+      lanes[lane] = { ...runLane(lane, plan), loadavgStart: loadavg(), deviceLockWaitMs: waited };
+    } finally {
+      release("device");
+    }
+    continue;
   }
   lanes[lane] = { ...runLane(lane, plan), loadavgStart: loadavg() };
 }

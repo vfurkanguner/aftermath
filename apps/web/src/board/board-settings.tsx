@@ -19,6 +19,9 @@ import {
   LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
+  MAX_TEST_RUNS_DEFAULT,
+  MAX_TEST_RUNS_MAX,
+  MAX_TEST_RUNS_MIN,
   MERGE_CHECK_MAX_CHARS,
   MERGE_CHECKS_MAX,
   type MergeSettings,
@@ -134,6 +137,10 @@ const TEST_COPY = {
   appBoth: "Set both the App start command and the App URL, or neither.",
   timeout: "Test run timeout (min)",
   timeoutHint: "Across every project.",
+  testRuns: "Test runs at once",
+  testRunsHint: "Across every project; saved at once. A suite takes no agent slot; a test-writing turn does.",
+  fewerTestRuns: "Fewer test runs at once",
+  moreTestRuns: "More test runs at once",
   timeoutRange: `The timeout must be ${TEST_TIMEOUT_MIN_MIN} to ${TEST_TIMEOUT_MIN_MAX} minutes.`,
   found: "Found",
   missing: "No e2e config found. Set up e2e for this project, or set an E2E command.",
@@ -163,6 +170,32 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
   const [form, setForm] = useState<TestForm | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** "Test runs at once" (`board.maxTestRuns`): null while it loads. */
+  const [testRuns, setTestRuns] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setTestRuns(null);
+    void call((c) => c.GetBoardSettings({})).then((r) => {
+      if (live && r.ok) setTestRuns(r.value.maxTestRuns ?? MAX_TEST_RUNS_DEFAULT);
+    });
+    return () => {
+      live = false;
+    };
+  }, [open]);
+
+  const changeTestRuns = async (next: number): Promise<void> => {
+    if (busy || next < MAX_TEST_RUNS_MIN || next > MAX_TEST_RUNS_MAX) return;
+    setBusy(true);
+    const r = await call((c) => c.SetBoardSettings({ maxTestRuns: next }));
+    setBusy(false);
+    if (!r.ok) {
+      setError(actionErrorCopy(r.error));
+      return;
+    }
+    setTestRuns(r.value.maxTestRuns ?? next);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -275,6 +308,39 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
             {field("appStartCommand", TEST_COPY.appStartCommand, "test-settings-app-command", TEST_COPY.appStartHint)}
             {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, TEST_COPY.appUrlPlaceholder)}
             {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
+            <div className="flex flex-col gap-1">
+              <div role="group" aria-label={TEST_COPY.testRuns} className="flex items-center gap-1">
+                <span className="flex-1 text-[12px] text-text">{TEST_COPY.testRuns}</span>
+                <button
+                  type="button"
+                  data-testid="test-settings-test-runs-dec"
+                  aria-label={TEST_COPY.fewerTestRuns}
+                  disabled={testRuns === null || busy || testRuns <= MAX_TEST_RUNS_MIN}
+                  onClick={() => testRuns !== null && void changeTestRuns(testRuns - 1)}
+                  className={STEP_CLASS}
+                >
+                  <Minus className="size-3.5" aria-hidden="true" />
+                </button>
+                <span
+                  data-testid="test-settings-test-runs"
+                  aria-live="polite"
+                  className="min-w-4 text-center text-[12px] text-text tabular-nums"
+                >
+                  {testRuns ?? ""}
+                </span>
+                <button
+                  type="button"
+                  data-testid="test-settings-test-runs-inc"
+                  aria-label={TEST_COPY.moreTestRuns}
+                  disabled={testRuns === null || busy || testRuns >= MAX_TEST_RUNS_MAX}
+                  onClick={() => testRuns !== null && void changeTestRuns(testRuns + 1)}
+                  className={STEP_CLASS}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <span className="text-[11px] text-text-muted">{TEST_COPY.testRunsHint}</span>
+            </div>
             <label className="flex items-start gap-2">
               <input
                 type="checkbox"

@@ -4,7 +4,10 @@
 // the Test (e2e) column in a card's worktree. It
 // 1. picks the e2e tests the card's change can affect: the worktree (committed or not, untracked
 //    files too) against its merge-base with `--base` (default `main`), mapped to single tests (or
-//    whole specs) by scripts/board-e2e/select.mjs. Nothing maps: a smoke set. Never the whole suite;
+//    whole specs) by scripts/board-e2e/select.mjs, capped at `--max` specs. Nothing maps: a smoke
+//    set. The whole suite only for a reason the selection states (the change touches the e2e
+//    harness or the app's boot path), shown first in the report. Every board test run takes this
+//    path, the "suite only" one (no test-writing turn) included: it is the same command;
 // 2. installs the dependencies when the worktree has none, builds (`npx vp run -r build`), and runs
 //    `AFTERMATH_E2E_TARGET=dev node e2e/run.mjs --all <specs…> [--grep <the selected tests>]`
 //    with every lane also writing
@@ -304,6 +307,8 @@ for (const s of selection.run) {
     for (const t of s.tests) console.log(`          › ${t.title}  (${t.why.join("; ")})`);
   }
 }
+if (selection.whole.length > 0)
+  console.log(`  whole suite: ${selection.whole.join("; ")}`);
 for (const s of selection.skipped) console.log(`  skip  ${s.name}  (${s.reason})`);
 for (const s of selection.dropped) console.log(`  cap   ${s.name}  (${s.why.join("; ")})`);
 if (selection.generic.length > 0)

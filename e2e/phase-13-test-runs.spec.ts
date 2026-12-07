@@ -35,6 +35,7 @@ import {
   COPY_SET_UP_E2E,
   COPY_TESTS_FAILED,
   COPY_WAITING_TEST,
+  copyWaitingTestSlot,
   COPY_APP_URL_BUSY,
   makeE2eRepo,
   relaunchP13,
@@ -266,6 +267,8 @@ test("test-run-one-per-project", async () => {
   test.setTimeout(TEST_RUN_MS * 2);
   const e = await setupP13E2e(tr);
   await setWindowSize(e, WINDOW_WIDE);
+  // One test slot (the default is 3, `test-run-three-at-once`): a second test run waits.
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxTestRuns: 1 })).ok).toBe(true);
   const holder = await rpcCard(e.page, e.projectId, "hang holder");
   const second = await rpcCard(e.page, e.projectId, "e2e-pass second");
   // The holder's test-writing turn never ends: its test run holds the project.
@@ -302,6 +305,33 @@ test("test-run-one-per-project", async () => {
     movedOutWhileWaiting: "test:cancelled",
     secondAfter: "test:completed",
   });
+});
+
+test("test-run-three-at-once", async () => {
+  // Owner rule (2026-12-07): up to 3 test runs at once (the default), a fourth waits and says how
+  // many run. Three test-writing turns that never end hold three test slots (and three agent
+  // slots: a test-writing turn takes one, ruling K-R2).
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const holders = [];
+  for (const n of [1, 2, 3]) holders.push(await rpcCard(e.page, e.projectId, `hang holder ${n}`));
+  const fourth = await rpcCard(e.page, e.projectId, "e2e-pass fourth");
+  for (const h of holders) await rpcMove(e.page, h.id, "test", 0);
+  for (const n of [1, 2, 3]) {
+    await expect(card(e.page, `hang holder ${n}`)).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
+  }
+  await rpcMove(e.page, fourth.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  await expect(card(e.page, "e2e-pass fourth")).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
+  await expect(card(e.page, "e2e-pass fourth").getByTestId("card-waiting-for")).toHaveText(copyWaitingTestSlot(3));
+  expect((await detailOf(e, fourth.id)).card.waitingFor).toBe("test-run");
+  await screenshot(e.page, "test-run-three-at-once", "fourth-waits");
+  // One holder leaves Test: the fourth takes its slot and passes.
+  await rpcMove(e.page, holders[0]!.id, "review", 0, true);
+  await waitColumn(e.page, "e2e-pass fourth", "done", TEST_RUN_MS);
+  expect(await runsOf(e, fourth.id)).toEqual(["test:completed"]);
+  evidence("test-run-three-at-once", { running: 3, fourthWaited: true, fourthAfter: "test:completed" });
 });
 
 // ---------------------------------------------------------------- K-R13: the sandboxed suite

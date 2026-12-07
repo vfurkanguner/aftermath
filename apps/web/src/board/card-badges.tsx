@@ -1,4 +1,4 @@
-import { type BoardCard, type CardMerge, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
+import { type BoardCard, type CardMerge, TESTS_PASSED_COPY, waitingForTestSlotCopy } from "@aftermath/contracts";
 import { LockIcon } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
@@ -51,6 +51,7 @@ export const CardBadges = memo(function CardBadges({
   imageCount,
   failureReason,
   waitingFor,
+  testRunsRunning = null,
   retryAt = null,
   testsPassed = null,
   liveKind = null,
@@ -64,6 +65,8 @@ export const CardBadges = memo(function CardBadges({
   imageCount: number;
   failureReason: BoardCard["failureReason"];
   waitingFor: BoardCard["waitingFor"];
+  /** With `waitingFor: "test-run"`: the test runs holding a slot now. */
+  testRunsRunning?: number | null;
   /** With `waitingFor: "retry"`: when the retry starts (C1 §2). */
   retryAt?: BoardCard["retryAt"];
   /** A Done card's passing suite run: "Tests passed", the count and the duration. */
@@ -106,7 +109,7 @@ export const CardBadges = memo(function CardBadges({
       ) : null}
       {badge === "queued" && waitingFor === "test-run" ? (
         <span data-testid="card-waiting-for" data-kind="test-run" className={STATE_CLASS}>
-          {WAITING_FOR_TEST_RUN_COPY}
+          {waitingForTestSlotCopy(testRunsRunning)}
         </span>
       ) : null}
       {retrying !== null ? (

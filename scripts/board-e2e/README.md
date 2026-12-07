@@ -17,7 +17,13 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 ## How tests are selected
 
-`scripts/board-e2e/select.mjs` maps the change to tests: a changed spec runs the tests its diff touches; a source file's test ids, exported names and changed copy strings select the tests that name them (directly or through the spec's own helper functions). A name used by a hook, a serial spec, or a changed helper runs the spec whole. A name that more than 3 specs use, or that a shared `e2e/helpers/*` file uses, is too common and never selects on its own. Nothing maps: the smoke set (`phase-1.spec.ts`). `node scripts/board-e2e.mjs --dry-run` prints the selection, each test with why.
+`scripts/board-e2e/select.mjs` maps the change to tests: a changed spec runs the tests its diff touches; a source file's test ids, exported names and changed copy strings select the tests that name them (directly or through the spec's own helper functions). A name used by a hook, a serial spec, or a changed helper runs the spec whole. A name that more than 3 specs use, or that a shared `e2e/helpers/*` file uses, is too common and never selects on its own. Nothing maps: the smoke set (`phase-1.spec.ts`). `node scripts/board-e2e.mjs --dry-run` prints the selection, each test with why. At most 8 specs run (`--max`); the rest are listed in the report as over the cap.
+
+Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a reason the selection states (`wholeSuiteReasons`): the change touches the e2e harness (`e2e/run.mjs`, the Playwright config, global setup/teardown, `helpers/launch.ts`, `helpers/target.ts`), a helper 20 or more specs import, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). The report's first note says which: "Ran the whole suite: …" or "Ran only the tests this change affects …".
+
+## Runs at the same time
+
+The board runs up to **3** test runs at once across every project (Board → Tests → "Test runs at once", 1–8). A suite takes no agent slot; only a test-writing turn takes one. A card waiting for a slot says "Waiting for a test slot (N running)". Runs do not clash: each is in its own card worktree (its own output dir, `e2e/artifacts`, `e2e/test-results`), and every test has its own temp HOME, data dir, Electron user-data dir, ports and Bonjour type. The device lane (real simulators and emulators) is the one thing that cannot run twice: `e2e/run.mjs` takes the named lock `device` (`e2e/helpers/exclusive-lock.mjs`, under `$TMPDIR/aftermath-e2e-locks`) for it, so only another run's device lane waits; a run with no device test skips the lane without the lock.
 
 ## What a run needs on the machine
 
@@ -35,4 +41,4 @@ A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). 
 
 ## Tests
 
-`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation and the Electron binary (present, copied, downloaded, failed).
+`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`).

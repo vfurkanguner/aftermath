@@ -55,6 +55,16 @@ const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/;
 
 const psOnce = (): Promise<Map<number, ProcRow> | null> =>
   new Promise((resolve) => {
+    // A spawn refused outright (`EPERM` is thrown, not passed to the callback) is a failed `ps`
+    // too (review M3), never an unhandled rejection of the scan.
+    try {
+      psSpawn(resolve);
+    } catch {
+      resolve(null);
+    }
+  });
+
+const psSpawn = (resolve: (table: Map<number, ProcRow> | null) => void) => {
     execFile(
       PS,
       ["-axo", "pid=,ppid=,pgid=,lstart="],
@@ -73,7 +83,7 @@ const psOnce = (): Promise<Map<number, ProcRow> | null> =>
         resolve(table);
       },
     );
-  });
+};
 
 /** Every process (`pid → ppid, pgid, start time`), or null when `ps` keeps failing (review M3). */
 export const processTable = async (): Promise<Map<number, ProcRow> | null> => {

@@ -289,6 +289,8 @@ test("board-test-card-not-trapped", async () => {
   // The fixture e2e project; a removal is held open `REMOVE_HOLD_MS` before its delete (step 5).
   let e = await setupP13E2e(tr, { AFTERMATH_TEST_REMOVE_HOLD_MS: String(REMOVE_HOLD_MS) });
   await setWindowSize(e, WINDOW_WIDE);
+  // One test slot (the default is 3): a second test run waits behind the first.
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxTestRuns: 1 })).ok).toBe(true);
   // "echo one" gets a worktree from one agent run (it ends in Review); "echo two" never runs.
   const one = await rpcCard(e.page, e.projectId, "echo one");
   const two = await rpcCard(e.page, e.projectId, "echo two");
@@ -479,6 +481,8 @@ test("board-test-waits-without-login-badge", async () => {
   // ends), on the fixture e2e project.
   const e = await setupP13E2e(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES });
   await setWindowSize(e, WINDOW_WIDE);
+  // One test slot (the default is 3): a second test run waits behind the first.
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxTestRuns: 1 })).ok).toBe(true);
   const holder = await rpcCard(e.page, e.projectId, "hang holder");
   const failing = await rpcCard(e.page, e.projectId, "auth-failed probe");
   const waiting = await rpcCard(e.page, e.projectId, "echo waits");
