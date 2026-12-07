@@ -7,6 +7,20 @@
 .am-md {
   min-width: 0;
   max-width: 100%;
+  /* A long URL or token in prose wraps at the column's edge instead of widening it. */
+  overflow-wrap: break-word;
+}
+
+/*
+ * Inline code (a file path, a hash) has no spaces to wrap at, and a path is wider than a narrow
+ * column (the review pane open, compact): the 500-turn demo's `Screenshot: \`…/shots/screen.png\``
+ * made the turn list 571 px wide, clipped by its `overflow-x: hidden` scroller. `anywhere` also
+ * lowers the min-content width, so a flex or table ancestor shrinks with it. Code blocks are
+ * `white-space: pre` and keep scrolling sideways in their own body; code in a table cell is left
+ * whole too, since the table scrolls in its own box.
+ */
+.am-md :not(pre) > code:not(table code) {
+  overflow-wrap: anywhere;
 }
 
 /* Tables: Streamdown's wrapper holds an `overflow-x: auto` box; keep the wrapper itself narrow. */
