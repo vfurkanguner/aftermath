@@ -285,7 +285,8 @@ test("pull: B continues A's worktree chat; A keeps a link; B's first completed t
   await Effect.runPromise(PubSub.publish(B.activity, { type: "turn-ended", threadId: newId, turnId: "x", outcome: "completed", origin: "owner", at: Date.now() } as ThreadActivity));
   await until("A's worktree removal", async () => !existsSync(path));
   expect(out(A.repo, "rev-parse", "--verify", "aftermath/pull-a")).toMatch(/^[0-9a-f]{40}$/);
-  expect(await moveState(A, moveId, "out")).toBe("done");
+  // The worktree goes first, then the move's state is written: wait for the write, not race it.
+  await until("A's move marked done", async () => (await moveState(A, moveId, "out")) === "done");
 });
 
 test("a card moves with its thread: same column, paused, its history as activity; A's card goes", async () => {
