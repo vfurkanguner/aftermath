@@ -1,4 +1,4 @@
-import { RemoteRpcs } from "@aftermath/contracts";
+import { contractVersionText, RemoteRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { LinkManager } from "../remote/link-manager.js";
@@ -22,6 +22,12 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
       // Tailscale spec: the owner's reach (host-only), and the tailnet routes any signed device may learn.
       SetRemoteReach: ({ reach, sameUserCheck }) => remote.setReach(reach, sameUserCheck).pipe(dbBoundary("SetRemoteReach")),
       GetHostRoutes: () => remote.hostRoutes.pipe(dbBoundary("GetHostRoutes")),
+      // iPhone spec §3: the phone re-checks the contract major over the signed channel.
+      GetHostInfo: () =>
+        remote.hostName.pipe(
+          Effect.map((hostName) => ({ contract: contractVersionText(), hostName })),
+          dbBoundary("GetHostInfo"),
+        ),
       WatchRemoteHost: () => remote.watch.pipe(dbBoundaryStream("WatchRemoteHost")),
       DismissRemoteNotice: () => remote.dismissNotice.pipe(dbBoundary("DismissRemoteNotice")),
       OpenPairingWindow: ({ phone }) => remote.openPairing(phone).pipe(dbBoundary("OpenPairingWindow")),

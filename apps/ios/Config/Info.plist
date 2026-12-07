@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- iPhone spec §5.3: the host's pairing link, from our scanner, the system Camera or `simctl openurl`. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>co.getaftermath.ios.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>aftermath</string>
+			</array>
+		</dict>
+	</array>
+	<!-- iPhone spec §7.2: LAN hosts are plain ws:// (IP literals); a tailnet's MagicDNS name (*.ts.net)
+	     is plain too, encrypted by WireGuard underneath. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

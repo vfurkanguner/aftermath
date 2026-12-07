@@ -1,0 +1,113 @@
+import AftermathKit
+import CryptoKit
+import Foundation
+import Network
+import Observation
+import UIKit
+
+/// The app's state: the device key, the paired hosts and their connections, the pairing in progress.
+@MainActor
+@Observable
+final class AppModel {
+    let store: HostStore
+    let secrets: SecretStore
+    let transport: HostTransport = URLSessionTransport()
+    private(set) var deviceKey: (any DeviceKey)?
+    private(set) var keyFailure: String?
+    private(set) var hosts: [HostModel] = []
+    var pairing: PairFlow?
+    /// With one host the app opens on its threads; this shows the host list instead.
+    var showHostList = false
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+
+    init() {
+        secrets = KeychainStore()
+        store = HostStore(store: secrets)
+        do {
+            deviceKey = try DeviceKeyStore.loadOrCreate(store: secrets, soft: Self.useSoftKeys)
+        } catch {
+            keyFailure = error.localizedDescription
+        }
+        hosts = store.hosts().sorted { $0.pairedAt < $1.pairedAt }.map(makeHost)
+    }
+
+    /// Debug builds only (spec §4): `-AftermathSoftKeys YES` uses a software key kept in the
+    /// Keychain, as the simulator has no Secure Enclave. Compiled out of Release.
+    static var useSoftKeys: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "AftermathSoftKeys") || !SecureEnclaveDeviceKey.isAvailable
+        #else
+        return false
+        #endif
+    }
+
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    private func makeHost(_ paired: PairedHost) -> HostModel {
+        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport) { [store] updated in
+            try? store.update(updated.hostId) { $0 = updated }
+        }
+        if deviceKey != nil { host.start() }
+        return host
+    }
+
+    // MARK: pairing
+
+    /// `aftermath://pair?…` from the system Camera, `simctl openurl` or our scanner.
+    func open(_ url: URL) {
+        guard url.scheme == "aftermath" else { return }
+        startPairing(text: url.absoluteString)
+    }
+
+    func addMac() {
+        guard let key = deviceKey else { return }
+        pairing = PairFlow(link: nil, key: key, transport: transport, owner: self)
+    }
+
+    func startPairing(text: String) {
+        guard let key = deviceKey else { return }
+        if let flow = pairing, flow.link == nil {
+            flow.use(text)
+        } else {
+            let flow = PairFlow(link: nil, key: key, transport: transport, owner: self)
+            pairing = flow
+            flow.use(text)
+        }
+    }
+
+    /// A finished pairing: stored, and its connection started.
+    func paired(_ host: PairedHost, pushKey: SymmetricKey) {
+        try? store.save(host)
+        try? store.savePushKey(pushKey, hostId: host.hostId)
+        if let old = hosts.first(where: { $0.id == host.hostId }) {
+            old.stop()
+            hosts.removeAll { $0.id == host.hostId }
+        }
+        hosts.append(makeHost(host))
+        showHostList = false
+    }
+
+    // MARK: connections
+
+    func reconnectAll() {
+        for h in hosts { h.reconnect() }
+    }
+
+    /// A network change redials at once (spec §7.2).
+    func watchNetwork() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        var first = true
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                if first { first = false; return }
+                self?.reconnectAll()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "aftermath.path"))
+        pathMonitor = monitor
+    }
+}

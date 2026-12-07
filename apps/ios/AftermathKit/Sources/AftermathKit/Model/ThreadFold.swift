@@ -1,0 +1,348 @@
+import Foundation
+
+// A port of the web's fold (`apps/web/src/data/thread-view.ts` `foldEvents`) and of its turn
+// segmenting (`apps/web/src/chat/turn-chrome.tsx` `segmentParts`), iPhone spec §7.4. Same item
+// kinds, same rules. Swift's value types give the web's copy-on-change for free.
+
+public enum TurnState: String, Equatable, Sendable {
+    case running, completed, failed, interrupted
+}
+
+public struct ToolPart: Equatable, Sendable {
+    public var toolCallId: String
+    public var name: String
+    public var input: JSONValue
+    /// nil while the call runs.
+    public var output: String?
+    public var isError: Bool
+    /// The subagent call this belongs to (`parentToolCallId`).
+    public var parent: String?
+    /// MCP Apps: the call has a view.
+    public var app: (server: String, resourceUri: String)?
+
+    public static func == (a: ToolPart, b: ToolPart) -> Bool {
+        a.toolCallId == b.toolCallId && a.name == b.name && a.input == b.input && a.output == b.output
+            && a.isError == b.isError && a.parent == b.parent && a.app?.server == b.app?.server && a.app?.resourceUri == b.app?.resourceUri
+    }
+}
+
+public struct ApprovalPart: Equatable, Sendable {
+    public var requestId: String
+    public var toolName: String
+    public var input: JSONValue
+    public var reason: String
+    public var path: String?
+    public var allowAlways: AllowAlways
+    public var folder: String?
+    /// nil while unanswered.
+    public var decision: String?
+    public var decidedBy: Actor?
+    public var answers: [String: String]?
+    public var planMode: String?
+    public var feedback: String?
+    public var app: Bool
+}
+
+public enum PartView: Equatable, Sendable {
+    case text(partId: String, text: String, parent: String?)
+    case reasoning(partId: String, text: String, parent: String?)
+    case tool(ToolPart)
+    case approval(ApprovalPart)
+    case notice(seq: Int, text: String)
+
+    /// The subagent call a part belongs to, if any.
+    public var parent: String? {
+        switch self {
+        case let .text(_, _, p), let .reasoning(_, _, p): return p
+        case let .tool(t): return t.parent
+        case .approval, .notice: return nil
+        }
+    }
+
+    public var tool: ToolPart? {
+        if case let .tool(t) = self { return t }
+        return nil
+    }
+}
+
+public struct TurnUsage: Equatable, Sendable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var cacheReadTokens: Int?
+    public var cacheCreationTokens: Int?
+    public var costUsd: Double?
+    public var costPartial: Bool
+    public var durationMs: Int?
+    public var models: [String]
+
+    init(_ body: UsageBody) {
+        let detailed = body.cacheReadTokens != nil
+        let names = body.models?.map(\.model) ?? (body.model.map { [$0] } ?? [])
+        inputTokens = body.inputTokens
+        outputTokens = body.outputTokens
+        cacheReadTokens = detailed ? body.cacheReadTokens : nil
+        cacheCreationTokens = detailed ? (body.cacheCreationTokens ?? 0) : nil
+        costUsd = detailed ? body.costUsd : nil
+        costPartial = !detailed || body.costUsd == nil
+        durationMs = body.durationMs
+        models = unique(names)
+    }
+
+    /// A retry adds to the turn's usage, never replaces it.
+    func adding(_ body: UsageBody) -> TurnUsage {
+        let next = TurnUsage(body)
+        var out = self
+        let bothDetailed = cacheReadTokens != nil && next.cacheReadTokens != nil
+        out.inputTokens += next.inputTokens
+        out.outputTokens += next.outputTokens
+        out.cacheReadTokens = bothDetailed ? cacheReadTokens! + next.cacheReadTokens! : nil
+        out.cacheCreationTokens = bothDetailed ? (cacheCreationTokens ?? 0) + (next.cacheCreationTokens ?? 0) : nil
+        out.costUsd = addNullable(costUsd, next.costUsd)
+        out.costPartial = costPartial || next.costPartial
+        out.durationMs = addNullable(durationMs, next.durationMs)
+        out.models = unique(models + next.models)
+        return out
+    }
+}
+
+func addNullable<T: AdditiveArithmetic>(_ a: T?, _ b: T?) -> T? {
+    guard let a else { return b }
+    guard let b else { return a }
+    return a + b
+}
+
+func unique(_ items: [String]) -> [String] {
+    var seen = Set<String>()
+    return items.filter { seen.insert($0).inserted }
+}
+
+public struct TurnView: Equatable, Sendable, Identifiable {
+    public var turnId: String
+    public var userText = ""
+    public var userActor: Actor?
+    public var userAttachments: [AttachmentRef] = []
+    public var state: TurnState = .running
+    public var error: String?
+    public var failureReason: String?
+    public var failureAccountId: String?
+    public var interruptedBy: String?
+    public var interruptActor: Actor?
+    public var parts: [PartView] = []
+    public var usage: TurnUsage?
+
+    public var id: String { turnId }
+
+    public init(turnId: String) { self.turnId = turnId }
+}
+
+public struct ThreadView: Equatable, Sendable {
+    public var lastSeq = 0
+    public var turns: [TurnView] = []
+    public var sessionId: String?
+
+    public init() {}
+
+    /// Folds a batch of events. Idempotent: an event with `seq <= lastSeq` is a replay and is
+    /// skipped. An event of a type this build doesn't know still moves `lastSeq` (so a resume
+    /// never asks for it again) but changes nothing else.
+    public mutating func fold(_ events: [ThreadEvent]) {
+        for e in events { fold(e) }
+    }
+
+    public mutating func fold(_ e: ThreadEvent) {
+        guard e.seq > lastSeq else { return }
+        lastSeq = e.seq
+        switch e.body {
+        case let .session(id):
+            sessionId = id
+            return
+        case .unknown:
+            return
+        default:
+            break
+        }
+        let t = turnIndex(e.turnId)
+        switch e.body {
+        case let .userMessage(text, attachments):
+            turns[t].userText = text
+            turns[t].userActor = e.actor
+            turns[t].userAttachments = attachments
+        case .turnStarted, .session, .unknown:
+            break
+        case let .textDelta(partId, text, parent):
+            appendText(t, reasoning: false, partId: partId, text: text, parent: parent)
+        case let .reasoningDelta(partId, text, parent):
+            appendText(t, reasoning: true, partId: partId, text: text, parent: parent)
+        case let .toolCall(id, name, input, parent):
+            turns[t].parts.append(.tool(ToolPart(toolCallId: id, name: name, input: input, output: nil, isError: false, parent: parent, app: nil)))
+        case let .toolResult(id, output, isError):
+            changeTools(t, id) { $0.output = output; $0.isError = isError }
+        case let .approvalRequest(requestId, _, toolName, input, reason, path, allowAlways, folder, app):
+            turns[t].parts.append(.approval(ApprovalPart(requestId: requestId, toolName: toolName, input: input, reason: reason, path: path, allowAlways: allowAlways, folder: folder, decision: nil, decidedBy: nil, answers: nil, planMode: nil, feedback: nil, app: app)))
+        case let .approvalResolved(requestId, decision, answers, mode, feedback):
+            for i in turns[t].parts.indices {
+                guard case var .approval(a) = turns[t].parts[i], a.requestId == requestId else { continue }
+                a.decision = decision
+                a.decidedBy = e.actor
+                a.answers = answers
+                a.planMode = mode
+                a.feedback = feedback
+                turns[t].parts[i] = .approval(a)
+            }
+        case let .usage(body):
+            turns[t].usage = turns[t].usage?.adding(body) ?? TurnUsage(body)
+        case .turnCompleted:
+            turns[t].state = .completed
+        case let .turnFailed(message, reason, accountId):
+            turns[t].state = .failed
+            turns[t].error = message
+            turns[t].failureReason = reason
+            turns[t].failureAccountId = accountId
+        case let .turnInterrupted(reason):
+            turns[t].state = .interrupted
+            turns[t].interruptedBy = reason
+            turns[t].interruptActor = e.actor
+        case let .notice(text):
+            turns[t].parts.append(.notice(seq: e.seq, text: text))
+        case let .mcpApp(id, server, uri):
+            changeTools(t, id) { $0.app = (server, uri) }
+        }
+    }
+
+    /// The event's turn (searched from the end, where a stream writes); made when new.
+    mutating func turnIndex(_ turnId: String) -> Int {
+        if let i = turns.lastIndex(where: { $0.turnId == turnId }) { return i }
+        turns.append(TurnView(turnId: turnId))
+        return turns.count - 1
+    }
+
+    mutating func appendText(_ t: Int, reasoning: Bool, partId: String, text: String, parent: String?) {
+        let i = turns[t].parts.lastIndex { part in
+            switch part {
+            case let .text(id, _, _): return !reasoning && id == partId
+            case let .reasoning(id, _, _): return reasoning && id == partId
+            default: return false
+            }
+        }
+        guard let i else {
+            turns[t].parts.append(reasoning ? .reasoning(partId: partId, text: text, parent: parent) : .text(partId: partId, text: text, parent: parent))
+            return
+        }
+        switch turns[t].parts[i] {
+        case let .text(id, old, p): turns[t].parts[i] = .text(partId: id, text: old + text, parent: p)
+        case let .reasoning(id, old, p): turns[t].parts[i] = .reasoning(partId: id, text: old + text, parent: p)
+        default: break
+        }
+    }
+
+    mutating func changeTools(_ t: Int, _ toolCallId: String, _ change: (inout ToolPart) -> Void) {
+        for i in turns[t].parts.indices {
+            guard case var .tool(tool) = turns[t].parts[i], tool.toolCallId == toolCallId else { continue }
+            change(&tool)
+            turns[t].parts[i] = .tool(tool)
+        }
+    }
+}
+
+// MARK: segments (how a turn is drawn)
+
+/// Claude Code's subagent tools: `Agent` (formerly `Task`).
+public let subagentToolNames: Set<String> = ["Agent", "Task"]
+
+public extension PartView {
+    var isSubagentCall: Bool { tool.map { subagentToolNames.contains($0.name) } ?? false }
+    /// A shell command: consecutive ones fold into one group.
+    var isShell: Bool { tool?.name == "Bash" }
+}
+
+public indirect enum PartSegment: Equatable, Sendable {
+    case part(PartView, index: Int)
+    case commands([ToolPart], firstIndex: Int)
+    /// A subagent call with its own parts under it; `steps`: its direct tool calls.
+    case subagent(ToolPart, index: Int, children: [PartSegment], steps: Int)
+
+    public var id: Int {
+        switch self {
+        case let .part(_, i), let .commands(_, i), let .subagent(_, i, _, _): return i
+        }
+    }
+}
+
+/// A turn's parts as drawn, one level at a time: a subagent's parts go under the call that
+/// started it (only when that call comes earlier in the turn), recursively; a loop is drawn flat;
+/// on each level a run of two or more shell commands folds into one `commands` segment.
+public func segmentParts(_ parts: [PartView]) -> [PartSegment] {
+    var subagentCalls = Set<String>()
+    var byParent: [String: [Int]] = [:]
+    let top = "\u{0}top"
+    for (index, part) in parts.enumerated() {
+        let key = part.parent.flatMap { subagentCalls.contains($0) ? $0 : nil } ?? top
+        if part.isSubagentCall, let t = part.tool { subagentCalls.insert(t.toolCallId) }
+        byParent[key, default: []].append(index)
+    }
+    func level(_ parent: String, _ seen: Set<String>) -> [PartSegment] {
+        let indices = byParent[parent] ?? []
+        var out: [PartSegment] = []
+        var k = 0
+        while k < indices.count {
+            let i = indices[k]
+            let part = parts[i]
+            if part.isShell {
+                var run: [ToolPart] = []
+                var j = k
+                while j < indices.count, parts[indices[j]].isShell, let t = parts[indices[j]].tool {
+                    run.append(t)
+                    j += 1
+                }
+                if run.count >= 2 {
+                    out.append(.commands(run, firstIndex: i))
+                    k = j
+                    continue
+                }
+            }
+            if part.isSubagentCall, let call = part.tool, !seen.contains(call.toolCallId) {
+                let children = level(call.toolCallId, seen.union([call.toolCallId]))
+                let steps = (byParent[call.toolCallId] ?? []).filter { parts[$0].tool != nil }.count
+                out.append(.subagent(call, index: i, children: children, steps: steps))
+            } else {
+                out.append(.part(part, index: i))
+            }
+            k += 1
+        }
+        return out
+    }
+    return level(top, [])
+}
+
+public extension TurnView {
+    /// Unanswered approvals of a running turn.
+    var pendingApprovals: [ApprovalPart] {
+        guard state == .running else { return [] }
+        return parts.compactMap { if case let .approval(a) = $0, a.decision == nil { return a } else { return nil } }
+    }
+
+    /// The running turn's status line, from its last part (as the web's).
+    var activity: String? {
+        guard state == .running else { return nil }
+        let pending = pendingApprovals
+        if !pending.isEmpty {
+            if pending.allSatisfy({ $0.toolName == "AskUserQuestion" }) { return "Waiting for your answer" }
+            if pending.allSatisfy({ $0.toolName == "ExitPlanMode" }) { return "Waiting for your plan review" }
+            return "Waiting for approval"
+        }
+        switch parts.last {
+        case .text?: return "Writing…"
+        case let .tool(t)? where t.output == nil: return "Running a tool…"
+        default: return "Thinking…"
+        }
+    }
+
+    /// The agent's own prose (not a subagent's), trimmed and joined.
+    var assistantText: String {
+        parts.compactMap { part -> String? in
+            guard case let .text(_, text, nil) = part else { return nil }
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }.joined(separator: "\n\n")
+    }
+}

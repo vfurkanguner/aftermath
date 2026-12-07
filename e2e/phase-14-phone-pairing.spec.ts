@@ -26,8 +26,9 @@ import { streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { openSettings } from "./helpers/phase9";
-import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, lanRequest } from "./helpers/remote-signer";
+import { createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { remoteSession } from "./helpers/remote-rpc";
+import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
 const { screenshot, record, writeReport } = p14;
@@ -44,6 +45,11 @@ const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const NAMES_SETTLE_MS = 5_000;
 const PHONE_NAME = "E2E iPhone";
+/** `CONTRACT_VERSION` (contracts `remote.ts`) since `GetHostInfo` (iPhone M2). */
+const CONTRACT = "1.1";
+const CLOCK_SLACK_MS = 60_000;
+const THREAD_TITLE = "Phone wire";
+const TURN_TEXT = "hello from the phone test";
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`). */
 const COPY_PAIR_A_PHONE = "Pair a phone";
@@ -65,6 +71,7 @@ type PhoneHost = {
   hostId: string | null;
   hostPub: string | null;
   port: number | null;
+  hostName: string;
   pairing: { closesAt: number; pending: { requestId: string; code: string; kind: string; verification: string; deviceKind?: string } | null; phoneUrl?: string } | null;
 };
 
@@ -312,6 +319,99 @@ test("phone-pairing-qr-owner", async () => {
   expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key)).status).toBe(HTTP_NOT_FOUND);
   expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key, true)).status).toBe(HTTP_UNAUTHORIZED);
   expect((await signedProbe(host.port!, host.hostId!, deviceId, makePhone().key)).status).toBe(HTTP_UNAUTHORIZED);
+});
+
+/** QR scanned, codes match, the owner approves: the phone's device id. */
+const pairOwnerPhone = async (a: Instance, url: URL, phone: ReturnType<typeof makePhone>): Promise<string> => {
+  const q = url.searchParams;
+  const { socket } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  socket.send({ confirm: "match" });
+  const approve = prompt.getByTestId("pairing-prompt-approve");
+  await expect(approve).toBeEnabled({ timeout: UI_MS });
+  await approve.click();
+  const paired = await socket.next();
+  expect(paired).toMatchObject({ paired: true, pairedAs: "owner" });
+  socket.close();
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  return paired.deviceId as string;
+};
+
+type WireEvent = { threadId: string; seq: number; turnId: string; body: { type: string; text?: string } };
+type WireWorkspace = { projects: { project: { id: string; name: string }; threads: { id: string; title: string; status: string; updatedAt: string }[] }[] };
+
+// iPhone M2 (spec §3, §7.2): what the app's AftermathKit does once paired, over the same wire. `/hello`
+// carries the contract (1.1) and a `Date` the phone takes its clock offset from; the P-256 signed `/rpc`
+// upgrade is accepted; `GetHostInfo` re-checks the contract and names the host; `WatchWorkspace` lists
+// the owner's thread; `SubscribeThread` replays its events and resumes after a seq without repeats.
+// How this can fail: `GetHostInfo` missing from the access table (refused or a boot failure), a contract
+// other than the one `/hello` says, a P-256 upgrade refused, a resume that repeats or skips events.
+test("phone-app-rpc-wire", async () => {
+  const t = "phone-app-rpc-wire";
+  const { a, url, host } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const deviceId = await pairOwnerPhone(a, url, phone);
+  const port = host.port!;
+  const hostId = host.hostId!;
+
+  // /hello: the proof, the contract hint and the host's clock.
+  const challenge = randomBytes(16).toString(B64);
+  const hi = await hello(port, challenge);
+  expect(hi.status).toBe(200);
+  const helloJson = hi.json as { hostId?: string; sig?: string; contract?: string };
+  expect(helloJson.hostId).toBe(hostId);
+  expect(hostProofVerifies(host.hostPub!, hostId, challenge, helloJson.sig!)).toBe(true);
+  expect(helloJson.contract).toBe(CONTRACT);
+  const hostDate = Date.parse(String(hi.headers.date));
+  expect(Math.abs(hostDate - Date.now())).toBeLessThan(CLOCK_SLACK_MS);
+
+  // The signed upgrade with the phone's P-256 key, then GetHostInfo over it.
+  const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+  try {
+    const info = await session.call("GetHostInfo", {});
+    expect(info.ok).toBe(true);
+    const value = (info as { value: { contract: string; hostName: string } }).value;
+    expect(value.contract).toBe(CONTRACT);
+    expect(value.hostName.length).toBeGreaterThan(0);
+    expect(value.hostName).toBe((await remoteHost(a.page, (h) => h.on)).hostName);
+    expect((await session.call("GetHostRoutes", {})).ok).toBe(true);
+
+    // The owner's thread with one finished turn, then the phone's Threads list shows it.
+    const first = session.stream("WatchWorkspace", {});
+    const ws1 = (await first.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace;
+    first.interrupt();
+    const projectId = ws1.projects[0]!.project.id;
+    const thread = await createThread(a.page, projectId, THREAD_TITLE);
+    await waitTurnEnd(a.dataDir, thread.id, await sendRpc(a.page, thread.id, TURN_TEXT));
+    const workspace = session.stream("WatchWorkspace", {});
+    await workspace.waitFor((v) => v.some((w) => (w as WireWorkspace).projects.some((p) => p.threads.some((x) => x.id === thread.id && x.status === "idle"))), UI_MS);
+    workspace.interrupt();
+
+    // SubscribeThread from 0: the whole thread, seq 1.. without gaps, the message and the turn's end.
+    const stored = storedEvents(a.dataDir, thread.id);
+    const last = stored.at(-1)!.seq;
+    const all = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
+    const events = (await all.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
+    all.interrupt();
+    expect(events.map((e) => e.seq)).toEqual(stored.map((e) => e.seq));
+    expect(events.find((e) => e.body.type === "user-message")?.body.text).toBe(TURN_TEXT);
+    expect(events.some((e) => e.body.type === "turn-completed")).toBe(true);
+
+    // A resume after seq k (the phone back from a drop) gets only seq > k.
+    const k = Math.floor(last / 2);
+    const rest = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: k });
+    const resumed = (await rest.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
+    rest.interrupt();
+    expect(resumed.map((e) => e.seq)).toEqual(stored.filter((e) => e.seq > k).map((e) => e.seq));
+
+    // An unknown thread is NotFound, a typed failure the phone shows as words.
+    const missing = session.stream("SubscribeThread", { threadId: "no-such-thread", afterSeq: 0 });
+    expect(await missing.ended).toMatchObject({ ok: false, tag: "NotFound" });
+  } finally {
+    session.close();
+  }
+  await screenshot(a.page, t, "a-after-phone-rpc");
 });
 
 test("phone-pairing-wrong-qr-is-another-person", async () => {

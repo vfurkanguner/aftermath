@@ -163,6 +163,8 @@ export interface RemoteServiceShape {
   readonly setReach: (reach: RemoteReach, sameUserCheck: boolean) => Effect.Effect<void, RemoteUnavailable>;
   /** The routes a paired device may also use (`GetHostRoutes`): the tailnet ones, while listening on it. */
   readonly hostRoutes: Effect.Effect<readonly HostRoute[]>;
+  /** The name this host goes by (`GetHostInfo`, the pairing `hostName`, Bonjour). */
+  readonly hostName: Effect.Effect<string>;
 }
 
 export class RemoteService extends Context.Service<RemoteService, RemoteServiceShape>()("aftermath/RemoteService") {}
@@ -970,6 +972,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         setOn,
         setReach,
         hostRoutes,
+        hostName: Effect.sync(() => hostName),
         dismissNotice,
         watch: SubscriptionRef.changes(stateRef),
         openPairing,
