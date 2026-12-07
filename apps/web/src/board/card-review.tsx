@@ -1,6 +1,8 @@
 import {
   type BoardCard,
   type CardReview as CardReviewData,
+  type FindingRound,
+  findingRounds,
   type PreviousFindingStatus,
   REVIEW_NO_VERDICT_COPY,
   type ReviewFinding,
@@ -26,7 +28,14 @@ const COPY = {
   openThread: "Open review thread",
   previous: "Previous findings",
   finding: "Finding",
+  rounds: "Automatic rounds",
 } as const;
+
+/** "Needs you": a finding's state across rounds, beside its severity. */
+export const ROUND_COPY: Record<FindingRound, string> = {
+  new: "new",
+  "not-fixed": "still not fixed",
+};
 
 /** Review convergence: how an anchored re-review checked each finding of the last `changes` verdict. */
 const STATUS_COPY: Record<PreviousFindingStatus, string> = {
@@ -48,15 +57,19 @@ export function CardReview({
   card,
   review,
   projectId,
+  rounds = null,
 }: {
   card: BoardCard;
   review: CardReviewData;
   projectId: string;
+  /** Automatic rounds used and the limit (`2/3`); null: not shown. */
+  rounds?: { readonly used: number; readonly max: number } | null;
 }) {
   const report = review.report;
   const active = review.state === "pending" || review.state === "queued" || review.state === "running";
   const shown: Shown = report !== null ? report.verdict : active ? "reviewing" : "error";
   const exhausted = card.badge === "rounds-exhausted";
+  const findingRound = report === null ? [] : findingRounds(report);
   return (
     <section data-testid="drawer-review" data-verdict={report?.verdict ?? shown} className="flex flex-col gap-1.5">
       <h4 className="text-xs font-medium text-text-muted">{COPY.title}</h4>
@@ -67,6 +80,11 @@ export function CardReview({
             {shown === "approve" ? COPY.approve : shown === "changes" ? COPY.changes : shown === "reviewing" ? COPY.reviewing : COPY.error}
           </span>
         </span>
+        {rounds !== null && rounds.used > 0 ? (
+          <span data-testid="drawer-review-rounds" className="font-mono text-[11px] text-text-muted">
+            {`${COPY.rounds} ${rounds.used}/${rounds.max}`}
+          </span>
+        ) : null}
       </div>
       {report !== null ? (
         <p data-testid="drawer-review-summary" className="text-[12px] break-words whitespace-pre-wrap text-text">
@@ -107,10 +125,20 @@ export function CardReview({
         <ol data-testid="drawer-review-findings" className="flex flex-col gap-2">
           {report.findings.map((finding, i) => {
             const loc = location(finding);
+            const round = findingRound[i] ?? "new";
             return (
-              <li key={i} data-testid="drawer-review-finding" data-severity={finding.severity} className="flex flex-col gap-0.5">
+              <li
+                key={i}
+                data-testid="drawer-review-finding"
+                data-severity={finding.severity}
+                data-round={round}
+                className="flex flex-col gap-0.5"
+              >
                 <span className="flex items-center gap-2 text-[11px] text-text-muted">
                   <span>{finding.severity}</span>
+                  <span data-testid="drawer-review-finding-round" className={round === "not-fixed" ? "text-warn" : undefined}>
+                    {ROUND_COPY[round]}
+                  </span>
                   {loc !== null ? (
                     <span data-testid="drawer-review-finding-loc" className="font-mono break-all">
                       {loc}

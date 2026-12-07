@@ -58,18 +58,26 @@ const extensionOf = (path) => {
  * @param {object} [extra]
  * @param {Array<{name: string, reason: string}>} [extra.skipped] specs not run, and why
  * @param {string[]} [extra.notes] shown in the report
+ * @param {Array<object>} [extra.checks] `report-1` results of checks run beside the suite (the
+ *   packaging externals check): counted like tests, so a failed one fails the run
  * @param {(file: string, title: string) => string|null} [extra.screenshotOf] a failing test's own screenshot
  *   (absolute path) when Playwright attached none: the suite's specs save theirs themselves
  * @returns {{ doc: object, copies: Array<{from: string, to: string}> }} `to` relative to `results/`
  */
 export function toReportDocument(
   lanes,
-  { skipped = [], notes = [], screenshotOf: ownShot = () => null } = {},
+  { skipped = [], notes = [], checks = [], screenshotOf: ownShot = () => null } = {},
 ) {
   const results = [];
   const copies = [];
   const summary = { selected: 0, passed: 0, failed: 0, flaky: 0 };
   let durationMs = 0;
+  for (const check of checks) {
+    results.push(check);
+    summary.selected += 1;
+    if (check.status === "passed") summary.passed += 1;
+    else summary.failed += 1;
+  }
   for (const { lane, report } of lanes) {
     durationMs += Math.max(0, Number(report?.stats?.duration) || 0);
     for (const fileSuite of report?.suites ?? []) {

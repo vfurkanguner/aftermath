@@ -14,6 +14,8 @@ public struct PushMessage: Codable, Equatable, Sendable {
     public let threadTitle: String?
     public let cardId: String?
     public let requestId: String?
+    /// `question` / `plan` (iPhone M4): an approval that needs the app, so no Approve / Deny.
+    public let asks: String?
     public let title: String
     public let body: String
     public let ts: Double

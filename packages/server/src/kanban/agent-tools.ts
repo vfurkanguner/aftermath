@@ -24,6 +24,7 @@ import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
 import { CANCELLED_MESSAGE, KanbanEngine } from "./engine.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
+import { cardStatusOf } from "./card-status.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
@@ -360,6 +361,19 @@ export const agentToolsLayer = Layer.effectDiscard(
         return ok({ cards: cards.map((c) => cardView(c, turn.threadId)) });
       });
 
+    /** "Needs you": one card's column, attention, rounds, last review, tests, merge and recent activity. */
+    const cardStatus = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const caller = yield* callerOf(turn.threadId);
+        if (caller === null) return refused(TOOL_FAILED);
+        const target = yield* targetOf(caller, input);
+        if (typeof target === "string") return refused(target);
+        const detail = yield* board.detail(target.id).pipe(Effect.option);
+        if (Option.isNone(detail)) return refused(NO_CARD);
+        saw(turn, target);
+        return ok(cardStatusOf(detail.value, { attention: target.attention, maxRounds: engine.agentSettings().autoRounds }));
+      });
+
     const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) => {
       /** C1: the card staged in Todo, held from the dispatcher until this tool's own move is done. */
       let held: string | null = null;
@@ -367,8 +381,11 @@ export const agentToolsLayer = Layer.effectDiscard(
         const name = "board_create_card";
         const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
-        const column = columnArg(input);
-        if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
+        const asked = columnArg(input);
+        if (asked === null || asked === undefined) return refused(UNKNOWN_COLUMN);
+        // 2026-12-07: a new card has no work to merge, so one made in Merge is made in Done (it
+        // would wait in Merge outside the queue otherwise).
+        const column: BoardColumn = asked === "merge" ? "done" : asked;
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
         // Checked before the card is made, so a bad list changes nothing; `create` checks it again
@@ -800,6 +817,13 @@ export const agentToolsLayer = Layer.effectDiscard(
             "Lists the cards of this project's board (read-only): id, title, column, and whether it is this turn's own card or one it created.",
           params: [{ ...COLUMN_PARAM, description: `Only this column (${BOARD_COLUMNS.join(", ")}).`, required: false }],
           call: guarded("board_list_cards", (input) => listCards(turn, input)),
+        },
+        {
+          name: "board_card_status",
+          description:
+            "One card's status (read-only; omit cardId for this turn's own card): its column, attention and whether it needs the owner (why, and the action that unblocks it), automatic rounds used of the limit, the last review's verdict and findings (severity, file:line, text, new or still not fixed), the last test report's summary, merge state, progress note and recent activity.",
+          params: [CARD_ID_PARAM],
+          call: guarded("board_card_status", (input) => cardStatus(turn, input)),
         },
         {
           name: "board_create_card",

@@ -16,8 +16,10 @@
 //
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
 // in through the fake issuer; the host binds loopback and advertises a per-test service type.
-import { createHash, createHmac, createECDH, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createDecipheriv, createHash, createHmac, createECDH, type ECDH, generateKeyPairSync, hkdfSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +30,7 @@ import { rpcCard, streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { closeSettings, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteExit, remoteSession } from "./helpers/remote-rpc";
 import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -105,7 +107,7 @@ test.afterAll(() => {
 // ---------------------------------------------------------------- the rig
 
 /** The host: loopback, its own Bonjour type, signed in as the owner through the fake issuer. */
-const launchHost = async (): Promise<Instance> => {
+const launchHost = async (env: Record<string, string> = {}): Promise<Instance> => {
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
   const inst = await launchInstance("A", {
@@ -114,6 +116,7 @@ const launchHost = async (): Promise<Instance> => {
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
       AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
+      ...env,
     },
   });
   live.push(inst);
@@ -155,8 +158,8 @@ const remoteSection = async (page: Page): Promise<Locator> => {
 };
 
 /** Signed in, remote access On, then "Pair a phone": the QR and the link the server published. */
-const openPhoneWindow = async (t: string): Promise<{ a: Instance; section: Locator; url: URL; host: PhoneHost }> => {
-  const a = await launchHost();
+const openPhoneWindow = async (t: string, env: Record<string, string> = {}): Promise<{ a: Instance; section: Locator; url: URL; host: PhoneHost }> => {
+  const a = await launchHost(env);
   await signInOwner(a);
   const section = await remoteSection(a.page);
   const toggle = section.getByTestId("remote-access-switch");
@@ -181,13 +184,13 @@ const openPhoneWindow = async (t: string): Promise<{ a: Instance; section: Locat
 };
 
 /** The phone: a P-256 signing key (the Secure Enclave's curve) and a push key-agreement key. */
-const makePhone = (): { key: KeyObject; devicePub: string; pushKexPub: string } => {
+const makePhone = (): { key: KeyObject; devicePub: string; pushKexPub: string; kex: ECDH } => {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
   const devicePub = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, B64), Buffer.from(jwk.y, B64)]).toString(B64);
   const kex = createECDH("prime256v1");
   kex.generateKeys();
-  return { key: privateKey, devicePub, pushKexPub: kex.getPublicKey().toString(B64) };
+  return { key: privateKey, devicePub, pushKexPub: kex.getPublicKey().toString(B64), kex };
 };
 
 const qrMac = (token: string, hostId: string, devicePub: string, pushKexPub: string): string =>
@@ -223,7 +226,11 @@ const openSocket = (url: string): Promise<Socket> =>
   });
 
 /** The phone's `/pair` v2 up to the shown code; `mac`: the `qrMac` it sends (undefined: none). */
-const phoneReachesCode = async (url: URL, phone: ReturnType<typeof makePhone>, mac: string | undefined): Promise<{ socket: Socket; code: string }> => {
+const phoneReachesCode = async (
+  url: URL,
+  phone: ReturnType<typeof makePhone>,
+  mac: string | undefined,
+): Promise<{ socket: Socket; code: string; step2: Record<string, unknown>; clientNonce: string }> => {
   const q = url.searchParams;
   const socket = await openSocket(`ws://${q.get("a")!.split(",")[0]}/pair`);
   const clientNonce = randomBytes(32).toString(B64);
@@ -251,7 +258,7 @@ const phoneReachesCode = async (url: URL, phone: ReturnType<typeof makePhone>, m
     hostNonce: step2.hostNonce as string,
     clientNonce,
   });
-  return { socket, code };
+  return { socket, code, step2, clientNonce };
 };
 
 const signedProbe = (port: number, hostId: string, deviceId: string, key: KeyObject, tamper = false) => {
@@ -414,6 +421,238 @@ test("phone-app-rpc-wire", async () => {
     session.close();
   }
   await screenshot(a.page, t, "a-after-phone-rpc");
+});
+
+// ---------------------------------------------------------------- iPhone M4: push
+
+/** Spec values (contracts `push.ts`, `remote.ts`), restated so a drift fails. */
+const PUSH_KEY_CONTEXT = "aftermath-push-v1";
+const APNS_TOPIC = "co.getaftermath.ios";
+const APNS_TOKEN = "ab".repeat(32);
+const KEY_ID = "ABCDE12345";
+const TEAM_ID = "TEAM123456";
+const PUSH_THREAD_TITLE = "Phone push";
+/** The scripted agent's `tools` fixture asks to run Bash `pnpm test` (an approval in an ask thread). */
+const TOOLS_PROMPT = "tools please";
+const COPY_NO_KEY = "No key: iPhones paired with this Mac get no notifications.";
+const COPY_BAD_KEY_ID = "The Key ID is 10 letters or digits.";
+const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s) registered`;
+const PUSH_WAIT_MS = 20_000;
+
+type Captured = { env: string; path: string; headers: Record<string, string>; body: { aps: Record<string, unknown>; e: string } };
+type Plain = { v: number; kind: string; hostId: string; hostName: string; threadId?: string; threadTitle?: string; requestId?: string; title: string; body: string };
+
+/** The phone's own push key (spec §6.2): HKDF over the pairing's ECDH, salted with both nonces. */
+const phonePushKey = (phone: ReturnType<typeof makePhone>, step2: Record<string, unknown>, clientNonce: string, hostId: string, deviceId: string): Buffer => {
+  const shared = phone.kex.computeSecret(Buffer.from(step2.hostPushKexPub as string, B64));
+  const salt = Buffer.concat([Buffer.from(step2.hostNonce as string, B64), Buffer.from(clientNonce, B64)]);
+  return Buffer.from(hkdfSync("sha256", shared, salt, Buffer.from([PUSH_KEY_CONTEXT, hostId, deviceId].join(SEP), "utf8"), 32));
+};
+
+/** What the Notification Service Extension does: AES-256-GCM, nonce ‖ ciphertext ‖ tag, AAD = device id. */
+const openEnvelope = (key: Buffer, deviceId: string, sealed: string): Plain => {
+  const raw = Buffer.from(sealed, B64);
+  const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+  decipher.setAAD(Buffer.from(deviceId, "utf8"));
+  decipher.setAuthTag(raw.subarray(raw.length - 16));
+  return JSON.parse(Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]).toString("utf8")) as Plain;
+};
+
+const capturedPushes = (dir: string): Captured[] =>
+  readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .sort()
+    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as Captured);
+
+/** `POST /rpc-once?b=<sha256(body)>`, signed by the phone's P-256 key (spec §6.4); `digestOf` overrides what the digest covers. */
+const rpcOnce = (port: number, hostId: string, deviceId: string, key: KeyObject, body: string, digestOf = body): Promise<{ status: number; text: string }> => {
+  const path = `/rpc-once?b=${createHash("sha256").update(digestOf).digest(B64)}`;
+  const ts = String(Date.now());
+  const nonce = randomBytes(16).toString(B64);
+  const sig = sign("sha256", canonicalRequest({ hostId, method: "POST", pathAndQuery: path, ts, nonce }), { key, dsaEncoding: "ieee-p1363" });
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        method: "POST",
+        agent: false,
+        headers: { [HEADER_DEVICE]: deviceId, [HEADER_TS]: ts, [HEADER_NONCE]: nonce, [HEADER_SIG]: sig.toString(B64), "content-type": "application/json", connection: "close" },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+};
+
+// iPhone M4 (spec §6, §8): the owner sets an APNs key in Settings → Remote access → "iPhone
+// notifications"; a paired phone registers its token over the signed channel; an approval in an ask
+// thread goes out as an APNs request (captured, `AFTERMATH_TEST_APNS=capture:<dir>`) whose alert is
+// the placeholder and whose sealed `e` the phone opens to the real text and request id; the phone's
+// lock-screen Deny reaches the host through a signed `/rpc-once` and resolves the approval; the same
+// collapse id then says "Answered", and the finished turn (the phone not watching) is pushed too.
+// Revoking the phone deletes its push key and registration.
+// How this can fail: the Settings key form refuses a valid key or accepts a bad Key ID; RegisterPush
+// missing from the access table (refused) or SetApnsKey reachable by a phone; no capture written, or
+// one carrying the thread title / the command in clear; an envelope the phone's key can't open; a
+// rewritten `/rpc-once` body accepted; the resolution not collapsing onto the approval; a revoked
+// phone keeping its push secrets.
+test("phone-push-approval-capture-and-rpc-once", async () => {
+  const t = "phone-push-approval-capture-and-rpc-once";
+  const capture = mkdtempSync(join(tmpdir(), "aftermath-apns-"));
+  try {
+    const { a, section, url, host } = await openPhoneWindow(t, { AFTERMATH_TEST_APNS: `capture:${capture}` });
+    const phone = makePhone();
+    const q = url.searchParams;
+    const { socket, step2, clientNonce } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+    const prompt = a.page.getByTestId("pairing-prompt");
+    await expect(prompt).toBeVisible({ timeout: UI_MS });
+    socket.send({ confirm: "match" });
+    await expect(prompt.getByTestId("pairing-prompt-approve")).toBeEnabled({ timeout: UI_MS });
+    await prompt.getByTestId("pairing-prompt-approve").click();
+    const paired = await socket.next();
+    expect(paired).toMatchObject({ paired: true, pairedAs: "owner" });
+    socket.close();
+    await expect(prompt).toBeHidden({ timeout: UI_MS });
+    const deviceId = paired.deviceId as string;
+    const port = host.port!;
+    const hostId = host.hostId!;
+    const pushKey = phonePushKey(phone, step2, clientNonce, hostId, deviceId);
+
+    // Settings → Remote access → iPhone notifications: no key yet; a bad Key ID is refused; a real
+    // P-256 .p8 (made here, never stored in the repo) is accepted and shown by its Key ID only.
+    const notifications = section.getByTestId("iphone-notifications");
+    await expect(notifications).toBeVisible({ timeout: UI_MS });
+    await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(COPY_NO_KEY, { timeout: UI_MS });
+    await expect(notifications.getByTestId("iphone-notifications-status")).toHaveAttribute("data-configured", "false");
+    const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    await notifications.getByTestId("apns-key-id").fill("short");
+    await notifications.getByTestId("apns-team-id").fill(TEAM_ID);
+    await notifications.getByTestId("apns-p8").fill(p8);
+    await notifications.getByTestId("apns-save").click();
+    await expect(notifications.getByTestId("iphone-notifications-failed")).toHaveText(COPY_BAD_KEY_ID, { timeout: UI_MS });
+    await notifications.getByTestId("apns-key-id").fill(KEY_ID);
+    await notifications.getByTestId("apns-save").click();
+    await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(0), { timeout: UI_MS });
+    await expect(notifications.getByTestId("iphone-notifications-status")).toHaveAttribute("data-configured", "true");
+    await expect(notifications.getByTestId("iphone-notifications-failed")).toHaveCount(0);
+    await expect(notifications.getByTestId("apns-p8")).toHaveValue("");
+    await expect(notifications.getByTestId("iphone-notifications-clear")).toBeVisible();
+    await screenshot(a.page, t, "a-apns-key-set");
+    // Sealed at rest: the .p8 text is not in the database.
+    const db = join(a.dataDir, DB_FILE);
+    const storedKey = query(db, `SELECT value FROM settings WHERE key = 'push.apnsKey'`);
+    expect(storedKey).toHaveLength(1);
+    expect(String(storedKey[0]!.value)).not.toContain(p8.split("\n")[1]!);
+
+    // The phone registers over the signed channel; it may not touch the host's key.
+    const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+    let projectId: string;
+    try {
+      expect((await session.call("RegisterPush", { token: APNS_TOKEN, env: "sandbox" })).ok).toBe(true);
+      const prefs = await session.call("GetPushPrefs", {});
+      expect(prefs).toEqual({ ok: true, value: { prefs: { approvals: true, turns: true, cards: true }, registered: true, configured: true } });
+      expect(await session.call("SetApnsKey", { keyId: KEY_ID, teamId: TEAM_ID, p8 })).toMatchObject({ ok: false, tag: "NotFound" });
+      expect(await session.call("GetApnsStatus", {})).toMatchObject({ ok: false, tag: "NotFound" });
+      const ws = session.stream("WatchWorkspace", {});
+      projectId = ((await ws.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace).projects[0]!.project.id;
+      ws.interrupt();
+    } finally {
+      session.close();
+    }
+    expect(query(db, `SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId)).toEqual([{ token: APNS_TOKEN, env: "sandbox" }]);
+
+    // Settings counts the registered phone (read again when the section opens).
+    await closeSettings(a.page);
+    const reopened = await remoteSection(a.page);
+    await expect(reopened.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(1), { timeout: UI_MS });
+
+    // An approval in an ask thread: one APNs request to the phone's token, the placeholder alert.
+    const thread = await createThread(a.page, projectId, PUSH_THREAD_TITLE, { permissionMode: "ask" });
+    const turnId = await sendRpc(a.page, thread.id, TOOLS_PROMPT);
+    await expect.poll(() => capturedPushes(capture).length, { timeout: PUSH_WAIT_MS }).toBeGreaterThanOrEqual(1);
+    const asked = capturedPushes(capture)[0]!;
+    expect(asked.env).toBe("sandbox");
+    expect(asked.path).toBe(`/3/device/${APNS_TOKEN}`);
+    expect(asked.headers).toMatchObject({ "apns-topic": APNS_TOPIC, "apns-push-type": "alert", "apns-priority": "10" });
+    expect(asked.headers.authorization).toMatch(/^bearer [^.]+\.[^.]+\.<signature>$/);
+    expect(asked.headers["apns-collapse-id"]).toHaveLength(32);
+    expect(asked.body.aps).toMatchObject({ alert: { title: "Aftermath", body: "New activity" }, "mutable-content": 1, category: "APPROVAL", "interruption-level": "time-sensitive" });
+    // Apple sees no title, command or id in clear.
+    const wire = JSON.stringify(asked);
+    for (const secret of [PUSH_THREAD_TITLE, "pnpm test", thread.id]) expect(wire).not.toContain(secret);
+
+    // The phone opens it: the real text and the request it answers.
+    await expect.poll(() => storedEvents(a.dataDir, thread.id).some((e) => e.type === "approval-request"), { timeout: UI_MS }).toBe(true);
+    const request = storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-request")!;
+    const requestId = request.body.requestId as string;
+    const plain = openEnvelope(pushKey, deviceId, asked.body.e);
+    expect(plain).toMatchObject({ v: 1, kind: "approval", hostId, threadId: thread.id, threadTitle: PUSH_THREAD_TITLE, requestId, body: "Needs approval: Bash `pnpm test`" });
+    expect(plain.title).toContain(PUSH_THREAD_TITLE);
+    expect(() => openEnvelope(pushKey, "another-device", asked.body.e)).toThrow();
+
+    // The lock-screen Deny through /rpc-once: a body rewritten to approve (its digest no longer
+    // matching the signed query) is refused, an approve-always is not on the allow-list, then Deny.
+    const deny = JSON.stringify({ tag: "RespondToApproval", payload: { threadId: thread.id, requestId, decision: "deny" } });
+    const approve = deny.replace('"deny"', '"approve"');
+    expect((await rpcOnce(port, hostId, deviceId, phone.key, approve, deny)).status).toBe(400);
+    const always = deny.replace('"deny"', '"approve-always"');
+    expect(await rpcOnce(port, hostId, deviceId, phone.key, always)).toEqual({ status: 400, text: JSON.stringify({ error: "RpcOnceRefused" }) });
+    expect(await rpcOnce(port, hostId, deviceId, phone.key, deny)).toEqual({ status: 200, text: JSON.stringify({ ok: true }) });
+    const end = await waitTurnEnd(a.dataDir, thread.id, turnId);
+    // Whatever the scripted agent does with a denied tool, the turn's end is pushed by its outcome.
+    const endKind = end.type === "turn-completed" ? "turn-finished" : "turn-failed";
+    const resolved = storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-resolved")!;
+    expect(resolved.body).toMatchObject({ requestId, decision: "deny" });
+    // Answered once: a second Deny is the gate's own refusal.
+    expect((await rpcOnce(port, hostId, deviceId, phone.key, deny)).status).toBe(409);
+
+    // The resolution collapses onto the approval ("Answered"); the turn's end is pushed (not watching).
+    expect(end.type === "turn-completed" || end.type === "turn-failed").toBe(true);
+    await expect.poll(() => capturedPushes(capture).map((c) => openEnvelope(pushKey, deviceId, c.body.e).kind), { timeout: PUSH_WAIT_MS }).toEqual(
+      expect.arrayContaining(["approval", "approval-resolved", endKind]),
+    );
+    const all = capturedPushes(capture);
+    const answered = all.find((c) => openEnvelope(pushKey, deviceId, c.body.e).kind === "approval-resolved")!;
+    expect(answered.headers["apns-collapse-id"]).toBe(asked.headers["apns-collapse-id"]);
+    expect(answered.body.aps).toMatchObject({ alert: { title: "Aftermath", body: "Answered" }, category: "TURN" });
+    const finished = all.find((c) => openEnvelope(pushKey, deviceId, c.body.e).kind === endKind)!;
+    expect(finished.body.aps).toMatchObject({ alert: { title: "Aftermath", body: "New activity" }, category: "TURN" });
+    expect(openEnvelope(pushKey, deviceId, finished.body.e).body).toMatch(endKind === "turn-finished" ? /^Turn finished/ : /^Turn failed$/);
+    for (const c of all) expect(JSON.stringify(c)).not.toContain(PUSH_THREAD_TITLE);
+
+    // The access log counts pushes, never their text.
+    const pushRows = query(db, `SELECT detail FROM remote_audit WHERE event = 'push' AND device_id = ?`, deviceId);
+    expect(pushRows.length).toBeGreaterThanOrEqual(3);
+    for (const row of pushRows) {
+      expect(JSON.parse(String(row.detail))).toMatchObject({ count: 1, outcome: "sent" });
+      expect(String(row.detail)).not.toContain(PUSH_THREAD_TITLE);
+    }
+    await screenshot(a.page, t, "a-after-push");
+
+    // Revoked: its push key and registration go at once, and nothing more is sent to it.
+    const deviceRow = reopened.locator(`[data-testid="remote-device"][data-device-id="${deviceId}"]`);
+    await expect(deviceRow).toBeVisible({ timeout: UI_MS });
+    await deviceRow.getByTestId("remote-device-revoke").click();
+    await deviceRow.getByTestId("remote-device-revoke-confirm").click();
+    await expect.poll(() => query(db, `SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NOT NULL`, deviceId).length, { timeout: UI_MS }).toBe(1);
+    expect(query(db, `SELECT device_id FROM device_push_keys WHERE device_id = ?`, deviceId)).toEqual([]);
+    expect(query(db, `SELECT device_id FROM push_registrations WHERE device_id = ?`, deviceId)).toEqual([]);
+    const before = capturedPushes(capture).length;
+    const again = await sendRpc(a.page, thread.id, "echo after revoke");
+    await waitTurnEnd(a.dataDir, thread.id, again);
+    // Give the notifier the time a push would take, then: none.
+    await a.page.waitForTimeout(2_000);
+    expect(capturedPushes(capture)).toHaveLength(before);
+  } finally {
+    rmSync(capture, { recursive: true, force: true });
+  }
 });
 
 type QueuedWire = { id: string; text: string };

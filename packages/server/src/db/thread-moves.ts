@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql";
 import type { MovePeer, MoveViewState, ThreadMoveState, ThreadMoveView } from "@aftermath/contracts";
 
 /*
- * Thread move (migration 0046): one row per move and side (`out` on the source, `in` on the
+ * Thread move (migration 0048): one row per move and side (`out` on the source, `in` on the
  * target), with its progress; and the move columns on `threads`.
  */
 

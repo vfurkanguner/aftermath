@@ -23,13 +23,13 @@ import { SqlClient } from "effect/sql";
  */
 
 /** The presence kinds: capped apart from the access-management rows. */
-const PRESENCE_KINDS = ["connect", "disconnect"] as const;
+const PRESENCE_KINDS = ["connect", "disconnect", "push"] as const;
 
 /** The kinds this host writes itself (`pair` and `deny` come from `pairing-host.ts`). */
 export type AuditKind = Exclude<RemoteAuditKind, "activity">;
 
 const ACTIVITY: RemoteAuditKind = "activity";
-const KINDS = new Set<string>(["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "move-begin", "move-commit", "move-abort"]);
+const KINDS = new Set<string>(["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "push", "move-begin", "move-commit", "move-abort"]);
 
 /**
  * Prunes `remote_audit`: each class (presence, everything else) down to its own cap. `id` is the
@@ -37,11 +37,12 @@ const KINDS = new Set<string>(["pair", "deny", "grant", "ungrant", "connect", "d
  */
 export const pruneAudit = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const [connect, disconnect] = PRESENCE_KINDS;
-  yield* sql`DELETE FROM remote_audit WHERE event IN (${connect}, ${disconnect}) AND id <= (
-    SELECT id FROM remote_audit WHERE event IN (${connect}, ${disconnect}) ORDER BY id DESC LIMIT 1 OFFSET ${REMOTE_AUDIT_PRESENCE_ROWS_MAX})`;
-  yield* sql`DELETE FROM remote_audit WHERE event NOT IN (${connect}, ${disconnect}) AND id <= (
-    SELECT id FROM remote_audit WHERE event NOT IN (${connect}, ${disconnect}) ORDER BY id DESC LIMIT 1 OFFSET ${REMOTE_AUDIT_ROWS_MAX})`;
+  // iPhone M4: push rows are as chatty as presence, so they share its cap and never evict a pairing.
+  const [connect, disconnect, push] = PRESENCE_KINDS;
+  yield* sql`DELETE FROM remote_audit WHERE event IN (${connect}, ${disconnect}, ${push}) AND id <= (
+    SELECT id FROM remote_audit WHERE event IN (${connect}, ${disconnect}, ${push}) ORDER BY id DESC LIMIT 1 OFFSET ${REMOTE_AUDIT_PRESENCE_ROWS_MAX})`;
+  yield* sql`DELETE FROM remote_audit WHERE event NOT IN (${connect}, ${disconnect}, ${push}) AND id <= (
+    SELECT id FROM remote_audit WHERE event NOT IN (${connect}, ${disconnect}, ${push}) ORDER BY id DESC LIMIT 1 OFFSET ${REMOTE_AUDIT_ROWS_MAX})`;
 });
 
 /** Deletes all but the newest `REMOTE_AUDIT_ROWS_MAX` rows of `remote_activity` (newest by `at`). */

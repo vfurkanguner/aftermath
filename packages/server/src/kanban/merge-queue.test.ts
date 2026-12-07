@@ -4,6 +4,7 @@ import { describe, expect, test } from "vite-plus/test";
 import type { SavedApproval } from "../db/card-runs.js";
 import {
   AFFECTED_UNIT_TESTS,
+  PACKAGING_EXTERNALS,
   DEFAULT_MERGE_CHECKS,
   approvalCovers,
   mergeButtonRefusal,
@@ -23,7 +24,7 @@ const card = (
   id: string,
   mergeState: string | null,
   mergeQueuedAt: number | null,
-  column: "done" | "in_progress" = "done",
+  column: "merge" | "done" | "in_progress" = "merge",
 ) => ({ id, column, mergeState, mergeQueuedAt }) as const;
 
 describe("queueOrder", () => {
@@ -44,8 +45,9 @@ describe("queueOrder", () => {
     ]);
     expect(order.map((c) => c.id)).toEqual(["m", "w", "q"]);
   });
-  test("a card outside Done is never in the queue", () => {
+  test("a card outside Merge is never in the queue (Done is on main)", () => {
     expect(queueOrder([card("a", "queued", 1, "in_progress")])).toEqual([]);
+    expect(queueOrder([card("d", "queued", 1, "done")])).toEqual([]);
   });
   test("equal times order by id (stable across reads)", () => {
     expect(queueOrder([card("b", "queued", 1), card("a", "queued", 1)]).map((c) => c.id)).toEqual(["a", "b"]);
@@ -160,7 +162,7 @@ describe("settings", () => {
   });
   test("merge.checks: a JSON list of commands, else the default", () => {
     // No install entry: the harness installs before the checks (merge-deps.ts); the task cache off.
-    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS]);
+    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS, PACKAGING_EXTERNALS]);
     expect(parseMergeChecks(Option.none())).toEqual(DEFAULT_MERGE_CHECKS);
     expect(parseMergeChecks(Option.some('["make check", " npm test "]'))).toEqual(["make check", "npm test"]);
     expect(parseMergeChecks(Option.some("[]"))).toEqual([]);
@@ -185,17 +187,18 @@ describe("settings", () => {
 });
 
 describe("mergeButtonRefusal (the owner's Merge button)", () => {
-  test("queues a card in Done that is not merged, reverted or in the queue", () => {
+  test("queues a card in Merge (or one that passed Merge into Done) that is not merged, reverted or in the queue", () => {
+    expect(mergeButtonRefusal({ column: "merge", mergeState: null })).toBeNull();
+    expect(mergeButtonRefusal({ column: "merge", mergeState: "failed" })).toBeNull();
+    expect(mergeButtonRefusal({ column: "merge", mergeState: "conflict" })).toBeNull();
     expect(mergeButtonRefusal({ column: "done", mergeState: null })).toBeNull();
-    expect(mergeButtonRefusal({ column: "done", mergeState: "failed" })).toBeNull();
-    expect(mergeButtonRefusal({ column: "done", mergeState: "conflict" })).toBeNull();
   });
-  test("refuses outside Done, merged, reverted, and already queued", () => {
-    expect(mergeButtonRefusal({ column: "review", mergeState: null })).toBe("the card is not in Done");
+  test("refuses outside Merge and Done, merged, reverted, and already queued", () => {
+    expect(mergeButtonRefusal({ column: "review", mergeState: null })).toBe("the card is not in Merge or Done");
     expect(mergeButtonRefusal({ column: "done", mergeState: "merged" })).toBe("the card is already merged");
     expect(mergeButtonRefusal({ column: "done", mergeState: "reverted" })).toMatch(/reverted/);
     for (const s of ["queued", "merging", "waiting"] as const) {
-      expect(mergeButtonRefusal({ column: "done", mergeState: s })).toBe("the card is already in the merge queue");
+      expect(mergeButtonRefusal({ column: "merge", mergeState: s })).toBe("the card is already in the merge queue");
     }
   });
 });

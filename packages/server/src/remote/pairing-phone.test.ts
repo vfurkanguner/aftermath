@@ -11,7 +11,7 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { AuthService, type AuthServiceShape } from "../auth/auth-service.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
-import { RemoteService, type RemoteServiceShape, remoteServiceLayer } from "./remote-service.js";
+import { RemoteService, type RemoteServiceConfig, type RemoteServiceShape, remoteServiceLayer } from "./remote-service.js";
 import { derivePushKey, qrMac, sasV2 } from "./sas.js";
 import { canonicalRequest } from "./signing.js";
 import { makeTailscale } from "./tailscale.js";
@@ -51,7 +51,10 @@ const owner = {
 
 const sealer = makeSealer(randomBytes(32));
 
-const withHost = (body: (remote: RemoteServiceShape) => Effect.Effect<void, unknown, SqlClient.SqlClient>): Promise<void> => {
+const withHost = (
+  body: (remote: RemoteServiceShape) => Effect.Effect<void, unknown, SqlClient.SqlClient>,
+  extra: Partial<Pick<RemoteServiceConfig, "rpcOnce" | "heard">> = {},
+): Promise<void> => {
   const dir = tempDir("phone-pair-");
   const iface = join(dir, "iface");
   writeFileSync(iface, LOOPBACK);
@@ -67,6 +70,7 @@ const withHost = (body: (remote: RemoteServiceShape) => Effect.Effect<void, unkn
     lanTap: undefined,
     tailscale: makeTailscale({ e2e: true, testIface: iface, testCli: cli }),
     tailnetPollMs: 100,
+    ...extra,
   }).pipe(Layer.provideMerge(dbLayer(dataDir)), Layer.provide(Layer.succeed(AuthService, owner)));
   return Effect.runPromise(
     Effect.gen(function* () {
@@ -134,6 +138,47 @@ const signedGet = (port: number, hostId: string, deviceId: string, key: KeyObjec
         req.end();
       }),
   );
+
+/** `POST /rpc-once`: signed by `key` unless `unsigned`; `digest` overrides the body's `?b=` (iPhone M4). */
+const postRpcOnce = (
+  port: number,
+  hostId: string,
+  deviceId: string,
+  key: KeyObject,
+  body: string,
+  opts: { unsigned?: boolean; digest?: string } = {},
+) =>
+  Effect.promise(
+    () =>
+      new Promise<{ status: number; text: string }>((resolve) => {
+        const digest = opts.digest ?? createHash("sha256").update(body).digest(B64URL);
+        const path = `/rpc-once?b=${digest}`;
+        const ts = String(Date.now());
+        const nonce = randomBytes(16).toString(B64URL);
+        const sig = sign("sha256", canonicalRequest({ hostId, method: "POST", pathAndQuery: path, ts, nonce }), { key, dsaEncoding: "ieee-p1363" });
+        const signed = opts.unsigned === true ? {} : { "aftermath-device": deviceId, "aftermath-ts": ts, "aftermath-nonce": nonce, "aftermath-sig": sig.toString(B64URL) };
+        const req = request({ host: LOOPBACK, port, path, method: "POST", agent: false, headers: { ...signed, "content-type": "application/json", connection: "close" } }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
+        });
+        req.on("error", () => resolve({ status: 0, text: "" }));
+        req.end(body);
+      }),
+  );
+
+/** Pairs a phone as the owner's and returns what signing needs. */
+const pairOwnerPhone = (remote: RemoteServiceShape) =>
+  Effect.gen(function* () {
+    const phone = makePhone();
+    const { socket, pending, hostId, port } = yield* pairPhone(remote, phone, {});
+    socket.send({ confirm: "match" });
+    yield* stateWhen(remote, (s) => s.pairing?.pending?.clientConfirmed === true);
+    yield* remote.decidePairing(pending.requestId, "approve", [], undefined);
+    const paired = yield* Effect.promise(() => socket.next());
+    socket.close();
+    return { phone, hostId, port, deviceId: paired.deviceId as string };
+  });
 
 /** Runs a v2 pairing up to the shown code; `mac` overrides the phone's `qrMac`. */
 const pairPhone = (remote: RemoteServiceShape, phone: ReturnType<typeof makePhone>, opts: { mac?: (token: string, hostId: string) => string | undefined }) =>
@@ -238,5 +283,47 @@ test.skipIf(!SH_WORKS)("a plain pairing window carries no phone link", () =>
       yield* remote.openPairing();
       const open = yield* stateWhen(remote, (s) => s.pairing !== null);
       expect(open.pairing!.phoneUrl).toBeUndefined();
+    }),
+  ), 20_000);
+
+test.skipIf(!SH_WORKS)("POST /rpc-once: signed, body bound by its digest, bounded, JSON, then handed to the handler as the caller", () => {
+  const calls: Array<{ deviceId: string; body: unknown }> = [];
+  const heard: string[] = [];
+  return withHost(
+    (remote) =>
+      Effect.gen(function* () {
+        const { phone, hostId, port, deviceId } = yield* pairOwnerPhone(remote);
+        const ok = JSON.stringify({ tag: "RespondToApproval", payload: { threadId: "t1", requestId: "r1", decision: "deny" } });
+        // Unsigned, or signed by another key: the guard's bare 401, the handler never runs.
+        expect((yield* postRpcOnce(port, hostId, deviceId, phone.privateKey, ok, { unsigned: true })).status).toBe(401);
+        expect((yield* postRpcOnce(port, hostId, deviceId, makePhone().privateKey, ok)).status).toBe(401);
+        // A Deny rewritten into an Approve on the way: its digest no longer matches the signed query.
+        const approve = ok.replace("deny", "approve");
+        const denyDigest = createHash("sha256").update(ok).digest(B64URL);
+        expect((yield* postRpcOnce(port, hostId, deviceId, phone.privateKey, approve, { digest: denyDigest })).status).toBe(400);
+        // Over 16 KB: the read stops and the connection is cut (no answer); not JSON: 400.
+        expect([0, 400]).toContain((yield* postRpcOnce(port, hostId, deviceId, phone.privateKey, JSON.stringify({ pad: "x".repeat(17 * 1024) }))).status);
+        expect((yield* postRpcOnce(port, hostId, deviceId, phone.privateKey, "{not json")).status).toBe(400);
+        expect(calls).toEqual([]);
+        // The real thing: the handler's answer, as the signed device.
+        const answer = yield* postRpcOnce(port, hostId, deviceId, phone.privateKey, ok);
+        expect(answer).toEqual({ status: 200, text: JSON.stringify({ ok: true }) });
+        expect(calls).toEqual([{ deviceId, body: JSON.parse(ok) }]);
+        // Each signed request is the device being heard from (the watchers' liveness clock).
+        expect(heard).toContain(deviceId);
+      }),
+    {
+      rpcOnce: (caller, body) => Effect.sync(() => (calls.push({ deviceId: caller.deviceId, body }), { status: 200, body: { ok: true } })),
+      heard: (id) => void heard.push(id),
+    },
+  );
+}, 30_000);
+
+test.skipIf(!SH_WORKS)("without a handler, /rpc-once is not served", () =>
+  withHost((remote) =>
+    Effect.gen(function* () {
+      const { phone, hostId, port, deviceId } = yield* pairOwnerPhone(remote);
+      const ok = JSON.stringify({ tag: "RespondToApproval", payload: { threadId: "t1", requestId: "r1", decision: "deny" } });
+      expect((yield* postRpcOnce(port, hostId, deviceId, phone.privateKey, ok)).status).toBe(404);
     }),
   ), 20_000);

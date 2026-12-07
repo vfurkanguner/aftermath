@@ -1,4 +1,4 @@
-import { ACCOUNTS_COPY, ATTACHMENT_PLACEHOLDER, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, ATTACHMENT_PLACEHOLDER, type BoardNoticeKind, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
 
 /*
  * The only place notification text is built (spec §10.6 ruling 5). Titles are fixed phrases or
@@ -207,4 +207,30 @@ export const replyText = (names: NotificationNames, reply: string): Notification
     title: cut(cleanName(names.title), NOTIFY_TITLE_MAX),
     body: cut(`${REPLY_PREFIX}"${quote}"`, NOTIFY_BODY_MAX),
   };
+};
+
+/** "Needs you" (2026-12-07): the board's notification titles, one per `BoardNoticeKind`. */
+export const BOARD_NOTICE_TITLES: Readonly<Record<BoardNoticeKind, string>> = {
+  "needs-you": "A card needs you",
+  merged: "Card merged",
+  "queue-paused": "Merge queue paused",
+  "queue-failing": "Merge queue is stuck",
+};
+
+/**
+ * A board notice: its fixed title, and `<card title>: <reason> · <project>` (the merged one names
+ * the card only). The reason is the board's own wording (`needsYouOf`, a merge reason): cleaned
+ * and cut like a name.
+ */
+export const boardNoticeText = (
+  kind: BoardNoticeKind,
+  names: { readonly title: string | undefined; readonly reason: string | undefined; readonly projectName: string | undefined },
+): NotificationText => {
+  const title = cut(BOARD_NOTICE_TITLES[kind], NOTIFY_TITLE_MAX);
+  // A paused queue names no card: the project is the whole story.
+  if (names.title === undefined) return { title, body: cut(cleanName(names.projectName), NOTIFY_BODY_MAX) };
+  const cardTitle = cleanName(names.title);
+  const reason = cleanName(names.reason, "");
+  const first = reason === "" || kind === "merged" ? cardTitle : `${cardTitle}: ${reason}`;
+  return { title, body: twoPartBody(first, cleanName(names.projectName)) };
 };

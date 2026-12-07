@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- iPhone spec §6.2: the Keychain group shared with the Notification Service Extension. -->
+	<key>AftermathKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)co.getaftermath.ios.shared</string>
 	<!-- iPhone spec §5.3: the host's pairing link, from our scanner, the system Camera or `simctl openurl`. -->
 	<key>CFBundleURLTypes</key>
 	<array>

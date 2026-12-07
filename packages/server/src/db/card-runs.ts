@@ -421,7 +421,7 @@ export const setTestReport = (id: string, report: TestReport) =>
   }).pipe(Effect.asVoid, Effect.orDie);
 
 /**
- * The Done cards of a project whose newest test run passed: their passed count and duration (the
+ * The Merge and Done cards of a project whose newest test run passed: their passed count and duration (the
  * board's "Tests passed" note). One query per board read; a row that does not decode is skipped.
  */
 export const passedTestSummaries = (projectId: string) =>
@@ -429,7 +429,7 @@ export const passedTestSummaries = (projectId: string) =>
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{ readonly cardId: string; readonly report: string }>`
       SELECT r.card_id AS cardId, r.test_report AS report FROM card_runs r JOIN cards c ON c.id = r.card_id
-      WHERE c.project_id = ${projectId} AND c.column_id = 'done' AND r.kind = 'test' AND r.state = 'completed'
+      WHERE c.project_id = ${projectId} AND c.column_id IN ('merge','done') AND r.kind = 'test' AND r.state = 'completed'
         AND r.test_report IS NOT NULL
         AND r.seq = (SELECT MAX(r2.seq) FROM card_runs r2 WHERE r2.card_id = r.card_id AND r2.kind = 'test')`;
     const out = new Map<string, { readonly passed: number; readonly durationMs: number }>();

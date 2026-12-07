@@ -9,18 +9,19 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
- * - 0046_thread_move: `thread_moves`, then `threads.move_state`, `threads.moved_to`,
+ * - 0048_thread_move: `thread_moves`, then `threads.move_state`, `threads.moved_to`,
  *   `threads.agent_note`;
- * - 0045_card_cancelled: only a `cards` rebuild (the widened attention CHECK), left alone as 0024's
- *   and 0028's are: the re-run skips a table that already has the flag;
+ * - 0047_push: the triggers `push_device_ended` and `push_account_ended`, then `push_registrations`
+ *   (its index goes with it) and `push_prefs`;
+ * - 0046_merge_column, 0045_card_cancelled: `cards` rebuilds only (the column CHECK gains `merge`,
+ *   the attention CHECK `cancelled`), left alone as 0024's and 0028's are: their re-runs skip a
+ *   table that already has them, and 0046's move of queued Done cards into Merge finds nothing;
  * - 0044_run_reviewed_fingerprint: `card_runs.reviewed_fingerprint`;
- * - 0043_noise_keys: columns and an index on `paired_devices` / `paired_hosts`, which go with those
- *   tables (0017's undo);
- * - 0042_iphone_devices: `device_push_keys` (before `paired_devices`, which it references); its
- *   `paired_devices` columns go with that table;
+ * - 0043_noise_keys, 0042_iphone_devices: `device_push_keys`; their `paired_devices` and
+ *   `paired_hosts` columns (and the index `paired_devices_noise_pub`) go with those remote tables;
  * - 0041_mcp_app_views: `mcp_app_views`;
  * - 0040_card_harness: `cards.harness_reason`, `cards.harness_count`, `cards.sandbox_skips` (its
- *   `cards` rebuild is left alone, as 0045's);
+ *   `cards` rebuild, the attention CHECK, is left alone like the others);
  * - 0039_scheduled_tasks: `scheduled_task_runs`, `scheduled_tasks`, then `threads.scheduled_task_id`,
  *   `threads.unattended`, `threads.max_turns`, `cards.created_by_label`, `cards.created_by_task_run`;
  * - 0038_scm_undo: `scm_undo`;
@@ -58,8 +59,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0046_thread_move`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 46;
+/** The newest migration this helper undoes (`0048_thread_move`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 48;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -82,22 +83,49 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
-  // 0046, 0042 and 0041 (their indexes go with them), then 0039 (runs first: they reference the
-  // tasks), then 0038: tables.
-  for (const table of ["thread_moves", "device_push_keys", "mcp_app_views", "scheduled_task_runs", "scheduled_tasks", "scm_undo"]) {
+  // 0047: its triggers first (they sit on the remote tables, which stay until the end).
+  for (const trigger of ["push_device_ended", "push_account_ended"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(trigger) === undefined) continue;
+    db.exec(`DROP TRIGGER "${trigger}"`);
+    dropped.push(trigger);
+  }
+  // 0048 and 0047: tables (their indexes go with them).
+  for (const table of ["thread_moves", "push_registrations", "push_prefs"]) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);
   }
-  // 0046, 0044, 0040, then 0039: plain columns.
+  // 0048: plain columns.
+  for (const column of ["move_state", "moved_to", "agent_note"]) {
+    if (!hasColumn(db, "threads", column)) continue;
+    db.exec(`ALTER TABLE threads DROP COLUMN "${column}"`);
+    dropped.push(`threads.${column}`);
+  }
+  // 0042/0043 and 0041: tables (`device_push_keys` before the remote tables it references).
+  for (const table of ["device_push_keys", "mcp_app_views"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
+    db.exec(`DROP TABLE "${table}"`);
+    dropped.push(table);
+  }
+  // 0044 and 0040: plain columns.
   for (const [table, column] of [
-    ["threads", "move_state"],
-    ["threads", "moved_to"],
-    ["threads", "agent_note"],
     ["card_runs", "reviewed_fingerprint"],
-    ["cards", "harness_reason"],
-    ["cards", "harness_count"],
     ["cards", "sandbox_skips"],
+    ["cards", "harness_count"],
+    ["cards", "harness_reason"],
+  ] as const) {
+    if (!hasColumn(db, table, column)) continue;
+    db.exec(`ALTER TABLE "${table}" DROP COLUMN "${column}"`);
+    dropped.push(`${table}.${column}`);
+  }
+  // 0039 (runs first: they reference the tasks), then 0038: tables (their indexes go with them).
+  for (const table of ["scheduled_task_runs", "scheduled_tasks", "scm_undo"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
+    db.exec(`DROP TABLE "${table}"`);
+    dropped.push(table);
+  }
+  // 0039: plain columns.
+  for (const [table, column] of [
     ["threads", "scheduled_task_id"],
     ["threads", "unattended"],
     ["threads", "max_turns"],

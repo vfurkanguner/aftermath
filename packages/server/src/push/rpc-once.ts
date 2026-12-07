@@ -1,0 +1,60 @@
+import { type Actor, RPC_ONCE_DECISIONS, RPC_ONCE_REFUSED, RPC_ONCE_TAGS } from "@aftermath/contracts";
+import { Effect } from "effect";
+import type { RemoteCaller } from "../remote/signing.js";
+
+/*
+ * `POST /rpc-once` (iPhone spec §6.4, §8): a notification's Approve or Deny, as one signed unary RPC
+ * over plain HTTP. The LAN guard has already verified the signature and bound the caller; this
+ * reads `{ tag, payload }` and serves the allow-list only — `RespondToApproval` with `approve` or
+ * `deny`, never approve-always, answers, a plan mode or feedback — through the same project grant
+ * the RPC's access class (`project`, resolver `approval`) applies. An ungranted or unknown thread
+ * answers `NotFound`, exactly as the RPC would.
+ */
+
+export type RpcOnceAnswer = { readonly status: 200; readonly body: { readonly ok: true } } | { readonly status: 400 | 404 | 409; readonly body: { readonly error: string } };
+
+export interface RpcOnceDeps {
+  /** The thread's project; undefined for no such thread. */
+  readonly projectOfThread: (threadId: string) => Effect.Effect<string | undefined>;
+  readonly granted: (accountId: string, isOwner: boolean, projectId: string) => Effect.Effect<boolean>;
+  readonly respond: (
+    threadId: string,
+    requestId: string,
+    decision: (typeof RPC_ONCE_DECISIONS)[number],
+    actor: Actor,
+    actorIsOwner: boolean,
+  ) => Effect.Effect<void, { readonly _tag: string }>;
+}
+
+const ID_MAX = 200;
+const refused = (): RpcOnceAnswer => ({ status: 400, body: { error: RPC_ONCE_REFUSED } });
+const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= ID_MAX;
+
+/** Parses and checks the body; the request fields allowed are exactly `threadId`, `requestId`, `decision`. */
+export const parseRpcOnce = (raw: unknown) => {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const { tag, payload, ...rest } = raw as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return undefined;
+  if (!(RPC_ONCE_TAGS as readonly unknown[]).includes(tag)) return undefined;
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const { threadId, requestId, decision, ...extra } = payload as Record<string, unknown>;
+  if (Object.keys(extra).length > 0) return undefined;
+  if (!isId(threadId) || !isId(requestId)) return undefined;
+  if (!(RPC_ONCE_DECISIONS as readonly unknown[]).includes(decision)) return undefined;
+  return { threadId, requestId, decision: decision as (typeof RPC_ONCE_DECISIONS)[number] };
+};
+
+export const handleRpcOnce = (deps: RpcOnceDeps, caller: RemoteCaller, raw: unknown): Effect.Effect<RpcOnceAnswer> =>
+  Effect.gen(function* () {
+    const call = parseRpcOnce(raw);
+    if (call === undefined) return refused();
+    const notFound: RpcOnceAnswer = { status: 404, body: { error: "NotFound" } };
+    const projectId = yield* deps.projectOfThread(call.threadId);
+    if (projectId === undefined) return notFound;
+    if (!caller.isOwner && !(yield* deps.granted(caller.accountId, false, projectId))) return notFound;
+    const actor: Actor = { accountId: caller.accountId, name: caller.name, remote: true };
+    return yield* deps.respond(call.threadId, call.requestId, call.decision, actor, caller.isOwner === true).pipe(
+      Effect.as<RpcOnceAnswer>({ status: 200, body: { ok: true } }),
+      Effect.catch((e) => Effect.succeed<RpcOnceAnswer>({ status: 409, body: { error: e._tag } })),
+    );
+  }).pipe(Effect.catchDefect(() => Effect.succeed<RpcOnceAnswer>({ status: 400, body: { error: "DbError" } })));

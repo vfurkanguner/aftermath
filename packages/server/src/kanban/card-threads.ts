@@ -68,7 +68,7 @@ export const makeCardThreadSync = (deps: {
     }).pipe(withDb);
 
   /**
-   * True when the card is still in Done or gone; then, under the same lock, a live turn is
+   * True when the card is still in Merge or Done, or gone; then, under the same lock, a live turn is
    * interrupted (a run can only start on the thread under that lock, so none slips in between).
    */
   const interruptIfDone = (cardId: string, threadId: string) =>
@@ -76,7 +76,8 @@ export const makeCardThreadSync = (deps: {
       const first = yield* Cards.get(cardId);
       const check = Effect.gen(function* () {
         const card = yield* Cards.get(cardId);
-        if (Option.isSome(card) && card.value.column !== "done") return false;
+        // Merge too (2026-12-07): the agent's work is handed in; the queue (or Done) follows.
+        if (Option.isSome(card) && card.value.column !== "done" && card.value.column !== "merge") return false;
         if (hub.status(threadId) !== "idle") {
           const interrupted = yield* chat.interruptTurn(threadId);
           yield* log(`card ${cardId} thread ${threadId} cleanup: turn interrupt ${interrupted ? "sent" : "not needed"}`);

@@ -27,6 +27,7 @@ export const COLUMN_ICON: Readonly<Record<BoardColumn, LucideIcon>> = {
   in_progress: CircleDot,
   review: Eye,
   test: FlaskConical,
+  merge: GitMerge,
   done: CircleCheck,
 };
 

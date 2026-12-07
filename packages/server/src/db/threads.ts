@@ -87,12 +87,12 @@ const StoredRow = Schema.Struct({
   scheduledTaskTitle: Schema.NullOr(Schema.String),
   /** 0039: 1 while a scheduled chat runs unattended (until the owner writes in it). */
   unattendedFlag: Schema.Int,
-  /** 0046 thread move: `moving|moved|arriving`, NULL for a normal thread; the peer as JSON. */
+  /** 0048 thread move: `moving|moved|arriving`, NULL for a normal thread; the peer as JSON. */
   moveState: Schema.NullOr(Schema.String),
   movedTo: Schema.NullOr(Schema.String),
 });
 
-/** 0046: the stored move state and peer, read leniently (a malformed peer reads as unknown). */
+/** 0048: the stored move state and peer, read leniently (a malformed peer reads as unknown). */
 const moveOf = (state: string | null, peer: string | null): ThreadRow["move"] => {
   if (state !== "moving" && state !== "moved" && state !== "arriving") return undefined;
   let parsed: { name: string; hostId: string | null } | null = null;

@@ -18,7 +18,6 @@ import { projectKey } from "../kanban/e2e-config.js";
 import {
   cleanMergeChecks,
   DEFAULT_MERGE_CHECKS,
-  mergeButtonRefusal,
   parseMergeAuto,
   parseMergeChecks,
   parseMergePaused,
@@ -32,7 +31,7 @@ import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
-import { callerOf, KanbanEngine } from "../kanban/engine.js";
+import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
@@ -261,7 +260,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("SetBoardAutoPull"),
         ),
       // C3 (owner only by access class): the Merge button. The card joins the queue as the
-      // owner's, under the project lock (a move out of Done meanwhile wins).
+      // owner's, under the project lock (a move out of Merge or Done meanwhile wins).
       MergeCard: ({ cardId }) =>
         Effect.gen(function* () {
           const row = yield* Cards.get(cardId);
@@ -269,13 +268,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           const projectId = row.value.projectId;
           const refusal = yield* engine.withProject(
             projectId,
-            Effect.gen(function* () {
-              const now = yield* Cards.get(cardId);
-              if (Option.isNone(now)) return "card gone";
-              const why = mergeButtonRefusal(now.value);
-              if (why !== null) return why;
-              return (yield* Cards.enqueueMerge(cardId, "owner")) ? null : "the card is already in the merge queue";
-            }),
+            ownerMergeWrite(cardId),
           );
           if (refusal !== null) return yield* Effect.fail(new MergeRefused({ reason: refusal }));
           yield* CardActivity.add(cardId, "Queued for merge by the owner");

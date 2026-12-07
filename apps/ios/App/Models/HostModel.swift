@@ -12,6 +12,7 @@ final class HostModel: Identifiable {
     private(set) var workspaceError: String?
     let connection: HostConnection
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var pushTask: Task<Void, Never>?
 
     nonisolated var id: String { connectionId }
     private nonisolated let connectionId: String
@@ -48,7 +49,23 @@ final class HostModel: Identifiable {
         })
     }
 
+    /// Registers this phone's APNs token with the host on every connection (idempotent on the host;
+    /// a new token replaces the old one). A newer token replaces the follower.
+    func registerPush(token: Data) {
+        pushTask?.cancel()
+        let conn = connection
+        let payload = PushRegistration.payload(token: token, sandbox: PushCoordinator.sandbox)
+        pushTask = Task {
+            for await client in conn.clients() {
+                if Task.isCancelled { return }
+                _ = try? await client.call(RpcTag.registerPush, payload)
+            }
+        }
+    }
+
     func stop() {
+        pushTask?.cancel()
+        pushTask = nil
         for t in tasks { t.cancel() }
         tasks = []
         let conn = connection

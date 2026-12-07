@@ -225,8 +225,12 @@ export type ThreadActivity =
       readonly threadId: string;
       readonly turnId: string;
       readonly toolCallId: string;
+      /** The gate's request id (`RespondToApproval`): a phone answers from its notification with it (iPhone M4). */
+      readonly requestId: string;
       /** The tool that asks (a question, `AskUserQuestion`, is notified as one). */
       readonly toolName: string;
+      /** The tool's input, for a notification's one-line summary (never logged). */
+      readonly input?: unknown;
       readonly at: number;
     }
   | {
@@ -234,6 +238,7 @@ export type ThreadActivity =
       readonly threadId: string;
       readonly turnId: string;
       readonly toolCallId: string;
+      readonly requestId: string;
     };
 
 type InterruptReason = Extract<EventBody, { readonly type: "turn-interrupted" }>["reason"];
@@ -940,7 +945,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const toolCallId = openApprovals.get(requestId);
           if (toolCallId === undefined) return Effect.void;
           openApprovals.delete(requestId);
-          return publishActivity({ type: "approval-resolved", threadId, turnId, toolCallId });
+          return publishActivity({ type: "approval-resolved", threadId, turnId, toolCallId, requestId });
         });
       const resolveAllApprovals = Effect.suspend(() =>
         Effect.forEach([...openApprovals.keys()], approvalResolved, { discard: true }),
@@ -970,7 +975,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 threadId,
                 turnId,
                 toolCallId: ask.toolCallId,
+                requestId,
                 toolName: ask.toolName,
+                input: ask.input,
                 at: epochMs(at),
               });
             }),

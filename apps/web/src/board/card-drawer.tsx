@@ -1,4 +1,5 @@
 import { useAccounts } from "@/data/accounts";
+import { useBoardAutoRounds } from "@/data/board";
 import { useAgents } from "@/data/store";
 import { AgentSection } from "./card-drawer/agent-section";
 import { CardMetaBar, cardMetaOf } from "./card-drawer/card-meta-bar";
@@ -35,6 +36,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const agents = useAgents();
   const accounts = useAccounts();
   const { detail, live, shown, worktree, actions } = d;
+  const maxRounds = useBoardAutoRounds(projectId);
 
   return (
     <div
@@ -106,7 +108,12 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
 
         {detail !== null && detail.review !== null && live !== undefined ? (
           <div className={SLOT}>
-            <CardReview card={live} review={detail.review} projectId={projectId} />
+            <CardReview
+              card={live}
+              review={detail.review}
+              projectId={projectId}
+              rounds={{ used: detail.autoRounds, max: maxRounds }}
+            />
           </div>
         ) : null}
 

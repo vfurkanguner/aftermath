@@ -1,0 +1,122 @@
+import {
+  type CardAttention,
+  type CardDetail,
+  type FindingRound,
+  findingRounds,
+  needsYouOf,
+  type PreviousFindingStatus,
+  type ReviewFinding,
+} from "@aftermath/contracts";
+
+/*
+ * `board_card_status` (2026-12-07, "Needs you"): one card's state for a chat, read-only, so a
+ * chat answers "what is going on with X?" without reading the database. Pure: built from the
+ * card's `CardDetail` (what the drawer shows), its stored attention and the rounds limit.
+ * Agent-written text (review summary and findings, test names and messages) is passed through as
+ * data; long lists are capped so the result stays small.
+ */
+
+/** Findings, test failures and activity lines the status carries at most. */
+export const STATUS_FINDINGS_MAX = 20;
+export const STATUS_FAILURES_MAX = 10;
+export const STATUS_ACTIVITY_MAX = 15;
+
+export interface CardStatus {
+  readonly id: string;
+  readonly title: string;
+  readonly column: CardDetail["card"]["column"];
+  /** The card's live state as the board shows it (`running`, `queued`, an attention, …); null: idle. */
+  readonly badge: CardDetail["card"]["badge"];
+  /** The stored attention flag (it may sit under a live badge); null: none. */
+  readonly attention: CardAttention | null;
+  /** The attention's message (`last_error`). */
+  readonly attentionMessage: string | null;
+  /** Whether it waits for the owner, why, and the action that unblocks it; null: it does not. */
+  readonly needsYou: { readonly kind: string; readonly reason: string; readonly action: string } | null;
+  readonly rounds: { readonly used: number; readonly max: number };
+  readonly review: {
+    readonly state: string;
+    readonly verdict: "approve" | "changes" | null;
+    readonly summary: string | null;
+    readonly error: string | null;
+    readonly endedAt: string | null;
+    readonly findings: ReadonlyArray<{
+      readonly severity: ReviewFinding["severity"];
+      readonly location: string | null;
+      readonly text: string;
+      readonly round: FindingRound;
+    }>;
+    readonly findingsOmitted: number;
+    /** How the last review checked each finding of the review before it. */
+    readonly previous: ReadonlyArray<{ readonly finding: number; readonly status: PreviousFindingStatus; readonly note: string | null }>;
+  } | null;
+  readonly tests: {
+    readonly passed: number;
+    readonly failed: number;
+    readonly skipped: number;
+    readonly durationMs: number;
+    readonly failures: ReadonlyArray<{ readonly name: string; readonly message: string }>;
+  } | null;
+  readonly sandboxSkipped: number;
+  readonly merge: CardDetail["card"]["merge"];
+  readonly progress: string | null;
+  /** Newest last, at most `STATUS_ACTIVITY_MAX`. */
+  readonly recentActivity: ReadonlyArray<{ readonly at: string; readonly text: string }>;
+}
+
+const locationOf = (f: ReviewFinding): string | null =>
+  f.file === undefined ? null : f.line === undefined ? f.file : `${f.file}:${f.line}`;
+
+export const cardStatusOf = (
+  detail: CardDetail,
+  stored: { readonly attention: CardAttention | null; readonly maxRounds: number },
+): CardStatus => {
+  const card = detail.card;
+  const needs = needsYouOf(card, stored.maxRounds);
+  const review = detail.review;
+  const report = review?.report ?? null;
+  const rounds = report === null ? [] : findingRounds(report);
+  const tests = detail.testReport;
+  return {
+    id: card.id,
+    title: card.title,
+    column: card.column,
+    badge: card.badge,
+    attention: stored.attention,
+    attentionMessage: stored.attention === null ? null : detail.lastError,
+    needsYou: needs === null ? null : { kind: needs.kind, reason: needs.reason, action: needs.actionLabel },
+    rounds: { used: detail.autoRounds, max: stored.maxRounds },
+    review:
+      review === null
+        ? null
+        : {
+            state: review.state,
+            verdict: report?.verdict ?? null,
+            summary: report?.summary ?? null,
+            error: review.error,
+            endedAt: review.endedAt,
+            findings: (report?.findings ?? []).slice(0, STATUS_FINDINGS_MAX).map((f, i) => ({
+              severity: f.severity,
+              location: locationOf(f),
+              text: f.text,
+              round: rounds[i] ?? "new",
+            })),
+            findingsOmitted: Math.max(0, (report?.findings.length ?? 0) - STATUS_FINDINGS_MAX),
+            previous: (report?.previous ?? []).map((p) => ({ finding: p.finding, status: p.status, note: p.note ?? null })),
+          },
+    tests:
+      tests === null
+        ? null
+        : {
+            passed: tests.passed,
+            failed: tests.failed,
+            skipped: (tests.skipped?.length ?? 0) + (tests.skippedOmitted ?? 0),
+            durationMs: tests.durationMs,
+            failures: tests.failures.slice(0, STATUS_FAILURES_MAX).map((f) => ({ name: f.name, message: f.message })),
+          },
+    sandboxSkipped: detail.sandboxSkips?.count ?? 0,
+    merge: card.merge,
+    progress: detail.progress,
+    recentActivity: detail.activity.slice(-STATUS_ACTIVITY_MAX).map((a) => ({ at: a.at, text: a.text })),
+  };
+};

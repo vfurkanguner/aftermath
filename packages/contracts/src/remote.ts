@@ -693,6 +693,7 @@ export const REMOTE_AUDIT_KINDS = [
   "signed-out",
   "reset",
   "activity",
+  "push",
   // Thread move (2026-12-07): on both machines.
   "move-begin",
   "move-commit",
@@ -751,6 +752,7 @@ export const ACCOUNTS_COPY = {
     "signed-out": "Signed out",
     reset: "Identity reset",
     activity: "Action",
+    push: "Notified",
     "move-begin": "Move started",
     "move-commit": "Moved",
     "move-abort": "Move cancelled",
