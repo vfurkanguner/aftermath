@@ -310,6 +310,32 @@ test("markdown-gfm-complete", async () => {
   const columnAfter = (await c.panel.getByTestId("chat-column").boundingBox())!.width;
   expect(Math.abs(columnAfter - columnBefore)).toBeLessThanOrEqual(1);
   await shot(e.page, t, "wide-table");
+  // A long path in inline code (no space, no hyphen: ~1 600 px unbroken) wraps inside the column.
+  // Before the fix it widened the turn list and the conversation's `overflow-x: hidden` scroller
+  // clipped it (phase-10-audit, review-pane: 595 > 590 and 583 > 382).
+  const probe = lastReply(c.panel).locator("code").filter({ hasText: "aftermathWrapProbe" });
+  await expect(probe).toHaveCount(1);
+  await expect(probe).toHaveCSS("overflow-wrap", "anywhere");
+  const wrap = await probe.evaluate((code) => {
+    const box = code.getBoundingClientRect();
+    const lineHeight = parseFloat(getComputedStyle(code).lineHeight) || parseFloat(getComputedStyle(code).fontSize) * 1.5;
+    const md = code.closest<HTMLElement>("[data-md-root]")!.getBoundingClientRect();
+    let scroller: HTMLElement | null = null;
+    for (let n = code.parentElement; n !== null; n = n.parentElement) {
+      const ox = getComputedStyle(n).overflowX;
+      if (n.matches('[role="log"] > div') && (ox === "hidden" || ox === "clip")) { scroller = n; break; }
+    }
+    return {
+      lines: Math.round(box.height / lineHeight),
+      codeRight: box.right,
+      mdRight: md.right,
+      scroller: scroller === null ? null : { scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth },
+    };
+  });
+  expect(wrap.lines, "the long inline path wraps over several lines").toBeGreaterThan(1);
+  expect(wrap.codeRight, "the inline path stays inside its message").toBeLessThanOrEqual(wrap.mdRight + 1);
+  expect(wrap.scroller, "the conversation scroller was found").not.toBeNull();
+  expect(wrap.scroller!.scrollWidth, "the conversation scroller has nothing clipped sideways").toBeLessThanOrEqual(wrap.scroller!.clientWidth + 1);
   // A footnote ref scrolls its footnote into view inside that message, with no navigation.
   const target = m1.getByTestId("md-footnote").locator("li").first();
   const inViewBefore = await inPanelViewport(c.panel, target);
