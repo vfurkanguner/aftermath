@@ -264,3 +264,16 @@ test("a wait for a lock that never frees ends with a timeout naming its holder, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("runs that share the Mac share its workers: 4 alone, 2 of two, 1 of three; the caller's own count wins", async () => {
+  const { workersEnvOf, workersFor } = await import("./workers.mjs");
+  assert.equal(workersFor(1), null);
+  assert.equal(workersFor(Number.NaN), null);
+  assert.equal(workersFor(2), 2);
+  assert.equal(workersFor(3), 1);
+  assert.equal(workersFor(8), 1);
+  assert.deepEqual(workersEnvOf({ E2E_PARALLEL_RUNS: "3" }), { workers: 1, env: { AFTERMATH_E2E_WORKERS: "1" } });
+  assert.deepEqual(workersEnvOf({ E2E_PARALLEL_RUNS: "1" }), { workers: null, env: {} });
+  assert.deepEqual(workersEnvOf({}), { workers: null, env: {} });
+  assert.deepEqual(workersEnvOf({ E2E_PARALLEL_RUNS: "3", AFTERMATH_E2E_WORKERS: "4" }), { workers: null, env: {} });
+});

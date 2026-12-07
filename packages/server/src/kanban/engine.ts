@@ -231,7 +231,7 @@ import {
   runPromptText,
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
-import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
+import { deleteKeptReports, E2E_PARALLEL_RUNS_ENV, runSuite, type SuiteOutcome } from "./test-run.js";
 import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable, testWaitingFor, turnTakesSlotNow } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
@@ -2025,6 +2025,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               timeoutMs: setup.timeoutMs,
               app: setup.app,
               sandbox: policy === null ? null : { policy, doctorCommand: yield* doctorCommand(setup.worktree) },
+              // The suite takes its share of the machine: the test runs holding a slot as it starts,
+              // itself included (`E2E_PARALLEL_RUNS_ENV`). A lone run keeps every worker.
+              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(Math.max(1, activeTests.size)) },
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).

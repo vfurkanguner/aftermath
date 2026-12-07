@@ -58,6 +58,7 @@ import {
   testCount,
 } from "./board-e2e/select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
+import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
@@ -282,6 +283,10 @@ function writeReport(jsonDir, output, selection, notes, runExit) {
   return translated.doc;
 }
 
+// Shared with the other board test runs (scripts/board-e2e/workers.mjs).
+const { workers: sharedWorkers, env: workersEnv } = workersEnvOf(process.env);
+const parallelRuns = process.env[PARALLEL_RUNS_ENV];
+
 const opts = parseArgs(process.argv.slice(2));
 const { mergeBase, changed } = changedFiles(opts.base);
 const specs = specFiles();
@@ -296,6 +301,10 @@ const selection = selectSpecs({
 const grep = grepOf(selection);
 const notes = selectionNotes(selection);
 if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
+if (sharedWorkers !== null)
+  notes.push(
+    `Ran on ${sharedWorkers} worker(s) (of ${LONE_RUN_WORKERS}): ${parallelRuns} board test runs were running when it started.`,
+  );
 
 console.log(
   `board-e2e: ${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)`,
@@ -399,7 +408,7 @@ const runExit = await run(
     "--grep-invert",
     PERF_GREP_INVERT,
   ],
-  { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir },
+  { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir, ...workersEnv },
 );
 let doc;
 try {
