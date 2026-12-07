@@ -18,6 +18,7 @@ public enum RpcTag {
     public static let interruptTurn = "InterruptTurn"
     public static let stopSubagent = "StopSubagent"
     public static let grantMedia = "GrantMedia"
+    public static let watchBoard = "WatchBoard"
 }
 
 /// `GetHostInfo`: `{ contract: "<major>.<minor>", hostName }`.

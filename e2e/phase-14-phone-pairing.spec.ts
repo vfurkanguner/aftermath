@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { streamValues } from "./helpers/board";
+import { rpcCard, streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
@@ -565,6 +565,61 @@ test("phone-app-steer-wire", async () => {
     session.close();
   }
   await screenshot(a.page, t, "a-after-phone-steer");
+});
+
+type BoardWire = { projectId: string; cards: { id: string; title: string; column: string; threadId: string | null; badge: string | null }[] };
+const UNPAIR_PATH = "/unpair";
+const HTTP_NO_CONTENT = 204;
+const REFUSAL_HEADER = "aftermath-refusal";
+const CLOSE_UNPAIRED = 4004;
+
+// iPhone M5 (spec §7.3): the Board screen's `WatchBoard` and Settings' "Unpair this iPhone" over the
+// paired phone's wire. `WatchBoard` (project class) streams the project's cards to the phone and a card
+// made on the Mac shows up live; a signed `POST /unpair` with the phone's P-256 key answers 204, ends the
+// device (revoked, "signed-out"), closes its open `/rpc` socket with the unpaired code, and from then on
+// the device is told `unpaired` (a second `/unpair` from a phone that missed the first answer reads as
+// done). How this can fail: `WatchBoard` refused to a phone, `/unpair` refusing a P-256 signature,
+// the device left live after its 204, its socket left open, a bare 401 the phone can't tell apart.
+test("phone-app-board-unpair-wire", async () => {
+  test.setTimeout(180_000);
+  const t = "phone-app-board-unpair-wire";
+  const { a, url, host } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const deviceId = await pairOwnerPhone(a, url, phone);
+  const port = host.port!;
+  const hostId = host.hostId!;
+  const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+  const first = session.stream("WatchWorkspace", {});
+  const ws = (await first.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace;
+  first.interrupt();
+  const projectId = ws.projects[0]!.project.id;
+
+  // ---- Board: the phone watches the project's board; a card made on the Mac arrives live.
+  const board = session.stream("WatchBoard", { projectId });
+  await board.waitFor((v) => v.length > 0, UI_MS);
+  const created = await rpcCard(a.page, projectId, "Made on the Mac");
+  const withCard = (await board.waitFor((v) => v.some((b) => (b as BoardWire).cards.some((c) => c.id === created.id)), UI_MS)).at(-1) as BoardWire;
+  expect(withCard.projectId).toBe(projectId);
+  expect(withCard.cards.find((c) => c.id === created.id)).toMatchObject({ title: "Made on the Mac", column: "todo", threadId: null, badge: null });
+  // An unknown project is a typed failure the Board screen shows as words.
+  expect(await session.stream("WatchBoard", { projectId: "no-such-project" }).ended).toMatchObject({ ok: false, tag: "NotFound" });
+
+  // ---- Unpair: the signed POST, then the device is ended and its socket closed.
+  const unpair = () => lanRequest(port, UNPAIR_PATH, { method: "POST", headers: { ...signedHeaders({ deviceKey: phone.key, deviceId, hostId, method: "POST", path: UNPAIR_PATH }), "content-length": "0" } });
+  expect((await unpair()).status).toBe(HTTP_NO_CONTENT);
+  expect(await session.closed).toBe(CLOSE_UNPAIRED);
+  const row = query(join(a.dataDir, DB_FILE), `SELECT revoked_at AS revokedAt, ended_reason AS reason FROM paired_devices WHERE id = ?`, deviceId);
+  expect(row).toHaveLength(1);
+  expect(row[0]!.revokedAt).not.toBeNull();
+  expect(row[0]!.reason).toBe("signed-out");
+  // From now on it is told it is unpaired: a second /unpair (the phone missed the 204) and any signed request.
+  const again = await unpair();
+  expect(again.status).toBe(HTTP_UNAUTHORIZED);
+  expect(again.headers[REFUSAL_HEADER]).toBe("unpaired");
+  const probe = await signedProbe(port, hostId, deviceId, phone.key);
+  expect(probe.status).toBe(HTTP_UNAUTHORIZED);
+  expect(probe.headers[REFUSAL_HEADER]).toBe("unpaired");
+  await screenshot(a.page, t, "a-after-phone-unpair");
 });
 
 test("phone-pairing-wrong-qr-is-another-person", async () => {

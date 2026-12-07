@@ -78,6 +78,9 @@ public struct PairedHost: Codable, Equatable, Sendable, Identifiable {
     public var lastGoodRoute: String?
     public let owner: Bool
     public let pairedAt: Date
+    /// The host's contract version (`"<major>.<minor>"`) as last read (`GetHostInfo`, else
+    /// `/hello`'s hint); nil until first dialed. Settings shows it.
+    public var contract: String?
 
     public var id: String { hostId }
 

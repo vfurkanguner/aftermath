@@ -47,5 +47,8 @@ struct RootView: View {
         .sheet(item: $model.pairing) { flow in
             PairView(flow: flow)
         }
+        .sheet(isPresented: $model.showSettings) {
+            SettingsView()
+        }
     }
 }

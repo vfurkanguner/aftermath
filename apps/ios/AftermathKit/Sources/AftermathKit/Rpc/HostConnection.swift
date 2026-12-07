@@ -327,6 +327,7 @@ public actor HostConnection {
 
     func dial(_ route: String) async throws -> RpcClient {
         let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+        noteContract(hello.contract)
         let hint = ContractCheck(contract: hello.contract)
         if hint != .ok { throw HostError.contract(hint) }
         let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
@@ -339,6 +340,7 @@ public actor HostConnection {
         // The signed re-check (spec §3). A host without `GetHostInfo` (contract 1.0) keeps the hint.
         do {
             let info = try await withTimeout(8) { try await client.call(RpcTag.getHostInfo, as: HostInfo.self) }
+            noteContract(info.contract)
             let check = ContractCheck(contract: info.contract)
             if check != .ok {
                 await client.close()
@@ -375,6 +377,64 @@ public actor HostConnection {
         let before = host.routes
         host.learn(routes)
         if host.routes != before { onHostChange?(host) }
+    }
+
+    /// Keeps the contract the host last said (Settings shows it, also when it is another major).
+    func noteContract(_ contract: String?) {
+        guard let contract, contract != host.contract else { return }
+        host.contract = contract
+        onHostChange?(host)
+    }
+}
+
+// MARK: unpairing
+
+public extension HostConnection {
+    /// "Unpair this iPhone" (spec §7.3): a signed `POST /unpair` ends this device on the host,
+    /// then the connection stops. Tried on the live route first, then each route in dial order
+    /// (each after a `/hello` for the host's clock). A `401` that says the pairing already ended
+    /// counts as done. Throws when no route took it; the connection is left as it was.
+    func unpair() async throws {
+        var order: [String] = []
+        for r in [live?.route].compactMap({ $0 }) + host.dialOrder where !order.contains(r) { order.append(r) }
+        var last: Error = HostError.unreachable("No address for \(host.hostName)")
+        for route in order {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let signer: RequestSigner
+                if let live, live.route == route {
+                    signer = live.signer
+                } else {
+                    let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+                    signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
+                }
+                guard let url = URL(string: "http://\(route)\(Wire.unpairPath)") else { continue }
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+                request.httpMethod = "POST"
+                request.httpBody = Data()
+                for (name, value) in try signer.headers(method: "POST", pathAndQuery: Wire.unpairPath) {
+                    request.setValue(value, forHTTPHeaderField: name)
+                }
+                let response: HTTPURLResponse
+                do { (_, response) = try await transport.fetch(request) } catch {
+                    throw HostError.unreachable("Can't reach \(route)")
+                }
+                if Self.unpairDone(status: response.statusCode, refusal: response.value(forHTTPHeaderField: Wire.headerRefusal)) {
+                    await stop()
+                    set(.unpaired)
+                    return
+                }
+                last = HostError.unreachable("\(route) answered \(response.statusCode)")
+            } catch let e as HostError {
+                last = e
+            }
+        }
+        throw last
+    }
+
+    /// `204` (ended now) or `401 unpaired` (ended before): either way this device is no longer paired.
+    static func unpairDone(status: Int, refusal: String?) -> Bool {
+        (200 ..< 300).contains(status) || (status == 401 && refusal == Wire.refusalUnpaired)
     }
 }
 
@@ -428,6 +488,20 @@ public extension HostConnection {
             do {
                 for try await batch in client.stream(RpcTag.subscribeThread, payload, of: ThreadEvent.self) {
                     await apply(batch)
+                }
+            } catch let f as RpcFailure {
+                if f != .disconnected { await failed(f) }
+            } catch {}
+        }
+    }
+
+    /// Follows one project's board (`WatchBoard`): each snapshot as it comes, on every connection.
+    nonisolated func followBoard(_ projectId: String, apply: @escaping @Sendable (BoardSnapshot) async -> Void, failed: @escaping @Sendable (RpcFailure) async -> Void = { _ in }) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            do {
+                for try await batch in client.stream(RpcTag.watchBoard, .object(["projectId": .string(projectId)]), of: BoardSnapshot.self) {
+                    if let last = batch.last { await apply(last) }
                 }
             } catch let f as RpcFailure {
                 if f != .disconnected { await failed(f) }
