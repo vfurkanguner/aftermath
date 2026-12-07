@@ -2695,9 +2695,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         // A test run's claim needs a test slot, not an agent slot (its suite takes none): full
         // agent slots stop only the agent queue.
-        if (dispatchHeld || (usedSlots() >= maxRunning && !testSlotFree())) return;
+        if (dispatchHeld) return;
+        const agentFull = usedSlots() >= maxRunning;
+        if (agentFull && !testSlotFree()) return;
+        // Something to claim: any queued run while an agent slot is free; with every agent slot
+        // taken, only a queued test run (it needs a test slot alone). Otherwise no DB read: an
+        // agent-only queue at full slots returns here, as before test slots.
         let anyQueued = false;
-        for (const run of runs.values()) if (run.phase === "queued") anyQueued = true;
+        for (const run of runs.values()) {
+          if (run.phase === "queued" && (!agentFull || run.kind === "test")) anyQueued = true;
+        }
         if (!anyQueued) return;
         const order = yield* CardRuns.live().pipe(withDb);
         const queues = new Map<string, LiveRun[]>();
