@@ -55,8 +55,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { failedTests, markPreExisting, RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
-import { failuresOnMain } from "./board-e2e/main-check.mjs";
+import { annotateFailures, failedTests, markPreExisting, RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
+import { abandonMainCheck, failuresOnMain, tooLateFor } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
@@ -416,6 +416,8 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
         : Promise.race([current, new Promise((r) => setTimeout(r, STOP_WAIT_MS))]);
     void wait.then(() => {
       cleanUp({ stopped: true });
+      // A main check under way: its worktree and its installed, built copy go too.
+      abandonMainCheck();
       process.exit(code);
     });
   });
@@ -446,15 +448,27 @@ try {
 const failedBefore = doc.run.summary.failed;
 if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
   const tests = failedTests(doc);
+  const deadline = Number(process.env.E2E_DEADLINE_MS ?? "");
+  const late = tooLateFor(Number.isFinite(deadline) && deadline > 0 ? deadline - Date.now() : null);
   console.log(`\nboard-e2e: ${tests.length} failed test(s); running them at ${opts.base}'s head to see which are main's`);
-  const onMain = tests.length === 0 ? { error: "no failed test can be run by name" } : await failuresOnMain({ root, base: opts.base, tests, env: workersEnv });
+  const onMain =
+    tests.length === 0
+      ? { error: "no failed test can be run by name" }
+      : late !== null
+        ? { error: late }
+        : await failuresOnMain({ root, base: opts.base, tests, env: workersEnv });
   if ("error" in onMain) {
+    console.log(`board-e2e: not checked against ${opts.base}: ${onMain.error}`);
     doc = { ...doc, notes: [`Not checked against ${opts.base}: ${onMain.error}. Every failure counts.`, ...(doc.notes ?? [])] };
+    doc = annotateFailures(doc, `not checked against ${opts.base}: ${onMain.error}`);
   } else {
     const marked = markPreExisting(doc, onMain.onMain, onMain.sha);
     doc = marked.doc;
+    const short = onMain.sha.slice(0, 10);
+    console.log(`board-e2e: checked against ${opts.base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
     if (marked.marked.length === 0)
-      doc = { ...doc, notes: [`Checked against ${opts.base} (${onMain.sha.slice(0, 10)}): none of the failures fails there.`, ...(doc.notes ?? [])] };
+      doc = { ...doc, notes: [`Checked against ${opts.base} (${short}): none of the failures fails there.`, ...(doc.notes ?? [])] };
+    doc = annotateFailures(doc, `checked against ${opts.base} ${short}: passes there, so this change's`);
   }
   writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
   writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));

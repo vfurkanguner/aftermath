@@ -16,6 +16,31 @@ import { grepOf } from "./select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./web-fixture.mjs";
 
 const PERF_GREP_INVERT = "@perf(?![\\w-])";
+/** Less of the run's time left than this (install, build, the failed specs): the check is skipped. */
+export const MAIN_CHECK_MIN_MS = 15 * 60_000;
+
+/** The main-check worktree while one exists (`abandonMainCheck` removes it). */
+let active = null;
+
+/**
+ * Removes the main-check worktree now, synchronously: the board stopped the run (SIGTERM) while the
+ * check ran, and its `finally` will never run (review: a stopped check left a registered worktree
+ * and an installed, built copy of the repo behind).
+ */
+export function abandonMainCheck() {
+  if (active === null) return;
+  const { root, dir } = active;
+  active = null;
+  git(root, ["worktree", "remove", "--force", dir]);
+  rmSync(dir, { recursive: true, force: true });
+  git(root, ["worktree", "prune"]);
+}
+
+/** Why the check must not start with `remainingMs` of the run left, or null. */
+export const tooLateFor = (remainingMs) =>
+  remainingMs !== null && remainingMs < MAIN_CHECK_MIN_MS
+    ? `only ${Math.max(0, Math.round(remainingMs / 60_000))} min of the run's time left (it needs ${MAIN_CHECK_MIN_MS / 60_000})`
+    : null;
 
 const git = (root, args) => {
   const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
@@ -74,13 +99,14 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
   const dir = mkdtempSync(join(tmpdir(), "ae2e-main-"));
   rmSync(dir, { recursive: true, force: true });
   if (git(root, ["worktree", "add", "--detach", dir, sha]) === null) return { error: "git worktree add failed" };
+  active = { root, dir };
   try {
     const plan = rerunPlan(tests, (file) => existsSync(join(dir, "e2e", file)));
     if (plan.specs.length === 0) return { sha, onMain: new Set() };
-    if ((await step("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: dir })) !== 0)
-      return { error: "pnpm install failed at main's head" };
-    if ((await step("npx", ["vp", "run", "-r", "build"], { cwd: dir })) !== 0)
-      return { error: "the build failed at main's head" };
+    const installed = await step("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: dir });
+    if (installed !== 0) return { error: `pnpm install failed at main's head (exit ${installed ?? "none: pnpm did not start"})` };
+    const built = await step("npx", ["vp", "run", "-r", "build"], { cwd: dir });
+    if (built !== 0) return { error: `the build failed at main's head (exit ${built ?? "none"})` };
     const missing = ensureElectron({ root: dir });
     if (missing !== null) return { error: missing };
     const sources = plan.specs.map((s) => readFileSync(join(dir, "e2e", s), "utf8"));
@@ -99,8 +125,6 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
     if (lanes.length === 0) return { error: "the run at main's head wrote no report" };
     return { sha, onMain: failedKeys(lanes) };
   } finally {
-    git(root, ["worktree", "remove", "--force", dir]);
-    rmSync(dir, { recursive: true, force: true });
-    git(root, ["worktree", "prune"]);
+    abandonMainCheck();
   }
 }

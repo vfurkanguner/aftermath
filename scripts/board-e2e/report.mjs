@@ -198,6 +198,23 @@ export function markPreExisting(doc, onMain, mainSha) {
   };
 }
 
+/**
+ * Says on each failure that still counts what the main check found for it (`text`): the card's
+ * failure list shows only names and messages, so "fails only with this change" or "not checked
+ * against main: why" must sit in the message itself.
+ */
+export function annotateFailures(doc, text) {
+  const results = doc.run.results.map((r) => {
+    // A lane error is never re-run (no test to name): the check says nothing about it.
+    if (r.selected === false || !FAILING.has(r.status) || r.preExistingOnMain === true || typeof r.file !== "string") return r;
+    const attempts = r.attempts ?? [];
+    const last = attempts.at(-1) ?? {};
+    const message = `${last.error?.message ?? r.status}\n\n[${text}]`;
+    return { ...r, attempts: [...attempts.slice(0, -1), { ...last, error: { ...last.error, message } }] };
+  });
+  return { ...doc, run: { ...doc.run, results } };
+}
+
 const escapeHtml = (s) =>
   String(s).replace(
     /[&<>"']/g,

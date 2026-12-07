@@ -117,6 +117,12 @@ export interface SuiteSpec {
  * them all.
  */
 export const E2E_PARALLEL_RUNS_ENV = "E2E_PARALLEL_RUNS";
+/**
+ * When the board stops an unsandboxed suite (epoch ms): a suite that does extra work after its
+ * tests (scripts/board-e2e's re-run at main's head) skips it when too little time is left, instead
+ * of being cut off mid-way.
+ */
+export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
 
 export type SuiteOutcome =
   | { readonly kind: "passed"; readonly report: TestReport }
@@ -697,7 +703,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const timer = setTimeout(() => settle({ kind: "error", message: timedOutCopy(spec.timeoutMs) }), spec.timeoutMs);
     // The board's share hint only for an unsandboxed suite: a sandboxed one gets the minimal env and
     // the project's declared one, nothing else (K-R13 hardening M2; `test-run-sandbox-minimal-env`).
-    const shareEnv = spec.sandbox === null ? spec.extraEnv : undefined;
+    const shareEnv = spec.sandbox === null ? { ...spec.extraEnv, [E2E_DEADLINE_ENV]: String(deadline) } : undefined;
     const appEnv: Record<string, string> = { ...shareEnv, ...(spec.app === null ? {} : { APP_URL: spec.app.url }) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);

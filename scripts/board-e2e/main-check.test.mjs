@@ -9,8 +9,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { headOf, rerunPlan } from "./main-check.mjs";
-import { failedKeys, failedTests, markPreExisting, toHtml } from "./report.mjs";
+import { headOf, MAIN_CHECK_MIN_MS, rerunPlan, tooLateFor } from "./main-check.mjs";
+import { annotateFailures, failedKeys, failedTests, markPreExisting, toHtml } from "./report.mjs";
 
 const doc = () => ({
   schemaVersion: "report-1",
@@ -106,4 +106,22 @@ test("main's head is read from the base ref, else origin/<base>; an unknown base
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test("each failure that still counts says what the main check found, in its own message", () => {
+  const onMain = failedKeys([lane([["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false]])]);
+  const { doc: marked } = markPreExisting(doc(), onMain, "7dbaccd7865ed0ab");
+  const out = annotateFailures(marked, "checked against main 7dbaccd786: passes there, so this change's");
+  const byTitle = Object.fromEntries(out.run.results.map((r) => [r.titlePath[0], r.attempts.at(-1)?.error?.message]));
+  // Main's own failure keeps its message; the card's and the lane error say what the check found.
+  assert.equal(byTitle["badge-tests-failed"], "lamp");
+  assert.equal(byTitle.mine, "y\n\n[checked against main 7dbaccd786: passes there, so this change's]");
+  assert.equal(byTitle["functional lane error"], "teardown");
+  assert.equal(byTitle.fine, undefined);
+});
+
+test("the check is skipped when too little of the run's time is left, and says how much", () => {
+  assert.equal(tooLateFor(null), null);
+  assert.equal(tooLateFor(MAIN_CHECK_MIN_MS + 1), null);
+  assert.match(tooLateFor(5 * 60_000) ?? "", /^only 5 min of the run's time left \(it needs 15\)$/);
 });
