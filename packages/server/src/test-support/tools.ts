@@ -3,12 +3,22 @@ import { test } from "vite-plus/test";
 
 /*
  * Which system tools this environment can run. The merge queue runs a card's unit tests under the
- * harness check sandbox (`sandbox-exec`), where macOS refuses to exec Xcode's git behind the
- * `/usr/bin/git` shim ("can't exec …/Xcode.app/…/git (errno=Operation not permitted)") and the
- * setuid `/bin/ps` (`spawn EPERM`). There, the tests that drive a real repo or read the process
- * table cannot run: they are reported as skipped instead of failing every card that touches this
- * package. Everywhere the tools run (a developer's shell, the board's own runs) the tests run as
- * before.
+ * harness check sandbox (`sandbox-exec` with `seatbeltProfile`).
+ *
+ * - git: the profile's developer-tools exec ban once stopped Xcode's git behind the `/usr/bin/git`
+ *   shim ("can't exec …/Xcode.app/…/git (errno=Operation not permitted)"). `GIT_EXEC_RULES` in
+ *   `kanban/test-run.ts` now allows git's own binaries, so git should run in checks; `GIT_RUNS` stays
+ *   as a guard for a developer dir the rule does not cover.
+ * - ps: `/bin/ps` is setuid root, and the kernel refuses a sandboxed process the exec of a setuid
+ *   binary (`spawn EPERM`) whatever the profile allows. The only bypass (`process-exec` with
+ *   `no-sandbox`) would run ps outside the sandbox, where `ps -E` prints the environment of the
+ *   owner's other processes (the server's included), so the profile does not grant it. The
+ *   production callers (`suite-pids`, `agent-pids`) run in the unsandboxed server; only their tests
+ *   run inside a check, and those skip there.
+ *
+ * Where a tool cannot run, its tests are reported as skipped (loudly, below) instead of failing every
+ * card that touches this package. Everywhere the tools run (a developer's shell, the board's own
+ * runs) the tests run as before.
  */
 
 const runs = (cmd: string, args: ReadonlyArray<string>): boolean =>
