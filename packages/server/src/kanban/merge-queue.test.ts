@@ -208,9 +208,11 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
   const hasPackage = () => true;
   const e2e = { base: "abc123", hasFile: (rel: string) => rel === "scripts/board-e2e.mjs" };
 
-  test("whole-suite commands are recognised; filtered ones are the owner's selection", () => {
-    for (const c of ["npx vp test", "vp test --run", "npx vp test run --passWithNoTests", "npx vp run -r test", "pnpm test", "npm run test", "vitest run"])
+  test("only whole-suite commands with a known affected form are recognised; others are the owner's", () => {
+    for (const c of ["npx vp test", "vp test --run", "npx vp test run --passWithNoTests", "npx vp run -r test"])
       expect(affectedFormOf(c), c).toBe(AFFECTED_UNIT_TESTS);
+    // Another runner (npm's script, jest, plain vitest): no per-package form is known, as written.
+    for (const c of ["npm test", "pnpm test", "npm run test", "vitest run", "npx jest"]) expect(affectedFormOf(c), c).toBeNull();
     for (const c of ["npx vp run e2e", "vp run e2e:all", "pnpm e2e", "node e2e/run.mjs --all", "AFTERMATH_E2E_TARGET=dev node e2e/run.mjs"])
       expect(affectedFormOf(c), c).toBe(AFFECTED_E2E_TESTS);
     for (const c of ["npx vp test packages/server", "node e2e/run.mjs --grep foo", "npx vp run --no-cache -r typecheck", "pnpm lint"])
@@ -230,8 +232,30 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
     expect(resolveChecks(["npx vp run e2e:all"], paths, hasPackage, e2e)).toEqual([
       { ...selector, label: "e2e tests: affected (affected only; configured: npx vp run e2e:all)" },
     ]);
-    // No selector in the merged tree (another project): never the whole e2e suite instead.
-    expect(resolveChecks(["npx vp run e2e"], paths, hasPackage, { base: "abc123", hasFile: () => false })).toEqual([]);
+  });
+
+  test("review 3: a configured check never disappears; where no affected form covers the merge, it runs as configured and says why", () => {
+    const none = { base: "abc123", hasFile: () => false };
+    // A whole e2e suite with no selector in the tree (another project): as configured.
+    expect(resolveChecks(["pnpm e2e"], paths, hasPackage, none)).toEqual([
+      { label: "pnpm e2e (whole suite: no scripts/board-e2e.mjs to select e2e tests with)", dir: "", command: "pnpm e2e" },
+    ]);
+    // `affected-e2e-tests` asked for where it cannot be: a check that fails saying so.
+    const [failing] = resolveChecks([AFFECTED_E2E_TESTS], paths, hasPackage, none);
+    expect(failing?.label).toBe("e2e tests: affected (no scripts/board-e2e.mjs)");
+    expect(failing?.command).toMatch(/has no scripts\/board-e2e\.mjs.*exit 2$/);
+    // A single-package repo (src/ at the root): the unit suite as configured, never no check.
+    expect(resolveChecks(["npx vp test"], ["src/index.ts"], () => false, none)).toEqual([
+      { label: "npx vp test (whole suite: the change touches src/index.ts, outside the packages)", dir: "", command: "npx vp test" },
+    ]);
+    // A root file next to package files (a shared config): the whole suite too.
+    expect(resolveChecks(["npx vp test"], ["vite.config.ts", "packages/server/src/a.ts"], hasPackage, e2e)[0]?.command).toBe("npx vp test");
+    // Only prose changed: no package to select from, so as configured.
+    expect(resolveChecks(["npx vp test"], ["docs/x.md"], hasPackage, e2e)).toEqual([
+      { label: "npx vp test (whole suite: no package of the change to select)", dir: "", command: "npx vp test" },
+    ]);
+    // `npm test` (any runner) always runs as written.
+    expect(resolveChecks(["npm test"], paths, hasPackage, e2e)).toEqual([{ label: "npm test", dir: "", command: "npm test" }]);
   });
 
   test("the defaults stay typecheck and the affected unit tests; other commands run as written", () => {

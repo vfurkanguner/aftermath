@@ -5,14 +5,24 @@
 // output dirs), so a run waits only where it needs the named thing, never as a whole.
 //
 // The lock is a directory `<dir>/<name>.lock` (mkdir is atomic) holding `owner.json`
-// (`{ pid, name, since }`). A lock whose owner process is gone (a SIGKILLed run) is stale: it is
-// taken over. `<dir>` is `AFTERMATH_E2E_LOCK_DIR`, else `<tmpdir>/aftermath-e2e-locks`.
+// (`{ pid, started, name, since }`, `started`: the owner process's start time from `ps`). A lock
+// whose owner process is gone is stale and taken over: a run ended by a signal (the board's
+// SIGTERM on a timeout or a cancel, a SIGKILL) never reaches its `exit` handler, so its lock stays
+// until then. Gone means: no process with that pid, or one that started at another time (the pid
+// was reused). A wait has a limit (`AFTERMATH_E2E_LOCK_TIMEOUT_MIN`, default 120): past it the
+// lane fails saying who holds the lock, never hangs the run. `<dir>` is `AFTERMATH_E2E_LOCK_DIR`,
+// else `<tmpdir>/aftermath-e2e-locks`.
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const LOCK_DIR_ENV = "AFTERMATH_E2E_LOCK_DIR";
+export const LOCK_TIMEOUT_ENV = "AFTERMATH_E2E_LOCK_TIMEOUT_MIN";
+const LOCK_TIMEOUT_MIN_DEFAULT = 120;
 const POLL_MS = 500;
+/** `ps`'s `lstart` has whole seconds: a start time this close is the same process. */
+const SAME_START_MS = 2_000;
 /** A lock with no owner record this long after it was made: its maker died between the two steps. */
 const UNOWNED_STALE_MS = 10_000;
 const NAME = /^[a-z][a-z0-9-]{0,40}$/;
@@ -31,6 +41,26 @@ const alive = (pid) => {
   }
 };
 
+/** When process `pid` started (epoch ms, from `ps`), or null when `ps` cannot say. */
+export function processStart(pid) {
+  const r = spawnSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (r.status !== 0 || typeof r.stdout !== "string") return null;
+  const at = Date.parse(r.stdout.trim());
+  return Number.isFinite(at) ? at : null;
+}
+
+/** The owner still runs: its pid is alive and, when its start was recorded, started then. */
+function ownerAlive(owner, startOf = processStart) {
+  if (!alive(owner.pid)) return false;
+  if (typeof owner.started !== "number") return true;
+  const now = startOf(owner.pid);
+  // `ps` cannot say: the pid alone decides (alive).
+  return now === null || Math.abs(now - owner.started) <= SAME_START_MS;
+}
+
 /** The lock's owner, or null when the lock is absent or unreadable (being written). */
 function ownerOf(path) {
   try {
@@ -42,7 +72,8 @@ function ownerOf(path) {
 }
 
 /** One try: true when this process holds `name` now. A stale lock (owner gone) is taken over. */
-export function tryAcquire(name, { dir = lockDir(), pid = process.pid } = {}) {
+/** `startOf`: a process's start time (a test seam; default `ps`). */
+export function tryAcquire(name, { dir = lockDir(), pid = process.pid, startOf = processStart } = {}) {
   if (!NAME.test(name)) throw new Error(`bad lock name ${JSON.stringify(name)}`);
   mkdirSync(dir, { recursive: true });
   const path = pathOf(name, dir);
@@ -52,15 +83,18 @@ export function tryAcquire(name, { dir = lockDir(), pid = process.pid } = {}) {
     if (e?.code !== "EEXIST") throw e;
     const owner = ownerOf(path);
     if (owner?.pid === pid) return true;
-    if (!stale(path, owner)) return false;
-    return takeOver(path, name, pid);
+    if (!stale(path, owner, startOf)) return false;
+    return takeOver(path, name, pid, startOf);
   }
   writeOwner(path, name, pid);
   return true;
 }
 
 const writeOwner = (path, name, pid) =>
-  writeFileSync(join(path, "owner.json"), JSON.stringify({ pid, name, since: new Date().toISOString() }));
+  writeFileSync(
+    join(path, "owner.json"),
+    JSON.stringify({ pid, started: processStart(pid), name, since: new Date().toISOString() }),
+  );
 
 /** Older than this (in ms since it was made): a directory no live process is still writing. */
 const olderThan = (path, ms) => {
@@ -69,7 +103,8 @@ const olderThan = (path, ms) => {
 };
 
 /** A lock nobody holds: its owner is gone, or it never got an owner and is not being made. */
-const stale = (path, owner) => (owner === null ? olderThan(path, UNOWNED_STALE_MS) : !alive(owner.pid));
+const stale = (path, owner, startOf) =>
+  owner === null ? olderThan(path, UNOWNED_STALE_MS) : !ownerAlive(owner, startOf);
 
 /**
  * Takes over a stale lock, one contender at a time (review finding 3): two processes that both saw
@@ -79,7 +114,7 @@ const stale = (path, owner) => (owner === null ? olderThan(path, UNOWNED_STALE_M
  * writes its owner before letting go. A contender without it gets false and tries again later. A
  * takeover left by a process that died inside it is stale after `UNOWNED_STALE_MS`.
  */
-function takeOver(path, name, pid) {
+function takeOver(path, name, pid, startOf) {
   const guard = `${path}.takeover`;
   try {
     mkdirSync(guard);
@@ -91,7 +126,7 @@ function takeOver(path, name, pid) {
   try {
     // Still the stale lock? Another contender may have replaced it before this one got the guard.
     const now = statSync(path, { throwIfNoEntry: false });
-    if (now !== undefined && !stale(path, ownerOf(path))) return false;
+    if (now !== undefined && !stale(path, ownerOf(path), startOf)) return false;
     rmSync(path, { recursive: true, force: true });
     try {
       mkdirSync(path);
@@ -109,7 +144,10 @@ function takeOver(path, name, pid) {
  * Blocks until this process holds `name`; returns how long it waited (ms). `onWait(owner)` is
  * called once, when it has to wait.
  */
-export function acquireSync(name, { dir = lockDir(), onWait = () => {}, pollMs = POLL_MS } = {}) {
+export function acquireSync(
+  name,
+  { dir = lockDir(), onWait = () => {}, pollMs = POLL_MS, timeoutMs = lockTimeoutMs() } = {},
+) {
   const started = Date.now();
   let told = false;
   while (!tryAcquire(name, { dir })) {
@@ -117,12 +155,26 @@ export function acquireSync(name, { dir = lockDir(), onWait = () => {}, pollMs =
       told = true;
       onWait(ownerOf(pathOf(name, dir)));
     }
+    if (Date.now() - started >= timeoutMs) {
+      const owner = ownerOf(pathOf(name, dir));
+      throw new LockTimeout(
+        `the ${name} lock was not free after ${Math.round(timeoutMs / 60_000)} min (held by pid ${owner?.pid ?? "?"} since ${owner?.since ?? "?"}; ${pathOf(name, dir)})`,
+      );
+    }
     sleepSync(pollMs);
   }
-  // Given back however this process ends (a normal exit; a signal ends it through `exit` in run.mjs).
+  // Given back on a normal exit. A run ended by a signal never gets here: its lock is stale once
+  // its process is gone (`ownerAlive`), and the next run takes it over.
   process.once("exit", () => release(name, { dir }));
   return Date.now() - started;
 }
+
+export class LockTimeout extends Error {}
+
+const lockTimeoutMs = () => {
+  const min = Number(process.env[LOCK_TIMEOUT_ENV] ?? "");
+  return (Number.isFinite(min) && min > 0 ? min : LOCK_TIMEOUT_MIN_DEFAULT) * 60_000;
+};
 
 /** Gives `name` back if this process holds it. */
 export function release(name, { dir = lockDir(), pid = process.pid } = {}) {

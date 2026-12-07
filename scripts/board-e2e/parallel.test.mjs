@@ -216,3 +216,51 @@ test("the wait from approval to test start: from the approving review's end, els
   assert.deepEqual(waitSummary(waits), { count: 2, medianMs: 6_000, p90Ms: 58 * 60_000, maxMs: 58 * 60_000 });
   assert.equal(testWaits(runs, { since: "2026-12-07T05:00:00Z" }).length, 1);
 });
+
+test("a lock whose pid was reused by another process is stale (its owner started at another time)", async () => {
+  const { tryAcquire } = await import(LOCK);
+  // The start time `ps` would report, fixed here (the sandbox may forbid `ps`).
+  const STARTED = Date.parse("2026-12-07T10:00:00Z");
+  const startOf = () => STARTED;
+  const dir = mkdtempSync(join(tmpdir(), "e2e-locks-"));
+  const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  try {
+    await new Promise((r) => setTimeout(r, 200));
+    // A live process holds the pid, but the record says its owner started an hour earlier.
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "device.lock"));
+    writeFileSync(
+      join(dir, "device.lock", "owner.json"),
+      JSON.stringify({ pid: sleeper.pid, started: STARTED - 3_600_000, name: "device" }),
+    );
+    // Same start time: the owner still runs, the lock is held.
+    writeFileSync(join(dir, "device.lock", "owner.json"), JSON.stringify({ pid: sleeper.pid, started: STARTED, name: "device" }));
+    assert.equal(tryAcquire("device", { dir, startOf }), false);
+    // Another start time: the pid was reused, the lock is stale and taken over.
+    writeFileSync(
+      join(dir, "device.lock", "owner.json"),
+      JSON.stringify({ pid: sleeper.pid, started: STARTED - 3_600_000, name: "device" }),
+    );
+    assert.equal(tryAcquire("device", { dir, startOf }), true);
+  } finally {
+    sleeper.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a wait for a lock that never frees ends with a timeout naming its holder, never hangs", async () => {
+  const { acquireSync, LockTimeout, tryAcquire } = await import(LOCK);
+  const dir = mkdtempSync(join(tmpdir(), "e2e-locks-"));
+  const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  try {
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(tryAcquire("device", { dir, pid: holder.pid }), true);
+    assert.throws(
+      () => acquireSync("device", { dir, pollMs: 50, timeoutMs: 300 }),
+      (e) => e instanceof LockTimeout && new RegExp(`held by pid ${holder.pid}`).test(e.message),
+    );
+  } finally {
+    holder.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

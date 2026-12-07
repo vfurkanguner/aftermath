@@ -1204,7 +1204,7 @@ const MERGE_COPY = {
   auto: "Merge cards in Done automatically",
   autoHint: "Off: cards stay in Done with a Merge button.",
   checks: "Merge checks",
-  checksHint: `One command per line, cheapest first; "affected-unit-tests" runs the unit tests of the packages the card touched, "affected-e2e-tests" the e2e tests its change affects (scripts/board-e2e.mjs). A whole-suite command (such as "npx vp test" or "vp run e2e") runs as its affected form. Empty: no checks. Dependencies are installed before the checks.`,
+  checksHint: `One command per line, cheapest first; "affected-unit-tests" runs the unit tests of the packages the card touched, "affected-e2e-tests" the e2e tests its change affects (scripts/board-e2e.mjs). "npx vp test" and "vp run e2e" run as their affected form when it covers the change; otherwise as written, saying why. Empty: no checks. Dependencies are installed before the checks.`,
   tooMany: `At most ${MERGE_CHECKS_MAX} checks, each up to ${MERGE_CHECK_MAX_CHARS} characters.`,
   loadFailed: "Could not load the merge settings.",
   save: "Save",

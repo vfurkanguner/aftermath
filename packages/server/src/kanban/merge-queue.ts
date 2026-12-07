@@ -154,16 +154,17 @@ export const AFFECTED_E2E_TESTS = "affected-e2e-tests";
 const E2E_SELECTOR = "scripts/board-e2e.mjs";
 
 /**
- * Owner rule (2026-12-07): merge checks run the affected tests, never a whole suite. A check that is
- * exactly a whole-suite command runs as its affected form: the unit suite as `AFFECTED_UNIT_TESTS`,
- * the e2e suite as `AFFECTED_E2E_TESTS`. A command with its own filters (a path, `--grep`) is the
- * owner's selection and runs as written. Null: not a whole-suite command.
+ * Owner rule (2026-12-07): merge checks run the affected tests, never a whole suite, wherever an
+ * affected form can stand for the command. Only commands whose affected form is known are
+ * recognised: this repository's own runners (`vp test` per package, `scripts/board-e2e.mjs`). Any
+ * other command (`npm test`, jest, a filtered run) is the owner's and runs as written. Null: not a
+ * recognised whole-suite command. Whether the affected form applies to a given merge is
+ * `resolveChecks`' (review 3: it falls back to the configured command, saying why, never to no
+ * check).
  */
 const WHOLE_UNIT_SUITE: ReadonlyArray<RegExp> = [
   /^(?:npx\s+)?vp\s+test(?:\s+(?:--run|run))?(?:\s+--passWithNoTests)?$/,
   /^(?:npx\s+)?vp\s+run\s+(?:--no-cache\s+)?(?:-r\s+)?test$/,
-  /^(?:npx\s+)?vitest(?:\s+run)?(?:\s+--run)?$/,
-  /^(?:pnpm|npm)\s+(?:run\s+)?test$/,
 ];
 const WHOLE_E2E_SUITE: ReadonlyArray<RegExp> = [
   /^(?:npx\s+)?vp\s+run\s+e2e(?::[\w-]+)?$/,
@@ -226,42 +227,67 @@ const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
 /** Where the affected e2e check writes its report, relative to the merge worktree. */
 const MERGE_E2E_OUTPUT = ".aftermath/merge-e2e";
 
+/** Changed paths that no unit test can depend on (prose). */
+const NOT_TESTED = (path: string) => path.startsWith("docs/") || path.endsWith(".md");
+/** A check that fails with `message` (an affected form asked for but impossible here). */
+const failingCheck = (label: string, message: string): ResolvedCheck => ({
+  label,
+  dir: "",
+  command: `echo ${JSON.stringify(message)} >&2; exit 2`,
+});
+
 /**
  * The checks to run, in order: each configured command at the root (a `pnpm install` entry
- * dropped: the harness installs); `AFFECTED_UNIT_TESTS`
- * becomes the unit tests of every package (`packages/*`, `apps/*` with a `package.json` in the
- * merged tree) a path of the merge touches, by name; `AFFECTED_E2E_TESTS` becomes the project's e2e
- * selector against `base` (the merge's target), or nothing when the merged tree has none. A
- * whole-suite command runs as its affected form (`affectedFormOf`), its label saying so.
+ * dropped: the harness installs).
+ * - `AFFECTED_UNIT_TESTS` becomes the unit tests of every package (`packages/*`, `apps/*` with a
+ *   `package.json` in the merged tree) a path of the merge touches, by name.
+ * - `AFFECTED_E2E_TESTS` becomes the project's e2e selector against `base` (the merge's target);
+ *   a tree with no selector gets a check that fails saying so (asked for, impossible: never
+ *   silently none).
+ * - A recognised whole-suite command (`affectedFormOf`) runs as its affected form only when that
+ *   covers the merge: every changed path (but prose) inside a package with a `package.json` (unit),
+ *   or the tree has the e2e selector (e2e). Otherwise it runs as configured, its label saying why
+ *   the whole suite runs (review 3: a configured check never disappears).
  */
 export const resolveChecks = (
   checks: ReadonlyArray<string>,
   paths: ReadonlyArray<string>,
   hasPackage: (dir: string) => boolean,
   e2e: { readonly base: string; readonly hasFile: (rel: string) => boolean } | null = null,
-): ReadonlyArray<ResolvedCheck> =>
-  checks.flatMap((configured): ReadonlyArray<ResolvedCheck> => {
+): ReadonlyArray<ResolvedCheck> => {
+  const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))].filter(hasPackage).sort();
+  const unitTests = (note: string) =>
+    dirs.map((dir) => ({ label: `unit tests: ${dir}${note}`, dir, command: UNIT_TEST_COMMAND }));
+  const hasSelector = e2e !== null && e2e.hasFile(E2E_SELECTOR);
+  const e2eTests = (note: string): ResolvedCheck => ({
+    label: `e2e tests: affected${note}`,
+    dir: "",
+    command: `node ${E2E_SELECTOR} --base ${e2e?.base ?? "HEAD"} --output ${MERGE_E2E_OUTPUT}`,
+  });
+  const asConfigured = (command: string, why: string): ResolvedCheck => ({ label: `${command} (whole suite: ${why})`, dir: "", command });
+  return checks.flatMap((configured): ReadonlyArray<ResolvedCheck> => {
     // A leftover install entry is the harness's step now (`prepareDependencies`), never a check.
     if (isInstallCheck(configured)) return [];
-    const rewritten = configured === AFFECTED_UNIT_TESTS || configured === AFFECTED_E2E_TESTS ? null : affectedFormOf(configured);
-    const command = rewritten ?? configured;
-    const note = rewritten === null ? "" : ` (affected only; configured: ${configured})`;
-    if (command === AFFECTED_UNIT_TESTS) {
-      const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))].filter(hasPackage).sort();
-      return dirs.map((dir) => ({ label: `unit tests: ${dir}${note}`, dir, command: UNIT_TEST_COMMAND }));
+    if (configured === AFFECTED_UNIT_TESTS) return unitTests("");
+    if (configured === AFFECTED_E2E_TESTS) {
+      return hasSelector
+        ? [e2eTests("")]
+        : [failingCheck(`e2e tests: affected (no ${E2E_SELECTOR})`, `affected-e2e-tests: this project has no ${E2E_SELECTOR} to select e2e tests with`)];
     }
-    if (command === AFFECTED_E2E_TESTS) {
-      if (e2e === null || !e2e.hasFile(E2E_SELECTOR)) return [];
-      return [
-        {
-          label: `e2e tests: affected${note}`,
-          dir: "",
-          command: `node ${E2E_SELECTOR} --base ${e2e.base} --output ${MERGE_E2E_OUTPUT}`,
-        },
-      ];
+    const form = affectedFormOf(configured);
+    const note = ` (affected only; configured: ${configured})`;
+    if (form === AFFECTED_UNIT_TESTS) {
+      const outside = paths.filter((p) => !NOT_TESTED(p) && !dirs.some((d) => p.startsWith(`${d}/`)));
+      if (outside.length > 0) return [asConfigured(configured, `the change touches ${outside[0]}, outside the packages`)];
+      if (dirs.length === 0) return [asConfigured(configured, "no package of the change to select")];
+      return unitTests(note);
     }
-    return [{ label: command, dir: "", command }];
+    if (form === AFFECTED_E2E_TESTS) {
+      return hasSelector ? [e2eTests(note)] : [asConfigured(configured, `no ${E2E_SELECTOR} to select e2e tests with`)];
+    }
+    return [{ label: configured, dir: "", command: configured }];
   });
+};
 
 /** §2 step 6: the target moved during the checks this many times → `failed`. */
 export const MAX_TARGET_TRIES = 3;

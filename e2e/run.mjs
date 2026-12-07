@@ -46,7 +46,7 @@ import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sweepStaleAvdHomes } from "./helpers/avd-fixtures.mjs";
-import { acquireSync, release } from "./helpers/exclusive-lock.mjs";
+import { acquireSync, LockTimeout, release } from "./helpers/exclusive-lock.mjs";
 import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
 
 const SEPARATOR = "--";
@@ -294,9 +294,18 @@ for (const lane of LANES) {
       console.log(`\n=== device lane: no device test selected, skipped (no device lock) ===`);
       continue;
     }
-    const waited = acquireSync("device", {
-      onWait: (owner) => console.log(`\n=== device lane: waiting for the device lock (held by pid ${owner?.pid ?? "?"}) ===`),
-    });
+    let waited;
+    try {
+      waited = acquireSync("device", {
+        onWait: (owner) => console.log(`\n=== device lane: waiting for the device lock (held by pid ${owner?.pid ?? "?"}) ===`),
+      });
+    } catch (e) {
+      // A lock that never frees fails the lane (saying who holds it), never hangs the run.
+      if (!(e instanceof LockTimeout)) throw e;
+      lanes[lane] = { status: FAILED, exitCode: 1, wallMs: 0, setupHead: null, args: plan, reason: e.message };
+      console.error(`\n=== device lane: not run, ${e.message} ===`);
+      continue;
+    }
     if (waited > 1000) console.log(`device lock taken after ${minutes(waited)} min`);
     try {
       lanes[lane] = { ...runLane(lane, plan), loadavgStart: loadavg(), deviceLockWaitMs: waited };
@@ -431,7 +440,7 @@ for (const lane of LANES) {
   const l = lanes[lane];
   if (l === undefined) console.log(`${lane}: skipped (passed last time)`);
   else if (l.status === NOT_RUN || l.status === SKIPPED) console.log(`${lane}: ${l.status === SKIPPED ? "skipped" : "not run"} (${l.reason})`);
-  else console.log(`${lane}: ${l.status}, ${minutes(l.wallMs)} min wall clock`);
+  else console.log(`${lane}: ${l.status}, ${minutes(l.wallMs)} min wall clock${l.reason === undefined ? "" : ` (${l.reason})`}`);
 }
 if (loadGateWaitMs !== null) console.log(`load gate before the perf lane: ${minutes(loadGateWaitMs)} min`);
 const owed = ownerChecks();
