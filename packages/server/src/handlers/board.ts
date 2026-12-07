@@ -32,7 +32,7 @@ import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
-import { callerOf, KanbanEngine } from "../kanban/engine.js";
+import { callerOf, KanbanEngine, placeCard } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
@@ -261,7 +261,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("SetBoardAutoPull"),
         ),
       // C3 (owner only by access class): the Merge button. The card joins the queue as the
-      // owner's, under the project lock (a move out of Done meanwhile wins).
+      // owner's, under the project lock (a move out of Merge or Done meanwhile wins).
       MergeCard: ({ cardId }) =>
         Effect.gen(function* () {
           const row = yield* Cards.get(cardId);
@@ -274,6 +274,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
               if (Option.isNone(now)) return "card gone";
               const why = mergeButtonRefusal(now.value);
               if (why !== null) return why;
+              // 2026-12-07: a card that passed Merge (the queue off when it was done) goes back
+              // into Merge to be queued: Done means "on main".
+              if (now.value.column === "done") yield* placeCard(now.value, "merge", 0);
               return (yield* Cards.enqueueMerge(cardId, "owner")) ? null : "the card is already in the merge queue";
             }),
           );

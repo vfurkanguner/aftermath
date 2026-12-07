@@ -19,8 +19,12 @@ import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "
  * a prompt, a path or git output.
  */
 
-/** The columns, in board order. */
-export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "done"] as const;
+/**
+ * The columns, in board order. 2026-12-07: Merge (the C3 merge queue) sits between Test and Done,
+ * and Done means "on main": only the harness moves a card into Done, once its merge landed. A
+ * project whose merge queue is off (or a project that is not a git checkout) passes Merge through.
+ */
+export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"] as const;
 export const BoardColumn = Schema.Literals(BOARD_COLUMNS);
 export type BoardColumn = typeof BoardColumn.Type;
 /** The UI label of each column, in sentence case. */
@@ -30,6 +34,7 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   in_progress: "In progress",
   review: "Code Review",
   test: "Test (e2e)",
+  merge: "Merge",
   done: "Done",
 };
 

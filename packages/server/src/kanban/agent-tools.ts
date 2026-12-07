@@ -367,8 +367,11 @@ export const agentToolsLayer = Layer.effectDiscard(
         const name = "board_create_card";
         const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
-        const column = columnArg(input);
-        if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
+        const asked = columnArg(input);
+        if (asked === null || asked === undefined) return refused(UNKNOWN_COLUMN);
+        // 2026-12-07: a new card has no work to merge, so one made in Merge is made in Done (it
+        // would wait in Merge outside the queue otherwise).
+        const column: BoardColumn = asked === "merge" ? "done" : asked;
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
         // Checked before the card is made, so a bad list changes nothing; `create` checks it again

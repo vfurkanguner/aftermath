@@ -13,7 +13,7 @@ import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
 import type { BoardServiceShape } from "./board-service.js";
 import { projectKey } from "./e2e-config.js";
-import { ALL_PROJECTS, type KanbanEngineShape } from "./engine.js";
+import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrite } from "./engine.js";
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
 import {
   makeMergeQueue,
@@ -153,6 +153,15 @@ export const startMergeQueue = (
           yield* Effect.sync(afterMerge);
         }),
       changed: (projectId) => board.changed(projectId),
+      // 2026-12-07: Merge → Done once the merge landed (or nothing to merge); dependents may start.
+      land: (cardId, how) =>
+        landMergedWrite(cardId, how).pipe(
+          withDb,
+          Effect.orDie,
+          Effect.tap((moved) => (moved ? board.requestDispatch() : Effect.void)),
+        ),
+      // 2026-12-07: a reverted card leaves Done for Backlog; dependents waiting on it stay waiting.
+      parkReverted: (cardId) => parkRevertedWrite(cardId).pipe(withDb, Effect.orDie),
       projects: Projects.list().pipe(
         withDb,
         Effect.map((rows) => rows.map((p) => p.id)),
@@ -162,7 +171,7 @@ export const startMergeQueue = (
         Effect.gen(function* () {
           const rows = yield* Cards.listByProject(projectId);
           const out: Array<MergeCard & { readonly mergeQueuedAt: number | null }> = [];
-          for (const row of rows) if (row.column === "done") out.push(yield* toMergeCard(row));
+          for (const row of rows) if (row.column === "merge" || row.column === "done") out.push(yield* toMergeCard(row));
           return out;
         }).pipe(withDb, orElse<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>([])),
       lastMerge: (projectId, cardId, since) => GitRefMoves.lastMergeOf(projectId, cardId, since).pipe(withDb),

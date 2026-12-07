@@ -12,6 +12,7 @@ public enum BoardColumn: String, CaseIterable, Equatable, Sendable, Identifiable
     case inProgress = "in_progress"
     case review
     case test
+    case merge
     case done
 
     public var id: String { rawValue }
@@ -23,6 +24,7 @@ public enum BoardColumn: String, CaseIterable, Equatable, Sendable, Identifiable
         case .inProgress: return "In progress"
         case .review: return "Code Review"
         case .test: return "Test (e2e)"
+        case .merge: return "Merge"
         case .done: return "Done"
         }
     }

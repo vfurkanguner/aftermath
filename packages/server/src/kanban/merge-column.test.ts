@@ -1,0 +1,200 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BOARD_COLUMNS, type BoardColumn, MERGE_AUTO_KEY_PREFIX } from "@aftermath/contracts";
+import { Effect, Option } from "effect";
+import type { SqlClient } from "effect/sql";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import * as CardActivity from "../db/card-activity.js";
+import * as Cards from "../db/cards.js";
+import { dbLayer } from "../db/client.js";
+import * as Projects from "../db/projects.js";
+import * as Settings from "../db/settings.js";
+import { projectKey } from "./e2e-config.js";
+import {
+  enqueueOnMerge,
+  landingColumn,
+  landMergedWrite,
+  mergeColumnInUse,
+  NOTHING_TO_MERGE_LINE,
+  parkRevertedWrite,
+  placeHeadedDone,
+} from "./engine.js";
+import { moveChecks } from "./pipeline.js";
+import { dependencySatisfied } from "./reachable.js";
+
+/**
+ * Owner decision 2026-12-07: a Merge column between Test and Done. Entering Merge is entering the
+ * queue; Done means "on main" (only the harness moves a card there, once its merge landed); a
+ * reverted card leaves Done; with no merge queue, Merge is passed through.
+ */
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+let projectId = "";
+const boot = <A>(column: BoardColumn, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-column-"));
+  dirs.push(dir);
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: join(dir, "proj") });
+      projectId = project.id;
+      yield* Cards.insert({
+        id: "card-1",
+        projectId: project.id,
+        column,
+        rank: "a0",
+        title: "t",
+        description: "",
+        agent: "claude",
+        model: "m",
+        permissionMode: "auto",
+        accountId: "claude-default",
+      });
+      return yield* body;
+    }).pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie),
+  );
+};
+
+const card = () => Cards.get("card-1").pipe(Effect.map(Option.getOrThrow));
+const lines = () => CardActivity.list("card-1", 20).pipe(Effect.map((rows) => rows.map((r) => r.text)));
+const S = "c".repeat(40);
+
+describe("the column", () => {
+  test("Merge sits between Test and Done", () => {
+    expect(BOARD_COLUMNS.slice(-3)).toEqual(["test", "merge", "done"]);
+  });
+  test("a move into Merge passes the same checks as one into Done (gates; an agent's needs the approval)", () => {
+    expect(moveChecks({ toColumn: "merge", byAgent: true })).toEqual({ gates: true, approval: true });
+    expect(moveChecks({ toColumn: "merge", byAgent: false })).toEqual({ gates: true, approval: false });
+  });
+});
+
+describe("landingColumn: every route into Done goes through Merge", () => {
+  test("the queue in use: Done becomes Merge; the other columns are kept", () => {
+    expect(landingColumn("done", true)).toBe("merge");
+    expect(landingColumn("merge", true)).toBe("merge");
+    for (const c of ["backlog", "todo", "in_progress", "review", "test"] as const) expect(landingColumn(c, true)).toBe(c);
+  });
+  test("no merge queue (pipeline off): Merge is passed through, Done works as before", () => {
+    expect(landingColumn("done", false)).toBe("done");
+    expect(landingColumn("merge", false)).toBe("done");
+    expect(landingColumn("review", false)).toBe("review");
+  });
+  test("in use only with the worker running and merge.auto on (the default)", async () => {
+    await boot(
+      "test",
+      Effect.gen(function* () {
+        expect(yield* mergeColumnInUse(projectId, true)).toBe(true);
+        expect(yield* mergeColumnInUse(projectId, false)).toBe(false);
+        yield* Settings.set(projectKey(MERGE_AUTO_KEY_PREFIX, projectId), "false");
+        expect(yield* mergeColumnInUse(projectId, true)).toBe(false);
+      }),
+    );
+  });
+});
+
+describe("the pipeline's route into Done (a passed suite)", () => {
+  test("the queue in use: into Merge, queued as the pipeline's", async () => {
+    await boot(
+      "test",
+      Effect.gen(function* () {
+        expect(yield* placeHeadedDone(yield* card(), "pipeline", true)).toBe("merge");
+        expect(yield* card()).toMatchObject({ column: "merge", mergeState: "queued", mergeQueuedBy: "pipeline" });
+      }),
+    );
+  });
+  test("no merge queue: straight to Done, never queued", async () => {
+    await boot(
+      "test",
+      Effect.gen(function* () {
+        expect(yield* placeHeadedDone(yield* card(), "pipeline", false)).toBe("done");
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: null });
+      }),
+    );
+  });
+});
+
+describe("Done only after the merge", () => {
+  test("a card in Merge that is not merged yet never lands", async () => {
+    await boot(
+      "merge",
+      Effect.gen(function* () {
+        yield* enqueueOnMerge(yield* card(), "owner");
+        expect(yield* landMergedWrite("card-1", "merged")).toBe(false);
+        yield* Cards.setMerge("card-1", { state: "merging", reason: "typecheck" });
+        expect(yield* landMergedWrite("card-1", "merged")).toBe(false);
+        expect((yield* card()).column).toBe("merge");
+      }),
+    );
+  });
+  test("merged with merged_sha set: into Done, the merge state kept (\"Merged as …\")", async () => {
+    await boot(
+      "merge",
+      Effect.gen(function* () {
+        yield* enqueueOnMerge(yield* card(), "pipeline");
+        yield* Cards.setMerge("card-1", { state: "merged", reason: null, mergedSha: S });
+        expect(yield* landMergedWrite("card-1", "merged")).toBe(true);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: "merged", mergedSha: S });
+      }),
+    );
+  });
+  test("a card that left Merge meanwhile is left alone", async () => {
+    await boot(
+      "in_progress",
+      Effect.gen(function* () {
+        yield* Cards.setMerge("card-1", { state: "merged", reason: null, mergedSha: S });
+        expect(yield* landMergedWrite("card-1", "merged")).toBe(false);
+        expect((yield* card()).column).toBe("in_progress");
+      }),
+    );
+  });
+  test("nothing to merge: into Done with no merge state, and the activity says why", async () => {
+    await boot(
+      "merge",
+      Effect.gen(function* () {
+        yield* enqueueOnMerge(yield* card(), "pipeline");
+        expect(yield* landMergedWrite("card-1", "nothing")).toBe(true);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: null, mergeQueuedAt: null });
+        expect(yield* lines()).toContain(NOTHING_TO_MERGE_LINE);
+      }),
+    );
+  });
+});
+
+describe("revert", () => {
+  test("a reverted card in Done goes to Backlog, still reading Reverted", async () => {
+    await boot(
+      "done",
+      Effect.gen(function* () {
+        yield* Cards.setMerge("card-1", { state: "reverted", reason: null, mergedSha: S });
+        expect(yield* parkRevertedWrite("card-1")).toBe(true);
+        expect(yield* card()).toMatchObject({ column: "backlog", mergeState: "reverted", mergedSha: S });
+      }),
+    );
+  });
+  test("a card not reverted is left where it is", async () => {
+    await boot(
+      "done",
+      Effect.gen(function* () {
+        yield* Cards.setMerge("card-1", { state: "merged", reason: null, mergedSha: S });
+        expect(yield* parkRevertedWrite("card-1")).toBe(false);
+        expect((yield* card()).column).toBe("done");
+      }),
+    );
+  });
+});
+
+describe("dependencies: met only in Done", () => {
+  const reachable = { worktree: { branch: "b", baseSha: "a".repeat(40) }, state: "reachable" as const };
+  test("a dependency in Merge is not met, even reachable; in Done it is", () => {
+    expect(dependencySatisfied({ column: "merge", ...reachable }, true)).toBe(false);
+    expect(dependencySatisfied({ column: "done", ...reachable }, true)).toBe(true);
+  });
+  test("the reachability check stays as a safety net: Done but unreachable is not met", () => {
+    expect(dependencySatisfied({ column: "done", worktree: reachable.worktree, state: "unreachable" }, true)).toBe(false);
+  });
+});

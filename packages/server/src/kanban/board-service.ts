@@ -437,8 +437,10 @@ export const boardServiceLayer = (
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
-        testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
-        ...(card.column === "done" && card.sandboxSkipCount > 0 ? { sandboxSkipped: card.sandboxSkipCount } : {}),
+        testsPassed: card.column === "done" || card.column === "merge" ? (testsPassed.get(card.id) ?? null) : null,
+        ...((card.column === "done" || card.column === "merge") && card.sandboxSkipCount > 0
+          ? { sandboxSkipped: card.sandboxSkipCount }
+          : {}),
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
         dependsOn: card.dependsOn,
@@ -454,7 +456,7 @@ export const boardServiceLayer = (
                 mergedSha: card.mergedSha,
                 position: mergePositions.get(card.id) ?? null,
               },
-        baseBehind: card.column === "done" ? null : (baseBehind?.get(card.id) ?? null),
+        baseBehind: card.column === "done" || card.column === "merge" ? null : (baseBehind?.get(card.id) ?? null),
         updatedAt: card.updatedAt,
       };
     };
@@ -654,7 +656,7 @@ export const boardServiceLayer = (
         const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
         const position = queuePositions(cards).get(cardId) ?? null;
         const reasons = yield* failureReasonsOf([card]);
-        const passed = card.column === "done" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
+        const passed = card.column === "done" || card.column === "merge" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
         const autoPull = yield* engine.autoPullOf(card.projectId);
         const baseBehind = engine.gitOf(card.projectId)?.baseBehind;
         return toBoardCard(

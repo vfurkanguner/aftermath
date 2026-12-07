@@ -503,6 +503,12 @@ export const useBoardGitBranch = (projectId: string): string | null => {
   });
 };
 
+/** C3: "Pause merge queue" is on for the project (the Merge column's header). */
+export const useBoardMergePaused = (projectId: string): boolean => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergePaused ?? false);
+};
+
 /** C3: the project's auto merge (`Board.mergeAuto`); null until the first snapshot. */
 export const useBoardMergeAuto = (projectId: string): boolean | null => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
@@ -646,7 +652,7 @@ const MOVE_ERROR_COPY: Readonly<Record<string, string>> = {
   Disconnected: "The connection dropped. The move may not have been saved; checking once it is back.",
 };
 const MOVE_ERROR_FALLBACK = "Could not move the card.";
-/** C0 §3: a move into Test (e2e) or Done the diff gates refused (`CardInvalid` reasons). */
+/** C0 §3: a move into Test (e2e), Merge or Done the diff gates refused (`CardInvalid` reasons). */
 const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "secret-found": "The card's changes add a secret: remove it first. The card says where.",
   "rule-file": "The card changes rule files: let them through from the card first.",

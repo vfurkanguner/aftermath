@@ -1,6 +1,6 @@
 // Harness-caused failures don't spend a card's automatic rounds (board card, 2026-12-07): a merge
 // check that could not do its job (here: a tool it needs is missing, exit 127) is the harness's,
-// not the card's. The card is never sent back and spends no round; it stays in Done with
+// not the card's. The card is never sent back and spends no round; it stays in Merge with
 // `harness-error` and the raw reason, is tried once more, and after 2 identical failures stops and
 // opens one Todo card "Harness: <check> — <why>". A real failure the runner reports still sends the
 // card back. Skipped tests are visible: a check whose test says it skipped in the sandbox shows
@@ -46,7 +46,7 @@ async function mergeOf(e: P13Env, title: string): Promise<MergeView> {
   return snap.cards.find((c) => c.title === title)?.merge ?? null;
 }
 
-/** The app closed: the card in Done, queued by the owner, with a worktree holding `files`, and the project's merge checks. */
+/** The app closed: the card in Merge, queued by the owner, with a worktree holding `files`, and the project's merge checks. */
 function seedQueuedCard(e: P13Env, cardId: string, slug: string, files: Record<string, string>, checks: ReadonlyArray<string>): string {
   const repo = realpathSync(e.repo);
   const target = git(repo, "symbolic-ref", "--short", "HEAD");
@@ -70,7 +70,7 @@ function seedQueuedCard(e: P13Env, cardId: string, slug: string, files: Record<s
        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0, 'active', ?, NULL, 'card')`,
     ).run(`wt-${slug}`, e.projectId, cardId, worktree, branch, `refs/heads/${target}`, base, new Date().toISOString());
     db.prepare(
-      `UPDATE cards SET column_id = 'done', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?,
+      `UPDATE cards SET column_id = 'merge', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?,
          merge_queued_by = 'owner' WHERE id = ?`,
     ).run(Date.now(), cardId);
     db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
@@ -103,13 +103,13 @@ test("harness-merge-check-missing-tool-spends-no-round-and-stops-with-one-harnes
   const base = seedQueuedCard(e, stuck.id, "harness-stuck", { "src/feature.ts": "export const feature = 1;\n" }, [MISSING]);
   e = await relaunchP13(tr, e);
 
-  // The first failure: the harness's. Still in Done, harness-error with the raw reason, no round.
+  // The first failure: the harness's. Still in Merge, harness-error with the raw reason, no round.
   await expect
     .poll(async () => (await mergeOf(e, "harness stuck card"))?.state ?? null, { timeout: MERGE_MS, ...POLL })
     .toMatch(/^(waiting|failed)$/);
   await expect.poll(() => badgeOf(e.page, "harness stuck card"), { timeout: UI_MS, ...POLL }).toBe("harness-error");
   await expect(card(e.page, "harness stuck card").getByTestId("card-badge")).toHaveText("Harness error");
-  await expect(column(e.page, "done").getByText("harness stuck card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("harness stuck card", { exact: true })).toBeVisible({ timeout: UI_MS });
   await expect(column(e.page, "in_progress").getByText("harness stuck card", { exact: true })).toHaveCount(0);
   const first = await cardDetail(e.page, stuck.id);
   expect(first.lastError).toContain("a tool the check needs is missing");
@@ -128,7 +128,7 @@ test("harness-merge-check-missing-tool-spends-no-round-and-stops-with-one-harnes
   expect(stopped.lastError).toContain(`“${HARNESS_TITLE}”`);
   expect(stopped.lastError).toContain("Stopped after 2 identical failures");
   expect(await autoRoundsOf(e, stuck.id)).toBe(0);
-  await expect(column(e.page, "done").getByText("harness stuck card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "merge").getByText("harness stuck card", { exact: true })).toBeVisible({ timeout: UI_MS });
 
   // A failed card is not retried: another pass opens no second harness card.
   await retryWaiting(e);

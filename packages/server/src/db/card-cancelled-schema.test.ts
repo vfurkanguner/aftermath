@@ -35,7 +35,7 @@ const bootBefore0045 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlC
   return Effect.runPromise(body.pipe(Effect.provide(layer), Effect.scoped, Effect.orDie));
 };
 
-const seedCard = (dataDir: string, column: "done" | "backlog", id = "card-1") =>
+const seedCard = (dataDir: string, column: "merge" | "done" | "backlog", id = "card-1") =>
   Effect.gen(function* () {
     const project = yield* Projects.insertOrGet({ name: "p", path: join(dataDir, "proj") });
     const card = yield* Cards.insert({
@@ -85,17 +85,17 @@ test("before 0045 a card cannot be cancelled; after it, existing cards are kept 
   );
 });
 
-test("a cancelled card in Done is never queued for merge; once the mark goes it is", async () => {
+test("a cancelled card in Merge is never queued for merge; once the mark goes it is", async () => {
   const dir = freshDir();
   await boot(
     dir,
     Effect.gen(function* () {
-      const id = yield* seedCard(dir, "done");
+      const id = yield* seedCard(dir, "merge");
       yield* Cards.setAttention(id, "cancelled", "c");
       expect(yield* Cards.enqueueMerge(id, "owner")).toBe(false);
       expect(yield* Cards.enqueueMerge(id, "pipeline")).toBe(false);
       expect((yield* read(id)).mergeState).toBeNull();
-      // The owner's move clears `cancelled` (the engine); then Done joins the queue as before.
+      // The owner's move clears `cancelled` (the engine); then Merge joins the queue as before.
       yield* Cards.setAttention(id, null, null);
       expect(yield* Cards.enqueueMerge(id, "owner")).toBe(true);
       expect((yield* read(id)).mergeState).toBe("queued");
