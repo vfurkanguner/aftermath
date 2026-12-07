@@ -82,6 +82,34 @@ const logOf = (repo: string): string[] => {
 const viewIn = (panel: Locator) => panel.getByTestId("mcp-app").first();
 const frameIn = (panel: Locator) => panel.frameLocator('[data-testid="mcp-app-frame"]').first();
 
+/** Reads of the frame's page box, this far apart, that must agree before a click inside it. */
+const STILL_READ_MS = 100;
+const STILL_READS = 3;
+
+/**
+ * Clicks a button inside the view once the view's frame has stopped moving on the page. The chat
+ * log scrolls with a spring when its content resizes (the view reporting its height, a pinned
+ * approval leaving), and Playwright's own stability check only sees the button's box inside the
+ * frame: a click taken mid-scroll lands beside the view and the view never hears it.
+ */
+const clickInView = async (panel: Locator, selector: string) => {
+  const frameEl = panel.getByTestId("mcp-app-frame").first();
+  let last = "";
+  let same = 0;
+  await expect
+    .poll(
+      async () => {
+        const box = JSON.stringify(await frameEl.boundingBox());
+        same = box === last ? same + 1 : 0;
+        last = box;
+        return same;
+      },
+      { timeout: UI_MS, intervals: [STILL_READ_MS] },
+    )
+    .toBeGreaterThanOrEqual(STILL_READS - 1);
+  await frameIn(panel).locator(selector).click();
+};
+
 test("mcp-app-renders", async () => {
   const { launched, page, repo, projectId } = await setup();
   const thread = await threadOf(page, projectId, "MCP app render", { permissionMode: "auto" });
@@ -109,7 +137,7 @@ test("mcp-app-renders", async () => {
   // Display modes: the view asks for full screen; the header's toggle brings it back inline (and
   // the view hears it). Keys typed while the view has focus stay in its own (cross-origin) frame,
   // so the app's Escape only applies with focus outside the view.
-  await frame.locator("#full").click();
+  await clickInView(panel, "#full");
   await expect(view).toHaveAttribute("data-mode", "fullscreen", { timeout: UI_MS });
   await expect(frame.locator("#status")).toHaveText("mode fullscreen");
   await screenshot(page, "mcp-app-renders", "fullscreen");
@@ -134,7 +162,7 @@ test("mcp-app-tool-call-asks", async () => {
   const frame = frameIn(panel);
   await expect(frame.locator("#count")).toHaveText("5", { timeout: UI_MS });
   // The view's own call, after its turn ended: a pinned card, nothing run yet.
-  await frame.locator("#inc").click();
+  await clickInView(panel, "#inc");
   const pinned = panel.getByTestId("pending-approvals");
   await expect(pinned.getByTestId("approval-title")).toHaveAttribute("data-tool", "mcp__counter__increment", { timeout: UI_MS });
   expect(logOf(repo)).toEqual(["show_counter 5"]);
@@ -145,7 +173,7 @@ test("mcp-app-tool-call-asks", async () => {
   expect(logOf(repo)).toEqual(["show_counter 5", "increment 6"]);
   await expect(pinned).toHaveCount(0);
   // A tool whose visibility leaves out `app` is refused without asking.
-  await frame.locator("#hidden").click();
+  await clickInView(panel, "#hidden");
   await expect(frame.locator("#status")).toHaveText(/^refused: model_only is not a tool this view may call/, { timeout: UI_MS });
   await expect(panel.getByTestId("pending-approvals")).toHaveCount(0);
   expect(logOf(repo)).toEqual(["show_counter 5", "increment 6"]);
@@ -160,11 +188,11 @@ test("mcp-app-message-and-context", async () => {
   const frame = frameIn(panel);
   await expect(frame.locator("#count")).toHaveText("5", { timeout: UI_MS });
   // `ui/update-model-context`: kept (and answered) while no turn runs.
-  await frame.locator("#ctx").click();
+  await clickInView(panel, "#ctx");
   await expect(frame.locator("#status")).toHaveText("context kept", { timeout: UI_MS });
   // `ui/message`: the owner's message at once, which starts a turn and, being the owner's next
   // message, carries the context to the agent. The chat keeps the message's own text.
-  await frame.locator("#msg").click();
+  await clickInView(panel, "#msg");
   await expect(frame.locator("#status")).toHaveText("sent", { timeout: UI_MS });
   let hiTurn: string | undefined;
   await expect
@@ -208,7 +236,7 @@ test("mcp-app-read-only", async () => {
   await expect(panel.getByTestId("mcp-app-read-only")).toHaveText("This view is read-only: Aftermath can't connect to counter on its own.");
   const frame = frameIn(panel);
   await expect(frame.locator("#count")).toHaveText("1", { timeout: UI_MS });
-  await frame.locator("#inc").click();
+  await clickInView(panel, "#inc");
   await expect(frame.locator("#status")).toHaveText("refused: This view is read-only.", { timeout: UI_MS });
   expect(logOf(repo)).toEqual(["show_counter 1"]);
   await screenshot(page, "mcp-app-read-only", "note");
@@ -238,7 +266,7 @@ test("mcp-app-connect-fails-read-only", async () => {
   await expect(panel.getByTestId("mcp-app-read-only")).toHaveText("This view is read-only: Aftermath can't connect to counter on its own.");
   const frame = frameIn(panel);
   await expect(frame.locator("#count")).toHaveText("2", { timeout: UI_MS });
-  await frame.locator("#inc").click();
+  await clickInView(panel, "#inc");
   await expect(frame.locator("#status")).toHaveText("refused: This view is read-only.", { timeout: UI_MS });
   expect(logOf(repo)).toEqual(["show_counter 2"]);
 });
