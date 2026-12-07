@@ -420,7 +420,8 @@ test("a download answered 200 with no bytes backs off instead of looping", async
   expect(downloadCalls).toBeLessThanOrEqual(3);
   emptyDownloads = false;
   await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
-});
+  // The 1.5 s wait plus the backoff's next step (1 s, 2 s, 4 s…) before the commit: past the 5 s default.
+}, 30_000);
 
 test("a target without the project refuses after the transfer; the source unfreezes", async () => {
   const { threadId } = await worktreeChat("noproj-a");
