@@ -613,7 +613,7 @@ export const holdLists = (projectId: string): (() => void) => {
 const landingOf = (entry: Entry, id: string, toColumn: BoardColumn): BoardColumn => {
   const card = entry.cards.get(id);
   const auto = entry.meta.mergeAuto;
-  return card === undefined || auto === null ? toColumn : landingColumn(toColumn, auto, card.column);
+  return card === undefined || auto === null ? toColumn : landingColumn(toColumn, auto, card.column, card.merge?.state === "merged");
 };
 
 /** Shows the card at a place while held (the stop confirm); the release puts the truth back. */

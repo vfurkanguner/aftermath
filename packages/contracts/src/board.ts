@@ -22,7 +22,9 @@ import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "
 /**
  * The columns, in board order. 2026-12-07: Merge (the C3 merge queue) sits between Test and Done,
  * and Done means "on main": only the harness moves a card into Done, once its merge landed. A
- * project whose merge queue is off (or a project that is not a git checkout) passes Merge through.
+ * project whose merge queue is off (`merge.auto` off, or its worker not running) passes Merge
+ * through. A card with nothing to merge (no worktree, no commits, a project that is not a git
+ * checkout) still enters Merge and goes on to Done when the queue reaches it (not while paused).
  */
 export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"] as const;
 export const BoardColumn = Schema.Literals(BOARD_COLUMNS);
@@ -32,10 +34,19 @@ export type BoardColumn = typeof BoardColumn.Type;
  * in use (`Board.mergeAuto`), Done is reached only through Merge (`done` → `merge`): only the harness
  * moves a card into Done, once its merge landed. Without it, Merge is passed through (`merge` →
  * `done`). A move within the card's own column (a reorder in Done or Merge) stays there: a card
- * already on main is never pulled back into the queue by a reorder.
+ * already on main is never pulled back into the queue by a reorder. A `merged` card (on main) moved
+ * to Merge or Done lands in Done: it can never wait in Merge, where the queue would not take it.
  */
-export const landingColumn = (asked: BoardColumn, inUse: boolean, from: BoardColumn): BoardColumn =>
-  asked === from ? asked : asked === "done" && inUse ? "merge" : asked === "merge" && !inUse ? "done" : asked;
+export const landingColumn = (asked: BoardColumn, inUse: boolean, from: BoardColumn, merged = false): BoardColumn =>
+  merged && (asked === "merge" || asked === "done")
+    ? "done"
+    : asked === from
+      ? asked
+      : asked === "done" && inUse
+        ? "merge"
+        : asked === "merge" && !inUse
+          ? "done"
+          : asked;
 
 /** The UI label of each column, in sentence case. */
 export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {

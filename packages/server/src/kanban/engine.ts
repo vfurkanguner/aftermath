@@ -110,7 +110,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
+import { mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -1055,6 +1055,33 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
       yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
     }
     return true;
+  });
+
+/** `MergeCard` on a card the owner cancelled: it stays out of the queue until they move it. */
+export const MERGE_CANCELLED_REASON = "the card was cancelled: move it first";
+
+/**
+ * C3 `MergeCard` (the owner's Merge, "Merge now"), under the project lock: why it did nothing, or
+ * null once the card is queued as the owner's. 2026-12-07: a card that passed Merge into Done (the
+ * queue off then) goes back into Merge to be queued; if the queue does not take it after all, it
+ * goes back to Done, so it never waits in Merge outside the queue.
+ */
+export const ownerMergeWrite = (cardId: string) =>
+  Effect.gen(function* () {
+    const now = yield* Cards.get(cardId);
+    if (Option.isNone(now)) return "card gone";
+    const why = mergeButtonRefusal(now.value);
+    if (why !== null) return why;
+    // The owner's cancel keeps a card out of the queue until they move it again.
+    if (now.value.attention === "cancelled") return MERGE_CANCELLED_REASON;
+    const fromDone = now.value.column === "done";
+    if (fromDone) yield* placeCard(now.value, "merge", 0);
+    if (yield* Cards.enqueueMerge(cardId, "owner")) return null;
+    if (fromDone) {
+      const placed = yield* Cards.get(cardId);
+      if (Option.isSome(placed) && placed.value.column === "merge") yield* placeCard(placed.value, "done", 0);
+    }
+    return "the card is already in the merge queue";
   });
 
 /** The activity line of a card the queue found nothing to merge for (no worktree, no commits). */
@@ -3809,7 +3836,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // queue is in use (the owner's drag, an agent's move and the pipeline's alike); without
         // it, Merge is passed through. Everything below decides from where the card really goes.
         // A reorder within Done (or Merge) stays put: a merged card is never re-queued by it.
-        const toColumn = landingColumn(asked, yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb), first.column);
+        // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
+        const toColumn = landingColumn(
+          asked,
+          yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb),
+          first.column,
+          first.mergeState === "merged",
+        );
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
         const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */

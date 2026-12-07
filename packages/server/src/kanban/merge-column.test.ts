@@ -15,8 +15,10 @@ import {
   enqueueOnMerge,
   landingColumn,
   landMergedWrite,
+  MERGE_CANCELLED_REASON,
   mergeColumnInUse,
   NOTHING_TO_MERGE_LINE,
+  ownerMergeWrite,
   parkRevertedWrite,
   placeHeadedDone,
 } from "./engine.js";
@@ -85,6 +87,17 @@ describe("landingColumn: every route into Done goes through Merge", () => {
     expect(landingColumn("done", false, "done")).toBe("done");
     // A card left in Merge when the queue went off can still be reordered there.
     expect(landingColumn("merge", false, "merge")).toBe("merge");
+  });
+  test("a merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge", () => {
+    expect(landingColumn("merge", true, "done", true)).toBe("done");
+    expect(landingColumn("done", true, "done", true)).toBe("done");
+    // Left in Merge with its merge landed (a restart between the merge and its move): out to Done.
+    expect(landingColumn("done", true, "merge", true)).toBe("done");
+    expect(landingColumn("merge", true, "merge", true)).toBe("done");
+    // Back to work stays back to work.
+    expect(landingColumn("in_progress", true, "done", true)).toBe("in_progress");
+    // Not merged: Done → Merge is a request to be queued.
+    expect(landingColumn("merge", true, "done", false)).toBe("merge");
   });
   test("no merge queue (pipeline off): Merge is passed through, Done works as before", () => {
     expect(landingColumn("done", false, "test")).toBe("done");
@@ -213,5 +226,37 @@ describe("dependencies: met only in Done", () => {
   });
   test("the reachability check stays as a safety net: Done but unreachable is not met", () => {
     expect(dependencySatisfied({ column: "done", worktree: reachable.worktree, state: "unreachable" }, true)).toBe(false);
+  });
+});
+
+describe("the owner's Merge (MergeCard)", () => {
+  test("a Done card that passed Merge goes back into Merge, queued as the owner's", async () => {
+    await boot(
+      "done",
+      Effect.gen(function* () {
+        expect(yield* ownerMergeWrite("card-1")).toBeNull();
+        expect(yield* card()).toMatchObject({ column: "merge", mergeState: "queued", mergeQueuedBy: "owner" });
+      }),
+    );
+  });
+  test("a cancelled Done card is refused with the reason, and stays in Done", async () => {
+    await boot(
+      "done",
+      Effect.gen(function* () {
+        yield* Cards.setAttention("card-1", "cancelled", "c");
+        expect(yield* ownerMergeWrite("card-1")).toBe(MERGE_CANCELLED_REASON);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: null });
+      }),
+    );
+  });
+  test("a merged card is refused and stays in Done", async () => {
+    await boot(
+      "done",
+      Effect.gen(function* () {
+        yield* Cards.setMerge("card-1", { state: "merged", reason: null, mergedSha: S });
+        expect(yield* ownerMergeWrite("card-1")).toBe("the card is already merged");
+        expect((yield* card()).column).toBe("done");
+      }),
+    );
   });
 });
