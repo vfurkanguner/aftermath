@@ -41,7 +41,7 @@ import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spo
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
-import { tapConnections, tapRequestHeads, wsTextMessages } from "./helpers/lan-tap";
+import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
@@ -227,7 +227,7 @@ type Rig = {
   env: Record<string, string>;
 };
 
-const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person"; aEnv?: Record<string, string> } = {}): Promise<Rig> => {
+const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person"; aEnv?: Record<string, string>; deviceKind?: "mac" | "phone" } = {}): Promise<Rig> => {
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-link-"));
   scratch.push(dir);
   const tap = join(dir, "lan.tap");
@@ -252,7 +252,7 @@ const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "pe
   live.push(b);
   const keys = makeDevice();
   const kind = opts.as ?? "owner";
-  const { accountId } = seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: kind === "owner" ? FAKE_ACCOUNTS.owner.name : PERSON_NAME, kind });
+  const { accountId } = seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: kind === "owner" ? FAKE_ACCOUNTS.owner.name : PERSON_NAME, kind }, opts.deviceKind);
   // A person sees what the owner granted: alpha.
   if (kind === "person") await localValue(a.page, "SetGrants", { accountId, projectIds: [alpha.id] });
   const sealed = seedPairedHost(b, { hostId: host.hostId, name: host.hostName, hostPub: host.hostPub, deviceId: keys.deviceId, deviceKey: keys.deviceKey, address: "127.0.0.1", port: host.port, pairedAs: kind });
@@ -473,6 +473,50 @@ const rawLocal = (port: number, path: string, headers: Record<string, string> = 
   });
 
 // ---------------------------------------------------------------- tests
+
+/**
+ * Noise spec (2026-12-07): B is seeded as a Mac. After its one plaintext registration (`/hello` and a
+ * signed `POST /noise-key`, public keys only), every connection B makes to A is Noise IK; the sniffer
+ * (A's tap) sees message 1's preamble and no plaintext: no project name, no RPC tag, no `Aftermath-*`
+ * header, no request line. A signed request from B's key in plaintext is refused.
+ */
+test("link-noise-sniffer", async () => {
+  const t = "link-noise-sniffer";
+  const r = await rig({}, { deviceKind: "mac" });
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const names = await projectNames(remote);
+  expect(names.sort()).toEqual([r.alpha.name, r.beta.name].sort());
+
+  const app = tapConnections(r.tap);
+  const wire = wireConnections(r.tap);
+  const signedPlain: string[] = [];
+  const noiseConns: number[] = [];
+  for (const [conn, bytes] of wire) {
+    const head = (app.get(conn)?.in ?? bytes.in).toString("latin1");
+    const signed = head.slice(0, Math.max(0, head.indexOf("\r\n\r\n"))).toLowerCase().includes("aftermath-sig:");
+    if (isNoiseWire(bytes.in)) noiseConns.push(conn);
+    else if (signed) signedPlain.push(head.split("\r\n")[0] ?? "");
+  }
+  // The registration is the only signed plaintext request.
+  expect(signedPlain).toEqual(["POST /noise-key HTTP/1.1"]);
+  expect(noiseConns.length).toBeGreaterThan(1);
+  const markers = [r.alpha.name, r.beta.name, "aftermath-sig", "Aftermath-Sig", "GetAppInfo", "WatchWorkspace", "GET /", "HTTP/1.1"];
+  for (const conn of noiseConns) {
+    const bytes = wire.get(conn)!;
+    for (const m of markers) {
+      expect(bytes.in.includes(m), `conn ${conn} in: ${m}`).toBe(false);
+      expect(bytes.out.includes(m), `conn ${conn} out: ${m}`).toBe(false);
+    }
+    // The app's view of the same connection is HTTP: the decrypted tap lines up with the wire.
+    expect(app.get(conn)?.in.toString("latin1")).toMatch(/^(GET|POST) \//);
+  }
+  // B's key, in plaintext, is refused (a Mac never gets plaintext app traffic).
+  const plain = await lanRequest(r.host.port, "/rpc", { headers: signedHeaders({ deviceKey: r.device.deviceKey, deviceId: r.device.deviceId, hostId: r.host.hostId, method: "GET", path: "/rpc" }) });
+  expect(plain.status).toBe(401);
+  await screenshot(remote, t, "b-remote-window");
+  evidence(t, { noiseConnections: noiseConns.length, signedPlain, plaintextRefused: plain.status, markers });
+});
 
 test("link-open-remote-window", async () => {
   const t = "link-open-remote-window";
@@ -741,11 +785,15 @@ test("link-transient-hello-and-dial", async () => {
   const states = await linkStates(b, fake.hostId, (s) => s.includes("online"));
   expect(states.at(-1)).toBe("online");
   expect(states.filter((x) => x !== "connecting" && x !== "reconnecting" && x !== "online")).toEqual([]);
-  // The only upgrade came after a good proof, and every request before it was unsigned.
+  // The only upgrade came after a good proof, and every request before it was unsigned, but the
+  // Noise registration (spec 2026-12-07: a signed `/noise-key`, itself after a good proof).
   const firstUpgrade = fake.log.findIndex((x) => x.kind === "upgrade");
   expect(firstUpgrade).toBeGreaterThan(script.length);
   expect(fake.log[firstUpgrade - 1]).toMatchObject({ kind: "hello", answered: "ok" });
-  expect(fake.log.slice(0, firstUpgrade).some((x) => x.signed)).toBe(false);
+  const registration = fake.log.findIndex((x) => x.kind === "noise-key");
+  expect(registration).toBeGreaterThan(script.length);
+  expect(fake.log[registration - 1]).toMatchObject({ kind: "hello", answered: "ok" });
+  expect(fake.log.slice(0, firstUpgrade).some((x) => x.signed && x.kind !== "noise-key")).toBe(false);
   expect(fake.log[firstUpgrade]!.signed).toBe(true);
   evidence(t, { states, hostLog: fake.log, routes: ["127.0.0.1:<dead>", "localhost:<host>"] });
 });

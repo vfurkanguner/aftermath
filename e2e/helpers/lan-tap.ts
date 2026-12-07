@@ -5,6 +5,12 @@ import { readFileSync } from "node:fs";
  * append every raw byte it carries as one JSON line `{dir:"in"|"out", conn, b64}` (`in`: from the
  * peer, `out`: to it; `conn` numbers the accepted connections). A passive observer on the Wi-Fi
  * sees exactly these bytes.
+ *
+ * Noise spec (2026-12-07): a Mac's connections are Noise IK, so the tap shows ciphertext there. The
+ * host also writes `<file>.plain`: each Noise connection's decrypted bytes, same line format, same
+ * `conn` numbers. `tapConnections` (and the helpers built on it) read the **app's view**: a Noise
+ * connection's decrypted bytes, a plaintext one's (`/hello`, `/pair`, `/noise-key`) as they crossed
+ * the wire. `wireConnections` is the sniffer's view; `isNoiseWire` tells a Noise connection apart.
  */
 
 export type TapLine = { dir: "in" | "out"; conn: number; b64: string };
@@ -30,10 +36,24 @@ export function tapLines(file: string): TapLine[] {
   return out;
 }
 
-/** The bytes of each connection, per direction, in arrival order. */
+/** The bytes of each connection as the LAN app read and wrote them (see the header). */
 export function tapConnections(file: string): Map<number, { in: Buffer; out: Buffer }> {
+  const view = wireConnections(file);
+  for (const [conn, bytes] of connectionsOf(tapLines(`${file}.plain`))) view.set(conn, bytes);
+  return view;
+}
+
+/** The bytes of each connection as they crossed the network, per direction, in arrival order. */
+export function wireConnections(file: string): Map<number, { in: Buffer; out: Buffer }> {
+  return connectionsOf(tapLines(file));
+}
+
+/** Noise spec: a Noise connection opens with message 1's length, 96 (`0x00 0x60`). */
+export const isNoiseWire = (inbound: Buffer): boolean => inbound.length >= 2 && inbound[0] === 0 && inbound[1] === 96;
+
+function connectionsOf(lines: TapLine[]): Map<number, { in: Buffer; out: Buffer }> {
   const byConn = new Map<number, { in: Buffer[]; out: Buffer[] }>();
-  for (const line of tapLines(file)) {
+  for (const line of lines) {
     const entry = byConn.get(line.conn) ?? { in: [], out: [] };
     entry[line.dir].push(Buffer.from(line.b64, "base64"));
     byConn.set(line.conn, entry);

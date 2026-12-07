@@ -136,10 +136,17 @@ export async function hello(port: number, challenge: string): Promise<RawAnswer 
  * one `remote_accounts` row and one `paired_devices` row with the device's public key, exactly what
  * an approval stores. Written beside the running app (SQLite WAL, a busy timeout).
  */
+/**
+ * Seeds a paired device as a pairing would. It is seeded (by default) as a `phone` with no Noise static (Noise spec
+ * 2026-12-07, the iPhone transition rule): the one kind of device the host still takes signed
+ * plaintext from, so this harness can keep speaking the spec's plaintext wire to test signatures,
+ * grants and caps. Mac ⇄ Mac Noise (a Mac's plaintext refused) is `phase-14-noise.spec.ts`.
+ */
 export function seedPairedDevice(
   dbFile: string,
   device: { deviceId: string; devicePub: string },
   account: { name: string; kind: "owner" | "person" } = { name: "E2E Device Owner", kind: "owner" },
+  deviceKind: "mac" | "phone" = "phone",
 ): { accountId: string } {
   const db = new DatabaseSync(dbFile);
   try {
@@ -147,12 +154,13 @@ export function seedPairedDevice(
     const accountId = `acct-${randomBytes(8).toString("hex")}`;
     const now = new Date().toISOString();
     db.prepare(`INSERT INTO remote_accounts (id, kind, name, verified, created_at) VALUES (?, ?, ?, 0, ?)`).run(accountId, account.kind, account.name, now);
-    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at) VALUES (?, ?, ?, ?, ?)`).run(
+    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, device_kind) VALUES (?, ?, ?, ?, ?, ?)`).run(
       device.deviceId,
       accountId,
       "E2E device",
       device.devicePub,
       now,
+      deviceKind,
     );
     return { accountId };
   } finally {
