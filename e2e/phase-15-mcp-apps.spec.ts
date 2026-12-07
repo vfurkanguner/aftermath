@@ -104,11 +104,19 @@ test("mcp-app-renders", async () => {
   expect(JSON.stringify(storedEvents(launched.dataDir, thread.id))).not.toContain("<!doctype html>");
   expect(logOf(repo)).toEqual(["show_counter 5"]);
   await screenshot(page, "mcp-app-renders", "inline");
-  // Display modes: the view asks for full screen; Escape brings it back inline.
+  // Display modes: the view asks for full screen; the header's toggle brings it back inline (and
+  // the view hears it). Keys typed while the view has focus stay in its own (cross-origin) frame,
+  // so the app's Escape only applies with focus outside the view.
   await frame.locator("#full").click();
   await expect(view).toHaveAttribute("data-mode", "fullscreen", { timeout: UI_MS });
   await expect(frame.locator("#status")).toHaveText("mode fullscreen");
   await screenshot(page, "mcp-app-renders", "fullscreen");
+  await view.getByTestId("mcp-app-mode").click();
+  await expect(view).toHaveAttribute("data-mode", "inline", { timeout: UI_MS });
+  await expect(frame.locator("#status")).toHaveText("mode inline", { timeout: UI_MS });
+  // With focus outside the view, Escape leaves full screen too.
+  await view.getByTestId("mcp-app-mode").click();
+  await expect(view).toHaveAttribute("data-mode", "fullscreen", { timeout: UI_MS });
   await page.keyboard.press("Escape");
   await expect(view).toHaveAttribute("data-mode", "inline", { timeout: UI_MS });
 });
@@ -152,10 +160,16 @@ test("mcp-app-message-and-context", async () => {
   // `ui/message`: the owner's message at once, which starts a turn.
   await frame.locator("#msg").click();
   await expect(frame.locator("#status")).toHaveText("sent", { timeout: UI_MS });
+  let hiTurn: string | undefined;
   await expect
-    .poll(() => storedEvents(launched.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => e.body.text), { timeout: UI_MS })
-    .toContain("Counter says hi");
-  await expect(panel.getByText("Echo: Counter says hi")).toBeVisible({ timeout: TURN_MS });
+    .poll(
+      () => (hiTurn = storedEvents(launched.dataDir, thread.id).find((e) => e.type === "user-message" && e.body.text === "Counter says hi")?.turnId),
+      { timeout: UI_MS },
+    )
+    .toBeDefined();
+  // That turn ends before the next click: its streaming reply scrolls the list under the pointer.
+  await waitTurnEnd(launched.dataDir, thread.id, hiTurn, TURN_MS);
+  await expect(panel.getByText("Echo: Counter says hi")).toBeVisible({ timeout: UI_MS });
   // `ui/update-model-context`: kept for the owner's next message, which the agent reads with it.
   await frame.locator("#ctx").click();
   await expect(frame.locator("#status")).toHaveText("context kept", { timeout: UI_MS });

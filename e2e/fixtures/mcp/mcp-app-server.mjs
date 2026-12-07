@@ -1,12 +1,22 @@
 // A stdio MCP server with an MCP Apps view (SEP-1865), for the MCP Apps E2E and the server's proxy
 // test. No dependencies: newline-delimited JSON-RPC 2.0 on stdin/stdout. Every tools/call is
 // appended to `<cwd>/.mcp-app-log` ("<tool> <count>"), so a test can see what reached the server.
-import { appendFileSync } from "node:fs";
+// The counter lives in `<cwd>/.mcp-app-count`, as a real server keeps its state outside one
+// process: the agent's CLI and Aftermath's own client each start their own copy of a stdio server.
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const VIEW_URI = "ui://counter/view";
-let count = 0;
+const COUNT_FILE = join(process.cwd(), ".mcp-app-count");
+const readCount = () => {
+  try {
+    return Number(readFileSync(COUNT_FILE, "utf8")) || 0;
+  } catch {
+    return 0;
+  }
+};
+let count = readCount();
 
 const log = (line) => {
   try {
@@ -85,7 +95,7 @@ document.getElementById("hidden").onclick = async () => {
 document.getElementById("msg").onclick = () =>
   request("ui/message", { role: "user", content: { type: "text", text: "Counter says hi" } }).then(() => show("status", "sent"), (e) => show("status", "refused: " + (e && e.message)));
 document.getElementById("ctx").onclick = () =>
-  request("ui/update-model-context", { content: [{ type: "text", text: "The counter shows " + document.getElementById("count").textContent }] }).then(() => show("status", "context kept"));
+  request("ui/update-model-context", { content: [{ type: "text", text: "The counter shows " + document.getElementById("count").textContent }] }).then(() => show("status", "context kept"), (e) => show("status", "refused: " + (e && e.message)));
 document.getElementById("full").onclick = () =>
   request("ui/request-display-mode", { mode: "fullscreen" }).then((r) => show("status", "mode " + r.mode));
 request("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "counter", version: "1" }, appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] } })
@@ -134,9 +144,15 @@ const handle = (msg) => {
     case "tools/call": {
       const name = msg.params?.name;
       const args = msg.params?.arguments ?? {};
+      if (name !== "show_counter" && name !== "increment" && name !== "model_only") throw new Error("no such tool");
+      count = readCount();
       if (name === "show_counter") count = Number(args.start ?? 0);
       else if (name === "increment") count += Number(args.by ?? 1);
-      else if (name !== "model_only") throw new Error("no such tool");
+      try {
+        writeFileSync(COUNT_FILE, String(count));
+      } catch {
+        // A read-only cwd: the count stays in this process.
+      }
       log(`${name} ${count}`);
       return result(`count is ${count}`);
     }
