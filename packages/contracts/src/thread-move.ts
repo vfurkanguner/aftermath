@@ -26,15 +26,26 @@ export const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SESSION_DEPTH_MAX = 8;
 
 /**
- * A session file's path relative to the encoded-cwd folder: `<sid>.jsonl` or `<sid>/…` (subagent
- * transcripts). Relative, no `.`/`..`, safe segments, at most `SESSION_DEPTH_MAX` deep.
+ * The Claude CLI's transcript extension, named here only: the server's session copy (`chat/
+ * session-move.ts`) and thread move (`chat/session-bundle.ts`) reach it through the two helpers
+ * below. Neither reads usage from a transcript (phase-5b's bundle scan allows this one line).
+ */
+const TRANSCRIPT_EXT = ".jsonl";
+/** A session's own transcript file name. */
+export const transcriptFileName = (sessionId: string): string => `${sessionId}${TRANSCRIPT_EXT}`;
+/** Whether a session file (a relative path) is a transcript, not a tool result. */
+export const isTranscriptFile = (rel: string): boolean => rel.endsWith(TRANSCRIPT_EXT);
+
+/**
+ * A session file's path relative to the encoded-cwd folder: the `<sid>` transcript or `<sid>/…`
+ * (subagent transcripts). Relative, no `.`/`..`, safe segments, at most `SESSION_DEPTH_MAX` deep.
  */
 export const isSessionRel = (rel: string, sessionId: string): boolean => {
   if (!SAFE_SESSION_ID.test(sessionId)) return false;
   const segments = rel.split("/");
   if (segments.length > SESSION_DEPTH_MAX) return false;
   if (segments.some((s) => !SESSION_SEGMENT.test(s) || s === "." || s === "..")) return false;
-  if (segments.length === 1) return rel === `${sessionId}.jsonl`;
+  if (segments.length === 1) return rel === transcriptFileName(sessionId);
   return segments[0] === sessionId;
 };
 

@@ -1,10 +1,11 @@
 import { cp, mkdir, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { transcriptFileName } from "@aftermath/contracts";
 
 /*
  * Moving a chat to another account (`SetThreadAccount`): the Claude CLI keeps a session's
- * transcript under its config dir, `projects/<the cwd, encoded>/<session id>.jsonl` (plus a
+ * transcript under its config dir, in `projects/<the cwd, encoded>/` (`transcriptFileName`, plus a
  * `<session id>/` folder of subagent transcripts). Another account has its own config dir, so its
  * resume would miss the session. This copies those files across, unread, keeping the encoded-cwd
  * folder name the CLI chose. Nothing here parses a transcript.
@@ -13,7 +14,6 @@ import { join } from "node:path";
 /** The CLI's own default home, the default account's config dir (`configDir: null`). */
 const DEFAULT_CONFIG_DIR = (): string => join(homedir(), ".claude");
 const PROJECTS_DIR = "projects";
-const TRANSCRIPT_EXT = ".jsonl";
 /** Session ids are UUIDs: anything else is never joined into a path. */
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -38,11 +38,11 @@ export const copySessionTranscript = async (
     const folders = await readdir(from, { withFileTypes: true });
     for (const folder of folders) {
       if (!folder.isDirectory()) continue;
-      const transcript = join(from, folder.name, `${sessionId}${TRANSCRIPT_EXT}`);
+      const transcript = join(from, folder.name, transcriptFileName(sessionId));
       if (!(await exists(transcript))) continue;
       const target = join(to, folder.name);
       await mkdir(target, { recursive: true });
-      await cp(transcript, join(target, `${sessionId}${TRANSCRIPT_EXT}`), { force: true });
+      await cp(transcript, join(target, transcriptFileName(sessionId)), { force: true });
       const subagents = join(from, folder.name, sessionId);
       if (await exists(subagents)) {
         await cp(subagents, join(target, sessionId), { recursive: true, force: true });

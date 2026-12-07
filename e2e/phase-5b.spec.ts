@@ -92,8 +92,9 @@ const TRANSCRIPT_PATTERN = /\.claude\/projects|\.jsonl/g;
 /**
  * The allowed hits. Shiki's bundled TextMate grammar names an embedded-JSONL scope
  * (`meta.embedded.block.jsonl`): a syntax-highlighting scope name, not a path. And moving a chat to
- * another account (`chat/session-move.ts`) copies the CLI's session files across by name, unread:
- * it never parses a transcript, so usage still never counts one.
+ * another account (`chat/session-move.ts`) copies the CLI's session files across by name, unread,
+ * and thread move (`chat/session-bundle.ts`) rewrites only each line's `cwd`: neither reads usage.
+ * Both name the extension through contracts' one constant (`thread-move.ts`), the allowed line.
  */
 const GRAMMAR_SCOPE = "meta.embedded.block.jsonl";
 const SESSION_MOVE_EXT = 'var TRANSCRIPT_EXT = ".jsonl";';

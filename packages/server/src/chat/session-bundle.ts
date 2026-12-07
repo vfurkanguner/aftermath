@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { isSessionRel, SAFE_SESSION_ID } from "@aftermath/contracts";
+import { isSessionRel, isTranscriptFile, SAFE_SESSION_ID, transcriptFileName } from "@aftermath/contracts";
 import { cliProjectFolderName } from "../sandbox/policy.js";
 
 /*
@@ -15,7 +15,6 @@ import { cliProjectFolderName } from "../sandbox/policy.js";
 
 const PROJECTS_DIR = "projects";
 const DEFAULT_CONFIG_DIR = (): string => join(homedir(), ".claude");
-const TRANSCRIPT_EXT = ".jsonl";
 const FILES_MAX = 10_000;
 const DEPTH_MAX = 8;
 
@@ -30,9 +29,9 @@ const isFile = async (path: string) => {
 };
 
 /**
- * Source: the session's files under an account's config dir: `<sid>.jsonl` and every regular file
- * of the `<sid>/` folder (subagent transcripts, tool results), as `{ rel, path }`. Symlinks are
- * skipped. Empty when the account has no transcript of it.
+ * Source: the session's files under an account's config dir: the `<sid>` transcript
+ * (`transcriptFileName`) and every regular file of the `<sid>/` folder (subagent transcripts, tool
+ * results), as `{ rel, path }`. Symlinks are skipped. Empty when the account has no transcript of it.
  */
 export const findSessionFiles = async (
   configDir: string | null,
@@ -47,9 +46,9 @@ export const findSessionFiles = async (
     return [];
   }
   for (const folder of folders) {
-    const transcript = join(root, folder, `${sessionId}${TRANSCRIPT_EXT}`);
+    const transcript = join(root, folder, transcriptFileName(sessionId));
     if (!(await isFile(transcript))) continue;
-    const files: { rel: string; path: string }[] = [{ rel: `${sessionId}${TRANSCRIPT_EXT}`, path: transcript }];
+    const files: { rel: string; path: string }[] = [{ rel: transcriptFileName(sessionId), path: transcript }];
     const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
       if (depth > DEPTH_MAX || files.length >= FILES_MAX) return;
       let entries;
@@ -115,7 +114,7 @@ const rewriteFile = (from: string, to: string, cwd: string): Promise<void> =>
 
 /**
  * Target: writes the session's files under `<configDir>/projects/<folder of cwd>/`, transcripts
- * (`*.jsonl`) with their `cwd` rewritten, every other file copied. Each file is written beside its
+ * (`isTranscriptFile`) with their `cwd` rewritten, every other file copied. Each file is written beside its
  * place and renamed in, so a resumed turn never reads half a transcript. The CLI shortens folder
  * names over 200 characters with a hash we do not reproduce: such a cwd's resume misses and falls
  * back to a fresh session (the turn's own fallback).
@@ -134,7 +133,7 @@ export const writeSessionFiles = async (
     const existed = await isFile(target);
     const temp = `${target}.moving`;
     await rm(temp, { force: true });
-    if (f.rel.endsWith(TRANSCRIPT_EXT)) await rewriteFile(f.from, temp, cwd);
+    if (isTranscriptFile(f.rel)) await rewriteFile(f.from, temp, cwd);
     else await copyFile(f.from, temp);
     await rename(temp, target);
     if (!existed) created.push(target);

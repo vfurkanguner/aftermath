@@ -192,12 +192,14 @@ export const ChatHeader = memo(function ChatHeader({
   const branch = branchLabel(head);
   const showUsage = usage !== undefined && usage.turns > 0;
   const modelLabel = agent?.models.find((m) => m.id === modelId)?.label ?? modelId;
+  // Each ellipsized name keeps its whole text as a tooltip (a crowded header truncates them).
+  const agentText = `${agent?.label ?? "Agent"} · ${modelLabel}`;
   return (
     <header
       data-testid="chat-header"
       className="flex h-9 shrink-0 items-center gap-2 px-4 text-[13px] text-text-muted"
     >
-      <span data-testid="chat-project" className="truncate text-text">
+      <span data-testid="chat-project" title={projectName} className="truncate text-text">
         {projectName}
       </span>
       {isWorktree ? (
@@ -228,7 +230,7 @@ export const ChatHeader = memo(function ChatHeader({
           …
         </span>
       ) : branch !== null ? (
-        <span data-testid="chat-branch" className="min-w-0 truncate">
+        <span data-testid="chat-branch" title={branch} className="min-w-0 truncate">
           {branch}
         </span>
       ) : null}
@@ -264,8 +266,8 @@ export const ChatHeader = memo(function ChatHeader({
       <span aria-hidden className="@max-[420px]/panel:hidden">
         ·
       </span>
-      <span data-testid="chat-agent" className="truncate @max-[420px]/panel:hidden">
-        {`${agent?.label ?? "Agent"} · ${modelLabel}`}
+      <span data-testid="chat-agent" title={agentText} className="truncate @max-[420px]/panel:hidden">
+        {agentText}
       </span>
       {threadId !== null && meta !== undefined ? (
         <>
