@@ -35,7 +35,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, dragCard, rpcCard, rpcDetailed, rpcMove, setResumeAfterRestart, threadsOf, workspace } from "./helpers/board";
+import { boardSnapshot, card, column, dragCard, rpcCard, rpcDetailed, rpcMove, setResumeAfterRestart, threadsOf, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { createThread, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import {
@@ -2272,9 +2272,16 @@ test("owner-chat-cancel-parks-card", async () => {
   const results = await askOwnerChat(e, "cancel chat", `ownercancel ${c.id}`);
   expect(results.map((r) => r.body.isError === true)).toEqual([false]);
   await waitRuns(e, c.id, ["first:stopped"], UI_MS);
-  const cardLoc = card(e.page, title);
-  await expect(cardLoc).toHaveAttribute("data-column", "backlog", { timeout: UI_MS });
-  await expect(cardLoc).toHaveAttribute("data-badge", "cancelled", { timeout: UI_MS });
+  // Archived (2026-12-07): a cancelled Backlog card leaves the board's list for the Backlog's
+  // closed "Archived (N)" group.
+  await expect(card(e.page, title)).toHaveCount(0, { timeout: UI_MS });
+  const archived = column(e.page, "backlog").getByTestId("board-archived");
+  await expect(archived).toBeVisible({ timeout: UI_MS });
+  if ((await archived.getAttribute("data-open")) !== "true") await archived.getByTestId("board-archived-toggle").click();
+  await expect(archived.locator(`[data-testid="board-archived-row"][data-card-id="${c.id}"]`)).toHaveCount(1, { timeout: UI_MS });
+  const parked = (await boardSnapshot(e.page, e.projectId)).cards.find((x) => x.id === c.id);
+  expect(parked?.column).toBe("backlog");
+  expect(parked?.badge).toBe("cancelled");
   const lines = await activityOf(e, c.id);
   expect(lines).toContain(`Stopped ${forOwner("cancel chat")}`);
   expect(lines.some((l) => l.startsWith(`Cancelled ${forOwner("cancel chat")}`))).toBe(true);
