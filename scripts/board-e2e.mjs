@@ -58,6 +58,7 @@ import { fileURLToPath } from "node:url";
 import {
   annotateFailures,
   failedTests,
+  mainCheckNote,
   markPreExisting,
   noLaneReportCopy,
   RESULTS_DIR,
@@ -485,8 +486,7 @@ if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
     doc = marked.doc;
     const short = onMain.sha.slice(0, 10);
     console.log(`board-e2e: checked against ${opts.base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
-    if (marked.marked.length === 0)
-      doc = { ...doc, notes: [`Checked against ${opts.base} (${short}): none of the failures fails there.`, ...(doc.notes ?? [])] };
+    if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, opts.base, short), ...(doc.notes ?? [])] };
     doc = annotateFailures(doc, `checked against ${opts.base} ${short}: passes there, so this change's`);
   }
   writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
