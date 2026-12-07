@@ -7,6 +7,7 @@ import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
+import { MoveMenu } from "./thread-move";
 import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
@@ -257,6 +258,8 @@ export const ChatHeader = memo(function ChatHeader({
           onChanged={() => setWorktreeRev((n) => n + 1)}
         />
       ) : null}
+      {/* Thread move: hand the chat to another machine, or take a host's chat here. */}
+      {meta !== undefined && meta.parentThreadId === null ? <MoveMenu thread={meta} running={running} /> : null}
       {/* The composer names the agent and model too; a narrow panel shows them only there. */}
       <span aria-hidden className="@max-[420px]/panel:hidden">
         ·
