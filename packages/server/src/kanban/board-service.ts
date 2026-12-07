@@ -133,6 +133,12 @@ export interface BoardServiceShape {
    */
   readonly withCardStates: <E>(workspace: Stream.Stream<Workspace, E>) => Stream.Stream<Workspace, E>;
   readonly snapshot: (projectId: string) => Effect.Effect<Board, NotFound>;
+  /**
+   * Follow-ups A: `snapshot` for the board notices, which never show the git line: it never asks
+   * for one, so the notices' first pass at server start does not start a git refresh for every
+   * project with cards (one the owner never opens included). Not timed into `board.snapshot`.
+   */
+  readonly noticeSnapshot: (projectId: string) => Effect.Effect<Board, NotFound>;
   readonly watch: (projectId: string) => Stream.Stream<Board, NotFound>;
   readonly cardView: (cardId: string) => Effect.Effect<BoardCard, CardNotFound>;
   readonly detail: (cardId: string) => Effect.Effect<CardDetail, CardNotFound>;
@@ -424,6 +430,7 @@ export const boardServiceLayer = (
       const state = cardState(card, live, queuePosition);
       const badge = state.badge;
       const inWindow = live !== undefined && live.phase === "window" && live.startsAtMs !== null;
+      const harnessCard = card.attention === "harness-error" ? harnessCardTitleOf(card.lastError ?? undefined) : null;
       return {
         id: card.id,
         projectId: card.projectId,
@@ -471,9 +478,7 @@ export const boardServiceLayer = (
         ...(card.attention !== null && card.lastError !== null && card.lastError.trim() !== ""
           ? { attentionNote: attentionNote(card.lastError) }
           : {}),
-        ...(card.attention === "harness-error" && harnessCardTitleOf(card.lastError ?? undefined) !== null
-          ? { harnessCard: harnessCardTitleOf(card.lastError ?? undefined) as string }
-          : {}),
+        ...(harnessCard !== null ? { harnessCard } : {}),
         updatedAt: card.updatedAt,
       };
     };
@@ -518,7 +523,8 @@ export const boardServiceLayer = (
         ),
       );
 
-    const buildBoard = (projectId: string) =>
+    /** `askGit`: false for a reader that never shows the git line (the board notices). */
+    const buildBoard = (projectId: string, askGit = true) =>
       Effect.gen(function* () {
         const cards = yield* Cards.listByProject(projectId).pipe(withDb);
         const worktrees = yield* Worktrees.listByProject(projectId).pipe(withDb);
@@ -542,7 +548,7 @@ export const boardServiceLayer = (
         // C2 §5: the git line is read in the background (never git on this path); the first
         // build of a project asks for it, and its arrival signals the boards again.
         const git = engine.gitOf(projectId);
-        if (git === undefined) yield* engine.refreshGit(projectId);
+        if (git === undefined && askGit) yield* engine.refreshGit(projectId);
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
@@ -582,6 +588,9 @@ export const boardServiceLayer = (
 
     const snapshot: BoardServiceShape["snapshot"] = (projectId) =>
       requireProject(projectId).pipe(Effect.andThen(timedBoard(projectId)), Effect.map((b) => b.board));
+
+    const noticeSnapshot: BoardServiceShape["noticeSnapshot"] = (projectId) =>
+      requireProject(projectId).pipe(Effect.andThen(buildBoard(projectId, false)));
 
     const watch: BoardServiceShape["watch"] = (projectId) =>
       Stream.unwrap(
@@ -1555,6 +1564,7 @@ export const boardServiceLayer = (
       hasBoard: () => true,
       withCardStates,
       snapshot,
+      noticeSnapshot,
       watch,
       cardView,
       detail,

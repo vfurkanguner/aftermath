@@ -28,14 +28,20 @@ export type CardThreadState = {
   readonly hidden: boolean;
 };
 
-/** Review threads are always hidden; a card thread hides when done or when it has no parent. */
+/**
+ * Merge or Done: the card's work is handed in (the engine ends its chats' turns on entering
+ * either), so its threads leave the sidebar there (follow-ups A: not only once it lands in Done).
+ */
+const handedIn = (column: string): boolean => column === "merge" || column === "done";
+
+/** Review threads are always hidden; a card thread hides in Merge or Done, or when it has no parent. */
 export const desiredHidden = (
   s: Pick<CardThreadState, "kind" | "column" | "parentThreadId">,
-): boolean => s.kind === "review" || s.column === "done" || s.parentThreadId === null;
+): boolean => s.kind === "review" || handedIn(s.column) || s.parentThreadId === null;
 
 /**
  * Rows whose `hidden` differs from the rule. `sweep` is every thread of a card that is newly
- * hidden because it is done; a hide for a null parent never sweeps.
+ * hidden because it is handed in (Merge or Done); a hide for a null parent never sweeps.
  */
 export const visibilityChanges = (
   rows: ReadonlyArray<CardThreadState>,
@@ -52,7 +58,7 @@ export const visibilityChanges = (
     if (want === r.hidden) continue;
     if (want) {
       hide.push(r.threadId);
-      if (r.kind === "card" && r.column === "done" && r.parentThreadId !== null) {
+      if (r.kind === "card" && handedIn(r.column) && r.parentThreadId !== null) {
         doneCards.add(r.cardId);
       }
     } else {

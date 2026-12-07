@@ -3,6 +3,7 @@ import { Effect, PubSub, Stream } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import { type BoardNotice, BoardNoticeTracker } from "./board-notices.js";
 import { watchBoardNotices } from "./board-notices-watch.js";
+import { CARD_MERGE_FAILED_REASON, GIT_BUSY_REASON, LOCAL_CHANGES_REASON, RUN_LIVE_REASON, transientMergeWait } from "../kanban/merge-queue.js";
 import { BOARD_NOTICE_TITLES, boardNoticeText } from "./copy.js";
 
 const card = (id: string, over: Partial<BoardCard> = {}): BoardCard => ({
@@ -120,6 +121,30 @@ describe("BoardNoticeTracker: coalesced, at most one per card per state", () => 
     expect(t.observe(board([], { mergePaused: true }))).toEqual([]);
   });
 
+  test("a wait the queue clears by itself is not the queue failing (follow-ups A)", () => {
+    expect(transientMergeWait(RUN_LIVE_REASON)).toBe(true);
+    expect(transientMergeWait(GIT_BUSY_REASON)).toBe(true);
+    expect(transientMergeWait(`${CARD_MERGE_FAILED_REASON}: index.lock exists`)).toBe(true);
+    // These wait for the owner (or are git really failing): told.
+    expect(transientMergeWait(LOCAL_CHANGES_REASON)).toBe(false);
+    expect(transientMergeWait("git failed (fetch)")).toBe(false);
+    expect(transientMergeWait(null)).toBe(false);
+    const t = new BoardNoticeTracker(transientMergeWait);
+    const waiting = (reason: string) => ({ state: "waiting" as const, reason, queuedBy: "pipeline" as const, mergedSha: null, position: 1 });
+    t.observe(board([card("a", { column: "merge", merge: { ...waiting("x"), state: "queued" as const, reason: null } })]));
+    expect(t.observe(board([card("a", { column: "merge", merge: waiting(GIT_BUSY_REASON) })]))).toEqual([]);
+  });
+
+  test("forgetExcept drops the projects that have no cards left", () => {
+    const t = new BoardNoticeTracker();
+    t.observe(board([card("a")]));
+    t.observe(board([card("x", { projectId: "p2" })], { projectId: "p2" }));
+    t.forgetExcept(new Set(["p2"]));
+    expect(t.size()).toEqual({ projects: 1, cards: 1 });
+    // p1 again: its first board is taken silently.
+    expect(t.observe(board([card("a", { badge: "failed" })]))).toEqual([]);
+  });
+
   test("projects are tracked apart; a forgotten project starts silently again", () => {
     const t = new BoardNoticeTracker();
     t.observe(board([card("a")]));
@@ -168,6 +193,39 @@ describe("board notice text and switches", () => {
 });
 
 describe("watchBoardNotices", () => {
+  test("a failed read of the projects keeps the changes for the next pass (follow-ups A)", async () => {
+    const boards = new Map<string, Board>([["p1", board([card("a")])]]);
+    const sent: BoardNotice[] = [];
+    let failProjects = false;
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* PubSub.unbounded<string>();
+          yield* watchBoardNotices({
+            signals: Effect.map(PubSub.subscribe(hub), Stream.fromSubscription),
+            all: "*",
+            projectsWithCards: Effect.suspend(() => (failProjects ? Effect.fail("SQLITE_BUSY") : Effect.succeed(["p1"]))),
+            snapshot: (projectId) => Effect.sync(() => boards.get(projectId) as Board),
+            notify: (n) => Effect.sync(() => void sent.push(n)),
+            tracker: new BoardNoticeTracker(),
+            throttleMs: 20,
+            log: () => Effect.void,
+          });
+          boards.set("p1", board([card("a", { badge: "rounds-exhausted", column: "review", rounds: 3 })]));
+          failProjects = true;
+          yield* PubSub.publish(hub, "p1");
+          yield* Effect.sleep("80 millis");
+          expect(sent).toEqual([]);
+          // The read works again; a change elsewhere wakes the watch: p1's change is still told.
+          failProjects = false;
+          yield* PubSub.publish(hub, "p2");
+          yield* Effect.sleep("80 millis");
+          expect(kinds(sent)).toEqual(["needs-you:a"]);
+        }),
+      ),
+    );
+  });
+
   test("reads the changed boards once per burst and sends what the tracker says", async () => {
     const boards = new Map<string, Board>([["p1", board([card("a")])], ["p2", board([], { projectId: "p2" })]]);
     const reads: string[] = [];

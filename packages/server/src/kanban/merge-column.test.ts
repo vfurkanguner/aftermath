@@ -14,6 +14,7 @@ import { projectKey } from "./e2e-config.js";
 import {
   enqueueOnMerge,
   landingColumn,
+  landingStillHolds,
   landMergedWrite,
   MERGE_CANCELLED_REASON,
   mergeColumnInUse,
@@ -103,6 +104,17 @@ describe("landingColumn: every route into Done goes through Merge", () => {
     expect(landingColumn("done", false, "test")).toBe("done");
     expect(landingColumn("merge", false, "test")).toBe("done");
     expect(landingColumn("review", false, "test")).toBe("review");
+  });
+  test("the landing is checked again under the lock: a card the queue landed meanwhile is not pulled back into Merge", () => {
+    // Read before the lock: in Merge, queued. The owner's drag to Done is a reorder within Merge.
+    const decided = landingColumn("done", true, "merge", false);
+    expect(decided).toBe("merge");
+    // Under the lock: the queue landed it in Done (merged). Moving it to Merge would be wrong.
+    expect(landingStillHolds("done", true, decided, { column: "done", mergeState: "merged" })).toBe(false);
+    // Nothing changed in between: the landing holds.
+    expect(landingStillHolds("done", true, decided, { column: "merge", mergeState: "queued" })).toBe(true);
+    // Started over from the card as it is now, the drag is a reorder within Done.
+    expect(landingColumn("done", true, "done", true)).toBe("done");
   });
   test("a merged card is never queued again (only once it went back to work)", async () => {
     await boot(

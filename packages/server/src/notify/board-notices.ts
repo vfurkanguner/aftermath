@@ -93,6 +93,11 @@ export class BoardNoticeTracker {
     this.projects.delete(projectId);
   }
 
+  /** Forgets every project not in `keep` (the projects that still have cards). */
+  forgetExcept(keep: ReadonlySet<string>): void {
+    for (const projectId of [...this.projects.keys()]) if (!keep.has(projectId)) this.projects.delete(projectId);
+  }
+
   /** Diagnostics: projects and cards held. */
   size(): { readonly projects: number; readonly cards: number } {
     let cards = 0;
