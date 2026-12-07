@@ -29,8 +29,9 @@ const FUNCTIONAL_WORKERS = 4;
  * they did (full run 3, 2026-12-02: up to four 4 GB emulators and three simulators booting at
  * once on a 24 GB Mac, two Android boots that never finished in 10 min, a Safari `openurl` that
  * timed out), so they run in their own lane, one test at a time, with nothing else running.
+ * `ios/*.spec.ts`: the iPhone app's own e2e on the simulator (iPhone M6).
  */
-const DEVICE_SPECS = ["phase-12-*.spec.ts", "phase-14-owner-only.spec.ts"];
+const DEVICE_SPECS = ["phase-12-*.spec.ts", "phase-14-owner-only.spec.ts", "ios/*.spec.ts"];
 
 /**
  * Telemetry switches the caller's shell may carry (an owner who keeps `E2E_TELEMETRY_DISABLED=1`
