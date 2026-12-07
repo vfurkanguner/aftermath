@@ -1,14 +1,16 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SCHEDULE_CONTINUE_TEXT, type ScheduledTaskInput } from "@aftermath/contracts";
-import { Effect, PubSub, Stream } from "effect";
+import { FOLLOW_UPS_TASK_TITLE, SCHEDULE_CONTINUE_TEXT, type ScheduledTaskInput } from "@aftermath/contracts";
+import { Effect, Option, PubSub, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { toThread } from "../chat/chat-service.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
+import * as Cards from "../db/cards.js";
+import { followUpsBatchWrite, followUpsWrite } from "../kanban/follow-ups.js";
 import { makeScheduler, type TurnEnded } from "./scheduler.js";
 import * as Store from "./store.js";
 
@@ -88,6 +90,8 @@ const rig = Effect.gen(function* () {
           cards.push({ title: p.title, description: p.description, label: p.createdByTask.label, column: p.column });
           return { id: `card-${cards.length}` };
         }),
+      // The real weekly batch on the test DB (2026-12-08).
+      batchFollowUps: (p) => followUpsBatchWrite(p).pipe(Effect.provideContext(db)),
     },
     engine: {
       acquireSlot: (key) =>
@@ -373,6 +377,55 @@ test("the owner writing in the chat makes it attended", async () => {
       expect(viewed.unattended).toBeUndefined();
       const unattendedView = toThread({ ...row.value, unattended: true }, "idle", false);
       expect(unattendedView.unattended).toBe(true);
+    }),
+  );
+});
+
+// 2026-12-08: the weekly follow-ups batch is a seeded, owner-editable task whose run is a harness
+// action: no chat, no slot, no agent turn.
+test("the seeded weekly follow-ups task collects the open follow-up cards on Monday 09:00, no agent turn", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const card = Option.getOrThrow(
+        yield* Cards.insert({
+          id: "card-a",
+          projectId: r.project.id,
+          column: "review",
+          rank: "a0",
+          title: "Agent import",
+          description: "",
+          agent: "claude",
+          model: "default",
+          permissionMode: "auto",
+          accountId: "acc-default",
+        }).pipe(Effect.option),
+      );
+      const followUp = yield* followUpsWrite(card, [{ severity: "nit", text: "NIT-ONE" }], { nowMs: r.clock.now, timezone: TZ });
+      const [task] = yield* r.scheduler.list(r.project.id);
+      expect(task).toMatchObject({ title: FOLLOW_UPS_TASK_TITLE, action: "follow-ups", words: "Mondays at 09:00", enabled: true });
+      expect(new Date(task!.nextRunAt!).toISOString()).toBe("2026-12-07T06:00:00.000Z");
+
+      // The owner edits the schedule in the panel: the action stays.
+      const edited = yield* r.scheduler.save(
+        r.input({ id: task!.id, title: task!.title, prompt: task!.prompt, scheduleText: "every monday at 9:00", target: "chat" }),
+      );
+      expect(edited).toMatchObject({ action: "follow-ups", target: "card", cardColumn: "todo" });
+
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      expect(r.sent).toEqual([]);
+      expect(r.threads).toEqual([]);
+      expect(r.slots.used).toBe(0);
+      const [run] = yield* r.runsOf(task!.id);
+      expect(run?.status).toBe("done");
+      const batch = Option.getOrThrow(yield* Cards.get(run!.cardId!));
+      expect(batch).toMatchObject({ title: "Follow-ups week 2026-12-07", column: "todo", kind: "follow-up-batch" });
+      expect(Option.getOrThrow(yield* Cards.get(followUp!)).attention).toBe("cancelled");
+
+      // Run now with nothing to collect: done, no card.
+      const manual = yield* r.scheduler.runNow(task!.id);
+      expect(manual).toMatchObject({ status: "done", cardId: null });
     }),
   );
 });

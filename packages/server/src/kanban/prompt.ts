@@ -79,9 +79,14 @@ const reviewInstructions = (baseSha: string): string =>
     `Run \`git diff ${baseSha}\` (every committed and uncommitted change since the card's branch was made) and \`git status\` in this worktree, and read the full diff before deciding.`,
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
     `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,
+    ORIGIN_POLICY,
     VERDICT_POLICY,
     "End by calling board_submit_review exactly once.",
   ].join("\n");
+
+/** 2026-12-08: a finding about code the change did not write says so (`origin`). */
+const ORIGIN_POLICY =
+  'Add "origin":"older" to a finding about code this change did not write (older code it only touches or sits beside); leave it out for code the change introduced.';
 
 /** Review convergence: the verdict policy every review is told (the review tool enforces it). */
 const VERDICT_POLICY =
@@ -156,6 +161,15 @@ export const testFailurePrompt = (report: TestReport): string => {
 };
 
 const REVIEW_FIX_INTRO = "Review requested changes:";
+/**
+ * 2026-12-08: a follow-up card's fix run after an approve that left minor and nit findings in its
+ * own change (the report's verdict is `approve`): they are fixed here, never in another card.
+ */
+export const POLISH_FIX_INTRO =
+  "The review approved, but left minor and nit findings in code this change introduced. This card is itself a follow-up, so they are fixed here, not in another card:";
+/** The fix prompt of a review's fix run: a polish round when the review approved (`POLISH_FIX_INTRO`). */
+export const reviewFixRunPrompt = (report: ReviewReport): string =>
+  reviewFixPrompt(report, report.verdict === "approve" ? POLISH_FIX_INTRO : REVIEW_FIX_INTRO);
 /**
  * Everything below comes from the reviewer's turn (it read code that may quote anything): the
  * summary and each finding fenced, a finding's file on one line; all of it data.

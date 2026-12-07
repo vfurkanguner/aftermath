@@ -1,4 +1,4 @@
-import type { CardAttention } from "@aftermath/contracts";
+import type { CardAttention, CardKind } from "@aftermath/contracts";
 
 /*
  * The dispatcher's picker: which Todo cards start now, and why every other Todo card waits.
@@ -7,6 +7,14 @@ import type { CardAttention } from "@aftermath/contracts";
  * status outside the project lock, calls `pickNext`, then starts each pick under the lock after
  * re-checking it (`KanbanEngineShape.dispatch`). Spec: `docs/superpowers/specs/2026-12-05-c1-dispatcher-design.md`.
  */
+
+/**
+ * 2026-12-08: whether the dispatcher may pull this card from To do. A follow-up card
+ * (`kind: "follow-up"`) never is, even when moved into To do: the weekly batch collects it. The
+ * weekly card itself (`follow-up-batch`) is.
+ */
+export const autoPullable = (card: { readonly column: string; readonly kind?: CardKind | null | undefined }): boolean =>
+  card.column === "todo" && card.kind !== "follow-up";
 
 /** `CardRow.nonOwnerAuthor` for a non-owner whose account is not known (never expected): still a non-owner. */
 export const UNKNOWN_NON_OWNER = "remote";
@@ -67,6 +75,7 @@ export interface StartCheck {
     readonly column: string;
     readonly attention: CardAttention | null;
     readonly dependsOn: ReadonlyArray<string>;
+    readonly kind?: CardKind | null | undefined;
   } | null;
   readonly projectId: string;
   /** The card's `dependsOn` as the picker saw it. */
@@ -90,7 +99,7 @@ const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
  */
 export const startStillAllowed = (c: StartCheck): boolean => {
   const card = c.card;
-  if (card === null || card.projectId !== c.projectId || card.column !== "todo" || card.attention !== null) return false;
+  if (card === null || card.projectId !== c.projectId || !autoPullable(card) || card.attention !== null) return false;
   if (c.held || c.hasLiveRun || !c.slotFree || !c.autoPull) return false;
   if (!sameList(card.dependsOn, c.pickedDependsOn)) return false;
   return card.dependsOn.every((dep) => c.satisfied(card.id, dep));

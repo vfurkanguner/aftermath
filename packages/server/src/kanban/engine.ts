@@ -3,6 +3,8 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
 import {
   type Actor,
+  type AgentId,
+  type PermissionMode,
   actorActivityLine,
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
@@ -168,6 +170,7 @@ import {
 import * as Usage from "../db/usage.js";
 import {
   type AccountBlock,
+  autoPullable,
   type DispatchProject,
   dispatchCaller,
   pickNext,
@@ -192,7 +195,7 @@ import {
   DIFF_GATES_UNREAD_COPY,
   fixRunLine,
   carriesLastVerdict,
-  followUpFindings,
+  polishFixRunLine,
   type GateOutcome,
   gateOutcome,
   mergeReport,
@@ -238,6 +241,7 @@ import {
   continuePrompt,
   firstPrompt,
   reviewFixPrompt,
+  reviewFixRunPrompt,
   reviewPrompt,
   type ReviewAnchor,
   setupPrompt,
@@ -262,7 +266,7 @@ import {
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
-import { followUpsWrite } from "./follow-ups.js";
+import { approveFindingsWrite, followUpsBatchWrite } from "./follow-ups.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -858,6 +862,20 @@ export interface KanbanEngineShape {
     archived: boolean,
     actor?: Actor,
   ) => Effect.Effect<boolean, CardNotFound | CardBusy | CardInvalid>;
+  /**
+   * 2026-12-08: the weekly follow-ups batch (a scheduled task's run, no agent turn), under the
+   * project lock: `followUpsBatchWrite`, then the board changes and the dispatcher looks at To do.
+   * Null: nothing to collect.
+   */
+  readonly batchFollowUps: (p: {
+    readonly projectId: string;
+    readonly date: string;
+    readonly agent: AgentId;
+    readonly model: string;
+    readonly permissionMode: PermissionMode;
+    readonly accountId: string;
+    readonly createdByTask: { readonly label: string; readonly runId: string };
+  }) => Effect.Effect<{ readonly id: string; readonly collected: number } | null>;
   /**
    * 2026-12-07: a stop made for the owner from their own chat (`board_stop_card` with no column).
    * The owner's Stop, plus: a run still waiting (its undo window, or queued for any reason) is
@@ -2086,7 +2104,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor)
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
-                ? reviewFixPrompt(run.fix.report)
+                ? reviewFixRunPrompt(run.fix.report)
                 : testFailurePrompt(run.fix.report)
               : run.kind === "test"
               ? testPrompt(card.value)
@@ -3456,7 +3474,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           continue;
         }
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
-        const todo = cards.filter((c) => c.column === "todo" && !heldFromDispatch.has(c.id) && (c.threadId === null || !moveFrozen.has(c.threadId)));
+        // 2026-12-08: a follow-up card is never auto-pulled (the weekly batch collects it), even
+        // when the owner moved it into To do; the weekly card (`follow-up-batch`) is.
+        const todo = cards.filter(
+          (c) =>
+            autoPullable(c) &&
+            !heldFromDispatch.has(c.id) &&
+            (c.threadId === null || !moveFrozen.has(c.threadId)),
+        );
         if (todo.length === 0) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
@@ -4036,7 +4061,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               );
             }
             yield* logRun(ended.id, `pipeline:fix:${step.source.cause}`);
-            yield* CardActivity.addAfter(card.id, fixRunLine(step.source.cause, step.round, step.limit)).pipe(withDb);
+            yield* CardActivity.addAfter(
+              card.id,
+              step.source.cause === "review" && step.source.report.verdict === "approve"
+                ? polishFixRunLine(step.round, step.limit)
+                : fixRunLine(step.source.cause, step.round, step.limit),
+            ).pipe(withDb);
           }).pipe(
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
@@ -5027,6 +5057,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return did;
       });
 
+    const batchFollowUps: KanbanEngineShape["batchFollowUps"] = (p) =>
+      Effect.gen(function* () {
+        const made = yield* withProject(
+          p.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql
+              .withTransaction(followUpsBatchWrite({ ...p, busy: (id) => liveRunOf(id) !== undefined }))
+              .pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        if (made !== null) {
+          yield* changed(p.projectId);
+          yield* requestDispatch();
+        }
+        return made;
+      });
+
     const stopForOwner: KanbanEngineShape["stopForOwner"] = (cardId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
@@ -5421,11 +5469,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* logRun(run.id, `completed:${decision.kind}`);
           // Review convergence: an approve's minor and nit findings go to the card's follow-up
           // card (Backlog, linked to it), wherever the card now is: they were found either way.
+          // 2026-12-08: never for a follow-up card. Its findings about older code are recorded and
+          // dropped; the ones its change introduced go back to its own fix run while a round is
+          // left, else they are recorded too and the card approves.
           if (decision.kind === "approve" && Option.isSome(current)) {
-            const followUps = followUpFindings(decision.report);
-            if (followUps.length > 0) {
-              const id = yield* followUpsWrite(current.value, followUps);
-              yield* logRun(run.id, id === null ? "follow-ups:not-written" : `follow-ups:${id}`);
+            const outcome = yield* approveFindingsWrite(current.value, decision.report, {
+              canFix: mayTouchCard && !retry && autoPipeline,
+              autoRounds,
+            });
+            if (outcome.kind === "own-fix") {
+              yield* logRun(run.id, "follow-ups:own-fix");
+              const step: PipelineStep = {
+                kind: "fix",
+                source: { cause: "review", report: outcome.report },
+                round: outcome.round,
+                limit: autoRounds,
+              };
+              return step;
+            }
+            if (outcome.kind === "recorded") yield* logRun(run.id, "follow-ups:recorded");
+            if (outcome.kind === "follow-up") {
+              yield* logRun(run.id, outcome.id === null ? "follow-ups:not-written" : `follow-ups:${outcome.id}`);
             }
           }
           // Pipeline off (or a background retry, which never starts a run): the verdict is
@@ -6045,6 +6109,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setUpE2e,
       stop,
       archive,
+      batchFollowUps,
       stopForOwner,
       resumeNow,
       resumeAllPaused,

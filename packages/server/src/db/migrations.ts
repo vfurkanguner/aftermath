@@ -1142,6 +1142,30 @@ const threadMoveFollowUpsMigration = Effect.gen(function* () {
   if (!has("peer_abort")) yield* sql`ALTER TABLE thread_moves ADD COLUMN peer_abort INTEGER NOT NULL DEFAULT 0`;
 });
 
+/**
+ * 0051 follow-up kinds (owner decision 2026-12-08): `cards.kind` (NULL: an ordinary card;
+ * `follow-up`: an approve's minor and nit findings, `follow-up-batch`: the weekly card collecting
+ * them), `cards.follow_up_keys` (JSON array: the keys of the findings a follow-up card holds, for
+ * dedupe; NULL: none), `cards.follow_up_of` (an archived follow-up card: the weekly card that
+ * collected it), and `scheduled_tasks.action` (NULL: an agent task; `follow-ups`: the weekly batch).
+ * The follow-up cards opened before (title "Follow-ups: …", opened by the harness) become
+ * `follow-up`. Idempotent.
+ */
+const followUpKindsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cardColumns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  const hasCard = (name: string) => cardColumns.some((c) => c.name === name);
+  if (!hasCard("kind")) yield* sql`ALTER TABLE cards ADD COLUMN kind TEXT`;
+  if (!hasCard("follow_up_keys")) yield* sql`ALTER TABLE cards ADD COLUMN follow_up_keys TEXT`;
+  if (!hasCard("follow_up_of")) yield* sql`ALTER TABLE cards ADD COLUMN follow_up_of TEXT`;
+  const taskColumns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('scheduled_tasks')`;
+  if (!taskColumns.some((c) => c.name === "action")) yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN action TEXT`;
+  yield* sql`UPDATE cards SET kind = 'follow-up'
+    WHERE kind IS NULL AND title LIKE 'Follow-ups: %'
+      AND id IN (SELECT card_id FROM card_activity
+                 WHERE text = 'Opened by the harness: minor and nit findings of an approved review')`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1193,4 +1217,5 @@ export const migrations = {
   "0048_thread_move": threadMoveMigration,
   "0049_card_main_conflict": cardMainConflictMigration,
   "0050_thread_move_follow_ups": threadMoveFollowUpsMigration,
+  "0051_follow_up_kinds": followUpKindsMigration,
 };

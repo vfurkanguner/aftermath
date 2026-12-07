@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0051_follow_up_kinds: `cards.kind`, `cards.follow_up_keys`, `cards.follow_up_of`
+ *   (`scheduled_tasks.action` goes with 0039's table);
+ * - 0050_thread_move_follow_ups: `thread_moves.worktree_id`, `thread_moves.peer_abort` (they go
+ *   with 0048's table);
  * - 0049_card_main_conflict: a `cards` rebuild only (the attention CHECK gains `main-conflict`),
  *   left alone as 0045's and 0046's are: its re-run skips a table that already has it;
  * - 0048_thread_move: `thread_moves`, then `threads.move_state`, `threads.moved_to`,
@@ -61,8 +65,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0049_card_main_conflict`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 49;
+/** The newest migration this helper undoes (`0051_follow_up_kinds`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 51;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -109,8 +113,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);
   }
-  // 0044 and 0040: plain columns.
+  // 0051, 0044 and 0040: plain columns.
   for (const [table, column] of [
+    ["cards", "follow_up_of"],
+    ["cards", "follow_up_keys"],
+    ["cards", "kind"],
     ["card_runs", "reviewed_fingerprint"],
     ["cards", "sandbox_skips"],
     ["cards", "harness_count"],
