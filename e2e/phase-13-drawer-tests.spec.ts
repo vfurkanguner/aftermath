@@ -15,7 +15,7 @@
 //   or Run tests again skips the move's undo window (ruling K-R4);
 // - "Set up e2e for this project" does nothing, starts a test, takes no agent slot, sends a
 //   prompt without e2e's non-interactive init flags, or moves the card out of Test;
-// - the tests-failed / test-error card badges lack the lamp or the words.
+// - the tests-failed / test-error card badges lack the attention icon, the danger tone or the words.
 //
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the agent is
 // the scripted one (never a paid model). Evidence holds ids, states, counts and booleans only.
@@ -481,12 +481,15 @@ test("badge-tests-failed", async () => {
   await expect(el).toHaveAttribute("data-badge", "tests-failed", { timeout: UI_MS });
   const badge = el.getByTestId("card-badge");
   await expect(badge).toHaveText(COPY_TESTS_FAILED);
-  await expect(badge.locator('[data-run-lamp="failed"]')).toHaveCount(1);
+  // A failure that waits for the owner: the attention icon (not a lamp), in the danger tone.
+  await expect(badge.getByTestId("card-attention-icon")).toBeVisible();
+  await expect(badge.locator("[data-run-lamp]")).toHaveCount(0);
+  await expect(badge).toHaveClass(/\btext-danger\b/);
   // In progress: the agent can be resumed with the report.
   await expect(el.getByTestId("card-resume")).toHaveText("Resume");
   await expect(el.getByTestId("card-run-tests")).toHaveCount(0);
   await screenshot(e.page, "badge-tests-failed", "card");
-  evidence("badge-tests-failed", { text: COPY_TESTS_FAILED, lamp: "failed", action: "Resume" });
+  evidence("badge-tests-failed", { text: COPY_TESTS_FAILED, icon: "attention", tone: "danger", action: "Resume" });
 });
 
 test("badge-test-error", async () => {
@@ -501,7 +504,10 @@ test("badge-test-error", async () => {
   await expect(el).toHaveAttribute("data-badge", "test-error", { timeout: UI_MS });
   const badge = el.getByTestId("card-badge");
   await expect(badge).toHaveText("Test error");
-  await expect(badge.locator('[data-run-lamp="failed"]')).toHaveCount(1);
+  // A failure that waits for the owner: the attention icon (not a lamp), in the danger tone.
+  await expect(badge.getByTestId("card-attention-icon")).toBeVisible();
+  await expect(badge.locator("[data-run-lamp]")).toHaveCount(0);
+  await expect(badge).toHaveClass(/\btext-danger\b/);
   // In Test: "Run tests again", never "Resume".
   await expect(el.getByTestId("card-run-tests")).toHaveText(RUN_TESTS_AGAIN);
   await expect(el.getByTestId("card-resume")).toHaveCount(0);
@@ -510,7 +516,7 @@ test("badge-test-error", async () => {
   await expect(d.getByTestId("drawer-last-error")).toHaveText(COPY_SET_UP_E2E);
   await expect(d.getByTestId("drawer-set-up-e2e")).toBeVisible();
   await screenshot(e.page, "badge-test-error", "card");
-  evidence("badge-test-error", { text: "Test error", lamp: "failed", action: RUN_TESTS_AGAIN });
+  evidence("badge-test-error", { text: "Test error", icon: "attention", tone: "danger", action: RUN_TESTS_AGAIN });
 });
 
 /** Records every text a card's run badge shows (a MutationObserver), so a one-frame state is seen. */

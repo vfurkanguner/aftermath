@@ -411,7 +411,8 @@ test("after an undo the loop leaves that upstream commit alone, then syncs once 
   git(seed, "push", "-q", "origin", "main");
   const later = await withSync(h, (s) => s.syncProject("p", "manual"));
   expect(later).toEqual({ kind: "synced", fetch: "ok", oldSha: p.before, newSha: newer });
-});
+  // Three syncs with fetches against a local remote: slow on a loaded machine (the merge check).
+}, 30_000);
 
 test("undo is refused when the owner committed on top: nothing lost", async () => {
   const { p, h, log } = await syncedProject();

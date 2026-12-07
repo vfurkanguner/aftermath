@@ -1,7 +1,7 @@
 import type { DiffFile } from "@aftermath/contracts";
-import { type FileDiffMetadata, getSingularPatch } from "@pierre/diffs";
+import { type FileDiffMetadata, getSingularPatch, type SelectedLineRange } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { useThemeScheme } from "@/settings/theme";
 import { installConsoleGuard } from "./console-guard";
@@ -131,10 +131,23 @@ function Unrenderable() {
   );
 }
 
+/**
+ * Git panel part 2 §S4: line selection in a diff (`@pierre/diffs`' own drag selection). The
+ * owner's range comes back as pierre gives it; `selected` shows it (null clears it).
+ */
+export type DiffSelection = {
+  readonly selected: SelectedLineRange | null;
+  readonly onSelect: (range: SelectedLineRange | null) => void;
+};
+
 /** The rendered diff of a parsed patch. */
-function ParsedDiff({ patch, diffStyle }: { patch: string; diffStyle: DiffStyle }) {
+function ParsedDiff({ patch, diffStyle, selection }: { patch: string; diffStyle: DiffStyle; selection?: DiffSelection }) {
   const parsed = useMemo(() => parseSingle(patch), [patch]);
   const scheme = useThemeScheme();
+  // The callback is read through a ref, so the options object stays the same across renders.
+  const onSelect = useRef(selection?.onSelect);
+  onSelect.current = selection?.onSelect;
+  const selectable = selection !== undefined;
   // The options object is compared by reference on every render: keep it stable per style and scheme.
   const options = useMemo(
     () => ({
@@ -148,11 +161,17 @@ function ParsedDiff({ patch, diffStyle }: { patch: string; diffStyle: DiffStyle 
       // The code scrollers live in the diff's open shadow root: each is made focusable and named
       // after every render (G18), so the keyboard can scroll them. Sideways scrolling is kept.
       onPostRender: markDiffScrollers,
+      ...(selectable
+        ? {
+            enableLineSelection: true,
+            onLineSelected: (range: SelectedLineRange | null) => onSelect.current?.(range),
+          }
+        : {}),
     }),
-    [diffStyle, scheme],
+    [diffStyle, scheme, selectable],
   );
   if (parsed === null) return <Unrenderable />;
-  return <FileDiff fileDiff={parsed} options={options} disableWorkerPool />;
+  return <FileDiff fileDiff={parsed} options={options} selectedLines={selection?.selected ?? null} disableWorkerPool />;
 }
 
 /** Whether the file's body is a rendered diff (not a notice). */
@@ -178,12 +197,12 @@ export function sameFile(a: DiffFile, b: DiffFile): boolean {
   );
 }
 
-type BodyProps = { file: DiffFile; diffStyle: DiffStyle };
+type BodyProps = { file: DiffFile; diffStyle: DiffStyle; selection?: DiffSelection };
 const sameBodyProps = (a: BodyProps, b: BodyProps): boolean =>
-  a.diffStyle === b.diffStyle && sameFile(a.file, b.file);
+  a.diffStyle === b.diffStyle && sameFile(a.file, b.file) && a.selection?.selected === b.selection?.selected && (a.selection === undefined) === (b.selection === undefined);
 
 /** A single file's diff body. It never reads a file: only the patch the server sent. */
-export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle }: BodyProps) {
+export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, selection }: BodyProps) {
   if (file.status === "type-changed") {
     return (
       <div data-testid="review-type-changed" className={NOTICE}>
@@ -247,7 +266,7 @@ export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle }: Body
   }
   return (
     <ErrorBoundary scope="file diff" fallback={() => <Unrenderable />}>
-      <ParsedDiff patch={file.patch} diffStyle={diffStyle} />
+      <ParsedDiff patch={file.patch} diffStyle={diffStyle} {...(selection === undefined ? {} : { selection })} />
     </ErrorBoundary>
   );
 }, sameBodyProps);

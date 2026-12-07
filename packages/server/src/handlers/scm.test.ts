@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ScmTarget } from "@aftermath/contracts";
+import { hunkSelection, parsePatch, type ScmTarget } from "@aftermath/contracts";
 import { Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect } from "vite-plus/test";
@@ -12,7 +12,7 @@ import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { LiveRun } from "../kanban/engine.js";
 import { gitTest as test } from "../test-support/git-test.js";
-import { buildScmHandlers, type ScmEngine } from "./scm.js";
+import { buildScmHandlers, cleanDraft, type ScmEngine, type ScmOptions } from "./scm.js";
 
 /*
  * Git panel §1, §5, §7: the handlers on a real database and real repositories, with a stand-in
@@ -92,7 +92,11 @@ const fakeEngine = () => {
   return { engine, live, calls };
 };
 
-const run = <A>(column: Cards.CardRow["column"], body: (f: Fixture, h: ReturnType<typeof buildScmHandlers>, e: ReturnType<typeof fakeEngine>) => Effect.Effect<A, unknown, SqlClient.SqlClient>) => {
+const run = <A>(
+  column: Cards.CardRow["column"],
+  body: (f: Fixture, h: ReturnType<typeof buildScmHandlers>, e: ReturnType<typeof fakeEngine>) => Effect.Effect<A, unknown, SqlClient.SqlClient>,
+  opts: ScmOptions = {},
+) => {
   const dataDir = mkdtempSync(join(tmpdir(), "scm-handlers-db-"));
   dirs.push(dataDir);
   return Effect.runPromise(
@@ -100,7 +104,7 @@ const run = <A>(column: Cards.CardRow["column"], body: (f: Fixture, h: ReturnTyp
       const f = yield* fixture(column);
       const sql = yield* SqlClient.SqlClient;
       const e = fakeEngine();
-      return yield* body(f, buildScmHandlers(sql, e.engine), e);
+      return yield* body(f, buildScmHandlers(sql, e.engine, opts), e);
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped),
   );
 };
@@ -228,6 +232,80 @@ test("project checkout: discard and its undo; the board line is refreshed; push 
       // No remote at all: the push says so.
       const noRemote = yield* Effect.exit(h.ScmPush({ projectId: f.projectId, target: PROJECT }));
       expect(Exit.isFailure(noRemote) && JSON.stringify(noRemote.cause)).toContain("no remote");
+    }),
+  );
+});
+
+// Part 2 (spec 2026-12-07-git-panel-part-2-design.md).
+
+test("part 2: line staging is blocked while the card runs; a discard of lines re-runs review and is undoable", async () => {
+  await run("review", (f, h, e) =>
+    Effect.gen(function* () {
+      writeFileSync(join(f.worktree, "a.txt"), "one\ntwo\n");
+      const diff = yield* h.ScmFileDiff({ projectId: f.projectId, target: CARD, path: "a.txt", side: "unstaged" });
+      const selection = hunkSelection(parsePatch(diff.file.patch ?? "")!, 0);
+      const req = { projectId: f.projectId, target: CARD, path: "a.txt", side: "unstaged" as const, patchHash: diff.patchHash, selection };
+      e.live.add("card-1");
+      const blocked = yield* Effect.exit(h.ScmApplySelection({ ...req, action: "stage" }));
+      expect(Exit.isFailure(blocked) && JSON.stringify(blocked.cause)).toContain("agent-running");
+      e.live.delete("card-1");
+      yield* h.ScmApplySelection({ ...req, action: "discard" });
+      expect(readFileSync(join(f.worktree, "a.txt"), "utf8")).toBe("one\n");
+      expect(e.calls).toContain("resume:card-1");
+      const undo = yield* h.ScmUndoList({ projectId: f.projectId, target: CARD });
+      expect(undo[0]?.label).toBe("Discard 1 line in a.txt");
+      yield* h.ScmUndo({ projectId: f.projectId, target: CARD, id: undo[0]?.id ?? -1 });
+      expect(readFileSync(join(f.worktree, "a.txt"), "utf8")).toBe("one\ntwo\n");
+    }),
+  );
+});
+
+test("part 2: the ✨ draft reads the staged diff and only fills text; nothing is committed", async () => {
+  const prompts: string[] = [];
+  await run(
+    "review",
+    (f, h) =>
+      Effect.gen(function* () {
+        const none = yield* Effect.exit(h.ScmDraftMessage({ projectId: f.projectId, target: PROJECT }));
+        expect(Exit.isFailure(none) && JSON.stringify(none.cause)).toContain("nothing-staged");
+        expect(prompts).toEqual([]);
+        writeFileSync(join(f.repo, "a.txt"), "two\n");
+        git(f.repo, "add", "a.txt");
+        const head = out(f.repo, "rev-parse", "HEAD");
+        const { message } = yield* h.ScmDraftMessage({ projectId: f.projectId, target: PROJECT });
+        expect(message).toBe("Change a to two");
+        expect(prompts[0]).toContain("+two");
+        expect(out(f.repo, "rev-parse", "HEAD")).toBe(head);
+      }),
+    {
+      drafter: (_system, prompt) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return "```\nChange a to two\n```";
+        }),
+    },
+  );
+  expect(cleanDraft('"Quoted"')).toBe("Quoted");
+});
+
+test("part 2: history pages join their lanes; a card target logs its own branch", async () => {
+  await run("review", (f, h) =>
+    Effect.gen(function* () {
+      for (const i of [1, 2, 3]) {
+        writeFileSync(join(f.repo, "a.txt"), `${i}\n`);
+        git(f.repo, "commit", "-q", "-am", `c${i}`);
+      }
+      const first = yield* h.ScmLog({ projectId: f.projectId, target: PROJECT, skip: 0, limit: 2 });
+      expect(first.commits.map((c) => c.subject)).toEqual(["c3", "c2"]);
+      expect(first.hasMore).toBe(true);
+      const second = yield* h.ScmLog({ projectId: f.projectId, target: PROJECT, skip: 2, limit: 2 });
+      expect(second.commits.map((c) => c.subject)).toEqual(["c1", "init"]);
+      expect(second.hasMore).toBe(false);
+      expect(second.commits[0]?.top).toEqual([{ from: 0, to: 0, color: 0 }]);
+      const card = yield* h.ScmLog({ projectId: f.projectId, target: CARD, skip: 0, limit: 10 });
+      expect(card.commits.map((c) => c.subject)).toEqual(["init"]);
+      const detail = yield* h.ScmCommitDetail({ projectId: f.projectId, target: PROJECT, sha: first.commits[0]?.sha ?? "" });
+      expect(detail.files.map((x) => x.path)).toEqual(["a.txt"]);
     }),
   );
 });

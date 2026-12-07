@@ -48,6 +48,7 @@ import { fileURLToPath } from "node:url";
 import { sweepStaleAvdHomes } from "./helpers/avd-fixtures.mjs";
 import { acquireSync, LockTimeout, release } from "./helpers/exclusive-lock.mjs";
 import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
+import { sweepStaleIosDevices } from "./helpers/ios-devices.mjs";
 
 const SEPARATOR = "--";
 const FAILED_FLAG = "--failed";
@@ -146,6 +147,10 @@ const deviceSets = sweepStaleDeviceSets();
 if (deviceSets.swept > 0 || deviceSets.refused > 0) {
   console.log(`device sets: swept ${deviceSets.swept} stale, kept ${deviceSets.kept} live, refused ${deviceSets.refused} (not a set)`);
 }
+// iPhone M6's run-owned simulators (`aftermath-e2e-ios-<pid>-…`, in the default set: xcodebuild
+// sees no other) likewise.
+const iosDevices = sweepStaleIosDevices();
+if (iosDevices.swept > 0) console.log(`iOS e2e simulators: swept ${iosDevices.swept} stale, kept ${iosDevices.kept} live`);
 // Its fixture AVDs likewise (a private AVD home and HOME each, with any emulator started there).
 const avdHomes = sweepStaleAvdHomes();
 if (avdHomes.swept > 0 || avdHomes.refused > 0) {

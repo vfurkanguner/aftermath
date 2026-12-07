@@ -285,8 +285,22 @@ export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
   reason: Schema.optionalKey(Schema.Literals(TURN_FAILURE_REASONS)),
 }) {}
 
+/**
+ * Git panel part 2 §S6: a one-shot text draft (the ✨ commit message). No tools, one turn, no
+ * session kept, no setting sources; the account's own credentials as for a chat turn.
+ */
+export interface DraftTextRequest {
+  readonly account: AccountContext;
+  readonly system: string;
+  readonly prompt: string;
+  /** A model id or alias ("haiku"). */
+  readonly model: string;
+}
+
 export interface AgentAdapter {
   readonly info: AgentInfo;
+  /** Part 2 §S6: one-shot text with no tools. Absent: the agent cannot draft. */
+  readonly draftText?: (req: DraftTextRequest) => Effect.Effect<string, AgentError>;
   /** Runs one turn. Must end after emitting turn-completed or turn-failed, or fail with AgentError. */
   readonly startTurn: (ctx: TurnContext) => Stream.Stream<AgentEvent, AgentError>;
   /** Stops the running turn of `threadId`, if any; the stream then ends promptly. */

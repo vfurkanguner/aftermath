@@ -868,5 +868,16 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
     sharedEntries: [],
   };
 
-  return { info, startTurn, interrupt, accountRecipe };
+  /**
+   * Git panel part 2 §S6 stand-in: a deterministic draft from the staged diff it is given (the
+   * changed files' names), so e2e can check the ✨ button without a model.
+   */
+  const draftText: NonNullable<AgentAdapter["draftText"]> = (req) =>
+    Effect.sync(() => {
+      const files = [...req.prompt.matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1] ?? "");
+      const subject = files.length === 1 ? `Update ${files[0]}` : `Update ${files.length} files`;
+      return `${subject}\n\nDrafted by the scripted agent (${req.model}).`;
+    });
+
+  return { info, startTurn, interrupt, accountRecipe, draftText };
 };
