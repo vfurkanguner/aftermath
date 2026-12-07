@@ -4,6 +4,7 @@ import {
   type LucideIcon,
   MicIcon,
   PaletteIcon,
+  PlugIcon,
   RadioTowerIcon,
   ShieldCheckIcon,
   SmartphoneIcon,
@@ -21,6 +22,7 @@ import { AppearanceSection } from "./appearance-section";
 import { BrowserSection } from "./browser-section";
 import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
+import { McpServersSection } from "./mcp-servers-section";
 import { NotificationsSection } from "./notifications-section";
 import { PowerSection } from "./power-section";
 import { SelfUpdateSection } from "./self-update-section";
@@ -49,6 +51,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   sandbox: { label: "Sandbox", icon: ShieldCheckIcon, localOnly: false },
   device: { label: "Device", icon: SmartphoneIcon, localOnly: false },
   browser: { label: "Browser", icon: GlobeIcon, localOnly: false },
+  // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
+  mcp: { label: "MCP servers", icon: PlugIcon, localOnly: true },
   accounts: { label: "Accounts", icon: UsersIcon, localOnly: true },
   remote: { label: "Remote access", icon: RadioTowerIcon, localOnly: true },
 };
@@ -126,6 +130,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
       settings === null ? loading : <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />,
     device: () => (settings === null ? loading : <DeviceSection device={settings.device} />),
     browser: () => (settings === null ? loading : <BrowserSection browser={settings.browser} />),
+    mcp: () => <McpServersSection />,
     accounts: () => (
       <>
         <AccountsSection accounts={accounts} />

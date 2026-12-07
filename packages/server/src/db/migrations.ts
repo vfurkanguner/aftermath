@@ -1142,6 +1142,30 @@ const threadMoveFollowUpsMigration = Effect.gen(function* () {
   if (!has("peer_abort")) yield* sql`ALTER TABLE thread_moves ADD COLUMN peer_abort INTEGER NOT NULL DEFAULT 0`;
 });
 
+/**
+ * 0051 (MCP servers, per project): the servers Aftermath manages for a project. `env_json` and
+ * `headers_json` hold `[{ key, secret, value? }]`: a secret's value is never here (the Keychain,
+ * through the desktop main). A name is unique within its project. Idempotent.
+ */
+const projectMcpServersMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS project_mcp_servers (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    command TEXT NOT NULL,
+    args_json TEXT NOT NULL,
+    url TEXT NOT NULL,
+    env_json TEXT NOT NULL,
+    headers_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  )`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1193,4 +1217,5 @@ export const migrations = {
   "0048_thread_move": threadMoveMigration,
   "0049_card_main_conflict": cardMainConflictMigration,
   "0050_thread_move_follow_ups": threadMoveFollowUpsMigration,
+  "0051_project_mcp_servers": projectMcpServersMigration,
 };

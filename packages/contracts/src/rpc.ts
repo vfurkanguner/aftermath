@@ -8,6 +8,7 @@ import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
 import { FrameRpcs } from "./browser.js";
 import { McpAppRpcs } from "./mcp-apps.js";
+import { McpServerRpcs } from "./mcp-servers.js";
 import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
@@ -261,6 +262,7 @@ export const AftermathRpcs = AppRpcs.merge(
   MediaRpcs,
   FrameRpcs,
   McpAppRpcs,
+  McpServerRpcs,
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,

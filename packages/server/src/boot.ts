@@ -1,4 +1,4 @@
-import { DATA_KEY_BYTES, type GoogleClient, SERVER_READY } from "@aftermath/contracts";
+import { DATA_KEY_BYTES, type GoogleClient, type McpSecrets, SERVER_READY } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Logger, Schema, Scope } from "effect";
 import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
 import { followGoogleClient, type GoogleClientHolder, makeGoogleClientHolder } from "./auth/google-client.js";
@@ -6,6 +6,7 @@ import { makeSealer, type Sealer } from "./auth/sealed.js";
 import { checkDataDir, type Launch, readConfig, SELF_UPDATE_ENV, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
+import { makeMcpSecretStore, type McpSecretStore } from "./mcp-servers/secrets.js";
 import type { ShellPortShape } from "./notify/shell-port.js";
 import { logUnhandledRejections } from "./rejections.js";
 
@@ -35,12 +36,16 @@ export interface LaunchSecrets {
   /** `DATA_KEY_BYTES` bytes, base64. */
   readonly dataKey?: string;
   readonly googleClient?: GoogleClient;
+  /** MCP servers: the managed servers' secret values, from the Keychain. */
+  readonly mcpSecrets?: McpSecrets;
 }
 
 /** The boot's secrets, for the sign-in and pairing services: the sealer and the in-memory Google client. */
 export interface BootSecrets {
   readonly sealer: Sealer | undefined;
   readonly googleClient: GoogleClientHolder;
+  /** MCP servers: the managed servers' secrets (in memory; each change goes back to the Keychain). */
+  readonly mcpSecrets?: McpSecretStore;
 }
 
 const DATA_KEY_INVALID = "data-key-invalid: the Keychain data key is not a valid key";
@@ -87,6 +92,8 @@ export const boot = (
     const secrets: BootSecrets = {
       sealer: yield* sealerOf(launch.dataKey),
       googleClient: makeGoogleClientHolder(launch.googleClient ?? null),
+      // Without the desktop main there is no Keychain: the values last until this server stops.
+      mcpSecrets: makeMcpSecretStore(launch.mcpSecrets, shellPort.connected ? shellPort.post : null),
     };
     // Before the SQL layer: a packaged server never opens another build's data.
     yield* checkDataDir(config.dataDir, config.profile);

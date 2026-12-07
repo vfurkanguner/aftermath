@@ -1,0 +1,3 @@
+{
+  "steps": [{ "type": "mcpProbe", "server": "tracker", "call": "check_token" }]
+}

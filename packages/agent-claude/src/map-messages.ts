@@ -585,6 +585,16 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
         if (typeof source === "string") {
           events.push({ type: "credential-source", notOwnLogin: NOT_OWN_LOGIN_SOURCES.has(source) });
         }
+        // MCP servers (Settings): which servers the CLI started and how they are; names and statuses only.
+        const mcp: unknown = (msg as { mcp_servers?: unknown }).mcp_servers;
+        if (Array.isArray(mcp)) {
+          const servers = mcp.flatMap((s: unknown) => {
+            if (typeof s !== "object" || s === null) return [];
+            const { name, status } = s as { name?: unknown; status?: unknown };
+            return typeof name === "string" && typeof status === "string" ? [{ name, status }] : [];
+          });
+          if (servers.length > 0) events.push({ type: "mcp-status", servers });
+        }
       } else if (msg.subtype === "api_retry") {
         // Task 0's S3: a rejected credential is retried for minutes with no other frame; the
         // first such retry ends the turn (ruling R9-2). Other retries (rate limit, overload) wait.

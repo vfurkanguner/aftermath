@@ -12,7 +12,7 @@ import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
 import { OPEN_AUTH_URL_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
 import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
+import { initKeychain, installSecretsIpc, launchSecrets, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
 import { installPowerEvents } from "./power-events.js";
 import { installBrowserIpc } from "./browser/install.js";
@@ -161,6 +161,11 @@ let browserPanes: BrowserPanes | undefined;
 
 /** The server's messages: the browser's commands go to the window's views, the rest to the notifier. */
 const onShellMessage = (m: SERVER_TO_SHELL): void => {
+  // MCP servers (Settings): the managed servers' secrets, kept in the Keychain (never logged).
+  if (m.type === "mcp-secrets") {
+    writeMcpSecrets(m.values);
+    return;
+  }
   if (m.type !== "browser-command") {
     notifier.handle(m);
     return;
