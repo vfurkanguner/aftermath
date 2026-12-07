@@ -194,6 +194,7 @@ export const ScmPr = Schema.Union([
 export type ScmPr = typeof ScmPr.Type;
 
 export const ScmLaneSegment = Schema.Struct({ from: NonNegativeInt, to: NonNegativeInt, color: NonNegativeInt });
+export type ScmLaneSegment = typeof ScmLaneSegment.Type;
 export const ScmLogRow = Schema.Struct({
   sha: Schema.String,
   parents: Schema.Array(Schema.String),

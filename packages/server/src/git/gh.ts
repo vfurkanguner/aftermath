@@ -35,10 +35,14 @@ const executable = async (path: string) =>
     () => false,
   );
 
-/** `gh`'s absolute path: the test switch, the login PATH, then Homebrew's usual places. */
+/**
+ * `gh`'s absolute path: the test switch (`AFTERMATH_TEST_GH_BIN`, honoured only with the scripted
+ * agent or under vitest, as C2's e2e switches), the login PATH, then Homebrew's usual places.
+ */
 export const resolveGh = async (): Promise<string | null> => {
   const forced = process.env.AFTERMATH_TEST_GH_BIN;
-  if (forced !== undefined && forced !== "") return (await executable(forced)) ? forced : null;
+  const testing = process.env.AFTERMATH_TEST_SCRIPTED_AGENT !== undefined || process.env.VITEST !== undefined;
+  if (testing && forced !== undefined && forced !== "") return (await executable(forced)) ? forced : null;
   for (const dir of [...childPathDirs(), ...EXTRA_DIRS]) {
     if (dir === "" || !dir.startsWith("/")) continue;
     const path = join(dir, "gh");
