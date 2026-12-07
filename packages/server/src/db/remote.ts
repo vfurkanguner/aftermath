@@ -1,3 +1,4 @@
+import type { DeviceKeyAlg } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -142,28 +143,86 @@ export interface PairedDeviceRow {
   /** The account's name (attribution), never the device's. */
   readonly name: string;
   readonly isOwner: boolean;
+  /** The device key's algorithm (absent: `ed25519`, a Mac); the verifier never takes it from a request. */
+  readonly keyAlg?: DeviceKeyAlg;
 }
 
 /** A paired device that is not revoked, on an account that is not revoked; else undefined. */
 export const findLiveDevice = (deviceId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ deviceId: string; devicePub: string; accountId: string; name: string; kind: string }>`
-      SELECT d.id AS deviceId, d.device_pub AS devicePub, a.id AS accountId, a.name AS name, a.kind AS kind
+    const rows = yield* sql<{ deviceId: string; devicePub: string; keyAlg: DeviceKeyAlg; accountId: string; name: string; kind: string }>`
+      SELECT d.id AS deviceId, d.device_pub AS devicePub, d.key_alg AS keyAlg, a.id AS accountId, a.name AS name, a.kind AS kind
       FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
       WHERE d.id = ${deviceId} AND d.revoked_at IS NULL AND a.revoked_at IS NULL`;
     const row = rows[0];
     return row === undefined
       ? undefined
-      : ({ deviceId: row.deviceId, devicePub: row.devicePub, accountId: row.accountId, name: row.name, isOwner: row.kind === "owner" } satisfies PairedDeviceRow);
+      : ({ deviceId: row.deviceId, devicePub: row.devicePub, keyAlg: row.keyAlg, accountId: row.accountId, name: row.name, isOwner: row.kind === "owner" } satisfies PairedDeviceRow);
   }).pipe(Effect.orDie);
 
 /** A device that is paired no longer (it or its account revoked): its public key, for the `unpaired` answer. */
 export const findEndedDevice = (deviceId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ devicePub: string }>`
-      SELECT d.device_pub AS devicePub FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
+    const rows = yield* sql<{ devicePub: string; keyAlg: DeviceKeyAlg }>`
+      SELECT d.device_pub AS devicePub, d.key_alg AS keyAlg FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
       WHERE d.id = ${deviceId} AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL)`;
+    return rows[0];
+  }).pipe(Effect.orDie);
+
+/**
+ * 0042 (iPhone spec §4, §5.2, §6.2): a device's key algorithm and kind, and the phone's push key
+ * (sealed with the Keychain data key; it goes with its device).
+ */
+export const iphoneDevicesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE paired_devices ADD COLUMN key_alg TEXT NOT NULL DEFAULT 'ed25519' CHECK (key_alg IN ('ed25519', 'p256'))`;
+  yield* sql`ALTER TABLE paired_devices ADD COLUMN device_kind TEXT NOT NULL DEFAULT 'mac' CHECK (device_kind IN ('mac', 'phone'))`;
+  yield* sql`CREATE TABLE device_push_keys (
+    device_id TEXT PRIMARY KEY REFERENCES paired_devices(id) ON DELETE CASCADE,
+    key_sealed TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`;
+});
+
+/**
+ * 0043 (Noise spec, "Keys"): a device's registered Noise static (base64url X25519, unique among
+ * live devices, so no device can make another's handshakes map to it) and, on a client, its host's.
+ * A re-pair clears `host_noise_pub` (the pairing upsert); the derived statics change with the keys.
+ */
+export const noiseKeysMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE paired_devices ADD COLUMN noise_pub TEXT`;
+  yield* sql`CREATE UNIQUE INDEX paired_devices_noise_pub ON paired_devices (noise_pub) WHERE noise_pub IS NOT NULL AND revoked_at IS NULL`;
+  yield* sql`ALTER TABLE paired_hosts ADD COLUMN host_noise_pub TEXT`;
+});
+
+/** The live device (device and account not revoked) whose Noise static is `pub`; else undefined. */
+export const findLiveDeviceByNoise = (pub: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ deviceId: string }>`
+      SELECT d.id AS deviceId FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
+      WHERE d.noise_pub = ${pub} AND d.revoked_at IS NULL AND a.revoked_at IS NULL`;
+    return rows.length === 1 ? rows[0]?.deviceId : undefined;
+  }).pipe(Effect.orDie);
+
+/** Registers a live device's static: `taken` when another live device holds it. Idempotent. */
+export const setDeviceNoisePub = (deviceId: string, pub: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const holders = yield* sql<{ id: string }>`SELECT id FROM paired_devices WHERE noise_pub = ${pub} AND revoked_at IS NULL AND id != ${deviceId}`;
+    if (holders.length > 0) return "taken" as const;
+    yield* sql`UPDATE paired_devices SET noise_pub = ${pub} WHERE id = ${deviceId} AND revoked_at IS NULL`;
+    return "ok" as const;
+  }).pipe(Effect.orDie);
+
+/** What the LAN guard needs to judge a plaintext request: the device's kind and whether it registered a static. */
+export const deviceTransportOf = (deviceId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ kind: "mac" | "phone"; noisePub: string | null }>`
+      SELECT device_kind AS kind, noise_pub AS noisePub FROM paired_devices WHERE id = ${deviceId}`;
     return rows[0];
   }).pipe(Effect.orDie);

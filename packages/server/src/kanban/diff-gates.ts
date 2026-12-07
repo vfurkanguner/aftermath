@@ -2,6 +2,7 @@ import type { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { changedFiles, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
+import { type SecretFixture, secretFixture } from "./harness-failures.js";
 
 /*
  * C0 §3: the diff gates a card passes on every route to Review, Test (e2e) and Done. Rule files:
@@ -17,6 +18,11 @@ export interface SecretHit {
   readonly line: number;
   readonly kind: string;
   readonly masked: string;
+  /**
+   * A hit in a test file that is plainly a fixture (`secretFixture`: a fake value, or one the line
+   * builds at runtime). It still blocks the card; only the fix run's instruction differs.
+   */
+  readonly fixture?: SecretFixture;
 }
 
 /** A rule file as the card left it: its path and content hash (null: deleted). */
@@ -58,8 +64,14 @@ export const SECRET_PATTERNS: ReadonlyArray<{ readonly kind: string; readonly pa
 export const maskSecret = (secret: string): string => `${secret.slice(0, 4)}…`;
 
 /** The secrets in one line of text: kind and masked form, each match once. */
-export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string; readonly masked: string }> => {
-  const out: Array<{ readonly kind: string; readonly masked: string }> = [];
+export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string; readonly masked: string }> =>
+  findSecretValues(text).map(({ kind, masked }) => ({ kind, masked }));
+
+/** `findSecrets` with each secret's value, for the scanner's own use only (never stored or shown). */
+const findSecretValues = (
+  text: string,
+): ReadonlyArray<{ readonly kind: string; readonly masked: string; readonly value: string }> => {
+  const out: Array<{ readonly kind: string; readonly masked: string; readonly value: string }> = [];
   const taken: Array<readonly [number, number]> = [];
   for (const { kind, pattern } of SECRET_PATTERNS) {
     pattern.lastIndex = 0;
@@ -69,7 +81,7 @@ export const findSecrets = (text: string): ReadonlyArray<{ readonly kind: string
       // One secret is one hit, even when two patterns match it (`sk-proj-…` and `sk-…`).
       if (taken.some(([s, e]) => start < e && s < end)) continue;
       taken.push([start, end]);
-      out.push({ kind, masked: maskSecret(m[0]) });
+      out.push({ kind, masked: maskSecret(m[0]), value: m[0] });
     }
   }
   return out;
@@ -122,9 +134,10 @@ export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Ef
     const secrets: SecretHit[] = [];
     yield* scanAddedLines(worktreePath, baseSha, ({ file, line, text }) => {
       if (secrets.length >= SECRET_HITS_MAX) return;
-      for (const hit of findSecrets(text)) {
+      for (const hit of findSecretValues(text)) {
         if (secrets.length >= SECRET_HITS_MAX) return;
-        secrets.push({ file, line, kind: hit.kind, masked: hit.masked });
+        const fixture = secretFixture(file, text, hit.value);
+        secrets.push({ file, line, kind: hit.kind, masked: hit.masked, ...(fixture === null ? {} : { fixture }) });
       }
     });
     return { ruleFiles, ruleFileStates, secrets };

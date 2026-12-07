@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { type Actor, ChatRpcs, DbError, NotGitRepo, OwnerOnlySetting } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
+import { ThreadWatchers } from "../push/watchers.js";
 import { SqlClient } from "effect/sql";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { attributed } from "../remote/attribution.js";
@@ -50,6 +51,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     const chat = yield* ChatService;
     const worktreeChats = yield* WorktreeChatService;
     const board = yield* BoardService;
+    const watchers = yield* Effect.serviceOption(ThreadWatchers);
     // Attribution (remote-access Task 11): a paired account's change to a thread's settings gets a
     // `remote_activity` line (the thread as it is after the change).
     const remote = attributed(yield* Effect.context<SqlClient.SqlClient>());
@@ -158,10 +160,14 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           ),
           dbBoundary("RespondToApproval"),
         ),
+      // iPhone M4: a paired device watching the thread gets no push for its finished turns.
       SubscribeThread: ({ threadId, afterSeq }) =>
-        Stream.unwrap(chat.subscribeThread(threadId, afterSeq)).pipe(
-          dbBoundaryStream("SubscribeThread"),
-        ),
+        Stream.unwrap(
+          Effect.map(currentRemote, (caller) => {
+            const stream = Stream.unwrap(chat.subscribeThread(threadId, afterSeq));
+            return caller === undefined || Option.isNone(watchers) ? stream : watchers.value.track(caller.deviceId, threadId, stream);
+          }),
+        ).pipe(dbBoundaryStream("SubscribeThread")),
     };
   }),
 );

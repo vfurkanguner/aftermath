@@ -26,7 +26,7 @@
 // rows answer as paired ones). Windows hidden; the Mac-name guard runs after every test.
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, randomBytes, createCipheriv, type KeyObject } from "node:crypto";
-import { copyFileSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -36,12 +36,13 @@ import { connect as netConnect, createServer as createNetServer, type Server as 
 import WebSocket from "ws";
 import { expect, type ElectronApplication, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { boardTabs, card as boardCard, createCard, dragCard, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
+import { boardTabs, card as boardCard, createCard, dragCard, git as boardGit, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
+import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
-import { tapConnections, tapRequestHeads, wsTextMessages } from "./helpers/lan-tap";
+import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
@@ -227,7 +228,7 @@ type Rig = {
   env: Record<string, string>;
 };
 
-const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person"; aEnv?: Record<string, string> } = {}): Promise<Rig> => {
+const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person"; aEnv?: Record<string, string>; deviceKind?: "mac" | "phone" } = {}): Promise<Rig> => {
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-link-"));
   scratch.push(dir);
   const tap = join(dir, "lan.tap");
@@ -252,7 +253,7 @@ const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "pe
   live.push(b);
   const keys = makeDevice();
   const kind = opts.as ?? "owner";
-  const { accountId } = seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: kind === "owner" ? FAKE_ACCOUNTS.owner.name : PERSON_NAME, kind });
+  const { accountId } = seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: kind === "owner" ? FAKE_ACCOUNTS.owner.name : PERSON_NAME, kind }, opts.deviceKind);
   // A person sees what the owner granted: alpha.
   if (kind === "person") await localValue(a.page, "SetGrants", { accountId, projectIds: [alpha.id] });
   const sealed = seedPairedHost(b, { hostId: host.hostId, name: host.hostName, hostPub: host.hostPub, deviceId: keys.deviceId, deviceKey: keys.deviceKey, address: "127.0.0.1", port: host.port, pairedAs: kind });
@@ -306,9 +307,9 @@ type Exit = { ok: true; value: unknown } | { ok: false; tag: string };
  * One raw RPC socket through B's proxy (`/remote/<hostId>/rpc?token=`, the renderer's own route),
  * from this process: the frames go B's proxy → A, unchanged.
  */
-const proxySession = async (r: Rig, remote: Page): Promise<{ call: (tag: string, payload: unknown) => Promise<Exit>; close: () => void }> => {
+const proxySession = async (r: Rig, remote: Page, path: string = RPC_PATH): Promise<{ call: (tag: string, payload: unknown) => Promise<Exit>; close: () => void }> => {
   const { serverUrl, token } = await remote.evaluate(() => (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath);
-  const url = new URL(`${PROXY_PREFIX}/${r.host.hostId}${RPC_PATH}`, serverUrl);
+  const url = new URL(`${PROXY_PREFIX}/${r.host.hostId}${path}`, serverUrl);
   url.protocol = "ws:";
   url.searchParams.set("token", token);
   const ws = new WebSocket(url.toString(), { perMessageDeflate: false });
@@ -473,6 +474,50 @@ const rawLocal = (port: number, path: string, headers: Record<string, string> = 
   });
 
 // ---------------------------------------------------------------- tests
+
+/**
+ * Noise spec (2026-12-07): B is seeded as a Mac. After its one plaintext registration (`/hello` and a
+ * signed `POST /noise-key`, public keys only), every connection B makes to A is Noise IK; the sniffer
+ * (A's tap) sees message 1's preamble and no plaintext: no project name, no RPC tag, no `Aftermath-*`
+ * header, no request line. A signed request from B's key in plaintext is refused.
+ */
+test("link-noise-sniffer", async () => {
+  const t = "link-noise-sniffer";
+  const r = await rig({}, { deviceKind: "mac" });
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const names = await projectNames(remote);
+  expect(names.sort()).toEqual([r.alpha.name, r.beta.name].sort());
+
+  const app = tapConnections(r.tap);
+  const wire = wireConnections(r.tap);
+  const signedPlain: string[] = [];
+  const noiseConns: number[] = [];
+  for (const [conn, bytes] of wire) {
+    const head = (app.get(conn)?.in ?? bytes.in).toString("latin1");
+    const signed = head.slice(0, Math.max(0, head.indexOf("\r\n\r\n"))).toLowerCase().includes("aftermath-sig:");
+    if (isNoiseWire(bytes.in)) noiseConns.push(conn);
+    else if (signed) signedPlain.push(head.split("\r\n")[0] ?? "");
+  }
+  // The registration is the only signed plaintext request.
+  expect(signedPlain).toEqual(["POST /noise-key HTTP/1.1"]);
+  expect(noiseConns.length).toBeGreaterThan(1);
+  const markers = [r.alpha.name, r.beta.name, "aftermath-sig", "Aftermath-Sig", "GetAppInfo", "WatchWorkspace", "GET /", "HTTP/1.1"];
+  for (const conn of noiseConns) {
+    const bytes = wire.get(conn)!;
+    for (const m of markers) {
+      expect(bytes.in.includes(m), `conn ${conn} in: ${m}`).toBe(false);
+      expect(bytes.out.includes(m), `conn ${conn} out: ${m}`).toBe(false);
+    }
+    // The app's view of the same connection is HTTP: the decrypted tap lines up with the wire.
+    expect(app.get(conn)?.in.toString("latin1")).toMatch(/^(GET|POST) \//);
+  }
+  // B's key, in plaintext, is refused (a Mac never gets plaintext app traffic).
+  const plain = await lanRequest(r.host.port, "/rpc", { headers: signedHeaders({ deviceKey: r.device.deviceKey, deviceId: r.device.deviceId, hostId: r.host.hostId, method: "GET", path: "/rpc" }) });
+  expect(plain.status).toBe(401);
+  await screenshot(remote, t, "b-remote-window");
+  evidence(t, { noiseConnections: noiseConns.length, signedPlain, plaintextRefused: plain.status, markers });
+});
 
 test("link-open-remote-window", async () => {
   const t = "link-open-remote-window";
@@ -741,11 +786,15 @@ test("link-transient-hello-and-dial", async () => {
   const states = await linkStates(b, fake.hostId, (s) => s.includes("online"));
   expect(states.at(-1)).toBe("online");
   expect(states.filter((x) => x !== "connecting" && x !== "reconnecting" && x !== "online")).toEqual([]);
-  // The only upgrade came after a good proof, and every request before it was unsigned.
+  // The only upgrade came after a good proof, and every request before it was unsigned, but the
+  // Noise registration (spec 2026-12-07: a signed `/noise-key`, itself after a good proof).
   const firstUpgrade = fake.log.findIndex((x) => x.kind === "upgrade");
   expect(firstUpgrade).toBeGreaterThan(script.length);
   expect(fake.log[firstUpgrade - 1]).toMatchObject({ kind: "hello", answered: "ok" });
-  expect(fake.log.slice(0, firstUpgrade).some((x) => x.signed)).toBe(false);
+  const registration = fake.log.findIndex((x) => x.kind === "noise-key");
+  expect(registration).toBeGreaterThan(script.length);
+  expect(fake.log[registration - 1]).toMatchObject({ kind: "hello", answered: "ok" });
+  expect(fake.log.slice(0, firstUpgrade).some((x) => x.signed && x.kind !== "noise-key")).toBe(false);
   expect(fake.log[firstUpgrade]!.signed).toBe(true);
   evidence(t, { states, hostLog: fake.log, routes: ["127.0.0.1:<dead>", "localhost:<host>"] });
 });
@@ -1896,4 +1945,166 @@ test("link-test-report-viewer", async () => {
   await screenshot(remote, t, "drawer");
   expect(await board.isVisible()).toBe(true);
   evidence(t, { openedOrigin: url.host === own.host ? "this Mac" : url.host, path: url.pathname, csp, tokenInUrl: url.toString().includes(token) });
+});
+
+
+// ---------------------------------------------------------------- thread move (spec 2026-12-07)
+//
+// How this can fail (written before the code):
+// - "Continue on this Mac" in A's window moves nothing, or B gets the history without the worktree
+//   (the commit, the uncommitted and untracked files), or the session lands under A's cwd folder (so
+//   the next turn cannot resume), or keeps A's `cwd`;
+// - A's thread stays usable (two writers on one session), or loses its history, or shows no link;
+// - A's worktree goes before B's first turn succeeded, or never goes, or its branch goes with it;
+// - a card thread arrives without its card, in another column, or running;
+// - a push ("Move to A") needs B to be dialled by A.
+
+const MOVE_MS = 60_000;
+const COPY_MOVED_TO = (name: string): string => `Moved to ${name}`;
+const cliFolder = (path: string): string => path.replace(/[^a-zA-Z0-9]/g, "-");
+
+type MoveRow = { moveId: string; state: string; threadId: string | null };
+const moveRows = (dataDir: string, direction: "in" | "out"): MoveRow[] =>
+  sqlite<MoveRow>(dataDir, "SELECT move_id AS moveId, state, thread_id AS threadId FROM thread_moves WHERE direction = ? ORDER BY created_at", direction);
+const threadRow = (dataDir: string, id: string) =>
+  sqlite<{ title: string; moveState: string | null; movedTo: string | null; session: string | null; projectId: string }>(
+    dataDir,
+    "SELECT title, move_state AS moveState, moved_to AS movedTo, agent_session_id AS session, project_id AS projectId FROM threads WHERE id = ?",
+    id,
+  )[0];
+const completedTurns = (dataDir: string, threadId: string): number =>
+  sqlite<{ n: number }>(dataDir, "SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND type = 'turn-completed'", threadId)[0]?.n ?? 0;
+const projectPath = (dataDir: string, id: string): string => sqlite<{ path: string }>(dataDir, "SELECT path FROM projects WHERE id = ?", id)[0]!.path;
+const worktreeOf = (dataDir: string, threadId: string) =>
+  sqlite<{ path: string; branch: string; state: string }>(dataDir, "SELECT path, branch, state FROM worktrees WHERE thread_id = ?", threadId)[0];
+
+/** B gets a checkout of A's alpha (same root commit), as a project of its own. */
+const cloneAlphaOnB = async (r: Rig): Promise<{ id: string; path: string }> => {
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-move-"));
+  scratch.push(dir);
+  const path = join(dir, "alpha");
+  boardGit(dir, "clone", "-q", projectPath(r.a.dataDir, r.alpha.id), path);
+  return { id: await addProjectRpc(r.b.page, path), path };
+};
+
+/** A worktree chat with one finished turn, a commit, uncommitted work and a transcript. */
+const movableChat = async (inst: Instance, projectId: string, title: string) => {
+  const made = await createWorktreeChatRpc(inst.page, projectId, title);
+  if (!made.ok) throw new Error(`CreateThread: ${made.tag}`);
+  const threadId = made.id;
+  await localValue(inst.page, "SendMessage", { threadId, text: "echo before the move" });
+  await expect.poll(() => completedTurns(inst.dataDir, threadId), { timeout: UI_MS }).toBe(1);
+  const wt = worktreeOf(inst.dataDir, threadId)!;
+  writeFileSync(join(wt.path, "committed.txt"), "committed\n");
+  boardGit(wt.path, "add", "committed.txt");
+  boardGit(wt.path, "commit", "-q", "-m", "work before the move");
+  writeFileSync(join(wt.path, "untracked.txt"), "untracked\n");
+  const session = threadRow(inst.dataDir, threadId)!.session!;
+  const folder = join(inst.home, ".claude", "projects", cliFolder(wt.path));
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `${session}.jsonl`), `${JSON.stringify({ type: "user", cwd: wt.path, sessionId: session })}\n`);
+  return { threadId, worktree: wt.path, branch: wt.branch, session };
+};
+
+test("thread-move-pull", async () => {
+  test.setTimeout(180_000);
+  const t = "thread-move-pull";
+  const r = await rig({}, { deviceKind: "mac" });
+  await cloneAlphaOnB(r);
+  const chat = await movableChat(r.a, r.alpha.id, "Move me");
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  // A's thread, in A's window on B: Move → Continue on this Mac.
+  await remote.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
+  await remote.getByTestId("thread-move-menu").click();
+  await screenshot(remote, t, "b-move-menu");
+  await remote.getByTestId("thread-move-continue-here").click();
+  await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
+  const arrived = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
+
+  // B: the history, the worktree (commit + uncommitted), the session under B's own cwd.
+  expect(threadRow(r.b.dataDir, arrived)).toMatchObject({ title: "Move me", moveState: null, session: chat.session });
+  const wt = worktreeOf(r.b.dataDir, arrived)!;
+  expect(wt.branch).toBe(chat.branch);
+  expect(readFileSync(join(wt.path, "committed.txt"), "utf8")).toBe("committed\n");
+  expect(readFileSync(join(wt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
+  const transcript = join(r.b.home, ".claude", "projects", cliFolder(wt.path), `${chat.session}.jsonl`);
+  expect(JSON.parse(readFileSync(transcript, "utf8").trim()).cwd).toBe(wt.path);
+  expect(completedTurns(r.b.dataDir, arrived)).toBe(1);
+
+  // A: a read-only link; the banner says where it went; the worktree waits for B's first turn.
+  const source = threadRow(r.a.dataDir, chat.threadId)!;
+  expect(source.moveState).toBe("moved");
+  expect(source.session).toBeNull();
+  await expect(remote.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  const bName = JSON.parse(source.movedTo!).name as string;
+  await expect(remote.getByTestId("thread-move-banner")).toContainText(COPY_MOVED_TO(bName));
+  await expect(remote.getByTestId("composer-input")).toHaveCount(0);
+  await screenshot(remote, t, "a-moved-banner");
+  expect(existsSync(chat.worktree)).toBe(true);
+
+  // B's first turn resumes the same session; then A's worktree goes and its branch stays.
+  await localValue(r.b.page, "SendMessage", { threadId: arrived, text: "echo after the move" });
+  await expect.poll(() => completedTurns(r.b.dataDir, arrived), { timeout: UI_MS }).toBe(2);
+  await expect.poll(() => existsSync(chat.worktree), { timeout: MOVE_MS }).toBe(false);
+  expect(boardGit(projectPath(r.a.dataDir, r.alpha.id), "rev-parse", "--verify", chat.branch)).toMatch(/^[0-9a-f]{40}$/);
+  expect(moveRows(r.a.dataDir, "out").at(-1)?.state).toBe("done");
+  evidence(t, { arrived, worktree: wt.path, transcript, sourceMovedTo: source.movedTo });
+});
+
+test("thread-move-card", async () => {
+  test.setTimeout(180_000);
+  const t = "thread-move-card";
+  const r = await rig({}, { deviceKind: "mac" });
+  await cloneAlphaOnB(r);
+  const card = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha.id, column: "todo", title: "echo card that moves" });
+  await localValue(r.a.page, "MoveCard", { cardId: card.id, toColumn: "in_progress", toIndex: 0 });
+  await expect
+    .poll(() => sqlite<{ state: string }>(r.a.dataDir, "SELECT state FROM card_runs WHERE card_id = ? ORDER BY seq DESC LIMIT 1", card.id)[0]?.state, { timeout: MOVE_MS })
+    .toBe("completed");
+  const threadId = sqlite<{ threadId: string }>(r.a.dataDir, "SELECT thread_id AS threadId FROM cards WHERE id = ?", card.id)[0]!.threadId;
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const win = await proxySession(r, remote, WINDOW_RPC_PATH);
+  try {
+    okValue(await win.call("ContinueThreadHere", { threadId }), "ContinueThreadHere");
+  } finally {
+    win.close();
+  }
+  await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
+  const arrived = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
+  const moved = sqlite<{ column: string; attention: string | null; title: string }>(r.b.dataDir, "SELECT column_id AS column, attention, title FROM cards WHERE thread_id = ?", arrived)[0];
+  expect(moved).toEqual({ column: "in_progress", attention: "interrupted", title: "echo card that moves" });
+  // Paused: no run starts on B.
+  await new Promise((res) => setTimeout(res, ONE_RUN_SETTLE_MS * 3));
+  expect(sqlite<{ n: number }>(r.b.dataDir, "SELECT COUNT(*) AS n FROM card_runs")[0]?.n).toBe(0);
+  // A's card went; its chat stays as a link.
+  expect(sqlite(r.a.dataDir, "SELECT id FROM cards WHERE id = ?", card.id)).toEqual([]);
+  expect(threadRow(r.a.dataDir, threadId)?.moveState).toBe("moved");
+  await screenshot(r.b.page, t, "b-own-window");
+  evidence(t, { card: moved, arrived });
+});
+
+test("thread-move-push", async () => {
+  test.setTimeout(180_000);
+  const t = "thread-move-push";
+  const r = await rig({}, { deviceKind: "mac" });
+  const clone = await cloneAlphaOnB(r);
+  // B's own chat moves to A, a host that never dials B (as a VPS would be).
+  const chat = await movableChat(r.b, clone.id, "Push me");
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const started = await localValue<{ moveId: string }>(r.b.page, "MoveThreadTo", { threadId: chat.threadId, hostId: r.host.hostId });
+  await expect.poll(() => moveRows(r.a.dataDir, "in").find((m) => m.moveId === started.moveId)?.state, { timeout: MOVE_MS }).toBe("committed");
+  const arrived = moveRows(r.a.dataDir, "in").find((m) => m.moveId === started.moveId)!.threadId!;
+  expect(threadRow(r.a.dataDir, arrived)).toMatchObject({ title: "Push me", moveState: null, projectId: r.alpha.id });
+  const wt = worktreeOf(r.a.dataDir, arrived)!;
+  expect(readFileSync(join(wt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
+  await expect.poll(() => threadRow(r.b.dataDir, chat.threadId)?.moveState, { timeout: MOVE_MS }).toBe("moved");
+  // B shows the link with "Open on A" (A is paired here).
+  await r.b.page.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
+  await expect(r.b.page.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
+  await screenshot(r.b.page, t, "b-moved-banner");
+  evidence(t, { moveId: started.moveId, arrived, worktree: wt.path });
 });

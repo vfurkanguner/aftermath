@@ -27,7 +27,7 @@ The board runs up to **3** test runs at once across every project (Board → Tes
 
 ## Merge checks
 
-`affected-unit-tests` and `affected-e2e-tests` (this script against the merge's base) are the merge queue's affected forms. A configured `npx vp test` / `npx vp run -r test` or `vp run e2e` / `pnpm e2e` / `node e2e/run.mjs` runs as its affected form only when that covers the merge (every changed file inside a package; the tree has this script); otherwise it runs as configured and its label says why the whole suite runs. Any other command (`npm test`, jest) runs as written.
+`affected-unit-tests` and `affected-e2e-tests` (this script against the merge's base) are the merge queue's affected forms. A configured `npx vp test` / `npx vp run -r test` or `vp run e2e` / `pnpm e2e` / `node e2e/run.mjs` runs as its affected form only when that covers the merge (every changed file inside a package; the tree has this script); otherwise it runs as configured, under its own label. Any other command (`npm test`, jest) runs as written.
 
 ## What a run needs on the machine
 

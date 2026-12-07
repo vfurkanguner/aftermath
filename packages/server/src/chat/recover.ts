@@ -25,6 +25,10 @@ export const recoverInterruptedTurns: Effect.Effect<number, never, ThreadHub | S
         reason: "app-restart",
       });
     }
+    // A view's own asks wait outside any turn: cancelled too (their view gets a refusal on reload).
+    for (const pending of yield* Events.pendingAppRequests()) {
+      yield* hub.append(pending.threadId, pending.turnId, { type: "approval-resolved", requestId: pending.requestId, decision: "cancelled" });
+    }
     console.error(`[server] recovered ${open.length} interrupted turn(s)`);
     return open.length;
   });

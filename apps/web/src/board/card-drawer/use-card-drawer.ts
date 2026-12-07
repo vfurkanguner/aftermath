@@ -15,6 +15,7 @@ import {
   markDrawerMounted,
   openCardThread,
   resumeCard,
+  resumeCardNow,
   stopCard,
   useBoardCard,
 } from "@/data/board";
@@ -402,11 +403,16 @@ export function useCardDrawer({
       badge === "tests-failed" ||
       badge === "test-error" ||
       badge === "rounds-exhausted" ||
-      badge === "secret-found");
+      badge === "secret-found" ||
+      badge === "harness-error");
   // Review: the review run is started again (the server's Resume on a Review card).
   const canRetryReview =
     live?.column === "review" &&
-    (badge === "review-error" || badge === "interrupted" || badge === "rounds-exhausted" || badge === "rule-file");
+    (badge === "review-error" ||
+      badge === "interrupted" ||
+      badge === "rounds-exhausted" ||
+      badge === "rule-file" ||
+      badge === "harness-error");
   const canRunTests =
     live?.column === "test" &&
     (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
@@ -416,11 +422,14 @@ export function useCardDrawer({
     badge === "needs-approval" ||
     badge === "reviewing" ||
     (badge === "queued" && live?.waitingFor === "retry");
+  // 2026-12-07: a run paused by a retry's backoff or a rate limit starts now.
+  const canResumeNow = badge === "queued" && (live?.waitingFor === "retry" || live?.waitingFor === "rate-limit");
   const retryRemoval = worktree?.state === "removal-failed";
   const canRemoveWorktree = (live?.column === "done" && worktree?.state === "active") || retryRemoval;
 
   const resume = useCallback(() => void runAction(() => resumeCard(cardId)), [runAction, cardId]);
   const stop = useCallback(() => void runAction(() => stopCard(cardId)), [runAction, cardId]);
+  const resumeNow = useCallback(() => void runAction(() => resumeCardNow(cardId)), [runAction, cardId]);
   const openThread = useCallback(() => {
     if (live?.threadId != null) openCardThread(live.threadId, projectId);
   }, [live?.threadId, projectId]);
@@ -485,10 +494,12 @@ export function useCardDrawer({
       ruleFile: badge === "rule-file",
       canRunTests,
       canStop,
+      canResumeNow,
       canRemoveWorktree,
       retryRemoval,
       resume,
       stop,
+      resumeNow,
       openThread,
       askRemoveWorktree,
       closeTerminalsAndRemove,

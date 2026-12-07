@@ -7,7 +7,8 @@
       "input": {
         "verdict": "changes",
         "summary": "One thing to fix.",
-        "findings": "[{\"file\":\"src/app.ts\",\"line\":1,\"severity\":\"major\",\"text\":\"FINDING-ALPHA: a is never read\"}]"
+        "findings": "[{\"file\":\"src/app.ts\",\"line\":1,\"severity\":\"major\",\"text\":\"FINDING-ALPHA: a is never read\"}]",
+        "previous": "[{\"finding\":1,\"status\":\"fixed\"}]"
       }
     },
     { "type": "text", "text": "Reviewed." }

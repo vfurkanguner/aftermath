@@ -241,7 +241,7 @@ test("reviewFixPrompt: the summary, each finding fenced with its place and sever
   expect(text).toContain("```text\nFINDING-ALPHA: a is never read\n```");
   // A fence longer than any backtick run inside the finding.
   expect(text).toContain("````text\nuses ``` inside\n````");
-  expect(text.endsWith("Fix these, commit, and finish your reply.")).toBe(true);
+  expect(text.endsWith("Address each finding: fix it, or say in your reply why not (it is wrong, or no longer applies). Then commit, and finish your reply.")).toBe(true);
 });
 
 test("pipelineStart: a step's run keeps the ended run's depth, and no agent label", () => {
@@ -779,4 +779,58 @@ test("ruleFileResume: the owner's go-ahead on a rule-file stop", () => {
     files,
     review: false,
   });
+});
+
+/* Harness-caused failures: the secret gate's classes. Every class still blocks the card. */
+
+const gatesWith = (secrets: ReadonlyArray<{ file: string; line: number; kind: string; masked: string; fixture?: "fake" | "runtime" }>) => ({
+  ruleFiles: [],
+  ruleFileStates: [],
+  secrets,
+});
+
+test("gateOutcome: test fixtures are secret-in-test, still a blocking secret, with their own fix instruction", () => {
+  const got = gateOutcome(gatesWith([{ file: "src/auth.test.ts", line: 4, kind: "Anthropic API key", masked: "sk-a…", fixture: "fake" }]));
+  expect(got.kind).toBe("secret");
+  if (got.kind !== "secret") return;
+  expect(got.reason).toBe("secret-in-test");
+  expect(got.message.startsWith("secret-in-test: ")).toBe(true);
+  expect(got.message).toContain("src/auth.test.ts:4 (Anthropic API key, sk-a…)");
+  expect(got.report.summary).toContain("does not have that provider's key format");
+  expect(got.report.findings[0]?.severity).toBe("blocker");
+  // The stop is a secret's: In progress, `secret-found`, a fix counted against the rounds.
+  expect(gateStop({ outcome: got, autoPipeline: true, mayStart: true, usedRounds: 0, limit: 3 })).toMatchObject({
+    column: "in_progress",
+    attention: "secret-found",
+    fixRound: 1,
+  });
+});
+
+test("gateOutcome: a real secret next to a fixture is a real secret", () => {
+  const got = gateOutcome(
+    gatesWith([
+      { file: "src/auth.test.ts", line: 4, kind: "GitHub token", masked: "ghp_…", fixture: "fake" },
+      { file: "src/config.ts", line: 9, kind: "GitHub token", masked: "ghp_…" },
+    ]),
+  );
+  expect(got).toMatchObject({ kind: "secret", reason: "secret" });
+});
+
+test("gateOutcome: a secret pattern in generated output only is the harness's: Review, harness-error, no round, no fix", () => {
+  const got = gateOutcome(gatesWith([{ file: "e2e/artifacts/p1/trace.json", line: 1, kind: "GitHub token", masked: "ghp_…" }]));
+  expect(got.kind).toBe("harness");
+  if (got.kind !== "harness") return;
+  expect(got.failure).toMatchObject({ origin: "harness", where: "secret gate", reason: "gate-on-generated-output" });
+  const stop = gateStop({ outcome: got, autoPipeline: true, mayStart: true, usedRounds: 2, limit: 3 });
+  expect(stop).toMatchObject({ column: "review", attention: "harness-error", fixRound: null, activity: [] });
+  expect(stop.harness).toBe(got.failure);
+  expect(secretFixStep(stop, got, 3)).toBeNull();
+  // Never a way past the gate: the agent's and the owner's moves are still refused on the hit.
+  expect(
+    ownerMoveGateRefusal(gatesWith([{ file: "e2e/artifacts/p1/trace.json", line: 1, kind: "GitHub token", masked: "ghp_…" }])),
+  ).toMatchObject({ reason: "secret-found" });
+});
+
+test("Retry review is offered on a harness-error stop in Review", () => {
+  expect(retryReviewAllowed({ attention: "harness-error", hasThread: true, newest: null })).toBe(true);
 });

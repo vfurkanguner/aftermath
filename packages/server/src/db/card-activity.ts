@@ -22,6 +22,10 @@ export const STOPPED_LINE = "Stopped";
 export const UNDONE_LINE = "Undone";
 /** "Resume" (In progress) or "Run tests again" (Test (e2e)). */
 export const RESUMED_LINE = "Resumed";
+/** 2026-12-07 "Resume now": a paused run (retry backoff, rate limit) let go before its time. */
+export const RESUMED_NOW_LINE = "Resumed now";
+/** The local owner's "Resume now" (a remote account's line names that account instead). */
+export const RESUMED_NOW_BY_OWNER_LINE = "Resumed now by the owner";
 /** "Set up e2e for this project": a setup run started on the card. */
 export const SET_UP_E2E_LINE = "E2e setup started";
 /** The card's worktree removed (discarded), or made again. */

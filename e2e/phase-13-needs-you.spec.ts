@@ -1,0 +1,225 @@
+// "Needs you" (board card, 2026-12-07): stuck is a state, not a stage. Every card that waits for
+// the owner is gathered in a "Needs you (N)" strip at the top of the board, each row saying what is
+// wrong and offering the one action that unblocks it; the card itself shows the attention icon and
+// its rounds (`2/3`); the drawer shows the last review's findings with their state across rounds;
+// a card that newly needs the owner, and a paused merge queue, notify once.
+//
+// How this can fail (written before the test):
+// - a stuck card is only visible as a small badge inside its column (no strip, no count);
+// - a row offers no action, or one that does nothing (Move to Todo leaves the cancelled card in
+//   Backlog), or the strip lists a running or idle card;
+// - rounds are not shown on the card, or the drawer cannot tell a new finding from one still open;
+// - a stuck card notifies on every board rebuild (no coalescing), or not at all;
+// - pausing the merge queue in the background says nothing.
+//
+// Each test runs the app on a fresh scratch home and data dir, the window hidden; no paid model.
+// Stuck states are seeded straight into the database while the app is closed (as in
+// phase-13-drawer-tests); the notification test drives a real harness failure in the merge queue.
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { dirname, join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { badgeOf, boardSnapshot, card, column, git, rpcCard, rpcDetailed } from "./helpers/board";
+import { notificationsSince, notifyLog, setWindowState, waitForNotification } from "./helpers/notify-sink";
+import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
+
+const { screenshot, evidence, record, writeReport } = p13;
+const tr = newP13Tracker();
+const POLL = { intervals: [250] };
+const MERGE_MS = 60_000;
+const ENV = { AFTERMATH_TEST_MERGE_QUEUE: "on", AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS: String(60 * 60_000) };
+
+/** Spec copy (contracts `needs-you.ts`, server `notify/copy.ts`). */
+const COPY = {
+  rounds: "Automatic rounds used up (3/3)",
+  ruleFile: "Changes rule files: needs your go-ahead",
+  cancelled: "Cancelled: parked until you move it",
+  retryReview: "Retry review",
+  letThrough: "Let through & review",
+  moveToTodo: "Move to Todo",
+  needsYouTitle: "A card needs you",
+  queuePaused: "Merge queue paused",
+} as const;
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+const strip = (e: P13Env) => e.page.getByTestId("needs-you-strip");
+const row = (e: P13Env, cardId: string) => strip(e).locator(`[data-testid="needs-you-row"][data-card-id="${cardId}"]`);
+
+const withDb = (e: P13Env, run: (db: DatabaseSync) => void): void => {
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    run(db);
+  } finally {
+    db.close();
+  }
+};
+
+test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", async () => {
+  test.setTimeout(180_000);
+  let e = await setupP13(tr);
+  const rounds = await rpcCard(e.page, e.projectId, "rounds card", { column: "backlog" });
+  const rule = await rpcCard(e.page, e.projectId, "rule card", { column: "backlog" });
+  const cancelled = await rpcCard(e.page, e.projectId, "cancelled card", { column: "backlog" });
+  const idle = await rpcCard(e.page, e.projectId, "idle card", { column: "backlog" });
+  await closeP13(tr, e);
+
+  const report = {
+    verdict: "changes",
+    summary: "One new problem; one from the last round is still open.",
+    findings: [
+      { severity: "major", file: "src/new.ts", line: 3, text: "new finding" },
+      { severity: "blocker", file: "src/old.ts", line: 9, text: "old finding" },
+    ],
+    previous: [
+      { finding: 1, status: "fixed" },
+      { finding: 2, status: "not-fixed", note: "still there" },
+    ],
+  };
+  withDb(e, (db) => {
+    const set = db.prepare("UPDATE cards SET column_id = ?, attention = ?, last_error = ?, auto_rounds = ? WHERE id = ?");
+    set.run("review", "rounds-exhausted", "Automatic rounds used up; waiting for the owner.", 3, rounds.id);
+    set.run("review", "rule-file", "The card changes CLAUDE.md.", 0, rule.id);
+    set.run("backlog", "cancelled", null, 0, cancelled.id);
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot,
+         content_rev, requested_at, started_at, ended_at, review_report)
+       VALUES (?, ?, 1, 'review', 'completed', 'in_progress', 'a0', 'rounds card', '', 0, ?, ?, ?, ?)`,
+    ).run("run-review-1", rounds.id, now, now, now, JSON.stringify(report));
+  });
+  e = await relaunchP13(tr, e);
+
+  // The strip: three stuck cards, in board order, each with its reason and action; the idle one is not there.
+  await expect(strip(e)).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (3)");
+  await expect(row(e, rounds.id)).toHaveAttribute("data-kind", "rounds-exhausted");
+  await expect(row(e, rounds.id).getByTestId("needs-you-reason")).toHaveText(COPY.rounds);
+  await expect(row(e, rounds.id).getByTestId("needs-you-action")).toHaveText(COPY.retryReview);
+  await expect(row(e, rule.id).getByTestId("needs-you-reason")).toHaveText(COPY.ruleFile);
+  await expect(row(e, rule.id).getByTestId("needs-you-action")).toHaveText(COPY.letThrough);
+  await expect(row(e, rule.id).getByTestId("needs-you-note")).toHaveText("The card changes CLAUDE.md.");
+  await expect(row(e, cancelled.id).getByTestId("needs-you-reason")).toHaveText(COPY.cancelled);
+  await expect(row(e, cancelled.id).getByTestId("needs-you-action")).toHaveText(COPY.moveToTodo);
+  await expect(row(e, idle.id)).toHaveCount(0);
+
+  // The card: the attention icon and its rounds.
+  await expect(card(e.page, "rounds card").getByTestId("card-attention-icon")).toBeVisible();
+  const chip = card(e.page, "rounds card").getByTestId("card-rounds");
+  await expect(chip).toHaveText("3/3");
+  await expect(chip).toHaveAttribute("data-max", "3");
+  await expect(card(e.page, "idle card").getByTestId("card-rounds")).toHaveCount(0);
+  await screenshot(e.page, "needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", "strip");
+
+  // A row's title opens the drawer: the findings say which are new and which are still not fixed.
+  await row(e, rounds.id).getByTestId("needs-you-open").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toHaveAttribute("data-card-id", rounds.id, { timeout: UI_MS });
+  const findings = drawer.getByTestId("drawer-review-finding");
+  await expect(findings).toHaveCount(2);
+  await expect(findings.nth(0)).toHaveAttribute("data-round", "new");
+  await expect(findings.nth(1)).toHaveAttribute("data-round", "not-fixed");
+  await expect(findings.nth(1).getByTestId("drawer-review-finding-round")).toHaveText("still not fixed");
+  await expect(findings.nth(0).getByTestId("drawer-review-finding-loc")).toHaveText("src/new.ts:3");
+  await expect(drawer.getByTestId("drawer-review-rounds")).toHaveText("Automatic rounds 3/3");
+  await expect(drawer.getByTestId("drawer-review-previous-check")).toHaveCount(2);
+  await screenshot(e.page, "needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", "drawer");
+  await drawer.getByTestId("drawer-close").click();
+
+  // The cancelled card's one action: Move to Todo. It leaves Backlog and the strip.
+  await row(e, cancelled.id).getByTestId("needs-you-action").click();
+  await expect(column(e.page, "todo").getByText("cancelled card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(row(e, cancelled.id)).toHaveCount(0, { timeout: UI_MS });
+  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (2)");
+  const snap = await boardSnapshot(e.page, e.projectId);
+  expect(snap.cards.find((c) => c.id === cancelled.id)?.badge ?? null).toBeNull();
+  evidence("needs-you-strip", { rows: 3, afterMoveToTodo: 2, findingRounds: ["new", "not-fixed"] });
+});
+
+/** The app closed: the card in Merge, queued by the owner, with a worktree, the project's merge checks, the queue paused. */
+function seedQueuedCard(e: P13Env, cardId: string, slug: string, checks: ReadonlyArray<string>): void {
+  const repo = realpathSync(e.repo);
+  const target = git(repo, "symbolic-ref", "--short", "HEAD");
+  const base = git(repo, "rev-parse", "HEAD");
+  const branch = `aftermath/${slug}`;
+  const worktree = join(repo, ".aftermath", "worktrees", slug);
+  mkdirSync(join(repo, ".aftermath", "worktrees"), { recursive: true });
+  appendFileSync(join(repo, ".git", "info", "exclude"), "/.aftermath/\n");
+  git(repo, "worktree", "add", "-q", "-b", branch, worktree, base);
+  mkdirSync(dirname(join(worktree, "src/feature.ts")), { recursive: true });
+  writeFileSync(join(worktree, "src/feature.ts"), "export const feature = 1;\n");
+  git(worktree, "add", "src/feature.ts");
+  git(worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `card ${slug}`);
+  withDb(e, (db) => {
+    db.prepare(
+      `INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, removed_at, origin)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0, 'active', ?, NULL, 'card')`,
+    ).run(`wt-${slug}`, e.projectId, cardId, worktree, branch, `refs/heads/${target}`, base, new Date().toISOString());
+    db.prepare(
+      `UPDATE cards SET column_id = 'merge', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?,
+         merge_queued_by = 'owner' WHERE id = ?`,
+    ).run(Date.now(), cardId);
+    const setting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    setting.run(`merge.checks.${e.projectId}`, JSON.stringify(checks));
+    setting.run(`merge.paused.${e.projectId}`, "true");
+  });
+}
+
+const setPaused = async (e: P13Env, paused: boolean): Promise<void> => {
+  const exit = await rpcDetailed(e.page, "SetMergeQueuePaused", { projectId: e.projectId, paused });
+  expect(exit.ok).toBe(true);
+};
+
+test("needs-you-a-stuck-card-notifies-once-and-a-paused-queue-notifies", async () => {
+  test.setTimeout(240_000);
+  let e = await setupP13(tr, ENV);
+  const stuck = await rpcCard(e.page, e.projectId, "notify stuck card", { column: "backlog" });
+  await closeP13(tr, e);
+  seedQueuedCard(e, stuck.id, "notify-stuck", ["aftermath-needs-you-missing-tool --run"]);
+  e = await relaunchP13(tr, e);
+  const app = e.launched.app;
+  // In the background: what the owner would not see on the board.
+  await setWindowState(app, { focused: false, visible: false });
+  // The boot's first look is silent: nothing was stuck yet.
+  await expect.poll(() => badgeOf(e.page, "notify stuck card"), { timeout: UI_MS, ...POLL }).toBe("");
+  const from = (await notifyLog(app)).length;
+
+  // Unpaused, the queue runs the check: a tool it needs is missing → harness-error, the card stuck.
+  await setPaused(e, false);
+  await expect.poll(() => badgeOf(e.page, "notify stuck card"), { timeout: MERGE_MS, ...POLL }).toBe("harness-error");
+  const told = await waitForNotification(app, (n) => n.title === COPY.needsYouTitle, { from });
+  expect(told.body).toContain("notify stuck card");
+  await expect(row(e, stuck.id)).toBeVisible({ timeout: UI_MS });
+
+  // Tried again (the identical failure stops it, a harness card opens): the same state, no second notice.
+  await setPaused(e, false);
+  await expect
+    .poll(async () => {
+      const snap = (await boardSnapshot(e.page, e.projectId)) as unknown as { cards: Array<{ id: string; merge?: { state: string } | null }> };
+      return snap.cards.find((c) => c.id === stuck.id)?.merge?.state ?? null;
+    }, { timeout: MERGE_MS, ...POLL })
+    .toBe("failed");
+  // The stopped card's one action opens the harness card it names.
+  await expect(row(e, stuck.id).getByTestId("needs-you-action")).toHaveText("Open the harness card", { timeout: UI_MS });
+  await e.page.waitForTimeout(2_500);
+  const needsYou = (await notificationsSince(app, from)).filter((n) => n.title === COPY.needsYouTitle);
+  expect(needsYou.map((n) => n.body)).toEqual([told.body]);
+
+  // Pausing the queue while the app is in the background: told once.
+  const beforePause = (await notifyLog(app)).length;
+  await setPaused(e, true);
+  const paused = await waitForNotification(app, (n) => n.title === COPY.queuePaused, { from: beforePause });
+  expect(paused.body.length).toBeGreaterThan(0);
+  await setPaused(e, true);
+  await e.page.waitForTimeout(2_500);
+  expect((await notificationsSince(app, beforePause)).filter((n) => n.title === COPY.queuePaused)).toHaveLength(1);
+  evidence("needs-you-notify", { needsYou: needsYou.length, queuePaused: 1 });
+});

@@ -12,6 +12,7 @@ import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
+import { MoveBanner } from "./thread-move";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
 
@@ -101,40 +102,44 @@ export function ChatArea({
           composerHidden={composerHidden}
         />
       )}
-      <Composer
-        agents={agents}
-        fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
-        above={
-          threadId === null ? null : (
-            <PendingApprovals
-              threadId={threadId}
-              agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
-            />
-          )
-        }
-        target={
-          threadId === null
-            ? {
-                kind: "draft",
-                projectId,
-                draft: fallbackDraft,
-                onDraft: setDraft,
-                // The draft panel's "Worktree" toggle lives in its params (phase 10 T12).
-                worktree: params.kind === "draft" && params.worktree === true,
-                onThreadStarted,
-                onThreadCreated,
-              }
-            : {
-                kind: "thread",
-                threadId,
-                agent: thread?.agent ?? fallbackDraft.agent,
-                model: modelId,
-                mode,
-                running,
-                accountId: thread?.accountId,
-              }
-        }
-      />
+      {thread?.move !== undefined ? (
+        <MoveBanner thread={thread} />
+      ) : (
+        <Composer
+          agents={agents}
+          fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
+          above={
+            threadId === null ? null : (
+              <PendingApprovals
+                threadId={threadId}
+                agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
+              />
+            )
+          }
+          target={
+            threadId === null
+              ? {
+                  kind: "draft",
+                  projectId,
+                  draft: fallbackDraft,
+                  onDraft: setDraft,
+                  // The draft panel's "Worktree" toggle lives in its params (phase 10 T12).
+                  worktree: params.kind === "draft" && params.worktree === true,
+                  onThreadStarted,
+                  onThreadCreated,
+                }
+              : {
+                  kind: "thread",
+                  threadId,
+                  agent: thread?.agent ?? fallbackDraft.agent,
+                  model: modelId,
+                  mode,
+                  running,
+                  accountId: thread?.accountId,
+                }
+          }
+        />
+      )}
     </div>
   );
 }

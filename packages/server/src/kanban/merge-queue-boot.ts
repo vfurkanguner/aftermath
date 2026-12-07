@@ -1,6 +1,6 @@
 import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX } from "@aftermath/contracts";
 import { Cause, type Context, Effect, Option, Scope, Stream } from "effect";
-import type { SqlClient } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import type { ChatServiceShape } from "../chat/chat-service.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
@@ -13,7 +13,8 @@ import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
 import type { BoardServiceShape } from "./board-service.js";
 import { projectKey } from "./e2e-config.js";
-import { ALL_PROJECTS, type KanbanEngineShape } from "./engine.js";
+import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrite } from "./engine.js";
+import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
 import {
   makeMergeQueue,
   type MergeCard,
@@ -64,6 +65,7 @@ export const startMergeQueue = (
           mergeState: row.mergeState,
           queuedBy: row.mergeQueuedBy,
           mergeQueuedAt: row.mergeQueuedAt,
+          hadWorktree: Option.isSome(w),
           worktree:
             active === null
               ? null
@@ -97,6 +99,30 @@ export const startMergeQueue = (
           yield* CardActivity.add(cardId, `Merge refused: ${reason}`);
         }).pipe(withDb),
       sendBack: board.mergeSendBack,
+      harnessFailure: (cardId, failure) =>
+        SqlClient.SqlClient.pipe(
+          Effect.flatMap((sql) =>
+            sql.withTransaction(
+              Effect.gen(function* () {
+                const card = yield* Cards.get(cardId);
+                if (Option.isNone(card)) return { stopped: false, harnessCardId: null, message: failure.detail } as HarnessOutcome;
+                return yield* harnessFailureWrite(card.value, failure);
+              }),
+            ),
+          ),
+          withDb,
+          Effect.orDie,
+          Effect.tap((out) => (out.harnessCardId === null ? Effect.void : board.requestDispatch())),
+        ),
+      checksPassed: (cardId, skips) =>
+        Effect.gen(function* () {
+          const card = yield* Cards.get(cardId);
+          if (Option.isNone(card)) return;
+          yield* Cards.setSandboxSkips(cardId, skips);
+          yield* clearHarnessStreak(card.value);
+          // The harness failure is behind it: its flag goes with it.
+          if (card.value.attention === "harness-error") yield* Cards.setAttention(cardId, null, null);
+        }).pipe(withDb),
       checks: (projectId) =>
         Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),
@@ -128,6 +154,15 @@ export const startMergeQueue = (
           yield* Effect.sync(afterMerge);
         }),
       changed: (projectId) => board.changed(projectId),
+      // 2026-12-07: Merge → Done once the merge landed (or nothing to merge); dependents may start.
+      land: (cardId, how) =>
+        landMergedWrite(cardId, how).pipe(
+          withDb,
+          Effect.orDie,
+          Effect.tap((moved) => (moved ? board.requestDispatch() : Effect.void)),
+        ),
+      // 2026-12-07: a reverted card leaves Done for Backlog; dependents waiting on it stay waiting.
+      parkReverted: (cardId) => parkRevertedWrite(cardId).pipe(withDb, Effect.orDie),
       projects: Projects.list().pipe(
         withDb,
         Effect.map((rows) => rows.map((p) => p.id)),
@@ -137,7 +172,7 @@ export const startMergeQueue = (
         Effect.gen(function* () {
           const rows = yield* Cards.listByProject(projectId);
           const out: Array<MergeCard & { readonly mergeQueuedAt: number | null }> = [];
-          for (const row of rows) if (row.column === "done") out.push(yield* toMergeCard(row));
+          for (const row of rows) if (row.column === "merge" || row.column === "done") out.push(yield* toMergeCard(row));
           return out;
         }).pipe(withDb, orElse<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>([])),
       lastMerge: (projectId, cardId, since) => GitRefMoves.lastMergeOf(projectId, cardId, since).pipe(withDb),

@@ -1,0 +1,268 @@
+import { Rpc, RpcGroup } from "effect/rpc";
+import { Schema } from "effect";
+import { BOARD_COLUMNS } from "./board.js";
+import { AgentId, MovePeer, PermissionMode, SANDBOX_MODES, THREAD_ORIGINS } from "./domain.js";
+import { DbError, NotFound } from "./errors.js";
+
+/*
+ * Thread move (spec 2026-12-07-thread-move-design.md): an idle thread (with its sub-chats, its card,
+ * its worktree's branch and uncommitted files, and its Claude session) handed to another of the
+ * owner's machines. The bundle is a manifest plus parts; the target trusts none of it: the manifest
+ * is decoded with these schemas and every part name and session path is checked here.
+ */
+
+/** Paths of the LAN app's move routes (signed, owner devices only). */
+export const THREAD_MOVE_OUT_PATH = "/thread-move/out";
+export const THREAD_MOVE_IN_PATH = "/thread-move/in";
+
+/** A part's name: the git bundle, an attachment (by content hash), a session file, a thread's messages. */
+export const MOVE_PART_NAME = /^(?:repo\.bundle|att-[0-9a-f]{64}|session-[0-9]{1,6}|messages-[0-9]{1,4})$/;
+export const isMovePartName = (name: string): boolean => MOVE_PART_NAME.test(name);
+
+/** One segment of a session file's relative path. */
+const SESSION_SEGMENT = /^[A-Za-z0-9_.-]{1,128}$/;
+/** Session ids are UUIDs: anything else is never joined into a path. */
+export const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const SESSION_DEPTH_MAX = 8;
+
+/**
+ * A session file's path relative to the encoded-cwd folder: `<sid>.jsonl` or `<sid>/…` (subagent
+ * transcripts). Relative, no `.`/`..`, safe segments, at most `SESSION_DEPTH_MAX` deep.
+ */
+export const isSessionRel = (rel: string, sessionId: string): boolean => {
+  if (!SAFE_SESSION_ID.test(sessionId)) return false;
+  const segments = rel.split("/");
+  if (segments.length > SESSION_DEPTH_MAX) return false;
+  if (segments.some((s) => !SESSION_SEGMENT.test(s) || s === "." || s === "..")) return false;
+  if (segments.length === 1) return rel === `${sessionId}.jsonl`;
+  return segments[0] === sessionId;
+};
+
+/** A UUID (move ids, and every id the routes take). */
+export const MOVE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+const GitSha = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+const PartName = Schema.String.check(Schema.isPattern(MOVE_PART_NAME));
+const Size = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+export const MoveThreadEntry = Schema.Struct({
+  /** The source's id: the target makes a new one. */
+  id: Schema.String,
+  title: Schema.String,
+  agent: AgentId,
+  model: Schema.String,
+  permissionMode: PermissionMode,
+  sandbox: Schema.Literals(SANDBOX_MODES),
+  alwaysAllowedTools: Schema.Array(Schema.String),
+  sessionId: Schema.NullOr(Schema.String),
+  /** The source account's name; null with `accountIsDefault` for the default account. */
+  accountName: Schema.NullOr(Schema.String),
+  accountIsDefault: Schema.Boolean,
+  /** The source id of the root this sub-chat hangs under (one of the bundle's threads), else null. */
+  parentId: Schema.NullOr(Schema.String),
+  hidden: Schema.Boolean,
+  pinned: Schema.Boolean,
+  origin: Schema.NullOr(Schema.Literals(THREAD_ORIGINS)),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  /** The part holding its messages, one JSON object per line. */
+  messagesPart: PartName,
+  messageCount: Size,
+});
+export type MoveThreadEntry = typeof MoveThreadEntry.Type;
+
+/** One line of a `messages-<n>` part. `body` and `actor` are the stored JSON text, decoded on import. */
+export const MoveMessageLine = Schema.Struct({
+  seq: Size,
+  turnId: Schema.String,
+  type: Schema.String,
+  body: Schema.String,
+  at: Schema.String,
+  actor: Schema.NullOr(Schema.String),
+});
+export type MoveMessageLine = typeof MoveMessageLine.Type;
+
+export const MoveCardEntry = Schema.Struct({
+  id: Schema.String,
+  column: Schema.Literals(BOARD_COLUMNS),
+  title: Schema.String,
+  description: Schema.String,
+  agent: AgentId,
+  model: Schema.String,
+  permissionMode: PermissionMode,
+  progress: Schema.NullOr(Schema.String),
+  accountName: Schema.NullOr(Schema.String),
+  accountIsDefault: Schema.Boolean,
+  activity: Schema.Array(Schema.Struct({ at: Schema.String, text: Schema.String, actor: Schema.NullOr(Schema.String) })),
+  runs: Schema.Array(Schema.Struct({ kind: Schema.String, state: Schema.String, endedAt: Schema.NullOr(Schema.String) })),
+  dependsOnTitles: Schema.Array(Schema.String),
+});
+export type MoveCardEntry = typeof MoveCardEntry.Type;
+
+export const MoveGit = Schema.Struct({
+  slug: Schema.String,
+  baseSha: GitSha,
+  tipSha: GitSha,
+  wipSha: Schema.NullOr(GitSha),
+  /** `repo.bundle`, or null when there is nothing past the base (no commit, no WIP). */
+  bundlePart: Schema.NullOr(Schema.Literal("repo.bundle")),
+  /** The worktree's origin on the source: a card's or a worktree chat's. */
+  origin: Schema.Literals(["card", "chat"]),
+  baseDirty: Schema.Boolean,
+});
+export type MoveGit = typeof MoveGit.Type;
+
+export const ThreadBundleV1 = Schema.Struct({
+  version: Schema.Literal(1),
+  moveId: Schema.String.check(Schema.isPattern(MOVE_ID)),
+  createdAt: Schema.String,
+  source: MovePeer,
+  repo: Schema.Struct({ rootCommits: Schema.Array(GitSha), originUrl: Schema.NullOr(Schema.String), name: Schema.String }),
+  git: Schema.NullOr(MoveGit),
+  threads: Schema.Array(MoveThreadEntry),
+  card: Schema.NullOr(MoveCardEntry),
+  attachments: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      threadId: Schema.NullOr(Schema.String),
+      turnId: Schema.NullOr(Schema.String),
+      /** Linked to the card (not to a thread): `card_attachments` on the source. */
+      card: Schema.Boolean,
+      name: Schema.String,
+      mime: Schema.String,
+      kind: Schema.String,
+      size: Size,
+      createdAt: Schema.String,
+      part: PartName,
+    }),
+  ),
+  /** Each thread's Claude session (by session id; a thread's `sessionId` names its entry). */
+  sessions: Schema.Array(Schema.Struct({ sessionId: Schema.String, files: Schema.Array(Schema.Struct({ rel: Schema.String, part: PartName })) })),
+  parts: Schema.Array(Schema.Struct({ name: PartName, size: Size, sha256: Sha256Hex })),
+});
+export type ThreadBundleV1 = typeof ThreadBundleV1.Type;
+
+/**
+ * The manifest's own consistency, beyond the schema: unique part names, every reference names a
+ * declared part, session paths safe, thread parents inside the bundle, exactly one root first.
+ * Returns the first problem in words, or null.
+ */
+export const bundleProblem = (b: ThreadBundleV1): string | null => {
+  const parts = new Set<string>();
+  for (const p of b.parts) {
+    if (parts.has(p.name)) return "duplicate part";
+    parts.add(p.name);
+  }
+  const declared = (name: string) => parts.has(name);
+  if (b.threads.length === 0) return "no thread";
+  const ids = new Set(b.threads.map((t) => t.id));
+  if (ids.size !== b.threads.length) return "duplicate thread";
+  if (b.threads[0]?.parentId !== null) return "first thread is not a root";
+  for (const t of b.threads) {
+    if (!declared(t.messagesPart)) return "missing messages part";
+    if (t.parentId !== null && t.parentId !== b.threads[0]?.id) return "parent outside the bundle";
+    if (t.sessionId !== null && !SAFE_SESSION_ID.test(t.sessionId)) return "unsafe session id";
+  }
+  for (const a of b.attachments) if (!declared(a.part)) return "missing attachment part";
+  if (b.git?.bundlePart != null && !declared(b.git.bundlePart)) return "missing git part";
+  if (b.git !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(b.git.slug)) return "unsafe slug";
+  const sessionIds = new Set<string>();
+  for (const session of b.sessions) {
+    if (!SAFE_SESSION_ID.test(session.sessionId)) return "unsafe session id";
+    if (sessionIds.has(session.sessionId)) return "duplicate session";
+    sessionIds.add(session.sessionId);
+    const rels = new Set<string>();
+    for (const f of session.files) {
+      if (!isSessionRel(f.rel, session.sessionId)) return "unsafe session path";
+      if (rels.has(f.rel)) return "duplicate session path";
+      rels.add(f.rel);
+      if (!declared(f.part)) return "missing session part";
+    }
+  }
+  return null;
+};
+
+export const MOVE_DIRECTIONS = ["out", "in"] as const;
+export const MOVE_VIEW_STATES = ["preparing", "transferring", "importing", "committing", "done", "failed", "cancelled"] as const;
+export type MoveViewState = (typeof MOVE_VIEW_STATES)[number];
+
+/** One move as this machine's UI shows it (progress, then the outcome). */
+export const ThreadMoveView = Schema.Struct({
+  moveId: Schema.String,
+  direction: Schema.Literals(MOVE_DIRECTIONS),
+  /** This machine's thread: the source's for `out`, the new one for `in` (null until imported). */
+  threadId: Schema.NullOr(Schema.String),
+  /** The source thread's id (what the host's window shows) for an `in` move. */
+  sourceThreadId: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  peer: MovePeer,
+  state: Schema.Literals(MOVE_VIEW_STATES),
+  bytesDone: Size,
+  bytesTotal: Size,
+  /** Fixed words for a failure (`MOVE_COPY.errors`), null otherwise. */
+  error: Schema.NullOr(Schema.String),
+});
+export type ThreadMoveView = typeof ThreadMoveView.Type;
+
+export const MOVE_REFUSALS = [
+  "busy",
+  "card-busy",
+  "moving",
+  "no-project",
+  "missing-base",
+  "branch-conflict",
+  "slug-taken",
+  "unsupported-repo",
+  "offline",
+  "refused",
+  "failed",
+] as const;
+export type MoveRefusal = (typeof MOVE_REFUSALS)[number];
+
+export class ThreadMoveRefused extends Schema.TaggedError<ThreadMoveRefused>()("ThreadMoveRefused", {
+  reason: Schema.Literals(MOVE_REFUSALS),
+}) {}
+
+export const MOVE_COPY = {
+  move: "Move",
+  continueHere: "Continue on this Mac",
+  moveTo: "Move to {name}",
+  noHosts: "No other machine is paired",
+  moving: "Moving to {name}… {pct}%",
+  arriving: "Arriving from {name}…",
+  movedTo: "Moved to {name}",
+  openOn: "Open on {name}",
+  movedHint: "This chat continues on {name}. Its history stays here, read-only.",
+  cancel: "Cancel",
+  done: "Continued on {name}",
+  errors: {
+    busy: "Stop the chat first: a turn, an approval, a queued message or a background agent is still going.",
+    "card-busy": "The card is running or in the merge queue. Stop it or take it out first.",
+    moving: "This chat is already moving.",
+    "no-project": "No project here has this repository. Add it first.",
+    "missing-base": "This machine's copy of the project lacks the branch's base commit. Pull it first.",
+    "branch-conflict": "This machine has the branch with other commits. Nothing was moved.",
+    "slug-taken": "A worktree with this name already exists here. Nothing was moved.",
+    "unsupported-repo": "The worktree uses submodules or is not on its own branch.",
+    offline: "The other machine is not reachable.",
+    refused: "The other machine refused the move.",
+    failed: "The move failed. Nothing changed on the source.",
+  } satisfies Record<MoveRefusal, string>,
+  arrivedActivity: "Moved from {name}, paused until you resume it",
+  arrivedNotice: "Moved from {name}. The working directory is now {cwd}.",
+  rootChatNotice: "Moved from {name}. This chat now works in this machine's own checkout of the project.",
+  dependsDropped: "Its dependencies stayed on {name}: {titles}",
+  runLine: "Run on {name}: {kind}, {state}",
+} as const;
+
+/** Local (`HOST_ONLY`): push a thread to a paired host, watch every move, cancel one. */
+export const ThreadMoveRpcs = RpcGroup.make(
+  Rpc.make("MoveThreadTo", {
+    payload: { threadId: Schema.String, hostId: Schema.String },
+    success: Schema.Struct({ moveId: Schema.String }),
+    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+  }),
+  Rpc.make("WatchThreadMoves", { payload: {}, success: Schema.Array(ThreadMoveView), error: DbError, stream: true }),
+  Rpc.make("CancelThreadMove", { payload: { moveId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
+);

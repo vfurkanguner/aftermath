@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MergeState } from "@aftermath/contracts";
+import type { MergeState, SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
@@ -11,10 +11,13 @@ import type { GitRefMoveRow } from "../db/git-ref-moves.js";
 import type { RefMove, RefMoveLog } from "../git/sync.js";
 import { mergeTargetIntoCard, mergeTree } from "../git/merge.js";
 import { changedFiles, harnessGit } from "../git/worktree.js";
+import type { HarnessFailure } from "./harness-write.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import {
   AFFECTED_UNIT_TESTS,
+  PACKAGING_EXTERNALS,
+  PACKAGING_EXTERNALS_SCRIPT,
   CARD_MERGE_FAILED_REASON,
   conflictNote,
   LOCAL_CHANGES_REASON,
@@ -22,11 +25,13 @@ import {
   type MergeDeps,
   makeMergeQueue,
   mergeOne,
+  NOT_AHEAD_REASON,
   NOT_APPROVED_REASON,
   reconcileAtBoot,
   resolveChecks,
   RUN_LIVE_REASON,
   type SendBack,
+  WORKTREE_GONE_REASON,
 } from "./merge-queue.js";
 
 /** C3 §2, §2a, Safety details: `mergeOne` on temp repositories (the spec's Testing section, revert aside). */
@@ -90,7 +95,7 @@ const fixture = (cardFiles: Record<string, string> = { "src/feature.ts": "featur
       id: `card-${n}`,
       projectId: `proj-${n}`,
       title: `Card ${n}`,
-      column: "done",
+      column: "merge",
       mergeState: "queued",
       queuedBy: "pipeline",
       worktree: { path: cardPath, branch: `aftermath/${slug}`, baseSha: base, baseRef: "refs/heads/main" },
@@ -317,7 +322,7 @@ test("a conflict the engine does not send back (a run is live): the merge into t
   const cardHead = headOf(f.cardPath);
   const result = await run(depsOf(f, { sendBack: () => Effect.succeed(false) }), f.card.id);
   expect(result).toEqual({ kind: "waiting", reason: RUN_LIVE_REASON });
-  expect(f.card.column).toBe("done");
+  expect(f.card.column).toBe("merge");
   // `waiting`: retried on the sync cycle only, so a board-change pass does not pick it again.
   expect(f.card.mergeState).toBe("waiting");
   expect(headOf(f.cardPath)).toBe(cardHead);
@@ -356,7 +361,7 @@ test("a failing check the engine does not send back (a run is live): the card wa
   });
   const result = await run(deps, f.card.id);
   expect(result).toEqual({ kind: "waiting", reason: RUN_LIVE_REASON });
-  expect(f.card.column).toBe("done");
+  expect(f.card.column).toBe("merge");
   expect(f.card.mergeState).toBe("waiting");
   expect(headOf(f.root)).toBe(f.base);
   expect(f.moves).toEqual([]);
@@ -374,7 +379,7 @@ test("a check fails while the card got a new commit: not sent back (no round spe
   const result = await run(deps, f.card.id);
   expect(result.kind).toBe("skipped");
   expect(f.sentBack).toEqual([]);
-  expect(f.card.column).toBe("done");
+  expect(f.card.column).toBe("merge");
   expect(f.card.mergeState).toBe("queued");
   expect(headOf(f.root)).toBe(f.base);
 });
@@ -502,7 +507,7 @@ test("a failing dependency install is the harness's: the card waits with the tai
   expect(installs).toEqual([join(f.root, ".aftermath", "merge", f.card.projectId)]);
   expect(f.sentBack).toEqual([]);
   expect(f.checkRuns).toEqual([]);
-  expect(f.card.column).toBe("done");
+  expect(f.card.column).toBe("merge");
   expect(f.card.mergeState).toBe("waiting");
   expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
   expect(headOf(f.root)).toBe(f.base);
@@ -548,7 +553,7 @@ test("a merge that changes the pnpm config: failed with an attention for the own
   expect(refused).toEqual([CONFIG_CHANGED_REASON]);
   expect(installs).toBe(0);
   expect(f.sentBack).toEqual([]);
-  expect(f.card.column).toBe("done");
+  expect(f.card.column).toBe("merge");
   expect(f.card.mergeState).toBe("failed");
   expect(f.checkRuns).toEqual([]);
 });
@@ -862,7 +867,7 @@ test("the worker merges the queue in order, one at a time, and skips waiting car
 });
 
 test("resolveChecks: the affected-unit-tests entry becomes each touched package with a package.json; an install entry is dropped", () => {
-  const has = (d: string) => d !== "apps/nopkg";
+  const has = (p: string) => p !== "apps/nopkg/package.json";
   expect(
     resolveChecks(
       ["pnpm install --prefer-offline", "make lint", AFFECTED_UNIT_TESTS, "pnpm i"],
@@ -874,6 +879,17 @@ test("resolveChecks: the affected-unit-tests entry becomes each touched package 
     { label: "unit tests: apps/web", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
     { label: "unit tests: packages/server", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
   ]);
+});
+
+test("resolveChecks: the packaging-externals entry runs its script when the merged tree has it, and nothing otherwise", () => {
+  const paths = ["packages/server/src/mcp-apps/proxy.ts"];
+  expect(resolveChecks([PACKAGING_EXTERNALS], paths, (p) => p === PACKAGING_EXTERNALS_SCRIPT)).toEqual([
+    { label: "packaging externals", dir: "", command: "node scripts/check-packaging-externals.mjs" },
+  ]);
+  // Any change runs it (a new import alone can add an external), not only a package.json one.
+  expect(resolveChecks([PACKAGING_EXTERNALS], ["README.md"], () => true)).toHaveLength(1);
+  // Another project's tree, without the script: no check.
+  expect(resolveChecks([PACKAGING_EXTERNALS], paths, () => false)).toEqual([]);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -926,4 +942,195 @@ test("mergeTargetIntoCard: a conflict is merged with its files (git merge --no-c
   const merged = await Effect.runPromise(mergeTargetIntoCard(h, f.cardPath, target));
   expect(merged).toEqual({ kind: "merged", files: ["shared.txt"] });
   expect(git(f.cardPath, "rev-parse", "MERGE_HEAD")).toBe(target);
+});
+
+// ---------------------------------------------------------------- harness-caused check failures
+
+test("a check the sandbox denies is the harness's: never sent back (no round spent); waits, then stops on the second identical failure", async () => {
+  const f = fixture();
+  await approve(f);
+  const recorded: HarnessFailure[] = [];
+  const deps = depsOf(f, {
+    checks: ["npx vp test run"],
+    check: () => ({ kind: "failed", exitCode: 1, tail: "ps: Operation not permitted", timedOut: false }),
+    harnessFailure: (_id, failure) =>
+      Effect.sync(() => {
+        recorded.push(failure);
+        return { stopped: recorded.length >= 2, harnessCardId: recorded.length >= 2 ? "harness-card" : null, message: failure.detail };
+      }),
+  });
+  const reason = "npx vp test run: the sandbox denied the check";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
+  expect(f.sentBack).toEqual([]);
+  expect(f.card.column).toBe("merge");
+  expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
+  expect(recorded).toEqual([{ origin: "harness", where: "npx vp test run", reason: "sandbox-denied", detail: "ps: Operation not permitted", retried: true }]);
+  // The sync cycle tries it again: the identical failure stops it (failed, no loop).
+  f.card.mergeState = "queued";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "failed", reason });
+  expect(f.sentBack).toEqual([]);
+  expect(f.card.mergeState).toBe("failed");
+  expect(headOf(f.root)).toBe(f.base);
+  expect(f.moves).toEqual([]);
+});
+
+test("a real test failure is still the card's: sent back, the harness not told", async () => {
+  const f = fixture();
+  await approve(f);
+  const recorded: HarnessFailure[] = [];
+  const deps = depsOf(f, {
+    checks: ["npx vp test run"],
+    check: () => ({ kind: "failed", exitCode: 1, tail: "AssertionError: expected 2 to be 3\n Tests  1 failed | 9 passed", timedOut: false }),
+    harnessFailure: (_id, failure) =>
+      Effect.sync(() => {
+        recorded.push(failure);
+        return { stopped: false, harnessCardId: null, message: "" };
+      }),
+  });
+  expect(await run(deps, f.card.id)).toEqual({ kind: "check-failed", check: "npx vp test run" });
+  expect(f.sentBack.map((b) => b.kind)).toEqual(["check-failed"]);
+  expect(recorded).toEqual([]);
+});
+
+test("the checks' skipped tests reach the card when they pass; none is null", async () => {
+  const f = fixture();
+  await approve(f);
+  const passed: Array<SandboxSkips | null> = [];
+  const skips = { count: 2, tests: [{ name: "needs ps", reason: "the sandbox refuses setuid ps" }] };
+  const deps = depsOf(f, {
+    checks: ["npx vp test run", "npx vp run -r typecheck"],
+    check: (command) => (command === "npx vp test run" ? { kind: "passed", skips } : { kind: "passed" }),
+    checksPassed: (_id, s) => Effect.sync(() => void passed.push(s)),
+  });
+  expect((await run(deps, f.card.id)).kind).toBe("merged");
+  expect(passed).toEqual([skips]);
+
+  const g = fixture();
+  await approve(g);
+  const none: Array<SandboxSkips | null> = [];
+  expect((await run(depsOf(g, { checksPassed: (_id, s) => Effect.sync(() => void none.push(s)) }), g.card.id)).kind).toBe("merged");
+  expect(none).toEqual([null]);
+});
+
+test("a network blip is transient: the card waits (the sync cycle tries again), no streak, never stopped", async () => {
+  const f = fixture();
+  await approve(f);
+  const recorded: HarnessFailure[] = [];
+  const deps = depsOf(f, {
+    checks: ["npx vp test run"],
+    check: () => ({ kind: "failed", exitCode: 1, tail: "Error: getaddrinfo ENOTFOUND registry.npmjs.org", timedOut: false }),
+    harnessFailure: (_id, failure) =>
+      Effect.sync(() => {
+        recorded.push(failure);
+        return { stopped: true, harnessCardId: "x", message: "" };
+      }),
+  });
+  const reason = "npx vp test run: the network failed";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
+  f.card.mergeState = "queued";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
+  expect(recorded).toEqual([]);
+  expect(f.sentBack).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// 2026-12-07: the Merge column. Done means "on main": the queue moves a card from Merge into Done
+// (`land`) only once its merge landed, or when there is nothing to merge.
+// ---------------------------------------------------------------------------------------------
+
+/** `land` as the engine does it: Merge → Done; a merged landing needs `merged` and its sha. */
+const landing = (f: Fixture, calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }>) =>
+  (id: string, how: "merged" | "nothing") =>
+    Effect.sync(() => {
+      calls.push({ id, how, state: f.card.mergeState, sha: f.card.mergedSha });
+      if (f.card.column !== "merge") return false;
+      if (how === "merged" && (f.card.mergeState !== "merged" || f.card.mergedSha === null)) return false;
+      f.card.column = "done";
+      if (how === "nothing") f.card.mergeState = null;
+      return true;
+    });
+
+test("Merge column: a clean merge lands the card in Done only after merged_sha is written", async () => {
+  const f = fixture();
+  await approve(f);
+  const calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }> = [];
+  const result = await run(depsOf(f, { land: landing(f, calls) }), f.card.id);
+  expect(result.kind).toBe("merged");
+  expect(calls).toEqual([{ id: f.card.id, how: "merged", state: "merged", sha: headOf(f.root) }]);
+  expect(f.card.column).toBe("done");
+  expect(f.mergedCalls).toEqual([f.card.id]);
+});
+
+test("Merge column: a refused, conflicting or failing card never lands in Done", async () => {
+  const calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }> = [];
+  // Refused: changed after its approval.
+  const f = fixture();
+  await approve(f);
+  commitFile(f.cardPath, "src/feature.ts", "changed after review\n");
+  expect((await run(depsOf(f, { land: landing(f, calls) }), f.card.id)).kind).toBe("refused");
+  expect(f.card.column).toBe("merge");
+  // A failing check: sent back to In progress.
+  const g = fixture();
+  await approve(g);
+  const failing = await run(
+    depsOf(g, { land: landing(g, calls), check: () => ({ kind: "failed", exitCode: 1, tail: "boom", timedOut: false }) }),
+    g.card.id,
+  );
+  expect(failing.kind).toBe("check-failed");
+  expect(g.card.column).toBe("in_progress");
+  expect(calls).toEqual([]);
+});
+
+test("Merge column: nothing to merge (no worktree, no commits beyond the base) goes on to Done", async () => {
+  const calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }> = [];
+  const f = fixture();
+  f.card.worktree = null;
+  expect(await run(depsOf(f, { land: landing(f, calls) }), f.card.id)).toEqual({ kind: "nothing", reason: "the card has no worktree" });
+  expect(f.card).toMatchObject({ column: "done", mergeState: null });
+  // A worktree that existed and is gone is not "nothing to merge": refused, kept in Merge.
+  const gone = fixture();
+  gone.card.worktree = null;
+  gone.card.hadWorktree = true;
+  expect(await run(depsOf(gone, { land: landing(gone, calls) }), gone.card.id)).toEqual({
+    kind: "refused",
+    reason: WORKTREE_GONE_REASON,
+  });
+  expect(gone.card).toMatchObject({ column: "merge", mergeState: "failed" });
+  const g = fixture({});
+  expect(await run(depsOf(g, { land: landing(g, calls) }), g.card.id)).toEqual({ kind: "nothing", reason: NOT_AHEAD_REASON });
+  expect(g.card.column).toBe("done");
+  expect(headOf(g.root)).toBe(g.base);
+  expect(calls.map((c) => c.how)).toEqual(["nothing", "nothing"]);
+});
+
+test("Merge column: a card that is not in Merge is never merged (Done is already on main)", async () => {
+  const f = fixture();
+  await approve(f);
+  f.card.column = "done";
+  expect((await run(depsOf(f), f.card.id)).kind).toBe("skipped");
+  expect(headOf(f.root)).toBe(f.base);
+});
+
+test("Merge column: boot reconcile lands a merged card still in Merge (a restart between the merge and its move)", async () => {
+  const f = fixture();
+  await approve(f);
+  const deps = depsOf(f);
+  await run(deps, f.card.id);
+  expect(f.card).toMatchObject({ column: "merge", mergeState: "merged" });
+  const calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }> = [];
+  f.mergedCalls.length = 0;
+  await Effect.runPromise(
+    reconcileAtBoot(
+      {
+        ...deps,
+        land: landing(f, calls),
+        cards: () => Effect.sync(() => [{ ...f.card, mergeQueuedAt: 1 }]),
+        lastMerge: () => Effect.succeed(null),
+      },
+      f.card.projectId,
+    ),
+  );
+  expect(f.card.column).toBe("done");
+  expect(calls.map((c) => c.how)).toEqual(["merged"]);
+  expect(f.mergedCalls).toEqual([f.card.id]);
 });

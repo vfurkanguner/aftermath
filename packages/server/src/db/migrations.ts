@@ -3,7 +3,8 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
-import { remoteMigration } from "./remote.js";
+import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
+import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
 import { SEARCH_DDL } from "./search-schema.js";
 import { planBackfill } from "./thread-tree.js";
@@ -932,6 +933,189 @@ const scheduledTasksMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * `cards` rebuilt with its attention CHECK widened: `added` appended after `anchor` (the list the
+ * table already has). Skipped when the DDL already holds `present`. The new table is the stored DDL
+ * with only the CHECK changed; the children are saved in temp tables first (dropping `cards`
+ * cascades) and put back.
+ */
+const rebuildCardsAttention = (p: { readonly tag: string; readonly present: string; readonly anchor: string; readonly added: string }) =>
+  rebuildCardsCheck({ tag: p.tag, present: p.present, anchor: p.anchor, replacement: `${p.anchor},${p.added}` });
+
+/**
+ * `cards` rebuilt with one CHECK list changed: `anchor` (the list the table already has) becomes
+ * `replacement`. Skipped when the DDL already holds `present`. The new table is the stored DDL with
+ * only that text changed; the children are saved in temp tables first (dropping `cards` cascades)
+ * and put back.
+ */
+const rebuildCardsCheck = (p: { readonly tag: string; readonly present: string; readonly anchor: string; readonly replacement: string }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cardsSql = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'`;
+    const ddl = cardsSql[0]?.sql ?? "";
+    if (ddl.includes(p.present)) return;
+    const header = /^CREATE TABLE\s+(?:"cards"|cards)\s*\(/;
+    if (!ddl.includes(p.anchor) || !header.test(ddl)) {
+      return yield* Effect.die(new Error(`${p.tag}: cards table not as expected`));
+    }
+    const next = ddl.replace(header, "CREATE TABLE cards_next (").replace(p.anchor, p.replacement);
+    yield* sql.unsafe(next);
+    const columns = (yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`)
+      .map((c) => `"${c.name}"`)
+      .join(", ");
+    yield* sql.unsafe(`INSERT INTO cards_next (${columns}) SELECT ${columns} FROM cards`);
+    yield* sql`CREATE TEMP TABLE m28_card_runs AS SELECT * FROM card_runs`;
+    yield* sql`CREATE TEMP TABLE m28_card_attachments AS SELECT * FROM card_attachments`;
+    yield* sql`CREATE TEMP TABLE m28_card_activity AS SELECT * FROM card_activity`;
+    yield* sql`CREATE TEMP TABLE m28_worktree_cards AS SELECT id, card_id FROM worktrees WHERE card_id IS NOT NULL`;
+    yield* sql`DROP TABLE cards`;
+    yield* sql`ALTER TABLE cards_next RENAME TO cards`;
+    yield* sql`INSERT INTO card_runs SELECT * FROM m28_card_runs WHERE id NOT IN (SELECT id FROM card_runs)`;
+    yield* sql`INSERT INTO card_attachments SELECT * FROM m28_card_attachments
+      WHERE NOT EXISTS (SELECT 1 FROM card_attachments a
+        WHERE a.card_id = m28_card_attachments.card_id AND a.attachment_id = m28_card_attachments.attachment_id)`;
+    yield* sql`INSERT INTO card_activity SELECT * FROM m28_card_activity WHERE id NOT IN (SELECT id FROM card_activity)`;
+    yield* sql`UPDATE worktrees SET card_id = (SELECT card_id FROM m28_worktree_cards m WHERE m.id = worktrees.id)
+      WHERE id IN (SELECT id FROM m28_worktree_cards)`;
+    yield* sql`DROP TABLE m28_card_runs`;
+    yield* sql`DROP TABLE m28_card_attachments`;
+    yield* sql`DROP TABLE m28_card_activity`;
+    yield* sql`DROP TABLE m28_worktree_cards`;
+    for (const statement of CARD_SEARCH_TRIGGERS) yield* sql.unsafe(statement);
+  });
+
+/**
+ * 0040 (harness-caused failures): `cards.attention` gains `harness-error` (a check failed because
+ * of the harness, not the card: no automatic round spent), with `cards.harness_reason` (the key of
+ * the card's last harness failure, e.g. `pnpm test: sandbox-denied`; NULL: none since it last
+ * passed) and `cards.harness_count` (how many identical ones in a row: at 2 the card stops and a
+ * "Harness: …" Todo card is opened), and `cards.sandbox_skips` (JSON `SandboxSkips`: the tests the
+ * card's last passing merge check skipped in the sandbox; NULL: none). Idempotent.
+ */
+const cardHarnessMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* rebuildCardsAttention({
+    tag: "0040",
+    present: "'harness-error'",
+    anchor: `${ATTENTIONS_0024},'rule-file','secret-found'`,
+    added: "'harness-error'",
+  });
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("harness_reason")) yield* sql`ALTER TABLE cards ADD COLUMN harness_reason TEXT`;
+  if (!has("harness_count")) yield* sql`ALTER TABLE cards ADD COLUMN harness_count INTEGER NOT NULL DEFAULT 0`;
+  if (!has("sandbox_skips")) yield* sql`ALTER TABLE cards ADD COLUMN sandbox_skips TEXT`;
+});
+
+/**
+ * 0041 MCP Apps (spec 2026-12-07-mcp-apps-design §3.3): a tool call's view, its HTML (third-party, served
+ * only on `/frame` with the view's CSP), the call's input and its result. Never a connection config.
+ */
+const mcpAppViewsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS mcp_app_views (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    tool_call_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    server TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    resource_uri TEXT NOT NULL,
+    html TEXT NOT NULL,
+    csp_json TEXT NOT NULL,
+    prefers_border INTEGER NOT NULL,
+    tool_description TEXT NOT NULL,
+    tool_input_json TEXT NOT NULL,
+    result_json TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (thread_id, tool_call_id)
+  )`;
+});
+
+/**
+ * 0044 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
+ * worktree a review run's verdict was given on (every verdict, not only an approve). A review
+ * requested while the content still matches the last `changes` verdict's is not run again. NULL:
+ * none recorded (older rows, or no verdict). Idempotent.
+ */
+const runReviewedFingerprintMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "reviewed_fingerprint")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN reviewed_fingerprint TEXT`;
+  }
+});
+
+/**
+ * 0045 (owner-chat stop and cancel): `cards.attention` gains `cancelled` (the owner had the card
+ * cancelled from their own chat: it waits in Backlog, never pulled or merged, until the owner moves
+ * it again). Idempotent.
+ */
+const cardCancelledMigration = rebuildCardsAttention({
+  tag: "0045",
+  present: "'cancelled'",
+  anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error'`,
+  added: "'cancelled'",
+});
+
+/**
+ * 0046 (Merge column, owner decision 2026-12-07): `cards.column_id` gains `merge`, between `test`
+ * and `done`. The C3 merge queue lives there and Done means "on main". Cards in Done that the queue
+ * still holds (`queued`, `merging`, `waiting`) or that it refused there (`failed`, `conflict`) move
+ * to Merge, keeping their rank (unique within Done, so within the empty Merge too) and their merge
+ * state; merged (and reverted, never queued) ones stay in Done. Idempotent: the rebuild is guarded
+ * and the move finds nothing the second time.
+ */
+const mergeColumnMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* rebuildCardsCheck({
+    tag: "0046",
+    present: "'test','merge','done'",
+    anchor: "'review','test','done'",
+    replacement: "'review','test','merge','done'",
+  });
+  yield* sql`UPDATE cards SET column_id = 'merge'
+    WHERE column_id = 'done' AND merge_state IN ('queued','merging','waiting','failed','conflict')`;
+});
+
+/**
+ * 0048 thread move (spec 2026-12-07-thread-move-design): a thread's move state (`moving` on the
+ * source while another machine takes it, `moved` once it went, `arriving` on the target until the
+ * source commits), the other machine (JSON `{ name, hostId }`), and a one-time note for the agent's
+ * next prompt. `thread_moves`: each move, on either side, with its progress.
+ */
+const threadMoveMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("move_state")) yield* sql`ALTER TABLE threads ADD COLUMN move_state TEXT`;
+  if (!has("moved_to")) yield* sql`ALTER TABLE threads ADD COLUMN moved_to TEXT`;
+  if (!has("agent_note")) yield* sql`ALTER TABLE threads ADD COLUMN agent_note TEXT`;
+  yield* sql`CREATE TABLE IF NOT EXISTS thread_moves (
+    move_id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('out','in')),
+    mode TEXT NOT NULL CHECK (mode IN ('pull','push')),
+    thread_id TEXT,
+    source_thread_id TEXT,
+    thread_ids TEXT,
+    peer_thread_id TEXT,
+    title TEXT NOT NULL,
+    peer_name TEXT NOT NULL,
+    peer_host_id TEXT,
+    state TEXT NOT NULL,
+    bytes_done INTEGER NOT NULL DEFAULT 0,
+    bytes_total INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    manifest TEXT,
+    imported TEXT,
+    resumed INTEGER NOT NULL DEFAULT 0,
+    worktree_removed INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (move_id, direction)
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS thread_moves_thread ON thread_moves(thread_id)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -972,4 +1156,13 @@ export const migrations = {
   "0037_outside_sessions": outsideSessionsMigration,
   "0038_scm_undo": scmUndoMigration,
   "0039_scheduled_tasks": scheduledTasksMigration,
+  "0040_card_harness": cardHarnessMigration,
+  "0041_mcp_app_views": mcpAppViewsMigration,
+  "0042_iphone_devices": iphoneDevicesMigration,
+  "0043_noise_keys": noiseKeysMigration,
+  "0044_run_reviewed_fingerprint": runReviewedFingerprintMigration,
+  "0045_card_cancelled": cardCancelledMigration,
+  "0046_merge_column": mergeColumnMigration,
+  "0047_push": pushMigration,
+  "0048_thread_move": threadMoveMigration,
 };

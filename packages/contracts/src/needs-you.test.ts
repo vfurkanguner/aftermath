@@ -1,0 +1,165 @@
+import { describe, expect, test } from "vite-plus/test";
+import type { BoardCard, CardMerge } from "./board.js";
+import {
+  findingRounds,
+  harnessCardTitleOf,
+  NEEDS_YOU_KINDS,
+  needsYouCards,
+  needsYouHeading,
+  needsYouKey,
+  needsYouOf,
+} from "./needs-you.js";
+
+const boardCard = (over: Partial<BoardCard> = {}): BoardCard => ({
+  id: "c1",
+  projectId: "p1",
+  column: "in_progress",
+  rank: "a0",
+  title: "Fix login",
+  agent: "claude",
+  model: "m",
+  permissionMode: "auto",
+  accountId: "acc",
+  threadId: "t1",
+  branch: null,
+  worktree: "active",
+  badge: null,
+  failureReason: null,
+  waitingFor: null,
+  retryAt: null,
+  queuePosition: null,
+  undoRunId: null,
+  undoRemainingMs: null,
+  imageCount: 0,
+  testsPassed: null,
+  liveKind: null,
+  createdBy: null,
+  dependsOn: [],
+  todoWaiting: null,
+  merge: null,
+  baseBehind: null,
+  updatedAt: "2026-12-07T00:00:00.000Z",
+  ...over,
+});
+
+const merge = (over: Partial<CardMerge>): CardMerge => ({
+  state: "queued",
+  reason: null,
+  queuedBy: "pipeline",
+  mergedSha: null,
+  position: null,
+  ...over,
+});
+
+describe("needsYouOf: the strip's row per attention kind", () => {
+  // [badge, column, kind, reason, action, button]
+  const rows: ReadonlyArray<[NonNullable<BoardCard["badge"]>, BoardCard["column"], string, string, string, string]> = [
+    ["rounds-exhausted", "review", "rounds-exhausted", "Automatic rounds used up (3/3)", "resume", "Retry review"],
+    ["rounds-exhausted", "in_progress", "rounds-exhausted", "Automatic rounds used up (3/3)", "resume", "Restart with the findings"],
+    ["rule-file", "review", "rule-file", "Changes rule files: needs your go-ahead", "resume", "Let through & review"],
+    ["review-error", "review", "review-error", "The review ended without a verdict", "resume", "Retry review"],
+    ["harness-error", "in_progress", "harness-error", "Harness error (not the card's code)", "resume", "Resume"],
+    ["harness-error", "review", "harness-error", "Harness error (not the card's code)", "resume", "Retry review"],
+    ["secret-found", "in_progress", "secret-found", "Its change adds a secret", "resume", "Resume to remove it"],
+    ["tests-failed", "in_progress", "tests-failed", "Tests failed", "resume", "Restart with the findings"],
+    ["test-error", "test", "test-error", "The tests could not run", "resume", "Run tests again"],
+    ["failed", "in_progress", "failed", "The run failed", "resume", "Resume"],
+    ["interrupted", "test", "interrupted", "The run was interrupted", "resume", "Run tests again"],
+    ["cancelled", "backlog", "cancelled", "Cancelled: parked until you move it", "move-to-todo", "Move to Todo"],
+  ];
+  test.each(rows)("%s in %s", (badge, column, kind, reason, action, label) => {
+    const needs = needsYouOf(boardCard({ badge, column }), 3);
+    expect(needs).toEqual({ kind, reason, action, actionLabel: label });
+  });
+
+  test("rounds read the card's own count against the board's limit", () => {
+    expect(needsYouOf(boardCard({ badge: "rounds-exhausted", column: "review", rounds: 5 }), 5)?.reason).toBe(
+      "Automatic rounds used up (5/5)",
+    );
+  });
+
+  test("a stopped harness error opens the harness card its message names", () => {
+    const note = "test: the check timed out (not the card's code; no automatic round spent). x Stopped after 3 identical failures: see the Todo card “Harness: test — the check timed out”.";
+    expect(needsYouOf(boardCard({ badge: "harness-error", attentionNote: note }))).toEqual({
+      kind: "harness-error",
+      reason: "Harness error (not the card's code)",
+      action: "open-card",
+      actionLabel: "Open the harness card",
+      targetTitle: "Harness: test — the check timed out",
+    });
+    // A long message is cut in `attentionNote`; the server sends the title apart (`harnessCard`).
+    expect(
+      needsYouOf(boardCard({ badge: "harness-error", attentionNote: "x".repeat(300), harnessCard: "Harness: merge — y" })),
+    ).toMatchObject({ action: "open-card", targetTitle: "Harness: merge — y" });
+    expect(harnessCardTitleOf(undefined)).toBeNull();
+    expect(harnessCardTitleOf("nothing here")).toBeNull();
+  });
+
+  test("an attention in a column with no retry of its own opens the card", () => {
+    expect(needsYouOf(boardCard({ badge: "secret-found", column: "review" }))).toMatchObject({ action: "open", actionLabel: "Open" });
+  });
+
+  test("a card that is live, idle or only waiting on approval does not need you", () => {
+    for (const badge of ["running", "queued", "starting", "reviewing", "needs-approval", null] as const) {
+      expect(needsYouOf(boardCard({ badge }))).toBeNull();
+    }
+  });
+
+  test("a refused merge in Merge needs you; one in the queue or merged does not", () => {
+    expect(needsYouOf(boardCard({ column: "merge", merge: merge({ state: "conflict" }) }))).toEqual({
+      kind: "merge",
+      reason: "Merge conflict",
+      action: "merge",
+      actionLabel: "Merge again",
+    });
+    expect(needsYouOf(boardCard({ column: "merge", merge: merge({ state: "failed", reason: "typecheck failed" }) }))?.reason).toBe(
+      "Not merged: typecheck failed",
+    );
+    expect(needsYouOf(boardCard({ column: "merge", merge: merge({ state: "queued" }) }))).toBeNull();
+    expect(needsYouOf(boardCard({ column: "done", merge: merge({ state: "merged", mergedSha: "abc" }) }))).toBeNull();
+    // Sent back to work: the fix run is the pipeline's; a running card is not stuck.
+    expect(needsYouOf(boardCard({ column: "merge", badge: "running", merge: merge({ state: "conflict" }) }))).toBeNull();
+  });
+
+  test("every kind is reachable", () => {
+    const seen = new Set(rows.map((r) => r[2]));
+    seen.add("merge");
+    expect([...seen].sort()).toEqual([...NEEDS_YOU_KINDS].sort());
+  });
+});
+
+describe("needsYouKey and the strip's list", () => {
+  test("the key is the kind and the column; null when nothing waits", () => {
+    expect(needsYouKey(boardCard({ badge: "review-error", column: "review" }))).toBe("review-error@review");
+    expect(needsYouKey(boardCard({ badge: "running" }))).toBeNull();
+  });
+
+  test("needsYouCards keeps board order and leaves the rest out", () => {
+    const cards = [
+      boardCard({ id: "a", badge: "running" }),
+      boardCard({ id: "b", badge: "rule-file", column: "review" }),
+      boardCard({ id: "c", badge: null }),
+      boardCard({ id: "d", badge: "cancelled", column: "backlog" }),
+    ];
+    expect(needsYouCards(cards).map((r) => r.card.id)).toEqual(["b", "d"]);
+    expect(needsYouHeading(2)).toBe("Needs you (2)");
+  });
+});
+
+describe("findingRounds: a finding's state across rounds", () => {
+  const finding = (text: string) => ({ severity: "major" as const, text });
+  test("a first review's findings are all new", () => {
+    expect(findingRounds({ findings: [finding("a"), finding("b")] })).toEqual(["new", "new"]);
+  });
+  test("an anchored re-review lists its new findings, then the previous ones still not fixed", () => {
+    const report = {
+      findings: [finding("new one"), finding("old 1"), finding("old 3")],
+      previous: [
+        { finding: 1, status: "not-fixed" as const },
+        { finding: 2, status: "fixed" as const },
+        { finding: 3, status: "not-fixed" as const },
+      ],
+    };
+    expect(findingRounds(report)).toEqual(["new", "not-fixed", "not-fixed"]);
+  });
+});

@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
   type AccountContext,
+  type McpAppViewSignal,
   AccountInvalid,
   AGENT_ENV_ALLOW_KEY_PREFIX,
   type AccountNotFound,
@@ -17,6 +18,7 @@ import {
   NotGitRepo,
   type OwnerOnlySetting,
   ThreadBusy,
+  type ThreadMoveState,
   ThreadOnActiveCard,
   TITLE_MAX,
   DEFAULT_MODEL_ID,
@@ -51,13 +53,15 @@ import {
   type Timing,
   type Workspace,
 } from "@aftermath/contracts";
-import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, Stream } from "effect";
+import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Cards from "../db/cards.js";
+import * as McpAppViews from "../db/mcp-app-views.js";
+import { mcpConnections } from "../mcp-apps/connections.js";
 import * as Projects from "../db/projects.js";
 import * as Queued from "../db/queued-messages.js";
 import * as Settings from "../db/settings.js";
@@ -221,8 +225,12 @@ export type ThreadActivity =
       readonly threadId: string;
       readonly turnId: string;
       readonly toolCallId: string;
+      /** The gate's request id (`RespondToApproval`): a phone answers from its notification with it (iPhone M4). */
+      readonly requestId: string;
       /** The tool that asks (a question, `AskUserQuestion`, is notified as one). */
       readonly toolName: string;
+      /** The tool's input, for a notification's one-line summary (never logged). */
+      readonly input?: unknown;
       readonly at: number;
     }
   | {
@@ -230,6 +238,7 @@ export type ThreadActivity =
       readonly threadId: string;
       readonly turnId: string;
       readonly toolCallId: string;
+      readonly requestId: string;
     };
 
 type InterruptReason = Extract<EventBody, { readonly type: "turn-interrupted" }>["reason"];
@@ -577,6 +586,24 @@ export interface ChatServiceShape {
    */
   readonly addTurnPrompt: (provider: TurnPromptProvider) => void;
   /**
+   * Internal (MCP Apps): text put before an owner message's turn input, taken once per turn (the
+   * provider forgets what it gave). The stored user message keeps the owner's own text.
+   */
+  readonly addTurnInputPrefix: (provider: (threadId: string) => string) => void;
+  /**
+   * Thread move: claims idle threads for a move in one synchronous step (no turn, hold, approval,
+   * subagent or queued message on any of them; `ThreadBusy` otherwise) and holds them `moving`.
+   */
+  readonly claimForMove: (threadIds: ReadonlyArray<string>) => Effect.Effect<void, ThreadBusy>;
+  /**
+   * Thread move: a thread's move hold (`moving`, `arriving`, `moved`) or none. Sends, account moves
+   * and permission changes fail `ThreadBusy` while one is held; a delete only while `moving` or
+   * `arriving` (a `moved` stub may go).
+   */
+  readonly setMoveHold: (threadId: string, state: ThreadMoveState | null) => Effect.Effect<void>;
+  /** Thread move: the workspace stream re-reads (threads it wrote directly). */
+  readonly workspaceChanged: Effect.Effect<void>;
+  /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
    * A test run's suite runs under its test-writing turn's policy, built and checked moments before.
@@ -699,6 +726,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const turns = new Map<string, RunningTurn>();
     /** Threads a delete or an account move holds: a send claiming one fails `ThreadBusy`, as a running one. */
     const held = new Set<string>();
+    /** Thread move: threads frozen for a move, arriving from one, or moved away (read-only). */
+    const moveHeld = new Map<string, ThreadMoveState>();
     const turnToolsProviders: TurnToolsProvider[] = [];
     /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
     const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
@@ -715,6 +744,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       return servers.length === 0 ? {} : { turnToolServers: servers };
     };
     const turnPromptProviders: TurnPromptProvider[] = [];
+    const inputPrefixProviders: Array<(threadId: string) => string> = [];
+    const inputPrefixFor = (threadId: string): string =>
+      inputPrefixProviders
+        .map((provider) => {
+          try {
+            return provider(threadId);
+          } catch {
+            return "";
+          }
+        })
+        .join("");
     /** The turn's system-prompt append and disallowed tools as `TurnContext` fields (none: no field). */
     const turnPromptFor = (turn: Parameters<TurnPromptProvider>[0]) =>
       Effect.gen(function* () {
@@ -905,7 +945,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const toolCallId = openApprovals.get(requestId);
           if (toolCallId === undefined) return Effect.void;
           openApprovals.delete(requestId);
-          return publishActivity({ type: "approval-resolved", threadId, turnId, toolCallId });
+          return publishActivity({ type: "approval-resolved", threadId, turnId, toolCallId, requestId });
         });
       const resolveAllApprovals = Effect.suspend(() =>
         Effect.forEach([...openApprovals.keys()], approvalResolved, { discard: true }),
@@ -935,7 +975,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 threadId,
                 turnId,
                 toolCallId: ask.toolCallId,
+                requestId,
                 toolName: ask.toolName,
+                input: ask.input,
                 at: epochMs(at),
               });
             }),
@@ -1326,6 +1368,33 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
             };
 
+            /** This turn's tool inputs, by call: a view row keeps its call's. */
+            const toolInputs = new Map<string, Schema.Json>();
+            const storeAppView = (event: McpAppViewSignal) =>
+              Effect.gen(function* () {
+                mcpConnections.set(threadId, event.server, event.connection);
+                yield* McpAppViews.insert({
+                  threadId,
+                  toolCallId: event.toolCallId,
+                  turnId,
+                  server: event.server,
+                  tool: event.tool,
+                  resourceUri: event.resourceUri,
+                  html: event.html,
+                  csp: event.csp,
+                  prefersBorder: event.prefersBorder,
+                  toolDescription: event.toolDescription,
+                  toolInput: toolInputs.get(event.toolCallId) ?? null,
+                }).pipe(withDb);
+                yield* hub.append(threadId, turnId, {
+                  type: "mcp-app",
+                  toolCallId: event.toolCallId,
+                  server: event.server,
+                  tool: event.tool,
+                  resourceUri: event.resourceUri,
+                });
+              }).pipe(Effect.catchCause(() => log("mcp app view not stored (database)")));
+
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
                 // Type narrowing only: heartbeat, rate-limit and subagent signals never reach a group (filtered above).
@@ -1337,6 +1406,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   captured = event;
                   return Effect.void;
                 }
+                // MCP Apps (spec 2026-12-07 §3.3): a view goes to its table and leaves a slim event;
+                // its connection stays in memory; its result goes to the row, never the thread.
+                if (event.type === "mcp-app-view") return storeAppView(event);
+                if (event.type === "mcp-app-result") {
+                  return McpAppViews.setResult(threadId, event.toolCallId, event.result).pipe(
+                    withDb,
+                    Effect.catchCause(() => log("mcp app result not stored (database)")),
+                  );
+                }
+                if (event.type === "tool-call") toolInputs.set(event.toolCallId, event.input);
                 const persisted = hub.append(threadId, turnId, event);
                 if (event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-call") {
                   agentSpoke = true;
@@ -1577,7 +1656,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || held.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
+          if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
           turns.set(threadId, turn);
           // The agent's own later work answers to whoever started this turn (an unprompted turn).
           if (!unprompted) {
@@ -1634,7 +1713,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* FiberSet.run(
             fibers,
             Effect.interruptible(
-              runTurn(thread, project.value, { text, attachments: turnAttachments }, turn),
+              runTurn(
+                thread,
+                project.value,
+                // MCP Apps: a view's `ui/update-model-context` rides on the owner's next message
+                // (the agent reads it; the chat shows the owner's own text). Never on a remote
+                // non-owner's turn: the context is the owner's, and the reply goes to that person.
+                {
+                  text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner" ? `${inputPrefixFor(threadId)}${text}` : text,
+                  attachments: turnAttachments,
+                },
+                turn,
+              ),
             ),
           );
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);
@@ -1875,7 +1965,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const target = yield* accounts.contextFor(next);
         // Held like a delete: no turn may start on the old account while the transcript moves.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
+          if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId) || hub.status(threadId) !== "idle") {
             return Effect.fail(new ThreadBusy({ threadId }));
           }
           held.add(threadId);
@@ -1923,12 +2013,40 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* log(`card chat ${threadId} moved to its card's account`);
       });
 
+    const claimForMove: ChatServiceShape["claimForMove"] = (threadIds) =>
+      Effect.gen(function* () {
+        // Queued messages are in the database: read first, then everything in memory at once.
+        for (const id of threadIds) {
+          if ((yield* Queued.list(id).pipe(withDb)).length > 0) return yield* Effect.fail(new ThreadBusy({ threadId: id }));
+        }
+        yield* Effect.suspend(() => {
+          for (const id of threadIds) {
+            if (turns.has(id) || held.has(id) || moveHeld.has(id) || hub.status(id) !== "idle" || hub.subagents(id).length > 0) {
+              return Effect.fail(new ThreadBusy({ threadId: id }));
+            }
+          }
+          for (const id of threadIds) moveHeld.set(id, "moving");
+          return Effect.void;
+        });
+        // The chats' open sessions end (with any background subagent): nothing writes to them now.
+        for (const id of threadIds) {
+          const row = yield* Threads.get(id).pipe(withDb);
+          if (Option.isSome(row)) background.closeThread(id, registry.get(row.value.agent));
+        }
+      });
+    const setMoveHold: ChatServiceShape["setMoveHold"] = (threadId, state) =>
+      Effect.sync(() => {
+        if (state === null) moveHeld.delete(threadId);
+        else moveHeld.set(threadId, state);
+      }).pipe(Effect.andThen(state === null ? startUnprompted(threadId) : Effect.void));
+
     const deleteThread: ChatServiceShape["deleteThread"] = (threadId) =>
       Effect.gen(function* () {
         const deleted = yield* getThread(threadId);
         // Check-and-claim in one synchronous step, as a send claims its turn: neither can slip past.
         yield* Effect.suspend(() => {
-          if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
+          const moving = moveHeld.get(threadId);
+          if (turns.has(threadId) || held.has(threadId) || moving === "moving" || moving === "arriving" || hub.status(threadId) !== "idle") {
             return Effect.fail(new ThreadBusy({ threadId }));
           }
           held.add(threadId);
@@ -1939,6 +2057,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* Effect.gen(function* () {
           const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
           if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
+          // MCP Apps: a view's asks belong to no turn, so no turn's end cancels them: the chat's do now.
+          yield* gate.cancelAppAsks(threadId);
+          mcpConnections.forgetThread(threadId);
           yield* Threads.remove(threadId).pipe(withDb);
           // The chat is gone: so is its open session, and every background subagent in it.
           background.closeThread(threadId, registry.get(deleted.agent));
@@ -2009,6 +2130,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       addProject,
       createThread,
       importThread,
+      claimForMove,
+      setMoveHold,
+      workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
       sendScheduled: (threadId, text) =>
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       renameThread,
@@ -2034,6 +2158,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       addTurnPrompt: (provider) => {
         turnPromptProviders.push(provider);
+      },
+      addTurnInputPrefix: (provider) => {
+        inputPrefixProviders.push(provider);
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);

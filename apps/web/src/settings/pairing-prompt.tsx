@@ -13,8 +13,11 @@ export const reopenPairingPrompt = (): void => {
   window.dispatchEvent(new Event(REOPEN_EVENT));
 };
 
-const kindCopy = (request: PairingRequest): string => (request.kind === "owner" ? PAIRING_COPY.youAnotherMac : PAIRING_COPY.anotherPerson);
-const verificationCopy = (request: PairingRequest): string => (request.verification === "google" ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified);
+/** iPhone spec §5.2: a phone that scanned this Mac's QR code is the owner's ("Your iPhone"). */
+const kindCopy = (request: PairingRequest): string =>
+  request.kind === "owner" ? (request.deviceKind === "phone" ? PAIRING_COPY.yourPhone : PAIRING_COPY.youAnotherMac) : PAIRING_COPY.anotherPerson;
+const verificationCopy = (request: PairingRequest): string =>
+  request.verification === "google" ? PAIRING_COPY.verifiedByGoogle : request.verification === "qr" ? PAIRING_COPY.phoneLabel : PAIRING_COPY.notVerified;
 const SEP = " · ";
 
 /**

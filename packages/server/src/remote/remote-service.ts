@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, networkInterfaces } from "node:os";
 import {
   ADVERT_RETRY_DELAYS_MS,
   BONJOUR_TXT_VERSION,
@@ -24,12 +24,24 @@ import {
   type RemoteReach,
   type RouteKind,
   TAILNET_POLL_MS,
+  LAN_HEADER_TIMEOUT_MS,
+  LAN_PREAUTH_CONNECTIONS_MAX,
 } from "@aftermath/contracts";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
-import { endPairingsMadeBy, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import {
+  deviceTransportOf,
+  endPairingsMadeBy,
+  findEndedDevice,
+  findLiveDevice,
+  findLiveDeviceByNoise,
+  readHost,
+  setDeviceNoisePub,
+  setHostEnabled,
+  setHostPort,
+} from "../db/remote.js";
 import {
   deviceInfo,
   ENDED_HOST_SIGNED_OUT,
@@ -50,6 +62,8 @@ import { openRemotePids, setDnsSdBinary } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity, resetIdentity } from "./identity.js";
 import { type LanCapRoutes, type LanControl, type LanPresence, type LanRpcRoute, serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
+import { secureAcceptor } from "./noise-acceptor.js";
+import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
@@ -117,6 +131,10 @@ export interface RemoteServiceConfig {
   readonly fixedReach?: RemoteReach | undefined;
   /** The tailnet poll's period; `TAILNET_POLL_MS` when absent (E2E with the fake interface: shorter). */
   readonly tailnetPollMs?: number | undefined;
+  /** iPhone M4: `POST /rpc-once` on the LAN app (a notification's Approve / Deny). */
+  readonly rpcOnce?: ((caller: RemoteCaller, body: unknown) => Effect.Effect<{ readonly status: number; readonly body: unknown }>) | undefined;
+  /** iPhone M4: a device's socket carried bytes (`ThreadWatchers.heard`). */
+  readonly heard?: ((deviceId: string) => void) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -126,7 +144,8 @@ export interface RemoteServiceShape {
   /** Emits at once, then on every change. */
   readonly watch: Stream.Stream<RemoteHostState>;
   /** The owner opens the pairing window (remote access must be on, the owner signed in). */
-  readonly openPairing: Effect.Effect<void, NotSignedIn | RemoteOff>;
+  /** `phone`: "Pair a phone" (the window also carries a QR token, iPhone spec §5.1). */
+  readonly openPairing: (phone?: boolean) => Effect.Effect<void, NotSignedIn | RemoteOff>;
   readonly closePairing: Effect.Effect<void>;
   /** The owner's answer to the pending pairing request. */
   readonly decidePairing: (
@@ -148,6 +167,8 @@ export interface RemoteServiceShape {
   readonly setReach: (reach: RemoteReach, sameUserCheck: boolean) => Effect.Effect<void, RemoteUnavailable>;
   /** The routes a paired device may also use (`GetHostRoutes`): the tailnet ones, while listening on it. */
   readonly hostRoutes: Effect.Effect<readonly HostRoute[]>;
+  /** The name this host goes by (`GetHostInfo`, the pairing `hostName`, Bonjour). */
+  readonly hostName: Effect.Effect<string>;
 }
 
 export class RemoteService extends Context.Service<RemoteService, RemoteServiceShape>()("aftermath/RemoteService") {}
@@ -385,6 +406,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         publish,
         announceGranted: config.announceGranted ?? (() => Effect.void),
         log,
+        phoneRoutes: () => phoneRoutes(),
+        ...(config.sealer === undefined ? {} : { sealPushKey: (key: Uint8Array) => config.sealer!.seal(key) }),
       });
       pairingHost = pairing;
 
@@ -548,7 +571,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           return;
         }
         const opened = yield* Effect.gen(function* () {
-          const acceptor = yield* bind(scope, host, port ?? 0);
+          // Noise spec: every connection is offered the IK responder first (after `admit` and the tap).
+          const acceptor = secureAcceptor(yield* bind(scope, host, port ?? 0), {
+            hostId: id.hostId,
+            noise: id.noise,
+            findDevice: (pub) => Effect.runPromise(withSql(findLiveDeviceByNoise(pub))),
+            timeoutMs: LAN_HEADER_TIMEOUT_MS,
+            maxPending: LAN_PREAUTH_CONNECTIONS_MAX,
+            plainTap: config.lanTap === undefined ? undefined : `${config.lanTap}.plain`,
+          });
           if (acceptor.port !== port) {
             port = acceptor.port;
             yield* withSql(setHostPort(acceptor.port));
@@ -574,7 +605,22 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             pairingOpen: pairing.isOpen,
             presence,
             unpair: unpairDevice,
+            rpcOnce: config.rpcOnce,
+            heard: config.heard,
             now: config.now,
+            noiseKey: (caller, body) =>
+              withSql(
+                Effect.gen(function* () {
+                  const device = yield* findLiveDevice(caller.deviceId);
+                  if (device === undefined) return "bad" as const;
+                  if (verifyDeviceBinding(device.keyAlg ?? "ed25519", device.devicePub, caller.deviceId, body) === undefined) return "bad" as const;
+                  if ((yield* setDeviceNoisePub(caller.deviceId, body.pub as string)) === "taken") return "taken" as const;
+                  return id.noiseBinding;
+                }),
+              ),
+            // A Mac never sends app traffic in plaintext; a phone may until it registers a static (iPhone follow-up).
+            plaintextAllowed: (deviceId) =>
+              withSql(deviceTransportOf(deviceId)).pipe(Effect.map((t) => t !== undefined && t.kind === "phone" && t.noisePub === null)),
           }).pipe(Scope.provide(scope));
           control = lan;
           // `tailscale-only` is not advertised: Bonjour does not cross a tailnet, and the LAN must not hear of it.
@@ -810,17 +856,39 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         return [...covered, ...names].map((address): HostRoute => ({ kind: "tailnet", address, port: listenPort }));
       });
 
+      /**
+       * The `address:port` routes a phone's QR code lists (iPhone spec §5.1): the LAN IPv4 addresses
+       * the listener answers on (a specific bind: itself), then the tailnet routes.
+       */
+      const phoneRoutes = (): readonly string[] => {
+        const listening = boundHost;
+        if (running === null || listening === null || port === null) return [];
+        const tailnetV4 = new Set(tailscale.addresses());
+        const lan =
+          reach === "tailscale-only"
+            ? []
+            : listening === LAN_BIND_HOST
+              ? Object.values(networkInterfaces())
+                  .flatMap((list) => list ?? [])
+                  .filter((i) => i.family === "IPv4" && !i.internal && !tailnetV4.has(i.address))
+                  .map((i) => i.address)
+              : [listening];
+        const tail = Effect.runSync(hostRoutes).map((r) => r.address);
+        return [...new Set([...lan, ...tail])].map((address) => `${address}:${port}`);
+      };
+
       const dismissNotice = Effect.gen(function* () {
         notice = null;
         yield* withSql(settingsDb.set(NOTICE_KEY, ""));
         yield* publish;
       });
 
-      const openPairing = Effect.gen(function* () {
-        if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
-        if (running === null) return yield* new RemoteOff();
-        yield* pairing.open;
-      });
+      const openPairing = (phone?: boolean) =>
+        Effect.gen(function* () {
+          if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
+          if (running === null) return yield* new RemoteOff();
+          yield* pairing.open(phone);
+        });
 
       const revokeDevice: RemoteServiceShape["revokeDevice"] = (deviceId) =>
         Effect.gen(function* () {
@@ -910,6 +978,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         setOn,
         setReach,
         hostRoutes,
+        hostName: Effect.sync(() => hostName),
         dismissNotice,
         watch: SubscriptionRef.changes(stateRef),
         openPairing,

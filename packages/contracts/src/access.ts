@@ -225,6 +225,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // HTML render: a thread's own files and blocks
   GrantHtmlRender: project("thread"),
   GrantHtmlBlock: project("thread"),
+  // MCP Apps: views render in this Mac's window only (`/frame` is loopback-only); their clicks are the owner's.
+  OpenMcpApp: HOST_ONLY,
+  McpAppCallTool: HOST_ONLY,
+  McpAppReadResource: HOST_ONLY,
+  McpAppMessage: HOST_ONLY,
+  McpAppModelContext: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,
@@ -258,6 +264,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UndoStart: project("card"),
   ResumeCard: project("card"),
   StopCard: project("card"),
+  ResumeCardNow: project("card"),
+  ResumeAllPaused: project("project"),
   AddCardImage: project("card-attachment"),
   RemoveCardImage: project("card"),
   RemoveWorktree: project("card"),
@@ -354,6 +362,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // Tailscale: the owner's reach setting; any signed device may learn the host's tailnet routes.
   SetRemoteReach: HOST_ONLY,
   GetHostRoutes: OPEN,
+  // iPhone spec §3: the contract version and host name, re-checked over the signed channel.
+  GetHostInfo: OPEN,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
@@ -384,6 +394,19 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetScheduledTaskEnabled: OWNER_REMOTE,
   RunScheduledTaskNow: OWNER_REMOTE,
   ListScheduledTaskRuns: OWNER_REMOTE,
+  // Thread move: started and watched on this machine only; the other machine talks to the move
+  // routes on the LAN app (owner devices), never to these.
+  MoveThreadTo: HOST_ONLY,
+  WatchThreadMoves: HOST_ONLY,
+  CancelThreadMove: HOST_ONLY,
+  // iPhone push (spec §6, §8): a device's own registration and switches; the APNs key is this Mac's.
+  RegisterPush: OPEN,
+  UnregisterPush: OPEN,
+  SetPushPrefs: OPEN,
+  GetPushPrefs: OPEN,
+  SetApnsKey: HOST_ONLY,
+  ClearApnsKey: HOST_ONLY,
+  GetApnsStatus: HOST_ONLY,
 };
 
 /**

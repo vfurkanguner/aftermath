@@ -1,7 +1,7 @@
 import { type BoardCard as BoardCardData, type BoardColumn, createdByCopy } from "@aftermath/contracts";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
-import { countCardRender, useBoardCard, useBoardMergeAuto, useCardIndex } from "@/data/board";
+import { countCardRender, useBoardAutoRounds, useBoardCard, useBoardMergeAuto, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
 import { resumable } from "./badge-view";
@@ -71,6 +71,7 @@ export const cardElement = (root: ParentNode | null, cardId: string): HTMLElemen
  */
 /** What a card shows inside its handle; shared by the sortable card and the drag overlay. */
 export function CardFace({ card }: { card: BoardCardData }) {
+  const maxRounds = useBoardAutoRounds(card.projectId);
   return (
     <>
       <div data-testid="card-title" className="board-card-title text-[13px] leading-snug text-text">
@@ -96,10 +97,14 @@ export function CardFace({ card }: { card: BoardCardData }) {
         testRunsRunning={card.testRunsRunning ?? null}
         retryAt={card.retryAt}
         testsPassed={card.testsPassed}
+        sandboxSkipped={card.sandboxSkipped ?? 0}
         liveKind={card.liveKind}
         testing={card.column === "test"}
         todoWaiting={card.column === "todo" ? card.todoWaiting : null}
         dependencyCount={card.dependsOn.length}
+        rounds={card.rounds ?? 0}
+        maxRounds={maxRounds}
+        attentionNote={card.attentionNote ?? null}
       />
       {card.merge !== null ? <CardMergeBadge merge={card.merge} column={card.column} /> : null}
       {card.baseBehind !== null ? <CardStaleBase projectId={card.projectId} behind={card.baseBehind} /> : null}

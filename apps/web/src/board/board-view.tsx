@@ -26,6 +26,7 @@ import {
   holdLists,
   moveCard,
   previewPlacement,
+  resumeAllPaused,
   retryBoard,
   setAutoPull,
   setDropIndicator,
@@ -43,6 +44,7 @@ import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
 import { GitStatusLine } from "./git-status-line";
+import { NeedsYouStrip } from "./needs-you-strip";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
 const DRAG_CLICK_GUARD_MS = 250;
@@ -342,6 +344,33 @@ export function AutoPullToggle({ projectId, meta }: { projectId: string; meta: B
   );
 }
 
+export const resumeAllPausedText = (count: number): string => `Resume all paused (${count})`;
+
+/**
+ * 2026-12-07 "Resume all paused": shown while two or more runs of one account wait on a retry or
+ * its rate-limit reset. Each starts as soon as a slot is free; one still limited is paused again.
+ */
+function ResumeAllPaused({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
+  const [busy, setBusy] = useState(false);
+  const paused = meta.paused;
+  if (paused === null) return null;
+  return (
+    <button
+      type="button"
+      data-testid="board-resume-all-paused"
+      data-count={paused.count}
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void resumeAllPaused(projectId, paused.accountId).then(() => setBusy(false));
+      }}
+      className="h-6 shrink-0 rounded border border-border px-2 text-[12px] text-text hover:bg-surface-2 disabled:opacity-50"
+    >
+      {resumeAllPausedText(paused.count)}
+    </button>
+  );
+}
+
 function BoardHeader({
   projectId,
   meta,
@@ -381,11 +410,13 @@ function BoardHeader({
         ) : null}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           <OrphanWorktrees projectId={projectId} />
+          <ResumeAllPaused projectId={projectId} meta={meta} />
           <AutoPullToggle projectId={projectId} meta={meta} />
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
         </div>
       </div>
-      <GitStatusLine projectId={projectId} git={meta.git} mergeQueue={meta.mergeQueue} mergePaused={meta.mergePaused} />
+      <GitStatusLine projectId={projectId} git={meta.git} mergeQueue={meta.mergeQueue} />
+      <NeedsYouStrip projectId={projectId} cardIds={meta.needsYou} />
       <p data-testid="board-hint" className="mt-1 text-[12px] text-text-muted">
         {HINT}
       </p>

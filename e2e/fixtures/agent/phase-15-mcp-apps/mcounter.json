@@ -1,0 +1,15 @@
+{
+  "steps": [
+    { "type": "text", "text": "Here is the counter." },
+    {
+      "type": "mcpApp",
+      "server": "counter",
+      "command": "{{node}}",
+      "args": ["{{fixtures}}/../../mcp/mcp-app-server.mjs"],
+      "tool": "show_counter",
+      "input": { "start": 5 },
+      "holdMs": 1500
+    },
+    { "type": "text", "text": "The counter is shown." }
+  ]
+}

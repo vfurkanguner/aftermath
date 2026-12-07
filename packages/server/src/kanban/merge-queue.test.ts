@@ -6,6 +6,7 @@ import {
   AFFECTED_E2E_TESTS,
   AFFECTED_UNIT_TESTS,
   affectedFormOf,
+  PACKAGING_EXTERNALS,
   DEFAULT_MERGE_CHECKS,
   resolveChecks,
   approvalCovers,
@@ -26,7 +27,7 @@ const card = (
   id: string,
   mergeState: string | null,
   mergeQueuedAt: number | null,
-  column: "done" | "in_progress" = "done",
+  column: "merge" | "done" | "in_progress" = "merge",
 ) => ({ id, column, mergeState, mergeQueuedAt }) as const;
 
 describe("queueOrder", () => {
@@ -47,8 +48,9 @@ describe("queueOrder", () => {
     ]);
     expect(order.map((c) => c.id)).toEqual(["m", "w", "q"]);
   });
-  test("a card outside Done is never in the queue", () => {
+  test("a card outside Merge is never in the queue (Done is on main)", () => {
     expect(queueOrder([card("a", "queued", 1, "in_progress")])).toEqual([]);
+    expect(queueOrder([card("d", "queued", 1, "done")])).toEqual([]);
   });
   test("equal times order by id (stable across reads)", () => {
     expect(queueOrder([card("b", "queued", 1), card("a", "queued", 1)]).map((c) => c.id)).toEqual(["a", "b"]);
@@ -163,7 +165,7 @@ describe("settings", () => {
   });
   test("merge.checks: a JSON list of commands, else the default", () => {
     // No install entry: the harness installs before the checks (merge-deps.ts); the task cache off.
-    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS]);
+    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS, PACKAGING_EXTERNALS]);
     expect(parseMergeChecks(Option.none())).toEqual(DEFAULT_MERGE_CHECKS);
     expect(parseMergeChecks(Option.some('["make check", " npm test "]'))).toEqual(["make check", "npm test"]);
     expect(parseMergeChecks(Option.some("[]"))).toEqual([]);
@@ -188,25 +190,29 @@ describe("settings", () => {
 });
 
 describe("mergeButtonRefusal (the owner's Merge button)", () => {
-  test("queues a card in Done that is not merged, reverted or in the queue", () => {
+  test("queues a card in Merge (or one that passed Merge into Done) that is not merged, reverted or in the queue", () => {
+    expect(mergeButtonRefusal({ column: "merge", mergeState: null })).toBeNull();
+    expect(mergeButtonRefusal({ column: "merge", mergeState: "failed" })).toBeNull();
+    expect(mergeButtonRefusal({ column: "merge", mergeState: "conflict" })).toBeNull();
     expect(mergeButtonRefusal({ column: "done", mergeState: null })).toBeNull();
-    expect(mergeButtonRefusal({ column: "done", mergeState: "failed" })).toBeNull();
-    expect(mergeButtonRefusal({ column: "done", mergeState: "conflict" })).toBeNull();
   });
-  test("refuses outside Done, merged, reverted, and already queued", () => {
-    expect(mergeButtonRefusal({ column: "review", mergeState: null })).toBe("the card is not in Done");
+  test("refuses outside Merge and Done, merged, reverted, and already queued", () => {
+    expect(mergeButtonRefusal({ column: "review", mergeState: null })).toBe("the card is not in Merge or Done");
     expect(mergeButtonRefusal({ column: "done", mergeState: "merged" })).toBe("the card is already merged");
     expect(mergeButtonRefusal({ column: "done", mergeState: "reverted" })).toMatch(/reverted/);
     for (const s of ["queued", "merging", "waiting"] as const) {
-      expect(mergeButtonRefusal({ column: "done", mergeState: s })).toBe("the card is already in the merge queue");
+      expect(mergeButtonRefusal({ column: "merge", mergeState: s })).toBe("the card is already in the merge queue");
     }
   });
 });
 
 describe("merge checks run the affected tests, never a whole suite (owner rule 2026-12-07)", () => {
   const paths = ["packages/server/src/kanban/engine.ts", "apps/web/src/board/card-badges.tsx", "docs/x.md"];
-  const hasPackage = () => true;
-  const e2e = { base: "abc123", hasFile: (rel: string) => rel === "scripts/board-e2e.mjs" };
+  /** Every package has a package.json, and the tree has the e2e selector. */
+  const withSelector = (rel: string) => rel.endsWith("/package.json") || rel === "scripts/board-e2e.mjs";
+  /** Every package has a package.json; no e2e selector (another project). */
+  const noSelector = (rel: string) => rel.endsWith("/package.json");
+  const BASE = "abc123";
 
   test("only whole-suite commands with a known affected form are recognised; others are the owner's", () => {
     for (const c of ["npx vp test", "vp test --run", "npx vp test run --passWithNoTests", "npx vp run -r test"])
@@ -220,7 +226,7 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
   });
 
   test("a whole unit suite runs as the touched packages' tests, its label saying so", () => {
-    expect(resolveChecks(["npx vp test"], paths, hasPackage, e2e)).toEqual([
+    expect(resolveChecks(["npx vp test"], paths, withSelector, BASE)).toEqual([
       { label: "unit tests: apps/web (affected only; configured: npx vp test)", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
       { label: "unit tests: packages/server (affected only; configured: npx vp test)", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
     ]);
@@ -228,38 +234,37 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
 
   test("affected e2e tests: the Test column's selector against the merge's base; a whole e2e suite runs as that", () => {
     const selector = { label: "e2e tests: affected", dir: "", command: "node scripts/board-e2e.mjs --base abc123 --output .aftermath/merge-e2e" };
-    expect(resolveChecks([AFFECTED_E2E_TESTS], paths, hasPackage, e2e)).toEqual([selector]);
-    expect(resolveChecks(["npx vp run e2e:all"], paths, hasPackage, e2e)).toEqual([
+    expect(resolveChecks([AFFECTED_E2E_TESTS], paths, withSelector, BASE)).toEqual([selector]);
+    expect(resolveChecks(["npx vp run e2e:all"], paths, withSelector, BASE)).toEqual([
       { ...selector, label: "e2e tests: affected (affected only; configured: npx vp run e2e:all)" },
     ]);
   });
 
-  test("review 3: a configured check never disappears; where no affected form covers the merge, it runs as configured and says why", () => {
-    const none = { base: "abc123", hasFile: () => false };
+  test("review 3: a configured check never disappears; where no affected form covers the merge, it runs as configured", () => {
     // A whole e2e suite with no selector in the tree (another project): as configured.
-    expect(resolveChecks(["pnpm e2e"], paths, hasPackage, none)).toEqual([
-      { label: "pnpm e2e (whole suite: no scripts/board-e2e.mjs to select e2e tests with)", dir: "", command: "pnpm e2e" },
+    expect(resolveChecks(["pnpm e2e"], paths, noSelector, BASE)).toEqual([
+      { label: "pnpm e2e", dir: "", command: "pnpm e2e" },
     ]);
     // `affected-e2e-tests` asked for where it cannot be: a check that fails saying so.
-    const [failing] = resolveChecks([AFFECTED_E2E_TESTS], paths, hasPackage, none);
+    const [failing] = resolveChecks([AFFECTED_E2E_TESTS], paths, noSelector, BASE);
     expect(failing?.label).toBe("e2e tests: affected (no scripts/board-e2e.mjs)");
     expect(failing?.command).toMatch(/has no scripts\/board-e2e\.mjs.*exit 2$/);
     // A single-package repo (src/ at the root): the unit suite as configured, never no check.
-    expect(resolveChecks(["npx vp test"], ["src/index.ts"], () => false, none)).toEqual([
-      { label: "npx vp test (whole suite: the change touches src/index.ts, outside the packages)", dir: "", command: "npx vp test" },
+    expect(resolveChecks(["npx vp test"], ["src/index.ts"], () => false, BASE)).toEqual([
+      { label: "npx vp test", dir: "", command: "npx vp test" },
     ]);
     // A root file next to package files (a shared config): the whole suite too.
-    expect(resolveChecks(["npx vp test"], ["vite.config.ts", "packages/server/src/a.ts"], hasPackage, e2e)[0]?.command).toBe("npx vp test");
+    expect(resolveChecks(["npx vp test"], ["vite.config.ts", "packages/server/src/a.ts"], withSelector, BASE)[0]?.command).toBe("npx vp test");
     // Only prose changed: no package to select from, so as configured.
-    expect(resolveChecks(["npx vp test"], ["docs/x.md"], hasPackage, e2e)).toEqual([
-      { label: "npx vp test (whole suite: no package of the change to select)", dir: "", command: "npx vp test" },
+    expect(resolveChecks(["npx vp test"], ["docs/x.md"], withSelector, BASE)).toEqual([
+      { label: "npx vp test", dir: "", command: "npx vp test" },
     ]);
     // `npm test` (any runner) always runs as written.
-    expect(resolveChecks(["npm test"], paths, hasPackage, e2e)).toEqual([{ label: "npm test", dir: "", command: "npm test" }]);
+    expect(resolveChecks(["npm test"], paths, withSelector, BASE)).toEqual([{ label: "npm test", dir: "", command: "npm test" }]);
   });
 
   test("the defaults stay typecheck and the affected unit tests; other commands run as written", () => {
-    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS]);
-    expect(resolveChecks(["pnpm lint"], paths, hasPackage, e2e)).toEqual([{ label: "pnpm lint", dir: "", command: "pnpm lint" }]);
+    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS, PACKAGING_EXTERNALS]);
+    expect(resolveChecks(["pnpm lint"], paths, withSelector, BASE)).toEqual([{ label: "pnpm lint", dir: "", command: "pnpm lint" }]);
   });
 });

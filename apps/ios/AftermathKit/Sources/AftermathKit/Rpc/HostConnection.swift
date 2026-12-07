@@ -1,0 +1,525 @@
+import Foundation
+
+/// How the phone reaches a host: plain HTTP for `/hello`, WebSockets for `/rpc` and `/pair`.
+/// The app's is `URLSessionTransport`; tests script their own host.
+public protocol HostTransport: Sendable {
+    func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse)
+    func webSocket(_ url: URL, headers: [String: String], timeout: TimeInterval) -> TextSocket
+    /// A plain HTTP request (a signed `/files?cap=` GET).
+    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+public final class URLSessionTransport: HostTransport, @unchecked Sendable {
+    let session: URLSession
+
+    public init(session: URLSession = URLSession(configuration: .ephemeral)) {
+        self.session = session
+    }
+
+    public func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HostError.badAnswer }
+        return (data, http)
+    }
+
+    public func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HostError.badAnswer }
+        return (data, http)
+    }
+
+    public func webSocket(_ url: URL, headers: [String: String], timeout: TimeInterval) -> TextSocket {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        return URLSessionTextSocket(task: session.webSocketTask(with: request))
+    }
+}
+
+public enum HostError: Error, Equatable, Sendable {
+    case unreachable(String)
+    /// `/hello` answered, but not as the pinned host (another id, or a bad proof).
+    case notThisHost
+    case badAnswer
+    case contract(ContractCheck)
+    /// The host says this device's pairing ended.
+    case unpaired
+    case timeout
+
+    public var message: String {
+        switch self {
+        case let .unreachable(why): return why
+        case .notThisHost: return "Another computer answered at this address."
+        case .badAnswer: return "Unexpected answer from the Mac."
+        case let .contract(check): return check == .appTooOld ? "Update this app" : "Update Aftermath on the Mac"
+        case .unpaired: return "This iPhone is no longer paired."
+        case .timeout: return "The Mac didn't answer in time."
+        }
+    }
+}
+
+/// `GET /hello?c=` checked against the pinned host key (spec §5.3, §7.2).
+public struct HelloResult: Equatable, Sendable {
+    public let contract: String?
+    /// Host clock minus ours, from the answer's `Date` header (0 without one).
+    public let clockOffsetMs: Int64
+}
+
+public enum Hello {
+    public static func url(route: String, challenge: String) -> URL? {
+        URL(string: "http://\(route)\(Wire.helloPath)?c=\(challenge)")
+    }
+
+    /// Reads an answer: the proof must verify against the pinned key for the pinned id.
+    public static func read(_ data: Data, date: String?, hostId: String, hostPub: String, challenge: String, now: Date = Date()) throws -> HelloResult {
+        guard let v = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let id = v["hostId"]?.stringValue, let sig = v["sig"]?.stringValue
+        else { throw HostError.badAnswer }
+        guard id == hostId, HostProof.verify(hostPub: hostPub, hostId: hostId, challenge: challenge, sig: sig) else { throw HostError.notThisHost }
+        var offset: Int64 = 0
+        if let date, let hostDate = httpDate(date) {
+            offset = Int64(((hostDate.timeIntervalSince1970 - now.timeIntervalSince1970) * 1000).rounded())
+        }
+        return HelloResult(contract: v["contract"]?.stringValue, clockOffsetMs: offset)
+    }
+
+    public static func check(route: String, hostId: String, hostPub: String, transport: HostTransport, timeout: TimeInterval = 4) async throws -> HelloResult {
+        let challenge = Base64URL.encode(Random.bytes(16))
+        guard let url = url(route: route, challenge: challenge) else { throw HostError.unreachable("Bad address \(route)") }
+        let (data, response): (Data, HTTPURLResponse)
+        do { (data, response) = try await transport.get(url, timeout: timeout) } catch {
+            throw HostError.unreachable("Can't reach \(route)")
+        }
+        guard response.statusCode == 200 else { throw HostError.unreachable("\(route) answered \(response.statusCode)") }
+        return try read(data, date: response.value(forHTTPHeaderField: "Date"), hostId: hostId, hostPub: hostPub, challenge: challenge)
+    }
+
+    static func httpDate(_ text: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return f.date(from: text)
+    }
+}
+
+/// Redial delays: 0.5 s doubling to 30 s, each with ±20% jitter (spec §7.2).
+public struct Backoff: Sendable {
+    public let base: Double
+    public let cap: Double
+    public private(set) var attempt = 0
+    let jitter: @Sendable () -> Double
+
+    public init(base: Double = 0.5, cap: Double = 30, jitter: @escaping @Sendable () -> Double = { Double.random(in: 0.8 ... 1.2) }) {
+        self.base = base
+        self.cap = cap
+        self.jitter = jitter
+    }
+
+    public mutating func next() -> Double {
+        let raw = min(cap, base * pow(2, Double(min(attempt, 16))))
+        attempt += 1
+        return min(cap, raw * jitter())
+    }
+
+    public mutating func reset() { attempt = 0 }
+}
+
+public enum ConnectionState: Equatable, Sendable {
+    case connecting
+    case connected(route: String)
+    /// Retrying; the last failure's words.
+    case unreachable(String)
+    /// Not dialed again until the app or the host updates (spec §3).
+    case updateNeeded(ContractCheck)
+    case unpaired
+    case stopped
+}
+
+/// Runs with a deadline; `HostError.timeout` when it passes.
+public func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ op: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await op() }
+        group.addTask {
+            try await Task.sleep(for: .seconds(seconds))
+            throw HostError.timeout
+        }
+        defer { group.cancelAll() }
+        return try await group.next()!
+    }
+}
+
+/// One paired host's connection (spec §7.2): dials its routes in order (last good, LAN, tailnet),
+/// checks `/hello` against the pinned key and the contract major, upgrades `/rpc` signed, then
+/// re-checks with `GetHostInfo`. Redials with backoff; `reconnectNow()` (app active, network
+/// change) skips the wait and treats a live socket as dead.
+public actor HostConnection {
+    public private(set) var host: PairedHost
+    let key: any DeviceKey
+    let transport: HostTransport
+    let pingInterval: Duration?
+    var backoff: Backoff
+    var runTask: Task<Void, Never>?
+    var wake: CheckedContinuation<Void, Never>?
+    var sleepCount = 0
+    var client: RpcClient?
+    /// The live connection's route and signer (its clock offset), for signed `/files` requests.
+    var live: (route: String, signer: RequestSigner)?
+    var dialed: [String: RequestSigner] = [:]
+    var subscribers: [UUID: AsyncStream<RpcClient>.Continuation] = [:]
+    var stateWatchers: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
+    public private(set) var state: ConnectionState = .stopped
+    var onHostChange: (@Sendable (PairedHost) -> Void)?
+
+    public init(host: PairedHost, key: any DeviceKey, transport: HostTransport, backoff: Backoff = Backoff(), pingInterval: Duration? = .seconds(5)) {
+        self.host = host
+        self.key = key
+        self.transport = transport
+        self.backoff = backoff
+        self.pingInterval = pingInterval
+    }
+
+    /// Called when what we know of the host changes (last good route, learned routes, name).
+    public func onHostChange(_ f: @escaping @Sendable (PairedHost) -> Void) { onHostChange = f }
+
+    public func start() {
+        guard runTask == nil else { return }
+        runTask = Task { await self.run() }
+    }
+
+    public func stop() async {
+        runTask?.cancel()
+        runTask = nil
+        wake?.resume()
+        wake = nil
+        await client?.close()
+        client = nil
+        set(.stopped)
+    }
+
+    /// Dial now: skips the backoff wait, and a live socket is treated as dead (it may be after the
+    /// app was in the background).
+    public func reconnectNow() async {
+        backoff.reset()
+        if let wake {
+            self.wake = nil
+            wake.resume()
+        } else if let client {
+            await client.close()
+        }
+    }
+
+    /// Each connected client, as it comes (the current one first, if any). For streams that must
+    /// follow the host across reconnects.
+    public nonisolated func clients() -> AsyncStream<RpcClient> {
+        AsyncStream { continuation in
+            let id = UUID()
+            Task { await self.subscribe(id, continuation) }
+            continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
+        }
+    }
+
+    public nonisolated func states() -> AsyncStream<ConnectionState> {
+        AsyncStream { continuation in
+            let id = UUID()
+            Task { await self.watch(id, continuation) }
+            continuation.onTermination = { _ in Task { await self.unwatch(id) } }
+        }
+    }
+
+    func subscribe(_ id: UUID, _ c: AsyncStream<RpcClient>.Continuation) {
+        subscribers[id] = c
+        if let client { c.yield(client) }
+    }
+
+    func unsubscribe(_ id: UUID) { subscribers[id] = nil }
+
+    func watch(_ id: UUID, _ c: AsyncStream<ConnectionState>.Continuation) {
+        stateWatchers[id] = c
+        c.yield(state)
+    }
+
+    func unwatch(_ id: UUID) { stateWatchers[id] = nil }
+
+    func set(_ s: ConnectionState) {
+        guard s != state else { return }
+        state = s
+        for c in stateWatchers.values { c.yield(s) }
+    }
+
+    func run() async {
+        while !Task.isCancelled {
+            if case .unreachable = state {} else { set(.connecting) }
+            do {
+                let (connected, route) = try await dialAny()
+                if Task.isCancelled { await connected.close(); return }
+                client = connected
+                live = dialed[route].map { (route, $0) }
+                dialed = [:]
+                set(.connected(route: route))
+                let began = ContinuousClock.now
+                for c in subscribers.values { c.yield(connected) }
+                await connected.waitClosed()
+                client = nil
+                live = nil
+                if Task.isCancelled { return }
+                set(.connecting)
+                // A link that dropped at once is not dialed again at once.
+                if ContinuousClock.now - began < .seconds(2) { await sleep(backoff.next()) } else { backoff.reset() }
+            } catch let HostError.contract(check) {
+                set(.updateNeeded(check))
+                return
+            } catch HostError.unpaired {
+                set(.unpaired)
+                return
+            } catch {
+                set(.unreachable((error as? HostError)?.message ?? "Can't reach \(host.hostName)"))
+                await sleep(backoff.next())
+            }
+        }
+    }
+
+    func sleep(_ seconds: Double) async {
+        if Task.isCancelled { return }
+        sleepCount += 1
+        let token = sleepCount
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            wake = c
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                self.fire(token)
+            }
+        }
+    }
+
+    /// Ends sleep `token` if it is still the one waiting (`reconnectNow` or `stop` may have ended it).
+    func fire(_ token: Int) {
+        guard token == sleepCount, let c = wake else { return }
+        wake = nil
+        c.resume()
+    }
+
+    /// Tries each route in order; the first that proves and upgrades wins. A contract or
+    /// unpaired answer ends the attempt at once (another route would say the same).
+    func dialAny() async throws -> (RpcClient, String) {
+        var last: Error = HostError.unreachable("No address for \(host.hostName)")
+        for route in host.dialOrder {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let client = try await dial(route)
+                if host.lastGoodRoute != route {
+                    host.lastGoodRoute = route
+                    onHostChange?(host)
+                }
+                return (client, route)
+            } catch let e as HostError {
+                switch e {
+                case .contract, .unpaired: throw e
+                default: last = e
+                }
+            } catch {
+                last = error
+            }
+        }
+        throw last
+    }
+
+    func dial(_ route: String) async throws -> RpcClient {
+        let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+        noteContract(hello.contract)
+        let hint = ContractCheck(contract: hello.contract)
+        if hint != .ok { throw HostError.contract(hint) }
+        let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
+        dialed[route] = signer
+        guard let url = URL(string: "ws://\(route)\(Wire.rpcPath)") else { throw HostError.unreachable("Bad address \(route)") }
+        let headers = try signer.headers(method: "GET", pathAndQuery: Wire.rpcPath)
+        let socket = transport.webSocket(url, headers: headers, timeout: 8)
+        let client = RpcClient(socket: socket, pingInterval: pingInterval)
+        await client.start()
+        // The signed re-check (spec §3). A host without `GetHostInfo` (contract 1.0) keeps the hint.
+        do {
+            let info = try await withTimeout(8) { try await client.call(RpcTag.getHostInfo, as: HostInfo.self) }
+            noteContract(info.contract)
+            let check = ContractCheck(contract: info.contract)
+            if check != .ok {
+                await client.close()
+                throw HostError.contract(check)
+            }
+            if info.hostName != host.hostName, !info.hostName.isEmpty {
+                host.hostName = info.hostName
+                onHostChange?(host)
+            }
+        } catch RpcFailure.disconnected {
+            if case let SocketError.refused(_, refusal)? = await client.closeError, refusal == "unpaired" { throw HostError.unpaired }
+            throw HostError.unreachable("\(route) closed the connection")
+        } catch HostError.timeout {
+            await client.close()
+            throw HostError.timeout
+        } catch let e as HostError {
+            throw e
+        } catch {
+            // An older host refusing the unknown tag: the `/hello` hint stands.
+        }
+        learnRoutes(client)
+        return client
+    }
+
+    /// The tailnet routes the host hands its devices, kept for later (dialed after the LAN).
+    nonisolated func learnRoutes(_ client: RpcClient) {
+        Task {
+            guard let routes = try? await client.call(RpcTag.getHostRoutes, as: [HostRoute].self), !routes.isEmpty else { return }
+            await self.learn(routes)
+        }
+    }
+
+    func learn(_ routes: [HostRoute]) {
+        let before = host.routes
+        host.learn(routes)
+        if host.routes != before { onHostChange?(host) }
+    }
+
+    /// Keeps the contract the host last said (Settings shows it, also when it is another major).
+    func noteContract(_ contract: String?) {
+        guard let contract, contract != host.contract else { return }
+        host.contract = contract
+        onHostChange?(host)
+    }
+}
+
+// MARK: unpairing
+
+public extension HostConnection {
+    /// "Unpair this iPhone" (spec §7.3): a signed `POST /unpair` ends this device on the host,
+    /// then the connection stops. Tried on the live route first, then each route in dial order
+    /// (each after a `/hello` for the host's clock). A `401` that says the pairing already ended
+    /// counts as done. Throws when no route took it; the connection is left as it was.
+    func unpair() async throws {
+        var order: [String] = []
+        for r in [live?.route].compactMap({ $0 }) + host.dialOrder where !order.contains(r) { order.append(r) }
+        var last: Error = HostError.unreachable("No address for \(host.hostName)")
+        for route in order {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let signer: RequestSigner
+                if let live, live.route == route {
+                    signer = live.signer
+                } else {
+                    let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+                    signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
+                }
+                guard let url = URL(string: "http://\(route)\(Wire.unpairPath)") else { continue }
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+                request.httpMethod = "POST"
+                request.httpBody = Data()
+                for (name, value) in try signer.headers(method: "POST", pathAndQuery: Wire.unpairPath) {
+                    request.setValue(value, forHTTPHeaderField: name)
+                }
+                let response: HTTPURLResponse
+                do { (_, response) = try await transport.fetch(request) } catch {
+                    throw HostError.unreachable("Can't reach \(route)")
+                }
+                if Self.unpairDone(status: response.statusCode, refusal: response.value(forHTTPHeaderField: Wire.headerRefusal)) {
+                    await stop()
+                    set(.unpaired)
+                    return
+                }
+                last = HostError.unreachable("\(route) answered \(response.statusCode)")
+            } catch let e as HostError {
+                last = e
+            }
+        }
+        throw last
+    }
+
+    /// `204` (ended now) or `401 unpaired` (ended before): either way this device is no longer paired.
+    static func unpairDone(status: Int, refusal: String?) -> Bool {
+        (200 ..< 300).contains(status) || (status == 401 && refusal == Wire.refusalUnpaired)
+    }
+}
+
+// MARK: steering and files
+
+public extension HostConnection {
+    /// The connected client, or `RpcFailure.disconnected` while there is none.
+    func connectedClient() throws -> RpcClient {
+        guard let client else { throw RpcFailure.disconnected }
+        return client
+    }
+
+    /// Runs a steering call on the live connection.
+    @discardableResult
+    func perform(_ call: SteerCall) async throws -> JSONValue? {
+        try await connectedClient().perform(call)
+    }
+
+    /// A GET for `pathAndQuery` (a grant's `/files?cap=…`) on the live route, signed now: each
+    /// fetch carries its own signature (spec §7.4), as `/files` sits behind the same guard as `/rpc`.
+    func signedRequest(_ pathAndQuery: String, timeout: TimeInterval = 30) throws -> URLRequest {
+        guard let live else { throw RpcFailure.disconnected }
+        guard pathAndQuery.hasPrefix("/"), let url = URL(string: "http://\(live.route)\(pathAndQuery)") else { throw HostError.badAnswer }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        for (name, value) in try live.signer.headers(method: "GET", pathAndQuery: pathAndQuery) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return request
+    }
+
+    /// Fetches a signed file.
+    func fetchFile(_ pathAndQuery: String) async throws -> Data {
+        let request = try signedRequest(pathAndQuery)
+        let (data, response) = try await transport.fetch(request)
+        guard response.statusCode == 200 else { throw FileLoadError.status(response.statusCode) }
+        return data
+    }
+}
+
+// MARK: following streams across reconnects
+
+public extension HostConnection {
+    /// Follows a thread (spec §7.2): on every connection, `SubscribeThread` from the last applied
+    /// seq, so a reconnect neither repeats nor misses an event. Returns when cancelled.
+    nonisolated func followThread(_ threadId: String, lastSeq: @escaping @Sendable () async -> Int, apply: @escaping @Sendable ([ThreadEvent]) async -> Void, failed: @escaping @Sendable (RpcFailure) async -> Void = { _ in }) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            let after = await lastSeq()
+            let payload: JSONValue = .object(["threadId": .string(threadId), "afterSeq": .number(Double(after))])
+            do {
+                for try await batch in client.stream(RpcTag.subscribeThread, payload, of: ThreadEvent.self) {
+                    await apply(batch)
+                }
+            } catch let f as RpcFailure {
+                if f != .disconnected { await failed(f) }
+            } catch {}
+        }
+    }
+
+    /// Follows one project's board (`WatchBoard`): each snapshot as it comes, on every connection.
+    nonisolated func followBoard(_ projectId: String, apply: @escaping @Sendable (BoardSnapshot) async -> Void, failed: @escaping @Sendable (RpcFailure) async -> Void = { _ in }) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            do {
+                for try await batch in client.stream(RpcTag.watchBoard, .object(["projectId": .string(projectId)]), of: BoardSnapshot.self) {
+                    if let last = batch.last { await apply(last) }
+                }
+            } catch let f as RpcFailure {
+                if f != .disconnected { await failed(f) }
+            } catch {}
+        }
+    }
+
+    /// Follows the workspace: each snapshot as it comes, on every connection.
+    nonisolated func followWorkspace(apply: @escaping @Sendable (Workspace) async -> Void, failed: @escaping @Sendable (RpcFailure) async -> Void = { _ in }) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            do {
+                for try await batch in client.stream(RpcTag.watchWorkspace, of: Workspace.self) {
+                    if let last = batch.last { await apply(last) }
+                }
+            } catch let f as RpcFailure {
+                if f != .disconnected { await failed(f) }
+            } catch {}
+        }
+    }
+}

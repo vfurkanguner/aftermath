@@ -1,0 +1,32 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/minor.ts" },
+      "output": "Wrote src/minor.ts",
+      "apply": [{ "op": "write", "path": "src/minor.ts", "text": "export const minor = 1;\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "changes",
+        "summary": "Only small things.",
+        "findings": "[{\"severity\":\"nit\",\"text\":\"MINOR-NIT: trailing space\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "approve",
+        "summary": "Good; two small things for later.",
+        "findings": "[{\"file\":\"src/minor.ts\",\"line\":1,\"severity\":\"minor\",\"text\":\"MINOR-ONE: the name is vague\"},{\"severity\":\"nit\",\"text\":\"MINOR-NIT: trailing space\"}]"
+      }
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}

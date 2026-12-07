@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_stop_card",
+      "input": { "cardId": "{{promptWord.1}}" }
+    },
+    { "type": "text", "text": "Stopped the card." }
+  ]
+}

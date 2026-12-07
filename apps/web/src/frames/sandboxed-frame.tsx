@@ -40,8 +40,11 @@ export const frameSrc = (grantUrl: string): string | null => {
   }
 };
 
-export const SandboxedFrame = forwardRef<HTMLIFrameElement, { src: string; title: string; height: number; testId?: string }>(
-  function SandboxedFrame({ src, title, height, testId }, ref) {
+export const SandboxedFrame = forwardRef<
+  HTMLIFrameElement,
+  { src: string; title: string; height: number | string; testId?: string; /** Load at once (an MCP App view). */ eager?: boolean }
+>(
+  function SandboxedFrame({ src, title, height, testId, eager }, ref) {
     return (
       <iframe
         ref={ref}
@@ -51,7 +54,7 @@ export const SandboxedFrame = forwardRef<HTMLIFrameElement, { src: string; title
         sandbox={FRAME_SANDBOX}
         allow=""
         referrerPolicy="no-referrer"
-        loading="lazy"
+        loading={eager === true ? "eager" : "lazy"}
         style={{ height }}
         className="block w-full rounded-b-lg border-0 bg-white"
       />

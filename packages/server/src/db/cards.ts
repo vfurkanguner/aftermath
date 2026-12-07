@@ -11,6 +11,7 @@ import {
   MergeQueuedBy,
   MergeState,
   PermissionMode,
+  SandboxSkips,
 } from "@aftermath/contracts";
 
 /** The card's stored `attention` flag (`CARD_ATTENTIONS`): set by boot recovery, a failed run and a test run. */
@@ -72,6 +73,14 @@ export const CardRow = Schema.Struct({
   mergeQueuedAt: Schema.NullOr(Schema.Number),
   mergeQueuedBy: Schema.NullOr(MergeQueuedBy),
   mergedSha: Schema.NullOr(Schema.String),
+  /**
+   * Harness-caused failures (0040): the key of the card's last harness failure (null: none since
+   * it last passed) and how many identical ones in a row (`kanban/harness-failures.ts`).
+   */
+  harnessReason: Schema.NullOr(Schema.String),
+  harnessCount: Schema.Int,
+  /** How many tests the last passing merge check skipped in the sandbox (`sandbox_skips.count`; 0: none). */
+  sandboxSkipCount: Schema.Int,
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -103,6 +112,9 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   auto_rounds AS autoRounds, COALESCE(depends_on, '[]') AS dependsOn, non_owner_author AS nonOwnerAuthor,
   merge_state AS mergeState, merge_reason AS mergeReason, merge_queued_at AS mergeQueuedAt,
   merge_queued_by AS mergeQueuedBy, merged_sha AS mergedSha,
+  harness_reason AS harnessReason, harness_count AS harnessCount,
+  CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
+    THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
@@ -381,18 +393,22 @@ export const setAccount = (id: string, accountId: string) =>
   }).pipe(Effect.orDie);
 
 /**
- * Fails with `RankTaken` when another card of the column holds the rank. C3: a move across the Done
- * boundary (out of Done, or into it) clears the merge-queue state, whatever route moved it, so a
- * card that left Done is out of the queue (an in-flight merge re-checks the column before its
- * move) and one entering Done starts clean (`enqueueMerge` queues it). `merged_sha` stays.
+ * Fails with `RankTaken` when another card of the column holds the rank. C3: a move across the
+ * Merge/Done boundary (out of Merge or Done to a work column, or into them from one) clears the
+ * merge-queue state, whatever route moved it, so a card that left the queue is out of it (an
+ * in-flight merge re-checks the column before its move) and one entering Merge starts clean
+ * (`enqueueMerge` queues it). Merge → Done (the harness, once the merge landed) keeps it, so a Done
+ * card shows "Merged as …". `merged_sha` stays.
  */
 export const move = (id: string, column: BoardColumn, rank: string) =>
   writeRaw(
     (sql, now) => sql`UPDATE cards SET
-        merge_state = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_state END,
-        merge_reason = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_reason END,
-        merge_queued_at = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_at END,
-        merge_queued_by = CASE WHEN (column_id = 'done') <> (${column} = 'done') THEN NULL ELSE merge_queued_by END,
+        merge_state = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_state END,
+        merge_reason = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_reason END,
+        merge_queued_at = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_queued_at END,
+        merge_queued_by = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_queued_by END,
+        harness_reason = CASE WHEN column_id <> ${column} THEN NULL ELSE harness_reason END,
+        harness_count = CASE WHEN column_id <> ${column} THEN 0 ELSE harness_count END,
         column_id = ${column}, rank = ${rank}, updated_at = ${now}
       WHERE id = ${id}`,
   ).pipe(typedUnique);
@@ -401,8 +417,10 @@ export const move = (id: string, column: BoardColumn, rank: string) =>
 export const MERGE_QUEUE_STATES: ReadonlyArray<(typeof MERGE_STATES)[number]> = ["queued", "merging", "waiting"];
 
 /**
- * C3 §1: queues a card in Done for merging (`queued`, now, by whom). A card outside Done, or already
- * in the queue (queued, merging, waiting), is left alone. Returns whether it was queued.
+ * C3 §1: queues a card in Merge for merging (`queued`, now, by whom). A card outside Merge, already
+ * in the queue (queued, merging, waiting), already merged (2026-12-07: on main, never queued again
+ * until it goes back to work, which clears the state), or `cancelled` by the owner (until the owner moves it
+ * again, which clears that), is left alone. Returns whether it was queued.
  */
 export const enqueueMerge = (id: string, by: MergeQueuedBy) =>
   Effect.gen(function* () {
@@ -410,8 +428,8 @@ export const enqueueMerge = (id: string, by: MergeQueuedBy) =>
     const rows = yield* sql.unsafe<{ readonly id: string }>(
       `UPDATE cards SET merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?1, merge_queued_by = ?2,
          updated_at = ?3
-       WHERE id = ?4 AND column_id = 'done'
-         AND (merge_state IS NULL OR merge_state NOT IN (${MERGE_QUEUE_STATES.map((s) => `'${s}'`).join(", ")}))
+       WHERE id = ?4 AND column_id = 'merge' AND (attention IS NULL OR attention <> 'cancelled')
+         AND (merge_state IS NULL OR merge_state NOT IN (${[...MERGE_QUEUE_STATES, "merged"].map((s) => `'${s}'`).join(", ")}))
        RETURNING id`,
       [Date.now(), by, new Date().toISOString(), id],
     );
@@ -429,6 +447,14 @@ export const setMerge = (
   write(
     (sql, now) => sql`UPDATE cards SET merge_state = ${m.state}, merge_reason = ${m.reason},
         merged_sha = COALESCE(${m.mergedSha ?? null}, merged_sha), updated_at = ${now}
+      WHERE id = ${id}`,
+  );
+
+/** 2026-12-07: the card leaves the merge queue's books (nothing to merge): no merge state, no reason. */
+export const clearMerge = (id: string) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET merge_state = NULL, merge_reason = NULL, merge_queued_at = NULL,
+        merge_queued_by = NULL, updated_at = ${now}
       WHERE id = ${id}`,
   );
 
@@ -502,6 +528,53 @@ export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);
 
 /**
+ * Clears the card's harness streak when it is one of `where`'s (its key starts with `<where>: `):
+ * that step just passed, so a later failure there is not "identical in a row".
+ */
+export const clearHarnessAt = (id: string, where: string) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET harness_reason = NULL, harness_count = 0, updated_at = ${now}
+      WHERE id = ${id} AND harness_reason IS NOT NULL AND substr(harness_reason, 1, ${where.length + 2}) = ${`${where}: `}`,
+  );
+
+/**
+ * Sets the card's harness-failure streak (0040); `reason` null with `count` 0 clears it. A move to
+ * another column clears it too (`move`): the card left the step that failed.
+ */
+export const setHarness = (id: string, reason: string | null, count: number) =>
+  write(
+    (sql, now) => sql`UPDATE cards SET harness_reason = ${reason}, harness_count = ${count}, updated_at = ${now} WHERE id = ${id}`,
+  );
+
+const decodeSandboxSkips = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxSkips));
+
+/** The tests the card's last passing merge check skipped in the sandbox (0040); null: none, or unreadable. */
+export const sandboxSkips = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly skips: string | null }>`SELECT sandbox_skips AS skips FROM cards WHERE id = ${id}`;
+    const raw = rows[0]?.skips ?? null;
+    return raw === null ? null : Option.getOrNull(decodeSandboxSkips(raw));
+  }).pipe(Effect.orDie);
+
+/** Stores (or, with null or no skip, clears) the card's sandbox skips. */
+export const setSandboxSkips = (id: string, skips: SandboxSkips | null) =>
+  write((sql, now) => {
+    const json = skips === null || skips.count === 0 ? null : JSON.stringify(skips);
+    return sql`UPDATE cards SET sandbox_skips = ${json}, updated_at = ${now} WHERE id = ${id}`;
+  });
+
+/**
+ * Finds the open card (not in Done) of the project with exactly this title: the one "Harness: …"
+ * card a repeated harness failure opens or updates.
+ */
+export const openByTitle = (projectId: string, title: string) =>
+  byProject(projectId).pipe(
+    Effect.map((rows) => Option.fromNullishOr(rows.find((r) => r.title === title && r.column !== "done"))),
+    Effect.orDie,
+  );
+
+/**
  * Sets the cards this card depends on (`dependsOn`; the caller has checked them with
  * `checkDependsOn` under the project lock). An empty list clears it.
  */
@@ -542,6 +615,14 @@ export const neighbours = (projectId: string, column: BoardColumn) =>
     Effect.map((rows) => rows.map((r) => r.rank)),
     Effect.orDie,
   );
+
+/** "Needs you": the projects that have at least one card (one indexed scan). */
+export const projectIdsWithCards = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ projectId: string }>`SELECT DISTINCT project_id AS projectId FROM cards`;
+    return rows.map((r) => r.projectId);
+  }).pipe(Effect.orDie);
 
 export const countByProject = (projectId: string) =>
   Effect.gen(function* () {

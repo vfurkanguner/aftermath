@@ -34,7 +34,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns,
   wt.branch AS worktreeBranch, wt.card_id AS worktreeCardId, wt.origin AS worktreeOrigin,
   wt.base_dirty AS worktreeBaseDirty,
-  threads.scheduled_task_id AS scheduledTaskId, st.title AS scheduledTaskTitle, threads.unattended AS unattendedFlag`;
+  threads.scheduled_task_id AS scheduledTaskId, st.title AS scheduledTaskTitle, threads.unattended AS unattendedFlag,
+  threads.move_state AS moveState, threads.moved_to AS movedTo`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
  * and the dirty-base flag only, never a path. With the card whose main thread it is
@@ -54,6 +55,7 @@ const {
   origin: _origin,
   scheduledTask: _scheduledTask,
   unattended: _unattended,
+  move: _move,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -85,7 +87,26 @@ const StoredRow = Schema.Struct({
   scheduledTaskTitle: Schema.NullOr(Schema.String),
   /** 0039: 1 while a scheduled chat runs unattended (until the owner writes in it). */
   unattendedFlag: Schema.Int,
+  /** 0048 thread move: `moving|moved|arriving`, NULL for a normal thread; the peer as JSON. */
+  moveState: Schema.NullOr(Schema.String),
+  movedTo: Schema.NullOr(Schema.String),
 });
+
+/** 0048: the stored move state and peer, read leniently (a malformed peer reads as unknown). */
+const moveOf = (state: string | null, peer: string | null): ThreadRow["move"] => {
+  if (state !== "moving" && state !== "moved" && state !== "arriving") return undefined;
+  let parsed: { name: string; hostId: string | null } | null = null;
+  try {
+    const raw: unknown = peer === null ? null : JSON.parse(peer);
+    if (typeof raw === "object" && raw !== null && typeof (raw as { name?: unknown }).name === "string") {
+      const hostId = (raw as { hostId?: unknown }).hostId;
+      parsed = { name: (raw as { name: string }).name, hostId: typeof hostId === "string" ? hostId : null };
+    }
+  } catch {
+    parsed = null;
+  }
+  return { state, peer: parsed };
+};
 
 const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
   const {
@@ -110,9 +131,12 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     scheduledTaskId,
     scheduledTaskTitle,
     unattendedFlag,
+    moveState,
+    movedTo,
     ...fields
   } = stored;
-  const shown: ThreadRow = { ...fields, hidden: hiddenAt !== null };
+  const move = moveOf(moveState, movedTo);
+  const shown: ThreadRow = move === undefined ? { ...fields, hidden: hiddenAt !== null } : { ...fields, hidden: hiddenAt !== null, move };
   const imported: ThreadRow = origin === "terminal" ? { ...shown, origin: "terminal" } : shown;
   const scheduled: ThreadRow =
     scheduledTaskId === null || scheduledTaskTitle === null

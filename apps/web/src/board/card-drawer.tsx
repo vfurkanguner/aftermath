@@ -1,4 +1,5 @@
 import { useAccounts } from "@/data/accounts";
+import { useBoardAutoRounds } from "@/data/board";
 import { useAgents } from "@/data/store";
 import { AgentSection } from "./card-drawer/agent-section";
 import { CardMetaBar, cardMetaOf } from "./card-drawer/card-meta-bar";
@@ -35,6 +36,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const agents = useAgents();
   const accounts = useAccounts();
   const { detail, live, shown, worktree, actions } = d;
+  const maxRounds = useBoardAutoRounds(projectId);
 
   return (
     <div
@@ -106,13 +108,24 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
 
         {detail !== null && detail.review !== null && live !== undefined ? (
           <div className={SLOT}>
-            <CardReview card={live} review={detail.review} projectId={projectId} />
+            <CardReview
+              card={live}
+              review={detail.review}
+              projectId={projectId}
+              rounds={{ used: detail.autoRounds, max: maxRounds }}
+            />
           </div>
         ) : null}
 
         {detail !== null && live !== undefined ? (
           <div className={SLOT}>
-            <CardTests card={live} report={detail.testReport} lastError={detail.lastError} onError={d.setActionError} />
+            <CardTests
+              card={live}
+              report={detail.testReport}
+              sandboxSkips={detail.sandboxSkips ?? null}
+              lastError={detail.lastError}
+              onError={d.setActionError}
+            />
           </div>
         ) : null}
 
@@ -129,6 +142,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         ruleFile={actions.ruleFile}
         canRunTests={actions.canRunTests}
         canStop={actions.canStop}
+        canResumeNow={actions.canResumeNow}
         canRemoveWorktree={actions.canRemoveWorktree}
         retryRemoval={actions.retryRemoval}
         removeNote={d.removeNote}
@@ -137,6 +151,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         onOpenThread={actions.openThread}
         onResume={actions.resume}
         onStop={actions.stop}
+        onResumeNow={actions.resumeNow}
         onRemoveWorktree={actions.askRemoveWorktree}
         onCloseTerminals={actions.closeTerminalsAndRemove}
         onDelete={() => d.setDeleting(true)}

@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { boardSnapshot, card, cardDetail, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, column, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
 import { addProject } from "./helpers/project";
 import { DROP_CLOSE_CODE, installSocketHook } from "./helpers/phase11";
 import { rawRpc } from "./helpers/observe";
@@ -52,9 +52,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** Task 4's own fixtures: `Continue` here moves its own card to Test (e2e), so it lives apart. */
 const TOOLS_FIXTURES_DIR = resolve(here, "fixtures/agent/phase-13-tools");
 const BOARD_SERVER = "aftermath-board";
-const BOARD_TOOLS = ["board_list_cards", "board_create_card", "board_move_card", "board_update_card"];
+/** 2026-12-07 "Needs you": `board_card_status`, read-only, listed right after the listing. */
+const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_create_card", "board_move_card", "board_update_card"];
 /** C1 §7: every card turn's progress note tool, on the same server. */
 const PROGRESS_TOOL_NAME = "board_set_progress";
+/** 2026-12-07: the owner's own chat's tools, listed after the card tools (refused elsewhere). */
+const OWNER_CHAT_TOOLS = ["board_stop_card", "board_resume_card"];
 const toolName = (tool: string) => `mcp__${BOARD_SERVER}__${tool}`;
 /** Spec copy (plan Global Constraints). */
 const COPY_ASK_OWNER = "Ask the owner to continue";
@@ -831,22 +834,22 @@ test("agent-move-to-done", async () => {
     ["in_progress", true, COPY_TEST_STAYS],
   ]);
   expect(runRows(e, t.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:completed"]);
-  // C3 §1: entering Done joins the merge queue. The agent's move and the suite's pass queue as
-  // `pipeline` (the approval is checked at merge time), in the order they entered Done; a card
-  // created straight in Done (no worktree, nothing to merge) is not queued.
+  // 2026-12-07 (Merge column): the queue's worker is off here (the default e2e launch), so Merge
+  // is passed through: the agent's move and the suite's pass land straight in Done, unqueued. With
+  // the queue in use the same routes land in Merge (`landingColumn`, `placeHeadedDone`: unit tests;
+  // phase-13-merge-queue `merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done`).
   const merges = await mergeOf(e.page, e.projectId);
-  expect(merges.get("done-child card")).toMatchObject({ state: "queued", queuedBy: "pipeline", reason: null, mergedSha: null });
-  expect(merges.get("done-test card")).toMatchObject({ state: "queued", queuedBy: "pipeline", reason: null, mergedSha: null });
-  expect(merges.get("done-direct card")).toBeNull();
-  expect(merges.get("done-own card")).toBeNull();
-  expect([merges.get("done-child card")?.position, merges.get("done-test card")?.position]).toEqual([1, 2]);
+  for (const title of ["done-child card", "done-test card", "done-direct card", "done-own card"]) {
+    expect(merges.get(title), title).toBeNull();
+  }
+  await expect(column(e.page, "merge").getByTestId("board-card")).toHaveCount(0);
   await screenshot(e.page, "agent-move-to-done", "done");
   evidence("agent-move-to-done", {
     allowedFromInProgress: ["created card → done", "create in done"],
     refusedWithoutApproval: ["own card → done"],
     refusedInTestTurn: ["own card → done", "own card → in_progress"],
     refusal: COPY_TEST_STAYS,
-    mergeQueue: { "done-child card": "queued:pipeline:1", "done-test card": "queued:pipeline:2", "done-direct card": null },
+    mergeColumn: "passed through (queue off)",
   });
 });
 
@@ -873,7 +876,9 @@ test("agent-tools-off", async () => {
   // Default on: the options the real Claude adapter hands `query()` carry the in-process server.
   const on = await echoOf("echo-options tools on");
   // C1 §7: a card's turn also gets its progress note tool.
-  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, PROGRESS_TOOL_NAME] });
+  // 2026-12-07: the owner-chat tools (`board_stop_card`, `board_resume_card`) are listed too; they
+  // refuse in a card's turn.
+  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME] });
   // A chat turn in the project gets it too.
   const chat = await createThread(e.page, e.projectId, "board chat");
   const listed = await sendRpc(e.page, chat.id, "tools-list please");

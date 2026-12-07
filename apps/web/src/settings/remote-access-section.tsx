@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { call, onConnected } from "@/data/connection";
 import { reopenPairingPrompt } from "./pairing-prompt";
+import { PhonePairingQr } from "./phone-pairing-qr";
 import { ActionButton, Row, Section, Switch } from "./controls";
+import { IphoneNotifications } from "./iphone-notifications";
 import { RemoteAccounts } from "./remote-accounts";
 
 /**
@@ -60,33 +62,43 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
     const timer = setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS);
     return () => clearInterval(timer);
   }, [open]);
+  // iPhone spec §5.1: a window opened by "Pair a phone" shows its QR code below the row.
+  const phoneUrl = host.pairing?.phoneUrl;
   return (
-    <Row label={PAIRING_COPY.pairADevice} hint={PAIRING_COPY.googleSameClient}>
-      {host.pairing === null ? (
-        <ActionButton testId="remote-pair-open" onClick={() => void call((c) => c.OpenPairingWindow({}))}>
-          {PAIRING_COPY.pairADevice}
-        </ActionButton>
-      ) : (
-        <div className="flex items-center gap-2">
-          {host.pairing.connecting ? (
-            <span data-testid="remote-pairing-connecting" className="text-xs text-text">
-              {PAIRING_COPY.connectingDevice}
-            </span>
-          ) : null}
-          {host.pairing.pending !== null ? (
-            <ActionButton testId="remote-pairing-review" onClick={reopenPairingPrompt}>
-              {PAIRING_COPY.review}
+    <>
+      <Row label={PAIRING_COPY.pairADevice} hint={PAIRING_COPY.googleSameClient}>
+        {host.pairing === null ? (
+          <div className="flex items-center gap-2">
+            <ActionButton testId="remote-pair-phone" onClick={() => void call((c) => c.OpenPairingWindow({ phone: true }))}>
+              {PAIRING_COPY.pairAPhone}
             </ActionButton>
-          ) : null}
-          <span data-testid="remote-pairing-window" className="text-xs text-text-muted tabular-nums">
-            {pairingCopy(PAIRING_COPY.windowOpen, { time: timeLeft(host.pairing.closesAt, now) })}
-          </span>
-          <ActionButton testId="remote-pair-close" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
-            {PAIRING_COPY.stopPairing}
-          </ActionButton>
-        </div>
-      )}
-    </Row>
+            <ActionButton testId="remote-pair-open" onClick={() => void call((c) => c.OpenPairingWindow({}))}>
+              {PAIRING_COPY.pairADevice}
+            </ActionButton>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            {host.pairing.connecting ? (
+              <span data-testid="remote-pairing-connecting" className="text-xs text-text">
+                {PAIRING_COPY.connectingDevice}
+              </span>
+            ) : null}
+            {host.pairing.pending !== null ? (
+              <ActionButton testId="remote-pairing-review" onClick={reopenPairingPrompt}>
+                {PAIRING_COPY.review}
+              </ActionButton>
+            ) : null}
+            <span data-testid="remote-pairing-window" className="text-xs text-text-muted tabular-nums">
+              {pairingCopy(phoneUrl === undefined ? PAIRING_COPY.windowOpen : PAIRING_COPY.phoneWaiting, { time: timeLeft(host.pairing.closesAt, now) })}
+            </span>
+            <ActionButton testId="remote-pair-close" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
+              {PAIRING_COPY.stopPairing}
+            </ActionButton>
+          </div>
+        )}
+      </Row>
+      {phoneUrl === undefined ? null : <PhonePairingQr url={phoneUrl} />}
+    </>
   );
 }
 
@@ -315,6 +327,7 @@ export function RemoteAccessSection() {
       {host !== null ? <ReachableOnRow host={host} /> : null}
       {host?.hostId != null ? <ResetIdentityRow /> : null}
       {host !== null ? <AdvancedRows host={host} /> : null}
+      <IphoneNotifications />
       <RemoteAccounts />
     </Section>
   );

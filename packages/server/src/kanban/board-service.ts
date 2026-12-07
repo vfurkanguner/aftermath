@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   AccountInvalid,
+  ATTENTION_NOTE_MAX,
+  harnessCardTitleOf,
   type AccountNotFound,
   type Actor,
   actorActivityLine,
@@ -397,6 +399,12 @@ export const boardServiceLayer = (
       return { badge, queuePosition: badge === "queued" ? queuePosition : null, liveKind: live?.kind ?? null };
     };
 
+    /** "Needs you": a stored attention's message, one line, cut to `ATTENTION_NOTE_MAX`. */
+    const attentionNote = (text: string): string => {
+      const line = text.replace(/\s+/g, " ").trim();
+      return line.length <= ATTENTION_NOTE_MAX ? line : `${line.slice(0, ATTENTION_NOTE_MAX - 1).trimEnd()}…`;
+    };
+
     const toBoardCard = (
       card: CardRow,
       worktree: WorktreeRow | undefined,
@@ -439,7 +447,10 @@ export const boardServiceLayer = (
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
-        testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
+        testsPassed: card.column === "done" || card.column === "merge" ? (testsPassed.get(card.id) ?? null) : null,
+        ...((card.column === "done" || card.column === "merge") && card.sandboxSkipCount > 0
+          ? { sandboxSkipped: card.sandboxSkipCount }
+          : {}),
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
         dependsOn: card.dependsOn,
@@ -455,7 +466,14 @@ export const boardServiceLayer = (
                 mergedSha: card.mergedSha,
                 position: mergePositions.get(card.id) ?? null,
               },
-        baseBehind: card.column === "done" ? null : (baseBehind?.get(card.id) ?? null),
+        baseBehind: card.column === "done" || card.column === "merge" ? null : (baseBehind?.get(card.id) ?? null),
+        ...(card.autoRounds > 0 ? { rounds: card.autoRounds } : {}),
+        ...(card.attention !== null && card.lastError !== null && card.lastError.trim() !== ""
+          ? { attentionNote: attentionNote(card.lastError) }
+          : {}),
+        ...(card.attention === "harness-error" && harnessCardTitleOf(card.lastError ?? undefined) !== null
+          ? { harnessCard: harnessCardTitleOf(card.lastError ?? undefined) as string }
+          : {}),
         updatedAt: card.updatedAt,
       };
     };
@@ -519,7 +537,8 @@ export const boardServiceLayer = (
             Effect.orElseSucceed(() => Option.none<string>()),
           );
         const mergePaused = parseMergePaused(yield* readSetting(MERGE_PAUSED_KEY_PREFIX));
-        const mergeAuto = parseMergeAuto(yield* readSetting(MERGE_AUTO_KEY_PREFIX));
+        // 2026-12-07: the effective value (the worker running too): whether Done goes through Merge.
+        const mergeAuto = parseMergeAuto(yield* readSetting(MERGE_AUTO_KEY_PREFIX)) && engine.mergeHooks() !== null;
         // C2 §5: the git line is read in the background (never git on this path); the first
         // build of a project asks for it, and its arrival signals the boards again.
         const git = engine.gitOf(projectId);
@@ -532,6 +551,7 @@ export const boardServiceLayer = (
           git: git?.git ?? null,
           mergePaused,
           mergeAuto,
+          autoRounds: engine.agentSettings().autoRounds,
           cards: cards.map((c) =>
             toBoardCard(
               c,
@@ -655,7 +675,7 @@ export const boardServiceLayer = (
         const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
         const position = queuePositions(cards).get(cardId) ?? null;
         const reasons = yield* failureReasonsOf([card]);
-        const passed = card.column === "done" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
+        const passed = card.column === "done" || card.column === "merge" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
         const autoPull = yield* engine.autoPullOf(card.projectId);
         const baseBehind = engine.gitOf(card.projectId)?.baseBehind;
         return toBoardCard(
@@ -712,6 +732,7 @@ export const boardServiceLayer = (
         const worktree = Option.getOrUndefined(yield* Worktrees.byCard(cardId).pipe(withDb));
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
+        const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
         const result: CardDetail = {
           card: view,
           description: card.description,
@@ -755,6 +776,7 @@ export const boardServiceLayer = (
             }),
           }),
           autoRounds: card.autoRounds,
+          ...(sandboxSkips === null ? {} : { sandboxSkips }),
         };
         return result;
       });

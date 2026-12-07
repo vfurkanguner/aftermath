@@ -7,16 +7,19 @@ import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
 import { FrameRpcs } from "./browser.js";
+import { McpAppRpcs } from "./mcp-apps.js";
 import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
+import { PushRpcs } from "./push.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { OutsideSessionRpcs } from "./outside-sessions.js";
+import { ThreadMoveRpcs } from "./thread-move.js";
 import { ReviewRpcs } from "./review.js";
 import { ScheduledRpcs } from "./scheduled.js";
 import { ScmRpcs } from "./scm.js";
@@ -248,6 +251,7 @@ export const AftermathRpcs = AppRpcs.merge(
   ChatRpcs,
   MediaRpcs,
   FrameRpcs,
+  McpAppRpcs,
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,
@@ -266,4 +270,6 @@ export const AftermathRpcs = AppRpcs.merge(
   OutsideSessionRpcs,
   ScmRpcs,
   ScheduledRpcs,
+  ThreadMoveRpcs,
+  PushRpcs,
 ).middleware(AccessGuard);

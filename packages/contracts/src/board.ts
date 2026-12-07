@@ -19,10 +19,35 @@ import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "
  * a prompt, a path or git output.
  */
 
-/** The columns, in board order. */
-export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "done"] as const;
+/**
+ * The columns, in board order. 2026-12-07: Merge (the C3 merge queue) sits between Test and Done,
+ * and Done means "on main": only the harness moves a card into Done, once its merge landed. A
+ * project whose merge queue is off (`merge.auto` off, or its worker not running) passes Merge
+ * through. A card with nothing to merge (no worktree, no commits, a project that is not a git
+ * checkout) still enters Merge and goes on to Done when the queue reaches it (not while paused).
+ */
+export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"] as const;
 export const BoardColumn = Schema.Literals(BOARD_COLUMNS);
 export type BoardColumn = typeof BoardColumn.Type;
+/**
+ * 2026-12-07: where a move asked for `asked` lands, for a card now in `from`. With the merge queue
+ * in use (`Board.mergeAuto`), Done is reached only through Merge (`done` → `merge`): only the harness
+ * moves a card into Done, once its merge landed. Without it, Merge is passed through (`merge` →
+ * `done`). A move within the card's own column (a reorder in Done or Merge) stays there: a card
+ * already on main is never pulled back into the queue by a reorder. A `merged` card (on main) moved
+ * to Merge or Done lands in Done: it can never wait in Merge, where the queue would not take it.
+ */
+export const landingColumn = (asked: BoardColumn, inUse: boolean, from: BoardColumn, merged = false): BoardColumn =>
+  merged && (asked === "merge" || asked === "done")
+    ? "done"
+    : asked === from
+      ? asked
+      : asked === "done" && inUse
+        ? "merge"
+        : asked === "merge" && !inUse
+          ? "done"
+          : asked;
+
 /** The UI label of each column, in sentence case. */
 export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   backlog: "Backlog",
@@ -30,6 +55,7 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   in_progress: "In progress",
   review: "Code Review",
   test: "Test (e2e)",
+  merge: "Merge",
   done: "Done",
 };
 
@@ -42,6 +68,11 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * are used up, so the card waits for the owner where it is. C0 §3 (0028): `rule-file`: the card
  * changed a rule file (`CLAUDE.md`, `.claude/**`, …), so it stops in Review for the owner;
  * `secret-found`: its change adds a secret, so it is back in In progress to remove it.
+ * `harness-error` (0040): a check failed because of the harness, not the card's code (a check
+ * that could not run, a sandbox denial, a missing tool, a check's own timeout): no automatic round
+ * is spent, and the message carries the raw reason. `cancelled` (0045): the owner had the card
+ * cancelled from their own chat (`board_stop_card` with `cancel`): it waits in Backlog, never
+ * pulled or merged, until the owner moves it again.
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -52,6 +83,8 @@ export const CARD_ATTENTIONS = [
   "rounds-exhausted",
   "rule-file",
   "secret-found",
+  "harness-error",
+  "cancelled",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -103,10 +136,13 @@ export const AGENT_RUN_DEPTH_MAX = 10;
 export const AGENT_BOARD_SERVER_NAME = "aftermath-board";
 export const BOARD_TOOL_NAMES = [
   "board_list_cards",
+  "board_card_status",
   "board_create_card",
   "board_move_card",
   "board_update_card",
   "board_set_progress",
+  "board_stop_card",
+  "board_resume_card",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -281,6 +317,28 @@ export type TestFailure = typeof TestFailure.Type;
 export const TEST_FAILURES_KEPT_MAX = 50;
 
 /**
+ * One test a run skipped, and why (as the test or the runner said it). A skip is never a pass: a
+ * report lists every skip it knows the name of, and counts the rest. Render as text only.
+ */
+export const TestSkip = Schema.Struct({ name: Schema.String, reason: Schema.String });
+export type TestSkip = typeof TestSkip.Type;
+/** Skipped tests a report or a card lists (the rest are only counted). */
+export const TEST_SKIPS_KEPT_MAX = 50;
+
+/**
+ * The tests a merge check skipped because of the sandbox it runs in (`AFTERMATH_SANDBOXED_CHECK`),
+ * from its last passing run: `count` (every skip the runner counted, named or not) and the named
+ * ones with their reason (a test prints `SANDBOX_SKIP_MARKER <name> — <reason>`).
+ */
+export const SandboxSkips = Schema.Struct({ count: NonNegativeInt, tests: Schema.Array(TestSkip) });
+export type SandboxSkips = typeof SandboxSkips.Type;
+/** The line prefix a test prints when it skips itself in the merge check's sandbox. */
+export const SANDBOX_SKIP_MARKER = "AFTERMATH_SKIPPED:";
+/** The card's line for its sandbox skips (exact copy). */
+export const sandboxSkipsCopy = (count: number): string =>
+  `${count} ${count === 1 ? "test" : "tests"} skipped in the sandbox`;
+
+/**
  * What Aftermath read from the suite's machine-readable report (`<output>/report.json`, e2e's
  * `report-1` schema), kept in `<dataDir>/test-reports/<runId>/`: `reportPath` (the HTML report when
  * the project writes one, else `report.json`) and every `screenshot` point there. Names and
@@ -293,6 +351,9 @@ export const TestReport = Schema.Struct({
   /** At most `TEST_FAILURES_KEPT_MAX`; the rest are only counted here. */
   failures: Schema.Array(TestFailure),
   failuresOmitted: Schema.optionalKey(NonNegativeInt),
+  /** The tests the run skipped (at most `TEST_SKIPS_KEPT_MAX`; never counted in `passed`). */
+  skipped: Schema.optionalKey(Schema.Array(TestSkip)),
+  skippedOmitted: Schema.optionalKey(NonNegativeInt),
   reportPath: Schema.optionalKey(Schema.String),
 });
 export type TestReport = typeof TestReport.Type;
@@ -374,11 +435,31 @@ export const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
 /** Spec decision 2: a review that changed the worktree (its `HEAD` or `git status`) is discarded. */
 export const REVIEW_CHANGED_WORKTREE_COPY = "The reviewer changed the worktree.";
 
-/** A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`). */
+/**
+ * Review convergence: what an anchored re-review says about one finding of the card's last
+ * `changes` verdict. `not-fixed` keeps the finding open with its stored severity (the harness's,
+ * never the reviewer's); `fixed` and `no-longer-applies` close it.
+ */
+export const PREVIOUS_FINDING_STATUSES = ["fixed", "not-fixed", "no-longer-applies"] as const;
+export type PreviousFindingStatus = (typeof PREVIOUS_FINDING_STATUSES)[number];
+export const PreviousFindingCheck = Schema.Struct({
+  /** The finding's number (1-based) in the last `changes` verdict's findings. */
+  finding: PositiveInt,
+  status: Schema.Literals(PREVIOUS_FINDING_STATUSES),
+  note: Schema.optionalKey(Schema.String),
+});
+export type PreviousFindingCheck = typeof PreviousFindingCheck.Type;
+
+/**
+ * A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`).
+ * After an anchored re-review, `findings` holds its new findings followed by every previous finding
+ * it checked `not-fixed` (as stored), and `previous` the check of each previous finding.
+ */
 export const ReviewReport = Schema.Struct({
   verdict: Schema.Literals(["approve", "changes"]),
   summary: Schema.String,
   findings: Schema.Array(ReviewFinding),
+  previous: Schema.optionalKey(Schema.Array(PreviousFindingCheck)),
 });
 export type ReviewReport = typeof ReviewReport.Type;
 
@@ -482,6 +563,8 @@ export const CardBadge = Schema.Literals([
   "rounds-exhausted",
   "rule-file",
   "secret-found",
+  "harness-error",
+  "cancelled",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -627,6 +710,11 @@ export const BoardCard = Schema.Struct({
    */
   testsPassed: Schema.NullOr(Schema.Struct({ passed: NonNegativeInt, durationMs: NonNegativeInt })),
   /**
+   * In Done only: how many tests the card's last passing merge check skipped in the sandbox
+   * (`SandboxSkips.count`), so a skip never reads as a silent pass on the board. Absent: none.
+   */
+  sandboxSkipped: Schema.optionalKey(NonNegativeInt),
+  /**
    * The kind of the card's live run (window, queued, starting or running), else null: a starting
    * `setup` run reads "Setting up e2e…", a test request "Testing…".
    */
@@ -650,9 +738,27 @@ export const BoardCard = Schema.Struct({
    * since the card's `baseSha` ("Base is 12 commits behind main"); null when none (or unknown).
    */
   baseBehind: Schema.NullOr(PositiveInt),
+  /**
+   * "Needs you" (2026-12-07): the automatic rounds the card has used since the owner last acted on
+   * it (`CardDetail.autoRounds`), shown against `Board.autoRounds` (`2/3`). Absent: none used.
+   */
+  rounds: Schema.optionalKey(PositiveInt),
+  /**
+   * "Needs you": with a stored attention only, its message (`last_error`: the raw reason of a
+   * harness error, the review's error, …) cut to `ATTENTION_NOTE_MAX`. Agent or tool output:
+   * render as text only. Absent: no attention, or no message.
+   */
+  attentionNote: Schema.optionalKey(Schema.String),
+  /**
+   * "Needs you": a harness error that stopped the card names the "Harness: …" Todo card at the end
+   * of its message, which `attentionNote` may cut off: its title, read from the whole message.
+   */
+  harnessCard: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
+/** `BoardCard.attentionNote`'s longest length, in characters. */
+export const ATTENTION_NOTE_MAX = 300;
 
 /**
  * C2 §5: the project checkout's git line on the board header. `note` is why the checkout was not
@@ -680,8 +786,14 @@ export const Board = Schema.Struct({
   git: Schema.NullOr(BoardGit),
   /** C3: "Pause merge queue" is on for the project (`merge.paused.<projectId>`). */
   mergePaused: Schema.Boolean,
-  /** C3: cards entering Done join the merge queue (`merge.auto.<projectId>`); off, Done cards offer Merge. */
+  /**
+   * C3: cards entering Done join the merge queue (`merge.auto.<projectId>`); off, Done cards offer
+   * Merge. 2026-12-07: the effective value: false too while the queue's worker does not run, so it
+   * says whether a move to Done lands in Merge (`landingColumn`).
+   */
   mergeAuto: Schema.Boolean,
+  /** "Automatic rounds per card" (`board.autoRounds`): the `3` of a card's `2/3`. Absent: the default. */
+  autoRounds: Schema.optionalKey(PositiveInt),
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),
 });
@@ -766,6 +878,8 @@ export const CardDetail = Schema.Struct({
   review: Schema.NullOr(CardReview),
   /** Automatic returns to In progress since the owner last acted on the card (pipeline). */
   autoRounds: NonNegativeInt,
+  /** The tests the card's last passing merge check skipped in the sandbox; absent: none. */
+  sandboxSkips: Schema.optionalKey(SandboxSkips),
 });
 export type CardDetail = typeof CardDetail.Type;
 
@@ -1094,6 +1208,21 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String },
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * "Resume now": the card's queued run that waits on its `not_before` (a retry's backoff, a rate
+   * limit's reset) starts as soon as a slot is free. An account still limited pauses it again.
+   */
+  Rpc.make("ResumeCardNow", {
+    payload: { cardId: Schema.String },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /** "Resume all paused": every paused run of the project on `accountId`, as `ResumeCardNow`. */
+  Rpc.make("ResumeAllPaused", {
+    payload: { projectId: Schema.String, accountId: Schema.String },
+    success: Schema.Struct({ resumed: NonNegativeInt }),
+    error: Schema.Union([DbError]),
   }),
   Rpc.make("AddCardImage", {
     payload: { cardId: Schema.String, attachmentId: Schema.String },

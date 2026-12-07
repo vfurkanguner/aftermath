@@ -21,6 +21,8 @@ describe("badge-view: one mapping for the board card and the sidebar row", () =>
     ["rounds-exhausted", "needs-you", "Rounds used up"],
     ["rule-file", "needs-you", "Rule files changed"],
     ["secret-found", "failed", "Secret found"],
+    ["harness-error", "needs-you", "Harness error"],
+    ["cancelled", "idle", "Cancelled"],
   ];
   test("every badge has a row", () => {
     expect(rows.map((r) => r[0]).sort()).toEqual([...CardBadge.literals].sort());

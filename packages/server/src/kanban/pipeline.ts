@@ -5,6 +5,7 @@ import {
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
   type BoardColumn,
+  type CardRunKind,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   MAX_TEST_RUNS_MAX,
@@ -13,11 +14,14 @@ import {
   REVIEW_FINDINGS_MAX,
   REVIEW_NO_VERDICT_COPY,
   ROUNDS_EXHAUSTED_COPY,
+  type ReviewFinding,
   type ReviewReport,
   TESTS_FAILED_COPY,
+  TITLE_MAX,
 } from "@aftermath/contracts";
 import { Option } from "effect";
-import type { SavedApproval } from "../db/card-runs.js";
+import type { LastVerdict, SavedApproval } from "../db/card-runs.js";
+import type { ReviewAnchor } from "./prompt.js";
 import { isGeneratedPath } from "../git/generated-paths.js";
 import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
 import {
@@ -27,6 +31,8 @@ import {
   type RuleFileState,
   type SecretHit,
 } from "./diff-gates.js";
+import { classifySecretHits } from "./harness-failures.js";
+import type { HarnessFailure } from "./harness-write.js";
 import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 import { productChangesSince } from "./test-paths.js";
 
@@ -150,6 +156,71 @@ export type NextRound = { readonly kind: "fix"; readonly round: number } | { rea
 export const nextRound = (used: number, limit: number): NextRound =>
   used + 1 <= limit ? { kind: "fix", round: used + 1 } : { kind: "exhausted" };
 
+/*
+ * Review convergence (2026-12-06, "Agent import"): a fix run gets the last review's findings, the
+ * next review checks them first, minor and nit findings never send a card back (they go to one
+ * follow-up card), and unchanged content is never reviewed twice.
+ */
+
+/** The title of a card's follow-up card (one per card while it is open). */
+export const FOLLOW_UPS_PREFIX = "Follow-ups: ";
+export const followUpsTitle = (title: string): string =>
+  `${FOLLOW_UPS_PREFIX}${title.replace(/\s+/g, " ").trim()}`.slice(0, TITLE_MAX);
+/** Card activity when an approve opens (or adds to) the follow-up card (exact copy). */
+export const followUpsLine = (count: number): string =>
+  `Review approved with ${count} minor/nit finding${count === 1 ? "" : "s"} → follow-up card`;
+/** The follow-up card's own first activity line. */
+export const FOLLOW_UPS_OPENED_LINE = "Opened by the harness: minor and nit findings of an approved review";
+
+/**
+ * The findings an approve leaves for a follow-up card: all of them (the review tool lets an
+ * approve carry only minor and nit ones; anything heavier is never passed on as a follow-up).
+ */
+export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
+  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor" || f.severity === "nit");
+
+/**
+ * Whether a run of `kind` gets the card's last `changes` verdict after its own prompt
+ * (`withCarriedFindings`): every implement-thread run that is not the automatic fix (which is
+ * prompted with that verdict already): the first run, the owner's move or restart (`continue`, a
+ * move from the owner's chat too), a Resume. Never a review, a test or e2e set-up, or a reply.
+ */
+export const carriesLastVerdict = (kind: CardRunKind): boolean => kind === "first" || kind === "continue" || kind === "resume";
+
+/** The last verdict as a re-review's anchor: only a `changes` one with findings. */
+export const reviewAnchorOf = (last: LastVerdict | null): ReviewAnchor | null =>
+  last === null || last.report.verdict !== "changes" || last.report.findings.length === 0
+    ? null
+    : { report: last.report, sinceHead: last.fingerprint?.head ?? null };
+
+/** The findings a re-review must check (`board_submit_review`'s `previous`): the anchor's. */
+export const priorFindingsOf = (anchor: ReviewAnchor | null): ReadonlyArray<ReviewFinding> => anchor?.report.findings ?? [];
+
+/**
+ * Same content, same review: the `changes` verdict a review that is about to start reuses instead
+ * of running, or null to run it. Only a pipeline review (`eligible`: never the owner's Retry
+ * review, which asks for a fresh look), only when the card's last verdict asked for changes and
+ * was given on exactly this worktree (`head` and tree hash). A worktree that could not be read
+ * never matches: the review runs.
+ */
+export const reusedVerdict = (p: {
+  readonly eligible: boolean;
+  readonly last: LastVerdict | null;
+  readonly fingerprint: Pick<WorktreeFingerprint, "head" | "treeSha256"> | null;
+}): ReviewReport | null => {
+  const { last, fingerprint } = p;
+  if (!p.eligible || last === null || last.report.verdict !== "changes") return null;
+  if (last.fingerprint === null || fingerprint === null) return null;
+  return last.fingerprint.head === fingerprint.head && last.fingerprint.treeSha256 === fingerprint.treeSha256
+    ? last.report
+    : null;
+};
+
+/** Card activity of a review skipped on unchanged content (exact copy). */
+export const UNCHANGED_SINCE_REVIEW_LINE = "Unchanged since the last review → its findings again";
+/** The skipped review's run, recorded with the reused verdict (its `error` column, for the log). */
+export const UNCHANGED_SINCE_REVIEW_COPY = "Not reviewed again: the content is unchanged since the last review asked for changes.";
+
 /** Card activity of the automatic moves (exact copy). */
 export const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";
 export const fixRunLine = (cause: "review" | "test", round: number, limit: number): string =>
@@ -199,7 +270,14 @@ export const retryReviewAllowed = (p: {
   readonly hasThread: boolean;
   readonly newest: { readonly kind: string; readonly state: string } | null;
 }): boolean => {
-  if (p.attention === "review-error" || p.attention === "interrupted" || p.attention === "rounds-exhausted") return true;
+  if (
+    p.attention === "review-error" ||
+    p.attention === "interrupted" ||
+    p.attention === "rounds-exhausted" ||
+    p.attention === "harness-error"
+  ) {
+    return true;
+  }
   // C0 §3: "Let rule files through & review": the owner's explicit go-ahead, then the review.
   if (p.attention === "rule-file") return p.hasThread;
   if (p.attention !== null || !p.hasThread || p.newest === null) return false;
@@ -300,6 +378,30 @@ export const ruleFileCopy = (paths: ReadonlyArray<string>): string =>
 export const secretFoundCopy = (hits: ReadonlyArray<SecretHit>): string =>
   `The card's changes add a secret: ${named(hits.map((h) => `${h.file}:${h.line} (${h.kind}, ${h.masked})`))}.`;
 
+/**
+ * The card's `secret-found` message when every hit is a test fixture (`secret-in-test`): where,
+ * which kind, masked, and that it is a fixture. It still blocks the card.
+ */
+export const secretInTestCopy = (hits: ReadonlyArray<SecretHit>): string =>
+  `secret-in-test: the card's tests add values shaped like real secrets: ${named(hits.map((h) => `${h.file}:${h.line} (${h.kind}, ${h.masked})`))}.`;
+
+/** The harness's gate message: a secret pattern in generated output only (still blocking). */
+export const secretInGeneratedCopy = (hits: ReadonlyArray<SecretHit>): string =>
+  `The secret gate found a secret pattern only in generated output (${named(hits.map((h) => `${h.file}:${h.line} (${h.kind}, ${h.masked})`))}); the card stays out of Test (e2e) and Done until the owner looks.`;
+
+/** The fix step's prompt source for test fixtures: replace each with a value no scanner reads as a key. */
+export const secretInTestReport = (hits: ReadonlyArray<SecretHit>): ReviewReport => ({
+  verdict: "changes",
+  summary:
+    "secret-in-test: the harness's secret gate found values shaped like real keys in the card's test files. They look like fixtures, but the gate blocks every value with a real key's shape. Replace each with a value that does not have that provider's key format (for example `test-api-key`, or a short obviously fake string), so the test still runs, and commit. Do not move real secrets into tests.",
+  findings: hits.slice(0, REVIEW_FINDINGS_MAX).map((h) => ({
+    file: h.file,
+    line: h.line,
+    severity: "blocker" as const,
+    text: `A test fixture shaped like a ${h.kind} (${h.masked}) is added here: use a value without that key format.`,
+  })),
+});
+
 /** The fix step's prompt source for secrets: a `changes` report with one blocker per hit. */
 export const secretReport = (hits: ReadonlyArray<SecretHit>): ReviewReport => ({
   verdict: "changes",
@@ -332,17 +434,41 @@ export const mergeReport = (kind: "conflict" | "check-failed", note: string): Re
 
 export type GateOutcome =
   | { readonly kind: "clean" }
-  | { readonly kind: "secret"; readonly report: ReviewReport; readonly message: string }
+  | {
+      readonly kind: "secret";
+      /** `secret-in-test`: every hit is a test fixture (`classifySecretHits`); it still blocks. */
+      readonly reason: "secret" | "secret-in-test";
+      readonly report: ReviewReport;
+      readonly message: string;
+    }
+  /** The gate tripped on generated output only: the harness's, no round spent; still blocking. */
+  | { readonly kind: "harness"; readonly failure: HarnessFailure; readonly message: string }
   | { readonly kind: "rule-file"; readonly message: string };
+
+/** The secret gate's name in harness failures (the "Harness: …" card's title). */
+export const SECRET_GATE_LABEL = "secret gate";
 
 /**
  * What the gates' result does to a card entering Review, or leaving the suite for Done. A secret
  * wins (the agent can remove it; a rule file is caught again on the way back): the card goes to
- * In progress with a fix. A rule file alone stops the card in Review for the owner.
+ * In progress with a fix (test fixtures get their own instruction, `secret-in-test`). A secret
+ * pattern in generated output only is the harness's: the card stops in Review with
+ * `harness-error`, no round spent. A rule file alone stops the card in Review for the owner.
  */
 export const gateOutcome = (gates: DiffGates): GateOutcome => {
   if (gates.secrets.length > 0) {
-    return { kind: "secret", report: secretReport(gates.secrets), message: secretFoundCopy(gates.secrets) };
+    const cls = classifySecretHits(gates.secrets);
+    if (cls.origin === "harness") {
+      const message = secretInGeneratedCopy(gates.secrets);
+      return {
+        kind: "harness",
+        message,
+        failure: { origin: "harness", where: SECRET_GATE_LABEL, reason: cls.reason, detail: message, retried: false },
+      };
+    }
+    return cls.reason === "secret-in-test"
+      ? { kind: "secret", reason: cls.reason, report: secretInTestReport(gates.secrets), message: secretInTestCopy(gates.secrets) }
+      : { kind: "secret", reason: cls.reason, report: secretReport(gates.secrets), message: secretFoundCopy(gates.secrets) };
   }
   if (gates.ruleFiles.length > 0) return { kind: "rule-file", message: ruleFileCopy(gates.ruleFiles) };
   return { kind: "clean" };
@@ -362,7 +488,7 @@ export const agentMoveGateRefusal = (p: {
   readonly gates: GatesRead | null;
   readonly approval: SavedApproval | null;
 }): string | null => {
-  if (p.toColumn !== "test" && p.toColumn !== "done") return null;
+  if (p.toColumn !== "test" && p.toColumn !== "merge" && p.toColumn !== "done") return null;
   if (!p.hasWorktree) return null;
   if (p.gates !== null && "unread" in p.gates) return p.gates.unread;
   if (p.fingerprint === null || p.gates === null) return DIFF_GATES_UNREAD_COPY;
@@ -383,7 +509,8 @@ export const moveChecks = (p: {
   readonly toColumn: BoardColumn;
   readonly byAgent: boolean;
 }): { readonly gates: boolean; readonly approval: boolean } => {
-  const into = p.toColumn === "test" || p.toColumn === "done";
+  // Merge (2026-12-07) is where Done's checks moved: a move into either passes them.
+  const into = p.toColumn === "test" || p.toColumn === "merge" || p.toColumn === "done";
   return { gates: into, approval: into && p.byAgent };
 };
 
@@ -427,10 +554,12 @@ export type GateStopOutcome = Exclude<GateOutcome, { readonly kind: "clean" }>;
  */
 export interface GateStop {
   readonly column: "review" | "in_progress";
-  readonly attention: "rule-file" | "secret-found";
+  readonly attention: "rule-file" | "secret-found" | "harness-error";
   readonly message: string;
   readonly activity: ReadonlyArray<string>;
   readonly fixRound: number | null;
+  /** A harness gate stop: the failure `harnessFailureWrite` records (its attention, its streak). */
+  readonly harness?: HarnessFailure;
 }
 
 /**
@@ -449,6 +578,10 @@ export const gateStop = (p: {
   const { outcome } = p;
   if (outcome.kind === "rule-file") {
     return { column: "review", attention: "rule-file", message: outcome.message, activity: [RULE_FILE_LINE], fixRound: null };
+  }
+  if (outcome.kind === "harness") {
+    // Never a round, never a fix: the harness write adds its own line.
+    return { column: "review", attention: "harness-error", message: outcome.message, activity: [], fixRound: null, harness: outcome.failure };
   }
   const next = p.autoPipeline && p.mayStart ? nextRound(p.usedRounds, p.limit) : null;
   if (next !== null && next.kind === "fix") {

@@ -4,6 +4,7 @@ import { basename, join, sep } from "node:path";
 import {
   type Actor,
   actorActivityLine,
+  landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
@@ -113,7 +114,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { parseMergeAuto, queuedByOnEnterDone, type RevertResult, type SendBack } from "./merge-queue.js";
+import { mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -184,6 +185,8 @@ import {
   doneCommitDecision,
   DIFF_GATES_UNREAD_COPY,
   fixRunLine,
+  carriesLastVerdict,
+  followUpFindings,
   type GateOutcome,
   gateOutcome,
   mergeReport,
@@ -195,6 +198,10 @@ import {
   PRODUCT_CHANGES_UNREAD_COPY,
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
+  reusedVerdict,
+  reviewAnchorOf,
+  priorFindingsOf,
+  UNCHANGED_SINCE_REVIEW_LINE,
   reviewDecision,
   reviewWouldStart,
   roundsExhaustedLine,
@@ -204,6 +211,7 @@ import {
   RULE_FILES_ACCEPTED_LINE,
   type GateStop,
   type GateStopOutcome,
+  SECRET_GATE_LABEL,
   gateStop,
   resumeReadsRuleFiles,
   reviewMoveGateStop,
@@ -225,7 +233,9 @@ import {
   firstPrompt,
   reviewFixPrompt,
   reviewPrompt,
+  type ReviewAnchor,
   setupPrompt,
+  withCarriedFindings,
   testFailurePrompt,
   testPrompt,
   runPromptText,
@@ -243,6 +253,8 @@ import {
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
+import { harnessFailureWrite } from "./harness-write.js";
+import { followUpsWrite } from "./follow-ups.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -431,6 +443,13 @@ export interface LiveReview {
    * saved on the run with its end. Null until then, or when it could not be taken.
    */
   approval: CardRuns.SavedApproval | null;
+  /**
+   * Review convergence: the card's last `changes` verdict this re-review checks first (its prompt
+   * lists the findings, `board_submit_review` requires `previous` for them); null: a first review.
+   */
+  readonly anchor: ReviewAnchor | null;
+  /** The worktree its verdict was given on (the guard read at the turn's end, unchanged); saved with the run's end. */
+  reviewed: WorktreeFingerprint | null;
 }
 
 /** What a pipeline `fix` run is prompted with: the review's findings, or the failed suite's report. */
@@ -515,6 +534,12 @@ export interface LiveRun {
   review: LiveReview | null;
   /** A pipeline `fix` run's prompt source; null for every other kind. */
   fix: FixSource | null;
+  /**
+   * Review convergence: a pipeline review (requested with its undo window: a completed run's, a
+   * move's) that reuses the last `changes` verdict when the content is unchanged since it
+   * (`reusedVerdict`). Unset: the owner's Retry review, a retry, a restored run: it always runs.
+   */
+  reuseVerdict?: boolean;
   reserved: boolean;
   readonly startsAtMs: number | null;
   readonly requestedAt: string;
@@ -563,6 +588,12 @@ export interface LiveRun {
   /** C1 §5: a retry's failed run: its class and when it failed (`onPower` reads them); null otherwise. */
   readonly retryClass: FailureClass | null;
   readonly retryFailedAtMs: number | null;
+  /**
+   * 2026-12-07 "Resume now": the owner let this paused run go before its account's rate-limit
+   * reset. It no longer waits on that reset (a login block still holds); a new rate-limit failure
+   * pauses its retry again with a fresh reset. In memory only.
+   */
+  limitBypass?: boolean;
 }
 
 /**
@@ -594,6 +625,19 @@ export interface AgentMove {
   readonly forOwner?: boolean | undefined;
   /** Called (under the project lock) when this move reset the card's automatic rounds. */
   readonly onRoundsReset?: (() => void) | undefined;
+  /**
+   * 2026-12-07: a move made for the owner (`forOwner` only) that may end the card's live run, as
+   * the owner's confirmed drag does (a running turn stopped as `stopped`, never resumed after a
+   * restart; a waiting run cancelled), where an agent's move is otherwise refused.
+   */
+  readonly stopsLive?: boolean | undefined;
+  /** Called (under the project lock) when this move ended the card's live run or turn. */
+  readonly onStopped?: (() => void) | undefined;
+  /**
+   * 2026-12-07: the owner's cancel (`board_stop_card` with `cancel`): the card is placed with the
+   * `cancelled` attention (never pulled or merged until the owner moves it again).
+   */
+  readonly cancel?: boolean | undefined;
 }
 
 /** A move's or button's starter as a turn caller (Task 5b fix round 3): an actor without the owner flag is a non-owner. */
@@ -603,6 +647,10 @@ export const callerOf = (actor: Actor | undefined, actorIsOwner: boolean | undef
 /** Review M4 (ruling K-R7): a start the owner requested is the owner's to cancel or undo. */
 export const OWNER_START_COPY = "The owner started this card's run; only the owner can cancel or undo it.";
 const AGENT_RUNNING_COPY = "The card's agent is running; it can be moved once its turn ends (or by the owner).";
+/** 2026-12-07: the owner cancelled the card; only the owner's own move takes it on again. */
+export const CANCELLED_CARD_COPY = "The owner cancelled this card; only the owner can move it again.";
+/** The `cancelled` attention's message on the card. */
+export const CANCELLED_MESSAGE = "Cancelled by the owner: it is not started or merged until the owner moves it again.";
 /** An agent's move to Done never ends a live turn in one of the card's chats but its own. */
 const AGENT_DONE_BUSY_COPY = "A chat of this card has a turn running; it can be moved to Done once that turn ends (or by the owner).";
 
@@ -776,6 +824,22 @@ export interface KanbanEngineShape {
   readonly setUpE2e: (cardId: string, caller: TurnCaller, starterAccountId?: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /** `actor`: a remote account's Stop (remote-access Task 11): on the turn and a "Stopped" line. */
   readonly stop: (cardId: string, actor?: Actor) => Effect.Effect<void, CardNotFound>;
+  /**
+   * 2026-12-07: a stop made for the owner from their own chat (`board_stop_card` with no column).
+   * The owner's Stop, plus: a run still waiting (its undo window, or queued for any reason) is
+   * cancelled, and the owner's own turn in the card's thread is stopped. `starting`: the run is
+   * being made; nothing was changed. `nothing`: no run or turn was live.
+   */
+  readonly stopForOwner: (cardId: string) => Effect.Effect<"stopped" | "nothing" | "starting", CardNotFound>;
+  /**
+   * 2026-12-07 "Resume now": the card's queued run that waits on its `not_before` (a retry's
+   * backoff, a rate limit's reset) or on its account's rate limit starts as soon as a slot is
+   * free. An account still limited fails it as a rate limit again: its retry is paused with a fresh
+   * reset (no round spent). False: nothing of the card was waiting.
+   */
+  readonly resumeNow: (cardId: string) => Effect.Effect<boolean, CardNotFound>;
+  /** "Resume all paused": `resumeNow` for every paused run of the project on `accountId`; their cards. */
+  readonly resumeAllPaused: (projectId: string, accountId: string) => Effect.Effect<ReadonlyArray<string>>;
   /** The card's live `test` run while it only waits (window or queued), else undefined. */
   readonly waitingTestOf: (cardId: string) => LiveRun | undefined;
   /**
@@ -975,15 +1039,110 @@ export const placeCard = (card: Pick<CardRow, "id" | "projectId" | "column" | "r
   });
 
 /**
- * C3 §1: a card that just entered Done joins its project's merge queue, when `merge.auto` is on
- * (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`: `owner`
- * for the owner's own move (skips the approval check later), else `pipeline`.
+ * 2026-12-07 (Merge column): whether the project's merge queue takes the cards headed for Done: its
+ * worker runs (`queueRuns`: the hooks are set; e2e specs written before the queue run without it)
+ * and `merge.auto` is on (the default). Otherwise Merge is passed through: a move into Done lands in
+ * Done as before the column, and a move into Merge lands in Done too, so it is never a dead end.
  */
-export const enqueueOnDone = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
+export const mergeColumnInUse = (projectId: string, queueRuns: boolean) =>
+  queueRuns
+    ? Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, projectId)).pipe(Effect.map(parseMergeAuto))
+    : Effect.succeed(false);
+
+/** 2026-12-07: where a move lands (`@aftermath/contracts`; the web client previews the same). */
+export { landingColumn };
+
+/**
+ * C3 §1 (2026-12-07: on entering Merge): a card that just entered Merge joins its project's merge
+ * queue (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`:
+ * `owner` for the owner's own move (skips the approval check later), else `pipeline`.
+ */
+export const enqueueOnMerge = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
+  Cards.enqueueMerge(card.id, by).pipe(Effect.asVoid);
+
+/**
+ * The pipeline's own route into Done (a passed suite): the card goes to Merge and joins the queue
+ * when the queue is in use, else straight to Done. Returns the column it landed in.
+ */
+export const placeHeadedDone = (
+  card: Pick<CardRow, "id" | "projectId" | "column" | "rank">,
+  by: MergeQueuedBy,
+  queueRuns: boolean,
+) =>
   Effect.gen(function* () {
-    const auto = parseMergeAuto(yield* Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, card.projectId)));
-    const queuedBy = queuedByOnEnterDone({ auto, by });
-    if (queuedBy !== null) yield* Cards.enqueueMerge(card.id, queuedBy);
+    const into = landingColumn("done", yield* mergeColumnInUse(card.projectId, queueRuns), card.column);
+    yield* placeCard(card, into, 0);
+    if (into === "merge") yield* enqueueOnMerge(card, by);
+    return into;
+  });
+
+/**
+ * 2026-12-07: the harness's move into Done, once the card's merge landed (`merged_sha` written) or
+ * the queue found nothing to merge. Only from Merge (a card that left it meanwhile is left alone);
+ * Merge → Done keeps the merge state (`Cards.move`), so Done shows "Merged as …". Under the project
+ * lock. Returns whether it moved. Room left for C3's later post-merge step ("watch main, auto-revert
+ * on red"): it would follow this landing, on Done cards, and leave Done by `parkRevertedWrite`.
+ */
+export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
+  Effect.gen(function* () {
+    const found = yield* Cards.get(cardId);
+    if (Option.isNone(found) || found.value.column !== "merge") return false;
+    const card = found.value;
+    if (how === "merged" && (card.mergeState !== "merged" || card.mergedSha === null)) return false;
+    yield* placeCard(card, "done", 0);
+    if (how === "nothing") {
+      yield* Cards.clearMerge(card.id);
+      yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
+    }
+    return true;
+  });
+
+/** `MergeCard` on a card the owner cancelled: it stays out of the queue until they move it. */
+export const MERGE_CANCELLED_REASON = "the card was cancelled: move it first";
+
+/**
+ * C3 `MergeCard` (the owner's Merge, "Merge now"), under the project lock: why it did nothing, or
+ * null once the card is queued as the owner's. 2026-12-07: a card that passed Merge into Done (the
+ * queue off then) goes back into Merge to be queued; if the queue does not take it after all, it
+ * goes back to Done, so it never waits in Merge outside the queue.
+ */
+export const ownerMergeWrite = (cardId: string) =>
+  Effect.gen(function* () {
+    const now = yield* Cards.get(cardId);
+    if (Option.isNone(now)) return "card gone";
+    const why = mergeButtonRefusal(now.value);
+    if (why !== null) return why;
+    // The owner's cancel keeps a card out of the queue until they move it again.
+    if (now.value.attention === "cancelled") return MERGE_CANCELLED_REASON;
+    const fromDone = now.value.column === "done";
+    if (fromDone) yield* placeCard(now.value, "merge", 0);
+    if (yield* Cards.enqueueMerge(cardId, "owner")) return null;
+    if (fromDone) {
+      const placed = yield* Cards.get(cardId);
+      if (Option.isSome(placed) && placed.value.column === "merge") yield* placeCard(placed.value, "done", 0);
+    }
+    return "the card is already in the merge queue";
+  });
+
+/** The activity line of a card the queue found nothing to merge for (no worktree, no commits). */
+export const NOTHING_TO_MERGE_LINE = "Nothing to merge: moved to Done";
+
+/**
+ * C3 §3 (2026-12-07): a reverted card never stays in Done. It goes to Backlog (its fix card, linked
+ * in its activity, carries the work), keeping `reverted` as its merge state so its badge says why.
+ * Under the project lock. Returns whether it moved.
+ */
+export const parkRevertedWrite = (cardId: string) =>
+  Effect.gen(function* () {
+    const found = yield* Cards.get(cardId);
+    if (Option.isNone(found) || found.value.mergeState !== "reverted") return false;
+    const card = found.value;
+    if (card.column === "done" || card.column === "merge") {
+      yield* placeCard(card, "backlog", 0);
+      // `Cards.move` cleared the merge state on the way out: the badge keeps saying "Reverted".
+      yield* Cards.setMerge(card.id, { state: "reverted", reason: null });
+    }
+    return true;
   });
 
 /**
@@ -995,6 +1154,9 @@ export const enqueueOnDone = (card: Pick<CardRow, "id" | "projectId">, by: Merge
  * prompt is returned (the caller starts it); otherwise the card waits for the owner with the note
  * as its attention (`failed`, or `rounds-exhausted`) and null is returned.
  */
+/** A gate stop's log tag: a secret's reason (`secret`, `secret-in-test`), else its kind. */
+const gateLogKind = (outcome: GateStopOutcome): string => (outcome.kind === "secret" ? outcome.reason : outcome.kind);
+
 export const mergeSendBackWrite = (
   card: CardRow,
   back: SendBack,
@@ -1019,6 +1181,49 @@ export const mergeSendBackWrite = (
     yield* Cards.setAutoRounds(card.id, next.round);
     yield* CardActivity.add(card.id, mergeSentBackLine(back.kind, next.round, p.autoRounds));
     return { round: next.round, report: mergeReport(back.kind, back.note) };
+  });
+
+/**
+ * Review convergence (same content, same review): the writes of a review run that is not run
+ * because the card's content is exactly what its last `changes` verdict saw (`reusedVerdict`), in
+ * the caller's transaction. The run (still `pending` or `queued`) ends `completed` with that
+ * verdict and fingerprint, so it stays the card's last verdict. While the card is in Review: its
+ * activity says so, its attention clears, and with the pipeline on the fix round is the next one
+ * (the caller counts it and starts the fix with the same findings, `startStep`), or, with none
+ * left, `rounds-exhausted`: unchanged content can never loop. Null: nothing starts.
+ */
+export const unchangedReviewWrite = (
+  run: { readonly id: string; readonly cardId: string; readonly started: boolean },
+  report: ReviewReport,
+  fingerprint: CardRuns.ReviewedFingerprint,
+  p: {
+    readonly autoPipeline: boolean;
+    readonly autoRounds: number;
+    readonly endedAt: string;
+    /** The thread of the review whose verdict is reused: the drawer's "open the review" goes there. */
+    readonly threadId: string | null;
+  },
+) =>
+  Effect.gen(function* () {
+    const ok = yield* CardRuns.setState(run.id, ["pending", "queued"], "completed", {
+      endedAt: p.endedAt,
+      threadId: p.threadId,
+      ...(run.started ? {} : { startedAt: null }),
+    });
+    if (!ok) return null;
+    yield* CardRuns.setReviewReport(run.id, report);
+    yield* CardRuns.setReviewedFingerprint(run.id, fingerprint);
+    const current = yield* Cards.get(run.cardId);
+    if (Option.isNone(current) || current.value.column !== "review") return null;
+    const card = current.value;
+    yield* CardActivity.add(card.id, UNCHANGED_SINCE_REVIEW_LINE);
+    if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+    if (!p.autoPipeline) return null;
+    const next = nextRound(card.autoRounds, p.autoRounds);
+    if (next.kind === "fix") return { round: next.round, report };
+    yield* Cards.setAttention(card.id, "rounds-exhausted", ROUNDS_EXHAUSTED_COPY);
+    yield* CardActivity.add(card.id, roundsExhaustedLine());
+    return null;
   });
 
 /** Whether `dir` resolves (symlinks followed) to `root` or a folder inside it. */
@@ -1177,6 +1382,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const accountLimited = (accountId: string) => accountLimitedUntil(accountId) !== null;
     const accountBlocked = (accountId: string) => accountNeedsLogin(accountId) || accountLimited(accountId);
+    /** A queued run waits on its account's rate limit, unless the owner pressed Resume now on it. */
+    const runLimited = (run: LiveRun) => run.limitBypass !== true && accountLimited(run.accountId);
+    /** A queued run waits on its account (login, or its rate limit as `runLimited` says). */
+    const runBlocked = (run: LiveRun) => accountNeedsLogin(run.accountId) || runLimited(run);
 
     /** Scheduled tasks §3: slots held by work outside the board (`acquireExternalSlot`), by key. */
     const externalSlots = new Set<string>();
@@ -1206,7 +1415,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           run.phase === "queued" &&
           !retryWaiting(run.notBeforeMs, nowMs) &&
           threadIdle(run.threadId) &&
-          !accountBlocked(run.accountId)
+          !runBlocked(run)
         ) {
           n += 1;
         }
@@ -1773,9 +1982,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Never told the task (no started run, or only a reply on a never-told thread): the
           // task itself, not an "edited" notice. A review gets the card and the diff to read; a
           // pipeline fix the review's findings or the failed suite's report.
-          const body =
+          const bodyText =
             run.kind === "review" && run.review !== null
-              ? reviewPrompt(card.value, run.review.baseSha)
+              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor)
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
                 ? reviewFixPrompt(run.fix.report)
@@ -1792,6 +2001,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
                     ? firstPrompt(card.value)
                     : continuePrompt(card.value, lastStarted.value);
+          // Review convergence: an implement-thread run after a `changes` verdict that is not the
+          // automatic fix (a Resume, the owner's restart or move, a move from the owner's chat)
+          // still gets that verdict's findings, so it never goes back to review having fixed nothing.
+          const body = carriesLastVerdict(run.kind)
+            ? withCarriedFindings(bodyText, (yield* CardRuns.lastVerdict(run.cardId).pipe(withDb))?.report ?? null)
+            : bodyText;
           // C1 §7: every run but an e2e set-up starts with the card's progress note (never a review:
           // the implementer's claims stay out of the independent review) and, when the
           // previous run failed, its failure class and error; not when the prompt itself is that
@@ -1918,7 +2133,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const gates = yield* cardGates(run.cardId);
         if ("unread" in gates) return gates;
-        return { gate: gateOutcome(gates) };
+        const gate = gateOutcome(gates);
+        if (gate.kind === "clean") yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
+        return { gate };
       });
 
     /** C0 §4: the card's changes since its base (git, never under the lock); null: unread. */
@@ -2127,6 +2344,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const applyGateStop = (card: CardRow, stop: GateStop) =>
       Effect.gen(function* () {
         if (card.column !== stop.column) yield* placeCard(card, stop.column, 0);
+        if (stop.harness !== undefined) {
+          // The harness's (a gate on generated output): its attention and streak, never a round.
+          const out = yield* harnessFailureWrite(card, stop.harness);
+          if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+          return;
+        }
         yield* Cards.setAttention(card.id, stop.attention, stop.message);
         if (stop.fixRound !== null) yield* Cards.setAutoRounds(card.id, stop.fixRound);
       });
@@ -2156,7 +2379,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       ...(run.turnId === null ? { startedAt: null } : {}),
                     });
                     if (!ok) return null;
-                    yield* logRun(run.id, `gate:${outcome.kind}`);
+                    yield* logRun(run.id, `gate:${gateLogKind(outcome)}`);
                     const current = yield* Cards.get(run.cardId);
                     if (Option.isNone(current)) return null;
                     const card = current.value;
@@ -2171,6 +2394,56 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     yield* applyGateStop(card, stop);
                     for (const line of stop.activity) yield* CardActivity.add(card.id, line);
                     return secretFixStep(stop, outcome, autoRounds);
+                  }),
+                )
+                .pipe(Effect.orDie);
+            }).pipe(withDb),
+          );
+          yield* startStep(run, step as PipelineStep | null);
+        }),
+      ).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote));
+
+    /**
+     * Review convergence (same content, same review): a pipeline review whose card's content is
+     * exactly what the last `changes` verdict saw. No review turn runs: the run ends `completed`
+     * carrying that verdict and fingerprint (so it stays the card's last verdict), and the card
+     * goes back to its fix run with the findings like after a `changes` verdict: a round counted,
+     * or `rounds-exhausted` when none is left (so unchanged content can never loop). Only while the
+     * card is still in Review and the pipeline is on.
+     */
+    const reuseChangesVerdict = (
+      run: LiveRun,
+      report: ReviewReport,
+      fingerprint: WorktreeFingerprint,
+      reviewThreadId: string | null,
+    ) =>
+      withProject(
+        run.projectId,
+        Effect.gen(function* () {
+          if (!stillStarting(run)) return;
+          let step: PipelineStep | null = null;
+          yield* settle(
+            run,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              step = yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const next = yield* unchangedReviewWrite(
+                      { id: run.id, cardId: run.cardId, started: run.turnId !== null },
+                      report,
+                      fingerprint,
+                      { autoPipeline, autoRounds, endedAt: now(), threadId: reviewThreadId },
+                    );
+                    yield* logRun(run.id, next === null ? "review:unchanged" : `review:unchanged:fix:${next.round}`);
+                    if (next === null) return null;
+                    const fix: PipelineStep = {
+                      kind: "fix",
+                      source: { cause: "review", report: next.report },
+                      round: next.round,
+                      limit: autoRounds,
+                    };
+                    return fix;
                   }),
                 )
                 .pipe(Effect.orDie);
@@ -2236,7 +2509,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // never starts the secret's fix).
                 const step = yield* gateStopWrite(card, gateStop, !retry);
                 if (step !== null) decided.step = step;
-                yield* logRun(run.id, `gate:${gateStop.kind}`);
+                yield* logRun(run.id, `gate:${gateLogKind(gateStop)}`);
               } else if (card !== null && to === "review") {
                 // C0 §3/§4: unreviewed product code (changed after the approval, or no approval at
                 // all): to Code Review with the finding (Retry review starts the review), whatever
@@ -2255,8 +2528,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* CardActivity.add(card.id, COMMIT_BEFORE_DONE_LINE);
                   yield* logRun(run.id, "commit-refused");
                 } else if (outcome.kind === "passed") {
-                  yield* placeCard(card, "done", 0);
-                  yield* enqueueOnDone(card, "pipeline");
+                  // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
+                  yield* placeHeadedDone(card, "pipeline", mergeHooks !== null);
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
                 } else if (outcome.kind === "failed") {
@@ -2449,6 +2722,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         // Cancelled during git: no thread is made.
         if (!stillStarting(run)) return;
+        /** Review convergence: the last `changes` verdict this review checks first (set below). */
+        let anchor: ReviewAnchor | null = null;
         if (run.kind === "review") {
           // C0 §3: the diff gates on the way into Review, before any review thread or turn (git,
           // so outside the project lock). Unread: the start fails closed (`review-error`).
@@ -2462,7 +2737,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* stopAtGate(run, gate);
             return;
           }
+          // The gate passed: a harness failure it had before is no longer "in a row".
+          yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
           if (!stillStarting(run)) return;
+          // Review convergence: the card's last verdict. A `changes` one given on exactly this
+          // worktree is not reviewed again (git read outside the lock; unreadable: the review
+          // runs); otherwise it anchors this review.
+          const last = yield* CardRuns.lastVerdict(run.cardId, run.id).pipe(withDb);
+          if (run.reuseVerdict === true && last?.report.verdict === "changes" && last.fingerprint !== null) {
+            const fingerprint = yield* worktreeFingerprint(worktree.path).pipe(
+              Effect.map((f) => f as typeof f | null),
+              Effect.catch(() => Effect.succeed(null)),
+            );
+            const reused = reusedVerdict({ eligible: true, last, fingerprint });
+            if (reused !== null && fingerprint !== null) {
+              yield* reuseChangesVerdict(run, reused, fingerprint, last.threadId);
+              return;
+            }
+          }
+          anchor = reviewAnchorOf(last);
         }
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
@@ -2587,7 +2880,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 (yield* CardRuns.setState(run.id, "queued", "queued", { threadId: thread.id }));
               if (!recorded) return false;
               run.threadId = thread.id;
-              run.review = { baseSha: worktree.baseSha, worktreePath: worktree.path, report: null, guard: null, worktreeChanged: false, approval: null };
+              run.review = {
+                baseSha: worktree.baseSha,
+                worktreePath: worktree.path,
+                report: null,
+                guard: null,
+                worktreeChanged: false,
+                approval: null,
+                anchor,
+                reviewed: null,
+              };
               reviewThreads.set(thread.id, run.id);
               pastReviewThreads.add(thread.id);
               return true;
@@ -2742,7 +3044,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 runs.get(r.id) === r &&
                 !retryWaiting(r.notBeforeMs, nowMs) &&
                 threadIdle(r.threadId) &&
-                !accountBlocked(r.accountId),
+                !runBlocked(r),
             );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
@@ -2761,7 +3063,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 !retryWaiting(r.notBeforeMs, nowMs) &&
                 threadIdle(r.threadId) &&
                 // C1 §3: a test run's agent writes tests on the card's account (login stays exempt).
-                !accountLimited(r.accountId),
+                !runLimited(r),
             );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
@@ -3332,6 +3634,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             reserved,
             startsAtMs: Date.now() + START_UNDO_MS,
           });
+          // A pipeline review: unchanged content reuses the last `changes` verdict (`reusedVerdict`).
+          run.reuseVerdict = true;
           yield* forkUndo(run);
           yield* logRun(run.id, "pending");
           return { runId: run.id, queued: !reserved, undoMs: START_UNDO_MS };
@@ -3388,7 +3692,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const mergeSendBack: KanbanEngineShape["mergeSendBack"] = (cardId, back) =>
       Effect.gen(function* () {
         const found = yield* Cards.get(cardId).pipe(withDb);
-        if (Option.isNone(found) || found.value.column !== "done" || liveRunOf(cardId) !== undefined) return false;
+        if (Option.isNone(found) || found.value.column !== "merge" || liveRunOf(cardId) !== undefined) return false;
         const card = found.value;
         const fix = yield* mergeSendBackWrite(card, back, { autoPipeline, autoRounds }).pipe(withDb);
         if (fix !== null) {
@@ -3660,13 +3964,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return "unread" in read ? null : read.ruleFileStates;
       });
 
-    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt, agent, actor, actorIsOwner }) =>
+    const move: KanbanEngineShape["move"] = ({ cardId, toColumn: asked, toIndex, confirmInterrupt, agent, actor, actorIsOwner }) =>
       Effect.gen(function* () {
         // Task 5b fix round 3: who starts any run this move queues (an agent's: its calling turn's).
         const startCaller: TurnCaller = agent !== undefined ? agent.caller : callerOf(actor, actorIsOwner);
         // Remote final wave M1: and the account behind it (an agent's: its calling turn's starter).
         const startAccountId = agent !== undefined ? agent.starterAccountId : actor?.accountId;
         const first = yield* getCard(cardId);
+        // 2026-12-07 (Merge column): Done is reached only through Merge when the project's merge
+        // queue is in use (the owner's drag, an agent's move and the pipeline's alike); without
+        // it, Merge is passed through. Everything below decides from where the card really goes.
+        // A reorder within Done (or Merge) stays put: a merged card is never re-queued by it.
+        // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
+        const toColumn = landingColumn(
+          asked,
+          yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb),
+          first.column,
+          first.mergeState === "merged",
+        );
+        /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
+        const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */
         let movedFrom: BoardColumn | undefined;
         /** The thread of an agent's own turn that moved its own card (its Done cleanup waits for it). */
@@ -3674,6 +3991,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         /** Set when this move stopped the card's running turn or suite (a "Stopped" line for a remote move). */
         let stoppedTurn = false;
         let resetRounds = false;
+        // 2026-12-07: a move made for the owner from their own chat ends the live run as the
+        // owner's confirmed drag does (`AgentMove.stopsLive`).
+        const ownerStops = agent?.forOwner === true && agent.stopsLive === true;
+        const confirmed = confirmInterrupt || ownerStops;
+        /** The card's `cancelled` attention as read under the lock (the owner's move clears it). */
+        let wasCancelled = false;
+        /** This move ended the card's live run (or its owner's turn). */
+        let endedLive = false;
         // C0 §3 (`moveChecks`): every move into Test (e2e) or Done passes the diff gates; an agent's
         // also needs an approval of the worktree as it is now (In progress → Done included). Read
         // before the lock (git); refused under it, after the compare-and-set.
@@ -3695,8 +4020,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // that cannot be made refuses the move under the lock. An agent's move gets here only with
         // an approval matching the worktree, so the commit takes exactly the reviewed content.
         const commitRefusal =
-          toColumn === "done" &&
-          first.column !== "done" &&
+          handedIn(toColumn) &&
+          !handedIn(first.column) &&
           gateRefusal === null &&
           ownerRefusal === null &&
           (agent === undefined || first.column === agent.expectFrom)
@@ -3721,6 +4046,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const live = liveRunOf(card.id);
             const from = card.column;
             movedFrom = from;
+            wasCancelled = card.attention === "cancelled";
             if (ownerRefusal !== null && toColumn !== from) {
               // The card shows what was found (its badge and message); the move error says why. Not
               // over a live run: its own end decides the card's attention.
@@ -3766,7 +4092,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   new AgentMoveRefused({ message: `The card is already in ${BOARD_COLUMN_LABELS[from]}.` }),
                 );
               }
-              if (toColumn === "done") {
+              // 2026-12-07: a card the owner cancelled waits for the owner's own move.
+              if (wasCancelled && agent.forOwner !== true) {
+                return yield* Effect.fail(new AgentMoveRefused({ message: CANCELLED_CARD_COPY }));
+              }
+              if (handedIn(toColumn) && !ownerStops) {
                 const threads = yield* Threads.cardThreadIds(cardId).pipe(withDb);
                 const busy = threads.filter((threadId) => hub.status(threadId) !== "idle");
                 if (busy.some((threadId) => threadId !== agent.callerThreadId)) {
@@ -3786,7 +4116,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (self && live.kind === "test" && from === "test") {
                 return yield* Effect.fail(new AgentMoveRefused({ message: TEST_TURN_STAYS_COPY }));
               }
-              if (live !== undefined && !self) {
+              if (live !== undefined && !self && !ownerStops) {
                 if (live.byAgent === null) return yield* Effect.fail(new AgentMoveRefused({ message: OWNER_START_COPY }));
                 if (live.phase === "running" || live.phase === "suite" || live.phase === "starting") {
                   return yield* Effect.fail(new AgentMoveRefused({ message: AGENT_RUNNING_COPY }));
@@ -3866,19 +4196,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 } else if (live.phase === "suite") {
                   // The suite runs (Review Focus 1): stopped, forgotten (its outcome is never
                   // written), and its process tree killed in the background.
-                  if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
+                  if (!confirmed) return yield* Effect.fail(new CardBusy({ reason: "running" }));
                   const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
                   yield* abandonSuite(live);
                   if (stopped) yield* logRun(live.id, "stopped");
                   stoppedTurn = stopped;
+                  endedLive = stopped;
                 } else if (live.phase === "running") {
-                  if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
+                  if (!confirmed) return yield* Effect.fail(new CardBusy({ reason: "running" }));
                   const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
                   // The slot is held until the interrupted turn really ends.
                   if (live.turnId !== null) stopping.set(live.turnId, live.projectId);
                   yield* forget(live);
                   if (stopped) yield* logRun(live.id, "stopped");
                   if (live.threadId !== null) stoppedTurn = yield* chat.interruptTurn(live.threadId, actor);
+                  endedLive = stopped || stoppedTurn;
                 } else {
                   // Only a window's fiber is interrupted: past the window it may be promoting.
                   const fiber = live.phase === "window" ? undoFibers.get(live.id) : undefined;
@@ -3888,10 +4220,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   }).pipe(withDb);
                   yield* forget(live);
                   if (cancelled) yield* logRun(live.id, "cancelled");
+                  endedLive = cancelled;
                 }
               } else if (
                 from !== "review" &&
-                confirmInterrupt &&
+                confirmed &&
                 card.threadId !== null &&
                 hub.status(card.threadId) !== "idle"
               ) {
@@ -3899,6 +4232,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // run): the confirmed "Stop the agent?" stops that turn too. (Out of Review nothing
                 // is stopped that was not a review run: as before the pipeline.)
                 stoppedTurn = yield* chat.interruptTurn(card.threadId, actor);
+                endedLive = stoppedTurn;
                 yield* log(`card ${card.id} owner turn stopped`);
               }
               if (toColumn !== "in_progress" && toColumn !== "test") {
@@ -3943,6 +4277,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* placeCard(card, toColumn, toIndex).pipe(withDb);
             return { start: null, freed: false };
           }).pipe(
+            // 2026-12-07: the owner's cancel parks the card with `cancelled`; any other move by the
+            // owner (a drag, a move made for them from their chat, never a non-owner's) clears it.
+            Effect.tap(() =>
+              agent?.cancel === true
+                ? Cards.setAttention(cardId, "cancelled", CANCELLED_MESSAGE).pipe(withDb)
+                : wasCancelled && (agent === undefined ? startCaller !== "remote-non-owner" : agent.forOwner === true)
+                  ? Cards.get(cardId).pipe(
+                      withDb,
+                      // Only `cancelled` itself: a flag this move set (a gate stop) stays.
+                      Effect.flatMap((now) =>
+                        Option.isSome(now) && now.value.attention === "cancelled"
+                          ? Cards.setAttention(cardId, null, null).pipe(withDb)
+                          : Effect.void,
+                      ),
+                    )
+                  : Effect.void,
+            ),
+            Effect.tap(() => (endedLive ? Effect.sync(() => agent?.onStopped?.()) : Effect.void)),
             Effect.tap(() =>
               resetRounds
                 ? Cards.setAutoRounds(cardId, 0).pipe(
@@ -3951,11 +4303,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   )
                 : Effect.void,
             ),
-            // C3 §1: entering Done joins the merge queue (still under the lock). The owner's own
-            // move skips the approval check later; an agent's or a non-owner's does not.
+            // C3 §1 (2026-12-07: Merge): entering Merge joins the merge queue (still under the
+            // lock). The owner's own move skips the approval check later; an agent's or a
+            // non-owner's does not.
             Effect.tap(() =>
-              toColumn === "done" && movedFrom !== undefined && movedFrom !== "done"
-                ? enqueueOnDone(first, agent === undefined && startCaller !== "remote-non-owner" ? "owner" : "pipeline").pipe(
+              toColumn === "merge" && movedFrom !== undefined && movedFrom !== "merge"
+                ? enqueueOnMerge(first, agent === undefined && startCaller !== "remote-non-owner" ? "owner" : "pipeline").pipe(
                     withDb,
                   )
                 : Effect.void,
@@ -3969,9 +4322,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.movedLine(toColumn), actor), actor).pipe(withDb);
         }
         for (const line of gateLines) yield* CardActivity.addAfter(cardId, line).pipe(withDb);
-        // Card sub-chats: a card moved into Done ends its threads' turns and processes (forked;
-        // re-checked under the lock, so a card that left Done meanwhile is left alone).
-        if (toColumn === "done" && movedFrom !== undefined && movedFrom !== "done") {
+        // Card sub-chats: a card moved into Merge or Done ends its threads' turns and processes
+        // (forked; re-checked under the lock, so a card that left them meanwhile is left alone).
+        if (handedIn(toColumn) && movedFrom !== undefined && !handedIn(movedFrom)) {
           yield* cardThreads.doneCard(cardId, selfMoverThread);
         }
         yield* changed(first.projectId);
@@ -3990,8 +4343,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* PubSub.publish(agentStartHub, opened);
         }
         if (outcome.freed) yield* promote;
-        // C1: a card entering Todo may start; one reaching Done may unblock its dependents.
-        if (toColumn === "todo" || toColumn === "done") yield* requestDispatch();
+        // C1: a card entering Todo may start; one reaching Done may unblock its dependents (and one
+        // leaving Done may block them again).
+        if (toColumn === "todo" || toColumn === "done" || movedFrom === "done") yield* requestDispatch();
         return outcome.start;
       });
 
@@ -4032,8 +4386,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     Effect.orDie,
                   );
             if (!back) yield* placeCard(card, fromColumn, 0).pipe(withDb);
-            // C3 §1: back into Done joins the merge queue again (approval checked: not an owner move).
-            if (fromColumn === "done") yield* enqueueOnDone(card, "pipeline").pipe(withDb);
+            // C3 §1: back into Merge joins the merge queue again (approval checked: not an owner move).
+            if (fromColumn === "merge") yield* enqueueOnMerge(card, "pipeline").pipe(withDb);
             return run.byAgent !== null;
           }),
         );
@@ -4355,7 +4709,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return stopped;
       });
 
-    const stop: KanbanEngineShape["stop"] = (cardId, actor) =>
+    /** The owner's Stop; true when it stopped (or cancelled) something. */
+    const stopCore = (cardId: string, actor?: Actor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const stopped = yield* withProject(
@@ -4413,6 +4768,104 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         // A stopped suite lets the project's next test run go.
         yield* promote;
+        return stopped;
+      });
+
+    const stop: KanbanEngineShape["stop"] = (cardId, actor) => stopCore(cardId, actor).pipe(Effect.asVoid);
+
+    const stopForOwner: KanbanEngineShape["stopForOwner"] = (cardId) =>
+      Effect.gen(function* () {
+        const first = yield* getCard(cardId);
+        const early = yield* withProject(
+          first.projectId,
+          Effect.gen(function* () {
+            const live = liveRunOf(cardId);
+            if (live === undefined) {
+              // No run: the owner's own turn in the card's thread, if one is going.
+              const card = yield* getCard(cardId);
+              if (card.threadId === null || hub.status(card.threadId) === "idle") return "nothing" as const;
+              return (yield* chat.interruptTurn(card.threadId)) ? ("stopped" as const) : ("nothing" as const);
+            }
+            if (live.phase === "starting") return "starting" as const;
+            if (live.phase !== "window" && live.phase !== "queued") return null;
+            // A run still waiting (its undo window, a slot, a retry, a rate limit): cancelled, the
+            // card shows `interrupted` (Resume).
+            const fiber = live.phase === "window" ? undoFibers.get(live.id) : undefined;
+            if (fiber !== undefined) yield* Fiber.interrupt(fiber);
+            const ok = yield* CardRuns.setState(live.id, ["pending", "queued"], "cancelled", { endedAt: now() }).pipe(withDb);
+            yield* forget(live);
+            if (ok) {
+              yield* Cards.setAttention(cardId, "interrupted", null).pipe(withDb);
+              yield* logRun(live.id, "cancelled:owner-chat");
+            }
+            yield* changed(live.projectId);
+            return ok ? ("stopped" as const) : ("nothing" as const);
+          }),
+        );
+        if (early !== null) {
+          if (early === "stopped") yield* promote;
+          return early;
+        }
+        // A running turn or suite: the owner's Stop (the stop intent written first, so a restart
+        // never resumes it; the turn's process tree is killed by its interrupt).
+        return (yield* stopCore(cardId)) ? ("stopped" as const) : ("nothing" as const);
+      });
+
+    /** A queued run that waits on its `not_before` or on its account's rate limit (not on a login). */
+    const pausedRun = (run: LiveRun, nowMs: number) =>
+      run.phase === "queued" && (retryWaiting(run.notBeforeMs, nowMs) || runLimited(run));
+
+    /** Lets a paused run go now (`not_before` = now, its account's rate limit bypassed). Under the project lock. */
+    const releasePaused = (run: LiveRun, nowMs: number) =>
+      Effect.gen(function* () {
+        if (retryWaiting(run.notBeforeMs, nowMs)) {
+          const ok = yield* CardRuns.setState(run.id, "queued", "queued", { notBefore: nowMs }).pipe(withDb);
+          if (!ok) return false;
+          run.notBeforeMs = nowMs;
+        }
+        run.limitBypass = true;
+        yield* logRun(run.id, "retry:resumed-now");
+        return true;
+      });
+
+    const resumeNow: KanbanEngineShape["resumeNow"] = (cardId) =>
+      Effect.gen(function* () {
+        const first = yield* getCard(cardId);
+        const released = yield* withProject(
+          first.projectId,
+          Effect.suspend(() => {
+            const live = liveRunOf(cardId);
+            const nowMs = Date.now();
+            if (live === undefined || runs.get(live.id) !== live || !pausedRun(live, nowMs)) return Effect.succeed(false);
+            return releasePaused(live, nowMs);
+          }),
+        );
+        if (released) {
+          yield* changed(first.projectId);
+          yield* promote;
+        }
+        return released;
+      });
+
+    const resumeAllPaused: KanbanEngineShape["resumeAllPaused"] = (projectId, accountId) =>
+      Effect.gen(function* () {
+        const cardIds = yield* withProject(
+          projectId,
+          Effect.gen(function* () {
+            const nowMs = Date.now();
+            const released: string[] = [];
+            for (const run of [...runs.values()]) {
+              if (run.projectId !== projectId || run.accountId !== accountId || !pausedRun(run, nowMs)) continue;
+              if (yield* releasePaused(run, nowMs)) released.push(run.cardId);
+            }
+            return released;
+          }),
+        );
+        if (cardIds.length > 0) {
+          yield* changed(projectId);
+          yield* promote;
+        }
+        return cardIds;
       });
 
     const setAgentSettings: KanbanEngineShape["setAgentSettings"] = (p) =>
@@ -4703,8 +5156,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // C0 §4: the approval is saved with the run's end, in the same transaction (no git here:
           // it was taken at the turn's end, outside the lock).
           if (decision.kind === "approve" && run.review !== null) yield* CardRuns.setApproval(run.id, run.review.approval);
+          // Review convergence: every verdict keeps the worktree it was given on.
+          if (run.review !== null) yield* CardRuns.setReviewedFingerprint(run.id, run.review.reviewed);
           if (mayTouchCard && current.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
           yield* logRun(run.id, `completed:${decision.kind}`);
+          // Review convergence: an approve's minor and nit findings go to the card's follow-up
+          // card (Backlog, linked to it), wherever the card now is: they were found either way.
+          if (decision.kind === "approve" && Option.isSome(current)) {
+            const followUps = followUpFindings(decision.report);
+            if (followUps.length > 0) {
+              const id = yield* followUpsWrite(current.value, followUps);
+              yield* logRun(run.id, id === null ? "follow-ups:not-written" : `follow-ups:${id}`);
+            }
+          }
           // Pipeline off (or a background retry, which never starts a run): the verdict is
           // recorded and the card stays in Review.
           if (!mayTouchCard || retry || !autoPipeline) return null;
@@ -4876,6 +5340,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           review.worktreeChanged =
             before === null || after === null || before.head !== after.head || before.treeSha256 !== after.treeSha256;
           if (review.worktreeChanged) yield* log(`card run ${tracked.id} review worktree changed`);
+          // Review convergence: the worktree the verdict is given on (same content, same review).
+          else review.reviewed = after;
           // C0 §4: an approve saves what it approved (`reviewEndSteps` writes it with the run's
           // end). The change list is git too, so it is read here, before the lock; one that
           // cannot be read leaves no approval, and the approve ends as an error (fail closed).
@@ -5115,7 +5581,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         });
     chat.addTurnTools(({ threadId, turnId }) => {
       const run = runs.get(reviewThreads.get(threadId) ?? "");
-      return run === undefined || run.kind !== "review" ? [] : [reviewToolServer(submitReview(run, turnId))];
+      return run === undefined || run.kind !== "review"
+        ? []
+        : [reviewToolServer(submitReview(run, turnId), priorFindingsOf(run.review?.anchor ?? null))];
     });
 
     /**
@@ -5238,20 +5706,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return testWaitingFor({
             testSlotFree: testSlotFree(),
             keyHeld: appKeyHeld(run),
-            accountLimited: accountLimited(run.accountId),
+            accountLimited: runLimited(run),
             wantsTurn: run.wantsTurn === true,
             agentSlotFree: !dispatchHeld && usedSlots() < maxRunning,
           });
         }
         if (accountNeedsLogin(run.accountId)) return "account-login";
-        return accountLimitedUntil(run.accountId) !== null ? "rate-limit" : null;
+        return runLimited(run) ? "rate-limit" : null;
       },
       retryAtOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;
         const nowMs = Date.now();
         if (retryWaiting(run.notBeforeMs, nowMs)) return new Date(run.notBeforeMs as number).toISOString();
-        const until = accountLimitedUntil(run.accountId, nowMs);
+        const until = run.limitBypass === true ? null : accountLimitedUntil(run.accountId, nowMs);
         return until === null ? null : new Date(until).toISOString();
       },
       promoteQueued: promote,
@@ -5307,6 +5775,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       resume,
       setUpE2e,
       stop,
+      stopForOwner,
+      resumeNow,
+      resumeAllPaused,
       waitingTestOf,
       cancelWaitingTest,
       hideCardThreads: cardThreads.hideCard,
