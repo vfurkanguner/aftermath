@@ -369,6 +369,10 @@ function ThreadRow({
           .join(" ") || undefined
       }
       tabIndex={tree.tabIndex}
+      // The options button beside the row is hidden from the tree (`opensMenu`): the row says
+      // it has a menu, and how to open it.
+      aria-haspopup="menu"
+      aria-keyshortcuts={MENU_KEYS}
       onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
       onFocus={tree.onFocus}
       onClick={(e) =>
@@ -594,6 +598,8 @@ function ChildRow({
         aria-describedby={thread.subagents !== undefined ? `thread-subagents-${thread.id}-summary` : undefined}
         title={state.tooltip}
         tabIndex={tree.tabIndex}
+        aria-haspopup={deletable ? "menu" : undefined}
+        aria-keyshortcuts={deletable ? MENU_KEYS : undefined}
         onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
         onFocus={tree.onFocus}
         onClick={(e) =>
@@ -687,6 +693,8 @@ function ChildRow({
  * only tree items and groups (axe `aria-required-children`, the UI audit), so the row itself is the
  * keyboard's (and a screen reader's) way to the menu, as a right-click is the mouse's.
  */
+/** `aria-keyshortcuts` of a row with a menu: the keys `opensMenu` takes. */
+const MENU_KEYS = "Shift+F10 ContextMenu";
 const opensMenu = (e: { readonly key: string; readonly shiftKey: boolean }): boolean =>
   e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 const openMenuFromKey = (e: { preventDefault: () => void }, open: (on: boolean) => void): void => {
