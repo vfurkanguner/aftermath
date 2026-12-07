@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   AccountInvalid,
   ATTENTION_NOTE_MAX,
+  harnessCardTitleOf,
   type AccountNotFound,
   type Actor,
   actorActivityLine,
@@ -467,6 +468,9 @@ export const boardServiceLayer = (
         ...(card.autoRounds > 0 ? { rounds: card.autoRounds } : {}),
         ...(card.attention !== null && card.lastError !== null && card.lastError.trim() !== ""
           ? { attentionNote: attentionNote(card.lastError) }
+          : {}),
+        ...(card.attention === "harness-error" && harnessCardTitleOf(card.lastError ?? undefined) !== null
+          ? { harnessCard: harnessCardTitleOf(card.lastError ?? undefined) as string }
           : {}),
         updatedAt: card.updatedAt,
       };

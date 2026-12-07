@@ -117,7 +117,7 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
         ? `Automatic rounds used up (${roundsText(card.rounds ?? maxRounds, maxRounds)})`
         : REASON[kind];
     if (kind === "harness-error") {
-      const harness = harnessCardTitleOf(card.attentionNote);
+      const harness = card.harnessCard ?? harnessCardTitleOf(card.attentionNote);
       if (harness !== null) return { kind, reason, action: "open-card", actionLabel: OPEN_HARNESS_CARD, targetTitle: harness };
     }
     return { kind, reason, ...(retryOf(card.column, kind) ?? OPEN) };

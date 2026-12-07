@@ -87,6 +87,10 @@ describe("needsYouOf: the strip's row per attention kind", () => {
       actionLabel: "Open the harness card",
       targetTitle: "Harness: test — the check timed out",
     });
+    // A long message is cut in `attentionNote`; the server sends the title apart (`harnessCard`).
+    expect(
+      needsYouOf(boardCard({ badge: "harness-error", attentionNote: "x".repeat(300), harnessCard: "Harness: merge — y" })),
+    ).toMatchObject({ action: "open-card", targetTitle: "Harness: merge — y" });
     expect(harnessCardTitleOf(undefined)).toBeNull();
     expect(harnessCardTitleOf("nothing here")).toBeNull();
   });

@@ -723,6 +723,11 @@ export const BoardCard = Schema.Struct({
    * render as text only. Absent: no attention, or no message.
    */
   attentionNote: Schema.optionalKey(Schema.String),
+  /**
+   * "Needs you": a harness error that stopped the card names the "Harness: …" Todo card at the end
+   * of its message, which `attentionNote` may cut off: its title, read from the whole message.
+   */
+  harnessCard: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
