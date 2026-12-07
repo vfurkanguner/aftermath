@@ -232,7 +232,7 @@ import {
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
-import { TestSlots, testClaimable } from "./test-slots.js";
+import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 
@@ -495,6 +495,11 @@ export interface LiveRun {
    */
   wantsTurn?: boolean;
   /**
+   * A `test` run's exclusive key (`app:<App URL>`, `test-slots.ts`), known once its set-up was
+   * read; null: none (the project's settings start no app). Only runs of the same key wait.
+   */
+  appKey?: string | null;
+  /**
    * A `review` run past the making of its thread; null before (and for every other kind). Its
    * `threadId` is the card's own thread until then (so it waits for the implementer's turn, a
    * self-move's tail included), then its fresh review thread.
@@ -650,7 +655,9 @@ export interface KanbanEngineShape {
    * its `not_before` (`retryAtOf`); `rate-limit` (C1 §3) while its account is rate limited
    * (`retryAtOf` says until when).
    */
-  readonly waitingForOf: (cardId: string) => "account-login" | "test-run" | "retry" | "rate-limit" | null;
+  readonly waitingForOf: (
+    cardId: string,
+  ) => "account-login" | "test-run" | "app-url" | "agent-slot" | "retry" | "rate-limit" | null;
   /** C1 §2/§3: when the card's queued retry, or its account's rate limit, lets it start (ISO); else null. */
   readonly retryAtOf: (cardId: string) => string | null;
   /** Starts what can start now (queued runs, waiting tests): after a removal ends, say. */
@@ -1095,6 +1102,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       parseMaxTestRuns(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb))),
     );
     const testSlotFree = () => activeTests.free();
+    /** Review finding 1: a project's one App URL serves one test run at a time. */
+    const testKeys = new ExclusiveKeys<LiveRun>();
+    const appKeyHeld = (run: LiveRun) =>
+      run.appKey !== undefined && run.appKey !== null && testKeys.heldByOther(run.appKey, run);
     /** The fiber of each test run's suite phase: interrupting it kills the suite's process tree. */
     const suiteFibers = new Map<string, { readonly fiber: Fiber.Fiber<void>; readonly cardId: string }>();
     const reportsRoot = opts.dataDir === undefined ? null : join(opts.dataDir, TEST_REPORTS_DIR);
@@ -1261,6 +1272,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** A test run gives its test slot back (it ended, or went back to waiting). */
     const releaseTest = (run: LiveRun) => {
       activeTests.release(run);
+      testKeys.release(run);
       run.slotless = false;
     };
 
@@ -2432,6 +2444,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
           const setup = yield* testSetup(run, worktree.path, worktree.baseSha);
+          // Review finding 1: a project that starts its app at one App URL tests one card at a
+          // time there; a run of another project, or one with no app, never waits for it.
+          const appKey = appKeyOf(setup.app);
+          const appBusy = yield* withProject(
+            run.projectId,
+            Effect.gen(function* () {
+              if (!stillStarting(run)) return true;
+              run.appKey = appKey;
+              if (appKey === null || testKeys.take(appKey, run)) return false;
+              run.phase = "queued";
+              releaseTest(run);
+              yield* logRun(run.id, "queued:app-url");
+              return true;
+            }),
+          );
+          if (appBusy) {
+            yield* changed(run.projectId);
+            yield* promote;
+            return;
+          }
           // C0 §4: the card's changes before its test turn (git, outside the lock), so an owner's
           // run of an unapproved card can tell what the test turn itself changed (spec §3: the
           // owner may skip review, never let a test turn change product code).
@@ -2689,7 +2721,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               (r) =>
                 r.phase === "queued" &&
                 // A run that needs its test-writing turn waits for an agent slot too.
-                testClaimable({ testSlotFree: true, agentSlotFree: agentFree, wantsTurn: r.wantsTurn === true }) &&
+                testClaimable({
+                  testSlotFree: true,
+                  agentSlotFree: agentFree,
+                  wantsTurn: r.wantsTurn === true,
+                  keyHeld: appKeyHeld(r),
+                }) &&
                 runs.get(r.id) === r &&
                 !retryWaiting(r.notBeforeMs, nowMs) &&
                 threadIdle(r.threadId) &&
@@ -5169,7 +5206,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
           if (!testSlotFree()) return "test-run";
-          return accountLimited(run.accountId) ? "rate-limit" : null;
+          // Review finding 1: another test run of the project serves its App URL.
+          if (appKeyHeld(run)) return "app-url";
+          if (accountLimited(run.accountId)) return "rate-limit";
+          // Review finding 2: its test-writing turn waits for an agent slot.
+          return run.wantsTurn === true && (dispatchHeld || usedSlots() >= maxRunning) ? "agent-slot" : null;
         }
         if (accountNeedsLogin(run.accountId)) return "account-login";
         return accountLimitedUntil(run.accountId) !== null ? "rate-limit" : null;

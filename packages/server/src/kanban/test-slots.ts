@@ -4,11 +4,13 @@
  * process tree is dead (or it goes back to waiting). It is not an agent slot: a suite takes none,
  * and only a test-writing turn needs one as well (`testClaimable`).
  *
- * What the runs share is nothing the board must serialize: each runs in its card's own worktree
+ * One thing the board does serialize: a project whose settings start its app at one App URL tests
+ * one card there at a time (`ExclusiveKeys`, key `app:<url>`); only its own runs wait. Otherwise
+ * what the runs share is nothing the board must serialize: each runs in its card's own worktree
  * (its own output dir, `e2e/artifacts`, `e2e/test-results`), and the suite gives every test its own
  * temp HOME, data dir, Electron user-data dir, ports and Bonjour type. Whatever can truly run only
  * once (a simulator or emulator) is the suite's own named exclusive lock
- * (`scripts/board-e2e/exclusive-lock.mjs`, taken by `e2e/run.mjs`'s device lane): only those
+ * (`e2e/helpers/exclusive-lock.mjs`, taken by `e2e/run.mjs`'s device lane): only those
  * specs wait, never a whole run.
  */
 
@@ -52,6 +54,39 @@ export class TestSlots<T> {
 }
 
 /**
+ * Named exclusive keys among test runs (review finding 1): what one run serves at a fixed place
+ * cannot be shared. A project whose test settings start the app (`App start command` + `App URL`)
+ * serves every card's app at that one URL, so two test runs of it would meet there (the second
+ * sees the first's server and ends "Something else is already serving the App URL", or tests the
+ * other card's code). Such a run takes the key `app:<url>`; only runs wanting the same key wait.
+ */
+export class ExclusiveKeys<T> {
+  private readonly holders = new Map<string, T>();
+
+  /** True when `run` holds `key` now (already, or it was free). */
+  take(key: string, run: T): boolean {
+    const holder = this.holders.get(key);
+    if (holder !== undefined && holder !== run) return false;
+    this.holders.set(key, run);
+    return true;
+  }
+
+  /** Whether another run than `run` holds `key`. */
+  heldByOther(key: string, run: T): boolean {
+    const holder = this.holders.get(key);
+    return holder !== undefined && holder !== run;
+  }
+
+  /** Gives back every key `run` holds. */
+  release(run: T): void {
+    for (const [key, holder] of this.holders) if (holder === run) this.holders.delete(key);
+  }
+}
+
+/** The exclusive key of a test run's app, or null when the project's settings start none. */
+export const appKeyOf = (app: { readonly url: string } | null): string | null => (app === null ? null : `app:${app.url}`);
+
+/**
  * Whether a waiting test run may be claimed now: a test slot is free, and, when it is already
  * known to need its test-writing turn, an agent slot too. A run not yet known to need one is
  * claimed without (its set-up and the turn decision take no agent slot; a suite-only run never
@@ -61,4 +96,6 @@ export const testClaimable = (p: {
   readonly testSlotFree: boolean;
   readonly agentSlotFree: boolean;
   readonly wantsTurn: boolean;
-}): boolean => p.testSlotFree && (p.agentSlotFree || !p.wantsTurn);
+  /** Its exclusive key (its app's URL), when known, is held by another run. */
+  readonly keyHeld?: boolean;
+}): boolean => p.testSlotFree && p.keyHeld !== true && (p.agentSlotFree || !p.wantsTurn);

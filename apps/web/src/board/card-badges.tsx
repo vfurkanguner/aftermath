@@ -1,4 +1,4 @@
-import { type BoardCard, type CardMerge, TESTS_PASSED_COPY, waitingForTestSlotCopy } from "@aftermath/contracts";
+import { type BoardCard, type CardMerge, TESTS_PASSED_COPY, WAITING_FOR_AGENT_SLOT_COPY, WAITING_FOR_APP_URL_COPY, waitingForTestSlotCopy } from "@aftermath/contracts";
 import { LockIcon } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
@@ -110,6 +110,11 @@ export const CardBadges = memo(function CardBadges({
       {badge === "queued" && waitingFor === "test-run" ? (
         <span data-testid="card-waiting-for" data-kind="test-run" className={STATE_CLASS}>
           {waitingForTestSlotCopy(testRunsRunning)}
+        </span>
+      ) : null}
+      {badge === "queued" && (waitingFor === "app-url" || waitingFor === "agent-slot") ? (
+        <span data-testid="card-waiting-for" data-kind={waitingFor} className={STATE_CLASS}>
+          {waitingFor === "app-url" ? WAITING_FOR_APP_URL_COPY : WAITING_FOR_AGENT_SLOT_COPY}
         </span>
       ) : null}
       {retrying !== null ? (

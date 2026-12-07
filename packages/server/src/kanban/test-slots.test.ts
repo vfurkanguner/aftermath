@@ -5,7 +5,7 @@ import { MAX_TEST_RUNS_DEFAULT, parseMaxTestRuns, waitingForTestSlotCopy } from 
 import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 import { runSuite, type SuiteOutcome } from "./test-run.js";
-import { TestSlots, testClaimable } from "./test-slots.js";
+import { appKeyOf, ExclusiveKeys, TestSlots, testClaimable } from "./test-slots.js";
 
 /*
  * Owner rule (2026-12-07): at most 3 e2e runs at once, across projects; a suite takes no agent
@@ -164,4 +164,59 @@ test("three suites overlap without sharing a data dir or a port, and a fourth wa
   const kept = [...outcomes.values()].map((o) => (o.kind === "error" ? null : o.report.reportPath));
   expect(new Set(kept).size).toBe(4);
   for (const e of ends) rmSync(e.dataDir as string, { recursive: true, force: true });
+});
+
+test("runs of one App URL go one at a time; another project's run (or one with no app) does not wait", async () => {
+  // Review finding 1: a project whose settings start its app at one App URL serves one card there.
+  const slots = new TestSlots<string>(3);
+  const keys = new ExclusiveKeys<string>();
+  const apps: Record<string, { url: string } | null> = {
+    a1: { url: "http://127.0.0.1:3000" },
+    a2: { url: "http://127.0.0.1:3000" },
+    b1: { url: "http://127.0.0.1:4000" },
+    c1: null,
+  };
+  const spans = new Map<string, { start: number; end: number }>();
+  const waiting = ["a1", "a2", "b1", "c1"];
+  await new Promise<void>((done) => {
+    const promote = () => {
+      for (const id of [...waiting]) {
+        const key = appKeyOf(apps[id] ?? null);
+        const keyHeld = key !== null && keys.heldByOther(key, id);
+        if (!testClaimable({ testSlotFree: slots.free(), agentSlotFree: true, wantsTurn: false, keyHeld })) continue;
+        waiting.splice(waiting.indexOf(id), 1);
+        slots.take(id);
+        if (key !== null) expect(keys.take(key, id)).toBe(true);
+        const start = Date.now();
+        setTimeout(() => {
+          spans.set(id, { start, end: Date.now() });
+          slots.release(id);
+          keys.release(id);
+          if (spans.size === 4) done();
+          else promote();
+        }, 150);
+      }
+    };
+    promote();
+  });
+  const span = (id: string) => spans.get(id) as { start: number; end: number };
+  // a2 waited for a1 (same App URL)…
+  expect(span("a2").start).toBeGreaterThanOrEqual(span("a1").end);
+  // …while b1 (another URL) and c1 (no app) ran beside a1.
+  expect(span("b1").start).toBeLessThan(span("a1").end);
+  expect(span("c1").start).toBeLessThan(span("a1").end);
+});
+
+test("exclusive keys: held by one run at a time, given back with every key the run held", () => {
+  const keys = new ExclusiveKeys<string>();
+  expect(appKeyOf(null)).toBeNull();
+  const key = appKeyOf({ url: "http://localhost:3000" }) as string;
+  expect(keys.take(key, "a")).toBe(true);
+  expect(keys.take(key, "a")).toBe(true);
+  expect(keys.take(key, "b")).toBe(false);
+  expect(keys.heldByOther(key, "b")).toBe(true);
+  expect(keys.heldByOther(key, "a")).toBe(false);
+  expect(testClaimable({ testSlotFree: true, agentSlotFree: true, wantsTurn: false, keyHeld: true })).toBe(false);
+  keys.release("a");
+  expect(keys.take(key, "b")).toBe(true);
 });

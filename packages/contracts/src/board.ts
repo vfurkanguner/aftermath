@@ -235,6 +235,10 @@ export const E2E_MCP_SERVER_NAME = "e2e";
 export const TESTS_PASSED_COPY = "Tests passed";
 export const TESTS_FAILED_COPY = "Tests failed";
 export const WAITING_FOR_TEST_RUN_COPY = "Waiting for a test slot";
+/** A Test card whose project's App URL serves another card's test run. */
+export const WAITING_FOR_APP_URL_COPY = "Waiting for the App URL (another test run uses it)";
+/** A Test card whose test-writing turn waits for an agent slot. */
+export const WAITING_FOR_AGENT_SLOT_COPY = "Waiting for an agent slot";
 /** A Test card waiting for a test slot, with how many test runs hold one now. */
 export const waitingForTestSlotCopy = (running: number | null): string =>
   running === null ? WAITING_FOR_TEST_RUN_COPY : `${WAITING_FOR_TEST_RUN_COPY} (${running} running)`;
@@ -600,11 +604,13 @@ export const BoardCard = Schema.Struct({
    * account needs login, so its queued runs wait until the account's status changes (shown as
    * "Waiting for account login"). `test-run`: a Test card's run waits because every test slot
    * (`board.maxTestRuns`, across projects) is taken ("Waiting for a test slot (N running)",
-   * `testRunsRunning`). `retry` (C1 §2): a
+   * `testRunsRunning`). `app-url`: another test run of the project serves its App URL
+   * (`WAITING_FOR_APP_URL_COPY`). `agent-slot`: its test-writing turn waits for an agent slot
+   * (`WAITING_FOR_AGENT_SLOT_COPY`). `retry` (C1 §2): a
    * failed run's retry waits until `retryAt` ("Retrying at HH:MM"). `rate-limit` (C1 §3): the
    * card's account is rate limited until `retryAt` ("Rate limit until HH:MM"). Null otherwise.
    */
-  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run", "retry", "rate-limit"])),
+  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run", "app-url", "agent-slot", "retry", "rate-limit"])),
   /** With `waitingFor: "test-run"` only: the test runs holding a slot now; null otherwise. */
   testRunsRunning: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** With `waitingFor: "retry"` or `"rate-limit"` only: when the run may start (ISO); null otherwise. */

@@ -52,20 +52,57 @@ export function tryAcquire(name, { dir = lockDir(), pid = process.pid } = {}) {
     if (e?.code !== "EEXIST") throw e;
     const owner = ownerOf(path);
     if (owner?.pid === pid) return true;
-    if (owner === null) {
-      const made = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-      if (made === undefined || Date.now() - made < UNOWNED_STALE_MS) return false;
-    } else if (alive(owner.pid)) return false;
-    // Stale: its run died holding it. Removed, then raced for like a fresh one.
+    if (!stale(path, owner)) return false;
+    return takeOver(path, name, pid);
+  }
+  writeOwner(path, name, pid);
+  return true;
+}
+
+const writeOwner = (path, name, pid) =>
+  writeFileSync(join(path, "owner.json"), JSON.stringify({ pid, name, since: new Date().toISOString() }));
+
+/** Older than this (in ms since it was made): a directory no live process is still writing. */
+const olderThan = (path, ms) => {
+  const made = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+  return made !== undefined && Date.now() - made >= ms;
+};
+
+/** A lock nobody holds: its owner is gone, or it never got an owner and is not being made. */
+const stale = (path, owner) => (owner === null ? olderThan(path, UNOWNED_STALE_MS) : !alive(owner.pid));
+
+/**
+ * Takes over a stale lock, one contender at a time (review finding 3): two processes that both saw
+ * the dead owner must not both remove-and-recreate it (the later one would remove the earlier
+ * one's fresh lock, and both would hold it). The takeover itself is a lock (`<name>.lock.takeover`,
+ * made by mkdir): its holder checks again that the lock is still the stale one, replaces it, and
+ * writes its owner before letting go. A contender without it gets false and tries again later. A
+ * takeover left by a process that died inside it is stale after `UNOWNED_STALE_MS`.
+ */
+function takeOver(path, name, pid) {
+  const guard = `${path}.takeover`;
+  try {
+    mkdirSync(guard);
+  } catch (e) {
+    if (e?.code !== "EEXIST") throw e;
+    if (olderThan(guard, UNOWNED_STALE_MS)) rmSync(guard, { recursive: true, force: true });
+    return false;
+  }
+  try {
+    // Still the stale lock? Another contender may have replaced it before this one got the guard.
+    const now = statSync(path, { throwIfNoEntry: false });
+    if (now !== undefined && !stale(path, ownerOf(path))) return false;
     rmSync(path, { recursive: true, force: true });
     try {
       mkdirSync(path);
     } catch {
       return false;
     }
+    writeOwner(path, name, pid);
+    return true;
+  } finally {
+    rmSync(guard, { recursive: true, force: true });
   }
-  writeFileSync(join(path, "owner.json"), JSON.stringify({ pid, name, since: new Date().toISOString() }));
-  return true;
 }
 
 /**

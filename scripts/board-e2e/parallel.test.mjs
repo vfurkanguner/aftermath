@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { selectionNotes, selectSpecs, SHARED_HELPER_SPECS, wholeSuiteReasons } from "./select.mjs";
+import { testWaits, waitSummary } from "../board-test-wait.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const LOCK = join(root, "e2e", "helpers", "exclusive-lock.mjs");
@@ -160,4 +161,58 @@ test("the board's command selects (the 'suite only' path runs this same command)
   assert.ok(Array.isArray(json.notes) && json.notes.length > 0);
   assert.match(json.notes.find((n) => /^(Ran |No test maps|Every affected)/.test(n)) ?? "", /^(Ran |No test maps|Every affected)/);
   if (json.whole.length === 0) assert.ok(json.run.length <= json.max, "capped");
+});
+
+test("a stale lock is taken over by exactly one of the runs that saw its dead owner", async () => {
+  // Review finding 3: contenders racing for a dead owner's lock must not both end up holding it.
+  const RACER = `
+import { tryAcquire } from ${JSON.stringify(LOCK)};
+const [dir, at] = process.argv.slice(1);
+while (Date.now() < Number(at)) {}
+console.log(tryAcquire("device", { dir }) ? "won" : "lost");
+`;
+  for (let round = 0; round < 5; round++) {
+    const dir = mkdtempSync(join(tmpdir(), "e2e-locks-"));
+    try {
+      const { tryAcquire } = await import(LOCK);
+      const gone = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
+      assert.equal(tryAcquire("device", { dir, pid: Number(gone.stdout) }), true);
+      const at = Date.now() + 700;
+      const results = await Promise.all(
+        Array.from(
+          { length: 6 },
+          () =>
+            new Promise((resolve, reject) => {
+              const c = spawn(process.execPath, ["--input-type=module", "-e", RACER, dir, String(at)]);
+              let out = "";
+              c.stdout.on("data", (d) => (out += d));
+              c.on("error", reject);
+              c.on("close", () => resolve(out.trim()));
+            }),
+        ),
+      );
+      assert.equal(results.filter((r) => r === "won").length, 1, `round ${round}: ${results.join(",")}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the wait from approval to test start: from the approving review's end, else the request", () => {
+  const runs = [
+    { cardId: "a", kind: "review", state: "completed", requestedAt: "2026-12-06T23:00:00Z", startedAt: "2026-12-06T23:00:01Z", endedAt: "2026-12-06T23:03:00Z" },
+    { cardId: "a", kind: "test", state: "completed", requestedAt: "2026-12-06T23:03:01Z", startedAt: "2026-12-07T00:01:00Z", endedAt: "2026-12-07T00:20:00Z" },
+    { cardId: "b", kind: "test", state: "completed", requestedAt: "2026-12-07T10:00:00Z", startedAt: "2026-12-07T10:00:06Z", endedAt: null },
+    { cardId: "c", kind: "test", state: "queued", requestedAt: "2026-12-07T10:00:00Z", startedAt: null, endedAt: null },
+  ];
+  const waits = testWaits(runs);
+  assert.deepEqual(
+    waits.map((w) => [w.cardId, w.waitMs, w.since]),
+    [
+      ["a", 58 * 60_000, "review"],
+      ["b", 6_000, "request"],
+    ],
+  );
+  assert.deepEqual(waitSummary(waits), { count: 2, medianMs: 6_000, p90Ms: 58 * 60_000, maxMs: 58 * 60_000 });
+  assert.equal(testWaits(runs, { since: "2026-12-07T05:00:00Z" }).length, 1);
 });

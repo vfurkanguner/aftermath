@@ -23,7 +23,7 @@ Every board test run takes this path, the "suite only" one (no test-writing turn
 
 ## Runs at the same time
 
-The board runs up to **3** test runs at once across every project (Board → Tests → "Test runs at once", 1–8). A suite takes no agent slot; only a test-writing turn takes one. A card waiting for a slot says "Waiting for a test slot (N running)". Runs do not clash: each is in its own card worktree (its own output dir, `e2e/artifacts`, `e2e/test-results`), and every test has its own temp HOME, data dir, Electron user-data dir, ports and Bonjour type. The device lane (real simulators and emulators) is the one thing that cannot run twice: `e2e/run.mjs` takes the named lock `device` (`e2e/helpers/exclusive-lock.mjs`, under `$TMPDIR/aftermath-e2e-locks`) for it, so only another run's device lane waits; a run with no device test skips the lane without the lock.
+The board runs up to **3** test runs at once across every project (Board → Tests → "Test runs at once", 1–8). A suite takes no agent slot; only a test-writing turn takes one. A card waiting for a slot says "Waiting for a test slot (N running)"; one whose test-writing turn waits for an agent slot says "Waiting for an agent slot". A project whose test settings start its app (App start command + App URL) serves every card at that one URL, so its test runs go one at a time ("Waiting for the App URL (another test run uses it)"); other projects' runs, and projects with no app, do not wait for it. Runs do not clash: each is in its own card worktree (its own output dir, `e2e/artifacts`, `e2e/test-results`), and every test has its own temp HOME, data dir, Electron user-data dir, ports and Bonjour type. The device lane (real simulators and emulators) is the one thing that cannot run twice: `e2e/run.mjs` takes the named lock `device` (`e2e/helpers/exclusive-lock.mjs`, under `$TMPDIR/aftermath-e2e-locks`) for it, so only another run's device lane waits; a run with no device test skips the lane without the lock.
 
 ## What a run needs on the machine
 
@@ -38,6 +38,10 @@ A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). 
 - The adapter records what to restore in the worktree's git dir (`git rev-parse --git-path board-e2e`): the commit, plus a copy if the card had changed the tree.
 - It builds the restored tree beside the live one, then swaps it in with renames.
 - It deletes the record only after checking the restored tree. While a record is left, every next run repairs the tree before doing anything else.
+
+## Measuring the wait
+
+`node scripts/board-test-wait.mjs [--since <ISO>] [--until <ISO>] [--runs]` reads the app's database (read only) and prints how long approved cards waited for their test run to start (from the approving review's end; median, p90, longest). Run it over a busy window before this change and one after; the database keeps both.
 
 ## Tests
 
