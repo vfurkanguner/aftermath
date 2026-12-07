@@ -518,7 +518,9 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
 
     const start = Effect.gen(function* () {
       yield* recover;
-      yield* deps.chat.turnEnds.pipe(Stream.runForEach(onTurnEnded), Effect.forkScoped);
+      // Started at once, so the turn-end subscription exists before `start` returns: a turn that
+      // ends right after (before this fiber would otherwise first run) is never missed.
+      yield* deps.chat.turnEnds.pipe(Stream.runForEach(onTurnEnded), Effect.forkScoped({ startImmediately: true }));
       // A slot freed, an account unblocked (a board signal): the waiting runs look again.
       yield* deps.engine.changes.pipe(
         Stream.debounce(250),

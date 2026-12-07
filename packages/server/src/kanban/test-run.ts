@@ -9,6 +9,8 @@ import {
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
+  TEST_SKIPS_KEPT_MAX,
+  type TestSkip,
   type TestFailure,
   type TestReport,
 } from "@aftermath/contracts";
@@ -464,6 +466,10 @@ const ReportResult = Schema.Struct({
   selected: Schema.optionalKey(Schema.Boolean),
   status: Schema.String,
   attempts: Schema.optionalKey(Schema.Array(ReportAttempt)),
+  /** Playwright-style annotations: a `skip` / `fixme` one says why the test was skipped. */
+  annotations: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ type: Schema.String, description: Schema.optionalKey(Schema.String) })),
+  ),
 });
 /** Counts are non-negative integers: anything else makes the report unreadable (review M2). */
 const ReportDocument = Schema.Struct({
@@ -548,6 +554,26 @@ const keepScreenshot = async (outputDir: string, reported: string, keepDir: stri
   }
 };
 
+/** A result's statuses that mean the test did not run (never a pass). */
+const SKIPPED_STATUSES: ReadonlySet<string> = new Set(["skipped", "pending", "todo"]);
+const SKIP_REASON_FALLBACK = "skipped (no reason given)";
+
+/**
+ * The tests a suite run skipped, with the reason (a `skip`/`fixme` annotation's description, else
+ * the attempt's message), at most `TEST_SKIPS_KEPT_MAX`, and how many more were skipped.
+ */
+export const reportSkips = (doc: ReportDocument): { readonly skipped: ReadonlyArray<TestSkip>; readonly omitted: number } => {
+  const results = doc.run.results.filter((r) => r.selected !== false && SKIPPED_STATUSES.has(r.status));
+  const skipped = results.slice(0, TEST_SKIPS_KEPT_MAX).map((result) => {
+    const note = result.annotations?.find((a) => (a.type === "skip" || a.type === "fixme") && a.description !== undefined)?.description;
+    return {
+      name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
+      reason: clip(note ?? result.attempts?.at(-1)?.error?.message ?? SKIP_REASON_FALLBACK, MESSAGE_MAX),
+    };
+  });
+  return { skipped, omitted: results.length - skipped.length };
+};
+
 /**
  * Keeps the report: `report.json` (and `report.html`, when the project writes one) and the failure
  * screenshots copied into `reportDir`; every stored path points there. The worktree's copy is
@@ -582,12 +608,15 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     });
   }
   const omitted = failing.length - failures.length;
+  const skips = reportSkips(doc);
   return {
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),
     failures,
     ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
+    ...(skips.skipped.length > 0 ? { skipped: skips.skipped } : {}),
+    ...(skips.omitted > 0 ? { skippedOmitted: skips.omitted } : {}),
     reportPath: join(reportDir, htmlKept ? HTML_REPORT_FILE : REPORT_FILE),
   };
 };

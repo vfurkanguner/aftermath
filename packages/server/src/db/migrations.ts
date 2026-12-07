@@ -932,6 +932,73 @@ const scheduledTasksMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * `cards` rebuilt with its attention CHECK widened: `added` appended after `anchor` (the list the
+ * table already has). Skipped when the DDL already holds `present`. The new table is the stored DDL
+ * with only the CHECK changed; the children are saved in temp tables first (dropping `cards`
+ * cascades) and put back.
+ */
+const rebuildCardsAttention = (p: { readonly tag: string; readonly present: string; readonly anchor: string; readonly added: string }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cardsSql = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'`;
+    const ddl = cardsSql[0]?.sql ?? "";
+    if (ddl.includes(p.present)) return;
+    const header = /^CREATE TABLE\s+(?:"cards"|cards)\s*\(/;
+    if (!ddl.includes(p.anchor) || !header.test(ddl)) {
+      return yield* Effect.die(new Error(`${p.tag}: cards table not as expected`));
+    }
+    const next = ddl
+      .replace(header, "CREATE TABLE cards_next (")
+      .replace(p.anchor, `${p.anchor},${p.added}`);
+    yield* sql.unsafe(next);
+    const columns = (yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`)
+      .map((c) => `"${c.name}"`)
+      .join(", ");
+    yield* sql.unsafe(`INSERT INTO cards_next (${columns}) SELECT ${columns} FROM cards`);
+    yield* sql`CREATE TEMP TABLE m28_card_runs AS SELECT * FROM card_runs`;
+    yield* sql`CREATE TEMP TABLE m28_card_attachments AS SELECT * FROM card_attachments`;
+    yield* sql`CREATE TEMP TABLE m28_card_activity AS SELECT * FROM card_activity`;
+    yield* sql`CREATE TEMP TABLE m28_worktree_cards AS SELECT id, card_id FROM worktrees WHERE card_id IS NOT NULL`;
+    yield* sql`DROP TABLE cards`;
+    yield* sql`ALTER TABLE cards_next RENAME TO cards`;
+    yield* sql`INSERT INTO card_runs SELECT * FROM m28_card_runs WHERE id NOT IN (SELECT id FROM card_runs)`;
+    yield* sql`INSERT INTO card_attachments SELECT * FROM m28_card_attachments
+      WHERE NOT EXISTS (SELECT 1 FROM card_attachments a
+        WHERE a.card_id = m28_card_attachments.card_id AND a.attachment_id = m28_card_attachments.attachment_id)`;
+    yield* sql`INSERT INTO card_activity SELECT * FROM m28_card_activity WHERE id NOT IN (SELECT id FROM card_activity)`;
+    yield* sql`UPDATE worktrees SET card_id = (SELECT card_id FROM m28_worktree_cards m WHERE m.id = worktrees.id)
+      WHERE id IN (SELECT id FROM m28_worktree_cards)`;
+    yield* sql`DROP TABLE m28_card_runs`;
+    yield* sql`DROP TABLE m28_card_attachments`;
+    yield* sql`DROP TABLE m28_card_activity`;
+    yield* sql`DROP TABLE m28_worktree_cards`;
+    for (const statement of CARD_SEARCH_TRIGGERS) yield* sql.unsafe(statement);
+  });
+
+/**
+ * 0040 (harness-caused failures): `cards.attention` gains `harness-error` (a check failed because
+ * of the harness, not the card: no automatic round spent), with `cards.harness_reason` (the key of
+ * the card's last harness failure, e.g. `pnpm test: sandbox-denied`; NULL: none since it last
+ * passed) and `cards.harness_count` (how many identical ones in a row: at 2 the card stops and a
+ * "Harness: …" Todo card is opened), and `cards.sandbox_skips` (JSON `SandboxSkips`: the tests the
+ * card's last passing merge check skipped in the sandbox; NULL: none). Idempotent.
+ */
+const cardHarnessMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* rebuildCardsAttention({
+    tag: "0040",
+    present: "'harness-error'",
+    anchor: `${ATTENTIONS_0024},'rule-file','secret-found'`,
+    added: "'harness-error'",
+  });
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("harness_reason")) yield* sql`ALTER TABLE cards ADD COLUMN harness_reason TEXT`;
+  if (!has("harness_count")) yield* sql`ALTER TABLE cards ADD COLUMN harness_count INTEGER NOT NULL DEFAULT 0`;
+  if (!has("sandbox_skips")) yield* sql`ALTER TABLE cards ADD COLUMN sandbox_skips TEXT`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -972,4 +1039,5 @@ export const migrations = {
   "0037_outside_sessions": outsideSessionsMigration,
   "0038_scm_undo": scmUndoMigration,
   "0039_scheduled_tasks": scheduledTasksMigration,
+  "0040_card_harness": cardHarnessMigration,
 };

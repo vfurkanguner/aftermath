@@ -590,11 +590,14 @@ test("merge-queue-failed-dependency-install-waits-in-done", async () => {
   );
   e = await relaunchP13(tr, e);
 
+  // The harness's failure (no round): waiting to be tried once more, or already stopped after the
+  // second identical one (the boot's sync pass may retry it at once).
   await expect
     .poll(async () => (await mergeOf(e.page, e.projectId)).get("merge deps broken card")?.state ?? null, { timeout: 120_000, ...POLL })
-    .toBe("waiting");
+    .toMatch(/^(waiting|failed)$/);
   const waiting = (await mergeOf(e.page, e.projectId)).get("merge deps broken card")!;
-  expect(waiting.reason?.startsWith("Dependency install failed")).toBe(true);
+  expect(waiting.reason).toBe("dependency install: the harness could not install the dependencies");
+  expect((await cardDetail(e.page, s.cardId)).lastError).toContain("Dependency install failed");
   // The harness's failure: never sent back (still in Done, its worktree and base untouched), nothing merged.
   await expect(column(e.page, "done").getByText("merge deps broken card")).toBeVisible({ timeout: UI_MS });
   await expect(column(e.page, "in_progress").getByText("merge deps broken card")).toHaveCount(0);

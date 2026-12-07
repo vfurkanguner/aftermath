@@ -42,6 +42,9 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * are used up, so the card waits for the owner where it is. C0 §3 (0028): `rule-file`: the card
  * changed a rule file (`CLAUDE.md`, `.claude/**`, …), so it stops in Review for the owner;
  * `secret-found`: its change adds a secret, so it is back in In progress to remove it.
+ * `harness-error` (0040): a check failed because of the harness, not the card's code (a check
+ * that could not run, a sandbox denial, a missing tool, a check's own timeout): no automatic round
+ * is spent, and the message carries the raw reason.
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -52,6 +55,7 @@ export const CARD_ATTENTIONS = [
   "rounds-exhausted",
   "rule-file",
   "secret-found",
+  "harness-error",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -260,6 +264,28 @@ export type TestFailure = typeof TestFailure.Type;
 export const TEST_FAILURES_KEPT_MAX = 50;
 
 /**
+ * One test a run skipped, and why (as the test or the runner said it). A skip is never a pass: a
+ * report lists every skip it knows the name of, and counts the rest. Render as text only.
+ */
+export const TestSkip = Schema.Struct({ name: Schema.String, reason: Schema.String });
+export type TestSkip = typeof TestSkip.Type;
+/** Skipped tests a report or a card lists (the rest are only counted). */
+export const TEST_SKIPS_KEPT_MAX = 50;
+
+/**
+ * The tests a merge check skipped because of the sandbox it runs in (`AFTERMATH_SANDBOXED_CHECK`),
+ * from its last passing run: `count` (every skip the runner counted, named or not) and the named
+ * ones with their reason (a test prints `SANDBOX_SKIP_MARKER <name> — <reason>`).
+ */
+export const SandboxSkips = Schema.Struct({ count: NonNegativeInt, tests: Schema.Array(TestSkip) });
+export type SandboxSkips = typeof SandboxSkips.Type;
+/** The line prefix a test prints when it skips itself in the merge check's sandbox. */
+export const SANDBOX_SKIP_MARKER = "AFTERMATH_SKIPPED:";
+/** The card's line for its sandbox skips (exact copy). */
+export const sandboxSkipsCopy = (count: number): string =>
+  `${count} ${count === 1 ? "test" : "tests"} skipped in the sandbox`;
+
+/**
  * What Aftermath read from the suite's machine-readable report (`<output>/report.json`, e2e's
  * `report-1` schema), kept in `<dataDir>/test-reports/<runId>/`: `reportPath` (the HTML report when
  * the project writes one, else `report.json`) and every `screenshot` point there. Names and
@@ -272,6 +298,9 @@ export const TestReport = Schema.Struct({
   /** At most `TEST_FAILURES_KEPT_MAX`; the rest are only counted here. */
   failures: Schema.Array(TestFailure),
   failuresOmitted: Schema.optionalKey(NonNegativeInt),
+  /** The tests the run skipped (at most `TEST_SKIPS_KEPT_MAX`; never counted in `passed`). */
+  skipped: Schema.optionalKey(Schema.Array(TestSkip)),
+  skippedOmitted: Schema.optionalKey(NonNegativeInt),
   reportPath: Schema.optionalKey(Schema.String),
 });
 export type TestReport = typeof TestReport.Type;
@@ -461,6 +490,7 @@ export const CardBadge = Schema.Literals([
   "rounds-exhausted",
   "rule-file",
   "secret-found",
+  "harness-error",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -601,6 +631,11 @@ export const BoardCard = Schema.Struct({
    */
   testsPassed: Schema.NullOr(Schema.Struct({ passed: NonNegativeInt, durationMs: NonNegativeInt })),
   /**
+   * In Done only: how many tests the card's last passing merge check skipped in the sandbox
+   * (`SandboxSkips.count`), so a skip never reads as a silent pass on the board. Absent: none.
+   */
+  sandboxSkipped: Schema.optionalKey(NonNegativeInt),
+  /**
    * The kind of the card's live run (window, queued, starting or running), else null: a starting
    * `setup` run reads "Setting up e2e…", a test request "Testing…".
    */
@@ -740,6 +775,8 @@ export const CardDetail = Schema.Struct({
   review: Schema.NullOr(CardReview),
   /** Automatic returns to In progress since the owner last acted on the card (pipeline). */
   autoRounds: NonNegativeInt,
+  /** The tests the card's last passing merge check skipped in the sandbox; absent: none. */
+  sandboxSkips: Schema.optionalKey(SandboxSkips),
 });
 export type CardDetail = typeof CardDetail.Type;
 

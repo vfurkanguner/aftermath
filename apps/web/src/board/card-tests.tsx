@@ -1,11 +1,14 @@
 import {
   type BoardCard,
+  type SandboxSkips,
+  sandboxSkipsCopy,
   SET_UP_E2E_COPY,
   setUpE2eMissingCopy,
   TESTS_FAILED_COPY,
   TESTS_PASSED_COPY,
   type TestFailure,
   type TestReport,
+  type TestSkip,
 } from "@aftermath/contracts";
 import { memo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +16,9 @@ import { RunLamp } from "@/components/run-lamp";
 import { openTestReport, setUpE2e } from "@/data/board";
 import { call } from "@/data/connection";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
+import { reportCounts, skippedCount } from "./test-counts";
+
+export { formatDuration, passedMeta, reportCounts, skippedCount } from "./test-counts";
 
 /*
  * The card drawer's "Tests" section (phase 13): the newest test report Aftermath kept (counts,
@@ -25,8 +31,6 @@ import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 
 /** A failure message longer than this shows its first part until "Show all". */
 const MESSAGE_SHOWN_MAX = 600;
-const MS_PER_S = 1_000;
-const S_PER_MIN = 60;
 /** The kept HTML report's file name (`<dataDir>/test-reports/<runId>/report.html`). */
 const HTML_REPORT_SUFFIX = ".html";
 const COPY = {
@@ -57,17 +61,6 @@ function useSetUpMissing(projectId: string, active: boolean): string | null {
   }, [projectId, active]);
   return active ? missing : null;
 }
-
-/** `0.4 s`, `12.3 s`, `2 min 5 s`. */
-export const formatDuration = (ms: number): string => {
-  const seconds = ms / MS_PER_S;
-  if (seconds < S_PER_MIN) return `${seconds.toFixed(1)} s`;
-  const whole = Math.round(seconds);
-  return `${Math.floor(whole / S_PER_MIN)} min ${whole % S_PER_MIN} s`;
-};
-
-/** `2 passed · 3.4 s` (the passed count and duration of a Done card's suite run). */
-export const passedMeta = (passed: number, durationMs: number): string => `${passed} passed · ${formatDuration(durationMs)}`;
 
 const clipped = (text: string): string => (text.length <= MESSAGE_SHOWN_MAX ? text : `${text.slice(0, MESSAGE_SHOWN_MAX)}…`);
 
@@ -118,6 +111,21 @@ function FailureItem({ cardId, failure }: { cardId: string; failure: TestFailure
   );
 }
 
+function SkipList({ testId, tests, more }: { testId: string; tests: ReadonlyArray<TestSkip>; more: number }) {
+  if (tests.length === 0 && more === 0) return null;
+  return (
+    <ul data-testid={testId} className="flex flex-col gap-0.5">
+      {tests.map((t, i) => (
+        <li key={i} data-testid="drawer-test-skip" className="text-[12px] break-words text-text-muted">
+          <span className="text-text">{t.name}</span>
+          {` — ${t.reason}`}
+        </li>
+      ))}
+      {more > 0 ? <li className="text-[12px] text-text-muted">{`And ${more} more not named.`}</li> : null}
+    </ul>
+  );
+}
+
 type Result = "passed" | "failed" | "error";
 
 /**
@@ -127,11 +135,14 @@ type Result = "passed" | "failed" | "error";
 export function CardTests({
   card,
   report,
+  sandboxSkips = null,
   lastError,
   onError,
 }: {
   card: BoardCard;
   report: TestReport | null;
+  /** The tests the card's last passing merge check skipped in the sandbox. */
+  sandboxSkips?: SandboxSkips | null;
   lastError: string | null;
   onError: (message: string) => void;
 }) {
@@ -139,8 +150,9 @@ export function CardTests({
   const errored = card.badge === "test-error";
   const setUp = errored && lastError === SET_UP_E2E_COPY;
   const missing = useSetUpMissing(card.projectId, setUp);
-  if (report === null && !errored) return null;
+  if (report === null && !errored && sandboxSkips === null) return null;
   const result: Result = errored ? "error" : report !== null && report.failed > 0 ? "failed" : "passed";
+  const reportSkips = report === null || errored ? 0 : skippedCount(report);
   const html = report?.reportPath?.endsWith(HTML_REPORT_SUFFIX) === true;
   const act = async (fn: () => Promise<string | null>) => {
     setBusy(true);
@@ -160,7 +172,7 @@ export function CardTests({
         </span>
         {report !== null && !errored ? (
           <span data-testid="drawer-tests-counts" className="font-mono text-[11px] text-text-muted">
-            {`${report.passed} passed · ${report.failed} failed · ${formatDuration(report.durationMs)}`}
+            {reportCounts(report)}
           </span>
         ) : null}
       </div>
@@ -194,6 +206,19 @@ export function CardTests({
         <p data-testid="drawer-test-omitted" className="text-[12px] text-text-muted">
           {`And ${report.failuresOmitted} more failing ${report.failuresOmitted === 1 ? "test" : "tests"} in the report.`}
         </p>
+      ) : null}
+      {report !== null && reportSkips > 0 ? (
+        <SkipList testId="drawer-test-skips" tests={report.skipped ?? []} more={report.skippedOmitted ?? 0} />
+      ) : null}
+      {sandboxSkips !== null ? (
+        <div data-testid="drawer-sandbox-skips" className="flex flex-col gap-0.5">
+          <p className="text-[12px] text-text">{sandboxSkipsCopy(sandboxSkips.count)}</p>
+          <SkipList
+            testId="drawer-sandbox-skip-list"
+            tests={sandboxSkips.tests}
+            more={Math.max(0, sandboxSkips.count - sandboxSkips.tests.length)}
+          />
+        </div>
       ) : null}
       {report !== null && !errored ? (
         html ? (
