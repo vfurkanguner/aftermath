@@ -1,0 +1,335 @@
+// iPhone app M1 (docs/superpowers/specs/2026-12-07-iphone-app-design.md §4–§5): pairing a phone.
+// The host's Settings → Remote access → "Pair a phone" shows a QR code of a one-time link; a phone
+// (played here by Node with a P-256 key, as the Secure Enclave holds) speaks `/pair` v2 to the
+// address in that link, both sides show the same 6-digit code, the owner approves, and the phone's
+// P-256 signed requests are then accepted.
+//
+// How this can fail (written before the code):
+// - "Pair a phone" opens a plain window (no QR, no link), or the link misses the host id, its key,
+//   a reachable `addr:port` or the token;
+// - the QR code is not shown, or the text link differs from the one the server published;
+// - a phone that scanned the QR (a valid `qrMac`) is shown as another person, or one without it
+//   (or with a wrong one) is shown as the owner's ("Your iPhone");
+// - the two sides compute different codes (the v2 code binds the key algorithm and both push keys);
+// - Approve stores a Mac row (`ed25519`, `mac`) for the phone, no push key, or leaves the window open;
+// - the phone's P-256 signature is refused, or a tampered one is accepted.
+//
+// Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
+// in through the fake issuer; the host binds loopback and advertises a per-test service type.
+import { createHash, createHmac, createECDH, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import WebSocket from "ws";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { streamValues } from "./helpers/board";
+import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
+import { openSettings } from "./helpers/phase9";
+import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, lanRequest } from "./helpers/remote-signer";
+import { target } from "./helpers/target";
+
+const { screenshot, record, writeReport } = p14;
+
+/** Spec values (contracts `remote.ts`), restated so a drift fails. */
+const PAIR_CONTEXT_V2 = "aftermath-pair-v2";
+const PAIR_QR_CONTEXT = "aftermath-pair-v2-qr";
+const PHONE_URL_PREFIX = "aftermath://pair?";
+const SEP = "\n";
+const B64 = "base64url";
+const DB_FILE = "aftermath.db";
+const SIGNED_PROBE_PATH = "/no-such-route";
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_NOT_FOUND = 404;
+const NAMES_SETTLE_MS = 5_000;
+const PHONE_NAME = "E2E iPhone";
+
+/** Copy (plan-chosen, contracts `PAIRING_COPY`). */
+const COPY_PAIR_A_PHONE = "Pair a phone";
+const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const PAGE_SIGNED_IN = "You're signed in to Aftermath";
+const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
+const COPY_PHONE_WAITING = /^Waiting for your iPhone · closes in \d+:\d{2}$/;
+const COPY_PHONE_TITLE = "Pair an iPhone";
+const COPY_YOUR_PHONE = "Your iPhone (scanned the code)";
+const COPY_PHONE_LABEL = "iPhone";
+const COPY_ANOTHER_PERSON = "Another person";
+const COPY_NOT_VERIFIED = "not verified";
+
+test.describe.configure({ mode: "serial" });
+test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
+
+type PhoneHost = {
+  on: boolean;
+  hostId: string | null;
+  hostPub: string | null;
+  port: number | null;
+  pairing: { closesAt: number; pending: { requestId: string; code: string; kind: string; verification: string; deviceKind?: string } | null; phoneUrl?: string } | null;
+};
+
+let live: Instance[] = [];
+let issuer: FakeIssuer | undefined;
+let browser: CaptureBrowser | undefined;
+let namesBefore: ReturnType<typeof macNames> | undefined;
+
+test.beforeAll(() => {
+  namesBefore = macNames();
+});
+test.afterEach(async () => {
+  const info = test.info();
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeInstances(live);
+  live = [];
+  await browser?.close().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  browser = undefined;
+  issuer = undefined;
+  stopDnsSd();
+  await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
+  expect(macNames(), "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
+});
+test.afterAll(() => {
+  writeReport();
+});
+
+// ---------------------------------------------------------------- the rig
+
+/** The host: loopback, its own Bonjour type, signed in as the owner through the fake issuer. */
+const launchHost = async (): Promise<Instance> => {
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  const inst = await launchInstance("A", {
+    env: {
+      AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
+      AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
+      AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
+      AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
+    },
+  });
+  live.push(inst);
+  return inst;
+};
+
+const capturedUrls = (inst: Instance): Promise<string[]> =>
+  inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
+
+const signInOwner = async (inst: Instance): Promise<void> => {
+  const panel = await openSettings(inst.page, "accounts");
+  const section = panel.getByTestId("settings-sign-in");
+  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
+  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
+  await section.getByTestId("google-client-save").click();
+  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  const before = (await capturedUrls(inst)).length;
+  await section.getByTestId("sign-in-google").click();
+  await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
+  issuer!.setNextLogin("owner");
+  const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await page.close();
+  await expect(section.getByTestId("sign-in-account")).toHaveText(`${FAKE_ACCOUNTS.owner.name} · ${FAKE_ACCOUNTS.owner.email}`, { timeout: UI_MS });
+};
+
+const remoteHost = async (page: Page, until: (h: PhoneHost) => boolean): Promise<PhoneHost> => {
+  const values = (await streamValues(page, "WatchRemoteHost", {}, { until: (v) => v.some((x) => until(x as PhoneHost)), ms: UI_MS })) as PhoneHost[];
+  const hit = [...values].reverse().find(until);
+  if (hit === undefined) throw new Error(`WatchRemoteHost never matched: ${JSON.stringify(values.at(-1))}`);
+  return hit;
+};
+
+const remoteSection = async (page: Page): Promise<Locator> => {
+  const panel = await openSettings(page, "remote");
+  const section = panel.getByTestId("settings-remote");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  return section;
+};
+
+/** Signed in, remote access On, then "Pair a phone": the QR and the link the server published. */
+const openPhoneWindow = async (t: string): Promise<{ a: Instance; section: Locator; url: URL; host: PhoneHost }> => {
+  const a = await launchHost();
+  await signInOwner(a);
+  const section = await remoteSection(a.page);
+  const toggle = section.getByTestId("remote-access-switch");
+  await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await remoteHost(a.page, (h) => h.on);
+  const pairPhone = section.getByTestId("remote-pair-phone");
+  await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
+  await pairPhone.click();
+  const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  const qr = section.getByTestId("remote-phone-pairing");
+  await expect(qr).toBeVisible({ timeout: UI_MS });
+  await expect(qr.getByTestId("remote-phone-qr")).toBeVisible();
+  await expect(qr.getByTestId("remote-phone-qr")).toHaveAttribute("aria-label", COPY_PHONE_TITLE);
+  await expect(qr.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
+  await expect(section.getByTestId("remote-pairing-window")).toHaveText(COPY_PHONE_WAITING);
+  await screenshot(a.page, t, "a-phone-qr");
+  const raw = host.pairing!.phoneUrl!;
+  expect(raw.startsWith(PHONE_URL_PREFIX)).toBe(true);
+  return { a, section, url: new URL(raw), host };
+};
+
+/** The phone: a P-256 signing key (the Secure Enclave's curve) and a push key-agreement key. */
+const makePhone = (): { key: KeyObject; devicePub: string; pushKexPub: string } => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  const devicePub = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, B64), Buffer.from(jwk.y, B64)]).toString(B64);
+  const kex = createECDH("prime256v1");
+  kex.generateKeys();
+  return { key: privateKey, devicePub, pushKexPub: kex.getPublicKey().toString(B64) };
+};
+
+const qrMac = (token: string, hostId: string, devicePub: string, pushKexPub: string): string =>
+  createHmac("sha256", Buffer.from(token, B64)).update([PAIR_QR_CONTEXT, hostId, "p256", devicePub, pushKexPub].join(SEP), "utf8").digest().toString(B64);
+
+const codeV2 = (f: { hostPub: string; devicePub: string; pushKexPub: string; hostPushKexPub: string; hostNonce: string; clientNonce: string }): string => {
+  const digest = createHash("sha256")
+    .update([PAIR_CONTEXT_V2, "p256", f.hostPub, f.devicePub, f.pushKexPub, f.hostPushKexPub, f.hostNonce, f.clientNonce].join(SEP), "utf8")
+    .digest("hex");
+  return (BigInt(`0x${digest}`) % 1_000_000n).toString().padStart(6, "0");
+};
+
+type Socket = { send: (m: unknown) => void; next: () => Promise<Record<string, unknown>>; close: () => void };
+const openSocket = (url: string): Promise<Socket> =>
+  new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const queue: Record<string, unknown>[] = [];
+    const waiters: ((m: Record<string, unknown>) => void)[] = [];
+    ws.on("message", (data) => {
+      const m = JSON.parse(String(data)) as Record<string, unknown>;
+      const w = waiters.shift();
+      if (w !== undefined) w(m);
+      else queue.push(m);
+    });
+    ws.on("error", reject);
+    ws.on("open", () =>
+      resolve({
+        send: (m) => ws.send(JSON.stringify(m)),
+        next: () => new Promise((r) => (queue.length > 0 ? r(queue.shift()!) : waiters.push(r))),
+        close: () => ws.close(),
+      }),
+    );
+  });
+
+/** The phone's `/pair` v2 up to the shown code; `mac`: the `qrMac` it sends (undefined: none). */
+const phoneReachesCode = async (url: URL, phone: ReturnType<typeof makePhone>, mac: string | undefined): Promise<{ socket: Socket; code: string }> => {
+  const q = url.searchParams;
+  const socket = await openSocket(`ws://${q.get("a")!.split(",")[0]}/pair`);
+  const clientNonce = randomBytes(32).toString(B64);
+  socket.send({
+    v: 2,
+    deviceName: PHONE_NAME,
+    appVersion: "0.0.0-e2e",
+    deviceKind: "phone",
+    devicePubAlg: "p256",
+    devicePub: phone.devicePub,
+    pushKexPub: phone.pushKexPub,
+    commit: createHash("sha256").update(clientNonce, "utf8").digest().toString(B64),
+    ...(mac === undefined ? {} : { qrMac: mac }),
+  });
+  const step2 = await socket.next();
+  expect(step2.hostId).toBe(q.get("h"));
+  expect(step2.hostPub).toBe(q.get("k"));
+  expect(typeof step2.hostPushKexPub).toBe("string");
+  socket.send({ clientNonce });
+  const code = codeV2({
+    hostPub: q.get("k")!,
+    devicePub: phone.devicePub,
+    pushKexPub: phone.pushKexPub,
+    hostPushKexPub: step2.hostPushKexPub as string,
+    hostNonce: step2.hostNonce as string,
+    clientNonce,
+  });
+  return { socket, code };
+};
+
+const signedProbe = (port: number, hostId: string, deviceId: string, key: KeyObject, tamper = false) => {
+  const ts = String(Date.now());
+  const nonce = randomBytes(16).toString(B64);
+  const sig = sign("sha256", canonicalRequest({ hostId, method: "GET", pathAndQuery: SIGNED_PROBE_PATH, ts, nonce }), { key, dsaEncoding: "ieee-p1363" });
+  if (tamper) sig[7] = sig[7]! ^ 1;
+  return lanRequest(port, SIGNED_PROBE_PATH, { headers: { [HEADER_DEVICE]: deviceId, [HEADER_TS]: ts, [HEADER_NONCE]: nonce, [HEADER_SIG]: sig.toString(B64) } });
+};
+
+const query = (dbFile: string, sql: string, ...params: string[]): Record<string, unknown>[] => {
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  try {
+    return db.prepare(sql).all(...params) as Record<string, unknown>[];
+  } finally {
+    db.close();
+  }
+};
+
+// ---------------------------------------------------------------- tests
+
+test("phone-pairing-qr-owner", async () => {
+  const t = "phone-pairing-qr-owner";
+  const { a, url, host } = await openPhoneWindow(t);
+  const q = url.searchParams;
+  expect(q.get("v")).toBe("2");
+  expect(q.get("h")).toBe(host.hostId);
+  expect(q.get("k")).toBe(host.hostPub);
+  expect(q.get("a")!.split(",")).toContain(`127.0.0.1:${host.port}`);
+  expect(Buffer.from(q.get("t")!, B64)).toHaveLength(16);
+
+  const phone = makePhone();
+  const { socket, code } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+
+  // The owner's prompt: their own account, "iPhone", the phone's name, "Your iPhone", the same code.
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  await expect(prompt.getByTestId("pairing-prompt-name")).toHaveText(FAKE_ACCOUNTS.owner.name);
+  await expect(prompt.getByTestId("pairing-prompt-verification")).toHaveText(COPY_PHONE_LABEL);
+  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
+  await expect(prompt.getByTestId("pairing-prompt-kind")).toHaveText(COPY_YOUR_PHONE);
+  await expect(prompt.getByTestId("pairing-prompt-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
+  await expect(prompt.getByTestId("pairing-prompt-projects")).toHaveCount(0);
+  const approve = prompt.getByTestId("pairing-prompt-approve");
+  await expect(approve).toBeDisabled();
+  await screenshot(a.page, t, "a-prompt-phone");
+
+  // The phone's "Codes match", then the owner's Approve.
+  socket.send({ confirm: "match" });
+  await expect(approve).toBeEnabled({ timeout: UI_MS });
+  await approve.click();
+  const paired = await socket.next();
+  expect(paired).toMatchObject({ paired: true, pairedAs: "owner" });
+  socket.close();
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  await remoteHost(a.page, (h) => h.pairing === null);
+  const deviceId = paired.deviceId as string;
+
+  // Stored as a phone with a P-256 key and a sealed push key, on the owner's account.
+  const db = join(a.dataDir, DB_FILE);
+  expect(
+    query(db, `SELECT d.key_alg AS keyAlg, d.device_kind AS kind, a.kind AS accountKind FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id WHERE d.id = ?`, deviceId),
+  ).toEqual([{ keyAlg: "p256", kind: "phone", accountKind: "owner" }]);
+  expect(query(db, `SELECT device_id AS id FROM device_push_keys WHERE device_id = ?`, deviceId)).toHaveLength(1);
+
+  // Its P-256 signature passes the guard (an unknown route answers 404); tampered or another key: 401.
+  expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key)).status).toBe(HTTP_NOT_FOUND);
+  expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key, true)).status).toBe(HTTP_UNAUTHORIZED);
+  expect((await signedProbe(host.port!, host.hostId!, deviceId, makePhone().key)).status).toBe(HTTP_UNAUTHORIZED);
+});
+
+test("phone-pairing-wrong-qr-is-another-person", async () => {
+  const t = "phone-pairing-wrong-qr-is-another-person";
+  const { a, url } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const { socket, code } = await phoneReachesCode(url, phone, randomBytes(32).toString(B64));
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  await expect(prompt.getByTestId("pairing-prompt-verification")).toHaveText(COPY_NOT_VERIFIED);
+  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
+  await expect(prompt.getByTestId("pairing-prompt-kind")).toHaveText(COPY_ANOTHER_PERSON);
+  await expect(prompt.getByTestId("pairing-prompt-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
+  await screenshot(a.page, t, "a-prompt-not-owner");
+  // "Codes don't match" from the phone ends it on the host too, and nothing is stored.
+  socket.send({ reject: "mismatch" });
+  expect(await socket.next()).toEqual({ refused: "mismatch" });
+  socket.close();
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  expect(query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices WHERE device_kind = 'phone'`)).toHaveLength(0);
+});

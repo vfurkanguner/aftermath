@@ -8,6 +8,24 @@ const decodeBody = Schema.decodeUnknownSync(Schema.fromJsonString(EventBody));
 const decodeActor = Schema.decodeUnknownSync(Schema.fromJsonString(Actor));
 
 /**
+ * MCP Apps (spec 2026-12-07 §3.4): a view's own asks (`app: true`) a previous process left pending,
+ * in turns that may long have ended. Boot recovery cancels them.
+ */
+export const pendingAppRequests = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{ readonly threadId: string; readonly turnId: string; readonly requestId: string }>`
+      SELECT r.thread_id AS threadId, r.turn_id AS turnId, json_extract(r.body, '$.requestId') AS requestId
+      FROM messages r
+      WHERE r.type = 'approval-request' AND json_extract(r.body, '$.app') = 1
+        AND NOT EXISTS (
+          SELECT 1 FROM messages v
+          WHERE v.thread_id = r.thread_id AND v.type = 'approval-resolved'
+            AND json_extract(v.body, '$.requestId') = json_extract(r.body, '$.requestId'))
+      ORDER BY r.thread_id, r.seq`;
+  }).pipe(Effect.orDie);
+
+/**
  * Replay reads one row per event, and a long thread is mostly deltas (a 500-turn thread is about
  * 69k rows, 66k of them deltas). A delta's body is `{type, partId, text, parentToolCallId?}`,
  * written by this server from a decoded `EventBody`, so SQLite extracts its strings and the row skips `JSON.parse`

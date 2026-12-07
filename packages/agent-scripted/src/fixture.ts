@@ -148,6 +148,30 @@ const BarrierStep = Schema.Struct({
   timeoutMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 
+/**
+ * MCP Apps (spec 2026-12-07): plays the agent CLI's part for a tool that has a view. Starts the
+ * stdio server `command args` (cwd: the turn's; `{{node}}` is this process's Node, run as Node;
+ * `{{fixtures}}` in an arg is the fixtures dir), lists its tools, reads `tool`'s `ui://` resource,
+ * calls `tool` with `input`, and emits the call, the view (`mcp-app-view`, its connection `null`
+ * when `unreachable`), then the result (`mcp-app-result` and `tool-result`) after `holdMs`. The
+ * call goes through the gate first, as the model's would. The server is named `server`.
+ */
+const McpAppStep = Schema.Struct({
+  type: Schema.Literal("mcpApp"),
+  server: Schema.String,
+  command: Schema.String,
+  args: Schema.Array(Schema.String),
+  tool: Schema.String,
+  input: Schema.Json,
+  holdMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  unreachable: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The view's connection names a command that cannot start, as for a server that refuses a second
+   * connection: the host has a config but its own dial fails.
+   */
+  brokenConnection: Schema.optionalKey(Schema.Boolean),
+});
+
 export const Step = Schema.Union([
   TextStep,
   ReasoningStep,
@@ -156,6 +180,7 @@ export const Step = Schema.Union([
   CrashStep,
   HangStep,
   McpProbeStep,
+  McpAppStep,
   BashEnvStep,
   TurnToolStep,
   TurnToolsStep,

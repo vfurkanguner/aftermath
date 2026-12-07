@@ -11,6 +11,8 @@ import {
   HtmlRenderUnavailable,
   type HtmlRenderUnavailableReason,
   isHtmlPath,
+  MCP_APP_VIEW_FILE,
+  type McpUiCsp,
   NotFound,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option } from "effect";
@@ -42,12 +44,16 @@ export type RenderEntry =
       readonly confinement: Confinement;
       readonly projectId: string;
     }
-  | { readonly kind: "block"; readonly html: Buffer; readonly projectId: string };
+  | { readonly kind: "block"; readonly html: Buffer; readonly projectId: string }
+  /** MCP Apps (spec 2026-12-07): a tool's view, served with the CSP its server declared. */
+  | { readonly kind: "mcp-app"; readonly html: Buffer; readonly csp: McpUiCsp; readonly projectId: string };
 
 export interface HtmlRendersShape {
   readonly grantFile: (threadId: string, path: string) => Effect.Effect<HtmlRenderGrant, HtmlRenderUnavailable | NotFound | DbError>;
   readonly grantBlock: (threadId: string, html: string) => Effect.Effect<HtmlRenderGrant, HtmlRenderUnavailable | NotFound | DbError>;
   readonly lookup: (cap: string) => Option.Option<RenderEntry>;
+  /** A cap for an MCP App view's HTML (the caller checked the thread); its URL. */
+  readonly grantApp: (projectId: string, html: string, csp: McpUiCsp) => string;
 }
 
 export class HtmlRenders extends Context.Service<HtmlRenders, HtmlRendersShape>()("aftermath/HtmlRenders") {}
@@ -155,6 +161,9 @@ export const htmlRendersLayer = Layer.effect(
         }),
       );
 
-    return HtmlRenders.of({ grantFile, grantBlock, lookup: store.lookup });
+    const grantApp: HtmlRendersShape["grantApp"] = (projectId, html, csp) =>
+      frameUrl(store.put({ kind: "mcp-app", html: Buffer.from(html, "utf8"), csp, projectId }), MCP_APP_VIEW_FILE);
+
+    return HtmlRenders.of({ grantFile, grantBlock, grantApp, lookup: store.lookup });
   }),
 );

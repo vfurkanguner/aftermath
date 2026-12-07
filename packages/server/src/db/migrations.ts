@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
-import { remoteMigration } from "./remote.js";
+import { iphoneDevicesMigration, remoteMigration } from "./remote.js";
 import { attachmentAccountMigration } from "./attachments.js";
 import { SEARCH_DDL } from "./search-schema.js";
 import { planBackfill } from "./thread-tree.js";
@@ -1000,7 +1000,31 @@ const cardHarnessMigration = Effect.gen(function* () {
 });
 
 /**
- * 0041 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
+ * 0041 MCP Apps (spec 2026-12-07-mcp-apps-design §3.3): a tool call's view, its HTML (third-party, served
+ * only on `/frame` with the view's CSP), the call's input and its result. Never a connection config.
+ */
+const mcpAppViewsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS mcp_app_views (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    tool_call_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    server TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    resource_uri TEXT NOT NULL,
+    html TEXT NOT NULL,
+    csp_json TEXT NOT NULL,
+    prefers_border INTEGER NOT NULL,
+    tool_description TEXT NOT NULL,
+    tool_input_json TEXT NOT NULL,
+    result_json TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (thread_id, tool_call_id)
+  )`;
+});
+
+/**
+ * 0043 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
  * worktree a review run's verdict was given on (every verdict, not only an approve). A review
  * requested while the content still matches the last `changes` verdict's is not run again. NULL:
  * none recorded (older rows, or no verdict). Idempotent.
@@ -1054,5 +1078,7 @@ export const migrations = {
   "0038_scm_undo": scmUndoMigration,
   "0039_scheduled_tasks": scheduledTasksMigration,
   "0040_card_harness": cardHarnessMigration,
-  "0041_run_reviewed_fingerprint": runReviewedFingerprintMigration,
+  "0041_mcp_app_views": mcpAppViewsMigration,
+  "0042_iphone_devices": iphoneDevicesMigration,
+  "0043_run_reviewed_fingerprint": runReviewedFingerprintMigration,
 };

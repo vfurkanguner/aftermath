@@ -104,6 +104,39 @@ export const HELLO_PATH = "/hello";
 export const HELLO_CHALLENGE_PARAM = "c";
 /** The pairing WebSocket (Task 5); unsigned, served only while the owner holds the window open. */
 export const PAIR_PATH = "/pair";
+// ---------------------------------------------------------------- iPhone (2026-12-07 spec)
+
+/**
+ * The contract's version for clients that tolerate skew (the iPhone app, spec §3): a phone works
+ * with any host on the same `major`. `major` goes up on any change a phone built against the
+ * previous one cannot survive (a removed or renamed RPC, a non-additive shape change, a changed
+ * signing or pairing wire string); additive changes bump `minor`. Mac-to-Mac links keep their
+ * exact-version rule.
+ */
+export const CONTRACT_VERSION = { major: 1, minor: 0 } as const;
+export const contractVersionText = (): string => `${CONTRACT_VERSION.major}.${CONTRACT_VERSION.minor}`;
+/** A device's signing key: Ed25519 (Macs) or P-256 (the phone's Secure Enclave). */
+export const DEVICE_KEY_ALGS = ["ed25519", "p256"] as const;
+export const DeviceKeyAlg = Schema.Literals(DEVICE_KEY_ALGS);
+export type DeviceKeyAlg = typeof DeviceKeyAlg.Type;
+export const DEVICE_KINDS = ["mac", "phone"] as const;
+export const DeviceKind = Schema.Literals(DEVICE_KINDS);
+export type DeviceKind = typeof DeviceKind.Type;
+/** The `/pair` protocol version a phone speaks (`hello.v`); Macs keep `PAIR_PROTOCOL_VERSION`. */
+export const PAIR_PROTOCOL_VERSION_V2 = 2;
+/** Pairing v2's comparison code input: the key algorithm and both push keys are bound. */
+export const PAIR_CONTEXT_V2 = "aftermath-pair-v2";
+/** The `qrMac` a QR-scanning phone sends: HMAC-SHA256 keyed with the QR token. */
+export const PAIR_QR_CONTEXT = "aftermath-pair-v2-qr";
+/** The push key's HKDF `info` prefix (`‖ hostId ‖ deviceId`). */
+export const PUSH_KEY_CONTEXT = "aftermath-push-v1";
+/** The phone window's QR token: this many random bits, base64url. */
+export const PAIR_QR_TOKEN_BITS = 128;
+/** A P-256 public key on the wire: the uncompressed X9.63 point (`04 ‖ X ‖ Y`), base64url. */
+export const P256_POINT_BYTES = 65;
+/** The pair link a phone scans: `aftermath://pair?v=2&h=&k=&n=&a=&t=`. */
+export const PHONE_PAIR_URL_PREFIX = "aftermath://pair";
+
 /** Bonjour: the service type and the TXT record, exactly `v=1` and `id=<hostId>`. */
 export const BONJOUR_SERVICE_TYPE = "_aftermath._tcp";
 export const BONJOUR_TXT_VERSION = "1";
@@ -188,6 +221,13 @@ export const PAIRING_COPY = {
   accountChoice: "Account",
   alreadyGranted: "already granted",
   linkUnverified: "Not verified: “{name}” is the name the other Mac gave, not one Google confirmed",
+  // iPhone spec §5.1 (plan-chosen)
+  pairAPhone: "Pair a phone",
+  phoneTitle: "Pair an iPhone",
+  phoneScan: "Scan this code with the Aftermath app on your iPhone.",
+  phoneWaiting: "Waiting for your iPhone · closes in {time}",
+  yourPhone: "Your iPhone (scanned the code)",
+  phoneLabel: "iPhone",
 } as const;
 export const pairingCopy = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
@@ -298,8 +338,11 @@ export type PairingAccount = typeof PairingAccount.Type;
 export const PairingRequest = Schema.Struct({
   requestId: Schema.String,
   account: Schema.Struct({ name: Schema.String, email: Schema.NullOr(Schema.String) }),
-  verification: Schema.Literals(["google", "none"]),
+  /** `qr`: a phone that scanned this window's QR code (iPhone spec §5.2): the owner's device. */
+  verification: Schema.Literals(["google", "none", "qr"]),
   kind: PairedAs,
+  /** A phone (pairing v2); absent for a Mac. */
+  deviceKind: Schema.optionalKey(DeviceKind),
   matchedAccountId: Schema.NullOr(Schema.String),
   /** A revoked account holds this verified `sub`: an approval makes a new account (a revoked one stays revoked). */
   previouslyRevoked: Schema.Boolean,
@@ -389,6 +432,8 @@ export const RemoteHostState = Schema.Struct({
       /** A device holds the one slot but has not shown its code yet ("A device is trying to pair…"). */
       connecting: Schema.Boolean,
       pending: Schema.NullOr(PairingRequest),
+      /** "Pair a phone": the link the QR code shows (it carries this window's one-time token). */
+      phoneUrl: Schema.optionalKey(Schema.String),
     }),
   ),
   connected: Schema.Array(RemoteConnected),
@@ -693,7 +738,8 @@ export const RemoteRpcs = RpcGroup.make(
    * Host: opens the pairing window (`PAIRING_WINDOW_MS`; again: a fresh window). `/pair` answers
    * only while it is open; one approval, three refusals, Close, Off or a sign-out close it.
    */
-  Rpc.make("OpenPairingWindow", { payload: {}, error: Schema.Union([NotSignedIn, RemoteOff, DbError]) }),
+  /** `phone`: "Pair a phone": the window also shows a QR code whose token makes the phone the owner's. */
+  Rpc.make("OpenPairingWindow", { payload: { phone: Schema.optionalKey(Schema.Boolean) }, error: Schema.Union([NotSignedIn, RemoteOff, DbError]) }),
   Rpc.make("ClosePairingWindow", { payload: {}, error: DbError }),
   /**
    * Host: the owner's answer to the pending request. `grants` (project ids) and `sameAs` (an existing

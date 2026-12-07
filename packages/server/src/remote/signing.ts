@@ -8,7 +8,9 @@ import {
   REMOTE_FIELD_SEPARATOR,
   REMOTE_NONCE_BITS,
   REMOTE_TS_SKEW_MS,
+  P256_POINT_BYTES,
   REQUEST_SIG_CONTEXT,
+  type DeviceKeyAlg,
 } from "@aftermath/contracts";
 import { Data, Effect } from "effect";
 import type { PairedDeviceRow } from "../db/remote.js";
@@ -17,7 +19,7 @@ import type { NonceCache } from "./nonce-cache.js";
 /*
  * Signed connections (remote-access spec): every LAN request and upgrade carries `Aftermath-Device`,
  * `Aftermath-Ts` (unix ms), `Aftermath-Nonce` (128 random bits, base64url) and `Aftermath-Sig`
- * (Ed25519 by the device key, base64url) over `"aftermath-req-v1" ‖ hostId ‖ method ‖ path+query ‖
+ * (by the device key, base64url: Ed25519 for a Mac, P-256 for a phone, `verifyDeviceSig`) over `"aftermath-req-v1" ‖ hostId ‖ method ‖ path+query ‖
  * ts ‖ nonce`, `‖` a `\n` join. The host checks, in this order: the device is paired and not
  * revoked and neither is its account; `|ts − now| ≤ 30 s`; the nonce is unseen in 60 s; the
  * signature. Every failure is the same `Unauthorized` (the listener answers a bare 401): which
@@ -74,6 +76,43 @@ const single = (headers: Headers, name: string): string | undefined => {
   return typeof value === "string" ? value : undefined;
 };
 
+const P256_SIG_BYTES = 64;
+const P256_POINT_PREFIX = 0x04;
+const P256_COORD_BYTES = 32;
+
+/**
+ * A device signature, checked with the algorithm stored for the device (iPhone spec §4), never one
+ * a request names. Ed25519: a raw 32-byte key, a 64-byte signature. P-256: the 65-byte uncompressed
+ * point and a raw `r ‖ s` signature (IEEE P1363, 64 bytes) over SHA-256 of `payload`; a DER
+ * signature is refused. Malformed keys or signatures are a plain `false`.
+ */
+export const verifyDeviceSig = (alg: DeviceKeyAlg, devicePub: string, payload: Buffer, sigText: string): boolean => {
+  if (alg === "p256") {
+    const sig = decodeB64url(sigText, P256_SIG_BYTES);
+    const point = decodeB64url(devicePub, P256_POINT_BYTES);
+    if (sig === undefined || point === undefined || point[0] !== P256_POINT_PREFIX) return false;
+    try {
+      const key = createPublicKey({
+        key: {
+          kty: "EC",
+          crv: "P-256",
+          x: point.subarray(1, 1 + P256_COORD_BYTES).toString(B64URL),
+          y: point.subarray(1 + P256_COORD_BYTES).toString(B64URL),
+        },
+        format: "jwk",
+      });
+      return verify("sha256", payload, { key, dsaEncoding: "ieee-p1363" }, sig);
+    } catch {
+      // Not a point on the curve.
+      return false;
+    }
+  }
+  const sig = decodeB64url(sigText, ED25519_SIG_BYTES);
+  if (sig === undefined || decodeB64url(devicePub, ED25519_KEY_BYTES) === undefined) return false;
+  const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: devicePub }, format: "jwk" });
+  return verify(null, payload, key, sig);
+};
+
 export interface Verifier {
   readonly verifyRequest: (headers: Headers, method: string, pathAndQuery: string) => Effect.Effect<RemoteCaller, Unauthorized>;
 }
@@ -82,7 +121,7 @@ export const makeVerifier = (deps: {
   readonly hostId: string;
   readonly findDevice: (deviceId: string) => Effect.Effect<PairedDeviceRow | undefined>;
   /** An ended device's key (revoked, or its account revoked), for the `unpaired` answer. */
-  readonly findEnded?: ((deviceId: string) => Effect.Effect<{ readonly devicePub: string } | undefined>) | undefined;
+  readonly findEnded?: ((deviceId: string) => Effect.Effect<{ readonly devicePub: string; readonly keyAlg?: DeviceKeyAlg } | undefined>) | undefined;
   readonly nonces: NonceCache;
   readonly now: () => number;
   /**
@@ -106,11 +145,8 @@ export const makeVerifier = (deps: {
         const ended = deps.findEnded === undefined ? undefined : yield* deps.findEnded(deviceId);
         const endedNow = deps.now();
         if (ended !== undefined && TS.test(ts) && Math.abs(Number(ts) - endedNow) <= REMOTE_TS_SKEW_MS) {
-          const endedSig = decodeB64url(sigText, ED25519_SIG_BYTES);
-          if (endedSig !== undefined && decodeB64url(ended.devicePub, ED25519_KEY_BYTES) !== undefined) {
-            const endedKey = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: ended.devicePub }, format: "jwk" });
-            if (verify(null, canonicalRequest({ hostId: deps.hostId, method, pathAndQuery, ts, nonce }), endedKey, endedSig)) return yield* new Unauthorized({ unpaired: true });
-          }
+          const payload = canonicalRequest({ hostId: deps.hostId, method, pathAndQuery, ts, nonce });
+          if (verifyDeviceSig(ended.keyAlg ?? "ed25519", ended.devicePub, payload, sigText)) return yield* new Unauthorized({ unpaired: true });
         }
         return yield* new Unauthorized({});
       }
@@ -122,12 +158,8 @@ export const makeVerifier = (deps: {
       // 3. The nonce is unseen in the last 60 s.
       if (decodeB64url(nonce, NONCE_BYTES) === undefined || deps.nonces.seen(deviceId, nonce, now)) return yield* new Unauthorized({});
       // 4. The signature.
-      const sig = decodeB64url(sigText, ED25519_SIG_BYTES);
-      const pubBytes = decodeB64url(device.devicePub, ED25519_KEY_BYTES);
-      if (sig === undefined || pubBytes === undefined) return yield* new Unauthorized({});
-      const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: device.devicePub }, format: "jwk" });
       const payload = canonicalRequest({ hostId: deps.hostId, method, pathAndQuery, ts, nonce });
-      if (!verify(null, payload, key, sig)) return yield* new Unauthorized({});
+      if (!verifyDeviceSig(device.keyAlg ?? "ed25519", device.devicePub, payload, sigText)) return yield* new Unauthorized({});
       deps.nonces.record(deviceId, nonce, now);
       return { deviceId: device.deviceId, accountId: device.accountId, name: device.name, isOwner: device.isOwner } satisfies RemoteCaller;
     }),

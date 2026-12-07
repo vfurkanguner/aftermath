@@ -53,6 +53,8 @@ import { mediaHandlersLayer } from "./handlers/media.js";
 import { frameHandlersLayer } from "./handlers/frames.js";
 import { frameRoute } from "./frames/frame-route.js";
 import { htmlRendersLayer } from "./frames/html-renders.js";
+import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
+import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
 import { resolveAccountFor } from "./accounts/resolve.js";
@@ -580,6 +582,16 @@ export const startServer = (
     if (opts.shellPort.connected) yield* followShellBrowser(shellBrowser, opts.shellPort.messages).pipe(Effect.forkIn(scope));
     chatService.addTurnTools(browserToolsProvider({ browser: shellBrowser, prefs: () => appSettings.get().browser }));
 
+    // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
+    const mcpApps = yield* Layer.buildWithScope(
+      mcpAppsLayer().pipe(
+        Layer.provide(Layer.succeedContext(renders)),
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+
     // The access table (remote access, Task 9): one registry for both apps. The RPC protocol is
     // made here so the LAN app serves the same RPC server, behind its own signature guard.
     const access = yield* Layer.buildWithScope(accessRegistryLayer.pipe(Layer.provide(Layer.succeedContext(db))), scope).pipe(
@@ -701,6 +713,7 @@ export const startServer = (
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),
+      mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),

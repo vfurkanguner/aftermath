@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import { extname, sep } from "node:path";
-import { FRAME_PATH, HTML_BLOCK_FILE } from "@aftermath/contracts";
+import { FRAME_PATH, HTML_BLOCK_FILE, MCP_APP_VIEW_FILE, mcpAppCsp } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import { NodeStream } from "@effect/platform-node";
@@ -74,9 +74,9 @@ export const frameCsp = (self: string): string =>
     "base-uri 'none'",
   ].join("; ");
 
-const headersFor = (self: string, type: string) => ({
+const headersFor = (self: string, type: string, csp = frameCsp(self)) => ({
   "content-type": type,
-  "content-security-policy": frameCsp(self),
+  "content-security-policy": csp,
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "cache-control": "no-store",
@@ -150,6 +150,17 @@ export const frameHandler = (renders: HtmlRenders["Service"]) => (request: HttpS
     const entry = found.value;
     const self = `http://${host}${FRAME_PATH}/${parsed.cap}/`;
     const head = request.method === "HEAD";
+    if (entry.kind === "mcp-app") {
+      // One file, under the view's own CSP: only the origins its server declared.
+      if (parsed.segments.length !== 1 || parsed.segments[0] !== MCP_APP_VIEW_FILE) return notFound();
+      const headers = {
+        ...headersFor(self, contentTypeOf(MCP_APP_VIEW_FILE), mcpAppCsp(self, entry.csp)),
+        "content-length": String(entry.html.byteLength),
+      };
+      return head
+        ? HttpServerResponse.empty({ status: 200, headers })
+        : HttpServerResponse.uint8Array(entry.html, { status: 200, headers });
+    }
     if (entry.kind === "block") {
       // A block has one file; its relative links resolve under the cap and find nothing.
       if (parsed.segments.length !== 1 || parsed.segments[0] !== HTML_BLOCK_FILE) return notFound();

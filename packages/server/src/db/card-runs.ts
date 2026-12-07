@@ -546,7 +546,7 @@ export const replaceApproval = (cardId: string, expected: Pick<SavedApproval, "h
     return true;
   }).pipe(Effect.orDie);
 
-/** The worktree a review's verdict was given on (0041 `reviewed_fingerprint`). */
+/** The worktree a review's verdict was given on (0043 `reviewed_fingerprint`). */
 export const ReviewedFingerprint = Schema.Struct({ head: Schema.String, treeSha256: Schema.String });
 export type ReviewedFingerprint = typeof ReviewedFingerprint.Type;
 const decodeFingerprint = Schema.decodeUnknownOption(Schema.fromJsonString(ReviewedFingerprint));
@@ -565,7 +565,7 @@ export interface LastVerdict {
   /** The review's own thread (null: none recorded). */
   readonly threadId: string | null;
   readonly report: ReviewReport;
-  /** Null: not recorded (a row from before 0041). */
+  /** Null: not recorded (a row from before 0043). */
   readonly fingerprint: ReviewedFingerprint | null;
 }
 

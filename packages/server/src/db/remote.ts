@@ -1,3 +1,4 @@
+import type { DeviceKeyAlg } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -142,28 +143,45 @@ export interface PairedDeviceRow {
   /** The account's name (attribution), never the device's. */
   readonly name: string;
   readonly isOwner: boolean;
+  /** The device key's algorithm (absent: `ed25519`, a Mac); the verifier never takes it from a request. */
+  readonly keyAlg?: DeviceKeyAlg;
 }
 
 /** A paired device that is not revoked, on an account that is not revoked; else undefined. */
 export const findLiveDevice = (deviceId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ deviceId: string; devicePub: string; accountId: string; name: string; kind: string }>`
-      SELECT d.id AS deviceId, d.device_pub AS devicePub, a.id AS accountId, a.name AS name, a.kind AS kind
+    const rows = yield* sql<{ deviceId: string; devicePub: string; keyAlg: DeviceKeyAlg; accountId: string; name: string; kind: string }>`
+      SELECT d.id AS deviceId, d.device_pub AS devicePub, d.key_alg AS keyAlg, a.id AS accountId, a.name AS name, a.kind AS kind
       FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
       WHERE d.id = ${deviceId} AND d.revoked_at IS NULL AND a.revoked_at IS NULL`;
     const row = rows[0];
     return row === undefined
       ? undefined
-      : ({ deviceId: row.deviceId, devicePub: row.devicePub, accountId: row.accountId, name: row.name, isOwner: row.kind === "owner" } satisfies PairedDeviceRow);
+      : ({ deviceId: row.deviceId, devicePub: row.devicePub, keyAlg: row.keyAlg, accountId: row.accountId, name: row.name, isOwner: row.kind === "owner" } satisfies PairedDeviceRow);
   }).pipe(Effect.orDie);
 
 /** A device that is paired no longer (it or its account revoked): its public key, for the `unpaired` answer. */
 export const findEndedDevice = (deviceId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ devicePub: string }>`
-      SELECT d.device_pub AS devicePub FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
+    const rows = yield* sql<{ devicePub: string; keyAlg: DeviceKeyAlg }>`
+      SELECT d.device_pub AS devicePub, d.key_alg AS keyAlg FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
       WHERE d.id = ${deviceId} AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL)`;
     return rows[0];
   }).pipe(Effect.orDie);
+
+/**
+ * 0042 (iPhone spec §4, §5.2, §6.2): a device's key algorithm and kind, and the phone's push key
+ * (sealed with the Keychain data key; it goes with its device).
+ */
+export const iphoneDevicesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE paired_devices ADD COLUMN key_alg TEXT NOT NULL DEFAULT 'ed25519' CHECK (key_alg IN ('ed25519', 'p256'))`;
+  yield* sql`ALTER TABLE paired_devices ADD COLUMN device_kind TEXT NOT NULL DEFAULT 'mac' CHECK (device_kind IN ('mac', 'phone'))`;
+  yield* sql`CREATE TABLE device_push_keys (
+    device_id TEXT PRIMARY KEY REFERENCES paired_devices(id) ON DELETE CASCADE,
+    key_sealed TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`;
+});

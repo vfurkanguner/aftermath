@@ -21,6 +21,7 @@ import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
 import { CommandGroup, SubagentGroup, ToolRow } from "./tool-row";
 import { HtmlFileRender } from "@/frames/html-render";
+import { McpAppView } from "@/frames/mcp-app-view";
 import { assistantText, CopyAction, forgetTurnStart, type PartSegment, segmentParts, TurnRunning } from "./turn-chrome";
 import { TurnUsage } from "./turn-usage";
 
@@ -227,12 +228,14 @@ const Part = memo(function Part({
         <>
           <ToolRow part={part} />
           <HtmlFileRender threadId={threadId} part={part} />
+          {/* MCP Apps: the call's view, as soon as the tool runs. */}
+          {part.app !== undefined ? <McpAppView threadId={threadId} part={part} turnState={turnState} /> : null}
         </>
       );
     case "approval":
       // An unanswered request in a running turn is pinned above the composer (`PendingApprovals`);
       // the turn keeps only the answered (or cancelled) card, in its place in the history.
-      if (part.decision === null && turnOpen) return null;
+      if (part.decision === null && (turnOpen || part.app === true)) return null;
       return <ApprovalCard threadId={threadId} part={part} agentLabel={agentLabel} turnState={turnState} />;
     case "notice":
       return (

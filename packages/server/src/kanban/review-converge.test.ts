@@ -97,9 +97,9 @@ const CHANGES: ReviewReport = {
 };
 const APPROVE: ReviewReport = { verdict: "approve", summary: "Fine.", findings: [] };
 
-test("0041 is the next migration after 0040", () => {
+test("0043 is the next migration after 0042", () => {
   const keys = Object.keys(migrations);
-  expect(keys[keys.indexOf("0040_card_harness") + 1]).toBe("0041_run_reviewed_fingerprint");
+  expect(keys[keys.indexOf("0042_iphone_devices") + 1]).toBe("0043_run_reviewed_fingerprint");
 });
 
 // Failure: the owner's restart after a `changes` verdict got only "Continue", and the run went
