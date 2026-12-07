@@ -1,4 +1,4 @@
-import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
+import { ARCHIVE_LABEL, BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
 import { MoreHorizontal } from "lucide-react";
 import { forwardRef, type ComponentProps } from "react";
 import {
@@ -10,6 +10,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { setCardArchived } from "@/data/board";
 import { useBoardActions } from "./board-context";
 
 const stop = (e: { stopPropagation(): void }): void => e.stopPropagation();
@@ -35,7 +36,8 @@ const MenuButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { ti
 
 /**
  * The card's `…` menu (`card-move-menu`), also opened by ⇧F10 on the card: Open, and
- * `Move to ▸ <column>`, which puts the card at the top of that column. A closed menu is a plain
+ * `Move to ▸ <column>`, which puts the card at the top of that column, and in Backlog `Archive`
+ * (the column's closed "Archived" group; "Restore to Backlog" there takes it back). A closed menu is a plain
  * button: a board of 200 cards mounts no menu machinery until one is opened. On close, focus
  * goes back to the card (`onClosed`).
  */
@@ -103,6 +105,11 @@ export function MoveMenu({
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {column === "backlog" ? (
+          <DropdownMenuItem data-testid="card-menu-archive" onSelect={() => void setCardArchived(cardId, true)}>
+            {ARCHIVE_LABEL}
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -1,6 +1,7 @@
 import {
   AUTO_ROUNDS_DEFAULT,
   BOARD_COLUMNS,
+  isArchived,
   needsYouOf,
   landingColumn,
   CARD_TITLE_MAX,
@@ -79,6 +80,11 @@ export interface BoardMeta {
   readonly needsYou: readonly string[];
   /** "Automatic rounds per card" (`Board.autoRounds`): the `3` of a card's `2/3`. */
   readonly autoRounds: number;
+  /**
+   * Archived (2026-12-07): the Backlog's archived cards (`isArchived`), in board order. They are
+   * left out of the shown Backlog list and gathered in its closed "Archived (N)" group.
+   */
+  readonly archived: readonly string[];
 }
 
 
@@ -107,6 +113,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   paused: null,
   needsYou: EMPTY_IDS,
   autoRounds: AUTO_ROUNDS_DEFAULT,
+  archived: EMPTY_IDS,
 });
 const MISSING_TAG = "NotFound";
 
@@ -300,6 +307,21 @@ const showLists = (entry: Entry, next: ColumnLists): void => {
   for (const column of changed) notifySet(entry.columnListeners.get(column));
 };
 
+/**
+ * The lists without the Backlog's archived cards (their own group shows them). The server's lists
+ * keep them, so a move's index still finds its neighbour there (`serverIndex`).
+ */
+const withoutArchived = (entry: Entry, lists: ColumnLists): ColumnLists => {
+  const backlog = lists.backlog;
+  if (!backlog.some((id) => isArchivedId(entry, id))) return lists;
+  return { ...lists, backlog: backlog.filter((id) => !isArchivedId(entry, id)) };
+};
+
+const isArchivedId = (entry: Entry, id: string): boolean => {
+  const card = entry.cards.get(id);
+  return card !== undefined && isArchived(card);
+};
+
 /** The server's lists with every unconfirmed placement laid over, unless a drag or dialog holds. */
 const syncShown = (entry: Entry): void => {
   if (entry.holds > 0) return;
@@ -307,7 +329,7 @@ const syncShown = (entry: Entry): void => {
   for (const [cardId, p] of entry.placements) {
     if (entry.cards.has(cardId)) lists = placed(lists, cardId, p.column, p.index);
   }
-  showLists(entry, lists);
+  showLists(entry, withoutArchived(entry, lists));
 };
 
 /** A first run this window started has its thread now: open its chat once. */
@@ -350,6 +372,7 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.paused?.accountId === next.paused?.accountId &&
     prev.paused?.count === next.paused?.count &&
     sameIds(prev.needsYou, next.needsYou) &&
+    sameIds(prev.archived, next.archived) &&
     prev.autoRounds === next.autoRounds &&
     sameGit(prev.git, next.git)
   ) {
@@ -368,8 +391,10 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   let mergeQueue = 0;
   const autoRounds = board.autoRounds ?? AUTO_ROUNDS_DEFAULT;
   const needsYou: string[] = [];
+  const archived: string[] = [];
   for (const card of board.cards) {
     if (inMergeQueue(card.merge)) mergeQueue += 1;
+    if (isArchived(card)) archived.push(card.id);
     if (needsYouOf(card, autoRounds) !== null) needsYou.push(card.id);
     if (card.badge === "needs-approval") {
       needsApproval += 1;
@@ -413,6 +438,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     paused: pausedGroup(board.cards),
     needsYou,
     autoRounds,
+    archived,
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -1003,6 +1029,32 @@ export const openTestReport = async (cardId: string): Promise<string | null> => 
   }
   window.open(url.toString(), "_blank", "noopener");
   return null;
+};
+
+/**
+ * 2026-12-07 `SetCardArchived`: the card menu's Archive (`true`) or the archive group's "Restore to
+ * Backlog" (`false`). The reply's card is shown at once (out of, or back into, the Backlog list);
+ * a fixed-copy toast on failure.
+ */
+export const setCardArchived = async (cardId: string, archived: boolean): Promise<boolean> => {
+  const r = await call((c) => c.SetCardArchived({ cardId, archived }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  const entry = entryOfCard(cardId);
+  if (entry !== undefined) {
+    upsertCard(entry, r.value);
+    setMeta(entry, { ...entry.meta, archived: entry.server.backlog.filter((id) => isArchivedId(entry, id)) });
+    syncShown(entry);
+  }
+  return true;
+};
+
+/** The Backlog's archived cards (`BoardMeta.archived`), in board order. */
+export const useArchivedIds = (projectId: string): readonly string[] => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.archived ?? EMPTY_IDS);
 };
 
 /** `ResumeCardNow` ("Resume now" on a paused run); a fixed-copy toast on failure. */

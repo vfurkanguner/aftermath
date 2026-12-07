@@ -82,7 +82,7 @@ const forOwnerChat = (agentLabel: string, chatTitle: string): string => `by ${ag
 /** 2026-12-07: the activity lines of a stop, cancel and Resume now made for the owner from their own chat. */
 export const ownerStopLine = (agentLabel: string, chatTitle: string): string => `Stopped ${forOwnerChat(agentLabel, chatTitle)}`;
 export const ownerCancelLine = (agentLabel: string, chatTitle: string): string =>
-  `Cancelled ${forOwnerChat(agentLabel, chatTitle)}: in Backlog, not started or merged until the owner moves it`;
+  `Cancelled ${forOwnerChat(agentLabel, chatTitle)}: archived in Backlog, not started or merged until the owner restores it`;
 export const ownerResumeNowLine = (agentLabel: string, chatTitle: string): string =>
   `Resumed now ${forOwnerChat(agentLabel, chatTitle)}`;
 
@@ -576,7 +576,7 @@ export const agentToolsLayer = Layer.effectDiscard(
      * 2026-12-07 `board_stop_card`, the owner's own chat only: stops the card's live run as the
      * owner's Stop does (the stop written first, so a restart never resumes it; a waiting run
      * cancelled). With a column the card then moves there (the owner's confirmed drag); with
-     * `cancel` it goes to Backlog as `cancelled` (never pulled or merged until the owner moves it).
+     * `cancel` it goes to Backlog as `cancelled`: archived (never pulled or merged until the owner restores it).
      */
     const stopCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
       Effect.gen(function* () {
@@ -872,13 +872,13 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_stop_card",
           description:
-            "Only when the owner asks for it in this chat (never from a card's own run): stops a card's running or waiting run, as the owner's Stop does; it is not resumed after a restart. With column, the card then moves there. With cancel, the card goes to backlog marked cancelled: it is not started or merged until the owner moves it again. Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
+            "Only when the owner asks for it in this chat (never from a card's own run): stops a card's running or waiting run, as the owner's Stop does; it is not resumed after a restart. With column, the card then moves there. With cancel, the card is archived in backlog (marked cancelled): it is not started or merged until the owner restores it. Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
           params: [
             CARD_ID_PARAM,
             { ...COLUMN_PARAM, description: `Where the card goes once stopped (${BOARD_COLUMNS.join(", ")}). Omit it to leave the card where it is.`, required: false },
             {
               name: "cancel",
-              description: "true: cancel the card (to backlog, marked cancelled, never merged until the owner moves it).",
+              description: "true: cancel the card (archived in backlog, marked cancelled, never started or merged until the owner restores it).",
               values: ["true", "false"],
               required: false,
             },

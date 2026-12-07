@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { BoardCard, CardMerge } from "./board.js";
 import {
+  archivedHeading,
   findingRounds,
+  isArchived,
   harnessCardTitleOf,
   NEEDS_YOU_KINDS,
   needsYouCards,
@@ -66,7 +68,6 @@ describe("needsYouOf: the strip's row per attention kind", () => {
     ["failed", "in_progress", "failed", "The run failed", "resume", "Resume"],
     ["interrupted", "test", "interrupted", "The run was interrupted", "resume", "Run tests again"],
     ["harness-error", "test", "harness-error", "Harness error (not the card's code)", "resume", "Run tests again"],
-    ["cancelled", "backlog", "cancelled", "Cancelled: parked until you move it", "move-to-todo", "Move to Todo"],
     ["main-conflict", "review", "main-conflict", "Merging main conflicts", "move-to-in-progress", "Move to In progress"],
     ["main-conflict", "test", "main-conflict", "Merging main conflicts", "move-to-in-progress", "Move to In progress"],
   ];
@@ -100,6 +101,15 @@ describe("needsYouOf: the strip's row per attention kind", () => {
 
   test("an attention in a column with no retry of its own opens the card", () => {
     expect(needsYouOf(boardCard({ badge: "secret-found", column: "review" }))).toMatchObject({ action: "open", actionLabel: "Open" });
+  });
+
+  test("a cancelled (archived) card asks nothing of the owner: no row, no notification key", () => {
+    // Seen 2026-12-07: 17 cancelled cards filled the strip with "Move to Todo" rows.
+    for (const column of ["backlog", "todo", "review"] as const) {
+      expect(needsYouOf(boardCard({ badge: "cancelled", column }))).toBeNull();
+      expect(needsYouKey(boardCard({ badge: "cancelled", column }))).toBeNull();
+    }
+    expect(NEEDS_YOU_KINDS).not.toContain("cancelled");
   });
 
   test("a card that is live, idle or only waiting on approval does not need you", () => {
@@ -143,9 +153,21 @@ describe("needsYouKey and the strip's list", () => {
       boardCard({ id: "b", badge: "rule-file", column: "review" }),
       boardCard({ id: "c", badge: null }),
       boardCard({ id: "d", badge: "cancelled", column: "backlog" }),
+      boardCard({ id: "e", badge: "harness-error", column: "test" }),
     ];
-    expect(needsYouCards(cards).map((r) => r.card.id)).toEqual(["b", "d"]);
-    expect(needsYouHeading(2)).toBe("Needs you (2)");
+    // The strip's count leaves the cancelled card out.
+    expect(needsYouCards(cards).map((r) => r.card.id)).toEqual(["b", "e"]);
+    expect(needsYouHeading(needsYouCards(cards).length)).toBe("Needs you (2)");
+  });
+});
+
+describe("isArchived: the Backlog's archived group", () => {
+  test("a cancelled card in Backlog is archived; anything else is not", () => {
+    expect(isArchived(boardCard({ badge: "cancelled", column: "backlog" }))).toBe(true);
+    expect(isArchived(boardCard({ badge: null, column: "backlog" }))).toBe(false);
+    expect(isArchived(boardCard({ badge: "interrupted", column: "backlog" }))).toBe(false);
+    expect(isArchived(boardCard({ badge: "cancelled", column: "todo" }))).toBe(false);
+    expect(archivedHeading(3)).toBe("Archived (3)");
   });
 });
 

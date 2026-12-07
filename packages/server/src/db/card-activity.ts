@@ -20,6 +20,9 @@ export const createdLine = (column: BoardColumn): string => `Created in ${BOARD_
 export const STOPPED_LINE = "Stopped";
 /** The line of a start undone in its window ("Undone by the owner" is the local copy). */
 export const UNDONE_LINE = "Undone";
+/** 2026-12-07: the card archived (the Backlog's "Archived" group), or restored to Backlog from it. */
+export const ARCHIVED_LINE = "Archived";
+export const RESTORED_LINE = "Restored to Backlog";
 /** "Resume" (In progress) or "Run tests again" (Test (e2e)). */
 export const RESUMED_LINE = "Resumed";
 /** 2026-12-07 "Resume now": a paused run (retry backoff, rate limit) let go before its time. */

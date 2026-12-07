@@ -29,9 +29,6 @@ const runAction = async (
     case "merge":
       await mergeCard(cardId);
       return;
-    case "move-to-todo":
-      await moveCard(cardId, "todo", 0);
-      return;
     case "move-to-in-progress":
       await moveCard(cardId, "in_progress", 0);
       return;

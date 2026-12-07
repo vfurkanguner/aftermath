@@ -26,7 +26,7 @@ export const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   "secret-found": "failed",
   // The harness's failure, not the card's: the owner (or the harness card) acts.
   "harness-error": "needs-you",
-  // The owner cancelled it: parked in Backlog until the owner moves it again.
+  // Cancelled or archived by the owner: in the Backlog's "Archived" group until restored.
   cancelled: "idle",
   // Merging main conflicts: the owner sends it back to In progress for its agent to resolve.
   "main-conflict": "needs-you",
