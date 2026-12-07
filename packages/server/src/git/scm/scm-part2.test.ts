@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hunkSelection, parsePatch, type ScmRefused } from "@aftermath/contracts";
 import { Effect, Exit } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
 import { gitTest as test } from "../../test-support/git-test.js";
-import { parseChecks, parsePrView } from "../gh.js";
+import { checksFrom, parseChecks, parsePrView } from "../gh.js";
 import { layoutLanes } from "./graph-lanes.js";
 import * as Pr from "./pr.js";
 import * as Scm from "./scm-service.js";
@@ -209,8 +209,50 @@ test("S8: a merge conflict lists, shows its sides and resolves with theirs (undo
   await run(Scm.resolveConflict(repo, status.entries, "a.txt", { kind: "theirs" }, (f) => Effect.sync(() => void (recorded = f))));
   expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("theirs\n");
   expect(git(path, "ls-files", "-u")).toBe("");
+  const stagesBefore = recorded[0]?.stages ?? [];
+  expect(stagesBefore.map((s) => s.stage)).toEqual([1, 2, 3]);
   await run(Scm.undoDiscard(repo, recorded));
   expect(readFileSync(join(path, "a.txt"), "utf8")).toContain("<<<<<<<");
+  // The index is a conflict again, not the resolved blob under the markers.
+  expect(git(path, "ls-files", "-u", "--", "a.txt").split("\n")).toHaveLength(3);
+  const reopened = await run(Scm.readStatus(repo));
+  expect(reopened.entries.find((e) => e.path === "a.txt")?.kind).toBe("unmerged");
+});
+
+test("S8: an undo record with a forged stage is refused before anything changes", async () => {
+  const { path, repo } = conflicted();
+  const status = await run(Scm.readStatus(repo));
+  let recorded: ReadonlyArray<Scm.DiscardedFile> = [];
+  await run(Scm.resolveConflict(repo, status.entries, "a.txt", { kind: "ours" }, (f) => Effect.sync(() => void (recorded = f))));
+  const forged = recorded.map((f) => ({ ...f, stages: [{ mode: "100644", sha: "HEAD\n0 x", stage: 2 as const }] }));
+  expect(await refusal(Scm.undoDiscard(repo, forged))).toContain("not valid");
+  expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("ours\n");
+});
+
+test("S8: content for a conflicted link is refused; its target outside is untouched", async () => {
+  const p = project();
+  const outside = join(dir, `outside-${n}.txt`);
+  writeFileSync(outside, "outside\n");
+  git(p.path, "checkout", "-q", "-b", "theirs");
+  symlinkSync(outside, join(p.path, "link"));
+  git(p.path, "add", "link");
+  git(p.path, "commit", "-q", "-m", "theirs link");
+  git(p.path, "checkout", "-q", "main");
+  symlinkSync("elsewhere", join(p.path, "link"));
+  git(p.path, "add", "link");
+  git(p.path, "commit", "-q", "-m", "ours link");
+  try {
+    git(p.path, "merge", "theirs");
+  } catch {
+    // The conflict.
+  }
+  // Leave the link pointing outside, as an agent in a card worktree could.
+  rmSync(join(p.path, "link"), { force: true });
+  symlinkSync(outside, join(p.path, "link"));
+  const status = await run(Scm.readStatus(p.repo));
+  expect(status.entries.find((e) => e.path === "link")?.kind).toBe("unmerged");
+  expect(await refusal(Scm.resolveConflict(p.repo, status.entries, "link", { kind: "content", content: "pwned\n" }))).toContain("is a link");
+  expect(readFileSync(outside, "utf8")).toBe("outside\n");
 });
 
 test("S8: content with markers is refused; edited content resolves", async () => {
@@ -271,6 +313,45 @@ esac`);
   expect(draft.title).toBe("Add f");
   expect(draft.base).toBe("main");
   expect(draft.body).toContain("- Add f");
+
+  // A failing checks fetch (exit 1, not a list) is "unavailable", not "No checks".
+  fakeGh(`case "$2" in
+view) echo '{"number":7,"url":"u","state":"OPEN","title":"T","isDraft":false}' ;;
+checks) echo 'HTTP 502: Bad Gateway' >&2; exit 1 ;;
+esac`);
+  expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "pr", checks: [], checksUnavailable: true });
+});
+
+test("S5: a branch whose upstream has another name: gh gets the remote branch's name", async () => {
+  const { path, repo } = project();
+  git(path, "checkout", "-q", "-b", "feat");
+  writeFileSync(join(path, "g.txt"), "g\n");
+  git(path, "add", "g.txt");
+  git(path, "commit", "-q", "-m", "Add g");
+  git(path, "push", "-q", "-u", "origin", "feat:feature-x");
+  const seen = join(dir, `gh-args-${n}.txt`);
+  fakeGh(`echo "$@" >> ${seen}; case "$2" in
+view) echo 'no pull requests found for branch "feature-x"' >&2; exit 1 ;;
+create) echo https://github.com/o/r/pull/10 ;;
+esac`);
+  expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "none", branch: "feat", pushed: true });
+  await run(Pr.prCreate(repo, { title: "Add g", body: "", draft: false, base: "main" }));
+  const args = readFileSync(seen, "utf8");
+  expect(args).toContain("pr view feature-x --json");
+  expect(args).toContain("pr create --head feature-x --base main");
+});
+
+test("gh pr checks: exit 1 counts only with a list or gh's 'no checks reported'", () => {
+  const fail = (stdout: string, stderr: string, exitCode: number | null = 1) => ({ ok: false as const, failure: "exit" as const, stdout, stderr, exitCode });
+  expect(checksFrom({ ok: true, stdout: '[{"name":"a","bucket":"pass"}]', exitCode: 8 })).toHaveLength(1);
+  expect(checksFrom({ ok: true, stdout: "", exitCode: 0 })).toEqual([]);
+  expect(checksFrom({ ok: true, stdout: "garbage", exitCode: 0 })).toBeNull();
+  expect(checksFrom(fail('[{"name":"a","bucket":"fail"}]', ""))).toHaveLength(1);
+  expect(checksFrom(fail("", "no checks reported on the 'feat' branch"))).toEqual([]);
+  expect(checksFrom(fail("", "error connecting to api.github.com"))).toBeNull();
+  expect(checksFrom(fail("{}", ""))).toBeNull();
+  expect(checksFrom(fail("", "boom", 2))).toBeNull();
+  expect(checksFrom({ ok: false, failure: "timeout", stdout: "", stderr: "", exitCode: null })).toBeNull();
 });
 
 test("gh output parsers", () => {

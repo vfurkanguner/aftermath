@@ -189,6 +189,8 @@ export const ScmPr = Schema.Union([
     headRefOid: Schema.String,
     baseRefName: Schema.String,
     checks: Schema.Array(ScmPrCheck),
+    /** `gh pr checks` failed (network, rate limit): `checks` is empty but unknown, not "none". */
+    checksUnavailable: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
 export type ScmPr = typeof ScmPr.Type;

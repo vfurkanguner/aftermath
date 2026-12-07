@@ -17,7 +17,7 @@ import { call } from "@/data/connection";
 import { PrCard } from "./pr-card";
 import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
 import { ScmHistory } from "./scm-history";
-import { conflictCardText } from "./scm-part2-view";
+import { conflictCardText, landDraft } from "./scm-part2-view";
 import {
   agoText,
   discardConfirmText,
@@ -81,6 +81,9 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const [now, setNow] = useState(() => Date.now());
   const targetRef = useRef(target);
   targetRef.current = target;
+  /** The box as it is now (a ✨ draft lands seconds later; text typed meanwhile must not be lost). */
+  const messageRef = useRef(message);
+  messageRef.current = message;
 
   /** A refresh asked for while one runs (a target switch, an action): one more pass after it. */
   const again = useRef(false);
@@ -254,8 +257,9 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       setNotice({ kind: "error", text: errorText(r.error) });
       return;
     }
-    if (message.trim() === "") setMessage(r.value.message);
-    else setPendingDraft(r.value.message);
+    const landed = landDraft(messageRef.current, r.value.message);
+    if ("fill" in landed) setMessage(landed.fill);
+    else setPendingDraft(landed.confirm);
   };
 
   const openConflict = async (path: string) => {
@@ -270,7 +274,11 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
     });
   const askAgent = () => {
     if (conflicts === null) return;
-    const { title, description } = conflictCardText(conflicts);
+    const where =
+      target.kind === "project"
+        ? ({ kind: "project" } as const)
+        : ({ kind: "card", title: targets.find((t) => t.cardId === target.cardId)?.title ?? null } as const);
+    const { title, description } = conflictCardText(conflicts, where);
     void act("ask-agent", () => call((c) => c.CreateCard({ projectId, column: "todo", title, description })), () => "Card created in Todo");
   };
 
@@ -546,6 +554,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
               <Suspense fallback={<div className="px-3 py-2 text-text-muted">Loading the merge editor…</div>}>
                 <ConflictEditor
                   sides={conflictSides}
+                  operation={conflicts?.operation ?? null}
                   readOnly={readOnly}
                   onResolve={(r) => void resolve(conflictSides.path, r)}
                   onClose={() => setConflictSides(null)}

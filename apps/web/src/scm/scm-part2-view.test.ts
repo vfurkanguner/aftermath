@@ -1,11 +1,16 @@
 import { parsePatch } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  appendLogPage,
+  canCreatePr,
   checksSummary,
   checksText,
   conflictCardText,
   conflictCount,
+  conflictSideLabels,
   hasMarkers,
+  landDraft,
+  LogPager,
   linesOfRange,
   parseConflicts,
   prStateText,
@@ -53,6 +58,84 @@ describe("conflict regions", () => {
     expect(c.title).toBe("Resolve conflicts: Merge branch 'feature' into main");
     expect(c.description).toContain("- `a.ts`");
     expect(c.description).toContain("git merge abcdef1234");
+    expect(c.description).toContain("The project checkout stopped on a merge conflict");
+  });
+
+  it("names the card worktree when the panel's target is a card", () => {
+    const state = { operation: "rebase", otherSha: null, otherLabel: null, branch: "feat", files: [{ path: "a.ts" }] };
+    const c = conflictCardText(state, { kind: "card", title: "Add login" });
+    expect(c.description).toContain("The worktree of card “Add login” stopped on a rebase conflict");
+    expect(c.description).not.toContain("project checkout");
+    expect(conflictCardText(state, { kind: "card", title: null }).description).toContain("A card's worktree stopped");
+  });
+
+  it("labels the sides by operation: a rebase's ours is the upstream", () => {
+    expect(conflictSideLabels("rebase")).toEqual({ takeOurs: "Keep upstream", takeTheirs: "Keep my commit", ours: "Upstream", theirs: "My commit" });
+    expect(conflictSideLabels("merge").takeOurs).toBe("Take ours");
+    expect(conflictSideLabels(null).theirs).toBe("Theirs");
+  });
+});
+
+describe("commit box draft", () => {
+  it("fills an empty box and asks before replacing text typed while drafting", () => {
+    expect(landDraft("  ", "Fix it")).toEqual({ fill: "Fix it" });
+    expect(landDraft("typed meanwhile", "Fix it")).toEqual({ confirm: "Fix it" });
+  });
+});
+
+describe("history paging", () => {
+  type Row = { sha: string };
+  const deferred = () => {
+    let resolve!: (v: { ok: true; commits: Row[]; hasMore: boolean }) => void;
+    const promise = new Promise<{ ok: true; commits: Row[]; hasMore: boolean }>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+  const harness = () => {
+    const calls: Array<{ skip: number; d: ReturnType<typeof deferred> }> = [];
+    let rows: ReadonlyArray<Row> = [];
+    const pager = new LogPager<Row>(
+      (skip) => {
+        const d = deferred();
+        calls.push({ skip, d });
+        return d.promise;
+      },
+      (u) => {
+        if ("rows" in u) rows = u.rows(rows);
+      },
+    );
+    return { pager, calls, rows: () => rows.map((r) => r.sha) };
+  };
+  const page = (...shas: string[]) => ({ ok: true as const, commits: shas.map((sha) => ({ sha })), hasMore: true });
+
+  it("a reset while a page loads is not dropped, and the old answer is ignored", async () => {
+    const h = harness();
+    const first = h.pager.reset();
+    h.calls[0]?.d.resolve(page("a1", "a2"));
+    await first;
+    const more = h.pager.more(); // the old target's next page, still in flight…
+    const reset = h.pager.reset(); // …when the target changes
+    expect(h.calls.map((c) => c.skip)).toEqual([0, 2, 0]);
+    h.calls[2]?.d.resolve(page("b1"));
+    await reset;
+    h.calls[1]?.d.resolve(page("a3"));
+    await more;
+    expect(h.rows()).toEqual(["b1"]);
+  });
+
+  it("pages only after the first page landed, one at a time, without duplicate shas", async () => {
+    const h = harness();
+    const first = h.pager.reset();
+    await h.pager.more(); // first page not in yet: nothing asked
+    expect(h.calls).toHaveLength(1);
+    h.calls[0]?.d.resolve(page("a", "b"));
+    await first;
+    const more = h.pager.more();
+    await h.pager.more(); // one already running
+    expect(h.calls.map((c) => c.skip)).toEqual([0, 2]);
+    h.calls[1]?.d.resolve(page("b", "c")); // history moved: "b" again
+    await more;
+    expect(h.rows()).toEqual(["a", "b", "c"]);
+    expect(appendLogPage([{ sha: "x" }], [{ sha: "x" }]).map((r) => r.sha)).toEqual(["x"]);
   });
 });
 
@@ -82,6 +165,13 @@ describe("PR copy", () => {
     expect(checksText(checksSummary(pr))).toBe("1 running");
     expect(checksText(checksSummary({ ...pr, checks: [{ name: "x", bucket: "fail", link: "", workflow: "" }] }))).toBe("1 failing");
     expect(checksText(checksSummary({ ...pr, checks: [] }))).toBe("No checks");
+    expect(checksText(checksSummary({ ...pr, checks: [], checksUnavailable: true }))).toBe("Checks unavailable");
+  });
+  it("Create is off while busy, read-only or untitled", () => {
+    expect(canCreatePr({ busy: false, readOnly: false, title: "T" })).toBe(true);
+    expect(canCreatePr({ busy: false, readOnly: true, title: "T" })).toBe(false);
+    expect(canCreatePr({ busy: true, readOnly: false, title: "T" })).toBe(false);
+    expect(canCreatePr({ busy: false, readOnly: false, title: "  " })).toBe(false);
   });
 });
 
