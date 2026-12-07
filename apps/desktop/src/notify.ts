@@ -169,7 +169,8 @@ export const installNotifier = (
     }
     if (msg.value.type === "notify") show(msg.value);
     else if (msg.value.type === "keep-awake") serverKeepAwake(msg.value.on);
-    else close(msg.value.notificationId);
+    else if (msg.value.type === "notify-close") close(msg.value.notificationId);
+    // `browser-command` is the browser pane's (`browser/panes.ts`), routed before this.
   };
 
   if (sink) {

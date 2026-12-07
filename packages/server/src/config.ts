@@ -252,6 +252,16 @@ export interface ServerConfig {
    */
   readonly testClockOffsetFile: string | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_SCHEDULER_CLOCK_FILE`, an absolute path): while this file exists, its
+   * integer milliseconds are added to the scheduled tasks' clock (a fake clock for their e2e).
+   */
+  readonly testSchedulerClockFile: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_SCHEDULER_TICK_MS`, honoured only with the scripted agent): how
+   * often the scheduler looks for due tasks (default 30 s). Always `undefined` when packaged.
+   */
+  readonly testSchedulerTickMs: number | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP=1`, honoured only on the fake-API tier): a
    * non-owner's turn is started without the SDK's `strictMcpConfig`, as a CLI that stopped
    * honouring it would, so the product's own MCP guard (remote final wave I4) is what is proven.
@@ -334,6 +344,8 @@ export const readConfig = (
       testDropAccessTag: undefined,
       testAccessCheckDelayMs: undefined,
       testClockOffsetFile: undefined,
+      testSchedulerClockFile: undefined,
+      testSchedulerTickMs: undefined,
       testLooseForceAskMcp: undefined,
       testScopedGrowHoldMs: undefined,
       testFailEndPairingsFile: undefined,
@@ -385,6 +397,8 @@ export const readConfig = (
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
     testAccessCheckDelayMs: testAccessCheckDelay(env.AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS),
     testClockOffsetFile: testAbsolutePath(env.AFTERMATH_TEST_CLOCK_OFFSET_FILE),
+    testSchedulerClockFile: testAbsolutePath(env.AFTERMATH_TEST_SCHEDULER_CLOCK_FILE),
+    testSchedulerTickMs: testPositiveMs(env, env.AFTERMATH_TEST_SCHEDULER_TICK_MS),
     testLooseForceAskMcp: env.AFTERMATH_TEST_FORCE_ASK_LOOSE_MCP === "1" ? true : undefined,
     testScopedGrowHoldMs: testAccessCheckDelay(env.AFTERMATH_TEST_SCOPED_GROW_HOLD_MS),
     testFailEndPairingsFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE),

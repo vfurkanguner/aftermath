@@ -7,6 +7,7 @@ export const SETTINGS_TABS = [
   "voice",
   "sandbox",
   "device",
+  "browser",
   "accounts",
   "remote",
 ] as const;

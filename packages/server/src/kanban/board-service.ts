@@ -144,6 +144,11 @@ export interface BoardServiceShape {
     readonly column: BoardColumn;
     /** Set for a card an agent makes with the board tools. */
     readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
+    /**
+     * Scheduled tasks: a card a scheduled run makes (an owner create: Backlog or To do). `label`
+     * is what the board says made it (`scheduled task “Daily report”`); `runId` the run's.
+     */
+    readonly createdByTask?: { readonly label: string; readonly runId: string } | undefined;
     readonly title: string;
     readonly description?: string;
     readonly agent?: AgentId;
@@ -434,7 +439,7 @@ export const boardServiceLayer = (
         imageCount,
         testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
         liveKind: state.liveKind,
-        createdBy: card.createdByAgent === null ? null : agentLabel(card.createdByAgent),
+        createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
         dependsOn: card.dependsOn,
         todoWaiting:
           card.column !== "todo" ? null : autoPull ? engine.todoWaitingOf(card.id) : { kind: "auto-pull-off" },
@@ -813,6 +818,7 @@ export const boardServiceLayer = (
                   permissionMode: p.permissionMode ?? DEFAULT_PERMISSION_MODE,
                   accountId,
                   ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
+                  ...(p.createdByTask === undefined ? {} : { createdByTask: p.createdByTask }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);

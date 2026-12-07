@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_console", "input": {} },
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_click", "input": { "ref": "{{promptWord.1}}" } },
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_type", "input": { "ref": "{{promptWord.2}}", "text": "Ada", "submit": "true" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

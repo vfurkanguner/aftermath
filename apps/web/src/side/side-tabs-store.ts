@@ -29,6 +29,7 @@ const EMPTY: SideTabs = { tabs: [], activeId: null };
 const sets = new Map<string, SideTabs>();
 const listeners = new Set<() => void>();
 const closedListeners = new Set<(tab: SideTab, key: string) => void>();
+const rekeyListeners = new Set<(from: string, to: string, moved: readonly SideTab[]) => void>();
 
 const emit = (): void => {
   for (const l of listeners) l();
@@ -136,6 +137,7 @@ export const rekeySideTabs = (from: string, to: string): void => {
   if (moved === undefined || from === to) return;
   const existing = sets.get(to);
   sets.delete(from);
+  for (const l of rekeyListeners) l(from, to, moved.tabs);
   put(
     to,
     existing === undefined
@@ -153,6 +155,12 @@ export const allSideTerminalIds = (): ReadonlySet<string> => {
   return ids;
 };
 
+/** A draft's set moved to its thread (`rekeySideTabs`), with the tabs it moved; returns the remover. */
+export const onTabsRekeyed = (listener: (from: string, to: string, moved: readonly SideTab[]) => void): (() => void) => {
+  rekeyListeners.add(listener);
+  return () => rekeyListeners.delete(listener);
+};
+
 /** Task 3 ends a terminal tab's PTY from here. */
 export const onTabClosed = (listener: (tab: SideTab, key: string) => void): (() => void) => {
   closedListeners.add(listener);
@@ -164,6 +172,10 @@ export const keyOfTab = (tabId: string): string | null => {
   for (const [key, set] of sets) if (set.tabs.some((t) => t.id === tabId)) return key;
   return null;
 };
+
+/** The first tab of `kind` in a chat's set, `null` for none. */
+export const tabOfKind = (key: string, kind: SideKindId): string | null =>
+  sets.get(key)?.tabs.find((t) => t.kind === kind)?.id ?? null;
 
 /** The active tab of a chat's set, `null` for none. */
 export const activeTabId = (key: string): string | null => sets.get(key)?.activeId ?? null;

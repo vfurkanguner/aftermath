@@ -6,6 +6,7 @@ import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
+import { FrameRpcs } from "./browser.js";
 import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
@@ -17,6 +18,7 @@ import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { OutsideSessionRpcs } from "./outside-sessions.js";
 import { ReviewRpcs } from "./review.js";
+import { ScheduledRpcs } from "./scheduled.js";
 import { ScmRpcs } from "./scm.js";
 import { SearchRpcs } from "./search.js";
 import { SettingsRpcs } from "./settings.js";
@@ -245,6 +247,7 @@ export const ChatRpcs = RpcGroup.make(
 export const AftermathRpcs = AppRpcs.merge(
   ChatRpcs,
   MediaRpcs,
+  FrameRpcs,
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,
@@ -262,4 +265,5 @@ export const AftermathRpcs = AppRpcs.merge(
   AccessRpcs,
   OutsideSessionRpcs,
   ScmRpcs,
+  ScheduledRpcs,
 ).middleware(AccessGuard);

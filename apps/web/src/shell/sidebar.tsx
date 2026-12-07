@@ -16,6 +16,7 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SquareTerminalIcon,
+  AlarmClockIcon,
   Trash2Icon,
 } from "lucide-react";
 import { KEEP_AWAKE_MODES, type KeepAwakeMode, type Thread } from "@aftermath/contracts";
@@ -80,6 +81,7 @@ import {
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { useToasts } from "@/board/toast-store";
 import { FromTerminal } from "./from-terminal";
+import { ScheduledTasks } from "./scheduled-tasks";
 import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
@@ -380,6 +382,16 @@ function ThreadRow({
       )}
     >
       <RunLamp state={threadLampState(thread.status)} />
+      {thread.scheduledTask !== undefined ? (
+        <span
+          data-testid="thread-scheduled-glyph"
+          title={`Opened by scheduled task “${thread.scheduledTask.title}”${thread.unattended === true ? " (unattended)" : ""}`}
+          aria-label="Opened by a scheduled task"
+          className="shrink-0 text-text-muted"
+        >
+          <AlarmClockIcon aria-hidden="true" className="size-3.5" />
+        </span>
+      ) : null}
       {thread.origin === "terminal" ? (
         <span data-testid="thread-terminal-glyph" title="Imported from terminal" aria-label="Imported from terminal" className="shrink-0 text-text-muted">
           <SquareTerminalIcon aria-hidden="true" className="size-3.5" />
@@ -1006,6 +1018,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       />
                       {/* Agent import: Claude Code sessions started outside Aftermath. */}
                       {hostOwner ? <FromTerminal projectId={project.id} /> : null}
+                      {/* Scheduled tasks: the owner's only (decisions 2026-12-06). */}
+                      {hostOwner ? <ScheduledTasks projectId={project.id} /> : null}
                     </div>
                   </div>
                 </div>

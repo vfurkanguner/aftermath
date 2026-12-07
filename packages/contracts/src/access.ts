@@ -222,6 +222,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CommitAttachment: OPEN,
   DiscardAttachment: OPEN,
   GrantMedia: project("media-source"),
+  // HTML render: a thread's own files and blocks
+  GrantHtmlRender: project("thread"),
+  GrantHtmlBlock: project("thread"),
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,
@@ -373,6 +376,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmPush: OWNER_REMOTE,
   ScmPull: OWNER_REMOTE,
   ScmFetch: OWNER_REMOTE,
+  // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
+  ListScheduledTasks: OWNER_REMOTE,
+  WatchScheduledTasks: OWNER_REMOTE,
+  SaveScheduledTask: OWNER_REMOTE,
+  DeleteScheduledTask: OWNER_REMOTE,
+  SetScheduledTaskEnabled: OWNER_REMOTE,
+  RunScheduledTaskNow: OWNER_REMOTE,
+  ListScheduledTaskRuns: OWNER_REMOTE,
 };
 
 /**

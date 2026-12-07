@@ -646,6 +646,33 @@ export interface KanbanEngineShape {
   readonly usedSlots: () => number;
   readonly maxRunning: () => number;
   /**
+   * Scheduled tasks §3: a run slot for work outside the board (a scheduled chat run), by `key`.
+   * True when it holds one now (already held, or a slot was free: never past a queued card that
+   * could start, never while the dispatcher is held). Counted in `usedSlots` and `liveRunCount`
+   * until `releaseExternalSlot`.
+   */
+  readonly acquireExternalSlot: (key: string) => Effect.Effect<boolean>;
+  /** Frees `key`'s slot (a no-op when it holds none) and starts what can start now. */
+  readonly releaseExternalSlot: (key: string) => Effect.Effect<void>;
+  /** True while self-update holds the dispatcher (`setDispatchHold`). */
+  readonly dispatchHeld: () => boolean;
+  /**
+   * Scheduled tasks §3: why the account cannot start work now (the board's rule: it needs login,
+   * or it is rate limited until `untilMs`), or null.
+   */
+  readonly accountBlockOf: (
+    accountId: string,
+  ) => { readonly kind: "login" } | { readonly kind: "rate-limit"; readonly untilMs: number } | null;
+  /**
+   * Scheduled tasks §3: a failed turn's class by the board's own rule (C1 §2/§3). A rate limit
+   * also pauses the account for the board's runs, as a card run's would.
+   */
+  readonly classifyRunFailure: (
+    accountId: string,
+    text: string | null,
+    reason: TurnFailureReason | null,
+  ) => Effect.Effect<FailureClass>;
+  /**
    * Self-update: card runs going now (starting, running, in the undo window or stopping; agent,
    * review, set-up and test runs). Queued runs are not live: they wait, and a restart requeues them.
    */
@@ -1104,8 +1131,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const accountLimited = (accountId: string) => accountLimitedUntil(accountId) !== null;
     const accountBlocked = (accountId: string) => accountNeedsLogin(accountId) || accountLimited(accountId);
 
+    /** Scheduled tasks §3: slots held by work outside the board (`acquireExternalSlot`), by key. */
+    const externalSlots = new Set<string>();
     const usedSlots = () => {
-      let used = stopping.size;
+      let used = stopping.size + externalSlots.size;
       for (const run of runs.values()) {
         if (run.phase === "starting" || run.phase === "running" || (run.phase === "window" && run.reserved)) {
           used += 1;
@@ -1140,7 +1169,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     let dispatchHeld = false;
     const slotFree = (except?: LiveRun) => !dispatchHeld && usedSlots() + queuedIdle(except) < maxRunning;
     const liveRunCount = () => {
-      let live = stopping.size;
+      let live = stopping.size + externalSlots.size;
       for (const run of runs.values()) if (run.phase !== "queued") live += 1;
       return live;
     };
@@ -5100,6 +5129,29 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return on ? log("dispatcher held (self-update)") : Effect.andThen(promoteQueue, requestDispatch());
         }),
       maxRunning: () => maxRunning,
+      acquireExternalSlot: (key) =>
+        Effect.suspend(() => {
+          if (externalSlots.has(key)) return Effect.succeed(true);
+          if (!slotFree()) return Effect.succeed(false);
+          externalSlots.add(key);
+          return changed(ALL_PROJECTS).pipe(Effect.as(true));
+        }),
+      releaseExternalSlot: (key) =>
+        Effect.suspend(() => {
+          if (!externalSlots.delete(key)) return Effect.void;
+          return Effect.andThen(changed(ALL_PROJECTS), promote);
+        }),
+      dispatchHeld: () => dispatchHeld,
+      accountBlockOf: (accountId) => {
+        if (accountNeedsLogin(accountId)) return { kind: "login" };
+        const until = accountLimitedUntil(accountId);
+        return until === null ? null : { kind: "rate-limit", untilMs: until };
+      },
+      classifyRunFailure: (accountId, text, reason) =>
+        failureClassOf(accountId, text, reason).pipe(
+          withDb,
+          Effect.catchCause(() => Effect.succeed<FailureClass>("permanent")),
+        ),
       missingOf: (cardId) => missing.get(cardId),
       setMissing: (cardId, state) => {
         if (state === null) missing.delete(cardId);

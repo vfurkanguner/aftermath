@@ -204,6 +204,11 @@ export interface TurnContext {
    * background tasks), not only its own child. Absent: an owner chat.
    */
   readonly cardTurn?: boolean;
+  /**
+   * Scheduled tasks: the most agent turns (model round-trips) this turn may take; an unattended
+   * scheduled chat's task setting. Absent: no cap.
+   */
+  readonly maxTurns?: number;
 }
 
 /** What an adapter reports between turns (`AgentAdapter.onBackground`). */

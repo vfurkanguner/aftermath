@@ -1,5 +1,17 @@
 import { contextBridge, ipcRenderer } from "electron";
 import {
+  BROWSER_ACTION_CHANNEL,
+  BROWSER_CLOSE_CHANNEL,
+  BROWSER_EVENT_CHANNEL,
+  BROWSER_HIDE_CHANNEL,
+  BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_REKEY_CHANNEL,
+  BROWSER_SHOW_CHANNEL,
+  BROWSER_STATE_CHANNEL,
+  type BrowserAction,
+  type BrowserEvent,
+  type BrowserRect,
+  type BrowserState,
   CONFIG_CHANNEL,
   DICTATION_AUDIO_CHANNEL,
   DICTATION_CANCEL_CHANNEL,
@@ -77,6 +89,32 @@ contextBridge.exposeInMainWorld("aftermathShell", {
       ipcRenderer.removeListener(WINDOW_SHOWN_CHANNEL, handler);
     };
   },
+  /**
+   * The browser pane (spec 2026-12-07): the chat's browser view, drawn by the main over the Browser
+   * tab's placeholder at `rect` (window CSS px). This Mac's own window only: a host's window has none.
+   */
+  ...(remote === undefined
+    ? {
+        browser: {
+          show: (chatKey: string, projectId: string, rect: BrowserRect): void =>
+            ipcRenderer.send(BROWSER_SHOW_CHANNEL, { chatKey, projectId, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }),
+          hide: (chatKey: string): void => ipcRenderer.send(BROWSER_HIDE_CHANNEL, { chatKey }),
+          navigate: (chatKey: string, projectId: string, url: string): Promise<boolean> =>
+            ipcRenderer.invoke(BROWSER_NAVIGATE_CHANNEL, { chatKey, projectId, url }),
+          action: (chatKey: string, action: BrowserAction): void => ipcRenderer.send(BROWSER_ACTION_CHANNEL, { chatKey, action }),
+          close: (chatKey: string): void => ipcRenderer.send(BROWSER_CLOSE_CHANNEL, { chatKey }),
+          rekey: (from: string, to: string): void => ipcRenderer.send(BROWSER_REKEY_CHANNEL, { from, to }),
+          state: (chatKey: string): Promise<BrowserState | null> => ipcRenderer.invoke(BROWSER_STATE_CHANNEL, { chatKey }),
+          onEvent: (listener: (event: BrowserEvent) => void): (() => void) => {
+            const handler = (_event: unknown, payload: BrowserEvent): void => listener(payload);
+            ipcRenderer.on(BROWSER_EVENT_CHANNEL, handler);
+            return () => {
+              ipcRenderer.removeListener(BROWSER_EVENT_CHANNEL, handler);
+            };
+          },
+        },
+      }
+    : {}),
   /**
    * Dictation in the composer: the on-device recogniser, fed the microphone's samples by the
    * renderer. `prepare` first (it asks macOS for the microphone the first time), then one dictation

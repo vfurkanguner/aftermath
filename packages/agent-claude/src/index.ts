@@ -941,6 +941,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       ctx.forceAsk === true,
       plainMcp ?? null,
       turnToolsShape(ctx.turnToolServers),
+      ctx.maxTurns ?? null,
     ]);
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
@@ -1247,6 +1248,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       tools: { type: "preset", preset: "claude_code" },
       // A review run's write tools are removed from the model's context.
       ...(ctx.disallowedTools?.length ? { disallowedTools: [...ctx.disallowedTools] } : {}),
+      // Scheduled tasks: an unattended scheduled chat's turn cap.
+      ...(ctx.maxTurns === undefined ? {} : { maxTurns: ctx.maxTurns }),
       // Plan mode: the CLI keeps the agent to reading and planning until `ExitPlanMode` is approved.
       // A later turn of the session sets its own mode (`setPermissionMode`), never a new child.
       permissionMode: ctx.planMode === true ? "plan" : "default",

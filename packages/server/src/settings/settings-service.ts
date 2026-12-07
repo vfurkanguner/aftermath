@@ -1,5 +1,8 @@
 import {
   type AppSettings,
+  BROWSER_DEFAULTS,
+  BROWSER_SETTINGS_KEY,
+  BrowserPrefs,
   DEVICE_DEFAULTS,
   POWER_DEFAULTS,
   POWER_SETTINGS_KEY,
@@ -18,6 +21,7 @@ import {
   SELF_UPDATE_SETTINGS_KEY,
   SelfUpdatePrefs,
   SettingsInvalid,
+  parseAllowlistEntry,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
@@ -41,6 +45,7 @@ export interface SettingsPatch {
   readonly notify?: NotifySettings;
   readonly sandbox?: SandboxPrefs;
   readonly device?: DevicePrefs;
+  readonly browser?: BrowserPrefs;
   readonly power?: PowerPrefs;
   readonly selfUpdate?: SelfUpdatePrefs;
 }
@@ -75,6 +80,7 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 const decodeNotify = Schema.decodeUnknownOption(Schema.fromJsonString(NotifySettings));
 const decodeSandbox = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxPrefs));
 const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePrefs));
+const decodeBrowser = Schema.decodeUnknownOption(Schema.fromJsonString(BrowserPrefs));
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
 const decodeSelfUpdate = Schema.decodeUnknownOption(Schema.fromJsonString(SelfUpdatePrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
@@ -85,6 +91,22 @@ const encodeJson = (value: unknown) => JSON.stringify(value);
  * one folder.
  */
 const duplicateKey = (path: string) => path.normalize("NFC").toLowerCase();
+
+/**
+ * The browser allowlist as stored: each entry trimmed and lower-cased, unparseable ones and
+ * duplicates dropped (Settings checks each entry as it is typed; this is the server's own word).
+ */
+export const cleanBrowserPrefs = (prefs: BrowserPrefs): BrowserPrefs => {
+  const seen = new Set<string>();
+  const agentAllowlist: string[] = [];
+  for (const raw of prefs.agentAllowlist) {
+    const entry = raw.trim().toLowerCase();
+    if (parseAllowlistEntry(entry) === null || seen.has(entry)) continue;
+    seen.add(entry);
+    agentAllowlist.push(entry);
+  }
+  return { claudeUsesBrowser: prefs.claudeUsesBrowser, agentAllowlist };
+};
 
 /** The first refused path, or none. */
 export const firstInvalidPath = (
@@ -141,6 +163,7 @@ export const settingsServiceLayer = (
           ),
         ),
         device: yield* load(DEVICE_SETTINGS_KEY, decodeDevice, DEVICE_DEFAULTS),
+        browser: yield* load(BROWSER_SETTINGS_KEY, decodeBrowser, BROWSER_DEFAULTS),
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
         selfUpdate: yield* load(SELF_UPDATE_SETTINGS_KEY, decodeSelfUpdate, SELF_UPDATE_DEFAULTS),
         keepingAwake: false,
@@ -205,6 +228,7 @@ export const settingsServiceLayer = (
                     ? { ...patch.sandbox, newChats: current.sandbox.newChats }
                     : patch.sandbox,
               device: patch.device ?? current.device,
+              browser: patch.browser === undefined ? current.browser : cleanBrowserPrefs(patch.browser),
               power: patch.power ?? current.power,
               selfUpdate: patch.selfUpdate ?? current.selfUpdate,
               keepingAwake: current.keepingAwake ?? false,
@@ -233,6 +257,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.device !== undefined) {
                       yield* Settings.set(DEVICE_SETTINGS_KEY, encodeJson(next.device));
+                    }
+                    if (patch.browser !== undefined) {
+                      yield* Settings.set(BROWSER_SETTINGS_KEY, encodeJson(next.browser));
                     }
                     if (patch.power !== undefined) {
                       yield* Settings.set(POWER_SETTINGS_KEY, encodeJson(next.power));

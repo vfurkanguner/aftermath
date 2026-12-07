@@ -204,6 +204,19 @@ export const ChatHeader = memo(function ChatHeader({
           worktree
         </span>
       ) : null}
+      {meta?.unattended === true ? (
+        <span
+          data-testid="chat-unattended-badge"
+          title={`Opened by scheduled task “${meta.scheduledTask?.title ?? ""}”. It runs unattended, like a card, until you write in it.`}
+          className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
+        >
+          scheduled · unattended
+        </span>
+      ) : meta?.scheduledTask !== undefined ? (
+        <span data-testid="chat-scheduled-badge" title={`Opened by scheduled task “${meta.scheduledTask.title}”`} className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
+          scheduled
+        </span>
+      ) : null}
       {meta?.origin === "terminal" ? (
         <span data-testid="chat-terminal-badge" title="Continued from a Claude Code session started in the terminal" className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
           from terminal

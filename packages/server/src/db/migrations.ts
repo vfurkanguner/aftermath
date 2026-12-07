@@ -871,7 +871,80 @@ const scmUndoMigration = Effect.gen(function* () {
 });
 
 /**
- * 0039 (harness-caused failures): `cards.attention` gains `harness-error` (a check failed because
+ * 0039 (scheduled tasks, spec 2026-12-06-scheduled-tasks-design.md §4): the owner's saved tasks
+ * and their runs. `UNIQUE(task_id, scheduled_for)` makes a slot's claim exactly-once. A run's
+ * thread and card are plain ids (either may be deleted later; the history keeps the row). A
+ * scheduled chat carries its task and the unattended flag; a card a run made carries its label and
+ * run id (a restart between the card and the run's end never makes it twice). Times are epoch ms.
+ * Idempotent.
+ */
+const scheduledTasksMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('cron','once','manual')),
+    cron TEXT,
+    schedule_text TEXT,
+    run_at INTEGER,
+    timezone TEXT NOT NULL,
+    target TEXT NOT NULL CHECK (target IN ('chat','card')),
+    card_column TEXT NOT NULL DEFAULT 'todo',
+    agent TEXT NOT NULL,
+    model TEXT NOT NULL,
+    account_id TEXT,
+    permission_mode TEXT NOT NULL,
+    max_turns INTEGER,
+    daily_cap INTEGER NOT NULL DEFAULT 24,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at INTEGER,
+    last_run_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS scheduled_tasks_due ON scheduled_tasks (enabled, next_run_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS scheduled_tasks_project ON scheduled_tasks (project_id)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS scheduled_task_runs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    scheduled_for INTEGER NOT NULL,
+    trigger TEXT NOT NULL CHECK (trigger IN ('schedule','catch-up','manual')),
+    status TEXT NOT NULL,
+    waiting_for TEXT,
+    thread_id TEXT,
+    card_id TEXT,
+    tokens INTEGER,
+    error TEXT,
+    retries INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    ended_at INTEGER,
+    UNIQUE (task_id, scheduled_for)
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS scheduled_task_runs_status ON scheduled_task_runs (status)`;
+  const threadColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!threadColumns.some((c) => c.name === "scheduled_task_id")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN scheduled_task_id TEXT`;
+  }
+  if (!threadColumns.some((c) => c.name === "unattended")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0`;
+  }
+  if (!threadColumns.some((c) => c.name === "max_turns")) {
+    yield* sql`ALTER TABLE threads ADD COLUMN max_turns INTEGER`;
+  }
+  const cardColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!cardColumns.some((c) => c.name === "created_by_label")) {
+    yield* sql`ALTER TABLE cards ADD COLUMN created_by_label TEXT`;
+  }
+  if (!cardColumns.some((c) => c.name === "created_by_task_run")) {
+    yield* sql`ALTER TABLE cards ADD COLUMN created_by_task_run TEXT`;
+  }
+});
+
+/**
+ * 0040 (harness-caused failures): `cards.attention` gains `harness-error` (a check failed because
  * of the harness, not the card: no automatic round spent), with `cards.harness_reason` (the key of
  * the card's last harness failure, e.g. `pnpm test: sandbox-denied`; NULL: none since it last
  * passed) and `cards.harness_count` (how many identical ones in a row: at 2 the card stops and a
@@ -881,7 +954,7 @@ const scmUndoMigration = Effect.gen(function* () {
 const cardHarnessMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* rebuildCardsAttention({
-    tag: "0039",
+    tag: "0040",
     present: "'harness-error'",
     anchor: `${ATTENTIONS_0024},'rule-file','secret-found'`,
     added: "'harness-error'",
@@ -932,5 +1005,6 @@ export const migrations = {
   "0036_card_merge": cardMergeMigration,
   "0037_outside_sessions": outsideSessionsMigration,
   "0038_scm_undo": scmUndoMigration,
-  "0039_card_harness": cardHarnessMigration,
+  "0039_scheduled_tasks": scheduledTasksMigration,
+  "0040_card_harness": cardHarnessMigration,
 };

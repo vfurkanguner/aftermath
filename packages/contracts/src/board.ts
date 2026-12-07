@@ -42,7 +42,7 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * are used up, so the card waits for the owner where it is. C0 §3 (0028): `rule-file`: the card
  * changed a rule file (`CLAUDE.md`, `.claude/**`, …), so it stops in Review for the owner;
  * `secret-found`: its change adds a secret, so it is back in In progress to remove it.
- * `harness-error` (0039): a check failed because of the harness, not the card's code (a check
+ * `harness-error` (0040): a check failed because of the harness, not the card's code (a check
  * that could not run, a sandbox denial, a missing tool, a check's own timeout): no automatic round
  * is spent, and the message carries the raw reason.
  */

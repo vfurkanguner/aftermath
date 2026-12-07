@@ -1,0 +1,310 @@
+import { randomUUID } from "node:crypto";
+import {
+  type AgentId,
+  type PermissionMode,
+  type ScheduleCardColumn,
+  type ScheduledRun,
+  type ScheduledRunStatus,
+  type ScheduledWaitingFor,
+  type ScheduleTarget,
+  type ScheduleTrigger,
+} from "@aftermath/contracts";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { planDue } from "./due.js";
+
+/*
+ * Scheduled tasks §3–§4: the tasks and their runs (`scheduled_tasks`, `scheduled_task_runs`, 0039).
+ * Times are epoch ms. `claimDue` is the only place a slot becomes a run: one transaction per tick
+ * that writes every due slot's row (`INSERT OR IGNORE` on `UNIQUE(task_id, scheduled_for)`) and
+ * advances the task, so a slot is claimed exactly once.
+ */
+
+export interface TaskRow {
+  readonly id: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly trigger: ScheduleTrigger;
+  readonly cron: string | null;
+  readonly scheduleText: string | null;
+  readonly runAt: number | null;
+  readonly timezone: string;
+  readonly target: ScheduleTarget;
+  readonly cardColumn: ScheduleCardColumn;
+  readonly agent: AgentId;
+  readonly model: string;
+  readonly accountId: string | null;
+  readonly permissionMode: PermissionMode;
+  readonly maxTurns: number | null;
+  readonly dailyCap: number;
+  readonly enabled: boolean;
+  readonly nextRunAt: number | null;
+  readonly lastRunAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export type RunRow = ScheduledRun & { readonly retries: number; readonly createdAt: number };
+
+const TASK_COLUMNS = `id, project_id AS projectId, title, prompt, trigger_kind AS "trigger", cron, schedule_text AS scheduleText,
+  run_at AS runAt, timezone, target, card_column AS cardColumn, agent, model, account_id AS accountId,
+  permission_mode AS permissionMode, max_turns AS maxTurns, daily_cap AS dailyCap, enabled, next_run_at AS nextRunAt,
+  last_run_at AS lastRunAt, created_at AS createdAt, updated_at AS updatedAt`;
+
+const RUN_COLUMNS = `id, task_id AS taskId, scheduled_for AS scheduledFor, "trigger", status, waiting_for AS waitingFor,
+  thread_id AS threadId, card_id AS cardId, tokens, error, retries, created_at AS createdAt, started_at AS startedAt,
+  ended_at AS endedAt`;
+
+type StoredTask = Omit<TaskRow, "enabled"> & { readonly enabled: number };
+const toTask = (r: StoredTask): TaskRow => ({ ...r, enabled: r.enabled === 1 });
+
+/** The statuses of a run still going. */
+const ACTIVE = `('claimed','waiting','running')`;
+
+export const listTasks = (projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<StoredTask>(
+      `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE project_id = ? ORDER BY created_at, id`,
+      [projectId],
+    );
+    return rows.map(toTask);
+  }).pipe(Effect.orDie);
+
+export const getTask = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<StoredTask>(`SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE id = ?`, [id]);
+    const row = rows[0];
+    return row === undefined ? null : toTask(row);
+  }).pipe(Effect.orDie);
+
+export type TaskWrite = Omit<TaskRow, "id" | "createdAt" | "updatedAt" | "lastRunAt"> & { readonly id?: string | undefined };
+
+/** Inserts or updates (by id) a task; returns its id. */
+export const saveTask = (t: TaskWrite, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = t.id ?? randomUUID();
+    const enabled = t.enabled ? 1 : 0;
+    if (t.id === undefined) {
+      yield* sql`INSERT INTO scheduled_tasks (id, project_id, title, prompt, trigger_kind, cron, schedule_text, run_at, timezone,
+          target, card_column, agent, model, account_id, permission_mode, max_turns, daily_cap, enabled, next_run_at, created_at, updated_at)
+        VALUES (${id}, ${t.projectId}, ${t.title}, ${t.prompt}, ${t.trigger}, ${t.cron}, ${t.scheduleText}, ${t.runAt}, ${t.timezone},
+          ${t.target}, ${t.cardColumn}, ${t.agent}, ${t.model}, ${t.accountId}, ${t.permissionMode}, ${t.maxTurns}, ${t.dailyCap},
+          ${enabled}, ${t.nextRunAt}, ${nowMs}, ${nowMs})`;
+    } else {
+      yield* sql`UPDATE scheduled_tasks SET title = ${t.title}, prompt = ${t.prompt}, trigger_kind = ${t.trigger}, cron = ${t.cron},
+          schedule_text = ${t.scheduleText}, run_at = ${t.runAt}, timezone = ${t.timezone}, target = ${t.target},
+          card_column = ${t.cardColumn}, agent = ${t.agent}, model = ${t.model}, account_id = ${t.accountId},
+          permission_mode = ${t.permissionMode}, max_turns = ${t.maxTurns}, daily_cap = ${t.dailyCap}, enabled = ${enabled},
+          next_run_at = ${t.nextRunAt}, updated_at = ${nowMs}
+        WHERE id = ${id}`;
+    }
+    return id;
+  }).pipe(Effect.orDie);
+
+export const setEnabled = (id: string, enabled: boolean, nextRunAt: number | null, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE scheduled_tasks SET enabled = ${enabled ? 1 : 0}, next_run_at = ${nextRunAt}, updated_at = ${nowMs} WHERE id = ${id}`;
+  }).pipe(Effect.orDie);
+
+/** Deletes the task and its runs; its chats stay (they lose the link). */
+export const deleteTask = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE threads SET scheduled_task_id = NULL WHERE scheduled_task_id = ${id}`;
+        yield* sql`DELETE FROM scheduled_task_runs WHERE task_id = ${id}`;
+        yield* sql`DELETE FROM scheduled_tasks WHERE id = ${id}`;
+      }),
+    );
+  }).pipe(Effect.orDie);
+
+export const listRuns = (taskId: string, limit: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.unsafe<RunRow>(
+      `SELECT ${RUN_COLUMNS} FROM scheduled_task_runs WHERE task_id = ? ORDER BY scheduled_for DESC, created_at DESC LIMIT ?`,
+      [taskId, limit],
+    );
+  }).pipe(Effect.orDie);
+
+export const getRun = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<RunRow>(`SELECT ${RUN_COLUMNS} FROM scheduled_task_runs WHERE id = ?`, [id]);
+    return rows[0] ?? null;
+  }).pipe(Effect.orDie);
+
+/** Runs still to start or going (claimed, waiting, running), oldest first. */
+export const pendingRuns = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.unsafe<RunRow>(
+      `SELECT ${RUN_COLUMNS} FROM scheduled_task_runs WHERE status IN ${ACTIVE} ORDER BY created_at, scheduled_for`,
+    );
+  }).pipe(Effect.orDie);
+
+/** The task's newest run and its run going now (the list's "last result" and live state). */
+export const runSummary = (taskId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const last = yield* sql.unsafe<RunRow>(
+      `SELECT ${RUN_COLUMNS} FROM scheduled_task_runs WHERE task_id = ? ORDER BY created_at DESC, scheduled_for DESC LIMIT 1`,
+      [taskId],
+    );
+    const active = yield* sql.unsafe<RunRow>(
+      `SELECT ${RUN_COLUMNS} FROM scheduled_task_runs WHERE task_id = ? AND status IN ${ACTIVE} ORDER BY created_at LIMIT 1`,
+      [taskId],
+    );
+    const tokens = yield* sql<{ readonly total: number | null }>`SELECT SUM(tokens) AS total FROM scheduled_task_runs WHERE task_id = ${taskId}`;
+    return { last: last[0] ?? null, active: active[0] ?? null, totalTokens: tokens[0]?.total ?? 0 };
+  }).pipe(Effect.orDie);
+
+/**
+ * Whether a run of the task still goes: one claimed, waiting or running; or, for a card target,
+ * the card its newest done run made is not Done yet (and still exists).
+ */
+const taskActive = (sql: SqlClient.SqlClient, task: Pick<TaskRow, "id" | "target">) =>
+  Effect.gen(function* () {
+    const going = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_task_runs
+      WHERE task_id = ${task.id} AND status IN ('claimed','waiting','running')`;
+    if ((going[0]?.n ?? 0) > 0) return true;
+    if (task.target !== "card") return false;
+    const open = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_task_runs r
+      JOIN cards c ON c.id = r.card_id
+      WHERE r.id = (SELECT id FROM scheduled_task_runs WHERE task_id = ${task.id} AND status = 'done' AND card_id IS NOT NULL
+                    ORDER BY created_at DESC LIMIT 1)
+        AND c.column_id <> 'done'`;
+    return (open[0]?.n ?? 0) > 0;
+  });
+
+/** Runs of the task claimed in the 24 h before `nowMs` (skipped and missed rows do not count). */
+const claimedLastDay = (sql: SqlClient.SqlClient, taskId: string, nowMs: number) =>
+  Effect.gen(function* () {
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_task_runs
+      WHERE task_id = ${taskId} AND created_at > ${nowMs - 86_400_000}
+        AND status IN ('claimed','waiting','running','done','failed')`;
+    return rows[0]?.n ?? 0;
+  });
+
+export interface Claimed {
+  readonly runId: string;
+  readonly taskId: string;
+  readonly projectId: string;
+}
+
+/**
+ * One tick's claims: every enabled task due at `nowMs` gets its rows (`planDue`) and its next slot,
+ * in one transaction. Returns the runs claimed to start, and the projects whose tasks changed.
+ */
+export const claimDue = (nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const due = (yield* sql.unsafe<StoredTask>(
+          `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?`,
+          [nowMs],
+        )).map(toTask);
+        const claimed: Claimed[] = [];
+        const projects = new Set<string>();
+        for (const task of due) {
+          const active = yield* taskActive(sql, task);
+          const startedLastDay = yield* claimedLastDay(sql, task.id, nowMs);
+          const plan = planDue(task, nowMs, { active, startedLastDay });
+          if (plan === null) continue;
+          projects.add(task.projectId);
+          for (const row of plan.rows) {
+            const id = randomUUID();
+            const ended = row.status === "claimed" ? null : nowMs;
+            const inserted = yield* sql<{ readonly id: string }>`INSERT OR IGNORE INTO scheduled_task_runs
+                (id, task_id, scheduled_for, "trigger", status, created_at, ended_at)
+              VALUES (${id}, ${task.id}, ${row.scheduledFor}, ${row.trigger}, ${row.status}, ${nowMs}, ${ended})
+              RETURNING id`;
+            if (row.status === "claimed" && inserted.length > 0) claimed.push({ runId: id, taskId: task.id, projectId: task.projectId });
+          }
+          const enabled = plan.disable ? 0 : 1;
+          yield* sql`UPDATE scheduled_tasks SET next_run_at = ${plan.nextRunAt}, enabled = ${enabled} WHERE id = ${task.id}`;
+        }
+        return { claimed, projects: [...projects] };
+      }),
+    );
+  }).pipe(Effect.orDie);
+
+/**
+ * Run now: a `manual` run claimed at `nowMs` (the next free ms on a clash), or `overlap` when a run
+ * of the task still goes. The daily cap never refuses the owner's own click.
+ */
+export const claimManual = (task: Pick<TaskRow, "id" | "target">, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        if (yield* taskActive(sql, task)) return { kind: "overlap" as const };
+        const id = randomUUID();
+        for (let at = nowMs; at < nowMs + 1000; at++) {
+          const inserted = yield* sql<{ readonly id: string }>`INSERT OR IGNORE INTO scheduled_task_runs
+              (id, task_id, scheduled_for, "trigger", status, created_at)
+            VALUES (${id}, ${task.id}, ${at}, 'manual', 'claimed', ${nowMs}) RETURNING id`;
+          if (inserted.length > 0) return { kind: "claimed" as const, runId: id };
+        }
+        return yield* Effect.die(new Error("no free slot for a manual run"));
+      }),
+    );
+  }).pipe(Effect.orDie);
+
+export interface RunPatch {
+  readonly status?: ScheduledRunStatus;
+  readonly waitingFor?: ScheduledWaitingFor | null;
+  readonly threadId?: string;
+  readonly cardId?: string;
+  readonly tokens?: number | null;
+  readonly error?: string | null;
+  readonly retries?: number;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+}
+
+/** Writes the given fields of the run (others unchanged). */
+export const patchRun = (id: string, p: RunPatch) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sets: string[] = [];
+    const params: Array<string | number | null> = [];
+    const set = (column: string, value: string | number | null) => {
+      sets.push(`${column} = ?`);
+      params.push(value);
+    };
+    if (p.status !== undefined) set("status", p.status);
+    if (p.waitingFor !== undefined) set("waiting_for", p.waitingFor);
+    if (p.threadId !== undefined) set("thread_id", p.threadId);
+    if (p.cardId !== undefined) set("card_id", p.cardId);
+    if (p.tokens !== undefined) set("tokens", p.tokens);
+    if (p.error !== undefined) set("error", p.error);
+    if (p.retries !== undefined) set("retries", p.retries);
+    if (p.startedAt !== undefined) set("started_at", p.startedAt);
+    if (p.endedAt !== undefined) set("ended_at", p.endedAt);
+    if (sets.length === 0) return;
+    yield* sql.unsafe(`UPDATE scheduled_task_runs SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
+  }).pipe(Effect.orDie);
+
+export const setLastRunAt = (taskId: string, at: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE scheduled_tasks SET last_run_at = ${at} WHERE id = ${taskId}`;
+  }).pipe(Effect.orDie);
+
+/** The tokens a chat used (its usage totals; 0 without any). */
+export const threadTokens = (threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly i: number | null; readonly o: number | null }>`SELECT input_tokens AS i, output_tokens AS o
+      FROM thread_usage WHERE thread_id = ${threadId}`;
+    const row = rows[0];
+    return row === undefined ? 0 : (row.i ?? 0) + (row.o ?? 0);
+  }).pipe(Effect.orDie);

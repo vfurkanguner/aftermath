@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0039_scheduled_tasks: `scheduled_task_runs`, `scheduled_tasks`, then `threads.scheduled_task_id`,
+ *   `threads.unattended`, `threads.max_turns`, `cards.created_by_label`, `cards.created_by_task_run`;
+ * - 0038_scm_undo: `scm_undo`;
  * - 0037_outside_sessions: the index `threads_origin_session`, then `threads.origin`,
  *   `threads.origin_session_id`, `messages.imported`;
  * - 0036_card_merge: `cards.merge_state`, `cards.merge_reason`, `cards.merge_queued_at`,
@@ -43,8 +46,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0037_outside_sessions`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 37;
+/** The newest migration this helper undoes (`0039_scheduled_tasks`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 39;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -67,6 +70,24 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0039 (runs first: they reference the tasks), then 0038: tables (their indexes go with them).
+  for (const table of ["scheduled_task_runs", "scheduled_tasks", "scm_undo"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
+    db.exec(`DROP TABLE "${table}"`);
+    dropped.push(table);
+  }
+  // 0039: plain columns.
+  for (const [table, column] of [
+    ["threads", "scheduled_task_id"],
+    ["threads", "unattended"],
+    ["threads", "max_turns"],
+    ["cards", "created_by_label"],
+    ["cards", "created_by_task_run"],
+  ] as const) {
+    if (!hasColumn(db, table, column)) continue;
+    db.exec(`ALTER TABLE "${table}" DROP COLUMN "${column}"`);
+    dropped.push(`${table}.${column}`);
+  }
   // 0035: the table (its index goes with it).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'git_ref_moves'").get() !== undefined) {
     db.exec('DROP TABLE "git_ref_moves"');

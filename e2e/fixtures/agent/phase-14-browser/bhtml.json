@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "Here is a page:\n\n```html\n<!doctype html><title>Block</title><h1 id=\"block-heading\">Block preview</h1>\n```\n"
+    }
+  ]
+}
