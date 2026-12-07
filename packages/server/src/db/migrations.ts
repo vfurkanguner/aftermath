@@ -1023,6 +1023,20 @@ const mcpAppViewsMigration = Effect.gen(function* () {
   )`;
 });
 
+/**
+ * 0044 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
+ * worktree a review run's verdict was given on (every verdict, not only an approve). A review
+ * requested while the content still matches the last `changes` verdict's is not run again. NULL:
+ * none recorded (older rows, or no verdict). Idempotent.
+ */
+const runReviewedFingerprintMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "reviewed_fingerprint")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN reviewed_fingerprint TEXT`;
+  }
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1067,4 +1081,5 @@ export const migrations = {
   "0041_mcp_app_views": mcpAppViewsMigration,
   "0042_iphone_devices": iphoneDevicesMigration,
   "0043_noise_keys": noiseKeysMigration,
+  "0044_run_reviewed_fingerprint": runReviewedFingerprintMigration,
 };

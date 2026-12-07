@@ -382,11 +382,31 @@ export const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
 /** Spec decision 2: a review that changed the worktree (its `HEAD` or `git status`) is discarded. */
 export const REVIEW_CHANGED_WORKTREE_COPY = "The reviewer changed the worktree.";
 
-/** A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`). */
+/**
+ * Review convergence: what an anchored re-review says about one finding of the card's last
+ * `changes` verdict. `not-fixed` keeps the finding open with its stored severity (the harness's,
+ * never the reviewer's); `fixed` and `no-longer-applies` close it.
+ */
+export const PREVIOUS_FINDING_STATUSES = ["fixed", "not-fixed", "no-longer-applies"] as const;
+export type PreviousFindingStatus = (typeof PREVIOUS_FINDING_STATUSES)[number];
+export const PreviousFindingCheck = Schema.Struct({
+  /** The finding's number (1-based) in the last `changes` verdict's findings. */
+  finding: PositiveInt,
+  status: Schema.Literals(PREVIOUS_FINDING_STATUSES),
+  note: Schema.optionalKey(Schema.String),
+});
+export type PreviousFindingCheck = typeof PreviousFindingCheck.Type;
+
+/**
+ * A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`).
+ * After an anchored re-review, `findings` holds its new findings followed by every previous finding
+ * it checked `not-fixed` (as stored), and `previous` the check of each previous finding.
+ */
 export const ReviewReport = Schema.Struct({
   verdict: Schema.Literals(["approve", "changes"]),
   summary: Schema.String,
   findings: Schema.Array(ReviewFinding),
+  previous: Schema.optionalKey(Schema.Array(PreviousFindingCheck)),
 });
 export type ReviewReport = typeof ReviewReport.Type;
 

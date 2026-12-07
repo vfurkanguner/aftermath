@@ -5,17 +5,21 @@ import {
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
   type BoardColumn,
+  type CardRunKind,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   REVIEW_CHANGED_WORKTREE_COPY,
   REVIEW_FINDINGS_MAX,
   REVIEW_NO_VERDICT_COPY,
   ROUNDS_EXHAUSTED_COPY,
+  type ReviewFinding,
   type ReviewReport,
   TESTS_FAILED_COPY,
+  TITLE_MAX,
 } from "@aftermath/contracts";
 import { Option } from "effect";
-import type { SavedApproval } from "../db/card-runs.js";
+import type { LastVerdict, SavedApproval } from "../db/card-runs.js";
+import type { ReviewAnchor } from "./prompt.js";
 import { isGeneratedPath } from "../git/generated-paths.js";
 import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
 import {
@@ -147,6 +151,71 @@ export type NextRound = { readonly kind: "fix"; readonly round: number } | { rea
 /** An automatic return to In progress: round `used + 1` while it fits `limit`, else exhausted. */
 export const nextRound = (used: number, limit: number): NextRound =>
   used + 1 <= limit ? { kind: "fix", round: used + 1 } : { kind: "exhausted" };
+
+/*
+ * Review convergence (2026-12-06, "Agent import"): a fix run gets the last review's findings, the
+ * next review checks them first, minor and nit findings never send a card back (they go to one
+ * follow-up card), and unchanged content is never reviewed twice.
+ */
+
+/** The title of a card's follow-up card (one per card while it is open). */
+export const FOLLOW_UPS_PREFIX = "Follow-ups: ";
+export const followUpsTitle = (title: string): string =>
+  `${FOLLOW_UPS_PREFIX}${title.replace(/\s+/g, " ").trim()}`.slice(0, TITLE_MAX);
+/** Card activity when an approve opens (or adds to) the follow-up card (exact copy). */
+export const followUpsLine = (count: number): string =>
+  `Review approved with ${count} minor/nit finding${count === 1 ? "" : "s"} → follow-up card`;
+/** The follow-up card's own first activity line. */
+export const FOLLOW_UPS_OPENED_LINE = "Opened by the harness: minor and nit findings of an approved review";
+
+/**
+ * The findings an approve leaves for a follow-up card: all of them (the review tool lets an
+ * approve carry only minor and nit ones; anything heavier is never passed on as a follow-up).
+ */
+export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
+  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor" || f.severity === "nit");
+
+/**
+ * Whether a run of `kind` gets the card's last `changes` verdict after its own prompt
+ * (`withCarriedFindings`): every implement-thread run that is not the automatic fix (which is
+ * prompted with that verdict already): the first run, the owner's move or restart (`continue`, a
+ * move from the owner's chat too), a Resume. Never a review, a test or e2e set-up, or a reply.
+ */
+export const carriesLastVerdict = (kind: CardRunKind): boolean => kind === "first" || kind === "continue" || kind === "resume";
+
+/** The last verdict as a re-review's anchor: only a `changes` one with findings. */
+export const reviewAnchorOf = (last: LastVerdict | null): ReviewAnchor | null =>
+  last === null || last.report.verdict !== "changes" || last.report.findings.length === 0
+    ? null
+    : { report: last.report, sinceHead: last.fingerprint?.head ?? null };
+
+/** The findings a re-review must check (`board_submit_review`'s `previous`): the anchor's. */
+export const priorFindingsOf = (anchor: ReviewAnchor | null): ReadonlyArray<ReviewFinding> => anchor?.report.findings ?? [];
+
+/**
+ * Same content, same review: the `changes` verdict a review that is about to start reuses instead
+ * of running, or null to run it. Only a pipeline review (`eligible`: never the owner's Retry
+ * review, which asks for a fresh look), only when the card's last verdict asked for changes and
+ * was given on exactly this worktree (`head` and tree hash). A worktree that could not be read
+ * never matches: the review runs.
+ */
+export const reusedVerdict = (p: {
+  readonly eligible: boolean;
+  readonly last: LastVerdict | null;
+  readonly fingerprint: Pick<WorktreeFingerprint, "head" | "treeSha256"> | null;
+}): ReviewReport | null => {
+  const { last, fingerprint } = p;
+  if (!p.eligible || last === null || last.report.verdict !== "changes") return null;
+  if (last.fingerprint === null || fingerprint === null) return null;
+  return last.fingerprint.head === fingerprint.head && last.fingerprint.treeSha256 === fingerprint.treeSha256
+    ? last.report
+    : null;
+};
+
+/** Card activity of a review skipped on unchanged content (exact copy). */
+export const UNCHANGED_SINCE_REVIEW_LINE = "Unchanged since the last review → its findings again";
+/** The skipped review's run, recorded with the reused verdict (its `error` column, for the log). */
+export const UNCHANGED_SINCE_REVIEW_COPY = "Not reviewed again: the content is unchanged since the last review asked for changes.";
 
 /** Card activity of the automatic moves (exact copy). */
 export const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";
