@@ -64,8 +64,16 @@ export const layoutLanes = (commits: ReadonlyArray<LaneCommit>): LaneRow[] => {
     const fresh = new Set<number>();
     if (first !== undefined) {
       const already = slots.findIndex((s) => s?.sha === first);
-      if (already !== -1) {
-        // Another lane already waits for that parent: join it.
+      if (already !== -1 && already > lane) {
+        // A lane to the right waits for the same parent: this lane keeps it (history stays to the
+        // left) and that lane folds into this one.
+        const other = slots[already];
+        slots[already] = null;
+        slots[lane] = { sha: first, color };
+        bottom.push({ from: lane, to: lane, color });
+        bottom.push({ from: already, to: lane, color: other?.color ?? color });
+      } else if (already !== -1) {
+        // A lane to the left already waits for that parent: join it.
         bottom.push({ from: lane, to: already, color: slots[already]?.color ?? color });
       } else {
         slots[lane] = { sha: first, color };

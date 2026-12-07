@@ -53,6 +53,18 @@ describe("layoutLanes", () => {
     expect(rows[2]?.top).toEqual([{ from: 0, to: 0, color: 0 }]);
   });
 
+  it("keeps the first-parent line on lane 0 when git lists the merged side first", () => {
+    // `git log --topo-order` after `merge --no-ff side`: merge, side work, main work, init.
+    const rows = layoutLanes([c("m", "w", "s"), c("s", "i"), c("w", "i"), c("i")]);
+    expect(rows.map((r) => r.lane)).toEqual([0, 1, 0, 0]);
+    // `w` takes `i` back from lane 1.
+    expect(rows[2]?.bottom).toEqual([
+      { from: 0, to: 0, color: 0 },
+      { from: 1, to: 0, color: 1 },
+    ]);
+    expect(rows[3]?.top).toEqual([{ from: 0, to: 0, color: 0 }]);
+  });
+
   it("handles an octopus merge and parents beyond the page", () => {
     const rows = layoutLanes([c("o", "p1", "p2", "p3")]);
     expect(rows[0]?.bottom.map((b) => b.to)).toEqual([0, 1, 2]);
