@@ -126,11 +126,15 @@ final class FakeHost: HostTransport, @unchecked Sendable {
     var fetched: [URLRequest] { lock.withLock { _fetched } }
     /// Answers a fetch: (status, body).
     var files: @Sendable (URLRequest) -> (Int, Data) = { _ in (404, Data()) }
+    /// The answer's headers for a fetch (`Aftermath-Refusal`, …).
+    var answerHeaders: @Sendable (URLRequest) -> [String: String] = { _ in [:] }
 
     func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let route = "\(request.url!.host!):\(request.url!.port!)"
+        guard lock.withLock({ reachable.contains(route) }) else { throw URLError(.cannotConnectToHost) }
         lock.withLock { _fetched.append(request) }
         let (status, body) = files(request)
-        return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!)
+        return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: answerHeaders(request))!)
     }
 
     func webSocket(_ url: URL, headers: [String: String], timeout: TimeInterval) -> TextSocket {
