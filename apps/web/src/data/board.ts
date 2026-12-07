@@ -23,6 +23,7 @@ import { type NoticeTone, pushNoticeToast, pushStartToast, toastDiagnostics } fr
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { inMergeQueue } from "@/board/merge-view";
 import { getBoardHost, registerBoardDiagnostics } from "./board-host";
+import { needsYouIds } from "./needs-you-ids";
 import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
 import { call, onConnected } from "./connection";
@@ -743,6 +744,7 @@ const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "rule-file": "The card changes rule files: let them through from the card first.",
   "diff-gates": "The card's changes could not be checked for rule files and secrets.",
   uncommitted: "Commit your work before Done: the card's uncommitted changes could not be committed.",
+  archived: "The card is archived: restore it to Backlog first.",
 };
 /** After a lost `MoveCard` reply, the card as the server has it decides what the owner is told. */
 const MOVE_LOST_SAVED = "The move was saved.";
@@ -1066,6 +1068,7 @@ export const setCardArchived = async (cardId: string, archived: boolean): Promis
       ...entry.meta,
       archived: entry.server.backlog.filter((id) => isArchivedId(entry, id)),
       followUps: entry.server.backlog.filter((id) => isFollowUpId(entry, id)),
+      needsYou: needsYouIds(entry.server, entry.cards, entry.meta.autoRounds),
     });
     syncShown(entry);
   }

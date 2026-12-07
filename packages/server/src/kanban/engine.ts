@@ -1200,7 +1200,8 @@ export const ownerMergeWrite = (cardId: string) =>
 /**
  * 2026-12-07 archive, under the project lock (the caller checked no run is live): `archived` sets
  * the `cancelled` attention on a Backlog card (its "Archived" group; any other flag it had is
- * replaced), `!archived` clears it (restored to Backlog, nothing starts). `column`: the card is not
+ * replaced, and the engine's `archive` notes it in the card's activity: `archiveClearedLine`),
+ * `!archived` clears it (restored to Backlog, nothing starts). `column`: the card is not
  * in Backlog; `unchanged`: it already was so; `gone`: no such card.
  */
 export const archiveWrite = (cardId: string, archived: boolean) =>
@@ -1212,6 +1213,23 @@ export const archiveWrite = (cardId: string, archived: boolean) =>
     yield* archived ? Cards.setAttention(cardId, "cancelled", ARCHIVED_MESSAGE) : Cards.setAttention(cardId, null, null);
     return archived ? ("archived" as const) : ("restored" as const);
   });
+
+/**
+ * Follow-ups E: archiving replaces the Backlog card's earlier flag (Restore brings none back). The
+ * activity line that keeps what that flag said, or null when the card had none.
+ */
+export const archiveClearedLine = (card: { readonly attention: string | null; readonly lastError: string | null }): string | null =>
+  card.attention === null || card.attention === "cancelled"
+    ? null
+    : `Its earlier flag (${card.attention}) was cleared by the archive${card.lastError ? `: ${card.lastError}` : ""}`;
+
+/** An archived card: in Backlog with the `cancelled` attention (the Backlog's "Archived" group). */
+export const isArchivedCard = (card: { readonly column: BoardColumn; readonly attention: string | null }): boolean =>
+  card.column === "backlog" && card.attention === "cancelled";
+
+/** An agent's move of an archived card out of Backlog, refused (the owner's chat included). */
+export const ARCHIVED_MOVE_COPY =
+  "The card is archived: it leaves Backlog only after the owner restores it (Backlog → Archived → Restore to Backlog). Nothing was changed.";
 
 /** The activity line of a card the queue found nothing to merge for (no worktree, no commits). */
 export const NOTHING_TO_MERGE_LINE = "Nothing to merge: moved to Done";
@@ -4301,7 +4319,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return yield* Effect.fail(new LandingChanged());
             }
             movedFrom = from;
-            wasCancelled = card.attention === "cancelled";
+            // Follow-ups E: an archived card (Backlog, `cancelled`) leaves Backlog only by "Restore
+            // to Backlog" first (`archive`), whoever moves it: the owner's drag or API call, or a
+            // move made for them from their chat. A reorder within Backlog keeps it archived.
+            if (isArchivedCard(card)) {
+              if (toColumn !== from && agent?.cancel !== true) {
+                return yield* Effect.fail(
+                  agent === undefined
+                    ? new CardInvalid({ reason: "archived" })
+                    : new AgentMoveRefused({ message: ARCHIVED_MOVE_COPY }),
+                );
+              }
+            } else {
+              wasCancelled = card.attention === "cancelled";
+            }
             if (ownerRefusal !== null && toColumn !== from) {
               // The card shows what was found (its badge and message); the move error says why. Not
               // over a live run: its own end decides the card's attention.
@@ -5038,13 +5069,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (live !== undefined) {
               return yield* Effect.fail(new CardBusy({ reason: live.phase === "running" ? "running" : "queued" }));
             }
+            const before = yield* Cards.get(cardId).pipe(withDb);
             const outcome = yield* archiveWrite(cardId, archived).pipe(withDb);
             if (outcome === "gone") return yield* Effect.fail(new CardNotFound({ cardId }));
             if (outcome === "column") return yield* Effect.fail(new CardInvalid({ reason: "column" }));
-            return outcome !== "unchanged";
+            if (outcome === "unchanged") return null;
+            // Archive replaces the card's earlier flag: its activity keeps what it said.
+            return { cleared: outcome === "archived" && Option.isSome(before) ? archiveClearedLine(before.value) : null };
           }),
         );
-        if (did) {
+        if (did !== null) {
           yield* CardActivity.addAfter(
             cardId,
             actor === undefined
@@ -5052,9 +5086,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               : actorActivityLine(archived ? CardActivity.ARCHIVED_LINE : CardActivity.RESTORED_LINE, actor),
             actor,
           ).pipe(withDb);
+          if (did.cleared !== null) yield* CardActivity.add(cardId, did.cleared).pipe(withDb);
           yield* changed(first.projectId);
         }
-        return did;
+        return did !== null;
       });
 
     const batchFollowUps: KanbanEngineShape["batchFollowUps"] = (p) =>

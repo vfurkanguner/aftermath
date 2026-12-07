@@ -53,9 +53,26 @@ export const DEVICE_TOOL_NAMES = [
   "device_ui_tree",
   /** Task 5b fix round 1: installs a build on the chat's own device (never a raw `simctl install`). */
   "device_install_app",
+  /**
+   * Owner chats only (card 2026-12-08): the devices the Device panel lists, and opening (booting
+   * when needed) one of them in the chat's Device tab. Card turns never get these three.
+   */
+  "device_list",
+  "device_boot",
+  "device_open",
 ] as const;
+/** The owner-chat tools whose success gives the chat's Device tab the device (the web follows them). */
+export const DEVICE_SHOW_TOOLS = [`mcp__${DEVICE_SERVER_NAME}__device_open`, `mcp__${DEVICE_SERVER_NAME}__device_boot`] as const;
+/** `device_open` / `device_boot`'s one argument: a device's id from `device_list` (or its exact name). */
+export const DEVICE_REF_PARAM = "device";
 /** Task 5b fix round 2: the install tool's full name; a sandboxed chat's call always asks the owner. */
 export const DEVICE_INSTALL_TOOL = `mcp__${DEVICE_SERVER_NAME}__device_install_app`;
+/**
+ * `device_install_app` with an Xcode project in a sandboxed chat: Aftermath's server would run the
+ * project's build (its scripts) outside the chat's sandbox, so it is refused without asking.
+ */
+export const DEVICE_SANDBOXED_BUILD_COPY =
+  "This chat is sandboxed: Aftermath does not build Xcode projects for it. Build it yourself (xcodebuild -sdk iphonesimulator -derivedDataPath ./build), then pass the .app's path.";
 /** `device_screenshot`'s longest side, in pixels (also the tools' coordinate space). */
 export const DEVICE_TOOL_SCREEN_MAX = 1600;
 
@@ -96,6 +113,32 @@ export const DeviceList = Schema.Struct({
   android: Schema.Array(AndroidDevice),
 });
 export type DeviceList = typeof DeviceList.Type;
+
+/** A device of a `DeviceList`, as the Device panel lists it. */
+export type ListedDevice =
+  | { readonly platform: "ios"; readonly id: string; readonly name: string; readonly device: IosDevice }
+  | { readonly platform: "android"; readonly id: string; readonly name: string; readonly device: AndroidDevice };
+
+/** Every device of a list, iOS first (the panel's order). */
+export const listedDevices = (list: DeviceList): ListedDevice[] => [
+  ...list.ios.map((d) => ({ platform: "ios" as const, id: d.udid, name: d.name, device: d })),
+  ...list.android.map((d) => ({ platform: "android" as const, id: d.avd, name: d.name, device: d })),
+];
+
+/**
+ * The listed device `ref` names: its id (a simulator's UDID, an AVD's name), case-insensitively,
+ * else the one device whose name is exactly `ref`. Null when none or several match: a device the
+ * panel does not list is never used (card 2026-12-08: the panel's list is the source of truth).
+ */
+export const resolveListedDevice = (list: DeviceList, ref: string): ListedDevice | null => {
+  const want = ref.trim();
+  if (want === "") return null;
+  const all = listedDevices(list);
+  const byId = all.find((d) => d.id.toLowerCase() === want.toLowerCase());
+  if (byId !== undefined) return byId;
+  const byName = all.filter((d) => d.name === want);
+  return byName.length === 1 ? byName[0]! : null;
+};
 
 /**
  * The input surface: `width × height` input units (iOS points, Android pixels, portrait), `scale`

@@ -139,6 +139,42 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("shown", shown.label)
     }
 
+    // MARK: 5. new chat
+
+    /// iPhone spec §12: the compose button opens the new-chat sheet with the message field focused
+    /// (keyboard up) and the Mac's options read; Send creates the thread and opens it; the host's
+    /// reply streams in.
+    func testNewChat() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+        let compose = element("new-chat-button")
+        XCTAssertTrue(compose.waitForExistence(timeout: uiWait), "a 1.2 host offers New chat")
+        compose.tap()
+
+        let input = element("new-chat-input")
+        XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the new-chat sheet opens on the message (one project: no question)")
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: input)
+        XCTAssertEqual(XCTWaiter().wait(for: [focused], timeout: uiWait), .completed, "the message field has the keyboard at once")
+        XCTAssertTrue(element("choice-model").waitForExistence(timeout: uiWait), "the Mac's options are read (model chip)")
+        XCTAssertTrue(element("choice-worktree").exists, "the Worktree toggle shows")
+        attach("new-chat-sheet")
+        // Typed straight away: the field already has focus.
+        input.typeText(try Rig.env("AFTERMATH_E2E_NEW_CHAT_TEXT"))
+        let send = element("new-chat-send")
+        XCTAssertTrue(send.isEnabled, "Send is enabled with a message and a project")
+        send.tap()
+
+        XCTAssertTrue(element("thread-screen").waitForExistence(timeout: uiWait), "the new thread opens")
+        let reply = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@",
+            try Rig.env("AFTERMATH_E2E_REPLY_PREFIX"), try Rig.env("AFTERMATH_E2E_REPLY_MARK")
+        )).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: turnWait), "the new thread's stream shows the host's reply")
+        attach("new-chat-thread")
+        try await rig.say("sent")
+    }
+
     // MARK: helpers
 
     private func element(_ id: String) -> XCUIElement {

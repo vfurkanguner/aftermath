@@ -114,7 +114,8 @@ export const PAIR_PATH = "/pair";
  * signing or pairing wire string); additive changes bump `minor`. Mac-to-Mac links keep their
  * exact-version rule.
  */
-export const CONTRACT_VERSION = { major: 1, minor: 1 } as const;
+// 1.2: `GetNewChatOptions` (the phone's "New chat" and "New card"; a phone hides both below 1.2).
+export const CONTRACT_VERSION = { major: 1, minor: 2 } as const;
 export const contractVersionText = (): string => `${CONTRACT_VERSION.major}.${CONTRACT_VERSION.minor}`;
 /** A device's signing key: Ed25519 (Macs) or P-256 (the phone's Secure Enclave). */
 export const DEVICE_KEY_ALGS = ["ed25519", "p256"] as const;

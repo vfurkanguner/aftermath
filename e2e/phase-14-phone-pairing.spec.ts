@@ -49,8 +49,8 @@ const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const NAMES_SETTLE_MS = 5_000;
 const PHONE_NAME = "E2E iPhone";
-/** `CONTRACT_VERSION` (contracts `remote.ts`) since `GetHostInfo` (iPhone M2). */
-const CONTRACT = "1.1";
+/** `CONTRACT_VERSION` (contracts `remote.ts`): 1.1 `GetHostInfo` (iPhone M2), 1.2 `GetNewChatOptions`. */
+const CONTRACT = "1.2";
 const CLOCK_SLACK_MS = 60_000;
 const THREAD_TITLE = "Phone wire";
 const TURN_TEXT = "hello from the phone test";
@@ -351,7 +351,7 @@ type WireEvent = { threadId: string; seq: number; turnId: string; body: { type: 
 type WireWorkspace = { projects: { project: { id: string; name: string }; threads: { id: string; title: string; status: string; updatedAt: string }[] }[] };
 
 // iPhone M2 (spec §3, §7.2): what the app's AftermathKit does once paired, over the same wire. `/hello`
-// carries the contract (1.1) and a `Date` the phone takes its clock offset from; the P-256 signed `/rpc`
+// carries the contract (1.2) and a `Date` the phone takes its clock offset from; the P-256 signed `/rpc`
 // upgrade is accepted; `GetHostInfo` re-checks the contract and names the host; `WatchWorkspace` lists
 // the owner's thread; `SubscribeThread` replays its events and resumes after a seq without repeats.
 // How this can fail: `GetHostInfo` missing from the access table (refused or a boot failure), a contract
@@ -859,6 +859,97 @@ test("phone-app-board-unpair-wire", async () => {
   expect(probe.status).toBe(HTTP_UNAUTHORIZED);
   expect(probe.headers[REFUSAL_HEADER]).toBe("unpaired");
   await screenshot(a.page, t, "a-after-phone-unpair");
+});
+
+type NewChatOptionsWire = {
+  agents: { id: string; models: { id: string }[] }[];
+  accounts: { id: string; kind: string; label: string; isDefault: boolean; status: string }[];
+  defaults: { agent: string; model: string; permissionMode: string; worktree: boolean };
+};
+
+// iPhone new chat (spec §12, contract 1.2): what the phone's new-chat and new-card sheets send, over
+// the paired owner phone's wire. `GetNewChatOptions` gives the Mac composer's choices and defaults
+// (first agent and model, `auto`, the default account, no worktree); `CreateThread` with them then
+// `SendMessage` makes a thread whose turn runs, which the Mac's sidebar and the phone's Threads list
+// show; `CreateCard` into Backlog makes a card that is not started (no thread, no badge).
+// How this can fail: `GetNewChatOptions` missing from the access table or not answering the owner's
+// accounts, `CreateThread` refused to a phone, the first message not starting a turn, a card the
+// phone makes being started on its own.
+test("phone-app-new-chat-wire", async () => {
+  test.setTimeout(180_000);
+  const t = "phone-app-new-chat-wire";
+  const { a, url, host } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const deviceId = await pairOwnerPhone(a, url, phone);
+  const port = host.port!;
+  const hostId = host.hostId!;
+  const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+  try {
+    const first = session.stream("WatchWorkspace", {});
+    const ws = (await first.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace;
+    first.interrupt();
+    const projectId = ws.projects[0]!.project.id;
+
+    // ---- the sheet's options: the Mac composer's defaults, the owner's accounts.
+    const options = ok<NewChatOptionsWire>(await session.call("GetNewChatOptions", {}), "GetNewChatOptions");
+    expect(options.agents.length).toBeGreaterThan(0);
+    expect(options.defaults).toEqual({ agent: options.agents[0]!.id, model: options.agents[0]!.models[0]!.id, permissionMode: "auto", worktree: false });
+    const account = options.accounts.find((x) => x.isDefault && x.kind === options.defaults.agent);
+    expect(account, "the owner's phone sees the default account").toBeDefined();
+    expect(account!.label.length).toBeGreaterThan(0);
+
+    // ---- Send: CreateThread with the defaults, then the first message; the turn runs.
+    const text = "hang from the phone's new chat";
+    const created = ok<{ id: string; projectId: string; title: string; permissionMode: string }>(
+      await session.call("CreateThread", {
+        projectId,
+        agent: options.defaults.agent,
+        model: options.defaults.model,
+        permissionMode: options.defaults.permissionMode,
+        title: text,
+        accountId: account!.id,
+      }),
+      "CreateThread",
+    );
+    expect(created).toMatchObject({ projectId, title: text, permissionMode: "auto" });
+    const { turnId } = ok<{ turnId: string }>(await session.call("SendMessage", { threadId: created.id, text }), "SendMessage");
+    expect(turnId.length).toBeGreaterThan(0);
+    const events = session.stream("SubscribeThread", { threadId: created.id, afterSeq: 0 });
+    const started = await events.waitFor((v) => v.some((e) => (e as SteerEvent).body.type === "turn-started"), UI_MS);
+    events.interrupt();
+    expect((started as SteerEvent[]).find((e) => e.body.type === "user-message")?.body.text).toBe(text);
+    const onPhone = session.stream("WatchWorkspace", {});
+    const running = (v: unknown) => (v as WireWorkspace).projects.flatMap((p) => p.threads).find((x) => x.id === created.id)?.status === "running";
+    await onPhone.waitFor((v) => v.some(running), UI_MS);
+    onPhone.interrupt();
+    // The thread appears on the Mac, in its sidebar.
+    await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${created.id}"]`)).toBeVisible({ timeout: UI_MS });
+    await screenshot(a.page, t, "a-phone-new-chat-on-mac");
+    ok(await session.call("InterruptTurn", { threadId: created.id }), "InterruptTurn");
+    expect((await waitTurnEnd(a.dataDir, created.id, turnId)).type).toBe("turn-interrupted");
+
+    // ---- New card: made in Backlog with the sheet's options; never started by the phone's create.
+    const card = ok<{ id: string; column: string; threadId: string | null; badge: string | null }>(
+      await session.call("CreateCard", {
+        projectId,
+        column: "backlog",
+        title: "Card from the phone",
+        description: "made on the phone",
+        agent: options.defaults.agent,
+        model: options.defaults.model,
+        permissionMode: "auto",
+        accountId: account!.id,
+      }),
+      "CreateCard",
+    );
+    expect(card).toMatchObject({ column: "backlog", threadId: null, badge: null });
+    const board = session.stream("WatchBoard", { projectId });
+    const shown = (await board.waitFor((v) => v.some((b) => (b as BoardWire).cards.some((c) => c.id === card.id)), UI_MS)).at(-1) as BoardWire;
+    board.interrupt();
+    expect(shown.cards.find((c) => c.id === card.id)).toMatchObject({ title: "Card from the phone", column: "backlog", threadId: null, badge: null });
+  } finally {
+    session.close();
+  }
 });
 
 test("phone-pairing-wrong-qr-is-another-person", async () => {

@@ -82,7 +82,7 @@ const { evidence, record, writeReport, artifactDir } = p12;
 
 const SERVER = "aftermath-device";
 const DEVICE_TOOL = (name: string) => `mcp__${SERVER}__${name}`;
-const TOOL_NAMES = ["device_screenshot", "device_tap", "device_swipe", "device_type", "device_press", "device_launch_app", "device_open_url", "device_ui_tree", "device_install_app"];
+const TOOL_NAMES = ["device_screenshot", "device_tap", "device_swipe", "device_type", "device_press", "device_launch_app", "device_open_url", "device_ui_tree", "device_install_app", "device_list", "device_boot", "device_open"];
 const HELPER = "aftermath-device-helper";
 /** Tool copy (server `DEVICE_TOOL_COPY`), as Task 4's spec has it. */
 const COPY_TAKEN = (title: string) =>
@@ -399,10 +399,11 @@ test.describe.serial("device packaged", () => {
 
   test("device-packaged-tools-scoped", async () => {
     test.setTimeout(TEST_MS);
-    // B has no device: it is not offered the tools.
+    // B has no device. Card 2026-12-08: an owner chat is offered the tools all the same (device_open
+    // is how Claude opens one); its calls are refused until it has a device of its own.
     responder = () => ({ kind: "text", text: "ok" });
     const none = deviceNamesOffered((await turn(chats.B, "tools?")).facts);
-    expect(none, "a chat without a device gets no device server").toEqual([]);
+    expect(none, "an owner chat without a device is offered the tools").toEqual(TOOL_NAMES.map(DEVICE_TOOL).sort());
     // A's turn: a screenshot; then, held until B has taken the device over, a second one.
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => (release = r));
@@ -432,11 +433,12 @@ test.describe.serial("device packaged", () => {
     const results = events.filter((e) => e.type === "tool-result").map((e) => ({ isError: e.body.isError === true, output: String(e.body.output ?? "") }));
     expect(results.map((r) => r.isError), "the first screenshot works, the one after the take-over is refused").toEqual([false, true]);
     expect(results[1]!.output).toBe(COPY_TAKEN(TITLES.B));
-    // A owns nothing now: no server; B owns the fixture now: offered the tools.
+    // A owns nothing now, B owns the fixture: both owner chats are offered the tools (A's calls are
+    // refused, saying B has it: the midturn result above).
     responder = () => ({ kind: "text", text: "ok" });
     const aAfter = deviceNamesOffered((await turn(chats.A, "tools?")).facts);
     const bAfter = deviceNamesOffered((await turn(chats.B, "tools?")).facts);
-    expect(aAfter).toEqual([]);
+    expect(aAfter).toEqual(TOOL_NAMES.map(DEVICE_TOOL).sort());
     expect(bAfter).toEqual(TOOL_NAMES.map(DEVICE_TOOL).sort());
     avdSession = taken.deviceSessionId;
     evidence("device-packaged-tools-scoped", { noDevice: none, midTurn: results.map((r) => (r.isError ? r.output : "image")), aAfter: aAfter.length, bAfter: bAfter.length });

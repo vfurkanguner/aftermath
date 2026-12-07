@@ -229,6 +229,19 @@ test("S8: an undo record with a forged stage is refused before anything changes"
   expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("ours\n");
 });
 
+test("S8: undoing a resolve after the merge was aborted is refused; the index gets no conflict stages", async () => {
+  const { path, repo } = conflicted();
+  const status = await run(Scm.readStatus(repo));
+  let recorded: ReadonlyArray<Scm.DiscardedFile> = [];
+  await run(Scm.resolveConflict(repo, status.entries, "a.txt", { kind: "ours" }, (f) => Effect.sync(() => void (recorded = f))));
+  // The owner aborts the merge in a terminal: a.txt still equals the resolve's result.
+  git(path, "merge", "--abort");
+  expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("ours\n");
+  expect(await refusal(Scm.undoDiscard(repo, recorded))).toContain("no longer in progress");
+  expect(git(path, "ls-files", "-u")).toBe("");
+  expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("ours\n");
+});
+
 test("S8: content for a conflicted link is refused; its target outside is untouched", async () => {
   const p = project();
   const outside = join(dir, `outside-${n}.txt`);

@@ -1069,6 +1069,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "diff-gates",
     /** C0 §4: a move into Done refused: the card's uncommitted work could not be committed. */
     "uncommitted",
+    /** A move of an archived card (Backlog, `cancelled`) out of Backlog: Restore it first. */
+    "archived",
   ]),
 }) {}
 

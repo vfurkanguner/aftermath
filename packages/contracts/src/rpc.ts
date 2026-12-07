@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { QuestionAnswers } from "./events.js";
 import { AccessGuard, AccessRpcs } from "./access.js";
-import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
+import { ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
@@ -73,8 +73,38 @@ export { OwnerOnlySetting } from "./errors.js";
 export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "approve-folder", "deny"]);
 export type ApprovalDecision = typeof ApprovalDecision.Type;
 
+/** One account a new chat may run on, as `GetNewChatOptions` shows it (no paths, no identity). */
+export const NewChatAccount = Schema.Struct({
+  id: Schema.String,
+  kind: AccountKind,
+  /** `accountLabel`: who is logged in on it, else its stored name. */
+  label: Schema.String,
+  isDefault: Schema.Boolean,
+  status: Schema.Literals(ACCOUNT_STATUSES),
+});
+export type NewChatAccount = typeof NewChatAccount.Type;
+
+/**
+ * What a new chat (or card) offers, with the Mac composer's defaults (iPhone new-chat spec §12):
+ * the first agent, its first model, `auto`, the default account, no worktree. A remote non-owner
+ * gets no accounts (its chat runs on the host's default) and `ask` (what `CreateThread` makes it).
+ */
+export const NewChatOptions = Schema.Struct({
+  agents: Schema.Array(AgentInfo),
+  accounts: Schema.Array(NewChatAccount),
+  defaults: Schema.Struct({
+    agent: AgentId,
+    model: Schema.String,
+    permissionMode: PermissionMode,
+    worktree: Schema.Boolean,
+  }),
+});
+export type NewChatOptions = typeof NewChatOptions.Type;
+
 export const ChatRpcs = RpcGroup.make(
   Rpc.make("GetAgents", { payload: {}, success: Schema.Array(AgentInfo) }),
+  /** Contract 1.2: the new-chat sheet's choices and defaults (`open`; accounts only for the owner). */
+  Rpc.make("GetNewChatOptions", { payload: {}, success: NewChatOptions, error: DbError }),
   /** Emits immediately, then after every project/thread change. */
   Rpc.make("WatchWorkspace", { payload: {}, success: Workspace, error: DbError, stream: true }),
   /** Idempotent on the realpath. */

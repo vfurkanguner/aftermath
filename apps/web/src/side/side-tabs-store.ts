@@ -90,6 +90,20 @@ export const openBackgroundTab = (key: string, kind: Exclude<SideKindId, "new">)
   return true;
 };
 
+/**
+ * Adds a tab of `kind` at the end of the chat's set even when it holds one already, without
+ * activating it (a set with no tab yet gets it as its active one). Returns its id.
+ */
+export const appendBackgroundTab = (key: string, kind: Exclude<SideKindId, "new">): string => {
+  const cur = sets.get(key) ?? EMPTY;
+  const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind };
+  put(key, { tabs: [...cur.tabs, tab], activeId: cur.activeId ?? tab.id });
+  return tab.id;
+};
+
+/** A chat's tabs now (outside React). */
+export const sideTabsOf = (key: string): readonly SideTab[] => sets.get(key)?.tabs ?? [];
+
 export const activateTab = (key: string, tabId: string): void => {
   const cur = sets.get(key);
   if (cur === undefined || cur.activeId === tabId || !cur.tabs.some((t) => t.id === tabId)) return;

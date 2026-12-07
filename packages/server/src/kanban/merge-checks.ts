@@ -37,6 +37,9 @@ export const checkCacheEnv = (mergePath: string): Record<string, string> => {
   return { npm_config_cache: join(dir, "npm"), npm_config_logs_dir: join(dir, "npm-logs"), npm_config_update_notifier: "false" };
 };
 
+/** The tools a merge check's tests must be able to run (`AFTERMATH_REQUIRE_TOOLS`, test-support/tools.ts). */
+export const CHECK_REQUIRED_TOOLS_ENV: Readonly<Record<string, string>> = { AFTERMATH_REQUIRE_TOOLS: "git" };
+
 export const runCheck = (spec: {
   readonly cwd: string;
   readonly command: string;
@@ -51,7 +54,14 @@ export const runCheck = (spec: {
     command: spec.command,
     // `AFTERMATH_SANDBOXED_CHECK`: tests that need what the sandbox withholds by design (setuid
     // `ps`, the `/usr/bin/git` shim with a scratch HOME) skip themselves; Review/Test run them.
-    env: sandboxedChildEnv(spec.cwd, { CI: "1", ...(spec.sandbox === null ? {} : { AFTERMATH_SANDBOXED_CHECK: "1" }), ...spec.env }),
+    // `AFTERMATH_REQUIRE_TOOLS=git` (follow-ups E): git's tests run in a check and fail when its
+    // sandbox stops git, never skip quietly (`test-support/tools.ts`).
+    env: sandboxedChildEnv(spec.cwd, {
+      CI: "1",
+      ...CHECK_REQUIRED_TOOLS_ENV,
+      ...(spec.sandbox === null ? {} : { AFTERMATH_SANDBOXED_CHECK: "1" }),
+      ...spec.env,
+    }),
     ...(spec.sandbox === null ? {} : { sandboxProfile: seatbeltProfile(spec.sandbox) }),
     timeoutMs: spec.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS,
   });
