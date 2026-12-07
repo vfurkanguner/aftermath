@@ -87,6 +87,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         Effect.map((stored) => ({ ...stored, defaults: { ...DEFAULT_PRESETS } })),
       );
     const cardLine = (cardId: string, line: string) => (actor: Actor) => CardActivity.addAfter(cardId, actorActivityLine(line, actor), actor);
+    /** "Resumed now by the owner", or the remote account's "Resumed now" line. */
+    const resumedNowLine = (cardId: string, actor: Actor | undefined) =>
+      (actor === undefined
+        ? CardActivity.add(cardId, CardActivity.RESUMED_NOW_BY_OWNER_LINE)
+        : cardLine(cardId, CardActivity.RESUMED_NOW_LINE)(actor)
+      ).pipe(Effect.provideContext(db));
     const threadLine = (threadId: string, line: string) => (actor: Actor) =>
       Effect.flatMap(RemoteActivity.threadSubject(threadId), (thread) =>
         thread === undefined ? Effect.void : RemoteActivity.addAfter({ projectId: thread.projectId, threadId, subject: thread.title, line, actor }),
@@ -176,6 +182,25 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.flatMap((actor) => engine.stop(cardId, actor)),
           Effect.andThen(board.cardView(cardId)),
           dbBoundary("StopCard"),
+        ),
+      // 2026-12-07 "Resume now" / "Resume all paused": a paused run starts before its reset.
+      ResumeCardNow: ({ cardId }) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) =>
+            engine.resumeNow(cardId).pipe(Effect.tap((resumed) => (resumed ? resumedNowLine(cardId, actor) : Effect.void))),
+          ),
+          Effect.andThen(board.cardView(cardId)),
+          dbBoundary("ResumeCardNow"),
+        ),
+      ResumeAllPaused: ({ projectId, accountId }) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) =>
+            engine
+              .resumeAllPaused(projectId, accountId)
+              .pipe(Effect.tap((cardIds) => Effect.forEach(cardIds, (cardId) => resumedNowLine(cardId, actor), { discard: true }))),
+          ),
+          Effect.map((cardIds) => ({ resumed: cardIds.length })),
+          dbBoundary("ResumeAllPaused"),
         ),
       AddCardImage: ({ cardId, attachmentId }) =>
         Effect.all([currentActor, isRemoteNonOwner]).pipe(

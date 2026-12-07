@@ -21,6 +21,8 @@ export interface DrawerActionsProps {
   readonly ruleFile: boolean;
   readonly canRunTests: boolean;
   readonly canStop: boolean;
+  /** A queued run paused by a retry's backoff or a rate limit: "Resume now". */
+  readonly canResumeNow: boolean;
   readonly canRemoveWorktree: boolean;
   /** The removal is a retry of one that did not finish. */
   readonly retryRemoval: boolean;
@@ -32,12 +34,14 @@ export interface DrawerActionsProps {
   /** Resume, retry review and run tests again all resume the card. */
   readonly onResume: () => void;
   readonly onStop: () => void;
+  readonly onResumeNow: () => void;
   readonly onRemoveWorktree: () => void;
   readonly onCloseTerminals: () => void;
   readonly onDelete: () => void;
 }
 
 const CLOSE_TERMINALS = "Close terminals";
+export const RESUME_NOW_COPY = "Resume now";
 
 /** The drawer's pinned footer: what went wrong last, then what can be done to the card now. */
 export function DrawerActions({
@@ -48,6 +52,7 @@ export function DrawerActions({
   ruleFile,
   canRunTests,
   canStop,
+  canResumeNow,
   canRemoveWorktree,
   retryRemoval,
   removeNote,
@@ -56,6 +61,7 @@ export function DrawerActions({
   onOpenThread,
   onResume,
   onStop,
+  onResumeNow,
   onRemoveWorktree,
   onCloseTerminals,
   onDelete,
@@ -129,6 +135,19 @@ export function DrawerActions({
           >
             <FlaskConical aria-hidden="true" />
             {RUN_TESTS_AGAIN}
+          </Button>
+        ) : null}
+        {canResumeNow ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="drawer-resume-now"
+            disabled={busy}
+            onClick={onResumeNow}
+          >
+            <Play aria-hidden="true" />
+            {RESUME_NOW_COPY}
           </Button>
         ) : null}
         {canStop ? (

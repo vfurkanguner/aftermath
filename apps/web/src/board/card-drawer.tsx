@@ -135,6 +135,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         ruleFile={actions.ruleFile}
         canRunTests={actions.canRunTests}
         canStop={actions.canStop}
+        canResumeNow={actions.canResumeNow}
         canRemoveWorktree={actions.canRemoveWorktree}
         retryRemoval={actions.retryRemoval}
         removeNote={d.removeNote}
@@ -143,6 +144,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         onOpenThread={actions.openThread}
         onResume={actions.resume}
         onStop={actions.stop}
+        onResumeNow={actions.resumeNow}
         onRemoveWorktree={actions.askRemoveWorktree}
         onCloseTerminals={actions.closeTerminalsAndRemove}
         onDelete={() => d.setDeleting(true)}

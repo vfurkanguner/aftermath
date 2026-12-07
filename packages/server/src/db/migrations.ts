@@ -1037,6 +1037,18 @@ const runReviewedFingerprintMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0045 (owner-chat stop and cancel): `cards.attention` gains `cancelled` (the owner had the card
+ * cancelled from their own chat: it waits in Backlog, never pulled or merged, until the owner moves
+ * it again). Idempotent.
+ */
+const cardCancelledMigration = rebuildCardsAttention({
+  tag: "0045",
+  present: "'cancelled'",
+  anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error'`,
+  added: "'cancelled'",
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1082,4 +1094,5 @@ export const migrations = {
   "0042_iphone_devices": iphoneDevicesMigration,
   "0043_noise_keys": noiseKeysMigration,
   "0044_run_reviewed_fingerprint": runReviewedFingerprintMigration,
+  "0045_card_cancelled": cardCancelledMigration,
 };

@@ -44,7 +44,9 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * `secret-found`: its change adds a secret, so it is back in In progress to remove it.
  * `harness-error` (0040): a check failed because of the harness, not the card's code (a check
  * that could not run, a sandbox denial, a missing tool, a check's own timeout): no automatic round
- * is spent, and the message carries the raw reason.
+ * is spent, and the message carries the raw reason. `cancelled` (0045): the owner had the card
+ * cancelled from their own chat (`board_stop_card` with `cancel`): it waits in Backlog, never
+ * pulled or merged, until the owner moves it again.
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -56,6 +58,7 @@ export const CARD_ATTENTIONS = [
   "rule-file",
   "secret-found",
   "harness-error",
+  "cancelled",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -97,6 +100,8 @@ export const BOARD_TOOL_NAMES = [
   "board_move_card",
   "board_update_card",
   "board_set_progress",
+  "board_stop_card",
+  "board_resume_card",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -511,6 +516,7 @@ export const CardBadge = Schema.Literals([
   "rule-file",
   "secret-found",
   "harness-error",
+  "cancelled",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -1121,6 +1127,21 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String },
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * "Resume now": the card's queued run that waits on its `not_before` (a retry's backoff, a rate
+   * limit's reset) starts as soon as a slot is free. An account still limited pauses it again.
+   */
+  Rpc.make("ResumeCardNow", {
+    payload: { cardId: Schema.String },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /** "Resume all paused": every paused run of the project on `accountId`, as `ResumeCardNow`. */
+  Rpc.make("ResumeAllPaused", {
+    payload: { projectId: Schema.String, accountId: Schema.String },
+    success: Schema.Struct({ resumed: NonNegativeInt }),
+    error: Schema.Union([DbError]),
   }),
   Rpc.make("AddCardImage", {
     payload: { cardId: Schema.String, attachmentId: Schema.String },

@@ -22,7 +22,7 @@ import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
 import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
-import { KanbanEngine } from "./engine.js";
+import { CANCELLED_MESSAGE, KanbanEngine } from "./engine.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
@@ -66,6 +66,24 @@ const NOT_STARTED = "The card was made, but its run could not be started.";
 /** Where a card made by `board_create_card` lands first when it is asked for a run column. */
 const STAGING_COLUMN: BoardColumn = "todo";
 const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
+
+/** 2026-12-07: `board_stop_card` / `board_resume_card` from anywhere but the owner's own chat. */
+export const OWNER_CHAT_ONLY =
+  "Only the owner's own chat can stop, cancel or resume a card's run. Ask the owner (the card's Stop or Resume now on the board).";
+/** `board_stop_card` while the card's run is being made. */
+export const RUN_STARTING = "The card's run is starting; try again in a moment. Nothing was changed.";
+/** `board_resume_card` on a card with no run waiting on a retry or a rate limit. */
+export const NOTHING_PAUSED = "Nothing of this card waits on a retry or a rate limit. Nothing was changed.";
+/** `board_stop_card` with `cancel` and a column other than backlog. */
+const CANCEL_GOES_TO_BACKLOG = "A cancelled card goes to backlog: leave column out (or give backlog).";
+
+const forOwnerChat = (agentLabel: string, chatTitle: string): string => `by ${agentLabel} for the owner (chat “${chatTitle}”)`;
+/** 2026-12-07: the activity lines of a stop, cancel and Resume now made for the owner from their own chat. */
+export const ownerStopLine = (agentLabel: string, chatTitle: string): string => `Stopped ${forOwnerChat(agentLabel, chatTitle)}`;
+export const ownerCancelLine = (agentLabel: string, chatTitle: string): string =>
+  `Cancelled ${forOwnerChat(agentLabel, chatTitle)}: in Backlog, not started or merged until the owner moves it`;
+export const ownerResumeNowLine = (agentLabel: string, chatTitle: string): string =>
+  `Resumed now ${forOwnerChat(agentLabel, chatTitle)}`;
 
 /** The activity line of a move made for the owner from their own chat that reset the card's rounds. */
 export const ownerMoveLine = (column: BoardColumn, agentLabel: string, chatTitle: string): string =>
@@ -266,8 +284,11 @@ export const agentToolsLayer = Layer.effectDiscard(
       expectFrom: BoardColumn,
       /** C0 §5: the engine takes the review's start slot through it, from its own decision. */
       reserveReviewStart?: () => boolean,
-      /** A move made for the owner from their own chat (`ownerChatMove`): resets the card's rounds. */
-      owner?: { readonly onRoundsReset: () => void },
+      /**
+       * A move made for the owner from their own chat (`ownerChatMove`): resets the card's rounds,
+       * ends the card's live run (2026-12-07) and, with `cancel`, parks it as `cancelled`.
+       */
+      owner?: { readonly onRoundsReset: () => void; readonly onStopped: () => void; readonly cancel?: boolean },
     ) =>
       engine
         .move({
@@ -283,7 +304,15 @@ export const agentToolsLayer = Layer.effectDiscard(
             caller: turn.caller,
             starterAccountId: turn.starterAccountId,
             ...(reserveReviewStart === undefined ? {} : { reserveReviewStart }),
-            ...(owner === undefined ? {} : { forOwner: true, onRoundsReset: owner.onRoundsReset }),
+            ...(owner === undefined
+              ? {}
+              : {
+                  forOwner: true,
+                  onRoundsReset: owner.onRoundsReset,
+                  stopsLive: true,
+                  onStopped: owner.onStopped,
+                  ...(owner.cancel === true ? { cancel: true } : {}),
+                }),
           },
         })
         .pipe(
@@ -301,6 +330,22 @@ export const agentToolsLayer = Layer.effectDiscard(
       turn.caller === "remote-non-owner"
         ? { nonOwnerAuthor: nonOwnerAuthorOf(turn.starterAccountId === undefined ? undefined : { accountId: turn.starterAccountId }) }
         : {};
+
+    /**
+     * 2026-12-07: the turn acts for the owner (`ownerChatMove`, the same rule as the rounds reset of
+     * 5198fa4b): the owner's own message, this Mac or the owner's remote account, in a chat that is
+     * no card's, with no card run behind it. Never a card turn, a scheduled or unattended run, an
+     * unprompted turn or a grantee.
+     */
+    const isOwnerChat = (turn: TurnState, caller: Caller) =>
+      Effect.gen(function* () {
+        return ownerChatMove({
+          origin: turn.origin,
+          caller: turn.caller,
+          cardTurn: turn.cardTurn || caller.own !== null,
+          cardRun: Option.isSome(yield* CardRuns.byTurn(turn.turnId).pipe(withDb)),
+        });
+      });
 
     const listCards = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
@@ -459,13 +504,10 @@ export const agentToolsLayer = Layer.effectDiscard(
         // 2026-12-06: a move from the owner's own chat counts as the owner's for the card's
         // automatic rounds (a drag's reset); never a card turn's, a board run's, an unprompted
         // turn's or a grantee's. The start and depth caps above and in the engine still apply.
-        const forOwner = ownerChatMove({
-          origin: turn.origin,
-          caller: turn.caller,
-          cardTurn: turn.cardTurn || caller.own !== null,
-          cardRun: Option.isSome(yield* CardRuns.byTurn(turn.turnId).pipe(withDb)),
-        });
+        // 2026-12-07: and, like the owner's confirmed drag, it ends the card's live run.
+        const forOwner = yield* isOwnerChat(turn, caller);
         let roundsReset = false;
+        let stopped = false;
         const moved = yield* agentMove(
           caller,
           turn,
@@ -477,6 +519,9 @@ export const agentToolsLayer = Layer.effectDiscard(
             ? {
                 onRoundsReset: () => {
                   roundsReset = true;
+                },
+                onStopped: () => {
+                  stopped = true;
                 },
               }
             : undefined,
@@ -490,6 +535,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           }
           return refused(moved.refused);
         }
+        if (stopped) yield* addActivity(name, target.id, ownerStopLine(caller.label, caller.thread.title));
         yield* addActivity(
           name,
           target.id,
@@ -501,8 +547,114 @@ export const agentToolsLayer = Layer.effectDiscard(
         saw(turn, now);
         // Review M1: the agent moved its own card from inside its run: that run is over.
         const runEnded = engine.selfMoveEnded(turn.turnId) && caller.own?.id === target.id;
-        return ok({ card: cardView(now, turn.threadId), start: moved.start, ...(runEnded ? { runEnded: RUN_ENDED } : {}) });
+        return ok({
+          card: cardView(now, turn.threadId),
+          start: moved.start,
+          ...(stopped ? { stopped: true } : {}),
+          ...(runEnded ? { runEnded: RUN_ENDED } : {}),
+        });
       }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
+
+    /**
+     * 2026-12-07 `board_stop_card`, the owner's own chat only: stops the card's live run as the
+     * owner's Stop does (the stop written first, so a restart never resumes it; a waiting run
+     * cancelled). With a column the card then moves there (the owner's confirmed drag); with
+     * `cancel` it goes to Backlog as `cancelled` (never pulled or merged until the owner moves it).
+     */
+    const stopCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
+      Effect.gen(function* () {
+        const name = "board_stop_card";
+        const caller = yield* callerOf(turn.threadId);
+        if (caller === null) return refused(TOOL_FAILED);
+        if (!(yield* isOwnerChat(turn, caller))) return refused(OWNER_CHAT_ONLY);
+        const cancel = input.cancel === true || input.cancel === "true";
+        const asked = columnArg(input);
+        if (asked === null) return refused(UNKNOWN_COLUMN);
+        if (cancel && asked !== undefined && asked !== "backlog") return refused(CANCEL_GOES_TO_BACKLOG);
+        const fromRaw = stringArg(input, "fromColumn");
+        const fromColumn = fromRaw === undefined ? undefined : columnArg({ column: fromRaw });
+        if (fromColumn === null) return refused(UNKNOWN_COLUMN);
+        const target = yield* targetOf(caller, input);
+        if (typeof target === "string") return refused(target);
+        const column = cancel ? "backlog" : asked;
+        const label = caller.label;
+        const chatTitle = caller.thread.title;
+        // In place: no column, or the card's own (a cancel of a card already in Backlog too).
+        if (column === undefined || column === target.column) {
+          const outcome = yield* engine.stopForOwner(target.id).pipe(
+            Effect.catchTag("CardNotFound", () => Effect.succeed("gone" as const)),
+          );
+          if (outcome === "gone") return refused(NO_CARD);
+          if (outcome === "starting") return refused(RUN_STARTING);
+          if (outcome === "stopped") yield* addActivity(name, target.id, ownerStopLine(label, chatTitle));
+          if (cancel) {
+            yield* engine.withProject(
+              target.projectId,
+              Cards.setAttention(target.id, "cancelled", CANCELLED_MESSAGE).pipe(withDb),
+            );
+            yield* engine.changed(target.projectId);
+            yield* addActivity(name, target.id, ownerCancelLine(label, chatTitle));
+          }
+          const now = yield* readBack(name, target);
+          saw(turn, now);
+          return ok({ card: cardView(now, turn.threadId), stopped: outcome === "stopped", cancelled: cancel });
+        }
+        // Then moved: the owner's confirmed drag (`stopsLive`). The compare-and-set uses what the
+        // turn named or saw; a card it never saw is taken where it is now (the owner asked for it).
+        const expectFrom = fromColumn ?? turn.seen.get(target.id) ?? target.column;
+        if (moveStartsRun(column, false) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
+        let roundsReset = false;
+        let stopped = false;
+        const moved = yield* agentMove(caller, turn, target, column, expectFrom, () => reserveStart(turn, slot), {
+          onRoundsReset: () => {
+            roundsReset = true;
+          },
+          onStopped: () => {
+            stopped = true;
+          },
+          cancel,
+        });
+        if (!("refused" in moved) && moved.start !== null) keepStart(slot);
+        if ("refused" in moved) {
+          if (moved.refused.startsWith(MOVED_MEANWHILE_PREFIX)) saw(turn, yield* readBack(name, target));
+          return refused(moved.refused);
+        }
+        if (stopped) yield* addActivity(name, target.id, ownerStopLine(label, chatTitle));
+        yield* addActivity(
+          name,
+          target.id,
+          cancel
+            ? ownerCancelLine(label, chatTitle)
+            : roundsReset
+              ? ownerMoveLine(column, label, chatTitle)
+              : `Moved to ${BOARD_COLUMN_LABELS[column]} ${forOwnerChat(label, chatTitle)}`,
+        );
+        const now = yield* readBack(name, target);
+        saw(turn, now);
+        return ok({ card: cardView(now, turn.threadId), start: moved.start, stopped, cancelled: cancel });
+      }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
+
+    /**
+     * 2026-12-07 `board_resume_card`, the owner's own chat only: "Resume now" on the card's run
+     * paused by a retry's backoff or a rate limit (`not_before` cleared; it starts when a slot is
+     * free). An account still limited pauses its retry again with a fresh reset; no round is spent.
+     */
+    const resumeCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const name = "board_resume_card";
+        const caller = yield* callerOf(turn.threadId);
+        if (caller === null) return refused(TOOL_FAILED);
+        if (!(yield* isOwnerChat(turn, caller))) return refused(OWNER_CHAT_ONLY);
+        const target = yield* targetOf(caller, input);
+        if (typeof target === "string") return refused(target);
+        const resumed = yield* engine.resumeNow(target.id).pipe(Effect.catchTag("CardNotFound", () => Effect.succeed(null)));
+        if (resumed === null) return refused(NO_CARD);
+        if (!resumed) return refused(NOTHING_PAUSED);
+        yield* addActivity(name, target.id, ownerResumeNowLine(caller.label, caller.thread.title));
+        const now = yield* readBack(name, target);
+        saw(turn, now);
+        return ok({ card: cardView(now, turn.threadId), resumed: true });
+      });
 
     const updateCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
@@ -664,7 +816,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_move_card",
           description:
-            `Moves any card of this project's board to any column, done included (omit cardId for this turn's own card). A card whose run belongs to another turn, or that the owner started, cannot be moved while that run is live. A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run, and a move into review starts its review when the automatic pipeline is on and the card has run before, after the owner's undo window (the owner can Undo it); one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs. Moving this turn's own card ends this turn's run: finish your reply after it.`,
+            `Moves any card of this project's board to any column, done included (omit cardId for this turn's own card). A card whose run belongs to another turn, or that the owner started, cannot be moved while that run is live, except from the owner's own chat when the owner asks for it: then the run is stopped first. A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run, and a move into review starts its review when the automatic pipeline is on and the card has run before, after the owner's undo window (the owner can Undo it); one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs. Moving this turn's own card ends this turn's run: finish your reply after it.`,
           params: [
             CARD_ID_PARAM,
             { ...COLUMN_PARAM, required: true },
@@ -692,6 +844,35 @@ export const agentToolsLayer = Layer.effectDiscard(
             },
           ],
           call: guarded("board_update_card", (input) => updateCard(turn, input)),
+        },
+        {
+          name: "board_stop_card",
+          description:
+            "Only when the owner asks for it in this chat (never from a card's own run): stops a card's running or waiting run, as the owner's Stop does; it is not resumed after a restart. With column, the card then moves there. With cancel, the card goes to backlog marked cancelled: it is not started or merged until the owner moves it again. Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
+          params: [
+            CARD_ID_PARAM,
+            { ...COLUMN_PARAM, description: `Where the card goes once stopped (${BOARD_COLUMNS.join(", ")}). Omit it to leave the card where it is.`, required: false },
+            {
+              name: "cancel",
+              description: "true: cancel the card (to backlog, marked cancelled, never merged until the owner moves it).",
+              values: ["true", "false"],
+              required: false,
+            },
+            {
+              ...COLUMN_PARAM,
+              name: "fromColumn",
+              description: "The column you saw the card in. Default: where this turn last saw it, else where it is now.",
+              required: false,
+            },
+          ],
+          call: guarded("board_stop_card", (input) => stopCard(turn, input)),
+        },
+        {
+          name: "board_resume_card",
+          description:
+            "Only when the owner asks for it in this chat: \"Resume now\" on a card whose queued run waits for a retry's backoff or a rate limit's reset. It starts as soon as a slot is free; if the account is still limited it is paused again with a fresh reset time (no round spent). Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
+          params: [CARD_ID_PARAM],
+          call: guarded("board_resume_card", (input) => resumeCard(turn, input)),
         },
       ];
       const tools = [...(has.manage ? manageTools : []), ...(has.progress ? progressTools : [])];
