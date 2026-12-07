@@ -60,6 +60,8 @@ export interface Imported {
   readonly applied: Applied | null;
   readonly tipSha: string | null;
   readonly attachmentFiles: ReadonlyArray<string>;
+  /** Session files the import made in the accounts' config dirs (never one it overwrote). */
+  readonly sessionFiles?: ReadonlyArray<string>;
 }
 
 const refused = (reason: MoveRefusal) => new ThreadMoveRefused({ reason });
@@ -178,8 +180,9 @@ export const importBundle = (deps: TargetDeps, manifest: ThreadBundleV1) =>
     // Git (the worktree), then everything else; undone on any later failure.
     let applied: Applied | null = null;
     const attachmentFiles: string[] = [];
+    const sessionFiles: string[] = [];
     const undo = Effect.gen(function* () {
-      for (const f of attachmentFiles) yield* Effect.promise(() => rm(f, { force: true }));
+      for (const f of [...attachmentFiles, ...sessionFiles]) yield* Effect.promise(() => rm(f, { force: true }));
       if (applied !== null && manifest.git !== null) yield* rollbackApply(projectRoot, applied, manifest.git.tipSha);
     });
     return yield* Effect.gen(function* () {
@@ -247,7 +250,7 @@ export const importBundle = (deps: TargetDeps, manifest: ThreadBundleV1) =>
         const session = t.sessionId === null ? undefined : manifest.sessions.find((s) => s.sessionId === t.sessionId);
         if (session !== undefined) {
           yield* Effect.tryPromise({
-            try: () => writeSessionFiles(account.configDir, cwd, session.files.map((f) => ({ rel: f.rel, from: part(f.part) }))),
+            try: () => writeSessionFiles(account.configDir, cwd, session.files.map((f) => ({ rel: f.rel, from: part(f.part) })), sessionFiles),
             catch: () => refused("failed"),
           });
         }
@@ -354,6 +357,7 @@ export const importBundle = (deps: TargetDeps, manifest: ThreadBundleV1) =>
         applied,
         tipSha: manifest.git?.tipSha ?? null,
         attachmentFiles,
+        sessionFiles,
       };
       return imported;
     }).pipe(Effect.onError(() => undo));
@@ -383,7 +387,7 @@ export const rollbackIn = (deps: TargetDeps, imported: Imported) =>
       )
       .pipe(Effect.orDie);
     for (const id of imported.threadIds) yield* deps.chat.setMoveHold(id, null);
-    for (const f of imported.attachmentFiles) yield* Effect.promise(() => rm(f, { force: true }));
+    for (const f of [...imported.attachmentFiles, ...(imported.sessionFiles ?? [])]) yield* Effect.promise(() => rm(f, { force: true }));
     if (imported.applied !== null && imported.tipSha !== null) yield* rollbackApply(imported.projectRoot, imported.applied, imported.tipSha);
     yield* deps.chat.workspaceChanged;
     if (imported.cardId !== null) yield* deps.boardChanged(imported.projectId);

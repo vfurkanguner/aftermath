@@ -46,8 +46,12 @@ const RESUMED_POLL_MS = 60_000;
 const PUBLISH_EVERY_MS = 250;
 /** One upload request's bytes (well inside the LAN app's per-request time on a slow link). */
 const PUT_SLICE_BYTES = 8 * 1024 * 1024;
-/** Commit and "resumed" notices are retried this many times in one run (the sweep tries again later). */
-const NOTICE_TRIES = 20;
+/** Answers from the source that are not the part's bytes (and not 404) before a download gives up. */
+const SOURCE_REFUSALS_MAX = 10;
+/** How often the source asks a target that is still importing (`202`). */
+const IMPORT_POLL_MS = 1_000;
+/** How many times a push re-uploads parts the target found corrupt before it gives up. */
+const REUPLOAD_ROUNDS_MAX = 3;
 
 export interface MoveRouteAnswer {
   readonly status: number;
@@ -112,6 +116,10 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const views = yield* SubscriptionRef.make<ReadonlyArray<ThreadMoveView>>([]);
     /** Bytes moved so far per move (memory; the row is written at the end of each part). */
     const progress = new Map<string, number>();
+    /** Target: moves whose import runs now (one per move). */
+    const importing = new Set<string>();
+    /** Target: what is staged after an import found a corrupt part (told to the source's next import request). */
+    const badParts = new Map<string, Record<string, number>>();
     const sourceDeps: SourceDeps = {
       sql,
       chat: config.chat,
@@ -200,6 +208,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         for (const part of manifest.parts) {
           const path = partPath(staging, part.name);
           let refetched = false;
+          let wait = BACKOFF_START_MS;
+          /** The source answered, but not with the bytes (5xx, …): it gives up after a while; a dropped connection never does. */
+          let refusals = 0;
           for (;;) {
             const have = yield* Effect.promise(() => sizeOf(path));
             progress.set(`in:${moveId}`, done + have);
@@ -213,7 +224,14 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
                 }),
               ).pipe(Effect.orElseSucceed(() => 0));
               if (status === 404) return yield* Effect.fail(refused("refused"));
-              if (status !== 200) yield* sleep(BACKOFF_START_MS);
+              if (status === 200) {
+                wait = BACKOFF_START_MS;
+                refusals = 0;
+                continue;
+              }
+              if (status !== 0 && ++refusals >= SOURCE_REFUSALS_MAX) return yield* Effect.fail(refused("refused"));
+              yield* sleep(wait);
+              wait = Math.min(wait * 2, BACKOFF_MAX_MS);
               continue;
             }
             const verdict = yield* Effect.promise(() => verifyPart(path, part.size, part.sha256));
@@ -270,12 +288,12 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const current = yield* Moves.get(moveId, "in").pipe(withSql);
           const imported = importedOf(current);
           if (current?.state !== "imported" || imported === null) return;
-          // Commit at the source: retried while it cannot be reached; a source that no longer
-          // knows the move (aborted there) means everything here goes again.
-          let tries = 0;
+          // Commit at the source. Only the source's own definite "no such move" (404: it aborted)
+          // lets this side roll back; any other answer (no answer, a 5xx) may follow a commit that
+          // happened there, so it is retried, however long that takes. The thread stays `arriving`.
           const answer = yield* withBackoff(
             tryPromise(() => peer.json("POST", `/thread-move/out/${moveId}/commit`, { target: config.me(), threadId: imported.rootThreadId })).pipe(
-              Effect.map((r) => (r.status === 204 || r.status === 404 || r.status === 409 || ++tries >= NOTICE_TRIES * 10 ? { done: true as const, value: r.status } : { done: false as const })),
+              Effect.map((r) => (r.status === 204 || r.status === 404 ? { done: true as const, value: r.status } : { done: false as const })),
               Effect.orElseSucceed(() => ({ done: false as const })),
             ),
           );
@@ -363,6 +381,11 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             );
             if (have.status === 409) return yield* fail(reasonOf(have.body));
             let offsets = (have.body as { have?: Record<string, number> } | null)?.have ?? {};
+            const haveOfBody = (body: unknown): Record<string, number> | undefined => (body as { have?: Record<string, number> } | null)?.have;
+            /** Rounds of upload → import: a part the target found corrupt (and deleted) is uploaded again. */
+            let rounds = 0;
+            let importAnswer: { readonly status: number; readonly body: unknown };
+            for (;;) {
             let sent = 0;
             for (const part of manifest.parts) {
               const file = part.name === "repo.bundle" ? join(staging, "repo.bundle") : partPath(staging, part.name);
@@ -391,12 +414,29 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
               yield* Moves.update(moveId, "out", { bytesDone: sent }, now()).pipe(withSql);
               Effect.runFork(publishSoon);
             }
-            const imported = yield* withBackoff<{ readonly status: number; readonly body: unknown }>(
-              tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/import`)).pipe(
-                Effect.map((r) => (r.status === 200 || r.status === 409 || r.status === 404 ? { done: true as const, value: r } : { done: false as const })),
-                Effect.orElseSucceed(() => ({ done: false as const })),
-              ),
-            );
+            // The import runs on the target's own fiber: `202` while it runs (asked again), then its outcome.
+            importAnswer = yield* Effect.gen(function* () {
+              let wait = BACKOFF_START_MS;
+              for (;;) {
+                const r = yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/import`)).pipe(Effect.option);
+                if (Option.isSome(r) && r.value.status === 202) {
+                  yield* sleep(IMPORT_POLL_MS);
+                  wait = BACKOFF_START_MS;
+                  continue;
+                }
+                if (Option.isSome(r) && (r.value.status === 200 || r.value.status === 409 || r.value.status === 404)) return r.value;
+                yield* sleep(wait);
+                wait = Math.min(wait * 2, BACKOFF_MAX_MS);
+              }
+            });
+            const missing = importAnswer.status === 409 ? haveOfBody(importAnswer.body) : undefined;
+            if (missing !== undefined && ++rounds <= REUPLOAD_ROUNDS_MAX) {
+              offsets = { ...offsets, ...missing };
+              continue;
+            }
+            break;
+            }
+            const imported = importAnswer;
             if (imported.status !== 200) return yield* fail(reasonOf(imported.body));
             const targetThreadId = (imported.body as { threadId?: unknown } | null)?.threadId;
             yield* commitOut(sourceDeps, moveId, { name: peer.name, hostId }, typeof targetThreadId === "string" ? targetThreadId : null);
@@ -447,6 +487,9 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         if (out === null && inn === null) return yield* Effect.fail(new NotFound({ what: "move", id: moveId }));
         if (out !== null && out.state === "moving") {
           yield* FiberMap.remove(runners, `out:${moveId}`);
+          // The runner may have committed just before it stopped: a committed move is never undone.
+          const still = yield* Moves.get(moveId, "out").pipe(withSql);
+          if (still?.state !== "moving") return yield* publish;
           if (out.mode === "push" && out.peerHostId !== null) {
             const p = yield* config.peer(out.peerHostId).pipe(Effect.orElseSucceed(() => null));
             if (p !== null) {
@@ -457,10 +500,14 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           yield* abortOut(sourceDeps, moveId, null);
           yield* audit("move-abort", null, { moveId });
         }
-        if (inn !== null && (inn.state === "fetching" || inn.state === "imported")) {
+        // Only while the bytes are still coming: once imported, the source may already have
+        // committed (its answer lost), so only the source's own abort may undo it (`inAbort`, or a
+        // 404 to the pull's commit). The UI offers no Cancel then.
+        if (inn !== null && inn.state === "fetching") {
           yield* FiberMap.remove(runners, `in:${moveId}`);
-          const imported = importedOf(inn);
-          if (imported !== null) yield* rollbackIn(targetDeps, imported);
+          yield* FiberMap.remove(runners, `import:${moveId}`);
+          const again = yield* Moves.get(moveId, "in").pipe(withSql);
+          if (again?.state !== "fetching") return yield* publish;
           if (inn.mode === "pull" && inn.peerHostId !== null) {
             const p = yield* config.peer(inn.peerHostId).pipe(Effect.orElseSucceed(() => null));
             if (p !== null) {
@@ -601,6 +648,11 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
             body.resume();
             return notFound;
           }
+          // Never under a running import (it reads the parts): the uploader backs off and asks again.
+          if (importing.has(moveId)) {
+            body.resume();
+            return { status: 503 };
+          }
           const declared = manifest.parts.find((p) => p.name === part);
           if (declared === undefined) {
             body.resume();
@@ -624,21 +676,38 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const manifest = loadManifest(row);
           if (row === null || manifest === null) return notFound;
           if (row.state === "imported" || row.state === "committed") return ok({ threadId: row.threadId });
+          if (row.state === "failed") return conflict(isRefusal(row.error) ? row.error : "refused");
           if (row.state !== "fetching") return conflict("refused");
-          const staging = stagingDir(config.dataDir, "in", moveId);
-          for (const part of manifest.parts) {
-            const verdict = yield* Effect.promise(() => verifyPart(partPath(staging, part.name), part.size, part.sha256));
-            if (verdict !== "ok") return { status: 409, body: { reason: "refused", have: yield* haveOf(moveId, manifest) } };
+          // One import per move, on its own fiber: hashing and the git work can outlast any one
+          // request, and a repeated request (the source's retry) must never start a second one.
+          if (importing.has(moveId)) return { status: 202, body: { state: "importing" } };
+          const bad = badParts.get(moveId);
+          if (bad !== undefined) {
+            badParts.delete(moveId);
+            return { status: 409, body: { reason: "refused", have: bad } };
           }
-          const imported = yield* importBundle(targetDeps, manifest).pipe(Effect.result);
-          if (imported._tag === "Failure") {
-            yield* failIn(moveId, imported.failure.reason);
-            return conflict(imported.failure.reason);
-          }
-          yield* writeImported(moveId, imported.success);
-          progress.delete(`in:${moveId}`);
-          yield* publish;
-          return ok({ threadId: imported.success.rootThreadId });
+          importing.add(moveId);
+          const run = Effect.gen(function* () {
+            const staging = stagingDir(config.dataDir, "in", moveId);
+            for (const part of manifest.parts) {
+              const verdict = yield* Effect.promise(() => verifyPart(partPath(staging, part.name), part.size, part.sha256));
+              // A corrupt part was deleted: the source uploads it again (the next request hears so).
+              if (verdict !== "ok") {
+                badParts.set(moveId, yield* haveOf(moveId, manifest));
+                return;
+              }
+            }
+            const imported = yield* importBundle(targetDeps, manifest).pipe(Effect.result);
+            if (imported._tag === "Failure") return yield* failIn(moveId, imported.failure.reason);
+            yield* writeImported(moveId, imported.success);
+            progress.delete(`in:${moveId}`);
+            yield* publish;
+          }).pipe(
+            Effect.catchCause(() => Effect.void),
+            Effect.ensuring(Effect.sync(() => importing.delete(moveId))),
+          );
+          yield* FiberMap.run(runners, `import:${moveId}`, run, { onlyIfMissing: true });
+          return { status: 202, body: { state: "importing" } };
         }),
       inCommit: (caller, moveId) =>
         owner(
@@ -661,6 +730,8 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
         owner(
           caller,
           Effect.gen(function* () {
+            // An import still running stops first (its own undo runs), then the row is read again.
+            yield* FiberMap.remove(runners, `import:${moveId}`);
             const row = yield* Moves.get(moveId, "in").pipe(withSql);
             if (row === null || row.state === "committed") return ok();
             const imported = importedOf(row);

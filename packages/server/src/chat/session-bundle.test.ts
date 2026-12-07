@@ -44,4 +44,11 @@ test("the source's files are found with their subagent folder; the target's land
   expect(readFileSync(join(written, `${SID}.jsonl`), "utf8")).toBe(`${JSON.stringify({ cwd, n: 1 })}\nbroken\n`);
   expect(readFileSync(join(written, SID, "subagents", "agent-1.jsonl"), "utf8")).toBe(`${JSON.stringify({ cwd, n: 2 })}\n`);
   expect(readFileSync(join(written, SID, "tool.txt"), "utf8")).toBe("raw");
+  // Only files a write made are reported (what a rollback may delete); an overwrite is not one.
+  const created: string[] = [];
+  await writeSessionFiles(to, cwd, files.map((f) => ({ rel: f.rel, from: f.path })), created);
+  expect(created).toEqual([]);
+  const fresh: string[] = [];
+  await writeSessionFiles(join(base, "to2"), cwd, files.map((f) => ({ rel: f.rel, from: f.path })), fresh);
+  expect(fresh.length).toBe(3);
 });

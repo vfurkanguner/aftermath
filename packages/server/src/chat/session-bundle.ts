@@ -124,16 +124,20 @@ export const writeSessionFiles = async (
   configDir: string | null,
   cwd: string,
   files: ReadonlyArray<{ readonly rel: string; readonly from: string }>,
+  /** Receives each file this call made (not one it overwrote), as it is made: what a rollback removes. */
+  created: string[] = [],
 ): Promise<string> => {
   const folder = join(configRoot(configDir), cliProjectFolderName(cwd));
   for (const f of files) {
     const target = join(folder, ...f.rel.split("/"));
     await mkdir(dirname(target), { recursive: true });
+    const existed = await isFile(target);
     const temp = `${target}.moving`;
     await rm(temp, { force: true });
     if (f.rel.endsWith(TRANSCRIPT_EXT)) await rewriteFile(f.from, temp, cwd);
     else await copyFile(f.from, temp);
     await rename(temp, target);
+    if (!existed) created.push(target);
   }
   return folder;
 };

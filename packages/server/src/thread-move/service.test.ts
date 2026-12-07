@@ -56,6 +56,8 @@ let scope: Scope.Closeable;
 let A: Machine;
 let B: Machine;
 const routesOf = new Map<string, MoveRoutes>();
+/** Every answer a target gave to `POST …/import` (push). */
+const importStatuses: number[] = [];
 
 const run = <A, E>(m: Machine, e: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.runPromise(e.pipe(Effect.provideService(SqlClient.SqlClient, m.sql)) as Effect.Effect<A, E>);
 
@@ -87,7 +89,11 @@ const peerHttp = (from: string, to: string): PeerHttp => {
   return {
     name: to,
     hostId: `host-${to}`,
-    json: (method, path, body) => Effect.runPromise(dispatch(method, path, body)).then((a) => ({ status: a.status, body: a.body ?? null })),
+    json: (method, path, body) =>
+      Effect.runPromise(dispatch(method, path, body)).then((a) => {
+        if (path.endsWith("/import")) importStatuses.push(a.status);
+        return { status: a.status, body: a.body ?? null };
+      }),
     download: async (path, sink) => {
       const { id, rest, offset } = split(path);
       const a = await Effect.runPromise(routes().outPart(id!, rest!, offset));
@@ -306,6 +312,27 @@ test("push: A moves its own thread to B (a host that never dials A)", async () =
   expect(Option.getOrThrow(await run(B, Threads.get(newId))).title).toBe("Chat push-a");
   expect(readFileSync(join(B.repo, ".aftermath", "worktrees", "push-a", "a.txt"), "utf8")).toBe("uncommitted\n");
   expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move?.state).toBe("moved");
+  // The import ran on the target's own fiber (asked again while it ran), and exactly once.
+  expect(importStatuses[0]).toBe(202);
+  expect(importStatuses.at(-1)).toBe(200);
+  const titled = await Effect.runPromise(B.sql<{ n: number }>`SELECT COUNT(*) AS n FROM threads WHERE title = 'Chat push-a'`);
+  expect(titled[0]?.n).toBe(1);
+});
+
+test("an imported move is not cancelled on the target: only the source may undo it", async () => {
+  const moveId = "0f1e2d3c-4b5a-4968-8776-655443322110";
+  const imported = { projectId: B.projectId, projectRoot: B.repo, threadIds: ["t-imported"], rootThreadId: "t-imported", cardId: null, applied: null, tipSha: null, attachmentFiles: [] };
+  await run(
+    B,
+    Effect.gen(function* () {
+      yield* Threads.insert({ id: "t-imported", projectId: B.projectId, title: "Imported", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" });
+      yield* Moves.insert({ moveId, direction: "in", mode: "pull", threadId: "t-imported", sourceThreadId: "s", title: "Imported", peer: { name: "A", hostId: null }, state: "imported", bytesTotal: 0, manifest: null, now: Date.now() });
+      yield* Moves.update(moveId, "in", { imported: JSON.stringify(imported) }, Date.now());
+    }),
+  );
+  await Effect.runPromise(B.moves.cancel(moveId));
+  expect(await moveState(B, moveId, "in")).toBe("imported");
+  expect(Option.isSome(await run(B, Threads.get("t-imported")))).toBe(true);
 });
 
 test("a busy thread is refused and nothing changes on either side", async () => {

@@ -81,9 +81,12 @@ export function MoveMenu({ thread, running }: { thread: Thread; running: boolean
       {live ? (
         <span data-testid="thread-move-progress" data-state={mine.state} role="status" className="flex shrink-0 items-center gap-1.5 text-[12px]">
           {remote ? fill(MOVE_COPY.arriving, { name: remoteHost()?.hostName ?? mine.peer.name }) : fill(MOVE_COPY.moving, { name: mine.peer.name, pct: String(pct) })}
-          <Button type="button" variant="ghost" size="sm" data-testid="thread-move-cancel" className="h-6 px-2 text-[12px]" onClick={() => cancel(mine.moveId)}>
-            {MOVE_COPY.cancel}
-          </Button>
+          {/* Once imported, the source may already have committed: only it can still undo the move. */}
+          {mine.state === "committing" ? null : (
+            <Button type="button" variant="ghost" size="sm" data-testid="thread-move-cancel" className="h-6 px-2 text-[12px]" onClick={() => cancel(mine.moveId)}>
+              {MOVE_COPY.cancel}
+            </Button>
+          )}
         </span>
       ) : (
         <DropdownMenu open={open} onOpenChange={setOpen}>
