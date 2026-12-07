@@ -480,6 +480,11 @@ const ReportResult = Schema.Struct({
   selected: Schema.optionalKey(Schema.Boolean),
   status: Schema.String,
   attempts: Schema.optionalKey(Schema.Array(ReportAttempt)),
+  /**
+   * Set by an adapter that re-ran the failure at the base branch's head and saw it fail there too
+   * (scripts/board-e2e: "pre-existing on main"): listed in the report, not this change's failure.
+   */
+  preExistingOnMain: Schema.optionalKey(Schema.Boolean),
   /** Playwright-style annotations: a `skip` / `fixme` one says why the test was skipped. */
   annotations: Schema.optionalKey(
     Schema.Array(Schema.Struct({ type: Schema.String, description: Schema.optionalKey(Schema.String) })),
@@ -609,7 +614,10 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   } catch {
     // No HTML report.
   }
-  const failing = doc.run.results.filter((r) => r.selected !== false && FAILED_STATUSES.has(r.status));
+  // A failure the adapter saw at the base branch's head too is not this change's (its notes say so).
+  const failing = doc.run.results.filter(
+    (r) => r.selected !== false && FAILED_STATUSES.has(r.status) && r.preExistingOnMain !== true,
+  );
   const failures: TestFailure[] = [];
   for (const [index, result] of failing.slice(0, TEST_FAILURES_KEPT_MAX).entries()) {
     const attempt = result.attempts?.at(-1);

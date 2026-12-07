@@ -142,6 +142,62 @@ export function toReportDocument(
   };
 }
 
+// ---------------------------------------------------------------- pre-existing on main
+//
+// Owner, 2026-12-07 (third restart): a whole-suite run inherits main's failures in specs main's
+// own (affected-only) runs never selected. When such a run fails, the adapter re-runs only the
+// failed tests at main's head, in a clean detached worktree; a test that fails there too is
+// main's, not the card's. It stays in the report as failed, marked `preExistingOnMain`, and no
+// longer counts against the card (summary.failed); the notes say so and name main's sha.
+
+const FAILING = new Set(["failed", "timed-out"]);
+const keyOf = (file, titlePath) => `${String(file ?? "").split("/").pop()}\u0000${titlePath.join(" › ")}`;
+
+/** The failed tests of a report that can be re-run by name (lane errors and checks cannot). */
+export function failedTests(doc) {
+  return doc.run.results
+    .filter((r) => r.selected !== false && FAILING.has(r.status) && typeof r.file === "string" && r.file !== "")
+    .map((r) => ({ file: String(r.file).split("/").pop(), titlePath: r.titlePath, key: keyOf(r.file, r.titlePath) }));
+}
+
+/** The keys (`failedTests`' `key`) of the tests that failed in these Playwright lane reports. */
+export function failedKeys(lanes) {
+  const { doc } = toReportDocument(lanes);
+  return new Set(failedTests(doc).map((t) => t.key));
+}
+
+/**
+ * Marks the failures that also fail at main's head (`onMain`: keys from `failedKeys`) as
+ * pre-existing: they stay listed as failed, with `preExistingOnMain`, and leave `summary.failed`
+ * (counted in `summary.preExistingOnMain`). Returns a new document and the marked tests.
+ */
+export function markPreExisting(doc, onMain, mainSha) {
+  const marked = [];
+  const results = doc.run.results.map((r) => {
+    if (r.selected === false || !FAILING.has(r.status) || typeof r.file !== "string") return r;
+    if (!onMain.has(keyOf(r.file, r.titlePath))) return r;
+    marked.push([String(r.file).split("/").pop(), ...r.titlePath].join(" › "));
+    return { ...r, preExistingOnMain: true };
+  });
+  if (marked.length === 0) return { doc, marked };
+  const short = String(mainSha).slice(0, 10);
+  return {
+    doc: {
+      ...doc,
+      notes: [
+        `Pre-existing on main (${short}): ${marked.length} failure(s) also fail at main's head and do not count against this change: ${marked.join("; ")}.`,
+        ...(doc.notes ?? []),
+      ],
+      run: {
+        ...doc.run,
+        results,
+        summary: { ...doc.run.summary, failed: doc.run.summary.failed - marked.length, preExistingOnMain: marked.length },
+      },
+    },
+    marked,
+  };
+}
+
 const escapeHtml = (s) =>
   String(s).replace(
     /[&<>"']/g,
@@ -151,7 +207,9 @@ const escapeHtml = (s) =>
 /** A static HTML page of the report (no scripts, no links, nothing loaded): the board's "Open report". */
 export function toHtml(doc, { selected = [] } = {}) {
   const { summary, results, durationMs } = doc.run;
-  const failing = results.filter((r) => r.status === "failed" || r.status === "timed-out");
+  const failed = results.filter((r) => r.status === "failed" || r.status === "timed-out");
+  const failing = failed.filter((r) => r.preExistingOnMain !== true);
+  const preExisting = failed.filter((r) => r.preExistingOnMain === true);
   const row = (r) =>
     `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>` +
     (r.attempts?.[0]?.error ? `<pre>${escapeHtml(r.attempts[0].error.message)}</pre>` : "") +
@@ -162,7 +220,7 @@ export function toHtml(doc, { selected = [] } = {}) {
     '<!doctype html><html><head><meta charset="utf-8"><title>Aftermath e2e</title>',
     "<style>body{font:14px system-ui;margin:2em;max-width:60em}pre{white-space:pre-wrap;background:#f4f4f4;padding:.5em}</style>",
     "</head><body><h1>Aftermath e2e (dev build)</h1>",
-    `<p>${summary.passed} passed · ${summary.failed} failed · ${summary.flaky ?? 0} flaky · ${(durationMs / 1000).toFixed(1)} s</p>`,
+    `<p>${summary.passed} passed · ${summary.failed} failed${summary.preExistingOnMain ? ` · ${summary.preExistingOnMain} pre-existing on main` : ""} · ${summary.flaky ?? 0} flaky · ${(durationMs / 1000).toFixed(1)} s</p>`,
     list(
       "Notes",
       (doc.notes ?? []).map((n) => `<li>${escapeHtml(n)}</li>`),
@@ -178,6 +236,7 @@ export function toHtml(doc, { selected = [] } = {}) {
       ),
     ),
     list("Failures", failing.map(row)),
+    list("Pre-existing on main (also fail at main's head; not this change's)", preExisting.map(row)),
     list("Passed", results.filter((r) => r.status === "passed" || r.status === "flaky").map(row)),
     "</body></html>",
     "",

@@ -1,0 +1,89 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { afterEach, expect, test } from "vite-plus/test";
+import { runSuite, type SuiteOutcome } from "./test-run.js";
+
+/*
+ * "Pre-existing on main" (owner, 2026-12-07, third restart): the board's adapter re-runs a
+ * whole-suite run's failures at main's head and marks those that fail there too. The runner keeps
+ * them in the report but never counts them as the card's failures.
+ */
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const result = (title: string, status: string, preExistingOnMain?: boolean) => ({
+  titlePath: [title],
+  file: "phase-13-drawer-tests.spec.ts",
+  status,
+  attempts: [status === "passed" ? {} : { error: { message: `${title} failed` } }],
+  ...(preExistingOnMain === undefined ? {} : { preExistingOnMain }),
+});
+
+/** Runs a fake suite that writes `doc` as its report and exits `code`. */
+const suiteWith = (doc: unknown, code: number): Promise<SuiteOutcome> => {
+  const root = mkdtempSync(join(tmpdir(), "preexisting-"));
+  dirs.push(root);
+  const worktree = join(root, "wt");
+  mkdirSync(worktree, { recursive: true });
+  const script = join(root, "suite.cjs");
+  writeFileSync(
+    script,
+    `const fs = require("node:fs"); const path = require("node:path");
+const out = process.argv[process.argv.indexOf("--output") + 1];
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "report.json"), ${JSON.stringify(JSON.stringify(doc))});
+process.exit(${code});`,
+  );
+  return Effect.runPromise(
+    runSuite({
+      cwd: worktree,
+      command: `'${process.execPath}' '${script}'`,
+      outputRel: ".aftermath/e2e/run",
+      reportDir: join(root, "kept"),
+      timeoutMs: 30_000,
+      app: null,
+      sandbox: null,
+    }),
+  );
+};
+
+test("every failure pre-existing on main: the card passes, and they are not listed as its failures", async () => {
+  const outcome = await suiteWith(
+    {
+      schemaVersion: "report-1",
+      run: {
+        results: [result("ok", "passed"), result("badge-tests-failed", "failed", true), result("mcp", "timed-out", true)],
+        summary: { selected: 3, passed: 1, failed: 0, flaky: 0, preExistingOnMain: 2 },
+      },
+    },
+    0,
+  );
+  expect(outcome.kind).toBe("passed");
+  if (outcome.kind === "passed") {
+    expect(outcome.report.failed).toBe(0);
+    expect(outcome.report.failures).toEqual([]);
+  }
+});
+
+test("a failure of the card's own beside main's: failed, listing only the card's", async () => {
+  const outcome = await suiteWith(
+    {
+      schemaVersion: "report-1",
+      run: {
+        results: [result("mine", "failed"), result("badge-tests-failed", "failed", true)],
+        summary: { selected: 2, passed: 0, failed: 1, flaky: 0, preExistingOnMain: 1 },
+      },
+    },
+    1,
+  );
+  expect(outcome.kind).toBe("failed");
+  if (outcome.kind === "failed") {
+    expect(outcome.report.failed).toBe(1);
+    expect(outcome.report.failures.map((f) => f.name)).toEqual(["phase-13-drawer-tests.spec.ts › mine"]);
+  }
+});

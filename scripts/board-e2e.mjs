@@ -1,4 +1,9 @@
 // node scripts/board-e2e.mjs --output <dir> [--base <ref>] [--max <n>] [--no-build] [--dry-run]
+//   [--no-main-check]
+//
+// When a whole-suite run fails, its failed tests are run again at the base's head (a clean
+// detached worktree; scripts/board-e2e/main-check.mjs). Those that fail there too are "pre-existing
+// on main": the report lists them apart and they do not fail the card (`--no-main-check`: off).
 //
 // Aftermath's own suite for Aftermath's board: the "E2E command" of the aftermath project, run by
 // the Test (e2e) column in a card's worktree. It
@@ -50,7 +55,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
+import { failedTests, markPreExisting, RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
+import { failuresOnMain } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
@@ -84,7 +90,7 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { output: null, base: "main", max: MAX_SPECS, build: true, dryRun: false };
+  const opts = { output: null, base: "main", max: MAX_SPECS, build: true, dryRun: false, mainCheck: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--output") opts.output = argv[++i] ?? null;
@@ -92,6 +98,7 @@ function parseArgs(argv) {
     else if (a === "--max") opts.max = Number.parseInt(argv[++i] ?? "", 10);
     else if (a === "--no-build") opts.build = false;
     else if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--no-main-check") opts.mainCheck = false;
     else fail(`unknown argument ${a}`);
   }
   if (!Number.isInteger(opts.max) || opts.max < 1) fail("--max must be a positive integer");
@@ -435,12 +442,32 @@ try {
   cleanUp();
 }
 
+// A failed whole-suite run: are its failures main's? Only the failed tests, at main's head.
+const failedBefore = doc.run.summary.failed;
+if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
+  const tests = failedTests(doc);
+  console.log(`\nboard-e2e: ${tests.length} failed test(s); running them at ${opts.base}'s head to see which are main's`);
+  const onMain = tests.length === 0 ? { error: "no failed test can be run by name" } : await failuresOnMain({ root, base: opts.base, tests, env: workersEnv });
+  if ("error" in onMain) {
+    doc = { ...doc, notes: [`Not checked against ${opts.base}: ${onMain.error}. Every failure counts.`, ...(doc.notes ?? [])] };
+  } else {
+    const marked = markPreExisting(doc, onMain.onMain, onMain.sha);
+    doc = marked.doc;
+    if (marked.marked.length === 0)
+      doc = { ...doc, notes: [`Checked against ${opts.base} (${onMain.sha.slice(0, 10)}): none of the failures fails there.`, ...(doc.notes ?? [])] };
+  }
+  writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
+  writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
+}
+
 const { summary } = doc.run;
 console.log(
   `\nboard-e2e: ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky; report in ${output}`,
 );
-for (const n of notes) console.log(`  note: ${n}`);
+for (const n of doc.notes ?? notes) console.log(`  note: ${n}`);
 if (summary.failed > 0) process.exit(EXIT_FAILED);
+// Every failure was main's: run.mjs's own failing exit is theirs, not this change's.
+if (failedBefore > 0) process.exit(EXIT_PASSED);
 // Every test passed, yet run.mjs failed: the host slept, or the index failed. Not evidence.
 if (runExit !== 0)
   fail(`e2e/run.mjs exited ${runExit ?? "by signal"} though no test failed (see its output above)`);

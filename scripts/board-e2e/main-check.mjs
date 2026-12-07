@@ -1,0 +1,106 @@
+// "Pre-existing on main" (owner, 2026-12-07, third restart): a whole-suite run inherits main's
+// failures in specs main's own affected-only runs never selected. When such a run fails, only the
+// failed tests are run again at main's head, in a clean detached worktree of main (the same
+// isolation as any board run: its own tree, data dirs, ports, output dir). A test that fails there
+// too is main's: the report marks it (report.mjs `markPreExisting`) and it does not fail the card.
+//
+// Everything here is best effort: a main check that cannot run (no base, git, install or build
+// fails) leaves every failure the card's, and the report says why.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ensureElectron } from "./electron.mjs";
+import { failedKeys } from "./report.mjs";
+import { grepOf } from "./select.mjs";
+import { needsWebFixture, prepareWebFixture } from "./web-fixture.mjs";
+
+const PERF_GREP_INVERT = "@perf(?![\\w-])";
+
+const git = (root, args) => {
+  const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : null;
+};
+
+/** main's head (`base`, else `origin/<base>`) as a full sha, or null. */
+export function headOf(root, base) {
+  return git(root, ["rev-parse", "--verify", `${base}^{commit}`]) ?? git(root, ["rev-parse", "--verify", `origin/${base}^{commit}`]);
+}
+
+/**
+ * The `--grep` and spec files that run exactly these tests (`failedTests` of report.mjs), keeping
+ * only the specs main has (a spec new in the card cannot be main's failure).
+ */
+export function rerunPlan(tests, specExists) {
+  const byFile = new Map();
+  for (const t of tests) {
+    if (!specExists(t.file)) continue;
+    const list = byFile.get(t.file) ?? [];
+    list.push({ title: t.titlePath.at(-1) ?? "" });
+    byFile.set(t.file, list);
+  }
+  const run = [...byFile].map(([name, list]) => ({ name, tests: list }));
+  return { specs: run.map((r) => r.name), grep: run.length === 0 ? null : grepOf({ run }) };
+}
+
+const step = (command, args, { cwd, env = {} }) =>
+  new Promise((done) => {
+    console.log(`\n[main check] $ ${[command, ...args].join(" ")}`);
+    const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...env } });
+    child.on("error", () => done(null));
+    child.on("close", (code) => done(code));
+  });
+
+const readLanes = (dir) => {
+  if (!existsSync(dir)) return [];
+  const lanes = [];
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".json")).sort()) {
+    try {
+      lanes.push({ lane: f.slice(0, -".json".length), report: JSON.parse(readFileSync(join(dir, f), "utf8")) });
+    } catch {
+      // A torn lane report counts nothing.
+    }
+  }
+  return lanes;
+};
+
+/**
+ * Runs `tests` at main's head. Resolves `{ sha, onMain }` (`onMain`: keys of the tests that failed
+ * there too) or `{ error }` (why no failure could be attributed to main).
+ */
+export async function failuresOnMain({ root, base, tests, env = {} }) {
+  const sha = headOf(root, base);
+  if (sha === null) return { error: `no ${base} to compare with` };
+  const dir = mkdtempSync(join(tmpdir(), "ae2e-main-"));
+  rmSync(dir, { recursive: true, force: true });
+  if (git(root, ["worktree", "add", "--detach", dir, sha]) === null) return { error: "git worktree add failed" };
+  try {
+    const plan = rerunPlan(tests, (file) => existsSync(join(dir, "e2e", file)));
+    if (plan.specs.length === 0) return { sha, onMain: new Set() };
+    if ((await step("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: dir })) !== 0)
+      return { error: "pnpm install failed at main's head" };
+    if ((await step("npx", ["vp", "run", "-r", "build"], { cwd: dir })) !== 0)
+      return { error: "the build failed at main's head" };
+    const missing = ensureElectron({ root: dir });
+    if (missing !== null) return { error: missing };
+    const sources = plan.specs.map((s) => readFileSync(join(dir, "e2e", s), "utf8"));
+    if (needsWebFixture(sources)) {
+      const notReady = prepareWebFixture({ root: dir });
+      if (notReady !== null) return { error: `the e2e-web fixture is not ready at main's head: ${notReady}` };
+    }
+    const jsonDir = join(dir, ".aftermath", "main-check");
+    mkdirSync(jsonDir, { recursive: true });
+    await step(
+      process.execPath,
+      [join(dir, "e2e", "run.mjs"), "--all", ...plan.specs, "--grep", plan.grep, "--grep-invert", PERF_GREP_INVERT],
+      { cwd: dir, env: { ...env, AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir } },
+    );
+    const lanes = readLanes(jsonDir);
+    if (lanes.length === 0) return { error: "the run at main's head wrote no report" };
+    return { sha, onMain: failedKeys(lanes) };
+  } finally {
+    git(root, ["worktree", "remove", "--force", dir]);
+    rmSync(dir, { recursive: true, force: true });
+    git(root, ["worktree", "prune"]);
+  }
+}
