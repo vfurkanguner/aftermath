@@ -174,7 +174,7 @@ export const protocolFlags = (mode: RemoteMode, testAllowFileProtocol = false): 
   return flags;
 };
 
-const killGroup = (pid: number | undefined, signal: NodeJS.Signals) => {
+export const killGroup = (pid: number | undefined, signal: NodeJS.Signals) => {
   if (pid === undefined) return;
   try {
     process.kill(-pid, signal);

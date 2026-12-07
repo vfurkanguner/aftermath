@@ -18,7 +18,12 @@ export type SelectError =
   /** Not a single text patch with hunks (binary, rename or mode only, unparsable). */
   | "unsupported"
   /** The selection splits a "no newline at end of file" line from the end of its hunk. */
-  | "eol";
+  | "eol"
+  /**
+   * Part of a file's creation undone, or part of its deletion done: git can only apply those
+   * patches whole.
+   */
+  | "whole-file";
 
 /** The hash the panel sends back with a selection: the patch it rendered, exactly. */
 export const patchHash = (patch: string | null): string =>
@@ -95,5 +100,9 @@ export const selectPatch = (
     drift += newCount - oldCount;
   }
   if (changed === 0) return { error: "empty" };
+  const total = parsed.hunks.reduce((n, h) => n + h.lines.filter((l) => l.op !== " ").length, 0);
+  const created = parsed.header.some((h) => h.startsWith("new file mode "));
+  const deleted = parsed.header.some((h) => h.startsWith("deleted file mode "));
+  if (changed < total && ((direction === "forward" && deleted) || (direction === "reverse" && created))) return { error: "whole-file" };
   return { patch: `${[...parsed.header, ...out].join("\n")}\n`, changed };
 };

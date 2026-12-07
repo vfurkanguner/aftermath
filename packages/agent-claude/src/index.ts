@@ -12,6 +12,7 @@ import {
   type AgentBackgroundListener,
   type AgentEvent,
   type ApproveOutcome,
+  type DraftTextRequest,
   type SubagentSignal,
   type TurnAttachment,
   type TurnContext,
@@ -33,6 +34,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { Effect, Exit, Stream, type Schema } from "effect";
 import {
@@ -107,6 +109,8 @@ const DENY_MESSAGE = "The user denied this action.";
 
 /** The turn's failure when the SDK package (or its native binary's loader) cannot be imported. */
 export const SDK_UNAVAILABLE_MESSAGE = "Claude Agent SDK not available";
+/** Git panel part 2 §S6: a one-shot draft is cut after this long. */
+const DRAFT_TIMEOUT_MS = 90_000;
 
 /**
  * What the Claude CLI prints (stderr, carried into the SDK's exit error, or an error
@@ -1379,9 +1383,60 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       if (!endedInTime) closeSession(s);
     });
 
+  /**
+   * Git panel part 2 §S6: one-shot text (the ✨ commit message). No tools, no setting sources, one
+   * turn, no session persisted, a temp cwd; the account's own env as for a chat turn. 90 s cap.
+   */
+  const draftText = (req: DraftTextRequest): Effect.Effect<string, AgentError> =>
+    Effect.gen(function* () {
+      if (opts.testApi !== undefined && req.account.configDir === null) {
+        return yield* Effect.fail(new AgentError({ message: TEST_API_DEFAULT_ACCOUNT_MESSAGE }));
+      }
+      const query = opts.query ?? (yield* loadSdk()).query;
+      const executable = claudeExecutablePath();
+      const env: Options["env"] = childEnvFor(req.account, opts.testApi, childEnvOptionsFor(undefined));
+      return yield* Effect.tryPromise({
+        try: async (signal) => {
+          const abort = new AbortController();
+          const stop = () => abort.abort();
+          signal.addEventListener("abort", stop, { once: true });
+          const timer = setTimeout(stop, DRAFT_TIMEOUT_MS);
+          try {
+            const q = query({
+              prompt: req.prompt,
+              options: {
+                cwd: tmpdir(),
+                model: req.model,
+                tools: [],
+                maxTurns: 1,
+                persistSession: false,
+                settingSources: [],
+                systemPrompt: req.system,
+                abortController: abort,
+                env,
+                sandbox: sandboxOption(null),
+                ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
+              },
+            });
+            for await (const msg of q) {
+              if (msg.type !== "result") continue;
+              if (msg.subtype === "success" && typeof msg.result === "string") return msg.result;
+              throw new Error(`the draft ended without text (${msg.subtype})`);
+            }
+            throw new Error("the draft ended without a result");
+          } finally {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", stop);
+          }
+        },
+        catch: (error) => new AgentError({ message: errorMessage(error) }),
+      });
+    });
+
   return {
     info: { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: false },
     startTurn,
+    draftText,
     interrupt,
     accountRecipe: claudeAccountRecipe,
     onBackground: (listener) => {

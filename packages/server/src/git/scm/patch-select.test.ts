@@ -66,6 +66,15 @@ describe("selectPatch", () => {
     expect("patch" in selectPatch(p, { old: [1], new: [1, 2] }, "forward")).toBe(true);
   });
 
+  it("refuses part of a creation undone or part of a deletion done", () => {
+    const created = "diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+a\n+b\n";
+    expect(selectPatch(created, { old: [], new: [1] }, "reverse")).toEqual({ error: "whole-file" });
+    expect("patch" in selectPatch(created, { old: [], new: [1, 2] }, "reverse")).toBe(true);
+    expect("patch" in selectPatch(created, { old: [], new: [1] }, "forward")).toBe(true);
+    const deleted = "diff --git a/n b/n\ndeleted file mode 100644\n--- a/n\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n";
+    expect(selectPatch(deleted, { old: [1], new: [] }, "forward")).toEqual({ error: "whole-file" });
+  });
+
   it("hashes the patch text", () => {
     expect(patchHash(PATCH)).toHaveLength(32);
     expect(patchHash(PATCH)).not.toBe(patchHash(`${PATCH} `));
