@@ -188,6 +188,14 @@ test("converge-carried-anchored-unchanged-skip", async () => {
   const reviewPrompt = prompts(e, reviewThread).at(-1) ?? "";
   expect(reviewPrompt).toContain("First check each previous finding");
   expect(reviewPrompt).toContain("ANCHOR-MAJOR");
+  // The drawer shows how each previous finding was checked.
+  const after = await openDrawer(e, title);
+  const checks = after.getByTestId("drawer-review").getByTestId("drawer-review-previous-check");
+  await expect(checks).toHaveCount(2, { timeout: UI_MS });
+  await expect(checks.nth(0)).toHaveAttribute("data-status", "fixed");
+  await expect(checks.nth(0)).toContainText("Finding 1: fixed");
+  await expect(checks.nth(1)).toHaveAttribute("data-status", "not-fixed");
+  await expect(checks.nth(1)).toContainText("Finding 2: not fixed (still open)");
   await screenshot(e.page, "converge-carried-anchored-unchanged-skip", "approved-follow-up");
   evidence("converge-carried-anchored-unchanged-skip", {
     cardId: c.id,
