@@ -413,7 +413,7 @@ export const undoDiscard = (repo: ScmRepo, files: ReadonlyArray<DiscardedFile>) 
     // Undoing a resolve reopens the conflict: only while its merge/rebase/cherry-pick/revert is
     // still in progress. After an abort or a commit, unmerged stages would block every commit.
     const reopens = files.some((f) => f.stages !== undefined && f.stages.length > 0);
-    if (reopens && (yield* operationInProgress(repo).pipe(Effect.mapError(toRefused(repo, "git did not answer")))) === null) {
+    if (reopens && (yield* operationInProgress(repo)) === null) {
       return yield* Effect.fail(refused("changed", "The merge is no longer in progress; nothing was restored"));
     }
     for (const f of files) {
