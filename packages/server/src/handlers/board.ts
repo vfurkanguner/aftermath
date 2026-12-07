@@ -154,6 +154,13 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
             dbBoundary("MoveCard"),
           ),
+      // 2026-12-07: the owner's Archive / Restore to Backlog (owner-only by the access map).
+      SetCardArchived: ({ cardId, archived }) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) => engine.archive(cardId, archived, actor)),
+          Effect.andThen(board.cardView(cardId)),
+          dbBoundary("SetCardArchived"),
+        ),
       UndoStart: ({ cardId, runId }) =>
         currentActor.pipe(
           Effect.flatMap((actor) => engine.undo(cardId, runId, actor)),

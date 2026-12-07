@@ -262,6 +262,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UpdateCard: project("card"),
   MoveCard: project("card"),
   UndoStart: project("card"),
+  // 2026-12-07: archiving and restoring a card is the owner's.
+  SetCardArchived: OWNER_REMOTE,
   ResumeCard: project("card"),
   StopCard: project("card"),
   ResumeCardNow: project("card"),

@@ -251,7 +251,9 @@ import { deleteKeptReports, E2E_PARALLEL_RUNS_ENV, runSuite, type SuiteOutcome }
 import {
   appKeyOf,
   ExclusiveKeys,
-  suiteTimeoutFor,
+  promotable,
+  refreshedAppKey,
+  suiteTimeoutOf,
   TestSlots,
   testClaimable,
   testWaitingFor,
@@ -661,7 +663,9 @@ const AGENT_RUNNING_COPY = "The card's agent is running; it can be moved once it
 /** 2026-12-07: the owner cancelled the card; only the owner's own move takes it on again. */
 export const CANCELLED_CARD_COPY = "The owner cancelled this card; only the owner can move it again.";
 /** The `cancelled` attention's message on the card. */
-export const CANCELLED_MESSAGE = "Cancelled by the owner: it is not started or merged until the owner moves it again.";
+export const CANCELLED_MESSAGE = "Cancelled by the owner and archived: it is not started or merged until the owner restores it.";
+/** The `cancelled` attention's message on a card the owner archived by hand (card menu → Archive). */
+export const ARCHIVED_MESSAGE = "Archived by the owner: it is not started or merged until the owner restores it.";
 /** An agent's move to Done never ends a live turn in one of the card's chats but its own. */
 const AGENT_DONE_BUSY_COPY = "A chat of this card has a turn running; it can be moved to Done once that turn ends (or by the owner).";
 
@@ -718,6 +722,12 @@ export interface KanbanEngineShape {
    * has not started yet waits on, and starts on, the new one. A started run keeps its own.
    */
   readonly followCardAccount: (cardId: string, accountId: string) => void;
+  /**
+   * The project's App start command or App URL changed (follow-ups B): its queued test runs wait
+   * on the app key their next set-up takes (`refreshedAppKey`), not the one of an earlier claim, so
+   * one whose project no longer starts an app is no longer held behind another run's App URL.
+   */
+  readonly testAppChanged: (projectId: string, app: { readonly url: string } | null) => Effect.Effect<void>;
   /**
    * Why a queued run of the card is not being started, or null: `account-login` while its
    * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`); `test-run` for a
@@ -838,6 +848,16 @@ export interface KanbanEngineShape {
   readonly setUpE2e: (cardId: string, caller: TurnCaller, starterAccountId?: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /** `actor`: a remote account's Stop (remote-access Task 11): on the turn and a "Stopped" line. */
   readonly stop: (cardId: string, actor?: Actor) => Effect.Effect<void, CardNotFound>;
+  /**
+   * 2026-12-07 archive: `true` archives a Backlog card (the `cancelled` attention, the Backlog's
+   * "Archived" group); `false` restores an archived card to Backlog. Nothing starts either way.
+   * Outside Backlog: `CardInvalid("column")`; a live run: `CardBusy`. True when it changed.
+   */
+  readonly archive: (
+    cardId: string,
+    archived: boolean,
+    actor?: Actor,
+  ) => Effect.Effect<boolean, CardNotFound | CardBusy | CardInvalid>;
   /**
    * 2026-12-07: a stop made for the owner from their own chat (`board_stop_card` with no column).
    * The owner's Stop, plus: a run still waiting (its undo window, or queued for any reason) is
@@ -1157,6 +1177,22 @@ export const ownerMergeWrite = (cardId: string) =>
       if (Option.isSome(placed) && placed.value.column === "merge") yield* placeCard(placed.value, "done", 0);
     }
     return "the card is already in the merge queue";
+  });
+
+/**
+ * 2026-12-07 archive, under the project lock (the caller checked no run is live): `archived` sets
+ * the `cancelled` attention on a Backlog card (its "Archived" group; any other flag it had is
+ * replaced), `!archived` clears it (restored to Backlog, nothing starts). `column`: the card is not
+ * in Backlog; `unchanged`: it already was so; `gone`: no such card.
+ */
+export const archiveWrite = (cardId: string, archived: boolean) =>
+  Effect.gen(function* () {
+    const now = yield* Cards.get(cardId);
+    if (Option.isNone(now)) return "gone" as const;
+    if (now.value.column !== "backlog") return "column" as const;
+    if (archived === (now.value.attention === "cancelled")) return "unchanged" as const;
+    yield* archived ? Cards.setAttention(cardId, "cancelled", ARCHIVED_MESSAGE) : Cards.setAttention(cardId, null, null);
+    return archived ? ("archived" as const) : ("restored" as const);
   });
 
 /** The activity line of a card the queue found nothing to merge for (no worktree, no commits). */
@@ -2314,8 +2350,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
               reportDir:
                 reportsRoot === null ? join(setup.worktree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, run.id) : join(reportsRoot, run.id),
-              // Fewer workers when it shares the machine, so a longer timeout (`suiteTimeoutFor`).
-              timeoutMs: suiteTimeoutFor(setup.timeoutMs, parallelSuites),
+              // Fewer workers when it shares the machine, so a longer timeout; only a suite told its
+              // share (unsandboxed: `extraEnv` below) takes fewer (`suiteTimeoutOf`).
+              timeoutMs: suiteTimeoutOf(setup.timeoutMs, parallelSuites, policy === null),
               app: setup.app,
               sandbox: policy === null ? null : { policy, doctorCommand: yield* doctorCommand(setup.worktree) },
               // The suite takes its share of the machine: the suites running as it starts, itself
@@ -3155,11 +3192,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const agentFull = usedSlots() >= maxRunning;
         if (agentFull && !testSlotFree()) return;
         // Something to claim: any queued run while an agent slot is free; with every agent slot
-        // taken, only a queued test run (it needs a test slot alone). Otherwise no DB read: an
-        // agent-only queue at full slots returns here, as before test slots.
+        // taken, only a queued test run that needs no agent slot (`promotable`). Otherwise no DB
+        // read: an agent-only queue at full slots returns here, as before test slots.
         let anyQueued = false;
         for (const run of runs.values()) {
-          if (run.phase === "queued" && (!agentFull || run.kind === "test")) anyQueued = true;
+          if (promotable(run, agentFull)) anyQueued = true;
         }
         if (!anyQueued) return;
         const order = yield* CardRuns.live().pipe(withDb);
@@ -4961,6 +4998,35 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
 
     const stop: KanbanEngineShape["stop"] = (cardId, actor) => stopCore(cardId, actor).pipe(Effect.asVoid);
 
+    const archive: KanbanEngineShape["archive"] = (cardId, archived, actor) =>
+      Effect.gen(function* () {
+        const first = yield* getCard(cardId);
+        const did = yield* withProject(
+          first.projectId,
+          Effect.gen(function* () {
+            const live = liveRunOf(cardId);
+            if (live !== undefined) {
+              return yield* Effect.fail(new CardBusy({ reason: live.phase === "running" ? "running" : "queued" }));
+            }
+            const outcome = yield* archiveWrite(cardId, archived).pipe(withDb);
+            if (outcome === "gone") return yield* Effect.fail(new CardNotFound({ cardId }));
+            if (outcome === "column") return yield* Effect.fail(new CardInvalid({ reason: "column" }));
+            return outcome !== "unchanged";
+          }),
+        );
+        if (did) {
+          yield* CardActivity.addAfter(
+            cardId,
+            actor === undefined
+              ? `${archived ? CardActivity.ARCHIVED_LINE : CardActivity.RESTORED_LINE} by the owner`
+              : actorActivityLine(archived ? CardActivity.ARCHIVED_LINE : CardActivity.RESTORED_LINE, actor),
+            actor,
+          ).pipe(withDb);
+          yield* changed(first.projectId);
+        }
+        return did;
+      });
+
     const stopForOwner: KanbanEngineShape["stopForOwner"] = (cardId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
@@ -5891,6 +5957,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const run = liveRunOf(cardId);
         if (run !== undefined && (run.phase === "window" || run.phase === "queued")) run.accountId = accountId;
       },
+      testAppChanged: (projectId, app) =>
+        Effect.gen(function* () {
+          for (const run of runs.values()) {
+            if (run.kind !== "test" || run.phase !== "queued" || run.projectId !== projectId) continue;
+            const key = refreshedAppKey(run.appKey, app);
+            if (key !== undefined) run.appKey = key;
+          }
+          yield* changed(projectId);
+          yield* promote;
+        }),
       waitingForOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;
@@ -5968,6 +6044,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       resume,
       setUpE2e,
       stop,
+      archive,
       stopForOwner,
       resumeNow,
       resumeAllPaused,

@@ -7,7 +7,8 @@ import { AUTO_ROUNDS_DEFAULT, type BoardCard, type PreviousFindingStatus, type R
  *
  * A card needs the owner when its badge is a stored attention (the badge shows one only while
  * nothing of the card is live: a fix run that already started is not stuck), or when it sits in
- * Merge with a merge the queue refused.
+ * Merge with a merge the queue refused. A `cancelled` card asks nothing of the owner: it is
+ * archived (`isArchived`, the Backlog's "Archived" group), never a row here or a notification.
  */
 
 export const NEEDS_YOU_KINDS = [
@@ -21,19 +22,17 @@ export const NEEDS_YOU_KINDS = [
   "failed",
   "interrupted",
   "merge",
-  "cancelled",
   "main-conflict",
 ] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 /**
  * The one action a row offers. `resume`: `ResumeCard` (In progress: Resume; Review: Retry review /
- * let rule files through; Test (e2e): Run tests again). `merge`: `MergeCard`. `move-to-todo`: a
- * move into Todo. `move-to-in-progress`: a move into In progress (its agent then merges main and
+ * let rule files through; Test (e2e): Run tests again). `merge`: `MergeCard`. `move-to-in-progress`: a move into In progress (its agent then merges main and
  * resolves the conflicts: `main-conflict`). `open-card`: open another card (`targetTitle`, the harness card). `open`: the
  * card's drawer.
  */
-export type NeedsYouAction = "resume" | "merge" | "move-to-todo" | "move-to-in-progress" | "open-card" | "open";
+export type NeedsYouAction = "resume" | "merge" | "move-to-in-progress" | "open-card" | "open";
 
 export interface NeedsYou {
   readonly kind: NeedsYouKind;
@@ -58,14 +57,12 @@ const REASON: Readonly<Record<Exclude<NeedsYouKind, "rounds-exhausted" | "merge"
   "test-error": "The tests could not run",
   failed: "The run failed",
   interrupted: "The run was interrupted",
-  cancelled: "Cancelled: parked until you move it",
   "main-conflict": "Merging main conflicts",
 };
 
 export const RESTART_WITH_FINDINGS = "Restart with the findings";
 export const LET_THROUGH = "Let through & review";
 export const OPEN_HARNESS_CARD = "Open the harness card";
-export const MOVE_TO_TODO = "Move to Todo";
 export const MOVE_TO_IN_PROGRESS = "Move to In progress";
 export const MERGE_AGAIN = "Merge again";
 export const OPEN_CARD = "Open";
@@ -117,7 +114,6 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
   const badge = card.badge;
   if (badge !== null && ATTENTION_BADGES.has(badge)) {
     const kind = badge as Exclude<NeedsYouKind, "merge">;
-    if (kind === "cancelled") return { kind, reason: REASON.cancelled, action: "move-to-todo", actionLabel: MOVE_TO_TODO };
     if (kind === "main-conflict") {
       return { kind, reason: REASON["main-conflict"], action: "move-to-in-progress", actionLabel: MOVE_TO_IN_PROGRESS };
     }
@@ -143,6 +139,20 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
   }
   return null;
 };
+
+/**
+ * Archived (2026-12-07): a Backlog card with the `cancelled` attention (the owner's Archive, or
+ * `board_stop_card` with `cancel`). It sits in the Backlog's closed "Archived (N)" group, keeps its
+ * history, and only "Restore to Backlog" takes it back. Never in "Needs you".
+ */
+export const isArchived = (card: Pick<BoardCard, "column" | "badge">): boolean =>
+  card.column === "backlog" && card.badge === "cancelled";
+
+/** The Backlog's archive group heading: `Archived (3)`. */
+export const ARCHIVED_TITLE = "Archived";
+export const archivedHeading = (n: number): string => `${ARCHIVED_TITLE} (${n})`;
+export const ARCHIVE_LABEL = "Archive";
+export const RESTORE_LABEL = "Restore to Backlog";
 
 /**
  * The card's needs-you state as a key (`kind@column`): a notification is sent at most once per

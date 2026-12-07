@@ -336,6 +336,41 @@ test("test-run-three-at-once", async () => {
   evidence("test-run-three-at-once", { running: 3, fourthWaited: true, fourthAfter: "test:completed" });
 });
 
+test("test-run-two-suites-overlap", async () => {
+  // Follow-ups B, finding 2: two suites really run side by side and both pass. Each one's test
+  // (fixture `e2e-overlap`) waits until the other has started, so neither passes alone. Each runs
+  // in its own worktree (its own output dir, report and port), and the later one is told it shares
+  // the machine (E2E_PARALLEL_RUNS=2: unsandboxed suites only).
+  test.setTimeout(TEST_RUN_MS * 3);
+  const probeDir = makeProbeDir(tr);
+  const e = await setupP13E2e(tr, { FIXTURE_PROBE_DIR: probeDir });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { suiteUnsandboxed: true });
+  const a = await rpcCard(e.page, e.projectId, "e2e-overlap first");
+  const b = await rpcCard(e.page, e.projectId, "e2e-overlap second");
+  await rpcMove(e.page, a.id, "test", 0);
+  await rpcMove(e.page, b.id, "test", 0);
+  await waitColumn(e.page, "e2e-overlap first", "done", TEST_RUN_MS * 2);
+  await waitColumn(e.page, "e2e-overlap second", "done", TEST_RUN_MS);
+  expect(await runsOf(e, a.id)).toEqual(["test:completed"]);
+  expect(await runsOf(e, b.id)).toEqual(["test:completed"]);
+  const marks = readdirSync(probeDir)
+    .filter((f) => f.startsWith("overlap-"))
+    .map((f) => JSON.parse(readFileSync(join(probeDir, f), "utf8")) as { pid: number; cwd: string; parallel: string | null });
+  expect(marks).toHaveLength(2);
+  // Two suites, two worktrees; the one that started second shared the machine with the first
+  // (the first may have seen it too, when both started together).
+  expect(new Set(marks.map((m) => m.cwd)).size).toBe(2);
+  for (const m of marks) expect(["1", "2"]).toContain(m.parallel);
+  expect(marks.some((m) => m.parallel === "2")).toBe(true);
+  const [da, db] = [await detailOf(e, a.id), await detailOf(e, b.id)];
+  expect(da.testReport).toMatchObject({ failed: 0 });
+  expect(db.testReport).toMatchObject({ failed: 0 });
+  expect(da.testReport!.reportPath).not.toBe(db.testReport!.reportPath);
+  await screenshot(e.page, "test-run-two-suites-overlap", "both-done");
+  evidence("test-run-two-suites-overlap", { overlapped: true, parallel: marks.map((m) => m.parallel), worktrees: 2, both: "test:completed" });
+});
+
 test("test-run-suite-only-while-agents-busy", async () => {
   // A suite takes no agent slot: with the one agent slot held by a turn that never ends, a
   // suite-only test run still starts and passes (before, it waited for an agent slot).

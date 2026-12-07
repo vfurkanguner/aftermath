@@ -142,6 +142,24 @@ export function toReportDocument(
   };
 }
 
+/** Why there is no report when e2e/run.mjs wrote none. */
+export const noLaneReportCopy = (runExit) => `e2e/run.mjs wrote no Playwright report (exit ${runExit ?? "signal"})`;
+
+/**
+ * The checks to report given the lanes' reports (follow-ups B): with lane reports, the checks as
+ * they are. Without any, null (the run is a harness error) unless a check failed: its result must
+ * not be lost behind the missing report, so the report holds the checks and the missing report as
+ * a failure of its own.
+ */
+export function withoutLaneReports(lanes, checks, runExit) {
+  if (lanes.length > 0) return checks;
+  if (!checks.some((c) => FAILING.has(c.status))) return null;
+  return [
+    ...checks,
+    { titlePath: ["e2e/run.mjs"], status: "failed", attempts: [{ error: { message: noLaneReportCopy(runExit) } }] },
+  ];
+}
+
 // ---------------------------------------------------------------- pre-existing on main
 //
 // Owner, 2026-12-07 (third restart): a whole-suite run inherits main's failures in specs main's
@@ -153,34 +171,70 @@ export function toReportDocument(
 const FAILING = new Set(["failed", "timed-out"]);
 const keyOf = (file, titlePath) => `${String(file ?? "").split("/").pop()}\u0000${titlePath.join(" › ")}`;
 
-/** The failed tests of a report that can be re-run by name (lane errors and checks cannot). */
-export function failedTests(doc) {
-  return doc.run.results
-    .filter((r) => r.selected !== false && FAILING.has(r.status) && typeof r.file === "string" && r.file !== "")
-    .map((r) => ({ file: String(r.file).split("/").pop(), titlePath: r.titlePath, key: keyOf(r.file, r.titlePath) }));
+/** Whether a result is a failure of a test that can be re-run by name (not a lane error or a check). */
+const rerunnable = (r) =>
+  r.selected !== false && FAILING.has(r.status) && r.check !== true && typeof r.file === "string" && r.file !== "";
+
+/**
+ * What identifies a failure across two runs (follow-ups B): its message's first line and its
+ * `Locator:` line (the assertion, and on what), digits (timings, ports, counts) as `#`. A test that
+ * fails at main for another reason (a timeout under load where the card's run failed an assertion)
+ * says nothing about whose code is at fault.
+ */
+export function failureSignature(message) {
+  const lines = plain(message)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+  const locator = lines.find((l) => l.startsWith("Locator:"));
+  return [lines[0] ?? "", ...(locator === undefined || locator === lines[0] ? [] : [locator])].join(" | ").replace(/\d+/g, "#");
 }
 
-/** The keys (`failedTests`' `key`) of the tests that failed in these Playwright lane reports. */
+const signatureOf = (r) => failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);
+
+/** The failed tests of a report that can be re-run by name (lane errors and checks cannot). */
+export function failedTests(doc) {
+  return doc.run.results.filter(rerunnable).map((r) => ({
+    file: String(r.file).split("/").pop(),
+    titlePath: r.titlePath,
+    key: keyOf(r.file, r.titlePath),
+    signature: signatureOf(r),
+  }));
+}
+
+/** The tests that failed in these Playwright lane reports: `failedTests`' `key` → its `signature`. */
 export function failedKeys(lanes) {
   const { doc } = toReportDocument(lanes);
-  return new Set(failedTests(doc).map((t) => t.key));
+  return new Map(failedTests(doc).map((t) => [t.key, t.signature]));
 }
 
 /**
- * Marks the failures that also fail at main's head (`onMain`: keys from `failedKeys`) as
- * pre-existing: they stay listed as failed, with `preExistingOnMain`, and leave `summary.failed`
- * (counted in `summary.preExistingOnMain`). Returns a new document and the marked tests.
+ * Marks the failures that also fail at main's head the same way (`onMain`: `failedKeys`, the same
+ * `failureSignature`) as pre-existing: they stay listed as failed, with `preExistingOnMain`, and
+ * leave `summary.failed` (counted in `summary.preExistingOnMain`). One that fails at main for
+ * another reason still counts, and its message says how main failed (`mainChecked`: no other
+ * main-check line is added). Returns a new document and the marked tests.
  */
 export function markPreExisting(doc, onMain, mainSha) {
   const marked = [];
+  const short = String(mainSha).slice(0, 10);
+  let changed = false;
   const results = doc.run.results.map((r) => {
-    if (r.selected === false || !FAILING.has(r.status) || typeof r.file !== "string") return r;
-    if (!onMain.has(keyOf(r.file, r.titlePath))) return r;
+    if (!rerunnable(r)) return r;
+    const atMain = onMain.get(keyOf(r.file, r.titlePath));
+    if (atMain === undefined) return r;
+    changed = true;
+    if (atMain !== signatureOf(r)) {
+      const attempts = r.attempts ?? [];
+      const last = attempts.at(-1) ?? {};
+      const message = `${last.error?.message ?? r.status}\n\n[fails at main ${short} too, but differently (${atMain}), so this change's]`;
+      return { ...r, mainChecked: true, attempts: [...attempts.slice(0, -1), { ...last, error: { ...last.error, message } }] };
+    }
     marked.push([String(r.file).split("/").pop(), ...r.titlePath].join(" › "));
     return { ...r, preExistingOnMain: true };
   });
-  if (marked.length === 0) return { doc, marked };
-  const short = String(mainSha).slice(0, 10);
+  if (!changed) return { doc, marked };
+  if (marked.length === 0) return { doc: { ...doc, run: { ...doc.run, results } }, marked };
   return {
     doc: {
       ...doc,
@@ -205,8 +259,8 @@ export function markPreExisting(doc, onMain, mainSha) {
  */
 export function annotateFailures(doc, text) {
   const results = doc.run.results.map((r) => {
-    // A lane error is never re-run (no test to name): the check says nothing about it.
-    if (r.selected === false || !FAILING.has(r.status) || r.preExistingOnMain === true || typeof r.file !== "string") return r;
+    // A lane error or a check is never re-run (no test to name): the check says nothing about it.
+    if (!rerunnable(r) || r.preExistingOnMain === true || r.mainChecked === true) return r;
     const attempts = r.attempts ?? [];
     const last = attempts.at(-1) ?? {};
     const message = `${last.error?.message ?? r.status}\n\n[${text}]`;

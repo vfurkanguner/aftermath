@@ -27,6 +27,12 @@ A card whose change runs the whole suite (the harness, the boot path) inherits m
 - the report keeps it as failed, marks it `preExistingOnMain`, and lists it under "Pre-existing on main" with main's sha;
 - it does not count against the card. When every failure is main's, the run passes.
 
+A test counts as main's only if it fails there **the same way**: the same first line of its message and the same `Locator:` line, with digits ignored. A test that fails at main for another reason (say, a timeout under load where the card's run failed an assertion) still counts against the card, and its message says how main failed. A failed test in a serial spec (`test.describe.serial`, `mode: "serial"`) is re-run with its whole spec, because its tests depend on the ones before them.
+
+The check's worktree is named after the run's pid (`$TMPDIR/ae2e-main-<pid>-*`). A stop waits briefly for the check's running step, as it does for the suite. Then it moves the worktree aside, unregisters it and deletes it. A run that is killed partway leaves a dir behind. The next run removes it when its owner's pid is gone, and leaves a live run's check alone.
+
+If no lane writes a report but a check beside the suite failed (the packaging externals check), the report still records that failure, plus the missing report as a failure of its own. It is not reported as a harness error.
+
 Lane errors can't be re-run by name, so they always count. If the check can't run, every failure counts and the report says why. `--no-main-check` turns the check off. Open a "main is red" card for what it finds. Never add findings to `accepted.json`, and never skip a test.
 
 ## Runs at the same time

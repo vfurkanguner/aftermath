@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
  * - 0050_thread_move_follow_ups: `thread_moves.worktree_id`, `thread_moves.peer_abort` go with
  *   0048's `thread_moves`;
  * - 0049_card_main_conflict: a `cards` rebuild only (the attention CHECK gains `main-conflict`),
- *   left alone as 0045's is: its re-run skips a table that already has it;
+ *   left alone as 0045's and 0046's are: its re-run skips a table that already has it;
  * - 0048_thread_move: `thread_moves`, then `threads.move_state`, `threads.moved_to`,
  *   `threads.agent_note`;
  * - 0047_push: the triggers `push_device_ended` and `push_account_ended`, then `push_registrations`

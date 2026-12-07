@@ -59,6 +59,18 @@ describe("BoardNoticeTracker: coalesced, at most one per card per state", () => 
     expect(t.observe(board([card("a", { badge: "review-error", column: "review" })]))).toEqual([]);
   });
 
+  test("a cancelled (archived) card never notifies: it asks nothing of the owner", () => {
+    const t = new BoardNoticeTracker();
+    t.observe(board([card("a", { badge: "running" }), card("b", { column: "backlog" })]));
+    // `board_stop_card` with `cancel` (a), the owner's Archive (b): both land in Backlog as `cancelled`.
+    const cancelled = board([
+      card("a", { badge: "cancelled", column: "backlog" }),
+      card("b", { badge: "cancelled", column: "backlog" }),
+    ]);
+    expect(t.observe(cancelled)).toEqual([]);
+    expect(t.observe(cancelled)).toEqual([]);
+  });
+
   test("a card that becomes stuck is told once, however often the board is rebuilt", () => {
     const t = new BoardNoticeTracker();
     t.observe(board([card("a", { badge: "running" })]));
