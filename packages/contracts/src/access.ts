@@ -394,6 +394,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetScheduledTaskEnabled: OWNER_REMOTE,
   RunScheduledTaskNow: OWNER_REMOTE,
   ListScheduledTaskRuns: OWNER_REMOTE,
+  // iPhone push (spec §6, §8): a device's own registration and switches; the APNs key is this Mac's.
+  RegisterPush: OPEN,
+  UnregisterPush: OPEN,
+  SetPushPrefs: OPEN,
+  GetPushPrefs: OPEN,
+  SetApnsKey: HOST_ONLY,
+  ClearApnsKey: HOST_ONLY,
+  GetApnsStatus: HOST_ONLY,
 };
 
 /**
