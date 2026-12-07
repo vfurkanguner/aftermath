@@ -2,7 +2,7 @@ import { SCM_PR_POLL_MS, type ScmPr } from "@aftermath/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { call } from "@/data/connection";
 import { errorText } from "./scm-view";
-import { checksSummary, checksText, prStateText } from "./scm-part2-view";
+import { canCreatePr, checksSummary, checksText, prStateText } from "./scm-part2-view";
 
 /*
  * Git panel part 2 §S5: the current branch's pull request through `gh` (project checkout only).
@@ -43,7 +43,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
   };
 
   const create = async () => {
-    if (form === null) return;
+    if (form === null || !canCreatePr({ busy, readOnly, title: form.title })) return;
     setBusy(true);
     setError(null);
     const r = await call((c) => c.ScmPrCreate({ projectId, ...form }));
@@ -109,7 +109,10 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
                 <button type="button" className={BTN} disabled={busy} onClick={() => setForm(null)}>
                   Cancel
                 </button>
-                <button type="button" data-testid="scm-pr-create" className={BTN} disabled={busy || form.title.trim() === ""} onClick={() => void create()}>
+                <button type="button" data-testid="scm-pr-create" className={BTN} disabled={!canCreatePr({ busy, readOnly, title: form.title })}
+                  title={readOnly ? "The panel is read-only right now" : undefined}
+                  onClick={() => void create()}
+                >
                   {busy ? "Creating…" : "Create"}
                 </button>
               </span>

@@ -106,11 +106,14 @@ export const ChatRpcs = RpcGroup.make(
     success: Thread,
     error: Schema.Union([NotFound, InvalidTitle, AccountNotFound, AccountInvalid, WorktreeError, DbError]),
   }),
-  /** The title is trimmed and must be 1..TITLE_MAX long. */
+  /**
+   * The title is trimmed and must be 1..TITLE_MAX long. Refused (`ThreadBusy`) while a thread move
+   * holds the thread: the other machine has its copy, a change here would be lost.
+   */
   Rpc.make("RenameThread", {
     payload: { threadId: Schema.String, title: Schema.String },
     success: Thread,
-    error: Schema.Union([NotFound, InvalidTitle, DbError]),
+    error: Schema.Union([NotFound, InvalidTitle, ThreadBusy, DbError]),
   }),
   /**
    * Pins the thread to the top of its project in the sidebar, or unpins it. Pinning an already
@@ -147,17 +150,23 @@ export const ChatRpcs = RpcGroup.make(
     payload: { threadId: Schema.String },
     error: Schema.Union([NotFound, ThreadBusy, ThreadOnActiveCard, OwnerOnlySetting, DbError]),
   }),
-  /** Takes effect on the next tool decision, including in a running turn. */
+  /**
+   * Takes effect on the next tool decision, including in a running turn. Refused (`ThreadBusy`)
+   * while a thread move holds the thread.
+   */
   Rpc.make("SetPermissionMode", {
     payload: { threadId: Schema.String, mode: PermissionMode },
     success: Thread,
-    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+    error: Schema.Union([NotFound, OwnerOnlySetting, ThreadBusy, DbError]),
   }),
-  /** Takes effect from the next turn; `off` disables the Bash sandbox explicitly. */
+  /**
+   * Takes effect from the next turn; `off` disables the Bash sandbox explicitly. Refused
+   * (`ThreadBusy`) while a thread move holds the thread.
+   */
   Rpc.make("SetThreadSandbox", {
     payload: { threadId: Schema.String, sandbox: Schema.Literals(SANDBOX_MODES) },
     success: Thread,
-    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+    error: Schema.Union([NotFound, OwnerOnlySetting, ThreadBusy, DbError]),
   }),
   /**
    * Returns once `user-message` and `turn-started` are persisted. Duplicate ids in
