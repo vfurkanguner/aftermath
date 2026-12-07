@@ -1138,7 +1138,7 @@ const MERGE_COPY = {
   auto: "Merge cards in Done automatically",
   autoHint: "Off: cards stay in Done with a Merge button.",
   checks: "Merge checks",
-  checksHint: `One command per line, cheapest first; "affected-unit-tests" runs the unit tests of the packages the card touched. Empty: no checks. Dependencies are installed before the checks.`,
+  checksHint: `One command per line, cheapest first; "affected-unit-tests" runs the unit tests of the packages the card touched; "packaging-externals" builds the server and desktop and runs the packaging externals check (when the repository has scripts/check-packaging-externals.mjs). Empty: no checks. Dependencies are installed before the checks.`,
   tooMany: `At most ${MERGE_CHECKS_MAX} checks, each up to ${MERGE_CHECK_MAX_CHARS} characters.`,
   loadFailed: "Could not load the merge settings.",
   save: "Save",

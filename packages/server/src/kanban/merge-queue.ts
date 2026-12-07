@@ -148,11 +148,24 @@ export const parseMergePaused = (raw: Option.Option<string>): boolean => Option.
 export const AFFECTED_UNIT_TESTS = "affected-unit-tests";
 
 /**
+ * Stands for "the packaging externals check" in `merge.checks`: `node <PACKAGING_EXTERNALS_SCRIPT>`
+ * at the merge's root (builds the server and desktop dists and runs scripts/check-externals.mjs on
+ * them, the check `npm run package` refuses on), when the merged tree has that script; nothing
+ * otherwise. Every merge, not only a dependency change: a new import alone can add an external.
+ */
+export const PACKAGING_EXTERNALS = "packaging-externals";
+export const PACKAGING_EXTERNALS_SCRIPT = "scripts/check-packaging-externals.mjs";
+
+/**
  * The default checks, cheapest first (the Aftermath repository's). The dependency install is not
  * one: the harness does it before the checks (`prepareDependencies`). The task cache is off: the
  * merge is verified for real, never from a cache entry cloned with `node_modules`.
  */
-export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = ["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS];
+export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [
+  "npx vp run --no-cache -r typecheck",
+  AFFECTED_UNIT_TESTS,
+  PACKAGING_EXTERNALS,
+];
 
 const decodeChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)));
 
@@ -197,18 +210,26 @@ const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
  * The checks to run, in order: each configured command at the root (a `pnpm install` entry
  * dropped: the harness installs); `AFFECTED_UNIT_TESTS`
  * becomes the unit tests of every package (`packages/*`, `apps/*` with a `package.json` in the
- * merged tree) a path of the merge touches, by name.
+ * merged tree) a path of the merge touches, by name; `PACKAGING_EXTERNALS` becomes its script when
+ * the merged tree has it. `exists` answers for a path relative to the merged tree's root.
  */
 export const resolveChecks = (
   checks: ReadonlyArray<string>,
   paths: ReadonlyArray<string>,
-  hasPackage: (dir: string) => boolean,
+  exists: (path: string) => boolean,
 ): ReadonlyArray<ResolvedCheck> =>
   checks.flatMap((command): ReadonlyArray<ResolvedCheck> => {
     // A leftover install entry is the harness's step now (`prepareDependencies`), never a check.
     if (isInstallCheck(command)) return [];
+    if (command === PACKAGING_EXTERNALS) {
+      return exists(PACKAGING_EXTERNALS_SCRIPT)
+        ? [{ label: "packaging externals", dir: "", command: `node ${PACKAGING_EXTERNALS_SCRIPT}` }]
+        : [];
+    }
     if (command !== AFFECTED_UNIT_TESTS) return [{ label: command, dir: "", command }];
-    const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))].filter(hasPackage).sort();
+    const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))]
+      .filter((dir) => exists(`${dir}/package.json`))
+      .sort();
     return dirs.map((dir) => ({ label: `unit tests: ${dir}`, dir, command: UNIT_TEST_COMMAND }));
   });
 
@@ -475,7 +496,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
+        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)));
         /** 5. Back to work with the note; the round is counted. */
         const failCheck = (label: string, note: string) =>
           Effect.gen(function* () {
@@ -802,7 +823,7 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (dir) => existsSync(join(path, dir, "package.json")));
+        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)));
         if (resolved.length > 0) {
           // The dependencies, as for a merge: the harness's step, outside the sandbox. A harness
           // failure moves nothing and is the owner's to retry; a revert whose own dependency
