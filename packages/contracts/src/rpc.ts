@@ -18,6 +18,7 @@ import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { OutsideSessionRpcs } from "./outside-sessions.js";
+import { ThreadMoveRpcs } from "./thread-move.js";
 import { ReviewRpcs } from "./review.js";
 import { ScheduledRpcs } from "./scheduled.js";
 import { ScmRpcs } from "./scm.js";
@@ -268,4 +269,5 @@ export const AftermathRpcs = AppRpcs.merge(
   OutsideSessionRpcs,
   ScmRpcs,
   ScheduledRpcs,
+  ThreadMoveRpcs,
 ).middleware(AccessGuard);

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { DockLayout, LayoutTooLarge, LayoutVersionUnsupported, SaveLayoutEnvelope } from "./dock.js";
 import { DbError, NotFound } from "./errors.js";
+import { ThreadMoveRefused, ThreadMoveView } from "./thread-move.js";
 
 /*
  * Remote access (remote-access spec, "Host identity and the LAN listener", "Signed connections",
@@ -674,7 +675,22 @@ export const RemoteAccountView = Schema.Struct({
 export type RemoteAccountView = typeof RemoteAccountView.Type;
 
 /** `activity`: a `remote_activity` line (an attributed action without a card line, Task 11). */
-export const REMOTE_AUDIT_KINDS = ["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "activity"] as const;
+export const REMOTE_AUDIT_KINDS = [
+  "pair",
+  "deny",
+  "grant",
+  "ungrant",
+  "connect",
+  "disconnect",
+  "revoke",
+  "signed-out",
+  "reset",
+  "activity",
+  // Thread move (2026-12-07): on both machines.
+  "move-begin",
+  "move-commit",
+  "move-abort",
+] as const;
 export const RemoteAuditKind = Schema.Literals(REMOTE_AUDIT_KINDS);
 export type RemoteAuditKind = typeof RemoteAuditKind.Type;
 export const RemoteAuditEntry = Schema.Struct({
@@ -728,6 +744,9 @@ export const ACCOUNTS_COPY = {
     "signed-out": "Signed out",
     reset: "Identity reset",
     activity: "Action",
+    "move-begin": "Move started",
+    "move-commit": "Moved",
+    "move-abort": "Move cancelled",
   },
 } as const;
 
@@ -830,4 +849,16 @@ export const RemoteWindowRpcs = RpcGroup.make(
    * `NotFound` when the host refuses it, the link is not up, or the page is too large.
    */
   Rpc.make("OpenHostTestReport", { payload: { path: Schema.String }, success: Schema.Struct({ url: Schema.String }), error: NotFound }),
+  /**
+   * Thread move (pull): this Mac takes the host's idle thread (the window's host, from the path).
+   * Answers once the move started; progress comes from `WatchHostMoves`.
+   */
+  Rpc.make("ContinueThreadHere", {
+    payload: { threadId: Schema.String },
+    success: Schema.Struct({ moveId: Schema.String }),
+    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+  }),
+  /** This Mac's moves from the window's host, at once and on every change. */
+  Rpc.make("WatchHostMoves", { payload: {}, success: Schema.Array(ThreadMoveView), error: DbError, stream: true }),
+  Rpc.make("CancelHostMove", { payload: { moveId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
 );
