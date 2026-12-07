@@ -71,8 +71,8 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * `harness-error` (0040): a check failed because of the harness, not the card's code (a check
  * that could not run, a sandbox denial, a missing tool, a check's own timeout): no automatic round
  * is spent, and the message carries the raw reason. `cancelled` (0045): the owner had the card
- * cancelled from their own chat (`board_stop_card` with `cancel`): it waits in Backlog, never
- * pulled or merged, until the owner moves it again. `main-conflict` (0049): a Review or Test run
+ * cancelled from their own chat (`board_stop_card` with `cancel`), or archived it by hand: it is
+ * archived in Backlog (`isArchived`), never pulled or merged, until the owner restores it. `main-conflict` (0049): a Review or Test run
  * found the card's branch behind main and merging main conflicts, so it did not run on the old
  * main: the card waits for the owner (In progress lets its agent resolve the conflicts).
  */
@@ -1201,6 +1201,17 @@ export const BoardRpcs = RpcGroup.make(
     },
     success: MoveResult,
     error: Schema.Union([CardNotFound, CardBusy, CardInvalid, WorktreeError, DbError]),
+  }),
+  /**
+   * 2026-12-07 archive (the owner's only): `archived: true` archives a Backlog card (the
+   * `cancelled` attention: the Backlog's "Archived" group, never started or merged); `false`
+   * restores an archived one to Backlog (nothing starts). A card outside Backlog fails
+   * `CardInvalid("column")`; one with a live run `CardBusy`. Already so: nothing changes.
+   */
+  Rpc.make("SetCardArchived", {
+    payload: { cardId: Schema.String, archived: Schema.Boolean },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, CardBusy, CardInvalid, DbError]),
   }),
   Rpc.make("UndoStart", {
     payload: { cardId: Schema.String, runId: Schema.String },

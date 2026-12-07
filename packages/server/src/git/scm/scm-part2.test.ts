@@ -320,7 +320,8 @@ view) echo '{"number":7,"url":"u","state":"OPEN","title":"T","isDraft":false}' ;
 checks) echo 'HTTP 502: Bad Gateway' >&2; exit 1 ;;
 esac`);
   expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "pr", checks: [], checksUnavailable: true });
-});
+  // Four fake-gh rounds: ~2 s alone, past the 5 s default under the full server suite.
+}, 30_000);
 
 test("S5: a branch whose upstream has another name: gh gets the remote branch's name", async () => {
   const { path, repo } = project();

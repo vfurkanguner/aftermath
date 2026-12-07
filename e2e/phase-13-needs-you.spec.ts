@@ -6,8 +6,9 @@
 //
 // How this can fail (written before the test):
 // - a stuck card is only visible as a small badge inside its column (no strip, no count);
-// - a row offers no action, or one that does nothing (Move to Todo leaves the cancelled card in
-//   Backlog), or the strip lists a running or idle card;
+// - a row offers no action, or one that does nothing, or the strip lists a running, idle or
+//   cancelled card (2026-12-07: a cancelled card asks nothing of the owner: it is archived in the
+//   Backlog's closed "Archived (N)" group, restored only by "Restore to Backlog", never notified);
 // - rounds are not shown on the card, or the drawer cannot tell a new finding from one still open;
 // - a stuck card notifies on every board rebuild (no coalescing), or not at all;
 // - pausing the merge queue in the background says nothing.
@@ -33,10 +34,9 @@ const ENV = { AFTERMATH_TEST_MERGE_QUEUE: "on", AFTERMATH_TEST_GIT_SYNC_INTERVAL
 const COPY = {
   rounds: "Automatic rounds used up (3/3)",
   ruleFile: "Changes rule files: needs your go-ahead",
-  cancelled: "Cancelled: parked until you move it",
   retryReview: "Retry review",
   letThrough: "Let through & review",
-  moveToTodo: "Move to Todo",
+  restore: "Restore to Backlog",
   needsYouTitle: "A card needs you",
   queuePaused: "Merge queue paused",
 } as const;
@@ -98,17 +98,17 @@ test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", 
   });
   e = await relaunchP13(tr, e);
 
-  // The strip: three stuck cards, in board order, each with its reason and action; the idle one is not there.
+  // The strip: two stuck cards, in board order, each with its reason and action; the idle and the
+  // cancelled ones are not there (the count leaves the cancelled one out).
   await expect(strip(e)).toBeVisible({ timeout: UI_MS });
-  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (3)");
+  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (2)");
   await expect(row(e, rounds.id)).toHaveAttribute("data-kind", "rounds-exhausted");
   await expect(row(e, rounds.id).getByTestId("needs-you-reason")).toHaveText(COPY.rounds);
   await expect(row(e, rounds.id).getByTestId("needs-you-action")).toHaveText(COPY.retryReview);
   await expect(row(e, rule.id).getByTestId("needs-you-reason")).toHaveText(COPY.ruleFile);
   await expect(row(e, rule.id).getByTestId("needs-you-action")).toHaveText(COPY.letThrough);
   await expect(row(e, rule.id).getByTestId("needs-you-note")).toHaveText("The card changes CLAUDE.md.");
-  await expect(row(e, cancelled.id).getByTestId("needs-you-reason")).toHaveText(COPY.cancelled);
-  await expect(row(e, cancelled.id).getByTestId("needs-you-action")).toHaveText(COPY.moveToTodo);
+  await expect(row(e, cancelled.id)).toHaveCount(0);
   await expect(row(e, idle.id)).toHaveCount(0);
 
   // The card: the attention icon and its rounds.
@@ -134,14 +134,69 @@ test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", 
   await screenshot(e.page, "needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", "drawer");
   await drawer.getByTestId("drawer-close").click();
 
-  // The cancelled card's one action: Move to Todo. It leaves Backlog and the strip.
-  await row(e, cancelled.id).getByTestId("needs-you-action").click();
-  await expect(column(e.page, "todo").getByText("cancelled card", { exact: true })).toBeVisible({ timeout: UI_MS });
-  await expect(row(e, cancelled.id)).toHaveCount(0, { timeout: UI_MS });
+  // The cancelled card is archived: out of the Backlog's list, in its closed "Archived (1)" group.
+  const backlog = column(e.page, "backlog");
+  const archived = backlog.getByTestId("board-archived");
+  await expect(archived).toHaveAttribute("data-open", "false");
+  await expect(archived.getByTestId("board-archived-title")).toHaveText("Archived (1)");
+  await expect(backlog.getByTestId("board-card").filter({ hasText: "cancelled card" })).toHaveCount(0);
+  await expect(backlog.getByTestId("board-column-count")).toHaveText("1");
+  await archived.getByTestId("board-archived-toggle").click();
+  const archivedRow = archived.locator(`[data-testid="board-archived-row"][data-card-id="${cancelled.id}"]`);
+  await expect(archivedRow.getByTestId("board-archived-restore")).toHaveText(COPY.restore);
+  await screenshot(e.page, "needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", "archived");
+
+  // Restore to Backlog: back in the Backlog list, not started, still not in the strip.
+  await archivedRow.getByTestId("board-archived-restore").click();
+  await expect(card(e.page, "cancelled card")).toBeVisible({ timeout: UI_MS });
+  await expect(backlog.getByTestId("board-archived")).toHaveCount(0, { timeout: UI_MS });
   await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (2)");
   const snap = await boardSnapshot(e.page, e.projectId);
-  expect(snap.cards.find((c) => c.id === cancelled.id)?.badge ?? null).toBeNull();
-  evidence("needs-you-strip", { rows: 3, afterMoveToTodo: 2, findingRounds: ["new", "not-fixed"] });
+  const restored = snap.cards.find((c) => c.id === cancelled.id);
+  expect(restored?.column).toBe("backlog");
+  expect(restored?.badge ?? null).toBeNull();
+  evidence("needs-you-strip", { rows: 2, archived: 1, afterRestore: "backlog", findingRounds: ["new", "not-fixed"] });
+});
+
+// 2026-12-07: the owner archives a Backlog card by hand (card menu → Archive); a cancelled or
+// archived card never notifies; only "Restore to Backlog" takes it back, and it starts nothing.
+test("needs-you-archive-from-the-card-menu-and-restore-without-a-notification", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr);
+  const stale = await rpcCard(e.page, e.projectId, "stale card", { column: "backlog" });
+  await rpcCard(e.page, e.projectId, "kept card", { column: "backlog" });
+  const app = e.launched.app;
+  const backlog = column(e.page, "backlog");
+  await expect(card(e.page, "stale card")).toBeVisible({ timeout: UI_MS });
+  // In the background (the notification sink's window state): a card that needed the owner would
+  // be told now. An archived one must not be.
+  await setWindowState(app, { focused: false, visible: false });
+  const from = (await notifyLog(app)).length;
+
+  await card(e.page, "stale card").getByTestId("card-menu-button").click();
+  await e.page.getByTestId("card-menu-archive").click();
+  await expect(backlog.getByTestId("board-archived-title")).toHaveText("Archived (1)", { timeout: UI_MS });
+  await expect(backlog.getByTestId("board-card").filter({ hasText: "stale card" })).toHaveCount(0);
+  await expect(backlog.getByTestId("board-column-count")).toHaveText("1");
+  await expect(e.page.getByTestId("needs-you-strip")).toHaveCount(0);
+  const archivedSnap = await boardSnapshot(e.page, e.projectId);
+  expect(archivedSnap.cards.find((c) => c.id === stale.id)?.badge).toBe("cancelled");
+
+  // No "A card needs you" for it (`board_stop_card` with `cancel` writes the same state).
+  await e.page.waitForTimeout(2_500);
+  expect((await notificationsSince(app, from)).filter((n) => n.title === COPY.needsYouTitle)).toEqual([]);
+  await setWindowState(app, { focused: true, visible: true });
+
+  // Restore: back in Backlog, nothing started.
+  await backlog.getByTestId("board-archived-toggle").click();
+  await backlog.getByTestId("board-archived-restore").click();
+  await expect(card(e.page, "stale card")).toBeVisible({ timeout: UI_MS });
+  await expect(backlog.getByTestId("board-column-count")).toHaveText("2");
+  const snap = await boardSnapshot(e.page, e.projectId);
+  const restored = snap.cards.find((c) => c.id === stale.id);
+  expect(restored?.column).toBe("backlog");
+  expect(restored?.badge ?? null).toBeNull();
+  evidence("needs-you-archive", { archivedBadge: "cancelled", restored: "backlog", notifications: 0 });
 });
 
 // Follow-ups A (main is red, finding 1): on a board shorter than SHORT_BOARD_PX (520, a bottom
@@ -154,7 +209,8 @@ test("needs-you-strip-folds-on-a-short-board-and-keeps-the-owners-choice", async
   const parked = await rpcCard(e.page, e.projectId, "parked card", { column: "backlog" });
   await closeP13(tr, e);
   withDb(e, (db) => {
-    db.prepare("UPDATE cards SET attention = 'cancelled' WHERE id = ?").run(parked.id);
+    // A Backlog card with a stored stop (a cancelled card would be archived, not listed).
+    db.prepare("UPDATE cards SET attention = 'interrupted' WHERE id = ?").run(parked.id);
   });
   e = await relaunchP13(tr, e);
   const toggle = e.page.getByTestId("needs-you-toggle");
