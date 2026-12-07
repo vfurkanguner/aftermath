@@ -10,8 +10,8 @@ import * as Threads from "../db/threads.js";
 
 /*
  * Card sub-chats: keeps card threads and review threads in the thread tree. A card thread hangs
- * under the chat that made its card and leaves the sidebar in Done; review threads never show.
- * Only a card reaching Done or being deleted stops its threads' turns and sweeps their processes,
+ * under the chat that made its card and leaves the sidebar in Merge or Done; review threads never show.
+ * Only a card reaching Merge or Done or being deleted stops its threads' turns and sweeps their processes,
  * whatever their visibility (an owner's card's thread is hidden from its creation, yet its agent
  * still stops at Done). A hide for a missing parent (an owner's card, a deleted parent chat)
  * never stops a run.

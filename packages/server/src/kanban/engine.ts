@@ -657,6 +657,9 @@ const AGENT_DONE_BUSY_COPY = "A chat of this card has a turn running; it can be 
 /** An agent move the engine refuses; `message` is the tool error the agent gets. */
 export class AgentMoveRefused extends Data.TaggedError("AgentMoveRefused")<{ readonly message: string }> {}
 
+/** Internal to `move`: the card's landing column changed between the read and the project lock. */
+class LandingChanged extends Data.TaggedError("LandingChanged") {}
+
 export type MissingState = "missing" | "branch-missing";
 
 export interface StartInfo {
@@ -1051,6 +1054,19 @@ export const mergeColumnInUse = (projectId: string, queueRuns: boolean) =>
 
 /** 2026-12-07: where a move lands (`@aftermath/contracts`; the web client previews the same). */
 export { landingColumn };
+
+/**
+ * Follow-ups A: whether `decided` (the landing worked out from the card read before the project
+ * lock) is still where `asked` lands for the card as read under it. Not when the queue landed the
+ * card Merge → Done meanwhile: the owner's drag to Done then is a reorder within Done, not a move
+ * back into Merge.
+ */
+export const landingStillHolds = (
+  asked: BoardColumn,
+  inUse: boolean,
+  decided: BoardColumn,
+  now: Pick<CardRow, "column" | "mergeState">,
+): boolean => landingColumn(asked, inUse, now.column, now.mergeState === "merged") === decided;
 
 /**
  * C3 §1 (2026-12-07: on entering Merge): a card that just entered Merge joins its project's merge
@@ -3964,7 +3980,34 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return "unread" in read ? null : read.ruleFileStates;
       });
 
-    const move: KanbanEngineShape["move"] = ({ cardId, toColumn: asked, toIndex, confirmInterrupt, agent, actor, actorIsOwner }) =>
+    /**
+     * Follow-ups A (Merge column, finding 3): the landing column is worked out before the project
+     * lock (the gates and the commit before Done depend on it) and checked again under it. When the
+     * card changed column or merge state in between (the queue landed it Merge → Done while the
+     * owner's drag to Done was in flight), the move starts over from the card as it is now, so a
+     * card is never pulled from Done back into Merge. Twice at most; then the move is refused.
+     */
+    const move: KanbanEngineShape["move"] = (args) =>
+      moveOnce(args).pipe(
+        Effect.retry({ times: 2, while: (e) => e instanceof LandingChanged }),
+        Effect.catchIf(
+          (e): e is LandingChanged => e instanceof LandingChanged,
+          (): Effect.Effect<never, AgentMoveRefused | CardInvalid> =>
+            args.agent !== undefined
+              ? Effect.fail(new AgentMoveRefused({ message: "The card kept moving meanwhile. Nothing was changed." }))
+              : Effect.fail(new CardInvalid({ reason: "column" })),
+        ),
+      );
+
+    const moveOnce = ({
+      cardId,
+      toColumn: asked,
+      toIndex,
+      confirmInterrupt,
+      agent,
+      actor,
+      actorIsOwner,
+    }: Parameters<KanbanEngineShape["move"]>[0]) =>
       Effect.gen(function* () {
         // Task 5b fix round 3: who starts any run this move queues (an agent's: its calling turn's).
         const startCaller: TurnCaller = agent !== undefined ? agent.caller : callerOf(actor, actorIsOwner);
@@ -3976,12 +4019,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // it, Merge is passed through. Everything below decides from where the card really goes.
         // A reorder within Done (or Merge) stays put: a merged card is never re-queued by it.
         // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
-        const toColumn = landingColumn(
-          asked,
-          yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb),
-          first.column,
-          first.mergeState === "merged",
-        );
+        const mergeInUse = yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb);
+        const toColumn = landingColumn(asked, mergeInUse, first.column, first.mergeState === "merged");
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
         const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */
@@ -4045,6 +4084,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             let card = yield* getCard(cardId);
             const live = liveRunOf(card.id);
             const from = card.column;
+            // The landing as decided before the lock must still hold for the card as it is now.
+            if (!landingStillHolds(asked, mergeInUse, toColumn, card)) {
+              return yield* Effect.fail(new LandingChanged());
+            }
             movedFrom = from;
             wasCancelled = card.attention === "cancelled";
             if (ownerRefusal !== null && toColumn !== from) {
