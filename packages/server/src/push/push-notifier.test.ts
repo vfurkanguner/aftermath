@@ -19,7 +19,7 @@ const OWNER_PHONE = target("phone-owner", "owner", true);
 const ADA_PHONE = target("phone-ada", "ada", false);
 
 /** p1 is granted to Ada, p2 is not; t1 (card c1) is in p1, t2 in p2. */
-const setup = (over: Partial<PushNotifierDeps> & { targets?: readonly PushTarget[]; watching?: Set<string>; flagged?: FlaggedCard[] } = {}) => {
+const setup = (over: Partial<Omit<PushNotifierDeps, "targets">> & { targets?: readonly PushTarget[]; watching?: Set<string>; flagged?: FlaggedCard[] } = {}) => {
   const sent: Array<{ deviceId: string; message: PushMessage }> = [];
   const flagged = over.flagged ?? [];
   const deps: PushNotifierDeps = {
@@ -82,8 +82,9 @@ test("a finished turn is not pushed to a phone watching the thread", async () =>
   expect(sent.map((s) => s.deviceId)).toEqual(["phone-ada"]);
   expect(sent[0]!.message).toMatchObject({ kind: "turn-finished", body: "Turn finished: 3 files changed. All tests pass." });
   sent.length = 0;
-  await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u2", outcome: "failed", at: 1 }));
-  expect(sent.map((s) => [s.deviceId, s.message.kind, s.message.body])).toEqual([["phone-ada", "turn-failed", "Turn failed"]]);
+  // A plain thread's failure (t2: not a card's, not watched; only the owner may see p2).
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t2", turnId: "u2", outcome: "failed", at: 1 }));
+  expect(sent.map((s) => [s.deviceId, s.message.kind, s.message.body])).toEqual([["phone-owner", "turn-failed", "Turn failed"]]);
   sent.length = 0;
   // An interrupted turn (the owner's Stop) says nothing.
   await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u3", outcome: "interrupted", interruptReason: "user", at: 1 }));
@@ -114,6 +115,50 @@ test("a card's attention flag pushes once per set; cleared and set again pushes 
   flagged.push(stuck);
   await run(notifier.onBoardChange("*"));
   expect(sent).toHaveLength(2);
+});
+
+test("a question or a plan is pushed as one that needs the app", async () => {
+  const { notifier, sent } = setup({ targets: [OWNER_PHONE] });
+  await run(notifier.onActivity({ ...ask("t1", "q1"), toolName: "AskUserQuestion" }));
+  await run(notifier.onActivity({ ...ask("t1", "p1"), toolName: "ExitPlanMode" }));
+  await run(notifier.onActivity(ask("t1", "b1")));
+  expect(sent.map((s) => [s.message.asks, s.message.body])).toEqual([
+    ["question", "Asks you a question"],
+    ["plan", "Wants you to review its plan"],
+    [undefined, "Needs approval: Bash `npm test`"],
+  ]);
+});
+
+test("a card's failed turn is not pushed: its attention flag is the one push", async () => {
+  const { notifier, sent, flagged } = setup({ targets: [OWNER_PHONE] });
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u1", outcome: "failed", at: 1 }));
+  expect(sent).toEqual([]);
+  flagged.push({ cardId: "c1", projectId: "p1", projectName: "aftermath", title: "Fix login", threadId: "t1", attention: "failed" });
+  await run(notifier.onBoardChange("p1"));
+  expect(sent.map((s) => s.message.kind)).toEqual(["card-stuck"]);
+  // A plain thread's failure still is.
+  sent.length = 0;
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t2", turnId: "u1", outcome: "failed", at: 1 }));
+  expect(sent.map((s) => s.message.kind)).toEqual(["turn-failed"]);
+});
+
+test("the watchdog's stuck push is once per card until a turn of it completes, and its later flag adds none", async () => {
+  const { notifier, sent, flagged } = setup({ targets: [OWNER_PHONE] });
+  const hit = { type: "turn-ended" as const, threadId: "t1", turnId: "u1", outcome: "interrupted" as const, interruptReason: "watchdog-idle", at: 1 };
+  await run(notifier.onActivity(hit));
+  await run(notifier.onActivity({ ...hit, turnId: "u2" }));
+  expect(sent).toHaveLength(1);
+  // The board then flags it: the same news, no second push.
+  flagged.push({ cardId: "c1", projectId: "p1", projectName: "aftermath", title: "Fix login", threadId: "t1", attention: "failed" });
+  await run(notifier.onBoardChange("p1"));
+  expect(sent).toHaveLength(1);
+  // Cleared, the card works again, and the watchdog hits later: news again.
+  flagged.length = 0;
+  await run(notifier.onBoardChange("p1"));
+  await run(notifier.onActivity({ type: "turn-ended", threadId: "t1", turnId: "u3", outcome: "completed", at: 1 }));
+  sent.length = 0;
+  await run(notifier.onActivity({ ...hit, turnId: "u4" }));
+  expect(sent.map((s) => s.message.kind)).toEqual(["card-stuck"]);
 });
 
 test("the watchdog stopping a card's turn is a stuck card", async () => {

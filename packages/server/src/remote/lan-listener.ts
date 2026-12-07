@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -18,6 +19,7 @@ import {
   REFUSAL_UNPAIRED,
   RPC_PATH,
   RPC_ONCE_BODY_MAX,
+  RPC_ONCE_DIGEST_PARAM,
   RPC_ONCE_PATH,
   REMOTE_CLOSE,
   UNPAIR_PATH,
@@ -144,7 +146,7 @@ const victimOf = (idle: ReadonlyArray<Duplex>, addressOf: (s: Duplex) => string)
   return worst?.[0];
 };
 
-const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
+const makeTracker = (presence: LanPresence | undefined, heard?: (deviceId: string) => void): ConnectionTracker => {
   /** Connections with no authenticated request yet, oldest first. */
   const preAuth = new Set<Duplex>();
   /** Unauthenticated requests in flight on each connection. */
@@ -248,8 +250,12 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
         socketsOf.set(deviceId, set);
         if (held === 0)
           presence?.up(deviceId, ((socket as Socket).remoteAddress ?? "").replace(IPV4_MAPPED, ""), ((socket as Socket).localAddress ?? "").replace(IPV4_MAPPED, ""));
+        // iPhone M4: every byte the device sends (its RPC pings every 5 s) says it is still awake; a
+        // suspended phone's socket stays open but silent, so the notifier stops counting it as watching.
+        if (heard !== undefined) socket.on("data", () => heard(deviceId));
         // A socket is one device's for its life: another device's request on it is refused.
       } else if (current !== deviceId) return false;
+      heard?.(deviceId);
       authed.add(req);
       if (String(req.headers.upgrade ?? "").toLowerCase() === "websocket" && !upgraded.has(socket)) {
         upgraded.add(socket);
@@ -475,6 +481,8 @@ export interface LanListenerConfig {
    * `RPC_ONCE_BODY_MAX`; answers the handler's status and JSON. Absent: no `/rpc-once`.
    */
   readonly rpcOnce?: ((caller: RemoteCaller, body: unknown) => Effect.Effect<{ readonly status: number; readonly body: unknown }>) | undefined;
+  /** iPhone M4: a device's authenticated socket carried bytes (the watchers' liveness clock). */
+  readonly heard?: ((deviceId: string) => void) | undefined;
 }
 
 /** The RPC server's WebSocket upgrade, as `RpcServer.makeProtocolWithHttpEffectWebsocket` makes it. */
@@ -544,6 +552,12 @@ const rpcOnceRoute = (rpcOnce: NonNullable<LanListenerConfig["rpcOnce"]>, tracke
         if (caller === undefined) return unauthorized();
         const raw = yield* Effect.promise(() => boundedBody(incoming, RPC_ONCE_BODY_MAX));
         if (raw === undefined) return HttpServerResponse.empty({ status: HTTP_BAD_REQUEST, headers: CLOSE });
+        // The signature covers the path and query, not the body: the body's SHA-256 rides in the
+        // signed query (`?b=`), so nobody on the path can turn a lock-screen Deny into an Approve.
+        const digest = new URL(request.url, "http://lan").searchParams.get(RPC_ONCE_DIGEST_PARAM);
+        if (digest === null || digest !== createHash("sha256").update(raw).digest("base64url")) {
+          return HttpServerResponse.empty({ status: HTTP_BAD_REQUEST, headers: CLOSE });
+        }
         let body: unknown;
         try {
           body = JSON.parse(raw.toString("utf8"));
@@ -581,7 +595,7 @@ const unpairRoute = (unpair: (caller: RemoteCaller) => Effect.Effect<void>, trac
  */
 export const serveLan = (config: LanListenerConfig): Effect.Effect<LanControl, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const tracker = makeTracker(config.presence);
+    const tracker = makeTracker(config.presence, config.heard);
     const server = acceptorServer({ host: config.host, port: config.acceptor.port });
     server.on("connection", (socket: Socket) => tracker.onConnection(socket));
     // Before the Effect adapter's own listener: every request is counted from its first moment.

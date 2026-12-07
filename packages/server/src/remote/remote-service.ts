@@ -133,6 +133,8 @@ export interface RemoteServiceConfig {
   readonly tailnetPollMs?: number | undefined;
   /** iPhone M4: `POST /rpc-once` on the LAN app (a notification's Approve / Deny). */
   readonly rpcOnce?: ((caller: RemoteCaller, body: unknown) => Effect.Effect<{ readonly status: number; readonly body: unknown }>) | undefined;
+  /** iPhone M4: a device's socket carried bytes (`ThreadWatchers.heard`). */
+  readonly heard?: ((deviceId: string) => void) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -604,6 +606,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             presence,
             unpair: unpairDevice,
             rpcOnce: config.rpcOnce,
+            heard: config.heard,
             now: config.now,
             noiseKey: (caller, body) =>
               withSql(

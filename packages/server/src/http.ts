@@ -677,6 +677,8 @@ export const startServer = (
         tailscale: makeTailscale({ e2e: opts.testRemoteBind !== undefined, testIface: opts.testTailnetIface, testCli: opts.testTailscaleCli }),
         fixedReach: opts.remoteFixedReach,
         tailnetPollMs: opts.testTailnetIface === undefined ? undefined : TEST_TAILNET_POLL_MS,
+        // iPhone M4: a phone counts as watching a thread only while its socket keeps talking.
+        heard: Context.get(push, ThreadWatchers).heard,
         // iPhone M4: a notification's Approve / Deny (`RespondToApproval` approve|deny only).
         rpcOnce: (caller, body) =>
           handleRpcOnce(

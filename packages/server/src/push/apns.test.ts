@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { APNS_JWT_TTL_MS, APNS_PAYLOAD_MAX, PUSH_CATEGORY, PushPlaintext } from "@aftermath/contracts";
 import { Schema } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
-import { buildApnsRequest, captureDirOf, captureTransport, makeProviderToken, makeTokenCache, parseP8, type PushMessage } from "./apns.js";
+import { buildApnsRequest, captureTransport, makeProviderToken, makeTokenCache, parseP8, type PushMessage } from "./apns.js";
 import { openPushEnvelope } from "./envelope.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -95,8 +95,6 @@ test("the payload stays under 4 KB however long the text", () => {
 test("capture mode writes the request (signature hidden) and answers 410 for a gone token", async () => {
   const dir = mkdtempSync(join(tmpdir(), "apns-capture-"));
   dirs.push(dir);
-  expect(captureDirOf(`capture:${dir}`)).toBe(dir);
-  expect(captureDirOf("send")).toBeUndefined();
   const transport = captureTransport(dir, () => ["b".repeat(64)]);
   const provider = makeProviderToken(KEY, Date.now());
   expect(await transport.send(buildApnsRequest(target, approval, "t"), provider)).toEqual({ status: 200 });

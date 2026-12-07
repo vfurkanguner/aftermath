@@ -100,6 +100,7 @@ export interface PushMessage {
   readonly threadTitle?: string | undefined;
   readonly cardId?: string | undefined;
   readonly requestId?: string | undefined;
+  readonly asks?: "question" | "plan" | undefined;
   readonly title: string;
   readonly body: string;
   readonly ts: number;
@@ -136,6 +137,7 @@ export const buildApnsRequest = (
       ...(message.threadTitle === undefined ? {} : { threadTitle: cut(message.threadTitle, PUSH_TITLE_MAX) }),
       ...(message.cardId === undefined ? {} : { cardId: message.cardId }),
       ...(message.requestId === undefined ? {} : { requestId: message.requestId }),
+      ...(message.asks === undefined ? {} : { asks: message.asks }),
       title: cut(message.title, PUSH_TITLE_MAX),
       body: b,
       ts: message.ts,
@@ -143,7 +145,7 @@ export const buildApnsRequest = (
     const aps: Record<string, unknown> = {
       alert: { title: PUSH_COPY.placeholderTitle, body: message.kind === "approval-resolved" ? PUSH_COPY.answered : PUSH_COPY.placeholderBody },
       "mutable-content": 1,
-      category: approval ? PUSH_CATEGORY.approval : PUSH_CATEGORY.turn,
+      category: approval && message.asks === undefined ? PUSH_CATEGORY.approval : PUSH_CATEGORY.turn,
       ...(message.threadId === undefined ? {} : { "thread-id": threadIdOf(message.hostId, message.threadId) }),
       ...(approval ? { "interruption-level": "time-sensitive" } : {}),
     };
@@ -270,7 +272,3 @@ export const captureTransport = (dir: string, readGone: () => readonly string[] 
     close: () => undefined,
   };
 };
-
-/** `capture:<dir>` → the directory; anything else (or unset) → undefined (send to Apple). */
-export const captureDirOf = (value: string | undefined): string | undefined =>
-  value !== undefined && value.startsWith("capture:") && value.length > "capture:".length ? value.slice("capture:".length) : undefined;

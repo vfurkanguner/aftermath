@@ -1,5 +1,5 @@
 import { PLAN_TOOL, PUSH_COPY, QUESTION_TOOL, type PushKind } from "@aftermath/contracts";
-import { Cause, Effect, Semaphore, Stream } from "effect";
+import { Cause, Duration, Effect, Semaphore, Stream } from "effect";
 import type { PushTarget } from "../db/push.js";
 import type { PushMessage } from "./apns.js";
 
@@ -68,6 +68,10 @@ export const ALL_PROJECTS = "*";
 /** Approvals whose recipients are remembered for the resolution (oldest dropped past this). */
 const REMEMBERED_APPROVALS = 256;
 const REPLY_SNIPPET = 140;
+/** Phones one event delivers to at once. */
+const DELIVERY_CONCURRENCY = 4;
+/** Board signals arrive in bursts; one flagged-cards read per quiet spell. */
+export const BOARD_COALESCE_MS = 250;
 const SUMMARY_MAX = 80;
 
 const log = (line: string) => Effect.sync(() => console.error(`[push] ${line}`));
@@ -90,20 +94,21 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
   const approvalRecipients = new Map<string, Set<string>>();
   /** cardId → the attention flag it was last seen with. */
   const flagged = new Map<string, string>();
+  /** Cards the watchdog's stop already pushed "Card stuck" for. */
+  const watchdogNotified = new Set<string>();
 
   /** Sends `message` to every target that passes `want` and may see `projectId`. */
   const fanOut = (projectId: string, want: (t: PushTarget) => boolean, message: (host: { hostId: string; hostName: string }) => PushMessage) =>
     Effect.gen(function* () {
       const host = yield* deps.host;
       if (host === undefined) return [] as string[];
-      const sent: string[] = [];
+      const allowed: PushTarget[] = [];
       for (const target of yield* deps.targets) {
-        if (!want(target)) continue;
-        if (!(yield* deps.granted(target.accountId, target.isOwner, projectId))) continue;
-        yield* deps.deliver(target, message(host));
-        sent.push(target.deviceId);
+        if (want(target) && (yield* deps.granted(target.accountId, target.isOwner, projectId))) allowed.push(target);
       }
-      return sent;
+      // A few phones at once: one slow APNs answer never holds up the others (or the next event long).
+      yield* Effect.forEach(allowed, (target) => deps.deliver(target, message(host)), { concurrency: DELIVERY_CONCURRENCY, discard: true });
+      return allowed.map((t) => t.deviceId);
     });
 
   const base = (host: { hostId: string; hostName: string }, kind: PushKind, info: ThreadInfo | FlaggedCard, threadId: string | undefined) => ({
@@ -122,13 +127,16 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
     Effect.gen(function* () {
       const info = yield* deps.threadInfo(a.threadId);
       if (info === undefined) return;
+      // A question or a plan needs more than yes/no: the phone opens it instead of offering buttons.
+      const asks = a.toolName === QUESTION_TOOL ? ("question" as const) : a.toolName === PLAN_TOOL ? ("plan" as const) : undefined;
       const body =
-        a.toolName === QUESTION_TOOL
-          ? PUSH_COPY.needsAnswer
-          : a.toolName === PLAN_TOOL
-            ? PUSH_COPY.needsPlan
-            : PUSH_COPY.needsApproval.replace("{what}", approvalWhat(a.toolName, a.input));
-      const sent = yield* fanOut(info.projectId, (t) => t.prefs.approvals, (host) => ({ ...base(host, "approval", info, a.threadId), requestId: a.requestId, body }));
+        asks === "question" ? PUSH_COPY.needsAnswer : asks === "plan" ? PUSH_COPY.needsPlan : PUSH_COPY.needsApproval.replace("{what}", approvalWhat(a.toolName, a.input));
+      const sent = yield* fanOut(info.projectId, (t) => t.prefs.approvals, (host) => ({
+        ...base(host, "approval", info, a.threadId),
+        requestId: a.requestId,
+        ...(asks === undefined ? {} : { asks }),
+        body,
+      }));
       if (sent.length === 0) return;
       approvalRecipients.set(a.requestId, new Set(sent));
       while (approvalRecipients.size > REMEMBERED_APPROVALS) {
@@ -162,15 +170,22 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
   const onTurnEnded = (a: Extract<PushActivity, { type: "turn-ended" }>) =>
     Effect.gen(function* () {
       if (a.outcome === "interrupted") {
-        // The watchdog stopped a card's turn: the card is stuck.
+        // The watchdog stopped a card's turn: the card is stuck — once, however often it is retried
+        // and hit again, until a turn of it completes or its attention flag is set and cleared.
         if (a.interruptReason === undefined || !a.interruptReason.startsWith("watchdog")) return;
         const info = yield* deps.threadInfo(a.threadId);
-        if (info?.cardId === undefined) return;
+        if (info?.cardId === undefined || watchdogNotified.has(info.cardId) || flagged.has(info.cardId)) return;
+        watchdogNotified.add(info.cardId);
         return yield* cardStuck({ cardId: info.cardId, projectId: info.projectId, projectName: info.projectName, title: info.title, threadId: a.threadId, attention: a.interruptReason });
       }
       const info = yield* deps.threadInfo(a.threadId);
       if (info === undefined) return;
       const kind: PushKind = a.outcome === "completed" ? "turn-finished" : "turn-failed";
+      if (info.cardId !== undefined) {
+        if (kind === "turn-finished") watchdogNotified.delete(info.cardId);
+        // A card's failed run is retried or flagged by the board; the flag is the one push ("Card stuck").
+        else return;
+      }
       const reply = kind === "turn-finished" ? yield* deps.lastReply(a.threadId, a.turnId) : null;
       const snippet = reply === null ? null : reply.replace(/\s+/g, " ").trim();
       const body =
@@ -190,11 +205,17 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
     Effect.gen(function* () {
       const cards = yield* deps.flaggedCards(ALL_PROJECTS);
       const seen = new Set(cards.map((c) => c.cardId));
-      for (const cardId of [...flagged.keys()]) if (!seen.has(cardId)) flagged.delete(cardId);
+      for (const cardId of [...flagged.keys()]) {
+        if (seen.has(cardId)) continue;
+        flagged.delete(cardId);
+        // Cleared: the card is the owner's again, so a later watchdog hit is news.
+        watchdogNotified.delete(cardId);
+      }
       for (const card of cards) {
         const before = flagged.get(card.cardId);
         flagged.set(card.cardId, card.attention);
-        if (before === undefined) yield* cardStuck(card);
+        // The watchdog already said this card is stuck: its flag is the same news.
+        if (before === undefined && !watchdogNotified.has(card.cardId)) yield* cardStuck(card);
       }
     });
 
@@ -235,6 +256,7 @@ export const runPushNotifier = (
     const locked = (effect: Effect.Effect<void>) => Semaphore.withPermit(lock, effect);
     yield* notifier.seed.pipe(guarded("seed"));
     yield* Stream.runForEach(inputs.activity, (a) => locked(notifier.onActivity(a).pipe(guarded("activity")))).pipe(Effect.forkScoped);
-    yield* Stream.runForEach(inputs.boardChanges, (p) => locked(notifier.onBoardChange(p).pipe(guarded("board")))).pipe(Effect.forkScoped);
+    // Every board signal re-reads the flagged cards: a burst of them is one read.
+    yield* Stream.runForEach(inputs.boardChanges.pipe(Stream.debounce(Duration.millis(BOARD_COALESCE_MS))), (p) => locked(notifier.onBoardChange(p).pipe(guarded("board")))).pipe(Effect.forkScoped);
     return notifier;
   });

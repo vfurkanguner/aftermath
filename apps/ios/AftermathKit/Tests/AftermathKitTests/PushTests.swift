@@ -33,6 +33,17 @@ final class PushRewriteTests: XCTestCase {
         XCTAssertEqual(shown.userInfo, [PushWire.infoHostId: "hB", PushWire.infoThreadId: "t1", PushWire.infoRequestId: "r1", PushWire.infoKind: "approval"])
     }
 
+    func testAQuestionOrAPlanOpensTheAppInsteadOfOfferingButtons() throws {
+        for asks in ["question", "plan"] {
+            var plain = approval()
+            plain["asks"] = asks
+            let shown = PushRewrite.display(userInfo: ["e": try seal(plain, key: keyB, deviceId: "dB")], hosts: [hostB], pushKey: keys)
+            XCTAssertTrue(shown.opened)
+            XCTAssertEqual(shown.category, PushWire.categoryTurn)
+            XCTAssertEqual(shown.userInfo[PushWire.infoThreadId], "t1")
+        }
+    }
+
     func testAResolvedApprovalSaysAnsweredWithoutButtons() throws {
         var plain = approval()
         plain["kind"] = "approval-resolved"
@@ -98,12 +109,15 @@ final class RpcOnceTests: XCTestCase {
         let key = SoftDeviceKey()
         let signer = RequestSigner(hostId: "hA", deviceId: "dA", key: key)
         let request = try RpcOnce.request(route: "10.0.0.2:7801", signer: signer, threadId: "t", requestId: "r", decision: .approve)
-        XCTAssertEqual(request.url?.absoluteString, "http://10.0.0.2:7801/rpc-once")
+        // The body's SHA-256 rides in the signed query: the signature binds the body too.
+        let body = try XCTUnwrap(request.httpBody)
+        let digest = Base64URL.encode(Data(SHA256.hash(data: body)))
+        XCTAssertEqual(request.url?.absoluteString, "http://10.0.0.2:7801/rpc-once?b=\(digest)")
         XCTAssertEqual(request.httpMethod, "POST")
         let ts = try XCTUnwrap(request.value(forHTTPHeaderField: Wire.headerTs))
         let nonce = try XCTUnwrap(request.value(forHTTPHeaderField: Wire.headerNonce))
         let sig = try XCTUnwrap(Base64URL.decode(try XCTUnwrap(request.value(forHTTPHeaderField: Wire.headerSig))))
-        let signed = canonicalRequest(hostId: "hA", method: "POST", pathAndQuery: "/rpc-once", ts: ts, nonce: nonce)
+        let signed = canonicalRequest(hostId: "hA", method: "POST", pathAndQuery: "/rpc-once?b=\(digest)", ts: ts, nonce: nonce)
         let pub = try P256.Signing.PublicKey(x963Representation: key.publicPoint)
         XCTAssertTrue(pub.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: sig), for: signed))
     }

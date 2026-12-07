@@ -5,6 +5,9 @@
 	<!-- iPhone spec §6: push (development for Debug; an App Store export rewrites it to production). -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- Approvals are `interruption-level: time-sensitive`: they may break through a Focus. -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
 	<!-- The app's own group first (where its device key already lives), then the one shared with the
 	     Notification Service Extension. -->
 	<key>keychain-access-groups</key>

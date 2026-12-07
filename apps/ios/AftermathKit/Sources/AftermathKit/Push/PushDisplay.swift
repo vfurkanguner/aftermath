@@ -9,6 +9,7 @@ public enum PushWire {
     public static let actionApprove = "APPROVE"
     public static let actionDeny = "DENY"
     public static let rpcOncePath = "/rpc-once"
+    public static let rpcOnceDigestParam = "b"
     /// `userInfo` keys the Notification Service Extension adds for the app (ids only, no text).
     public static let infoHostId = "aftermathHostId"
     public static let infoThreadId = "aftermathThreadId"
@@ -65,7 +66,8 @@ public enum PushRewrite {
         var info = [PushWire.infoHostId: host.hostId, PushWire.infoKind: m.kind]
         if let t = m.threadId { info[PushWire.infoThreadId] = t }
         if let r = m.requestId { info[PushWire.infoRequestId] = r }
-        let actionable = m.kind == "approval" && m.threadId != nil && m.requestId != nil
+        // A question or a plan needs answers the buttons can't give (a bare approve would skip it).
+        let actionable = m.kind == "approval" && m.asks == nil && m.threadId != nil && m.requestId != nil
         return PushDisplay(
             title: m.title,
             body: m.kind == "approval-resolved" ? answered : m.body,

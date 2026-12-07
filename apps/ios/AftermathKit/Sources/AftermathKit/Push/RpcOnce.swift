@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A notification's Approve or Deny (spec §6.4): one signed `POST /rpc-once` to the host, tried on
@@ -31,12 +32,16 @@ public enum RpcOnce {
     }
 
     /// The signed request for one route (`address:port`).
+    /// The signature covers the path and query, not the body: the body's SHA-256 goes in the signed
+    /// query (`?b=`), so nobody on the path can turn a Deny into an Approve.
     public static func request(route: String, signer: RequestSigner, threadId: String, requestId: String, decision: Decision) throws -> URLRequest {
-        guard let url = URL(string: "http://\(route)\(PushWire.rpcOncePath)") else { throw PairingError.malformed }
+        let body = try body(threadId: threadId, requestId: requestId, decision: decision)
+        let digest = Base64URL.encode(Data(SHA256.hash(data: body)))
+        guard let url = URL(string: "http://\(route)\(PushWire.rpcOncePath)?\(PushWire.rpcOnceDigestParam)=\(digest)") else { throw PairingError.malformed }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try body(threadId: threadId, requestId: requestId, decision: decision)
+        request.httpBody = body
         try signer.sign(&request)
         return request
     }

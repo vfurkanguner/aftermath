@@ -505,11 +505,11 @@ const testLoopbackUrl = (raw: string | undefined): string | undefined => {
   return `http://${LOOPBACK_HOST}:${match[1]}`;
 };
 
-/** An absolute, normalised path; else `undefined`. */
 /** A reverse-DNS bundle id (`ai.example.app`); anything else is ignored. */
 const bundleIdOf = (raw: string | undefined): string | undefined =>
   raw !== undefined && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(raw) && raw.length <= 155 ? raw : undefined;
 
+/** An absolute, normalised path; else `undefined`. */
 const testAbsolutePath = (raw: string | undefined): string | undefined =>
   raw !== undefined && isAbsolute(raw) && normalize(raw) === raw ? raw : undefined;
 

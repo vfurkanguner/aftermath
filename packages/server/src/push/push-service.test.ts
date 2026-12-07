@@ -61,9 +61,10 @@ test("the APNs key is checked, sealed and reported; no key, no push", () =>
       yield* push.register("d1", TOKEN_A, "sandbox");
       const [target] = yield* push.targets;
       expect(yield* push.deliver(target!, message)).toBe("no-key");
-      expect((yield* Effect.flip(push.setKey("short", "TEAM123456", P8))).reason).toBe("key-id");
-      expect((yield* Effect.flip(push.setKey("ABCDE12345", "team", P8))).reason).toBe("team-id");
-      expect((yield* Effect.flip(push.setKey("ABCDE12345", "TEAM123456", `${KEY_HEADER}\nxx`))).reason).toBe("p8");
+      const refusal = (keyId: string, teamId: string, p8: string) => Effect.flip(push.setKey(keyId, teamId, p8)).pipe(Effect.map((e) => (e._tag === "ApnsKeyInvalid" ? e.reason : e._tag)));
+      expect(yield* refusal("short", "TEAM123456", P8)).toBe("key-id");
+      expect(yield* refusal("ABCDE12345", "team", P8)).toBe("team-id");
+      expect(yield* refusal("ABCDE12345", "TEAM123456", `${KEY_HEADER}\nxx`)).toBe("p8");
       yield* push.setKey("ABCDE12345", "TEAM123456", P8);
       expect(yield* push.status).toEqual({ configured: true, keyId: "ABCDE12345", teamId: "TEAM123456", bundleId: "ai.example.app", registered: 1 });
       const sql = yield* SqlClient.SqlClient;

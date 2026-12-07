@@ -38,6 +38,11 @@ export const PushPlaintext = Schema.Struct({
   cardId: Schema.optionalKey(Schema.String),
   /** An approval's request id: Approve / Deny answer it through `/rpc-once`. */
   requestId: Schema.optionalKey(Schema.String),
+  /**
+   * An approval that is a question (`AskUserQuestion`) or a plan (`ExitPlanMode`): it needs the
+   * app, so the phone shows it without Approve / Deny (a bare approve would skip the question).
+   */
+  asks: Schema.optionalKey(Schema.Literals(["question", "plan"])),
   title: Schema.String,
   body: Schema.String,
   /** Epoch ms the host made it. */
@@ -128,6 +133,11 @@ export const PUSH_ACTION = { approve: "APPROVE", deny: "DENY" } as const;
 /** A notification action's one signed RPC (spec §6.4), over plain HTTP. */
 export const RPC_ONCE_PATH = "/rpc-once";
 export const RPC_ONCE_BODY_MAX = 16 * 1024;
+/**
+ * `POST /rpc-once?b=<base64url SHA-256 of the body>`: the request signature covers the path and
+ * query only, so the body's digest goes there and the host checks it (a Deny can't become an Approve).
+ */
+export const RPC_ONCE_DIGEST_PARAM = "b";
 /** The tags `/rpc-once` serves; `RespondToApproval` only with `approve` or `deny` (never approve-always). */
 export const RPC_ONCE_TAGS = ["RespondToApproval"] as const;
 export const RPC_ONCE_DECISIONS = ["approve", "deny"] as const;

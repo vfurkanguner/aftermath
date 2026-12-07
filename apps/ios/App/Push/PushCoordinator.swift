@@ -90,10 +90,17 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         } else {
             outcome = .unreachable
         }
-        guard outcome == .unreachable else { return }
+        // Answered: nothing to say. Unreachable or refused (already answered, owner-only, access
+        // removed): the user tapped a button and must learn it did nothing.
+        let body: String
+        switch outcome {
+        case .answered: return
+        case .unreachable: body = "Couldn't reach \(host.hostName). Open to answer."
+        case .refused: body = "Couldn't answer on \(host.hostName). Open to see why."
+        }
         let content = UNMutableNotificationContent()
         content.title = host.hostName
-        content.body = "Couldn't reach \(host.hostName). Open to answer."
+        content.body = body
         content.threadIdentifier = "\(hostId):\(threadId)"
         content.categoryIdentifier = PushWire.categoryTurn
         content.userInfo = [PushWire.infoHostId: hostId, PushWire.infoThreadId: threadId]
