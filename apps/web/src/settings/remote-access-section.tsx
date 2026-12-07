@@ -6,6 +6,7 @@ import { call, onConnected } from "@/data/connection";
 import { reopenPairingPrompt } from "./pairing-prompt";
 import { PhonePairingQr } from "./phone-pairing-qr";
 import { ActionButton, Row, Section, Switch } from "./controls";
+import { IphoneNotifications } from "./iphone-notifications";
 import { RemoteAccounts } from "./remote-accounts";
 
 /**
@@ -326,6 +327,7 @@ export function RemoteAccessSection() {
       {host !== null ? <ReachableOnRow host={host} /> : null}
       {host?.hostId != null ? <ResetIdentityRow /> : null}
       {host !== null ? <AdvancedRows host={host} /> : null}
+      <IphoneNotifications />
       <RemoteAccounts />
     </Section>
   );

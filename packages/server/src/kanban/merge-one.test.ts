@@ -16,6 +16,8 @@ import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import {
   AFFECTED_UNIT_TESTS,
+  PACKAGING_EXTERNALS,
+  PACKAGING_EXTERNALS_SCRIPT,
   CARD_MERGE_FAILED_REASON,
   conflictNote,
   LOCAL_CHANGES_REASON,
@@ -865,7 +867,7 @@ test("the worker merges the queue in order, one at a time, and skips waiting car
 });
 
 test("resolveChecks: the affected-unit-tests entry becomes each touched package with a package.json; an install entry is dropped", () => {
-  const has = (d: string) => d !== "apps/nopkg";
+  const has = (p: string) => p !== "apps/nopkg/package.json";
   expect(
     resolveChecks(
       ["pnpm install --prefer-offline", "make lint", AFFECTED_UNIT_TESTS, "pnpm i"],
@@ -877,6 +879,17 @@ test("resolveChecks: the affected-unit-tests entry becomes each touched package 
     { label: "unit tests: apps/web", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
     { label: "unit tests: packages/server", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
   ]);
+});
+
+test("resolveChecks: the packaging-externals entry runs its script when the merged tree has it, and nothing otherwise", () => {
+  const paths = ["packages/server/src/mcp-apps/proxy.ts"];
+  expect(resolveChecks([PACKAGING_EXTERNALS], paths, (p) => p === PACKAGING_EXTERNALS_SCRIPT)).toEqual([
+    { label: "packaging externals", dir: "", command: "node scripts/check-packaging-externals.mjs" },
+  ]);
+  // Any change runs it (a new import alone can add an external), not only a package.json one.
+  expect(resolveChecks([PACKAGING_EXTERNALS], ["README.md"], () => true)).toHaveLength(1);
+  // Another project's tree, without the script: no check.
+  expect(resolveChecks([PACKAGING_EXTERNALS], paths, () => false)).toEqual([]);
 });
 
 // ---------------------------------------------------------------------------------------------

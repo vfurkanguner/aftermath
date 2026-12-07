@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql";
 import { authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
 import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
+import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
 import { SEARCH_DDL } from "./search-schema.js";
 import { planBackfill } from "./thread-tree.js";
@@ -1123,4 +1124,5 @@ export const migrations = {
   "0044_run_reviewed_fingerprint": runReviewedFingerprintMigration,
   "0045_card_cancelled": cardCancelledMigration,
   "0046_merge_column": mergeColumnMigration,
+  "0047_push": pushMigration,
 };

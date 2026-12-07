@@ -681,7 +681,7 @@ export const RemoteAccountView = Schema.Struct({
 export type RemoteAccountView = typeof RemoteAccountView.Type;
 
 /** `activity`: a `remote_activity` line (an attributed action without a card line, Task 11). */
-export const REMOTE_AUDIT_KINDS = ["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "activity"] as const;
+export const REMOTE_AUDIT_KINDS = ["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "activity", "push"] as const;
 export const RemoteAuditKind = Schema.Literals(REMOTE_AUDIT_KINDS);
 export type RemoteAuditKind = typeof RemoteAuditKind.Type;
 export const RemoteAuditEntry = Schema.Struct({
@@ -735,6 +735,7 @@ export const ACCOUNTS_COPY = {
     "signed-out": "Signed out",
     reset: "Identity reset",
     activity: "Action",
+    push: "Notified",
   },
 } as const;
 

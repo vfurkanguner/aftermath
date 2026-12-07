@@ -12,6 +12,7 @@ import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MOD
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
+import { PushRpcs } from "./push.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
@@ -268,4 +269,5 @@ export const AftermathRpcs = AppRpcs.merge(
   OutsideSessionRpcs,
   ScmRpcs,
   ScheduledRpcs,
+  PushRpcs,
 ).middleware(AccessGuard);
