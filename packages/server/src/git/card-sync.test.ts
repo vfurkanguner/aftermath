@@ -1,0 +1,308 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { afterAll, beforeAll, describe, expect, test as plainTest } from "vite-plus/test";
+import type { GitRefMoveRow } from "../db/git-ref-moves.js";
+import { gitTest as test } from "../test-support/git-test.js";
+import {
+  type CardSyncResult,
+  cardSyncAction,
+  cardSyncStep,
+  cardSyncTurnFor,
+  withMainNote,
+  cardSyncActivity,
+  cardSyncTurnOf,
+  countsAsDirty,
+  mergeMainMessage,
+  undoCardSync,
+  updateCardFromMain,
+} from "./card-sync.js";
+import type { RefMove, RefMoveLog } from "./sync.js";
+import { createWorktree, ensureExcluded, repoFacts } from "./worktree.js";
+
+/** 2026-12-07: a card's branch takes main before a run (`card-sync.ts`). */
+
+let dir = "";
+let n = 0;
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=Owner", "-c", "user.email=owner@example.com", "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    stdio: "ignore",
+  });
+const out = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd }).toString().trim();
+
+const commit = (cwd: string, name: string, content = `${name}\n`) => {
+  writeFileSync(join(cwd, name), content);
+  git(cwd, "add", name);
+  git(cwd, "commit", "-q", "-m", name);
+  return out(cwd, "rev-parse", "HEAD");
+};
+
+/** An in-memory ref-move log. */
+const memoryLog = () => {
+  const rows: GitRefMoveRow[] = [];
+  const log: RefMoveLog = {
+    record: (move: RefMove) =>
+      Effect.sync(() => {
+        const id = rows.length + 1;
+        rows.push({ ...move, id, at: Date.now() });
+        return id;
+      }),
+    discard: (id) =>
+      Effect.sync(() => {
+        const i = rows.findIndex((r) => r.id === id);
+        if (i >= 0) rows.splice(i, 1);
+      }),
+    last: () => Effect.sync(() => rows.at(-1) ?? null),
+    lastOnRef: (_projectId, ref) => Effect.sync(() => rows.findLast((r) => r.ref === ref) ?? null),
+  };
+  return { rows, log };
+};
+
+/** A project on `main` with a card worktree made from its HEAD. */
+const project = async () => {
+  n += 1;
+  const root = join(dir, `p${n}`);
+  mkdirSync(root);
+  git(root, "init", "-q", "-b", "main");
+  commit(root, "README.md");
+  const facts = await Effect.runPromise(repoFacts(root));
+  await Effect.runPromise(ensureExcluded(facts.commonDir));
+  const base = facts.headSha ?? "";
+  const made = await Effect.runPromise(createWorktree(root, `card-${n}`, base));
+  return { root, base, path: made.path, branch: made.branch };
+};
+
+const run = (
+  p: Awaited<ReturnType<typeof project>>,
+  moves: RefMoveLog,
+  baseSha = p.base,
+  opts: { cardId?: string; onMoved?: (baseSha: string) => Effect.Effect<void> } = {},
+) =>
+  Effect.runPromise(
+    updateCardFromMain({
+      projectId: "p",
+      cardId: opts.cardId ?? "c1",
+      ...(opts.onMoved === undefined ? {} : { onMoved: opts.onMoved }),
+      root: p.root,
+      worktree: { path: p.path, branch: p.branch, baseRef: "main", baseSha },
+      moves,
+      withGit: (effect) => effect,
+    }),
+  );
+
+beforeAll(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "aftermath-card-sync-")));
+});
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("cardSyncAction (pure)", () => {
+  const conflict: CardSyncResult = { kind: "conflict", main: "main", mainSha: "a".repeat(40) };
+
+  plainTest("a conflict in an In progress run is the agent's: the run starts with the note", () => {
+    const action = cardSyncAction("work", conflict);
+    expect(action.kind).toBe("note");
+    expect(action.kind === "note" && action.note).toContain(`git merge ${"a".repeat(40)}`);
+  });
+
+  plainTest("a conflict in a Review or Test run waits for the owner", () => {
+    expect(cardSyncAction("review", conflict).kind).toBe("wait");
+    expect(cardSyncAction("test", conflict).kind).toBe("wait");
+  });
+
+  plainTest("anything else lets the run go", () => {
+    for (const r of [
+      { kind: "up-to-date" },
+      { kind: "skipped", reason: "x" },
+      { kind: "base-moved", baseSha: "b" },
+    ] as const satisfies ReadonlyArray<CardSyncResult>) {
+      expect(cardSyncAction("review", r)).toEqual({ kind: "go" });
+    }
+  });
+
+  plainTest("run kinds: review and test are their own columns, setup takes none, the rest are In progress", () => {
+    expect(cardSyncTurnOf("review")).toBe("review");
+    expect(cardSyncTurnOf("test")).toBe("test");
+    expect(cardSyncTurnOf("setup")).toBeNull();
+    for (const k of ["first", "continue", "resume", "reply", "fix"]) expect(cardSyncTurnOf(k)).toBe("work");
+  });
+
+  plainTest("generated e2e output and the harness's own folder are not uncommitted changes", () => {
+    expect(countsAsDirty("?? e2e/artifacts/run-1/trace.zip")).toBe(false);
+    expect(countsAsDirty("?? .aftermath/e2e/report.json")).toBe(false);
+    expect(countsAsDirty(" M src/app.ts")).toBe(true);
+    expect(countsAsDirty("?? packages/x/e2e/artifacts/y")).toBe(true);
+  });
+
+  plainTest("the activity says when the worktree's changes kept the old base", () => {
+    expect(cardSyncActivity({ kind: "skipped", reason: "uncommitted changes in the card's worktree" })).toContain("old base");
+    expect(cardSyncActivity({ kind: "up-to-date" })).toBeNull();
+  });
+});
+
+describe("the engine's wiring (pure): what a run does with the update", () => {
+  const conflict: CardSyncResult = { kind: "conflict", main: "main", mainSha: "a".repeat(40) };
+  const M = "b".repeat(40);
+
+  plainTest("the setting off: no run takes main", () => {
+    for (const k of ["first", "fix", "review", "test"]) expect(cardSyncTurnFor(false, k)).toBeNull();
+    expect(cardSyncTurnFor(true, "review")).toBe("review");
+  });
+
+  plainTest("In progress with a conflict: the run goes, its prompt starts with the note", () => {
+    const step = cardSyncStep("work", conflict);
+    expect(step).toMatchObject({ base: null, wait: null });
+    expect(step.note).toContain("conflicts");
+    expect(withMainNote("the task", step.note ?? undefined)).toBe(`${step.note}\n\nthe task`);
+    expect(withMainNote("the task", undefined)).toBe("the task");
+  });
+
+  plainTest("Review and Test with a conflict: the run stops and the card waits", () => {
+    for (const turn of ["review", "test"] as const) {
+      const step = cardSyncStep(turn, conflict);
+      expect(step.note).toBeNull();
+      expect(step.wait).toContain("Move it to In progress");
+      expect(step.activity).toContain("conflicts");
+    }
+  });
+
+  plainTest("a merge: the run uses main as its base, already written by the move (onMoved)", () => {
+    expect(cardSyncStep("test", { kind: "merged", oldSha: "o", newSha: "n", baseSha: M, main: "main" })).toMatchObject({
+      base: M,
+      recordBase: false,
+      note: null,
+      wait: null,
+    });
+    expect(cardSyncStep("review", { kind: "base-moved", baseSha: M })).toMatchObject({ base: M, recordBase: true });
+    expect(cardSyncStep("work", { kind: "skipped", reason: "timed out" })).toEqual({
+      base: null,
+      recordBase: false,
+      note: null,
+      wait: null,
+      activity: null,
+    });
+  });
+});
+
+describe("updateCardFromMain", () => {
+  test("not behind main: a no-op, nothing logged", async () => {
+    const p = await project();
+    commit(p.path, "card.txt");
+    const { rows, log } = memoryLog();
+    const head = out(p.path, "rev-parse", "HEAD");
+    expect(await run(p, log)).toEqual({ kind: "up-to-date" });
+    expect(rows).toEqual([]);
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  test("behind and clean: a merge commit by Aftermath on the card's branch, logged as a card-sync move", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "card.txt");
+    const mainHead = commit(p.root, "hotfix.txt");
+    const { rows, log } = memoryLog();
+    const result = await run(p, log);
+    expect(result).toMatchObject({ kind: "merged", oldSha: cardHead, baseSha: mainHead, main: "main" });
+    const head = out(p.path, "rev-parse", "HEAD");
+    expect(result.kind === "merged" && result.newSha).toBe(head);
+    expect(out(p.path, "rev-parse", "HEAD^1")).toBe(cardHead);
+    expect(out(p.path, "rev-parse", "HEAD^2")).toBe(mainHead);
+    expect(out(p.path, "log", "-1", "--format=%an <%ae>|%cn|%s")).toBe(
+      `Aftermath <noreply@aftermath.local>|Aftermath|${mergeMainMessage("main", p.branch)}`,
+    );
+    // The tree has main's change, and nothing is left uncommitted.
+    expect(out(p.path, "show", "HEAD:hotfix.txt")).toBe("hotfix.txt");
+    expect(out(p.path, "status", "--porcelain")).toBe("");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ ref: `refs/heads/${p.branch}`, oldSha: cardHead, newSha: head, reason: "card-sync:c1" });
+    // Main itself never moved.
+    expect(out(p.root, "rev-parse", "HEAD")).toBe(mainHead);
+  });
+
+  test("the new base is handed to onMoved inside the move (a caller's timeout never loses it)", async () => {
+    const p = await project();
+    commit(p.path, "card.txt");
+    const mainHead = commit(p.root, "hotfix.txt");
+    const { log } = memoryLog();
+    const seen: string[] = [];
+    const result = await run(p, log, p.base, { onMoved: (b) => Effect.sync(() => void seen.push(b)) });
+    expect(result.kind).toBe("merged");
+    expect(seen).toEqual([mainHead]);
+  });
+
+  test("a conflict moves nothing", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "shared.txt", "card\n");
+    const mainHead = commit(p.root, "shared.txt", "main\n");
+    const { rows, log } = memoryLog();
+    expect(await run(p, log)).toEqual({ kind: "conflict", main: "main", mainSha: mainHead });
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    expect(out(p.path, "status", "--porcelain")).toBe("");
+    expect(rows).toEqual([]);
+  });
+
+  test("uncommitted product changes: skipped, the branch as it was", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "card.txt");
+    commit(p.root, "hotfix.txt");
+    writeFileSync(join(p.path, "wip.ts"), "export {};\n");
+    const { rows, log } = memoryLog();
+    expect(await run(p, log)).toEqual({ kind: "skipped", reason: "uncommitted changes in the card's worktree" });
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    expect(rows).toEqual([]);
+  });
+
+  test("only e2e/artifacts output in the tree: still merged", async () => {
+    const p = await project();
+    commit(p.path, "card.txt");
+    commit(p.root, "hotfix.txt");
+    mkdirSync(join(p.path, "e2e", "artifacts"), { recursive: true });
+    writeFileSync(join(p.path, "e2e", "artifacts", "trace.txt"), "x\n");
+    const { log } = memoryLog();
+    expect((await run(p, log)).kind).toBe("merged");
+  });
+
+  test("the branch already has main (its agent merged it): only the base catches up", async () => {
+    const p = await project();
+    commit(p.path, "card.txt");
+    const mainHead = commit(p.root, "hotfix.txt");
+    git(p.path, "merge", "-q", "--no-edit", mainHead);
+    const { rows, log } = memoryLog();
+    expect(await run(p, log)).toEqual({ kind: "base-moved", baseSha: mainHead });
+    expect(rows).toEqual([]);
+  });
+
+  test("undo: the branch and its base go back; a second start after the undo leaves it alone until main moves", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "card.txt");
+    commit(p.root, "hotfix.txt");
+    const { rows, log } = memoryLog();
+    expect((await run(p, log)).kind).toBe("merged");
+    const last = rows.at(-1);
+    if (last === undefined) throw new Error("no move");
+    const undone = await Effect.runPromise(undoCardSync("p", p.root, last, p.path, log));
+    expect(undone.outcome).toMatchObject({ kind: "undone", toSha: cardHead });
+    expect(undone.base).toBe(p.base);
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    expect(rows.at(-1)).toMatchObject({ reason: "undo", newSha: cardHead });
+    expect(await run(p, log)).toEqual({ kind: "skipped", reason: "its last update from main was undone" });
+  });
+
+  test("another card's update after an undo does not end this card's hold", async () => {
+    const p = await project();
+    commit(p.path, "card.txt");
+    commit(p.root, "hotfix.txt");
+    const { rows, log } = memoryLog();
+    expect((await run(p, log)).kind).toBe("merged");
+    const last = rows.at(-1);
+    if (last === undefined) throw new Error("no move");
+    expect((await Effect.runPromise(undoCardSync("p", p.root, last, p.path, log))).outcome.kind).toBe("undone");
+    // Another card's branch updated from main: now the project's newest move.
+    rows.push({ id: rows.length + 1, at: 0, projectId: "p", ref: "refs/heads/aftermath/other", oldSha: "a".repeat(40), newSha: "b".repeat(40), reason: "card-sync:c2" });
+    expect(await run(p, log)).toEqual({ kind: "skipped", reason: "its last update from main was undone" });
+  });
+});

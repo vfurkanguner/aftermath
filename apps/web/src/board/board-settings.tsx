@@ -6,6 +6,8 @@ import {
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
   AUTO_PIPELINE_COPY,
+  UPDATE_FROM_MAIN_COPY,
+  UPDATE_FROM_MAIN_DEFAULT,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
   WATCHDOG_MIN_MAX,
@@ -661,6 +663,8 @@ const sameLimits = (a: WatchdogLimits, b: WatchdogLimits): boolean =>
 
 interface PipelineForm {
   readonly auto: boolean;
+  /** `UPDATE_FROM_MAIN_COPY`. */
+  readonly updateFromMain: boolean;
   readonly rounds: number;
   readonly watchdog: WatchdogLimits;
   readonly presets: Readonly<Record<PresetKind, string>>;
@@ -695,6 +699,7 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
       setLoaded({ settings: s.value, presets });
       setForm({
         auto: s.value.autoPipeline,
+        updateFromMain: s.value.updateFromMain ?? UPDATE_FROM_MAIN_DEFAULT,
         rounds: s.value.autoRounds,
         watchdog: s.value.watchdog,
         presets: {
@@ -713,8 +718,11 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
     if (form === null || loaded === null) return;
     setBusy(true);
     setError(null);
-    const settingsPatch: { autoPipeline?: boolean; autoRounds?: number; watchdog?: WatchdogLimits } = {};
+    const settingsPatch: { autoPipeline?: boolean; updateFromMain?: boolean; autoRounds?: number; watchdog?: WatchdogLimits } = {};
     if (form.auto !== loaded.settings.autoPipeline) settingsPatch.autoPipeline = form.auto;
+    if (form.updateFromMain !== (loaded.settings.updateFromMain ?? UPDATE_FROM_MAIN_DEFAULT)) {
+      settingsPatch.updateFromMain = form.updateFromMain;
+    }
     if (form.rounds !== loaded.settings.autoRounds) settingsPatch.autoRounds = form.rounds;
     if (!sameLimits(form.watchdog, loaded.settings.watchdog)) settingsPatch.watchdog = form.watchdog;
     if (Object.keys(settingsPatch).length > 0) {
@@ -783,6 +791,26 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
                 <span
                   aria-hidden="true"
                   className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-background transition-transform ${form?.auto === true ? "translate-x-4" : ""}`}
+                />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <span id="pipeline-update-from-main-label" className="flex-1 text-[12px] text-text">
+                {UPDATE_FROM_MAIN_COPY}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                data-testid="pipeline-update-from-main"
+                aria-checked={form?.updateFromMain ?? false}
+                aria-labelledby="pipeline-update-from-main-label"
+                disabled={form === null || busy}
+                onClick={() => setForm((f) => (f === null ? f : { ...f, updateFromMain: !f.updateFromMain }))}
+                className="relative h-5 w-9 shrink-0 rounded-full bg-surface-2 transition-colors disabled:opacity-50 aria-checked:bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-background transition-transform ${form?.updateFromMain === true ? "translate-x-4" : ""}`}
                 />
               </button>
             </div>

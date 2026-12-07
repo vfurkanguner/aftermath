@@ -65,6 +65,8 @@ export const startGitSync = (
           syncEnabled: yield* syncEnabled(projectId),
           fetchPaused: fetchPaused(projectId),
           bases: yield* basesOf(projectId),
+          lastOnRef: (ref) => GitRefMoves.lastOnRef(projectId, ref).pipe(withDb, orElse<GitRefMoveRow | null>(null)),
+          cardLive: (cardId) => board.liveRunOf(cardId) !== undefined,
         });
         yield* board.setGit(projectId, state);
       });
@@ -84,6 +86,7 @@ export const startGitSync = (
           record: (move) => GitRefMoves.record(move).pipe(withDb),
           discard: (id) => GitRefMoves.discard(id).pipe(withDb),
           last: (projectId) => GitRefMoves.last(projectId).pipe(withDb),
+          lastOnRef: (projectId, ref) => GitRefMoves.lastOnRef(projectId, ref).pipe(withDb),
         },
         onChange: board.refreshGit,
         ...(afterSync === undefined ? {} : { afterSync }),

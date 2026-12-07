@@ -129,6 +129,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         record: (move) => GitRefMoves.record(move).pipe(withSql),
         discard: (id) => GitRefMoves.discard(id).pipe(withSql),
         last: (projectId) => GitRefMoves.last(projectId).pipe(withSql),
+        lastOnRef: (projectId, ref) => GitRefMoves.lastOnRef(projectId, ref).pipe(withSql),
       };
       const testAllowFileProtocol = opts.testAllowFileProtocol === true;
 

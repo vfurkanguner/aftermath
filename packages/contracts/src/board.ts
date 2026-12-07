@@ -72,7 +72,9 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * that could not run, a sandbox denial, a missing tool, a check's own timeout): no automatic round
  * is spent, and the message carries the raw reason. `cancelled` (0045): the owner had the card
  * cancelled from their own chat (`board_stop_card` with `cancel`): it waits in Backlog, never
- * pulled or merged, until the owner moves it again.
+ * pulled or merged, until the owner moves it again. `main-conflict` (0049): a Review or Test run
+ * found the card's branch behind main and merging main conflicts, so it did not run on the old
+ * main: the card waits for the owner (In progress lets its agent resolve the conflicts).
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -85,6 +87,7 @@ export const CARD_ATTENTIONS = [
   "secret-found",
   "harness-error",
   "cancelled",
+  "main-conflict",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -390,6 +393,13 @@ export const BOARD_AUTO_PIPELINE_KEY = "board.autoPipeline";
 export const AUTO_PIPELINE_DEFAULT = true;
 export const AUTO_PIPELINE_COPY = "Run the pipeline automatically";
 /**
+ * 2026-12-07: before a run of a card whose branch exists (In progress, Review, Test), main is
+ * merged into the branch when it is behind (`board.updateFromMain`, across every project), default on.
+ */
+export const BOARD_UPDATE_FROM_MAIN_KEY = "board.updateFromMain";
+export const UPDATE_FROM_MAIN_DEFAULT = true;
+export const UPDATE_FROM_MAIN_COPY = "Update a card's branch from main when it starts";
+/**
  * C1 §5: runs a restart interrupted are requeued once the server is back (`board.resumeAfterRestart`,
  * across every project), default on. Off: they stay `interrupted` for the owner's Resume.
  */
@@ -565,6 +575,7 @@ export const CardBadge = Schema.Literals([
   "secret-found",
   "harness-error",
   "cancelled",
+  "main-conflict",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -928,6 +939,8 @@ export const BoardSettings = Schema.Struct({
   agentRunDepth: Schema.Int,
   /** "Run the pipeline automatically": off → a card entering Review starts no review run. */
   autoPipeline: Schema.Boolean,
+  /** `UPDATE_FROM_MAIN_COPY` (default on): off → a card's branch is never merged with main before a run. */
+  updateFromMain: Schema.optionalKey(Schema.Boolean),
   /** "Automatic rounds per card" (`AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`). */
   autoRounds: Schema.Int,
   /** C1 §4: the watchdog's limits (minutes). */
@@ -1374,6 +1387,7 @@ export const BoardRpcs = RpcGroup.make(
       agentsManageCards: Schema.optionalKey(Schema.Boolean),
       agentRunDepth: Schema.optionalKey(Schema.Int),
       autoPipeline: Schema.optionalKey(Schema.Boolean),
+      updateFromMain: Schema.optionalKey(Schema.Boolean),
       autoRounds: Schema.optionalKey(Schema.Int),
       watchdog: Schema.optionalKey(WatchdogLimits),
     },

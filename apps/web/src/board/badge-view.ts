@@ -28,6 +28,8 @@ export const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   "harness-error": "needs-you",
   // The owner cancelled it: parked in Backlog until the owner moves it again.
   cancelled: "idle",
+  // Merging main conflicts: the owner sends it back to In progress for its agent to resolve.
+  "main-conflict": "needs-you",
 };
 
 const TESTING = "Testing…";
@@ -49,6 +51,7 @@ export const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   "secret-found": "Secret found",
   "harness-error": "Harness error",
   cancelled: "Cancelled",
+  "main-conflict": "Conflicts with main",
 };
 
 export interface BadgeInput {

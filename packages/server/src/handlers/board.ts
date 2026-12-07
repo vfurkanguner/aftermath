@@ -320,7 +320,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           }
           return yield* mergeSettingsOf(projectId);
         }).pipe(dbBoundary("SetMergeSettings")),
-      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, autoRounds, watchdog }) =>
+      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
           const invalid = boardSettingsInvalid({ maxRunning, maxTestRuns, agentRunDepth, autoRounds });
@@ -334,6 +334,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           });
           yield* engine.setPipelineSettings({
             ...(autoPipeline === undefined ? {} : { autoPipeline }),
+            ...(updateFromMain === undefined ? {} : { updateFromMain }),
             ...(autoRounds === undefined ? {} : { autoRounds }),
             ...(watchdog === undefined ? {} : { watchdog }),
           });

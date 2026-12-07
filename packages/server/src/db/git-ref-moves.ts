@@ -3,8 +3,9 @@ import { SqlClient } from "effect/sql";
 
 /*
  * C2 §4: the ref-move log (`git_ref_moves`, 0035). Every ref the harness moves in a project's
- * checkout is written here before the move: the sync's fast-forward (`sync`), its undo (`undo`)
- * and the C3 merge queue's merge of a card (`merge:<cardId>`). A failed write is a defect, so the
+ * checkout is written here before the move: the sync's fast-forward (`sync`), its undo (`undo`),
+ * the C3 merge queue's merge of a card (`merge:<cardId>`) and a card's branch updated from main
+ * before a run (`card-sync:<cardId>`, on that card's branch). A failed write is a defect, so the
  * move does not happen.
  */
 
@@ -12,13 +13,30 @@ import { SqlClient } from "effect/sql";
  * `pull` / `uncommit` (git panel §5, §6): the owner's Pull from the Source Control panel and the
  * Undo of a commit made there. Neither is ever offered as "Undo last sync".
  */
-export type GitRefMoveReason = "sync" | "undo" | "pull" | "uncommit" | `merge:${string}` | `revert:${string}`;
+export type GitRefMoveReason =
+  | "sync"
+  | "undo"
+  | "pull"
+  | "uncommit"
+  | `merge:${string}`
+  | `revert:${string}`
+  | `card-sync:${string}`;
 
 /** A merge move's reason (C3 §2 step 6). */
 export const mergeReason = (cardId: string): `merge:${string}` => `merge:${cardId}`;
 
 /** A revert move's reason (C3 §3). */
 export const revertReason = (cardId: string): `revert:${string}` => `revert:${cardId}`;
+
+/**
+ * 2026-12-07: a card's branch updated from main before a run (`git/card-sync.ts`): the merge
+ * commit Aftermath made on `aftermath/<slug>`. Offered as "Undo last sync" like a sync.
+ */
+export const cardSyncReason = (cardId: string): `card-sync:${string}` => `card-sync:${cardId}`;
+
+/** The card a `card-sync:<cardId>` reason names, or null for every other reason. */
+export const cardSyncCardOf = (reason: string): string | null =>
+  reason.startsWith(CARD_SYNC_PREFIX) && reason.length > CARD_SYNC_PREFIX.length ? reason.slice(CARD_SYNC_PREFIX.length) : null;
 
 export interface GitRefMove {
   readonly projectId: string;
@@ -42,6 +60,7 @@ export interface GitRefMoveRow extends Omit<GitRefMove, "reason"> {
 
 const MERGE_PREFIX = "merge:";
 const REVERT_PREFIX = "revert:";
+const CARD_SYNC_PREFIX = "card-sync:";
 
 const readReason = (raw: string): GitRefMoveRow["reason"] =>
   raw === "sync" || raw === "undo" || raw === "pull" || raw === "uncommit"
@@ -50,7 +69,9 @@ const readReason = (raw: string): GitRefMoveRow["reason"] =>
       ? (raw as `merge:${string}`)
       : raw.startsWith(REVERT_PREFIX) && raw.length > REVERT_PREFIX.length
         ? (raw as `revert:${string}`)
-        : "other";
+        : cardSyncCardOf(raw) !== null
+          ? (raw as `card-sync:${string}`)
+          : "other";
 
 /** Writes the move (before it happens); its row id. */
 export const record = (move: GitRefMove, at: number = Date.now()) =>
@@ -71,18 +92,32 @@ export const discard = (id: number) =>
   }).pipe(Effect.asVoid, Effect.orDie);
 
 /** The project's newest move, or null. */
-export const last = (projectId: string) =>
+export const last = (projectId: string) => newest(projectId, null);
+
+/**
+ * The project's newest move of `ref`, or null. The "leave it alone after an undo" holds read
+ * this, not `last`: a move of another ref (a card's update from main, `card-sync:<cardId>`) must
+ * never end the hold of an undo on `main` or on another card's branch.
+ */
+export const lastOnRef = (projectId: string, ref: string) => newest(projectId, ref);
+
+const newest = (projectId: string, ref: string | null) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{
+    type Row = {
       readonly id: number;
       readonly ref: string;
       readonly old_sha: string;
       readonly new_sha: string;
       readonly reason: string;
       readonly at: number;
-    }>`SELECT id, ref, old_sha, new_sha, reason, at FROM git_ref_moves
-      WHERE project_id = ${projectId} ORDER BY id DESC LIMIT 1`;
+    };
+    const rows =
+      ref === null
+        ? yield* sql<Row>`SELECT id, ref, old_sha, new_sha, reason, at FROM git_ref_moves
+            WHERE project_id = ${projectId} ORDER BY id DESC LIMIT 1`
+        : yield* sql<Row>`SELECT id, ref, old_sha, new_sha, reason, at FROM git_ref_moves
+            WHERE project_id = ${projectId} AND ref = ${ref} ORDER BY id DESC LIMIT 1`;
     const row = rows[0];
     if (row === undefined) return null;
     return {

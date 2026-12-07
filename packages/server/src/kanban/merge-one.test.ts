@@ -134,6 +134,7 @@ const depsOf = (
         if (i !== -1) f.moves.splice(i, 1);
       }),
     last: () => Effect.succeed(null),
+    lastOnRef: () => Effect.succeed(null),
   };
   const { checks, check, ...rest } = over;
   return {

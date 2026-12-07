@@ -130,6 +130,7 @@ export const startMergeQueue = (
         record: (move) => GitRefMoves.record(move).pipe(withDb),
         discard: (id) => GitRefMoves.discard(id).pipe(withDb),
         last: (projectId) => GitRefMoves.last(projectId).pipe(withDb),
+        lastOnRef: (projectId, ref) => GitRefMoves.lastOnRef(projectId, ref).pipe(withDb),
       },
       merged: (cardId) =>
         Effect.gen(function* () {
