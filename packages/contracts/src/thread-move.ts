@@ -94,7 +94,7 @@ export const MoveCardEntry = Schema.Struct({
   progress: Schema.NullOr(Schema.String),
   accountName: Schema.NullOr(Schema.String),
   accountIsDefault: Schema.Boolean,
-  activity: Schema.Array(Schema.Struct({ at: Schema.Number, text: Schema.String, actor: Schema.NullOr(Schema.String) })),
+  activity: Schema.Array(Schema.Struct({ at: Schema.String, text: Schema.String, actor: Schema.NullOr(Schema.String) })),
   runs: Schema.Array(Schema.Struct({ kind: Schema.String, state: Schema.String, endedAt: Schema.NullOr(Schema.String) })),
   dependsOnTitles: Schema.Array(Schema.String),
 });
@@ -137,7 +137,8 @@ export const ThreadBundleV1 = Schema.Struct({
       part: PartName,
     }),
   ),
-  session: Schema.NullOr(Schema.Struct({ sessionId: Schema.String, files: Schema.Array(Schema.Struct({ rel: Schema.String, part: PartName })) })),
+  /** Each thread's Claude session (by session id; a thread's `sessionId` names its entry). */
+  sessions: Schema.Array(Schema.Struct({ sessionId: Schema.String, files: Schema.Array(Schema.Struct({ rel: Schema.String, part: PartName })) })),
   parts: Schema.Array(Schema.Struct({ name: PartName, size: Size, sha256: Sha256Hex })),
 });
 export type ThreadBundleV1 = typeof ThreadBundleV1.Type;
@@ -166,11 +167,14 @@ export const bundleProblem = (b: ThreadBundleV1): string | null => {
   for (const a of b.attachments) if (!declared(a.part)) return "missing attachment part";
   if (b.git?.bundlePart != null && !declared(b.git.bundlePart)) return "missing git part";
   if (b.git !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(b.git.slug)) return "unsafe slug";
-  if (b.session !== null) {
-    if (!SAFE_SESSION_ID.test(b.session.sessionId)) return "unsafe session id";
+  const sessionIds = new Set<string>();
+  for (const session of b.sessions) {
+    if (!SAFE_SESSION_ID.test(session.sessionId)) return "unsafe session id";
+    if (sessionIds.has(session.sessionId)) return "duplicate session";
+    sessionIds.add(session.sessionId);
     const rels = new Set<string>();
-    for (const f of b.session.files) {
-      if (!isSessionRel(f.rel, b.session.sessionId)) return "unsafe session path";
+    for (const f of session.files) {
+      if (!isSessionRel(f.rel, session.sessionId)) return "unsafe session path";
       if (rels.has(f.rel)) return "duplicate session path";
       rels.add(f.rel);
       if (!declared(f.part)) return "missing session part";

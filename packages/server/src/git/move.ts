@@ -86,7 +86,7 @@ export const captureWorktree = (p: {
     if (p.storedBaseSha !== null && FULL_SHA.test(p.storedBaseSha) && (yield* isAncestor(p.storedBaseSha, tipSha))) baseSha = p.storedBaseSha;
     if (baseSha === null) {
       const rootHead = yield* git.run(git.realRoot, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], { readOnly: true }).pipe(Effect.map((s) => s.trim()), Effect.mapError(gitFailed));
-      const mb = yield* git.test(dir, ["merge-base", tipSha, rootHead]);
+      const mb = yield* git.test(dir, ["merge-base", tipSha, rootHead]).pipe(Effect.mapError(gitFailed));
       if (!mb.ok || !FULL_SHA.test(mb.stdout.trim())) return yield* refuse("unsupported-repo");
       baseSha = mb.stdout.trim();
     }
