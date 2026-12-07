@@ -159,7 +159,11 @@ test("mcp-app-message-and-context", async () => {
   await waitTurnEnd(launched.dataDir, thread.id, first, TURN_MS);
   const frame = frameIn(panel);
   await expect(frame.locator("#count")).toHaveText("5", { timeout: UI_MS });
-  // `ui/message`: the owner's message at once, which starts a turn.
+  // `ui/update-model-context`: kept (and answered) while no turn runs.
+  await frame.locator("#ctx").click();
+  await expect(frame.locator("#status")).toHaveText("context kept", { timeout: UI_MS });
+  // `ui/message`: the owner's message at once, which starts a turn and, being the owner's next
+  // message, carries the context to the agent. The chat keeps the message's own text.
   await frame.locator("#msg").click();
   await expect(frame.locator("#status")).toHaveText("sent", { timeout: UI_MS });
   let hiTurn: string | undefined;
@@ -169,21 +173,28 @@ test("mcp-app-message-and-context", async () => {
       { timeout: UI_MS },
     )
     .toBeDefined();
-  // That turn ends before the next click: its streaming reply scrolls the list under the pointer.
   await waitTurnEnd(launched.dataDir, thread.id, hiTurn, TURN_MS);
-  await expect(panel.getByText("Echo: Counter says hi")).toBeVisible({ timeout: UI_MS });
-  // `ui/update-model-context`: kept for the owner's next message, which the agent reads with it.
-  await frame.locator("#ctx").click();
-  await expect(frame.locator("#status")).toHaveText("context kept", { timeout: UI_MS });
+  const replyOf = (turnId: string | undefined) =>
+    storedEvents(launched.dataDir, thread.id)
+      .filter((e) => e.turnId === turnId && e.type === "text-delta")
+      .map((e) => String(e.body.text))
+      .join("");
+  const hiReply = replyOf(hiTurn);
+  expect(hiReply).toContain('<app-context server="counter">');
+  expect(hiReply).toContain("The counter shows 5");
+  expect(hiReply).toContain("Counter says hi");
+  // The context rides once: the owner's next typed message goes without it.
   await sendAndWait(page, launched.dataDir, panel, thread.id, "what does it show", TURN_MS);
   const events = storedEvents(launched.dataDir, thread.id);
-  const users = events.filter((e) => e.type === "user-message").map((e) => String(e.body.text));
-  expect(users.at(-1)).toBe("what does it show");
-  const lastTurn = events.at(-1)!.turnId;
-  const reply = events.filter((e) => e.turnId === lastTurn && e.type === "text-delta").map((e) => String(e.body.text)).join("");
-  expect(reply).toContain('<app-context server="counter">');
-  expect(reply).toContain("The counter shows 5");
-  expect(reply).toContain("what does it show");
+  expect(events.filter((e) => e.type === "user-message").map((e) => String(e.body.text)).at(-1)).toBe("what does it show");
+  const lastReply = replyOf(events.at(-1)!.turnId);
+  expect(lastReply).toContain("what does it show");
+  expect(lastReply).not.toContain("<app-context");
+  // After later turns the view's bridge still answers. Dispatched, not a pointer click: the turns
+  // above it grew the list, which keeps scrolling to its end under a pointer (a click there landed
+  // outside the frame in the board's run, and the view never asked).
+  await frame.locator("#ctx").dispatchEvent("click");
+  await expect(frame.locator("#status")).toHaveText("context kept", { timeout: UI_MS });
 });
 
 test("mcp-app-read-only", async () => {
