@@ -52,7 +52,9 @@ export function signedHeaders(o: {
 }): Record<string, string> {
   const ts = String(o.ts ?? Date.now());
   const nonce = o.nonce ?? randomBytes(NONCE_BYTES).toString(B64);
-  const sig = sign(null, canonicalRequest({ hostId: o.hostId, method: o.method, pathAndQuery: o.path, ts, nonce }), o.deviceKey);
+  const payload = canonicalRequest({ hostId: o.hostId, method: o.method, pathAndQuery: o.path, ts, nonce });
+  // A phone's P-256 key (iPhone spec §4): SHA-256, raw r‖s; a Mac's Ed25519 key signs the bytes as they are.
+  const sig = o.deviceKey.asymmetricKeyType === "ec" ? sign("sha256", payload, { key: o.deviceKey, dsaEncoding: "ieee-p1363" }) : sign(null, payload, o.deviceKey);
   return { [HEADER_DEVICE]: o.deviceId, [HEADER_TS]: ts, [HEADER_NONCE]: nonce, [HEADER_SIG]: sig.toString(B64) };
 }
 
