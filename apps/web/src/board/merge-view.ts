@@ -13,6 +13,8 @@ export const REVERT_NEEDS_CARD = "Revert needs a card";
 export const PAUSE_MERGE_QUEUE = "Pause merge queue";
 export const RESUME_MERGE_QUEUE = "Resume merge queue";
 export const MERGE_QUEUE_PAUSED = "Merge queue paused";
+/** 2026-12-07: the Merge column's header with auto merge off: cards go straight to Done. */
+export const MERGE_PASSED_THROUGH = "Auto merge off: passed through";
 export const REVERT_TITLE = "Revert this merge?";
 export const REVERT_CONFIRM = "Revert";
 export const REVERT_REASON_LABEL = "Why (goes on the fix card)";
@@ -46,7 +48,8 @@ export const ordinal = (n: number): string => {
 
 /**
  * The merge badge's words. `failed` on a card sent back to work is a failed check (its reason is
- * the check); still in Done, the queue refused it (its reason says why).
+ * the check); still in Merge (2026-12-07; Done before the column), the queue refused it (its
+ * reason says why).
  */
 export const mergeBadgeText = (merge: CardMerge, column: BoardCard["column"]): string => {
   switch (merge.state) {
@@ -62,7 +65,7 @@ export const mergeBadgeText = (merge: CardMerge, column: BoardCard["column"]): s
     case "conflict":
       return "Conflict — back to work";
     case "failed":
-      if (column === "done") return merge.reason === null ? "Not merged" : `Not merged: ${merge.reason}`;
+      if (column === "merge" || column === "done") return merge.reason === null ? "Not merged" : `Not merged: ${merge.reason}`;
       return merge.reason === null ? "Check failed" : `Check failed: ${merge.reason}`;
     case "reverted":
       return "Reverted";
@@ -89,12 +92,15 @@ export const mergeTone = (merge: CardMerge): "danger" | "warn" | null =>
       : null;
 
 /**
- * Merge (owner): a card in Done the queue does not hold, never merged or reverted: one never
- * queued while auto merge is off (`auto` false; unknown counts as on), or back in Done after a
- * failure. The server's `mergeButtonRefusal` allows the same and more (a card from before C3).
+ * Merge ("Merge now", owner): a card in Merge the queue does not hold (refused: `failed`, or never
+ * queued), or one in Done that passed Merge while auto merge was off (`auto` false; unknown counts
+ * as on), never merged or reverted. The server's `mergeButtonRefusal` allows the same and more (a
+ * card from before C3); a Done card goes back into Merge to be queued.
  */
 export const canMerge = (column: BoardCard["column"], merge: CardMerge | null, auto: boolean | null): boolean =>
-  column === "done" && (merge === null ? auto === false : merge.state === "failed" || merge.state === "conflict");
+  column === "merge"
+    ? merge === null || merge.state === "failed" || merge.state === "conflict"
+    : column === "done" && merge === null && auto === false;
 
 /** Revert (owner): a merged card whose revert has not already fallen to a fix card. */
 export const canRevert = (merge: CardMerge | null): boolean =>

@@ -638,6 +638,10 @@ test("pipeline-test-without-approval-agent", async () => {
 test("pipeline-test-without-approval-owner-done", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // 2026-12-07 (Merge column): the merge queue's worker runs here, and its default checks cannot pass
+  // in the fixture repo (a card would wait in Merge, or go back to work): this test is about the
+  // pipeline reaching Done, so the queue is off and Merge is passed through.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   // The pipeline is off: the implement run writes card.txt (product) and parks in Review, unreviewed.
   await setBoardSettings(e.page, { autoPipeline: false });
   const c = await rpcCard(e.page, e.projectId, "pipe-approve owner");
@@ -812,6 +816,10 @@ const newestPrompt = async (e: Parameters<typeof pipelineDetail>[0], cardId: str
 test("pipeline-approve-path", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // 2026-12-07 (Merge column): the merge queue's worker runs here, and its default checks cannot pass
+  // in the fixture repo (a card would wait in Merge, or go back to work): this test is about the
+  // pipeline reaching Done, so the queue is off and Merge is passed through.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   const c = await rpcCard(e.page, e.projectId, "pipe-pass one");
   await rpcMove(e.page, c.id, "in_progress", 0);
   // Implement → Review (approve) → Test (e2e) → the suite passes → Done.
@@ -832,6 +840,10 @@ test("pipeline-approve-path", async () => {
 test("pipeline-done-commits-uncommitted-work", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // 2026-12-07 (Merge column): the merge queue's worker runs here, and its default checks cannot pass
+  // in the fixture repo (a card would wait in Merge, or go back to work): this test is about the
+  // pipeline reaching Done, so the queue is off and Merge is passed through.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   const c = await rpcCard(e.page, e.projectId, "pipe-pass commit");
   await rpcMove(e.page, c.id, "in_progress", 0);
   await expect
@@ -1466,6 +1478,10 @@ test("gate-secret-on-review-entry", async () => {
 test("gate-rule-file-stops-then-owner-lets-through", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // 2026-12-07 (Merge column): the merge queue's worker runs here, and its default checks cannot pass
+  // in the fixture repo (a card would wait in Merge, or go back to work): this test is about the
+  // pipeline reaching Done, so the queue is off and Merge is passed through.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   const c = await rpcCard(e.page, e.projectId, "pipe-rulefile one");
   await rpcMove(e.page, c.id, "in_progress", 0);
   await waitRuns(e, c.id, ["review:failed", "first:completed"]);
@@ -1955,6 +1971,10 @@ const RETRY_DELAY_MS = 4_000;
 test("transient-failure-retried", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupP13E2e(tr, RETRY_ENV(RETRY_DELAY_MS));
+  // 2026-12-07 (Merge column): the merge queue's worker runs here, and its default checks cannot pass
+  // in the fixture repo (a card would wait in Merge, or go back to work): this test is about the
+  // pipeline reaching Done, so the queue is off and Merge is passed through.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   await setWindowSize(e, WINDOW_WIDE);
   const title = "retry-asleep one";
   const c = await rpcCard(e.page, e.projectId, title);

@@ -4,6 +4,7 @@ import { basename, join, sep } from "node:path";
 import {
   type Actor,
   actorActivityLine,
+  landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
@@ -109,7 +110,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { parseMergeAuto, queuedByOnEnterDone, type RevertResult, type SendBack } from "./merge-queue.js";
+import { mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -998,15 +999,110 @@ export const placeCard = (card: Pick<CardRow, "id" | "projectId" | "column" | "r
   });
 
 /**
- * C3 §1: a card that just entered Done joins its project's merge queue, when `merge.auto` is on
- * (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`: `owner`
- * for the owner's own move (skips the approval check later), else `pipeline`.
+ * 2026-12-07 (Merge column): whether the project's merge queue takes the cards headed for Done: its
+ * worker runs (`queueRuns`: the hooks are set; e2e specs written before the queue run without it)
+ * and `merge.auto` is on (the default). Otherwise Merge is passed through: a move into Done lands in
+ * Done as before the column, and a move into Merge lands in Done too, so it is never a dead end.
  */
-export const enqueueOnDone = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
+export const mergeColumnInUse = (projectId: string, queueRuns: boolean) =>
+  queueRuns
+    ? Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, projectId)).pipe(Effect.map(parseMergeAuto))
+    : Effect.succeed(false);
+
+/** 2026-12-07: where a move lands (`@aftermath/contracts`; the web client previews the same). */
+export { landingColumn };
+
+/**
+ * C3 §1 (2026-12-07: on entering Merge): a card that just entered Merge joins its project's merge
+ * queue (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`:
+ * `owner` for the owner's own move (skips the approval check later), else `pipeline`.
+ */
+export const enqueueOnMerge = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
+  Cards.enqueueMerge(card.id, by).pipe(Effect.asVoid);
+
+/**
+ * The pipeline's own route into Done (a passed suite): the card goes to Merge and joins the queue
+ * when the queue is in use, else straight to Done. Returns the column it landed in.
+ */
+export const placeHeadedDone = (
+  card: Pick<CardRow, "id" | "projectId" | "column" | "rank">,
+  by: MergeQueuedBy,
+  queueRuns: boolean,
+) =>
   Effect.gen(function* () {
-    const auto = parseMergeAuto(yield* Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, card.projectId)));
-    const queuedBy = queuedByOnEnterDone({ auto, by });
-    if (queuedBy !== null) yield* Cards.enqueueMerge(card.id, queuedBy);
+    const into = landingColumn("done", yield* mergeColumnInUse(card.projectId, queueRuns), card.column);
+    yield* placeCard(card, into, 0);
+    if (into === "merge") yield* enqueueOnMerge(card, by);
+    return into;
+  });
+
+/**
+ * 2026-12-07: the harness's move into Done, once the card's merge landed (`merged_sha` written) or
+ * the queue found nothing to merge. Only from Merge (a card that left it meanwhile is left alone);
+ * Merge → Done keeps the merge state (`Cards.move`), so Done shows "Merged as …". Under the project
+ * lock. Returns whether it moved. Room left for C3's later post-merge step ("watch main, auto-revert
+ * on red"): it would follow this landing, on Done cards, and leave Done by `parkRevertedWrite`.
+ */
+export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
+  Effect.gen(function* () {
+    const found = yield* Cards.get(cardId);
+    if (Option.isNone(found) || found.value.column !== "merge") return false;
+    const card = found.value;
+    if (how === "merged" && (card.mergeState !== "merged" || card.mergedSha === null)) return false;
+    yield* placeCard(card, "done", 0);
+    if (how === "nothing") {
+      yield* Cards.clearMerge(card.id);
+      yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
+    }
+    return true;
+  });
+
+/** `MergeCard` on a card the owner cancelled: it stays out of the queue until they move it. */
+export const MERGE_CANCELLED_REASON = "the card was cancelled: move it first";
+
+/**
+ * C3 `MergeCard` (the owner's Merge, "Merge now"), under the project lock: why it did nothing, or
+ * null once the card is queued as the owner's. 2026-12-07: a card that passed Merge into Done (the
+ * queue off then) goes back into Merge to be queued; if the queue does not take it after all, it
+ * goes back to Done, so it never waits in Merge outside the queue.
+ */
+export const ownerMergeWrite = (cardId: string) =>
+  Effect.gen(function* () {
+    const now = yield* Cards.get(cardId);
+    if (Option.isNone(now)) return "card gone";
+    const why = mergeButtonRefusal(now.value);
+    if (why !== null) return why;
+    // The owner's cancel keeps a card out of the queue until they move it again.
+    if (now.value.attention === "cancelled") return MERGE_CANCELLED_REASON;
+    const fromDone = now.value.column === "done";
+    if (fromDone) yield* placeCard(now.value, "merge", 0);
+    if (yield* Cards.enqueueMerge(cardId, "owner")) return null;
+    if (fromDone) {
+      const placed = yield* Cards.get(cardId);
+      if (Option.isSome(placed) && placed.value.column === "merge") yield* placeCard(placed.value, "done", 0);
+    }
+    return "the card is already in the merge queue";
+  });
+
+/** The activity line of a card the queue found nothing to merge for (no worktree, no commits). */
+export const NOTHING_TO_MERGE_LINE = "Nothing to merge: moved to Done";
+
+/**
+ * C3 §3 (2026-12-07): a reverted card never stays in Done. It goes to Backlog (its fix card, linked
+ * in its activity, carries the work), keeping `reverted` as its merge state so its badge says why.
+ * Under the project lock. Returns whether it moved.
+ */
+export const parkRevertedWrite = (cardId: string) =>
+  Effect.gen(function* () {
+    const found = yield* Cards.get(cardId);
+    if (Option.isNone(found) || found.value.mergeState !== "reverted") return false;
+    const card = found.value;
+    if (card.column === "done" || card.column === "merge") {
+      yield* placeCard(card, "backlog", 0);
+      // `Cards.move` cleared the merge state on the way out: the badge keeps saying "Reverted".
+      yield* Cards.setMerge(card.id, { state: "reverted", reason: null });
+    }
+    return true;
   });
 
 /**
@@ -2362,8 +2458,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* CardActivity.add(card.id, COMMIT_BEFORE_DONE_LINE);
                   yield* logRun(run.id, "commit-refused");
                 } else if (outcome.kind === "passed") {
-                  yield* placeCard(card, "done", 0);
-                  yield* enqueueOnDone(card, "pipeline");
+                  // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
+                  yield* placeHeadedDone(card, "pipeline", mergeHooks !== null);
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
                 } else if (outcome.kind === "failed") {
@@ -3457,7 +3553,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const mergeSendBack: KanbanEngineShape["mergeSendBack"] = (cardId, back) =>
       Effect.gen(function* () {
         const found = yield* Cards.get(cardId).pipe(withDb);
-        if (Option.isNone(found) || found.value.column !== "done" || liveRunOf(cardId) !== undefined) return false;
+        if (Option.isNone(found) || found.value.column !== "merge" || liveRunOf(cardId) !== undefined) return false;
         const card = found.value;
         const fix = yield* mergeSendBackWrite(card, back, { autoPipeline, autoRounds }).pipe(withDb);
         if (fix !== null) {
@@ -3729,13 +3825,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return "unread" in read ? null : read.ruleFileStates;
       });
 
-    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt, agent, actor, actorIsOwner }) =>
+    const move: KanbanEngineShape["move"] = ({ cardId, toColumn: asked, toIndex, confirmInterrupt, agent, actor, actorIsOwner }) =>
       Effect.gen(function* () {
         // Task 5b fix round 3: who starts any run this move queues (an agent's: its calling turn's).
         const startCaller: TurnCaller = agent !== undefined ? agent.caller : callerOf(actor, actorIsOwner);
         // Remote final wave M1: and the account behind it (an agent's: its calling turn's starter).
         const startAccountId = agent !== undefined ? agent.starterAccountId : actor?.accountId;
         const first = yield* getCard(cardId);
+        // 2026-12-07 (Merge column): Done is reached only through Merge when the project's merge
+        // queue is in use (the owner's drag, an agent's move and the pipeline's alike); without
+        // it, Merge is passed through. Everything below decides from where the card really goes.
+        // A reorder within Done (or Merge) stays put: a merged card is never re-queued by it.
+        // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
+        const toColumn = landingColumn(
+          asked,
+          yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb),
+          first.column,
+          first.mergeState === "merged",
+        );
+        /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
+        const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */
         let movedFrom: BoardColumn | undefined;
         /** The thread of an agent's own turn that moved its own card (its Done cleanup waits for it). */
@@ -3772,8 +3881,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // that cannot be made refuses the move under the lock. An agent's move gets here only with
         // an approval matching the worktree, so the commit takes exactly the reviewed content.
         const commitRefusal =
-          toColumn === "done" &&
-          first.column !== "done" &&
+          handedIn(toColumn) &&
+          !handedIn(first.column) &&
           gateRefusal === null &&
           ownerRefusal === null &&
           (agent === undefined || first.column === agent.expectFrom)
@@ -3848,7 +3957,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (wasCancelled && agent.forOwner !== true) {
                 return yield* Effect.fail(new AgentMoveRefused({ message: CANCELLED_CARD_COPY }));
               }
-              if (toColumn === "done" && !ownerStops) {
+              if (handedIn(toColumn) && !ownerStops) {
                 const threads = yield* Threads.cardThreadIds(cardId).pipe(withDb);
                 const busy = threads.filter((threadId) => hub.status(threadId) !== "idle");
                 if (busy.some((threadId) => threadId !== agent.callerThreadId)) {
@@ -4055,11 +4164,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   )
                 : Effect.void,
             ),
-            // C3 §1: entering Done joins the merge queue (still under the lock). The owner's own
-            // move skips the approval check later; an agent's or a non-owner's does not.
+            // C3 §1 (2026-12-07: Merge): entering Merge joins the merge queue (still under the
+            // lock). The owner's own move skips the approval check later; an agent's or a
+            // non-owner's does not.
             Effect.tap(() =>
-              toColumn === "done" && movedFrom !== undefined && movedFrom !== "done"
-                ? enqueueOnDone(first, agent === undefined && startCaller !== "remote-non-owner" ? "owner" : "pipeline").pipe(
+              toColumn === "merge" && movedFrom !== undefined && movedFrom !== "merge"
+                ? enqueueOnMerge(first, agent === undefined && startCaller !== "remote-non-owner" ? "owner" : "pipeline").pipe(
                     withDb,
                   )
                 : Effect.void,
@@ -4073,9 +4183,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.movedLine(toColumn), actor), actor).pipe(withDb);
         }
         for (const line of gateLines) yield* CardActivity.addAfter(cardId, line).pipe(withDb);
-        // Card sub-chats: a card moved into Done ends its threads' turns and processes (forked;
-        // re-checked under the lock, so a card that left Done meanwhile is left alone).
-        if (toColumn === "done" && movedFrom !== undefined && movedFrom !== "done") {
+        // Card sub-chats: a card moved into Merge or Done ends its threads' turns and processes
+        // (forked; re-checked under the lock, so a card that left them meanwhile is left alone).
+        if (handedIn(toColumn) && movedFrom !== undefined && !handedIn(movedFrom)) {
           yield* cardThreads.doneCard(cardId, selfMoverThread);
         }
         yield* changed(first.projectId);
@@ -4094,8 +4204,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* PubSub.publish(agentStartHub, opened);
         }
         if (outcome.freed) yield* promote;
-        // C1: a card entering Todo may start; one reaching Done may unblock its dependents.
-        if (toColumn === "todo" || toColumn === "done") yield* requestDispatch();
+        // C1: a card entering Todo may start; one reaching Done may unblock its dependents (and one
+        // leaving Done may block them again).
+        if (toColumn === "todo" || toColumn === "done" || movedFrom === "done") yield* requestDispatch();
         return outcome.start;
       });
 
@@ -4136,8 +4247,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     Effect.orDie,
                   );
             if (!back) yield* placeCard(card, fromColumn, 0).pipe(withDb);
-            // C3 §1: back into Done joins the merge queue again (approval checked: not an owner move).
-            if (fromColumn === "done") yield* enqueueOnDone(card, "pipeline").pipe(withDb);
+            // C3 §1: back into Merge joins the merge queue again (approval checked: not an owner move).
+            if (fromColumn === "merge") yield* enqueueOnMerge(card, "pipeline").pipe(withDb);
             return run.byAgent !== null;
           }),
         );

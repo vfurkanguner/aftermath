@@ -304,3 +304,32 @@ test("the dependency install runs before the revert's checks: a harness failure 
   expect(own.fixCards).toHaveLength(1);
   expect(own.moves).toEqual([]);
 });
+
+test("Merge column (2026-12-07): a reverted card leaves Done, under the same lock as its state; one that needs a card stays", async () => {
+  const f = fixture();
+  const parked: Array<{ id: string; state: string | null }> = [];
+  const parkReverted = (id: string) =>
+    Effect.sync(() => {
+      parked.push({ id, state: f.card.mergeState });
+      if (f.card.mergeState !== "reverted") return false;
+      f.card.column = "backlog";
+      return true;
+    });
+  const result = await run(depsOf(f, { parkReverted }), f.card.id);
+  expect(result.kind).toBe("reverted");
+  // Parked once the card is `reverted`, before the fix card is opened (it links the two).
+  expect(parked).toEqual([{ id: f.card.id, state: "reverted" }]);
+  expect(f.card.column).toBe("backlog");
+  expect(f.fixCards).toHaveLength(1);
+
+  // A revert that could not be made moves nothing: the merge is still on main, so Done is right.
+  const g = fixture();
+  const none: string[] = [];
+  const failed = await run(
+    depsOf(g, { parkReverted: (id) => Effect.sync(() => (none.push(id), false)), check: () => ({ kind: "failed", exitCode: 1, tail: "x", timedOut: false }) }),
+    g.card.id,
+  );
+  expect(failed.kind).toBe("needs-card");
+  expect(none).toEqual([]);
+  expect(g.card.column).toBe("done");
+});

@@ -167,7 +167,7 @@ test("board-migration-applies", async () => {
   expect(before.cards).toBe(4);
   expect(before.cardRuns).toBe(1);
 
-  // Boots: no refusal, the board shows six columns with every card where it was.
+  // Boots: no refusal, the board shows every column (Merge too) with every card where it was.
   e = await relaunchP13(tr, e);
   const board = readyBoard(e.page, e.projectId);
   await expect(board).toBeVisible({ timeout: UI_MS });

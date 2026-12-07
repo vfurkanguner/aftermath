@@ -19,10 +19,35 @@ import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "
  * a prompt, a path or git output.
  */
 
-/** The columns, in board order. */
-export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "done"] as const;
+/**
+ * The columns, in board order. 2026-12-07: Merge (the C3 merge queue) sits between Test and Done,
+ * and Done means "on main": only the harness moves a card into Done, once its merge landed. A
+ * project whose merge queue is off (`merge.auto` off, or its worker not running) passes Merge
+ * through. A card with nothing to merge (no worktree, no commits, a project that is not a git
+ * checkout) still enters Merge and goes on to Done when the queue reaches it (not while paused).
+ */
+export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"] as const;
 export const BoardColumn = Schema.Literals(BOARD_COLUMNS);
 export type BoardColumn = typeof BoardColumn.Type;
+/**
+ * 2026-12-07: where a move asked for `asked` lands, for a card now in `from`. With the merge queue
+ * in use (`Board.mergeAuto`), Done is reached only through Merge (`done` → `merge`): only the harness
+ * moves a card into Done, once its merge landed. Without it, Merge is passed through (`merge` →
+ * `done`). A move within the card's own column (a reorder in Done or Merge) stays there: a card
+ * already on main is never pulled back into the queue by a reorder. A `merged` card (on main) moved
+ * to Merge or Done lands in Done: it can never wait in Merge, where the queue would not take it.
+ */
+export const landingColumn = (asked: BoardColumn, inUse: boolean, from: BoardColumn, merged = false): BoardColumn =>
+  merged && (asked === "merge" || asked === "done")
+    ? "done"
+    : asked === from
+      ? asked
+      : asked === "done" && inUse
+        ? "merge"
+        : asked === "merge" && !inUse
+          ? "done"
+          : asked;
+
 /** The UI label of each column, in sentence case. */
 export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   backlog: "Backlog",
@@ -30,6 +55,7 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   in_progress: "In progress",
   review: "Code Review",
   test: "Test (e2e)",
+  merge: "Merge",
   done: "Done",
 };
 
@@ -715,7 +741,11 @@ export const Board = Schema.Struct({
   git: Schema.NullOr(BoardGit),
   /** C3: "Pause merge queue" is on for the project (`merge.paused.<projectId>`). */
   mergePaused: Schema.Boolean,
-  /** C3: cards entering Done join the merge queue (`merge.auto.<projectId>`); off, Done cards offer Merge. */
+  /**
+   * C3: cards entering Done join the merge queue (`merge.auto.<projectId>`); off, Done cards offer
+   * Merge. 2026-12-07: the effective value: false too while the queue's worker does not run, so it
+   * says whether a move to Done lands in Merge (`landingColumn`).
+   */
   mergeAuto: Schema.Boolean,
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),

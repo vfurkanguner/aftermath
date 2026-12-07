@@ -38,7 +38,7 @@ final class BoardAndUnpairTests: XCTestCase {
         XCTAssertEqual(board.cards[4].badge?.isAttention, false)
         XCTAssertEqual(board.attentionCount(in: .inProgress), 1)
         XCTAssertEqual(board.attentionCount(in: .test), 0)
-        XCTAssertEqual(BoardColumn.allCases.map(\.label), ["Backlog", "To do", "In progress", "Code Review", "Test (e2e)", "Done"])
+        XCTAssertEqual(BoardColumn.allCases.map(\.label), ["Backlog", "To do", "In progress", "Code Review", "Test (e2e)", "Merge", "Done"])
     }
 
     func testThePickerOpensWhereTheOwnerIsNeeded() {
