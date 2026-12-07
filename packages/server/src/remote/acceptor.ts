@@ -49,8 +49,15 @@ const closeServer = (server: Server, sockets: Set<Socket>): Effect.Effect<void> 
     server.close(() => resume(Effect.void));
   });
 
+/**
+ * Tap mode: the tap's connection number of each inner (app-side) socket, so a layer above (the Noise
+ * responder's decrypted view, `<tap>.plain`) can number its lines the same way.
+ */
+const tapConns = new WeakMap<object, number>();
+export const tapConnOf = (socket: object): number | undefined => tapConns.get(socket);
+
 /** Appends one tap line per chunk; a failed write never touches the connection. */
-const tapWriter = (file: string) => (dir: "in" | "out", conn: number, chunk: Buffer) => {
+export const tapWriter = (file: string) => (dir: "in" | "out", conn: number, chunk: Buffer) => {
   try {
     appendFileSync(file, `${JSON.stringify({ dir, conn, b64: chunk.toString("base64") })}\n`);
   } catch {
@@ -181,6 +188,7 @@ export const LanTcpAcceptor = (opts: {
         }
         Queue.offerUnsafe(queue, inner);
       });
+      tapConns.set(inner, conn);
       track(inner);
       inner.once("error", () => outer.destroy());
       outer.once("close", () => inner.destroy());

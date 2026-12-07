@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
-import { iphoneDevicesMigration, remoteMigration } from "./remote.js";
+import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { attachmentAccountMigration } from "./attachments.js";
 import { SEARCH_DDL } from "./search-schema.js";
 import { planBackfill } from "./thread-tree.js";
@@ -1024,7 +1024,7 @@ const mcpAppViewsMigration = Effect.gen(function* () {
 });
 
 /**
- * 0043 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
+ * 0044 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
  * worktree a review run's verdict was given on (every verdict, not only an approve). A review
  * requested while the content still matches the last `changes` verdict's is not run again. NULL:
  * none recorded (older rows, or no verdict). Idempotent.
@@ -1080,5 +1080,6 @@ export const migrations = {
   "0040_card_harness": cardHarnessMigration,
   "0041_mcp_app_views": mcpAppViewsMigration,
   "0042_iphone_devices": iphoneDevicesMigration,
-  "0043_run_reviewed_fingerprint": runReviewedFingerprintMigration,
+  "0043_noise_keys": noiseKeysMigration,
+  "0044_run_reviewed_fingerprint": runReviewedFingerprintMigration,
 };

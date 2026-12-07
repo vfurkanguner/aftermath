@@ -12,6 +12,7 @@ import {
   LINK_LAST_ADDRESSES_MAX,
   LINK_RESET_HINT_AFTER_DIALS,
   LINK_PING_MS,
+  NOISE_KEY_PATH,
   NotFound,
   RECONNECT_BACKOFF_MS,
   RECONNECT_JITTER,
@@ -38,7 +39,9 @@ import { Cause, Context, Effect, Exit, Layer, Option, Queue, Stream } from "effe
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
 import type { Sealer } from "../auth/sealed.js";
-import type { RemoteRoute, RemoteDialerShape } from "./dialer.js";
+import { DialError, type RemoteRoute, type RemoteDialerShape } from "./dialer.js";
+import { initiate, NoiseRefused, noisePrologue } from "./noise-duplex.js";
+import { noisePubBytes, noiseStaticOf, signBinding, verifyHostBinding } from "./noise-keys.js";
 import { routeKindOf } from "./tailscale.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
 import { canonicalRequest } from "./signing.js";
@@ -122,6 +125,8 @@ interface PairingRow {
   readonly hostPub: string;
   readonly deviceId: string;
   readonly sealed: string;
+  /** Noise spec: the host's static (base64url) from `/noise-key`; null until registered. */
+  readonly hostNoisePub: string | null;
   readonly routes: readonly RemoteRoute[];
   /** Tailscale spec: the tailnet routes the host handed over (`GetHostRoutes`), dialed last. */
   readonly learned: readonly RemoteRoute[];
@@ -257,6 +262,10 @@ export interface LinkManagerConfig {
   readonly onHostActivity?: ((activity: HostActivity) => void) | undefined;
 }
 
+const HTTP_OK = 200;
+/** A `/noise-key` answer is a small JSON object. */
+const NOISE_ANSWER_MAX = 1024;
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** `ms` spread by up to `RECONNECT_JITTER` either way. */
 const jittered = (ms: number): number => Math.round(ms * (1 + (Math.random() * 2 - 1) * RECONNECT_JITTER));
@@ -266,6 +275,7 @@ const makeLink = (
   config: LinkManagerConfig,
   persistRoute: (hostId: string, routes: readonly RemoteRoute[], trusted: (r: RemoteRoute) => boolean, learned: readonly RemoteRoute[]) => void,
   onStop: () => void,
+  persistHostNoise: (hostId: string, pub: string) => void = () => undefined,
 ): ManagedLink => {
   const now = config.now ?? Date.now;
   const sealer = config.sealer;
@@ -274,6 +284,10 @@ const makeLink = (
   const deviceKey: KeyObject = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
   der.fill(0);
   const pin = pinKeyOf(row.hostPub);
+  /** Noise spec: this pairing's static (derived from the device key) and the host's, once registered. */
+  const noiseStatic = noiseStaticOf(deviceKey);
+  let hostNoise: Buffer | undefined = row.hostNoisePub === null ? undefined : noisePubBytes(row.hostNoisePub);
+  const prologue = noisePrologue(row.hostId);
   let routes: RemoteRoute[] = row.routes.slice(0, LINK_LAST_ADDRESSES_MAX);
   /**
    * Addresses this host proved before: a failing proof there is final; anywhere else it is skipped.
@@ -368,7 +382,8 @@ const makeLink = (
     if (routes.some((r) => sameRoute(r, route))) save();
   };
 
-  const dial = async (control: boolean) => {
+  const connect = async (control: boolean, secure: boolean) => {
+    const rs = hostNoise;
     const { socket, route, proven } = await provenConnection({
       dialer: config.dialer,
       routes: await candidates(control),
@@ -377,6 +392,7 @@ const makeLink = (
       now,
       trusted: (r) => trusted.has(routeKey(r)),
       onForeign: forgetRoute,
+      secure: secure && rs !== undefined ? (s) => initiate(s, { prologue, s: noiseStatic, rs, timeoutMs: REMOTE_DIAL_TIMEOUT_MS }) : undefined,
     });
     const regained = !trusted.has(routeKey(route));
     trusted.add(routeKey(route));
@@ -389,6 +405,66 @@ const makeLink = (
       save();
     } else if (regained) save();
     return { socket, route: proven };
+  };
+  /**
+   * Noise spec, "Client": registers this pairing's static with the host over a proven plaintext
+   * connection (a signed `POST /noise-key`, public keys only) and keeps the host's, checked against the
+   * pin. The proof on that connection is what tells a reset host (`identity-changed`) apart.
+   */
+  const register = async (): Promise<void> => {
+    const { socket, route } = await connect(true, false);
+    const body = JSON.stringify(signBinding(deviceKey, row.deviceId, noiseStatic.publicKey));
+    const answer = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          createConnection: (() => socket) as never,
+          host: route.address,
+          port: route.port,
+          method: "POST",
+          path: NOISE_KEY_PATH,
+          headers: { ...signedHeaders("POST", NOISE_KEY_PATH), connection: "close", "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) },
+          timeout: REMOTE_DIAL_TIMEOUT_MS,
+        },
+        (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (c: string) => {
+            text += c;
+            if (text.length > NOISE_ANSWER_MAX) req.destroy();
+          });
+          res.once("end", () => resolve({ status: res.statusCode ?? 0, text }));
+          res.once("error", reject);
+        },
+      );
+      req.once("timeout", () => req.destroy(new DialError({ reason: "timeout" })));
+      req.once("error", reject);
+      req.end(body);
+    }).finally(() => socket.destroy());
+    if (answer.status !== HTTP_OK) throw new DialError({ reason: "refused" });
+    let parsed: { pub?: unknown; sig?: unknown } = {};
+    try {
+      parsed = JSON.parse(answer.text) as typeof parsed;
+    } catch {
+      // not a binding
+    }
+    const raw = verifyHostBinding(pin, row.hostId, parsed);
+    if (raw === undefined) throw new DialError({ reason: "refused" });
+    hostNoise = raw;
+    persistHostNoise(row.hostId, raw.toString("base64url"));
+  };
+  /**
+   * Every connection to the host is Noise (spec): registered first when this pairing has no host
+   * static yet; a handshake every route refused re-registers once, then fails like an unreachable host.
+   */
+  const dial = async (control: boolean) => {
+    if (hostNoise === undefined) await register();
+    try {
+      return await connect(control, true);
+    } catch (e) {
+      if (!(e instanceof NoiseRefused)) throw e;
+      await register();
+      return await connect(control, true);
+    }
   };
   const verifiedSocket: HostLink["verifiedSocket"] = () => dial(false);
   /** The host's tailnet routes (`GetHostRoutes`): a new answer replaces the learned set, stored at once. */
@@ -678,9 +754,15 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
       );
 
       const readRow = (hostId: string) =>
-        sql<{ hostId: string; name: string; hostPub: string; deviceId: string; sealed: string; lastAddresses: string }>`
-          SELECT host_id AS hostId, name, host_pub AS hostPub, device_id AS deviceId, device_key_sealed AS sealed, last_addresses AS lastAddresses
+        sql<{ hostId: string; name: string; hostPub: string; deviceId: string; sealed: string; lastAddresses: string; hostNoisePub: string | null }>`
+          SELECT host_id AS hostId, name, host_pub AS hostPub, device_id AS deviceId, device_key_sealed AS sealed, last_addresses AS lastAddresses,
+            host_noise_pub AS hostNoisePub
           FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie);
+
+      /** Noise spec: the host's static, kept for this pairing only (the row's device key must still be this link's). */
+      const persistHostNoise = (hostId: string, pub: string, deviceId: string) => {
+        Effect.runFork(sql`UPDATE paired_hosts SET host_noise_pub = ${pub} WHERE host_id = ${hostId} AND device_id = ${deviceId}`.pipe(Effect.ignore));
+      };
 
       const persistRoute = (hostId: string, routes: readonly RemoteRoute[], trusted: (r: RemoteRoute) => boolean, learned: readonly RemoteRoute[]) => {
         const text = routesText(routes, trusted, learned);
@@ -727,9 +809,23 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
           }
           const made: ManagedLink = yield* Effect.try({
             try: () =>
-              makeLink({ hostId: row.hostId, name: row.name, hostPub: row.hostPub, deviceId: row.deviceId, sealed: row.sealed, ...(({ routes, learned, untrusted }) => ({ routes, learned, untrusted }))(routesOf(row.lastAddresses)) }, config, persistRoute, () => {
-                if (links.get(hostId) === made) links.delete(hostId);
-              }),
+              makeLink(
+                {
+                  hostId: row.hostId,
+                  name: row.name,
+                  hostPub: row.hostPub,
+                  deviceId: row.deviceId,
+                  sealed: row.sealed,
+                  hostNoisePub: row.hostNoisePub,
+                  ...(({ routes, learned, untrusted }) => ({ routes, learned, untrusted }))(routesOf(row.lastAddresses)),
+                },
+                config,
+                persistRoute,
+                () => {
+                  if (links.get(hostId) === made) links.delete(hostId);
+                },
+                (id, pub) => persistHostNoise(id, pub, row.deviceId),
+              ),
             // A device key the data key cannot open: as good as no pairing.
             catch: () => notFound,
           });
