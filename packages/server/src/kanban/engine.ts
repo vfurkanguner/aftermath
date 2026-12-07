@@ -250,7 +250,9 @@ import { deleteKeptReports, E2E_PARALLEL_RUNS_ENV, runSuite, type SuiteOutcome }
 import {
   appKeyOf,
   ExclusiveKeys,
-  suiteTimeoutFor,
+  promotable,
+  refreshedAppKey,
+  suiteTimeoutOf,
   TestSlots,
   testClaimable,
   testWaitingFor,
@@ -714,6 +716,12 @@ export interface KanbanEngineShape {
    * has not started yet waits on, and starts on, the new one. A started run keeps its own.
    */
   readonly followCardAccount: (cardId: string, accountId: string) => void;
+  /**
+   * The project's App start command or App URL changed (follow-ups B): its queued test runs wait
+   * on the app key their next set-up takes (`refreshedAppKey`), not the one of an earlier claim, so
+   * one whose project no longer starts an app is no longer held behind another run's App URL.
+   */
+  readonly testAppChanged: (projectId: string, app: { readonly url: string } | null) => Effect.Effect<void>;
   /**
    * Why a queued run of the card is not being started, or null: `account-login` while its
    * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`); `test-run` for a
@@ -2292,8 +2300,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
               reportDir:
                 reportsRoot === null ? join(setup.worktree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, run.id) : join(reportsRoot, run.id),
-              // Fewer workers when it shares the machine, so a longer timeout (`suiteTimeoutFor`).
-              timeoutMs: suiteTimeoutFor(setup.timeoutMs, parallelSuites),
+              // Fewer workers when it shares the machine, so a longer timeout; only a suite told its
+              // share (unsandboxed: `extraEnv` below) takes fewer (`suiteTimeoutOf`).
+              timeoutMs: suiteTimeoutOf(setup.timeoutMs, parallelSuites, policy === null),
               app: setup.app,
               sandbox: policy === null ? null : { policy, doctorCommand: yield* doctorCommand(setup.worktree) },
               // The suite takes its share of the machine: the suites running as it starts, itself
@@ -3133,11 +3142,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const agentFull = usedSlots() >= maxRunning;
         if (agentFull && !testSlotFree()) return;
         // Something to claim: any queued run while an agent slot is free; with every agent slot
-        // taken, only a queued test run (it needs a test slot alone). Otherwise no DB read: an
-        // agent-only queue at full slots returns here, as before test slots.
+        // taken, only a queued test run that needs no agent slot (`promotable`). Otherwise no DB
+        // read: an agent-only queue at full slots returns here, as before test slots.
         let anyQueued = false;
         for (const run of runs.values()) {
-          if (run.phase === "queued" && (!agentFull || run.kind === "test")) anyQueued = true;
+          if (promotable(run, agentFull)) anyQueued = true;
         }
         if (!anyQueued) return;
         const order = yield* CardRuns.live().pipe(withDb);
@@ -5835,6 +5844,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const run = liveRunOf(cardId);
         if (run !== undefined && (run.phase === "window" || run.phase === "queued")) run.accountId = accountId;
       },
+      testAppChanged: (projectId, app) =>
+        Effect.gen(function* () {
+          for (const run of runs.values()) {
+            if (run.kind !== "test" || run.phase !== "queued" || run.projectId !== projectId) continue;
+            const key = refreshedAppKey(run.appKey, app);
+            if (key !== undefined) run.appKey = key;
+          }
+          yield* changed(projectId);
+          yield* promote;
+        }),
       waitingForOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;

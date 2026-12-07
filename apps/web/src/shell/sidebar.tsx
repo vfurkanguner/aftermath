@@ -687,14 +687,14 @@ function ChildRow({
   );
 }
 
+/** `aria-keyshortcuts` of a row with a menu: the keys `opensMenu` takes. */
+const MENU_KEYS = "Shift+F10 ContextMenu";
 /**
  * The context-menu key (or Shift+F10) on a row opens its chat options. The options button beside
  * the row is out of the tab order and hidden from the accessibility tree: a tree's rows may hold
  * only tree items and groups (axe `aria-required-children`, the UI audit), so the row itself is the
  * keyboard's (and a screen reader's) way to the menu, as a right-click is the mouse's.
  */
-/** `aria-keyshortcuts` of a row with a menu: the keys `opensMenu` takes. */
-const MENU_KEYS = "Shift+F10 ContextMenu";
 const opensMenu = (e: { readonly key: string; readonly shiftKey: boolean }): boolean =>
   e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 const openMenuFromKey = (e: { preventDefault: () => void }, open: (on: boolean) => void): void => {

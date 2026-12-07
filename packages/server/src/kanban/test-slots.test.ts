@@ -8,7 +8,10 @@ import { runSuite, type SuiteOutcome } from "./test-run.js";
 import {
   appKeyOf,
   ExclusiveKeys,
+  promotable,
+  refreshedAppKey,
   suiteTimeoutFor,
+  suiteTimeoutOf,
   suiteWorkersFor,
   TestSlots,
   testClaimable,
@@ -262,4 +265,46 @@ test("a suite sharing the machine gets its timeout scaled by its share of the wo
   expect(suiteTimeoutFor(base, 1)).toBe(base);
   expect(suiteTimeoutFor(base, 2)).toBe(base * 2);
   expect(suiteTimeoutFor(base, 3)).toBe(base * 4);
+});
+
+test("only a suite told its share gets the scaled timeout; a sandboxed one keeps the owner's", () => {
+  // Follow-ups B, finding 1: a sandboxed suite never gets E2E_PARALLEL_RUNS, keeps every worker,
+  // and so must not hold its slot 4x longer when it hangs beside two others.
+  const base = 15 * 60_000;
+  expect(suiteTimeoutOf(base, 3, true)).toBe(base * 4);
+  expect(suiteTimeoutOf(base, 3, false)).toBe(base);
+  expect(suiteTimeoutOf(base, 1, true)).toBe(base);
+});
+
+test("with every agent slot taken, a test run waiting for its turn's agent slot is nothing to promote", () => {
+  // Follow-ups B: such a run is not claimable (`testClaimable`), so it must not cost every
+  // promotion a DB read.
+  expect(promotable({ phase: "queued", kind: "test", wantsTurn: true }, true)).toBe(false);
+  expect(testClaimable({ testSlotFree: true, agentSlotFree: false, wantsTurn: true })).toBe(false);
+  expect(promotable({ phase: "queued", kind: "test" }, true)).toBe(true);
+  expect(promotable({ phase: "queued", kind: "test", wantsTurn: false }, true)).toBe(true);
+  expect(promotable({ phase: "queued", kind: "agent" }, true)).toBe(false);
+  // A free agent slot: any queued run, a waiting test-writing run included.
+  expect(promotable({ phase: "queued", kind: "test", wantsTurn: true }, false)).toBe(true);
+  expect(promotable({ phase: "queued", kind: "agent" }, false)).toBe(true);
+  expect(promotable({ phase: "running", kind: "test" }, false)).toBe(false);
+});
+
+test("a queued test run waits on the App URL the settings name now, not its earlier claim's", () => {
+  // Follow-ups B: B was requeued behind A's App URL; the owner clears the App settings. B starts
+  // no app now, so nothing holds it.
+  const keys = new ExclusiveKeys<string>();
+  const old = appKeyOf({ url: "http://127.0.0.1:5173" });
+  expect(keys.take(old as string, "A")).toBe(true);
+  const cleared = refreshedAppKey(old, null);
+  expect(cleared).toBeNull();
+  expect(testClaimable({ testSlotFree: true, agentSlotFree: true, wantsTurn: false, keyHeld: cleared !== null && cleared !== undefined && keys.heldByOther(cleared, "B") })).toBe(true);
+  // A new URL: B waits on that one (free), not A's.
+  const moved = refreshedAppKey(old, { url: "http://127.0.0.1:5174" });
+  expect(moved).toBe("app:http://127.0.0.1:5174");
+  expect(keys.heldByOther(moved as string, "B")).toBe(false);
+  // The same URL still waits.
+  expect(keys.heldByOther(refreshedAppKey(old, { url: "http://127.0.0.1:5173" }) as string, "B")).toBe(true);
+  // Never claimed: unknown until its set-up reads the settings.
+  expect(refreshedAppKey(undefined, null)).toBeUndefined();
 });

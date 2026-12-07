@@ -1,0 +1,23 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "tests/card.e2e.ts"
+      },
+      "output": "Wrote tests/card.e2e.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "tests/card.e2e.ts",
+          "text": "import { readdirSync, writeFileSync } from \"node:fs\";\nimport { join } from \"node:path\";\nimport { test } from \"@e2e-dev/web\";\n\n// Phase 13 (follow-ups B): passes only while another board suite runs beside this one. Each suite\n// leaves a marker in FIXTURE_PROBE_DIR, with the share the board told it, and waits for a second.\ntest(\"the card's suite overlaps another\", async ({ app }) => {\n  await app.open(\"/\");\n  const dir = process.env.FIXTURE_PROBE_DIR ?? \"\";\n  writeFileSync(\n    join(dir, `overlap-${process.pid}.json`),\n    JSON.stringify({ pid: process.pid, cwd: process.cwd(), parallel: process.env.E2E_PARALLEL_RUNS ?? null }),\n  );\n  const until = Date.now() + 120_000;\n  while (readdirSync(dir).filter((n) => n.startsWith(\"overlap-\")).length < 2) {\n    if (Date.now() > until) throw new Error(\"no other suite ran beside this one\");\n    await new Promise((resolve) => setTimeout(resolve, 200));\n  }\n});\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Added tests/card.e2e.ts."
+    }
+  ]
+}

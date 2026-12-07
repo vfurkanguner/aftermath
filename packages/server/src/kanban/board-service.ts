@@ -1494,6 +1494,10 @@ export const boardServiceLayer = (
             suiteUnsandboxedValue(p.suiteUnsandboxed),
           ).pipe(withDb);
         }
+        // Follow-ups B: a queued test run waits on the App URL the settings now name (or none).
+        if (appCommand !== stored.appStartCommand.trim() || appUrl !== stored.appUrl.trim()) {
+          yield* engine.testAppChanged(p.projectId, appCommand !== "" && appUrl !== "" ? { url: appUrl } : null);
+        }
         return yield* testSettings(p.projectId);
       });
 

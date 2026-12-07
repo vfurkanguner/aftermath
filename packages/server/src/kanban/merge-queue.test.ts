@@ -172,6 +172,23 @@ describe("settings", () => {
     expect(parseMergeChecks(Option.some("not json"))).toEqual(DEFAULT_MERGE_CHECKS);
     expect(parseMergeChecks(Option.some('[1, ""]'))).toEqual(DEFAULT_MERGE_CHECKS);
   });
+  test("merge.checks: a list saved as an earlier default reads as today's, so it gets the packaging check", () => {
+    // Follow-ups B: any edit in Board settings stored the default of its day; those boards would
+    // otherwise merge an unbundled import without the packaging externals check.
+    expect(parseMergeChecks(Option.some(JSON.stringify(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS])))).toEqual(
+      DEFAULT_MERGE_CHECKS,
+    );
+    expect(
+      parseMergeChecks(Option.some(JSON.stringify(["pnpm install --prefer-offline", "npx vp run -r typecheck", AFFECTED_UNIT_TESTS]))),
+    ).toEqual(DEFAULT_MERGE_CHECKS);
+    expect(parseMergeChecks(Option.some(JSON.stringify([" npx vp run -r typecheck ", AFFECTED_UNIT_TESTS])))).toContain(PACKAGING_EXTERNALS);
+    // The owner's own list stays theirs, even one without the check.
+    expect(parseMergeChecks(Option.some(JSON.stringify([AFFECTED_UNIT_TESTS, "npx vp run --no-cache -r typecheck"])))).toEqual([
+      AFFECTED_UNIT_TESTS,
+      "npx vp run --no-cache -r typecheck",
+    ]);
+    expect(parseMergeChecks(Option.some(JSON.stringify([AFFECTED_UNIT_TESTS])))).toEqual([AFFECTED_UNIT_TESTS]);
+  });
   test("merge.checks: a leftover pnpm install entry is dropped (the harness's step now)", () => {
     expect(parseMergeChecks(Option.some('["pnpm install --prefer-offline", "npx vp run -r typecheck"]'))).toEqual([
       "npx vp run -r typecheck",

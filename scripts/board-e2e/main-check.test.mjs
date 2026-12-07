@@ -5,12 +5,32 @@
 // and how the report marks them without hiding them.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { headOf, MAIN_CHECK_MIN_MS, rerunPlan, tooLateFor } from "./main-check.mjs";
-import { annotateFailures, failedKeys, failedTests, markPreExisting, toHtml } from "./report.mjs";
+import {
+  abandonMainCheck,
+  addMainCheckWorktree,
+  headOf,
+  MAIN_CHECK_MIN_MS,
+  rerunPlan,
+  staleMainChecks,
+  sweepMainChecks,
+  tooLateFor,
+} from "./main-check.mjs";
+import { packagingResult } from "./packaging.mjs";
+import {
+  annotateFailures,
+  failedKeys,
+  failedTests,
+  failureSignature,
+  markPreExisting,
+  noLaneReportCopy,
+  toHtml,
+  toReportDocument,
+  withoutLaneReports,
+} from "./report.mjs";
 
 const doc = () => ({
   schemaVersion: "report-1",
@@ -29,15 +49,26 @@ const doc = () => ({
   },
 });
 
-/** A one-lane Playwright JSON report with these tests' outcomes. */
+/** A one-lane Playwright JSON report with these tests' outcomes (a failure's message: `message`). */
 const lane = (tests) => ({
   lane: "functional",
   report: {
     stats: { duration: 1 },
-    suites: tests.map(([file, title, ok]) => ({
+    suites: tests.map(([file, title, ok, message]) => ({
       title: file,
       file,
-      specs: [{ title, file, tests: [{ status: ok ? "expected" : "unexpected", results: [{ status: ok ? "passed" : "failed" }] }] }],
+      specs: [
+        {
+          title,
+          file,
+          tests: [
+            {
+              status: ok ? "expected" : "unexpected",
+              results: [{ status: ok ? "passed" : "failed", ...(message === undefined ? {} : { error: { message } }) }],
+            },
+          ],
+        },
+      ],
     })),
   },
 });
@@ -65,8 +96,8 @@ test("failures that also fail at main's head are marked pre-existing, listed, an
   // At main: the drawer and MCP failures fail too; the card's own one is not run there or passes.
   const onMain = failedKeys([
     lane([
-      ["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false],
-      ["phase-15-mcp-apps.spec.ts", "mcp-app-read-only", false],
+      ["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false, "lamp"],
+      ["phase-15-mcp-apps.spec.ts", "mcp-app-read-only", false, "x"],
       ["phase-13-test-runs.spec.ts", "mine", true],
     ]),
   ]);
@@ -87,7 +118,7 @@ test("failures that also fail at main's head are marked pre-existing, listed, an
 
 test("nothing fails at main: the report is unchanged", () => {
   const before = doc();
-  const { doc: after, marked } = markPreExisting(before, new Set(), "abc");
+  const { doc: after, marked } = markPreExisting(before, new Map(), "abc");
   assert.equal(after, before);
   assert.deepEqual(marked, []);
 });
@@ -109,7 +140,7 @@ test("main's head is read from the base ref, else origin/<base>; an unknown base
 });
 
 test("each failure that still counts says what the main check found, in its own message", () => {
-  const onMain = failedKeys([lane([["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false]])]);
+  const onMain = failedKeys([lane([["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false, "lamp"]])]);
   const { doc: marked } = markPreExisting(doc(), onMain, "7dbaccd7865ed0ab");
   const out = annotateFailures(marked, "checked against main 7dbaccd786: passes there, so this change's");
   const byTitle = Object.fromEntries(out.run.results.map((r) => [r.titlePath[0], r.attempts.at(-1)?.error?.message]));
@@ -124,4 +155,147 @@ test("the check is skipped when too little of the run's time is left, and says h
   assert.equal(tooLateFor(null), null);
   assert.equal(tooLateFor(MAIN_CHECK_MIN_MS + 1), null);
   assert.match(tooLateFor(5 * 60_000) ?? "", /^only 5 min of the run's time left \(it needs 15\)$/);
+});
+
+test("a serial spec's failure is re-run with its whole spec, never its one test alone", () => {
+  // Follow-ups B: its tests build on the ones before; one alone at main fails for that reason.
+  const tests = [
+    { file: "phase-14-pairing.spec.ts", titlePath: ["fifth step"] },
+    { file: "phase-14-pairing.spec.ts", titlePath: ["sixth step"] },
+    { file: "phase-13-drawer-tests.spec.ts", titlePath: ["badge-tests-failed"] },
+  ];
+  const plan = rerunPlan(tests, () => true, (file) => file === "phase-14-pairing.spec.ts");
+  assert.deepEqual(plan.specs, ["phase-14-pairing.spec.ts", "phase-13-drawer-tests.spec.ts"]);
+  const grep = new RegExp(plan.grep);
+  assert.match("chromium phase-14-pairing.spec.ts first step", grep);
+  assert.match("chromium phase-13-drawer-tests.spec.ts badge-tests-failed", grep);
+  assert.doesNotMatch("chromium phase-13-drawer-tests.spec.ts badge-passes", grep);
+  // Only serial specs: no --grep at all (each runs whole).
+  assert.equal(rerunPlan(tests.slice(0, 1), () => true, () => true).grep, null);
+  assert.deepEqual(rerunPlan(tests.slice(0, 1), () => true, () => true).specs, ["phase-14-pairing.spec.ts"]);
+});
+
+test("a failure counts as main's only when main fails it the same way", () => {
+  // Follow-ups B: a timeout under load at main says nothing about the card's failed assertion.
+  const card = {
+    schemaVersion: "report-1",
+    notes: [],
+    run: {
+      durationMs: 1,
+      results: [
+        {
+          titlePath: ["same"],
+          file: "a.spec.ts",
+          status: "failed",
+          attempts: [{ error: { message: "Error: Timed out 5000ms waiting for expect(locator).toBeVisible()\nLocator: getByTestId('x')\n\nCall log: …" } }],
+        },
+        {
+          titlePath: ["different"],
+          file: "a.spec.ts",
+          status: "failed",
+          attempts: [{ error: { message: "Error: expect(received).toBe(expected)\nExpected: 3\nReceived: 2" } }],
+        },
+      ],
+      summary: { selected: 2, passed: 0, failed: 2, flaky: 0 },
+    },
+  };
+  const onMain = failedKeys([
+    lane([
+      // Another timing, the same assertion on the same locator: the same failure.
+      ["a.spec.ts", "same", false, "Error: Timed out 7000ms waiting for expect(locator).toBeVisible()\nLocator: getByTestId('x')"],
+      ["a.spec.ts", "different", false, "Test timeout of 30000ms exceeded."],
+    ]),
+  ]);
+  const { doc: out, marked } = markPreExisting(card, onMain, "7dbaccd7865ed0ab");
+  assert.deepEqual(marked, ["a.spec.ts › same"]);
+  assert.equal(out.run.summary.failed, 1);
+  const different = out.run.results.find((r) => r.titlePath[0] === "different");
+  assert.equal(different.preExistingOnMain, undefined);
+  assert.match(different.attempts[0].error.message, /\[fails at main 7dbaccd786 too, but differently \(Test timeout of #ms exceeded\.\), so this change's\]$/);
+  // The generic main-check line is not added on top.
+  const annotated = annotateFailures(out, "checked against main 7dbaccd786: passes there, so this change's");
+  assert.doesNotMatch(annotated.run.results.find((r) => r.titlePath[0] === "different").attempts[0].error.message, /passes there/);
+  // Another locator is another failure.
+  assert.notEqual(
+    failureSignature("Error: Timed out 5000ms waiting for expect(locator).toBeVisible()\nLocator: getByTestId('x')"),
+    failureSignature("Error: Timed out 5000ms waiting for expect(locator).toBeVisible()\nLocator: getByTestId('y')"),
+  );
+});
+
+test("the packaging check is never re-run at main or annotated by the main check", () => {
+  const check = packagingResult({ exit: 1, output: "FAIL" });
+  const { doc: report } = toReportDocument([], { checks: [check] });
+  assert.deepEqual(failedTests(report), []);
+  const out = annotateFailures(report, "checked against main abc: passes there, so this change's");
+  assert.doesNotMatch(out.run.results[0].attempts[0].error.message, /checked against main/);
+});
+
+test("no lane report: a harness error, unless a check failed, whose result the report then keeps", () => {
+  // Follow-ups B: a lane crashing at startup must not hide a failed packaging externals check.
+  const failed = packagingResult({ exit: 1, output: "[check-externals] FAIL" });
+  const passed = packagingResult({ exit: 0, output: "" });
+  assert.equal(withoutLaneReports([], [], 1), null);
+  assert.equal(withoutLaneReports([], [passed], 1), null);
+  const kept = withoutLaneReports([], [failed], 1);
+  assert.deepEqual(kept?.map((c) => c.titlePath[0]), ["packaging externals check", "e2e/run.mjs"]);
+  const { doc: report } = toReportDocument([], { checks: kept ?? [] });
+  assert.equal(report.run.summary.failed, 2);
+  assert.equal(report.run.results[1].attempts[0].error.message, noLaneReportCopy(1));
+  // With lane reports the checks are as they were.
+  const lanes = [lane([["a.spec.ts", "t", true]])];
+  assert.deepEqual(withoutLaneReports(lanes, [failed], 0), [failed]);
+});
+
+const gitRepo = () => {
+  const repo = mkdtempSync(join(tmpdir(), "main-check-repo-"));
+  const g = (...args) =>
+    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
+  g("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  g("add", ".");
+  g("commit", "-qm", "a");
+  return { repo, g, sha: g("rev-parse", "HEAD").stdout.trim() };
+};
+const listed = (g) => g("worktree", "list", "--porcelain").stdout;
+
+test("a stopped main check's worktree is unregistered and deleted", () => {
+  const { repo, g, sha } = gitRepo();
+  try {
+    const dir = addMainCheckWorktree(repo, sha);
+    assert.notEqual(dir, null);
+    assert.match(dir, new RegExp(`ae2e-main-${process.pid}-`));
+    assert.ok(listed(g).includes(dir));
+    abandonMainCheck();
+    assert.equal(existsSync(dir), false);
+    assert.equal(existsSync(`${dir}-trash`), false);
+    assert.equal(listed(g).includes(dir), false);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a killed run's leftover main check is swept by the next run; a live run's is kept", () => {
+  // Follow-ups B: SIGKILL mid-delete left a registered worktree and a partly deleted tree.
+  const { repo, g, sha } = gitRepo();
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "main-check-tmp-")));
+  try {
+    const dead = join(tmp, "ae2e-main-4000001-abc");
+    const live = join(tmp, "ae2e-main-4000002-def");
+    const trash = join(tmp, "ae2e-main-4000001-ghi-trash");
+    g("worktree", "add", "--detach", dead, sha);
+    g("worktree", "add", "--detach", live, sha);
+    mkdirSync(join(trash, "node_modules"), { recursive: true });
+    const isAlive = (pid) => pid === 4000002;
+    assert.deepEqual(staleMainChecks([dead, live, trash, join(tmp, "other")], isAlive), [dead, trash]);
+    const swept = sweepMainChecks(repo, { dir: tmp, isAlive });
+    assert.deepEqual([...swept].sort(), [dead, trash].sort());
+    assert.equal(existsSync(dead), false);
+    assert.equal(existsSync(trash), false);
+    assert.equal(existsSync(live), true);
+    assert.equal(listed(g).includes(dead), false);
+    assert.ok(listed(g).includes(live));
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

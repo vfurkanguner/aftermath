@@ -121,6 +121,8 @@ const CAPTURE_BROWSER_USE = /helpers\/auth-browser/;
 const DEVICE_SPEC = /^(phase-12-.*|phase-14-owner-only)\.spec\.ts$/;
 /** A spec whose tests run in order and build on each other: never a subset. */
 const SERIAL_SPEC = /test\.describe\.serial\s*\(|mode:\s*["']serial["']/;
+/** Whether a spec's tests run in order and build on each other (`SERIAL_SPEC`): run whole, never a subset. */
+export const isSerialSpec = (source) => SERIAL_SPEC.test(source);
 
 export const SKIP_REASONS = {
   live: "spends real money on the owner's Claude login (opt-in only)",

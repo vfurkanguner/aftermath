@@ -55,8 +55,17 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { annotateFailures, failedTests, markPreExisting, RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
-import { abandonMainCheck, failuresOnMain, tooLateFor } from "./board-e2e/main-check.mjs";
+import {
+  annotateFailures,
+  failedTests,
+  markPreExisting,
+  noLaneReportCopy,
+  RESULTS_DIR,
+  toHtml,
+  toReportDocument,
+  withoutLaneReports,
+} from "./board-e2e/report.mjs";
+import { abandonMainCheck, failuresOnMain, mainCheckStep, sweepMainChecks, tooLateFor } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
@@ -272,13 +281,15 @@ function ownScreenshots() {
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
 function writeReport(jsonDir, output, selection, notes, runExit, checks) {
   const lanes = readLaneReports(jsonDir);
-  if (lanes.length === 0)
-    fail(`e2e/run.mjs wrote no Playwright report (exit ${runExit ?? "signal"})`);
+  // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
+  // the report keeps that failure (the packaging externals check), with the missing report as one.
+  const laneless = withoutLaneReports(lanes, checks, runExit);
+  if (laneless === null) fail(noLaneReportCopy(runExit));
   const own = ownScreenshots();
   const translated = toReportDocument(lanes, {
     skipped: selection.skipped,
     notes,
-    checks,
+    checks: laneless,
     screenshotOf: (file, title) => own.get(`${file.split("/").pop()}\u0000${title}`) ?? null,
   });
   // Screenshots the board can keep: copied under results/; one that cannot be copied is left out.
@@ -368,6 +379,12 @@ rmSync(jsonDir, { recursive: true, force: true });
 mkdirSync(join(output, RESULTS_DIR), { recursive: true });
 
 recoverUnfinishedRun();
+// A killed run's main check left its worktree and its installed copy: removed before this run adds
+// its own (a live run's is left alone: up to three runs share the Mac).
+if (opts.mainCheck) {
+  const swept = sweepMainChecks(root);
+  if (swept.length > 0) console.log(`board-e2e: removed ${swept.length} leftover main-check worktree(s): ${swept.join(", ")}`);
+}
 
 // A fresh card worktree has no node_modules.
 if (!existsSync(join(root, "node_modules", ".bin", "playwright"))) {
@@ -410,10 +427,12 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
     // may still write into e2e/artifacts, so restore once the child closed (or the wait ran out),
     // and keep the record: the next run restores again before it starts. A SIGKILL mid-restore
     // loses nothing either (the restore is staged, then swapped in; the record stays until checked).
+    // The suite's child, or the main check's running step (its install, build or re-run).
+    const child = current ?? mainCheckStep();
     const wait =
-      current === null
+      child === null
         ? Promise.resolve()
-        : Promise.race([current, new Promise((r) => setTimeout(r, STOP_WAIT_MS))]);
+        : Promise.race([child, new Promise((r) => setTimeout(r, STOP_WAIT_MS))]);
     void wait.then(() => {
       cleanUp({ stopped: true });
       // A main check under way: its worktree and its installed, built copy go too.

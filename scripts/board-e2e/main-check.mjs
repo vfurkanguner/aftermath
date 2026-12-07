@@ -7,12 +7,12 @@
 // Everything here is best effort: a main check that cannot run (no base, git, install or build
 // fails) leaves every failure the card's, and the report says why.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ensureElectron } from "./electron.mjs";
 import { failedKeys } from "./report.mjs";
-import { grepOf } from "./select.mjs";
+import { grepOf, isSerialSpec } from "./select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./web-fixture.mjs";
 
 const PERF_GREP_INVERT = "@perf(?![\\w-])";
@@ -21,6 +21,33 @@ export const MAIN_CHECK_MIN_MS = 15 * 60_000;
 
 /** The main-check worktree while one exists (`abandonMainCheck` removes it). */
 let active = null;
+/** The close of the main check's running step (install, build, run.mjs), while one runs. */
+let stepClosed = null;
+
+/** The running main-check step's close, or null: a stop waits for it as for the suite's own child. */
+export const mainCheckStep = () => stepClosed;
+
+/** Its dirs are named for the run's pid, so a later run can tell a dead run's leftovers. */
+const DIR_PREFIX = "ae2e-main-";
+const OWNED = /^ae2e-main-(\d+)-/;
+
+/**
+ * Removes a main-check worktree quickly: renamed aside first (one rename), so `git worktree prune`
+ * drops its registration at once even if the delete of its installed, built tree is cut short (the
+ * next run's `sweepMainChecks` deletes what is left: the name keeps its owner's pid).
+ */
+function removeWorktree(root, dir) {
+  const trash = `${dir}-trash`;
+  try {
+    renameSync(dir, trash);
+  } catch {
+    // Already gone, or not renameable: git removes what it can.
+    git(root, ["worktree", "remove", "--force", dir]);
+  }
+  git(root, ["worktree", "prune"]);
+  rmSync(trash, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true });
+}
 
 /**
  * Removes the main-check worktree now, synchronously: the board stopped the run (SIGTERM) while the
@@ -31,9 +58,64 @@ export function abandonMainCheck() {
   if (active === null) return;
   const { root, dir } = active;
   active = null;
-  git(root, ["worktree", "remove", "--force", dir]);
+  removeWorktree(root, dir);
+}
+
+/** Adds the detached main-check worktree at `sha`; its dir, or null when git failed. */
+export function addMainCheckWorktree(root, sha) {
+  const dir = mkdtempSync(join(tmpdir(), `${DIR_PREFIX}${process.pid}-`));
   rmSync(dir, { recursive: true, force: true });
-  git(root, ["worktree", "prune"]);
+  if (git(root, ["worktree", "add", "--detach", dir, sha]) === null) return null;
+  active = { root, dir };
+  return dir;
+}
+
+/** Whether process `pid` still runs (one we may not signal counts as running). */
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+};
+
+/** The paths (main-check dirs) whose owning run is gone: `isAlive(pid)` false. */
+export const staleMainChecks = (paths, isAlive = alive) =>
+  paths.filter((p) => {
+    const m = OWNED.exec(basename(p));
+    return m !== null && Number(m[1]) !== process.pid && !isAlive(Number(m[1]));
+  });
+
+/**
+ * Removes what a killed run's main check left (follow-ups B): its registered worktree and its dir,
+ * in the temp dir or wherever git lists it. A live run's check is left alone (three runs at once).
+ */
+export function sweepMainChecks(root, { dir = tmpdir(), isAlive = alive } = {}) {
+  const listed = (git(root, ["worktree", "list", "--porcelain"]) ?? "")
+    .split("\n")
+    .filter((l) => l.startsWith("worktree "))
+    .map((l) => l.slice("worktree ".length));
+  let local = [];
+  try {
+    local = readdirSync(dir)
+      .filter((n) => n.startsWith(DIR_PREFIX))
+      .map((n) => join(dir, n));
+  } catch {
+    // No temp dir to read: only git's list.
+  }
+  // One path per dir: git lists real paths (/private/tmp), the temp dir may be a symlink (/tmp).
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const stale = staleMainChecks([...new Set([...listed, ...local].map(real))], isAlive);
+  for (const p of stale) removeWorktree(root, p);
+  if (stale.length === 0) git(root, ["worktree", "prune"]);
+  return stale;
 }
 
 /** Why the check must not start with `remainingMs` of the run left, or null. */
@@ -54,13 +136,20 @@ export function headOf(root, base) {
 
 /**
  * The `--grep` and spec files that run exactly these tests (`failedTests` of report.mjs), keeping
- * only the specs main has (a spec new in the card cannot be main's failure).
+ * only the specs main has (a spec new in the card cannot be main's failure). A serial spec
+ * (`isSerial`) runs whole (follow-ups B): its tests build on the ones before them, so one run alone
+ * at main would fail for that reason and hide the card's regression as main's.
  */
-export function rerunPlan(tests, specExists) {
+export function rerunPlan(tests, specExists, isSerial = () => false) {
   const byFile = new Map();
   for (const t of tests) {
     if (!specExists(t.file)) continue;
+    if (isSerial(t.file)) {
+      byFile.set(t.file, null);
+      continue;
+    }
     const list = byFile.get(t.file) ?? [];
+    if (list === null) continue;
     list.push({ title: t.titlePath.at(-1) ?? "" });
     byFile.set(t.file, list);
   }
@@ -72,6 +161,11 @@ const step = (command, args, { cwd, env = {} }) =>
   new Promise((done) => {
     console.log(`\n[main check] $ ${[command, ...args].join(" ")}`);
     const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...env } });
+    const closed = new Promise((settle) => child.on("close", settle));
+    stepClosed = closed;
+    void closed.then(() => {
+      if (stepClosed === closed) stepClosed = null;
+    });
     child.on("error", () => done(null));
     child.on("close", (code) => done(code));
   });
@@ -90,19 +184,22 @@ const readLanes = (dir) => {
 };
 
 /**
- * Runs `tests` at main's head. Resolves `{ sha, onMain }` (`onMain`: keys of the tests that failed
- * there too) or `{ error }` (why no failure could be attributed to main).
+ * Runs `tests` at main's head. Resolves `{ sha, onMain }` (`onMain`: the tests that failed there
+ * too, key → failure signature; report.mjs `failedKeys`) or `{ error }` (why no failure could be
+ * attributed to main).
  */
 export async function failuresOnMain({ root, base, tests, env = {} }) {
   const sha = headOf(root, base);
   if (sha === null) return { error: `no ${base} to compare with` };
-  const dir = mkdtempSync(join(tmpdir(), "ae2e-main-"));
-  rmSync(dir, { recursive: true, force: true });
-  if (git(root, ["worktree", "add", "--detach", dir, sha]) === null) return { error: "git worktree add failed" };
-  active = { root, dir };
+  const dir = addMainCheckWorktree(root, sha);
+  if (dir === null) return { error: "git worktree add failed" };
   try {
-    const plan = rerunPlan(tests, (file) => existsSync(join(dir, "e2e", file)));
-    if (plan.specs.length === 0) return { sha, onMain: new Set() };
+    const plan = rerunPlan(
+      tests,
+      (file) => existsSync(join(dir, "e2e", file)),
+      (file) => isSerialSpec(readFileSync(join(dir, "e2e", file), "utf8")),
+    );
+    if (plan.specs.length === 0) return { sha, onMain: new Map() };
     const installed = await step("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: dir });
     if (installed !== 0) return { error: `pnpm install failed at main's head (exit ${installed ?? "none: pnpm did not start"})` };
     const built = await step("npx", ["vp", "run", "-r", "build"], { cwd: dir });
@@ -118,7 +215,15 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
     mkdirSync(jsonDir, { recursive: true });
     await step(
       process.execPath,
-      [join(dir, "e2e", "run.mjs"), "--all", ...plan.specs, "--grep", plan.grep, "--grep-invert", PERF_GREP_INVERT],
+      [
+        join(dir, "e2e", "run.mjs"),
+        "--all",
+        ...plan.specs,
+        // Every spec serial (run whole): no --grep.
+        ...(plan.grep === null ? [] : ["--grep", plan.grep]),
+        "--grep-invert",
+        PERF_GREP_INVERT,
+      ],
       { cwd: dir, env: { ...env, AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir } },
     );
     const lanes = readLanes(jsonDir);
