@@ -26,7 +26,8 @@
   --text-muted: #9b9b9b;
   --accent: #2f2f2f;
   --accent-foreground: #ececec;
-  --danger: #ef4444;
+  /* 5.2:1 on --surface-2 (#ef4444 read 3.7:1: the UI audit's axe:color-contrast); fills use --danger-fill. */
+  --danger: #f26969;
   --ok: #22c55e;
   /* Usage (phase 5b): chart bars (5.0:1 on --surface), the active bar, gridlines, warnings. */
   --chart-bar: #8a8a8a;

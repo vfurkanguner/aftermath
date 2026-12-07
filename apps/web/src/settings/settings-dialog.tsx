@@ -10,9 +10,9 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { useAccounts, useAppSettings } from "@/data/accounts";
+import { refreshAccounts, useAccounts, useAppSettings } from "@/data/accounts";
 import { cn } from "@/lib/utils";
 import { PairedHostsSection } from "@/remote/paired-hosts";
 import { isRemoteWindow } from "@/remote/remote-config";
@@ -74,6 +74,10 @@ export function SettingsDialog() {
 function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
   const settings = useAppSettings();
   const accounts = useAccounts();
+  // The shared accounts list may be older than a file changed on disk: read it afresh on open.
+  useEffect(() => {
+    if (!isRemoteWindow()) void refreshAccounts();
+  }, []);
   // A host's window shows the host's shared settings only: accounts, sign-in, remote access and
   // pairing, this Mac's microphone and its sleep are host-only.
   const remote = isRemoteWindow();

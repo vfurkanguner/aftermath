@@ -1,7 +1,7 @@
 import type { Account, AppSettings } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { useSyncExternalStore } from "react";
-import { onConnected } from "./connection";
+import { call, onConnected } from "./connection";
 
 /*
  * The accounts list and the app settings (phase 9): one shared `WatchAccounts` and one shared
@@ -98,6 +98,20 @@ const subscribeSettings = subscribeTo(settings, () =>
 
 const accountsSnapshot = (): ReadonlyArray<Account> | null => accounts.value;
 const settingsSnapshot = (): AppSettings | null => settings.value;
+
+/**
+ * A fresh accounts snapshot now, into the shared one. Link states are read when a `WatchAccounts`
+ * subscribes, and the server pushes on account changes only: a linked file replaced on disk is not
+ * one. The shared subscription stays open while anything uses it (the composer's account picker,
+ * from launch on), so without this the Settings modal showed a link state that was no longer true
+ * ("Linked" for a replaced settings.json). The modal asks for one each time it opens. Only while
+ * the shared subscription is open: otherwise the next mount starts fresh anyway.
+ */
+export const refreshAccounts = async (): Promise<void> => {
+  const r = await call((client) => client.WatchAccounts({}).pipe(Stream.runHead));
+  if (!r.ok || Option.isNone(r.value) || accounts.dispose === null) return;
+  publish(accounts, shareAccounts(accounts.value, r.value.value));
+};
 
 /** Every non-removed account; `null` until the first snapshot arrives. */
 export const useAccounts = (): ReadonlyArray<Account> | null =>

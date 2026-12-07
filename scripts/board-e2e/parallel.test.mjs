@@ -170,6 +170,10 @@ import { tryAcquire } from ${JSON.stringify(LOCK)};
 const [dir, at] = process.argv.slice(1);
 while (Date.now() < Number(at)) {}
 console.log(tryAcquire("device", { dir }) ? "won" : "lost");
+// Alive until every racer has answered (the test closes stdin): a winner that exited at once would
+// leave a dead holder, which a slower racer may rightly take over (review 4, finding 3).
+process.stdin.resume();
+process.stdin.on("end", () => process.exit(0));
 `;
   for (let round = 0; round < 5; round++) {
     const dir = mkdtempSync(join(tmpdir(), "e2e-locks-"));
@@ -178,19 +182,26 @@ console.log(tryAcquire("device", { dir }) ? "won" : "lost");
       const gone = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
       assert.equal(tryAcquire("device", { dir, pid: Number(gone.stdout) }), true);
       const at = Date.now() + 700;
+      const racers = [];
       const results = await Promise.all(
         Array.from(
           { length: 6 },
           () =>
             new Promise((resolve, reject) => {
               const c = spawn(process.execPath, ["--input-type=module", "-e", RACER, dir, String(at)]);
+              racers.push(c);
               let out = "";
-              c.stdout.on("data", (d) => (out += d));
+              c.stdout.on("data", (d) => {
+                out += d;
+                if (out.includes("\n")) resolve(out.trim());
+              });
               c.on("error", reject);
               c.on("close", () => resolve(out.trim()));
             }),
         ),
       );
+      // Every racer answered while all were alive; now they may go.
+      await Promise.all(racers.map((c) => new Promise((r) => (c.exitCode !== null || c.signalCode !== null ? r() : (c.on("close", r), c.stdin.end())))));
       assert.equal(results.filter((r) => r === "won").length, 1, `round ${round}: ${results.join(",")}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });

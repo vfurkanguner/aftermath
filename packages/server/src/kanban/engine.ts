@@ -2025,9 +2025,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               timeoutMs: setup.timeoutMs,
               app: setup.app,
               sandbox: policy === null ? null : { policy, doctorCommand: yield* doctorCommand(setup.worktree) },
-              // The suite takes its share of the machine: the test runs holding a slot as it starts,
-              // itself included (`E2E_PARALLEL_RUNS_ENV`). A lone run keeps every worker.
-              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(Math.max(1, activeTests.size)) },
+              // The suite takes its share of the machine: the suites running as it starts, itself
+              // included (`suiteFibers`; a run still writing its tests starts no app, so it does
+              // not count) (`E2E_PARALLEL_RUNS_ENV`). Read once: a suite already running keeps its
+              // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
+              // keeps every worker.
+              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(Math.max(1, suiteFibers.size)) },
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).

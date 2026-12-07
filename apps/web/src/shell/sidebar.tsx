@@ -366,7 +366,7 @@ function ThreadRow({
           .join(" ") || undefined
       }
       tabIndex={tree.tabIndex}
-      onKeyDown={tree.onKeyDown}
+      onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
       onFocus={tree.onFocus}
       onClick={(e) =>
         openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
@@ -412,7 +412,7 @@ function ThreadRow({
           )}
         </span>
       ) : null}
-      <span className="truncate">{thread.title}</span>
+      <span className="truncate" title={thread.title}>{thread.title}</span>
     </button>
       {parent === undefined ? null : (
         <>
@@ -422,6 +422,8 @@ function ThreadRow({
             data-testid="thread-caret"
             data-thread-id={thread.id}
             tabIndex={-1}
+            // The row's own aria-expanded and arrow keys do this; a tree holds only its items.
+            aria-hidden="true"
             aria-label={parent.expanded ? "Hide card chats" : "Show card chats"}
             aria-controls={parent.groupId}
             onClick={() => setExpandedChoice(thread.id, !parent.expanded)}
@@ -475,6 +477,9 @@ function ThreadRow({
             data-thread-id={thread.id}
             variant="ghost"
             size="icon"
+            // The row opens this menu from the keyboard (`opensMenu`); see there.
+            tabIndex={-1}
+            aria-hidden="true"
             aria-label={`Chat options for ${thread.title}`}
             className={cn(
               "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
@@ -578,7 +583,7 @@ function ChildRow({
         aria-describedby={thread.subagents !== undefined ? `thread-subagents-${thread.id}-summary` : undefined}
         title={state.tooltip}
         tabIndex={tree.tabIndex}
-        onKeyDown={tree.onKeyDown}
+        onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
         onFocus={tree.onFocus}
         onClick={(e) =>
           openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
@@ -627,6 +632,9 @@ function ChildRow({
                 data-thread-id={thread.id}
                 variant="ghost"
                 size="icon"
+                // The row opens this menu from the keyboard (`opensMenu`); see there.
+                tabIndex={-1}
+                aria-hidden="true"
                 aria-label={`Chat options for ${title}`}
                 className={cn(
                   "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
@@ -653,6 +661,19 @@ function ChildRow({
     </div>
   );
 }
+
+/**
+ * The context-menu key (or Shift+F10) on a row opens its chat options. The options button beside
+ * the row is out of the tab order and hidden from the accessibility tree: a tree's rows may hold
+ * only tree items and groups (axe `aria-required-children`, the UI audit), so the row itself is the
+ * keyboard's (and a screen reader's) way to the menu, as a right-click is the mouse's.
+ */
+const opensMenu = (e: { readonly key: string; readonly shiftKey: boolean }): boolean =>
+  e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+const openMenuFromKey = (e: { preventDefault: () => void }, open: (on: boolean) => void): void => {
+  e.preventDefault();
+  open(true);
+};
 
 const TREE_KEYS: ReadonlySet<string> = new Set<TreeKey>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
@@ -1005,8 +1026,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                     id={listId}
                     inert={!open}
                     className={cn(
-                      "grid transition-[grid-template-rows] duration-(--motion-base) ease-(--motion-easing)",
-                      open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+                      // `visibility` transitions with the rows, so a fold animates closed and then
+                      // hides its chats (a 0fr row only clips them: they kept their boxes and read
+                      // as shown, the fix 988f1136 made for card chats).
+                      "grid transition-[grid-template-rows,visibility] duration-(--motion-base) ease-(--motion-easing)",
+                      open ? "visible grid-rows-[1fr]" : "invisible grid-rows-[0fr]",
                     )}
                   >
                     <div className="flex min-h-0 flex-col overflow-hidden pb-1">

@@ -345,7 +345,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
               <input
                 type="checkbox"
                 data-testid="test-settings-unsandboxed"
-                className="mt-0.5 size-4 accent-primary"
+                className="size-6 shrink-0 accent-primary"
                 checked={form?.suiteUnsandboxed ?? false}
                 disabled={form === null || busy}
                 onChange={(e) => {
@@ -366,7 +366,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
                     type="radio"
                     name="test-turn"
                     data-testid={`test-settings-test-turn-${mode}`}
-                    className="size-4 accent-primary"
+                    className="size-6 shrink-0 accent-primary"
                     checked={(form?.testTurn ?? "auto") === mode}
                     disabled={form === null || busy}
                     onChange={() => setForm((f) => (f === null ? f : { ...f, testTurn: mode }))}

@@ -77,7 +77,7 @@ function DictationLanguageMenu({ disabled }: { disabled: boolean }) {
               data-testid="dictation-language"
               aria-label="Dictation language"
               disabled={disabled}
-              className="-ml-1 w-4 shrink-0 text-text-muted hover:text-text"
+              className="-ml-1 w-6 shrink-0 text-text-muted hover:text-text"
             >
               <ChevronDownIcon className="size-3" aria-hidden="true" />
             </Button>

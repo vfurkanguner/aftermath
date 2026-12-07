@@ -148,7 +148,7 @@ export function AgentSection({ card, agents, accounts, onChange }: AgentSectionP
             data-value={card.permissionMode}
             role="radiogroup"
             aria-label="Permission mode"
-            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border p-0.5"
+            className="inline-flex h-[30px] shrink-0 items-center rounded-md border border-border p-0.5"
           >
             {MODES.map((mode) => {
               const Icon = MODE_ICON[mode];

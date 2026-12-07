@@ -108,7 +108,7 @@ export interface SuiteSpec {
 }
 
 /**
- * How many test runs hold a test slot as this suite starts (itself included), told to every suite:
+ * How many suites are running as this suite starts (itself included), told to every suite:
  * a suite that starts several workers of its own (Aftermath's: 4 Electron apps) takes its share, so
  * three runs at once do not start twelve apps on one Mac and fail on timing, while a lone run keeps
  * them all.
