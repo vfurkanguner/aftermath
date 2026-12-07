@@ -29,6 +29,7 @@ import {
   resolveChecks,
   RUN_LIVE_REASON,
   type SendBack,
+  WORKTREE_GONE_REASON,
 } from "./merge-queue.js";
 
 /** C3 §2, §2a, Safety details: `mergeOne` on temp repositories (the spec's Testing section, revert aside). */
@@ -1073,6 +1074,15 @@ test("Merge column: nothing to merge (no worktree, no commits beyond the base) g
   f.card.worktree = null;
   expect(await run(depsOf(f, { land: landing(f, calls) }), f.card.id)).toEqual({ kind: "nothing", reason: "the card has no worktree" });
   expect(f.card).toMatchObject({ column: "done", mergeState: null });
+  // A worktree that existed and is gone is not "nothing to merge": refused, kept in Merge.
+  const gone = fixture();
+  gone.card.worktree = null;
+  gone.card.hadWorktree = true;
+  expect(await run(depsOf(gone, { land: landing(gone, calls) }), gone.card.id)).toEqual({
+    kind: "refused",
+    reason: WORKTREE_GONE_REASON,
+  });
+  expect(gone.card).toMatchObject({ column: "merge", mergeState: "failed" });
   const g = fixture({});
   expect(await run(depsOf(g, { land: landing(g, calls) }), g.card.id)).toEqual({ kind: "nothing", reason: NOT_AHEAD_REASON });
   expect(g.card.column).toBe("done");

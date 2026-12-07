@@ -4,6 +4,7 @@ import { basename, join, sep } from "node:path";
 import {
   type Actor,
   actorActivityLine,
+  landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
@@ -1008,13 +1009,8 @@ export const mergeColumnInUse = (projectId: string, queueRuns: boolean) =>
     ? Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, projectId)).pipe(Effect.map(parseMergeAuto))
     : Effect.succeed(false);
 
-/**
- * 2026-12-07: where a move asked for `asked` lands. With the merge queue in use, Done is reached
- * only through Merge (`done` → `merge`): only the harness moves a card into Done, once its merge
- * landed (`landMerged`). Without it, Merge is passed through (`merge` → `done`).
- */
-export const landingColumn = (asked: BoardColumn, inUse: boolean): BoardColumn =>
-  asked === "done" && inUse ? "merge" : asked === "merge" && !inUse ? "done" : asked;
+/** 2026-12-07: where a move lands (`@aftermath/contracts`; the web client previews the same). */
+export { landingColumn };
 
 /**
  * C3 §1 (2026-12-07: on entering Merge): a card that just entered Merge joins its project's merge
@@ -1034,7 +1030,7 @@ export const placeHeadedDone = (
   queueRuns: boolean,
 ) =>
   Effect.gen(function* () {
-    const into = landingColumn("done", yield* mergeColumnInUse(card.projectId, queueRuns));
+    const into = landingColumn("done", yield* mergeColumnInUse(card.projectId, queueRuns), card.column);
     yield* placeCard(card, into, 0);
     if (into === "merge") yield* enqueueOnMerge(card, by);
     return into;
@@ -3812,7 +3808,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // 2026-12-07 (Merge column): Done is reached only through Merge when the project's merge
         // queue is in use (the owner's drag, an agent's move and the pipeline's alike); without
         // it, Merge is passed through. Everything below decides from where the card really goes.
-        const toColumn = landingColumn(asked, yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb));
+        // A reorder within Done (or Merge) stays put: a merged card is never re-queued by it.
+        const toColumn = landingColumn(asked, yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb), first.column);
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
         const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */

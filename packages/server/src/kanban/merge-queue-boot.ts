@@ -65,6 +65,7 @@ export const startMergeQueue = (
           mergeState: row.mergeState,
           queuedBy: row.mergeQueuedBy,
           mergeQueuedAt: row.mergeQueuedAt,
+          hadWorktree: Option.isSome(w),
           worktree:
             active === null
               ? null

@@ -75,14 +75,31 @@ describe("the column", () => {
 
 describe("landingColumn: every route into Done goes through Merge", () => {
   test("the queue in use: Done becomes Merge; the other columns are kept", () => {
-    expect(landingColumn("done", true)).toBe("merge");
-    expect(landingColumn("merge", true)).toBe("merge");
-    for (const c of ["backlog", "todo", "in_progress", "review", "test"] as const) expect(landingColumn(c, true)).toBe(c);
+    expect(landingColumn("done", true, "test")).toBe("merge");
+    expect(landingColumn("done", true, "in_progress")).toBe("merge");
+    expect(landingColumn("merge", true, "review")).toBe("merge");
+    for (const c of ["backlog", "todo", "in_progress", "review", "test"] as const) expect(landingColumn(c, true, "done")).toBe(c);
+  });
+  test("a reorder within Done stays in Done (a merged card is never pulled back into the queue)", () => {
+    expect(landingColumn("done", true, "done")).toBe("done");
+    expect(landingColumn("done", false, "done")).toBe("done");
+    // A card left in Merge when the queue went off can still be reordered there.
+    expect(landingColumn("merge", false, "merge")).toBe("merge");
   });
   test("no merge queue (pipeline off): Merge is passed through, Done works as before", () => {
-    expect(landingColumn("done", false)).toBe("done");
-    expect(landingColumn("merge", false)).toBe("done");
-    expect(landingColumn("review", false)).toBe("review");
+    expect(landingColumn("done", false, "test")).toBe("done");
+    expect(landingColumn("merge", false, "test")).toBe("done");
+    expect(landingColumn("review", false, "test")).toBe("review");
+  });
+  test("a merged card is never queued again (only once it went back to work)", async () => {
+    await boot(
+      "merge",
+      Effect.gen(function* () {
+        yield* Cards.setMerge("card-1", { state: "merged", reason: null, mergedSha: S });
+        expect(yield* Cards.enqueueMerge("card-1", "owner")).toBe(false);
+        expect((yield* card()).mergeState).toBe("merged");
+      }),
+    );
   });
   test("in use only with the worker running and merge.auto on (the default)", async () => {
     await boot(

@@ -520,7 +520,8 @@ export const boardServiceLayer = (
             Effect.orElseSucceed(() => Option.none<string>()),
           );
         const mergePaused = parseMergePaused(yield* readSetting(MERGE_PAUSED_KEY_PREFIX));
-        const mergeAuto = parseMergeAuto(yield* readSetting(MERGE_AUTO_KEY_PREFIX));
+        // 2026-12-07: the effective value (the worker running too): whether Done goes through Merge.
+        const mergeAuto = parseMergeAuto(yield* readSetting(MERGE_AUTO_KEY_PREFIX)) && engine.mergeHooks() !== null;
         // C2 §5: the git line is read in the background (never git on this path); the first
         // build of a project asks for it, and its arrival signals the boards again.
         const git = engine.gitOf(projectId);

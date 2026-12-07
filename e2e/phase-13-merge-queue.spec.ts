@@ -925,6 +925,12 @@ test("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", async 
   await expect(column(e.page, "merge").getByText("merge column card", { exact: true })).toHaveCount(0);
   // Done: the dependent starts.
   await expect.poll(async () => (await runsOf(e, dep.id))[0] ?? null, { timeout: MERGE_MS, ...POLL }).toMatch(/^first:/);
+  // A reorder within Done keeps it there, merged: never pulled back into the queue.
+  await rpcMove(e.page, c.id, "done", 1);
+  await sleep(1_000);
+  expect((await mergeOf(e.page, e.projectId)).get("merge column card")?.state).toBe("merged");
+  await expect(column(e.page, "done").getByText("merge column card", { exact: true })).toBeVisible({ timeout: UI_MS });
+  await expect(card(e.page, "merge column card").getByTestId("card-revert")).toBeVisible();
   await screenshot(e.page, "merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", "in-done");
   evidence("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", {
     droppedOnDone: "merge",

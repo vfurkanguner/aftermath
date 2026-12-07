@@ -83,6 +83,8 @@ export type MergeRefusal = { readonly kind: "ok" } | { readonly kind: "refuse"; 
 export const DIRTY_REASON = "uncommitted changes in the card's worktree";
 export const NOT_AHEAD_REASON = "no commits beyond the base";
 export const NOT_APPROVED_REASON = "changed after its approval";
+/** 2026-12-07: the card's worktree existed and is gone: its code cannot be merged (or shown on main). */
+export const WORKTREE_GONE_REASON = "the card's worktree is gone";
 
 /**
  * §2 step 1: whether the pinned head may be merged. Refused when the worktree has uncommitted
@@ -248,6 +250,12 @@ export interface MergeCard {
   readonly column: string;
   readonly mergeState: MergeState | null;
   readonly queuedBy: MergeQueuedBy | null;
+  /**
+   * 2026-12-07: the card had a worktree once (its row, any state). One that is gone (removed by
+   * hand, or after an earlier merge) is refused, never landed as "nothing to merge": nothing proves
+   * its code is on main. Absent: never had one.
+   */
+  readonly hadWorktree?: boolean;
   /** The card's worktree (active), or null. */
   readonly worktree: {
     readonly path: string;
@@ -409,7 +417,11 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             ? refuse(reason)
             : deps.land(cardId, "nothing").pipe(Effect.as({ kind: "nothing", reason } as Pinned));
         const w = card.worktree;
-        if (w === null) return yield* landNothing("the card has no worktree");
+        if (w === null) {
+          return card.hadWorktree === true
+            ? yield* refuse(WORKTREE_GONE_REASON)
+            : yield* landNothing("the card has no worktree");
+        }
         const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, w.baseSha).pipe(Effect.option));
         if (facts === null) return yield* refuse("the card's worktree could not be read");
         const queuedBy = card.queuedBy ?? "pipeline";
