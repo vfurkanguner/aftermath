@@ -999,6 +999,30 @@ const cardHarnessMigration = Effect.gen(function* () {
   if (!has("sandbox_skips")) yield* sql`ALTER TABLE cards ADD COLUMN sandbox_skips TEXT`;
 });
 
+/**
+ * 0041 MCP Apps (spec 2026-12-07-mcp-apps-design §3.3): a tool call's view, its HTML (third-party, served
+ * only on `/frame` with the view's CSP), the call's input and its result. Never a connection config.
+ */
+const mcpAppViewsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS mcp_app_views (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    tool_call_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    server TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    resource_uri TEXT NOT NULL,
+    html TEXT NOT NULL,
+    csp_json TEXT NOT NULL,
+    prefers_border INTEGER NOT NULL,
+    tool_description TEXT NOT NULL,
+    tool_input_json TEXT NOT NULL,
+    result_json TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (thread_id, tool_call_id)
+  )`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1040,4 +1064,5 @@ export const migrations = {
   "0038_scm_undo": scmUndoMigration,
   "0039_scheduled_tasks": scheduledTasksMigration,
   "0040_card_harness": cardHarnessMigration,
+  "0041_mcp_app_views": mcpAppViewsMigration,
 };

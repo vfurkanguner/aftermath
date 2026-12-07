@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
   type AccountContext,
+  type McpAppViewSignal,
   AccountInvalid,
   AGENT_ENV_ALLOW_KEY_PREFIX,
   type AccountNotFound,
@@ -51,13 +52,15 @@ import {
   type Timing,
   type Workspace,
 } from "@aftermath/contracts";
-import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, Stream } from "effect";
+import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as Cards from "../db/cards.js";
+import * as McpAppViews from "../db/mcp-app-views.js";
+import { mcpConnections } from "../mcp-apps/connections.js";
 import * as Projects from "../db/projects.js";
 import * as Queued from "../db/queued-messages.js";
 import * as Settings from "../db/settings.js";
@@ -577,6 +580,11 @@ export interface ChatServiceShape {
    */
   readonly addTurnPrompt: (provider: TurnPromptProvider) => void;
   /**
+   * Internal (MCP Apps): text put before an owner message's turn input, taken once per turn (the
+   * provider forgets what it gave). The stored user message keeps the owner's own text.
+   */
+  readonly addTurnInputPrefix: (provider: (threadId: string) => string) => void;
+  /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
    * A test run's suite runs under its test-writing turn's policy, built and checked moments before.
@@ -715,6 +723,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       return servers.length === 0 ? {} : { turnToolServers: servers };
     };
     const turnPromptProviders: TurnPromptProvider[] = [];
+    const inputPrefixProviders: Array<(threadId: string) => string> = [];
+    const inputPrefixFor = (threadId: string): string =>
+      inputPrefixProviders
+        .map((provider) => {
+          try {
+            return provider(threadId);
+          } catch {
+            return "";
+          }
+        })
+        .join("");
     /** The turn's system-prompt append and disallowed tools as `TurnContext` fields (none: no field). */
     const turnPromptFor = (turn: Parameters<TurnPromptProvider>[0]) =>
       Effect.gen(function* () {
@@ -1326,6 +1345,33 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
             };
 
+            /** This turn's tool inputs, by call: a view row keeps its call's. */
+            const toolInputs = new Map<string, Schema.Json>();
+            const storeAppView = (event: McpAppViewSignal) =>
+              Effect.gen(function* () {
+                mcpConnections.set(threadId, event.server, event.connection);
+                yield* McpAppViews.insert({
+                  threadId,
+                  toolCallId: event.toolCallId,
+                  turnId,
+                  server: event.server,
+                  tool: event.tool,
+                  resourceUri: event.resourceUri,
+                  html: event.html,
+                  csp: event.csp,
+                  prefersBorder: event.prefersBorder,
+                  toolDescription: event.toolDescription,
+                  toolInput: toolInputs.get(event.toolCallId) ?? null,
+                }).pipe(withDb);
+                yield* hub.append(threadId, turnId, {
+                  type: "mcp-app",
+                  toolCallId: event.toolCallId,
+                  server: event.server,
+                  tool: event.tool,
+                  resourceUri: event.resourceUri,
+                });
+              }).pipe(Effect.catchCause(() => log("mcp app view not stored (database)")));
+
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
                 // Type narrowing only: heartbeat, rate-limit and subagent signals never reach a group (filtered above).
@@ -1337,6 +1383,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   captured = event;
                   return Effect.void;
                 }
+                // MCP Apps (spec 2026-12-07 §3.3): a view goes to its table and leaves a slim event;
+                // its connection stays in memory; its result goes to the row, never the thread.
+                if (event.type === "mcp-app-view") return storeAppView(event);
+                if (event.type === "mcp-app-result") {
+                  return McpAppViews.setResult(threadId, event.toolCallId, event.result).pipe(
+                    withDb,
+                    Effect.catchCause(() => log("mcp app result not stored (database)")),
+                  );
+                }
+                if (event.type === "tool-call") toolInputs.set(event.toolCallId, event.input);
                 const persisted = hub.append(threadId, turnId, event);
                 if (event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-call") {
                   agentSpoke = true;
@@ -1634,7 +1690,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* FiberSet.run(
             fibers,
             Effect.interruptible(
-              runTurn(thread, project.value, { text, attachments: turnAttachments }, turn),
+              runTurn(
+                thread,
+                project.value,
+                // MCP Apps: a view's `ui/update-model-context` rides on the owner's next message
+                // (the agent reads it; the chat shows the owner's own text). Never on a remote
+                // non-owner's turn: the context is the owner's, and the reply goes to that person.
+                {
+                  text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner" ? `${inputPrefixFor(threadId)}${text}` : text,
+                  attachments: turnAttachments,
+                },
+                turn,
+              ),
             ),
           );
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);
@@ -1939,6 +2006,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* Effect.gen(function* () {
           const card = yield* Threads.activeCardOf(threadId).pipe(withDb);
           if (Option.isSome(card)) return yield* Effect.fail(new ThreadOnActiveCard({ threadId, cardId: card.value }));
+          // MCP Apps: a view's asks belong to no turn, so no turn's end cancels them: the chat's do now.
+          yield* gate.cancelAppAsks(threadId);
+          mcpConnections.forgetThread(threadId);
           yield* Threads.remove(threadId).pipe(withDb);
           // The chat is gone: so is its open session, and every background subagent in it.
           background.closeThread(threadId, registry.get(deleted.agent));
@@ -2034,6 +2104,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       addTurnPrompt: (provider) => {
         turnPromptProviders.push(provider);
+      },
+      addTurnInputPrefix: (provider) => {
+        inputPrefixProviders.push(provider);
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);

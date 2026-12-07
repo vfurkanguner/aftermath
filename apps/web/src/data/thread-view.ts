@@ -19,6 +19,8 @@ export type PartView =
       output: string | null;
       isError: boolean;
       parent?: string;
+      /** MCP Apps: the call has a view (its server and `ui://` resource). */
+      app?: { readonly server: string; readonly resourceUri: string };
     }
   | {
       kind: "approval";
@@ -39,6 +41,8 @@ export type PartView =
       planMode: "auto" | "ask" | "plan" | null;
       /** A plan sent back: what the owner asked to change; null otherwise. */
       feedback: string | null;
+      /** MCP Apps: a view's own call, answerable after its turn ended. */
+      app?: true;
     };
 
 export interface TurnView {
@@ -297,6 +301,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           answers: null,
           planMode: null,
           feedback: null,
+          ...(body.app === true ? { app: true as const } : {}),
         });
         break;
       case "approval-resolved":
@@ -332,6 +337,15 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         break;
       case "notice":
         pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });
+        break;
+      case "mcp-app":
+        changeParts(
+          turn,
+          (p): p is Extract<PartView, { kind: "tool" }> => p.kind === "tool" && p.toolCallId === body.toolCallId,
+          (p) => {
+            p.app = { server: body.server, resourceUri: body.resourceUri };
+          },
+        );
         break;
     }
   }

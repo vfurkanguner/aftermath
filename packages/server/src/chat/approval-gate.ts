@@ -682,7 +682,12 @@ interface Pending {
   /** Auto-mode approvals: the folder "Always allow this folder" remembers; absent: none offered. */
   readonly folder: string | undefined;
   readonly deferred: Deferred.Deferred<ApproveOutcome>;
+  /** MCP Apps: a view's own call, asked outside any running turn; it never sets the thread's status. */
+  readonly app?: boolean;
 }
+
+/** How long a view's ask waits for the owner before it is cancelled (spec 2026-12-07 §3.4). */
+export const APP_ASK_TIMEOUT_MS = 10 * 60_000;
 
 export class ApprovalGate extends Context.Service<
   ApprovalGate,
@@ -717,7 +722,22 @@ export class ApprovalGate extends Context.Service<
       /** A plan (`ExitPlanMode`): the mode an approval goes on in, or the feedback a denial sends back. */
       plan?: PlanAnswer,
     ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
-    /** Cancels every pending request of the thread (→ deny) and closes it for new ones. */
+    /**
+     * MCP Apps (spec 2026-12-07 §3.4): a view's `tools/call` in an owner chat, decided as the model's
+     * own call would be (the thread's mode and always-list). An ask opens on `turnId` (the view's
+     * turn) whether or not a turn runs, and never changes the thread's status. A card's or an
+     * unattended chat's view is refused: nobody owns the click there.
+     */
+    readonly approveAppCall: (threadId: string, turnId: string, ask: ToolAsk) => Effect.Effect<ApproveOutcome>;
+    /**
+     * MCP Apps: the thread's views' own asks end now (→ deny), with nothing written: the thread is
+     * being deleted. Their RPCs answer "not allowed" at once instead of after the 10-minute timeout.
+     */
+    readonly cancelAppAsks: (threadId: string) => Effect.Effect<void>;
+    /**
+     * Cancels every pending request of the thread's turns (→ deny) and closes it for new ones. A
+     * view's own asks (`approveAppCall`) are left waiting: they belong to no turn.
+     */
     readonly cancelAll: (threadId: string) => Effect.Effect<void>;
     /** Diagnostics: counts only. */
     readonly stats: () => { readonly pending: number; readonly openTurns: number };
@@ -870,6 +890,61 @@ export const approvalGateLayer = Layer.effect(
         return answer;
       });
 
+    const approveAppCall = (threadId: string, turnId: string, ask: ToolAsk) =>
+      Effect.gen(function* () {
+        const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
+        if (Option.isNone(thread) || thread.value.card !== undefined || thread.value.unattended === true) return "deny" as const;
+        const workdir = yield* workdirFor(thread.value.projectId, threadId).pipe(Effect.provideContext(db), Effect.option);
+        if (Option.isNone(workdir)) return "deny" as const;
+        const excluded = yield* excludedFor(threadId).pipe(Effect.provideContext(db));
+        const decided = decide({
+          cwd: workdir.value.path,
+          toolName: ask.toolName,
+          input: ask.input,
+          mode: thread.value.permissionMode,
+          excluded,
+          alwaysAllowed: thread.value.alwaysAllowedTools,
+          sandboxed: false,
+          forceAsk: false,
+          cardTurn: false,
+        });
+        if (decided.kind === "allow") return "allow" as ApproveOutcome;
+        if (decided.kind === "deny") return "deny" as ApproveOutcome;
+        const requestId = randomUUID();
+        const deferred = yield* Deferred.make<ApproveOutcome>();
+        yield* hub.serialize(threadId, (append) =>
+          Effect.gen(function* () {
+            pending.set(requestId, {
+              threadId,
+              turnId,
+              toolName: ask.toolName,
+              allowAlways: decided.allowAlways === true,
+              ownerOnly: true,
+              turnAccountId: undefined,
+              projectId: thread.value.projectId,
+              folder: undefined,
+              deferred,
+              app: true,
+            });
+            yield* append(turnId, {
+              type: "approval-request",
+              requestId,
+              toolCallId: ask.toolCallId,
+              toolName: ask.toolName,
+              input: ask.input,
+              reason: "ask-mode",
+              path: null,
+              allowAlways: decided.allowAlways === true,
+              app: true,
+            });
+          }),
+        );
+        return yield* Deferred.await(deferred).pipe(
+          Effect.timeoutOrElse({ duration: APP_ASK_TIMEOUT_MS, orElse: () => Effect.succeed("deny" as ApproveOutcome) }),
+          Effect.ensuring(abandon(threadId, requestId)),
+        );
+      });
+
     /** Cancels one request whose waiter is gone; a no-op once it was answered or cancelled. */
     const abandon = (threadId: string, requestId: string) =>
       hub
@@ -893,7 +968,7 @@ export const approvalGateLayer = Layer.effect(
     /** After a resolution (under the thread lock): back to `running` once nothing else waits. */
     const settleStatus = (threadId: string) =>
       Effect.suspend(() =>
-        pendingOf(threadId).length === 0 && hub.status(threadId) === "awaiting-approval"
+        pendingOf(threadId).filter(([, p]) => p.app !== true).length === 0 && hub.status(threadId) === "awaiting-approval"
           ? hub.setStatus(threadId, "running")
           : Effect.void,
       );
@@ -993,6 +1068,9 @@ export const approvalGateLayer = Layer.effect(
           // Round 4 (deferred minor): approved installs whose call never ran end with their turn.
           clearApprovedInstalls(threadId);
           for (const [requestId, request] of pendingOf(threadId)) {
+            // A view's own ask (MCP Apps) is no turn's: it outlives turn ends and interrupts, and
+            // ends on its answer, its 10-minute timeout or a restart's recovery.
+            if (request.app === true) continue;
             pending.delete(requestId);
             // Unblock the agent before the write, so a DB failure cannot leave it waiting.
             yield* Deferred.succeed(request.deferred, "deny");
@@ -1006,6 +1084,15 @@ export const approvalGateLayer = Layer.effect(
         }),
       );
 
+    const cancelAppAsks = (threadId: string) =>
+      Effect.gen(function* () {
+        for (const [requestId, request] of pendingOf(threadId)) {
+          if (request.app !== true) continue;
+          pending.delete(requestId);
+          yield* Deferred.succeed(request.deferred, "deny");
+        }
+      });
+
     const beginTurn = (threadId: string, turnId: string) =>
       Effect.sync(() => {
         openTurns.set(threadId, turnId);
@@ -1014,8 +1101,10 @@ export const approvalGateLayer = Layer.effect(
     return ApprovalGate.of({
       beginTurn,
       approve,
+      approveAppCall,
       respond,
       cancelAll,
+      cancelAppAsks,
       stats: () => ({ pending: pending.size, openTurns: openTurns.size }),
     });
   }),

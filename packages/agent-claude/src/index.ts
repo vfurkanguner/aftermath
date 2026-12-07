@@ -45,7 +45,8 @@ import {
   withoutPrivateEnv,
   type TestApi,
 } from "./account-env.js";
-import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapState } from "./map-messages.js";
+import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
+import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
 import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 import { READ_DENIED_MESSAGE, READ_DENY_MATCHER, fileToolReadDenied } from "./read-deny.js";
@@ -687,6 +688,8 @@ interface Session {
   readonly child: TurnProcess;
   /** Session-wide: the usage totals continue across turns, and the subagent tasks with them. */
   readonly state: MapState;
+  /** MCP Apps: which tools have views, and the calls whose view was read. */
+  readonly apps: AppTracker;
   /** The last attached turn's context: the hooks and turn tools read it. */
   ctx: TurnContext;
   turn: AttachedTurn | undefined;
@@ -1123,9 +1126,21 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ),
         Stream.flatMap((msg) => {
           const out = mapSdkMessage(msg, state);
+          // MCP Apps: a tool's view is read while it runs, and its result handed to the view.
+          if (s.apps.concerns(out as ReadonlyArray<{ readonly type: string }>)) {
+            const events = out.filter((e): e is AgentEvent => e.type !== "credential-source");
+            const rest = out.filter((e) => e.type === "credential-source");
+            // The frame's events (its tool rows) go out at once; a call's view follows when read.
+            return Stream.concat(
+              Stream.fromIterable<MapOutput>([...rest, ...s.apps.immediate(events, msg)]),
+              Stream.fromEffect(Effect.promise(() => s.apps.views(events))).pipe(
+                Stream.flatMap((views) => Stream.fromIterable<MapOutput>(views)),
+              ),
+            );
+          }
           // A result that answers another message (work the agent did on its own, which this
           // turn took over) ends nothing: its usage is kept, its terminal is not.
-          if (msg.type !== "result" || msg === turn.endedOn) return Stream.fromIterable(out);
+          if (msg.type !== "result" || msg === turn.endedOn) return Stream.fromIterable<MapOutput>(out);
           // Its own result while it waited for background subagents: the terminal is held back,
           // and emitted at the end unless a later result (the agent's answer) ends the turn.
           const terminal = out.find((e) => e.type === "turn-completed" || e.type === "turn-failed");
@@ -1314,6 +1329,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // The SDK's usage totals are cumulative per session: each result is differenced against
       // the one before it, the first against the snapshot the resumed session last stored.
       state: makeMapState({ usageBaseline: ctx.usageBaseline, resumed: ctx.resumeSessionId !== null }),
+      apps: makeAppTracker(() => q as unknown as AppQuery),
       ctx,
       turn: undefined,
       buffer: [],

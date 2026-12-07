@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {
+      "type": "mcpApp",
+      "server": "counter",
+      "command": "{{node}}",
+      "args": ["{{fixtures}}/../../mcp/mcp-app-server.mjs"],
+      "tool": "show_counter",
+      "input": { "start": 1 },
+      "unreachable": true
+    }
+  ]
+}
