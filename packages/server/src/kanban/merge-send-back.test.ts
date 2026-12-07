@@ -31,7 +31,7 @@ const boot = <A>(body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<
       yield* Cards.insert({
         id: "card-1",
         projectId: project.id,
-        column: "done",
+        column: "merge",
         rank: "a0",
         title: "t",
         description: "",

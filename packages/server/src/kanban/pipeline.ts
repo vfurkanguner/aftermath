@@ -484,7 +484,7 @@ export const agentMoveGateRefusal = (p: {
   readonly gates: GatesRead | null;
   readonly approval: SavedApproval | null;
 }): string | null => {
-  if (p.toColumn !== "test" && p.toColumn !== "done") return null;
+  if (p.toColumn !== "test" && p.toColumn !== "merge" && p.toColumn !== "done") return null;
   if (!p.hasWorktree) return null;
   if (p.gates !== null && "unread" in p.gates) return p.gates.unread;
   if (p.fingerprint === null || p.gates === null) return DIFF_GATES_UNREAD_COPY;
@@ -505,7 +505,8 @@ export const moveChecks = (p: {
   readonly toColumn: BoardColumn;
   readonly byAgent: boolean;
 }): { readonly gates: boolean; readonly approval: boolean } => {
-  const into = p.toColumn === "test" || p.toColumn === "done";
+  // Merge (2026-12-07) is where Done's checks moved: a move into either passes them.
+  const into = p.toColumn === "test" || p.toColumn === "merge" || p.toColumn === "done";
   return { gates: into, approval: into && p.byAgent };
 };
 

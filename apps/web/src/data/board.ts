@@ -1,5 +1,6 @@
 import {
   BOARD_COLUMNS,
+  landingColumn,
   CARD_TITLE_MAX,
   type Board,
   type BoardCard,
@@ -503,6 +504,12 @@ export const useBoardGitBranch = (projectId: string): string | null => {
   });
 };
 
+/** C3: "Pause merge queue" is on for the project (the Merge column's header). */
+export const useBoardMergePaused = (projectId: string): boolean => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergePaused ?? false);
+};
+
 /** C3: the project's auto merge (`Board.mergeAuto`); null until the first snapshot. */
 export const useBoardMergeAuto = (projectId: string): boolean | null => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
@@ -597,10 +604,22 @@ export const holdLists = (projectId: string): (() => void) => {
   };
 };
 
+/**
+ * 2026-12-07: the column a move to `toColumn` will land in, as the server decides it
+ * (`landingColumn`): Done goes through Merge while the merge queue is in use (`Board.mergeAuto`, the
+ * effective value), so the card is shown there at once instead of jumping back from Done. Unknown
+ * (no snapshot yet, or the card not here): as asked.
+ */
+const landingOf = (entry: Entry, id: string, toColumn: BoardColumn): BoardColumn => {
+  const card = entry.cards.get(id);
+  const auto = entry.meta.mergeAuto;
+  return card === undefined || auto === null ? toColumn : landingColumn(toColumn, auto, card.column, card.merge?.state === "merged");
+};
+
 /** Shows the card at a place while held (the stop confirm); the release puts the truth back. */
 export const previewPlacement = (projectId: string, id: string, toColumn: BoardColumn, toIndex: number): void => {
   const entry = entries.get(projectId);
-  if (entry !== undefined) showLists(entry, placed(entry.shown, id, toColumn, toIndex));
+  if (entry !== undefined) showLists(entry, placed(entry.shown, id, landingOf(entry, id, toColumn), toIndex));
 };
 
 /** Moves the drop indicator; only the column it leaves and the one it enters re-render. */
@@ -646,7 +665,7 @@ const MOVE_ERROR_COPY: Readonly<Record<string, string>> = {
   Disconnected: "The connection dropped. The move may not have been saved; checking once it is back.",
 };
 const MOVE_ERROR_FALLBACK = "Could not move the card.";
-/** C0 §3: a move into Test (e2e) or Done the diff gates refused (`CardInvalid` reasons). */
+/** C0 §3: a move into Test (e2e), Merge or Done the diff gates refused (`CardInvalid` reasons). */
 const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "secret-found": "The card's changes add a secret: remove it first. The card says where.",
   "rule-file": "The card changes rule files: let them through from the card first.",
@@ -829,9 +848,11 @@ export const moveCard = async (
     return { ok: false, tag: "CardNotFound", reason: null };
   }
   const before = entry.cards.get(cardId);
-  const sendIndex = serverIndex(entry, cardId, toColumn, toIndex);
+  // The server decides the landing column again (Done → Merge); the preview follows the same rule.
+  const shownColumn = landingOf(entry, cardId, toColumn);
+  const sendIndex = serverIndex(entry, cardId, shownColumn, toIndex);
   // Laid over the server's lists, so it is counted in them.
-  const placement: Placement = { column: toColumn, index: sendIndex, confirmAt: null };
+  const placement: Placement = { column: shownColumn, index: sendIndex, confirmAt: null };
   entry.placements.delete(cardId);
   entry.placements.set(cardId, placement);
   syncShown(entry);

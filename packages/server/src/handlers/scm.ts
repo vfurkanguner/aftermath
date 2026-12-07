@@ -182,7 +182,10 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
           const column = card.value.column;
           if (column === "review") {
             yield* engine.resume(card.value.id, caller, actor?.accountId).pipe(Effect.ignore);
-          } else if (column === "test" || (column === "done" && card.value.mergeState !== "merged" && card.value.mergeState !== "merging")) {
+          } else if (
+            column === "test" ||
+            ((column === "merge" || column === "done") && card.value.mergeState !== "merged" && card.value.mergeState !== "merging")
+          ) {
             yield* engine
               .move({ cardId: card.value.id, toColumn: "review", toIndex: 0, confirmInterrupt: false, actor, actorIsOwner: remote?.isOwner === true })
               .pipe(Effect.ignore);

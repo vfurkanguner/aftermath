@@ -35,7 +35,7 @@ export const PHASE = "phase-13";
 export const p13 = createReporter(PHASE);
 
 /** `BOARD_COLUMNS`, in board order (plan Global Constraints). */
-export const COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "done"] as const;
+export const COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"] as const;
 /** `BOARD_COLUMN_LABELS`, sentence case (unslop audit item 4). */
 export const COLUMN_LABELS: Readonly<Record<(typeof COLUMNS)[number], string>> = {
   backlog: "Backlog",
@@ -43,6 +43,7 @@ export const COLUMN_LABELS: Readonly<Record<(typeof COLUMNS)[number], string>> =
   in_progress: "In progress",
   review: "Code Review",
   test: "Test (e2e)",
+  merge: "Merge",
   done: "Done",
 };
 /** The window's minimum width (`apps/desktop/src/window.ts`) and the wide check. */

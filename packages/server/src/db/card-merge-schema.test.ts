@@ -35,7 +35,7 @@ const bootBefore0036 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlC
   return Effect.runPromise(body.pipe(Effect.provide(layer), Effect.scoped, Effect.orDie));
 };
 
-const seedCard = (dataDir: string, column: "done" | "test" | "in_progress" = "test", id = "card-1", rank = "a0") =>
+const seedCard = (dataDir: string, column: "merge" | "done" | "test" | "in_progress" = "test", id = "card-1", rank = "a0") =>
   Effect.gen(function* () {
     const project = yield* Projects.insertOrGet({ name: "p", path: join(dataDir, "proj") });
     const card = yield* Cards.insert({
@@ -90,12 +90,12 @@ test("an existing card gains empty merge fields; the migration runs again withou
   );
 });
 
-test("enqueueMerge queues a card in Done, with when and by whom", async () => {
+test("enqueueMerge queues a card in Merge, with when and by whom", async () => {
   const dir = freshDir();
   await boot(
     dir,
     Effect.gen(function* () {
-      const id = yield* seedCard(dir, "done");
+      const id = yield* seedCard(dir, "merge");
       const t0 = Date.now();
       expect(yield* Cards.enqueueMerge(id, "pipeline")).toBe(true);
       const card = yield* read(id);
@@ -105,7 +105,7 @@ test("enqueueMerge queues a card in Done, with when and by whom", async () => {
   );
 });
 
-test("enqueueMerge leaves a card outside Done, or already in the queue, alone", async () => {
+test("enqueueMerge leaves a card outside Merge, or already in the queue, alone", async () => {
   const dir = freshDir();
   await boot(
     dir,
@@ -114,7 +114,7 @@ test("enqueueMerge leaves a card outside Done, or already in the queue, alone", 
       expect(yield* Cards.enqueueMerge(out, "owner")).toBe(false);
       expect((yield* read(out)).mergeState).toBeNull();
 
-      const inQueue = yield* seedCard(dir, "done", "in", "a1");
+      const inQueue = yield* seedCard(dir, "merge", "in", "a1");
       yield* Cards.enqueueMerge(inQueue, "pipeline");
       const first = yield* read(inQueue);
       yield* Cards.setMerge(inQueue, { state: "merging", reason: "typecheck" });
@@ -128,12 +128,12 @@ test("enqueueMerge leaves a card outside Done, or already in the queue, alone", 
   );
 });
 
-test("a failed card in Done is queued again (the Merge button)", async () => {
+test("a failed card in Merge is queued again (the Merge button)", async () => {
   const dir = freshDir();
   await boot(
     dir,
     Effect.gen(function* () {
-      const id = yield* seedCard(dir, "done");
+      const id = yield* seedCard(dir, "merge");
       yield* Cards.enqueueMerge(id, "pipeline");
       yield* Cards.setMerge(id, { state: "failed", reason: "changed after its approval" });
       expect(yield* Cards.enqueueMerge(id, "owner")).toBe(true);
@@ -147,7 +147,7 @@ test("setMerge records the state, its reason and the merged sha", async () => {
   await boot(
     dir,
     Effect.gen(function* () {
-      const id = yield* seedCard(dir, "done");
+      const id = yield* seedCard(dir, "merge");
       yield* Cards.enqueueMerge(id, "pipeline");
       yield* Cards.setMerge(id, { state: "merged", reason: null, mergedSha: "s".repeat(40) });
       expect(yield* read(id)).toMatchObject({ mergeState: "merged", mergeReason: null, mergedSha: "s".repeat(40) });
@@ -158,12 +158,12 @@ test("setMerge records the state, its reason and the merged sha", async () => {
   );
 });
 
-test("leaving Done clears the merge state (any move out)", async () => {
+test("leaving Merge clears the merge state (any move out)", async () => {
   const dir = freshDir();
   await boot(
     dir,
     Effect.gen(function* () {
-      const id = yield* seedCard(dir, "done");
+      const id = yield* seedCard(dir, "merge");
       yield* Cards.enqueueMerge(id, "owner");
       yield* Cards.setMerge(id, { state: "waiting", reason: "detached HEAD" });
       yield* Cards.move(id, "in_progress", "a0");
@@ -177,14 +177,14 @@ test("leaving Done clears the merge state (any move out)", async () => {
   );
 });
 
-test("a move within Done keeps the state; a state set after leaving Done survives later moves until Done", async () => {
+test("a move within Merge keeps the state; a state set after leaving Merge survives later moves until Merge", async () => {
   const dir = freshDir();
   await boot(
     dir,
     Effect.gen(function* () {
-      const id = yield* seedCard(dir, "done");
+      const id = yield* seedCard(dir, "merge");
       yield* Cards.enqueueMerge(id, "pipeline");
-      yield* Cards.move(id, "done", "a5");
+      yield* Cards.move(id, "merge", "a5");
       expect((yield* read(id)).mergeState).toBe("queued");
 
       // Sent back with a conflict: the badge stays through In progress → Review …
@@ -192,8 +192,8 @@ test("a move within Done keeps the state; a state set after leaving Done survive
       yield* Cards.setMerge(id, { state: "conflict", reason: "Conflict with main in: a.ts" });
       yield* Cards.move(id, "review", "a0");
       expect((yield* read(id)).mergeState).toBe("conflict");
-      // … and is cleared when the card enters Done again (it is queued afresh there).
-      yield* Cards.move(id, "done", "a0");
+      // … and is cleared when the card enters Merge again (it is queued afresh there).
+      yield* Cards.move(id, "merge", "a0");
       expect((yield* read(id)).mergeState).toBeNull();
     }),
   );

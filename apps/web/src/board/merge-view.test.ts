@@ -36,8 +36,8 @@ describe("merge badge copy (C3 §4)", () => {
     );
   });
 
-  test("a failure still in Done is a refusal, not a check", () => {
-    expect(mergeBadgeText(m({ state: "failed", reason: "changed after its approval" }), "done")).toBe(
+  test("a failure still in Merge is a refusal, not a check", () => {
+    expect(mergeBadgeText(m({ state: "failed", reason: "changed after its approval" }), "merge")).toBe(
       "Not merged: changed after its approval",
     );
   });
@@ -68,12 +68,18 @@ describe("merge badge copy (C3 §4)", () => {
 });
 
 describe("merge buttons and the header count", () => {
-  test("Merge: Done cards the queue does not hold", () => {
+  test("Merge: Merge cards the queue does not hold, and Done cards that passed Merge", () => {
+    // A card that passed Merge into Done (auto merge off): Merge sends it back into Merge.
     expect(canMerge("done", null, false)).toBe(true);
     expect(canMerge("done", null, true)).toBe(false);
     expect(canMerge("done", null, null)).toBe(false);
-    expect(canMerge("done", m({ state: "failed" }), true)).toBe(true);
-    expect(canMerge("done", m({ state: "queued" }), false)).toBe(false);
+    // In Merge: refused or never queued ("Merge now"); never one the queue holds.
+    expect(canMerge("merge", m({ state: "failed" }), true)).toBe(true);
+    expect(canMerge("merge", null, true)).toBe(true);
+    expect(canMerge("merge", m({ state: "queued" }), false)).toBe(false);
+    expect(canMerge("merge", m({ state: "merging" }), true)).toBe(false);
+    // Done is on main: a merged or reverted card never offers Merge.
+    expect(canMerge("done", m({ state: "failed" }), true)).toBe(false);
     expect(canMerge("done", m({ state: "merged" }), false)).toBe(false);
     expect(canMerge("done", m({ state: "reverted" }), false)).toBe(false);
     expect(canMerge("review", null, false)).toBe(false);
