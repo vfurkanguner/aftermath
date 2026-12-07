@@ -209,6 +209,16 @@ test.skipIf(!SH_WORKS)("the headless VPS: always Tailscale only, another reach i
     { fixedReach: "tailscale-only" },
   ));
 
+test.skipIf(!SH_WORKS)("GetHostInfo's name is the name the host state shows (iPhone spec §3)", () =>
+  withHost((remote) =>
+    Effect.gen(function* () {
+      const state = yield* stateWhen(remote, () => true);
+      const name = yield* remote.hostName;
+      expect(name.length).toBeGreaterThan(0);
+      expect(name).toBe(state.hostName);
+    }),
+  ));
+
 test.skipIf(!SH_WORKS)("while Off the tailnet is read from the interfaces only: the CLI is never run", () =>
   withHost((remote, tn) =>
     Effect.gen(function* () {

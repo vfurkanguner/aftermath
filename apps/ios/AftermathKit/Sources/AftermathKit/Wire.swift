@@ -17,6 +17,14 @@ public enum Wire {
     public static let helloPath = "/hello"
     public static let pairPath = "/pair"
     public static let rpcPath = "/rpc"
+    /// `UNPAIR_PATH`: a signed `POST` ends this device on the host (`204`).
+    public static let unpairPath = "/unpair"
+    /// `HEADER_REFUSAL` / `REFUSAL_UNPAIRED`: a `401` that says the device's pairing already ended.
+    public static let headerRefusal = "Aftermath-Refusal"
+    public static let refusalUnpaired = "unpaired"
+    /// `FILES_PATH` and `FILE_CAP_PARAM` (`packages/contracts/src/media.ts`).
+    public static let filesPath = "/files"
+    public static let fileCapParam = "cap"
     public static let pairProtocolVersion = 2
     public static let pairCodeDigits = 6
     public static let pairNonceBytes = 32

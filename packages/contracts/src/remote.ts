@@ -114,7 +114,7 @@ export const PAIR_PATH = "/pair";
  * signing or pairing wire string); additive changes bump `minor`. Mac-to-Mac links keep their
  * exact-version rule.
  */
-export const CONTRACT_VERSION = { major: 1, minor: 0 } as const;
+export const CONTRACT_VERSION = { major: 1, minor: 1 } as const;
 export const contractVersionText = (): string => `${CONTRACT_VERSION.major}.${CONTRACT_VERSION.minor}`;
 /** A device's signing key: Ed25519 (Macs) or P-256 (the phone's Secure Enclave). */
 export const DEVICE_KEY_ALGS = ["ed25519", "p256"] as const;
@@ -284,6 +284,13 @@ export type RouteKind = typeof RouteKind.Type;
 /** A route the host hands its paired devices (`GetHostRoutes`): a tailnet literal or MagicDNS name. */
 export const HostRoute = Schema.Struct({ kind: RouteKind, address: Schema.String, port: Schema.Number });
 export type HostRoute = typeof HostRoute.Type;
+
+/**
+ * `GetHostInfo` (iPhone spec §3, §8): the host's contract version (`"<major>.<minor>"`) and name,
+ * asked over the signed channel so the phone re-checks what `/hello` hinted.
+ */
+export const HostInfo = Schema.Struct({ contract: Schema.String, hostName: Schema.String });
+export type HostInfo = typeof HostInfo.Type;
 
 /** Spec-exact chip, then plan-chosen copy (owner may reword). */
 export const TAILNET_COPY = {
@@ -828,6 +835,8 @@ export const RemoteRpcs = RpcGroup.make(
    * away from the LAN. Empty while remote access is off or `lan-only`.
    */
   Rpc.make("GetHostRoutes", { payload: {}, success: Schema.Array(HostRoute), error: DbError }),
+  /** Any signed device (`open`): the host's contract version and name (iPhone spec §3). */
+  Rpc.make("GetHostInfo", { payload: {}, success: HostInfo, error: DbError }),
 );
 
 /**

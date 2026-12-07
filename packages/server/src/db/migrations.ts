@@ -1024,7 +1024,33 @@ const mcpAppViewsMigration = Effect.gen(function* () {
 });
 
 /**
- * 0044 thread move (spec 2026-12-07-thread-move-design): a thread's move state (`moving` on the
+ * 0044 (review convergence): `card_runs.reviewed_fingerprint`, JSON `{ head, treeSha256 }`, the
+ * worktree a review run's verdict was given on (every verdict, not only an approve). A review
+ * requested while the content still matches the last `changes` verdict's is not run again. NULL:
+ * none recorded (older rows, or no verdict). Idempotent.
+ */
+const runReviewedFingerprintMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "reviewed_fingerprint")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN reviewed_fingerprint TEXT`;
+  }
+});
+
+/**
+ * 0045 (owner-chat stop and cancel): `cards.attention` gains `cancelled` (the owner had the card
+ * cancelled from their own chat: it waits in Backlog, never pulled or merged, until the owner moves
+ * it again). Idempotent.
+ */
+const cardCancelledMigration = rebuildCardsAttention({
+  tag: "0045",
+  present: "'cancelled'",
+  anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error'`,
+  added: "'cancelled'",
+});
+
+/**
+ * 0046 thread move (spec 2026-12-07-thread-move-design): a thread's move state (`moving` on the
  * source while another machine takes it, `moved` once it went, `arriving` on the target until the
  * source commits), the other machine (JSON `{ name, hostId }`), and a one-time note for the agent's
  * next prompt. `thread_moves`: each move, on either side, with its progress.
@@ -1106,5 +1132,7 @@ export const migrations = {
   "0041_mcp_app_views": mcpAppViewsMigration,
   "0042_iphone_devices": iphoneDevicesMigration,
   "0043_noise_keys": noiseKeysMigration,
-  "0044_thread_move": threadMoveMigration,
+  "0044_run_reviewed_fingerprint": runReviewedFingerprintMigration,
+  "0045_card_cancelled": cardCancelledMigration,
+  "0046_thread_move": threadMoveMigration,
 };

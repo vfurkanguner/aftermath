@@ -17,17 +17,20 @@
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
 // in through the fake issuer; the host binds loopback and advertises a per-test service type.
 import { createHash, createHmac, createECDH, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { streamValues } from "./helpers/board";
+import { rpcCard, streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { openSettings } from "./helpers/phase9";
-import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, lanRequest } from "./helpers/remote-signer";
+import { createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { type RemoteExit, remoteSession } from "./helpers/remote-rpc";
+import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
 const { screenshot, record, writeReport } = p14;
@@ -44,6 +47,11 @@ const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const NAMES_SETTLE_MS = 5_000;
 const PHONE_NAME = "E2E iPhone";
+/** `CONTRACT_VERSION` (contracts `remote.ts`) since `GetHostInfo` (iPhone M2). */
+const CONTRACT = "1.1";
+const CLOCK_SLACK_MS = 60_000;
+const THREAD_TITLE = "Phone wire";
+const TURN_TEXT = "hello from the phone test";
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`). */
 const COPY_PAIR_A_PHONE = "Pair a phone";
@@ -65,6 +73,7 @@ type PhoneHost = {
   hostId: string | null;
   hostPub: string | null;
   port: number | null;
+  hostName: string;
   pairing: { closesAt: number; pending: { requestId: string; code: string; kind: string; verification: string; deviceKind?: string } | null; phoneUrl?: string } | null;
 };
 
@@ -312,6 +321,305 @@ test("phone-pairing-qr-owner", async () => {
   expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key)).status).toBe(HTTP_NOT_FOUND);
   expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key, true)).status).toBe(HTTP_UNAUTHORIZED);
   expect((await signedProbe(host.port!, host.hostId!, deviceId, makePhone().key)).status).toBe(HTTP_UNAUTHORIZED);
+});
+
+/** QR scanned, codes match, the owner approves: the phone's device id. */
+const pairOwnerPhone = async (a: Instance, url: URL, phone: ReturnType<typeof makePhone>): Promise<string> => {
+  const q = url.searchParams;
+  const { socket } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  socket.send({ confirm: "match" });
+  const approve = prompt.getByTestId("pairing-prompt-approve");
+  await expect(approve).toBeEnabled({ timeout: UI_MS });
+  await approve.click();
+  const paired = await socket.next();
+  expect(paired).toMatchObject({ paired: true, pairedAs: "owner" });
+  socket.close();
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  return paired.deviceId as string;
+};
+
+type WireEvent = { threadId: string; seq: number; turnId: string; body: { type: string; text?: string } };
+type WireWorkspace = { projects: { project: { id: string; name: string }; threads: { id: string; title: string; status: string; updatedAt: string }[] }[] };
+
+// iPhone M2 (spec §3, §7.2): what the app's AftermathKit does once paired, over the same wire. `/hello`
+// carries the contract (1.1) and a `Date` the phone takes its clock offset from; the P-256 signed `/rpc`
+// upgrade is accepted; `GetHostInfo` re-checks the contract and names the host; `WatchWorkspace` lists
+// the owner's thread; `SubscribeThread` replays its events and resumes after a seq without repeats.
+// How this can fail: `GetHostInfo` missing from the access table (refused or a boot failure), a contract
+// other than the one `/hello` says, a P-256 upgrade refused, a resume that repeats or skips events.
+test("phone-app-rpc-wire", async () => {
+  const t = "phone-app-rpc-wire";
+  const { a, url, host } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const deviceId = await pairOwnerPhone(a, url, phone);
+  const port = host.port!;
+  const hostId = host.hostId!;
+
+  // /hello: the proof, the contract hint and the host's clock.
+  const challenge = randomBytes(16).toString(B64);
+  const hi = await hello(port, challenge);
+  expect(hi.status).toBe(200);
+  const helloJson = hi.json as { hostId?: string; sig?: string; contract?: string };
+  expect(helloJson.hostId).toBe(hostId);
+  expect(hostProofVerifies(host.hostPub!, hostId, challenge, helloJson.sig!)).toBe(true);
+  expect(helloJson.contract).toBe(CONTRACT);
+  const hostDate = Date.parse(String(hi.headers.date));
+  expect(Math.abs(hostDate - Date.now())).toBeLessThan(CLOCK_SLACK_MS);
+
+  // The signed upgrade with the phone's P-256 key, then GetHostInfo over it.
+  const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+  try {
+    const info = await session.call("GetHostInfo", {});
+    expect(info.ok).toBe(true);
+    const value = (info as { value: { contract: string; hostName: string } }).value;
+    expect(value.contract).toBe(CONTRACT);
+    expect(value.hostName.length).toBeGreaterThan(0);
+    expect(value.hostName).toBe((await remoteHost(a.page, (h) => h.on)).hostName);
+    expect((await session.call("GetHostRoutes", {})).ok).toBe(true);
+
+    // The owner's thread with one finished turn, then the phone's Threads list shows it.
+    const first = session.stream("WatchWorkspace", {});
+    const ws1 = (await first.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace;
+    first.interrupt();
+    const projectId = ws1.projects[0]!.project.id;
+    const thread = await createThread(a.page, projectId, THREAD_TITLE);
+    await waitTurnEnd(a.dataDir, thread.id, await sendRpc(a.page, thread.id, TURN_TEXT));
+    const workspace = session.stream("WatchWorkspace", {});
+    await workspace.waitFor((v) => v.some((w) => (w as WireWorkspace).projects.some((p) => p.threads.some((x) => x.id === thread.id && x.status === "idle"))), UI_MS);
+    workspace.interrupt();
+
+    // SubscribeThread from 0: the whole thread, seq 1.. without gaps, the message and the turn's end.
+    const stored = storedEvents(a.dataDir, thread.id);
+    const last = stored.at(-1)!.seq;
+    const all = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
+    const events = (await all.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
+    all.interrupt();
+    expect(events.map((e) => e.seq)).toEqual(stored.map((e) => e.seq));
+    expect(events.find((e) => e.body.type === "user-message")?.body.text).toBe(TURN_TEXT);
+    expect(events.some((e) => e.body.type === "turn-completed")).toBe(true);
+
+    // A resume after seq k (the phone back from a drop) gets only seq > k.
+    const k = Math.floor(last / 2);
+    const rest = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: k });
+    const resumed = (await rest.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
+    rest.interrupt();
+    expect(resumed.map((e) => e.seq)).toEqual(stored.filter((e) => e.seq > k).map((e) => e.seq));
+
+    // An unknown thread is NotFound, a typed failure the phone shows as words.
+    const missing = session.stream("SubscribeThread", { threadId: "no-such-thread", afterSeq: 0 });
+    expect(await missing.ended).toMatchObject({ ok: false, tag: "NotFound" });
+  } finally {
+    session.close();
+  }
+  await screenshot(a.page, t, "a-after-phone-rpc");
+});
+
+type QueuedWire = { id: string; text: string };
+type SteerThread = { id: string; status: string; queue?: QueuedWire[]; queuePaused?: string };
+type SteerEvent = {
+  seq: number;
+  turnId: string;
+  body: { type: string; text?: string; requestId?: string; decision?: string; allowAlways?: boolean | string; attachments?: { id: string; kind: string }[] };
+};
+const RED_PNG = join(dirname(fileURLToPath(import.meta.url)), "fixtures/media/red.png");
+const UPLOAD_CHUNK = 256 * 1024;
+
+const ok = <T>(exit: RemoteExit, what: string): T => {
+  if (!exit.ok) throw new Error(`${what} failed: ${exit.tag} ${JSON.stringify(exit.error)}`);
+  return exit.value as T;
+};
+
+// iPhone M3 (spec §1, §7.3–7.4): what the app's composer, approval cards, Stop and image loader send,
+// over the paired phone's wire. Send on an idle thread starts a turn; on a running one it is
+// `ThreadBusy` (the composer then queues); `QueueMessage` shows in `Thread.queue` while the turn
+// runs, and a queued message can be removed; Stop interrupts the turn and pauses the queue, Send now
+// sends it; `StopSubagent` is a no-op on a run that isn't running; approvals answer deny /
+// approve(-always) and a second answer is `ApprovalNotPending`; an image the phone uploaded is
+// granted a `/files?cap=` URL that serves its bytes to a P-256 signed GET, each fetch signed anew.
+// How this can fail: a steer tag missing from the phone's access (refused), the queue not carried on
+// the workspace thread, a queued message sent while the turn still runs, Stop leaving the turn
+// running, an approval answer that doesn't resolve the request, `/files` refusing the phone's P-256
+// signature or serving without one.
+test("phone-app-steer-wire", async () => {
+  test.setTimeout(240_000);
+  const t = "phone-app-steer-wire";
+  const { a, url, host } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const deviceId = await pairOwnerPhone(a, url, phone);
+  const port = host.port!;
+  const hostId = host.hostId!;
+  const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+  try {
+    const first = session.stream("WatchWorkspace", {});
+    const ws = (await first.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace;
+    first.interrupt();
+    const projectId = ws.projects[0]!.project.id;
+
+    /** The thread as the phone's Threads list (WatchWorkspace) has it, once `until` holds. */
+    const threadOnPhone = async (threadId: string, until: (x: SteerThread) => boolean): Promise<SteerThread> => {
+      const s = session.stream("WatchWorkspace", {});
+      const find = (v: unknown) => (v as { projects: { threads: SteerThread[] }[] }).projects.flatMap((p) => p.threads).find((x) => x.id === threadId);
+      try {
+        const values = await s.waitFor((v) => v.some((w) => { const x = find(w); return x !== undefined && until(x); }), UI_MS);
+        return [...values].reverse().map(find).find((x) => x !== undefined && until(x))!;
+      } finally {
+        s.interrupt();
+      }
+    };
+
+    // ---- composer, queue, Stop: a turn that runs until stopped.
+    const running = await createThread(a.page, projectId, "Phone steer");
+    const { turnId: hangTurn } = ok<{ turnId: string }>(await session.call("SendMessage", { threadId: running.id, text: "hang from the phone" }), "SendMessage");
+    expect(hangTurn.length).toBeGreaterThan(0);
+    await threadOnPhone(running.id, (x) => x.status === "running");
+    // A second Send while it runs is ThreadBusy: the composer queues instead.
+    const busy = await session.call("SendMessage", { threadId: running.id, text: "echo too soon" });
+    expect(busy).toMatchObject({ ok: false, tag: "ThreadBusy" });
+    const { id: queuedId } = ok<{ id: string }>(await session.call("QueueMessage", { threadId: running.id, text: "echo queued from the phone" }), "QueueMessage");
+    const { id: droppedId } = ok<{ id: string }>(await session.call("QueueMessage", { threadId: running.id, text: "echo dropped" }), "QueueMessage 2");
+    const queued = await threadOnPhone(running.id, (x) => (x.queue ?? []).length === 2);
+    expect(queued.status).toBe("running");
+    expect(queued.queue!.map((q) => [q.id, q.text])).toEqual([
+      [queuedId, "echo queued from the phone"],
+      [droppedId, "echo dropped"],
+    ]);
+    ok(await session.call("RemoveQueuedMessage", { threadId: running.id, id: droppedId }), "RemoveQueuedMessage");
+    await threadOnPhone(running.id, (x) => (x.queue ?? []).map((q) => q.id).join() === queuedId);
+    // StopSubagent on a run that isn't running is a no-op, not a refusal.
+    ok(await session.call("StopSubagent", { threadId: running.id, runId: "toolu_not_running" }), "StopSubagent");
+    // Stop: the turn ends interrupted; the queue waits for Send now.
+    ok(await session.call("InterruptTurn", { threadId: running.id }), "InterruptTurn");
+    expect((await waitTurnEnd(a.dataDir, running.id, hangTurn)).type).toBe("turn-interrupted");
+    const paused = await threadOnPhone(running.id, (x) => x.status === "idle" && x.queuePaused !== undefined);
+    expect(paused.queuePaused).toBe("interrupted");
+    expect(paused.queue!.map((q) => q.id)).toEqual([queuedId]);
+    ok(await session.call("SendQueuedNow", { threadId: running.id }), "SendQueuedNow");
+    await threadOnPhone(running.id, (x) => (x.queue ?? []).length === 0 && x.queuePaused === undefined && x.status === "idle");
+    const userTexts = () => storedEvents(a.dataDir, running.id).filter((e) => e.type === "user-message");
+    await expect.poll(() => userTexts().map((e) => e.body.text), { timeout: UI_MS }).toContain("echo queued from the phone");
+    const queuedMessage = userTexts().find((e) => e.body.text === "echo queued from the phone")!;
+    await waitTurnEnd(a.dataDir, running.id, queuedMessage.turnId);
+    // Sent after the stopped turn, never during it; the removed one never.
+    expect(queuedMessage.seq).toBeGreaterThan(storedEvents(a.dataDir, running.id).find((e) => e.type === "turn-interrupted")!.seq);
+    expect(userTexts().map((e) => e.body.text)).not.toContain("echo dropped");
+    expect(userTexts().map((e) => e.body.text)).not.toContain("echo too soon");
+
+    // ---- approvals: an ask thread; the phone denies one request and approves the next.
+    const ask = await createThread(a.page, projectId, "Phone approvals", { permissionMode: "ask" });
+    const events = session.stream("SubscribeThread", { threadId: ask.id, afterSeq: 0 });
+    const isType = (type: string) => (e: unknown) => (e as SteerEvent).body.type === type;
+    const answer = async (nth: number, decide: (req: SteerEvent["body"]) => string): Promise<{ requestId: string; decision: string; turnId: string }> => {
+      const { turnId } = ok<{ turnId: string }>(await session.call("SendMessage", { threadId: ask.id, text: "tools please" }), "SendMessage tools");
+      const asks = (await events.waitFor((v) => v.filter(isType("approval-request")).length >= nth, UI_MS)).filter(isType("approval-request")) as SteerEvent[];
+      const req = asks[nth - 1]!.body;
+      const decision = decide(req);
+      ok(await session.call("RespondToApproval", { threadId: ask.id, requestId: req.requestId, decision }), `RespondToApproval ${decision}`);
+      await waitTurnEnd(a.dataDir, ask.id, turnId);
+      return { requestId: req.requestId!, decision, turnId };
+    };
+    const denied = await answer(1, () => "deny");
+    // "Always" only where the host offers it (the card's rule); otherwise a plain approve.
+    const approved = await answer(2, (req) => (req.allowAlways === true ? "approve-always" : "approve"));
+    const resolved = (await events.waitFor((v) => v.filter(isType("approval-resolved")).length >= 2, UI_MS)).filter(isType("approval-resolved")) as SteerEvent[];
+    events.interrupt();
+    expect(resolved.map((e) => [e.body.requestId, e.body.decision])).toEqual([
+      [denied.requestId, "deny"],
+      [approved.requestId, approved.decision],
+    ]);
+    // A card answered twice (a stale phone): the second answer is refused as no longer pending.
+    expect(await session.call("RespondToApproval", { threadId: ask.id, requestId: denied.requestId, decision: "approve" })).toMatchObject({ ok: false, tag: "ApprovalNotPending" });
+
+    // ---- images: uploaded from the phone's session, sent, granted, fetched with a P-256 signature.
+    const bytes = readFileSync(RED_PNG);
+    const { attachmentId } = ok<{ attachmentId: string }>(await session.call("BeginAttachment", { name: "red.png", mime: "image/png", size: bytes.byteLength }), "BeginAttachment");
+    for (let offset = 0; offset < bytes.byteLength; offset += UPLOAD_CHUNK) {
+      ok(await session.call("AppendAttachmentChunk", { attachmentId, offset, bytes: bytes.subarray(offset, offset + UPLOAD_CHUNK).toString("base64") }), "AppendAttachmentChunk");
+    }
+    ok(await session.call("CommitAttachment", { attachmentId }), "CommitAttachment");
+    const pic = await createThread(a.page, projectId, "Phone image");
+    const { turnId: picTurn } = ok<{ turnId: string }>(await session.call("SendMessage", { threadId: pic.id, text: "echo a picture", attachmentIds: [attachmentId] }), "SendMessage image");
+    await waitTurnEnd(a.dataDir, pic.id, picTurn);
+    const picEvents = session.stream("SubscribeThread", { threadId: pic.id, afterSeq: 0 });
+    const sent = ((await picEvents.waitFor((v) => v.some(isType("user-message")), UI_MS)) as SteerEvent[]).find(isType("user-message"))!;
+    picEvents.interrupt();
+    expect(sent.body.attachments?.map((x) => [x.id, x.kind])).toEqual([[attachmentId, "image"]]);
+
+    const grant = ok<{ url: string; kind: string; size: number }>(await session.call("GrantMedia", { source: { kind: "attachment", attachmentId } }), "GrantMedia");
+    expect(grant.url).toMatch(/^\/files\?cap=[^&]+$/);
+    expect(grant).toMatchObject({ kind: "image", size: bytes.byteLength });
+    const signedGet = (path: string) => lanRequest(port, path, { headers: signedHeaders({ deviceKey: phone.key, deviceId, hostId, method: "GET", path }) });
+    const fetched = await signedGet(grant.url);
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.equals(bytes)).toBe(true);
+    // Each fetch carries its own signature: a second signed GET is served too.
+    const again = await signedGet(grant.url);
+    expect(again.status).toBe(200);
+    expect(again.body.equals(bytes)).toBe(true);
+    // Unsigned, or signed over another URL, it is refused.
+    expect((await lanRequest(port, grant.url)).status).toBe(HTTP_UNAUTHORIZED);
+    const wrongHeaders = signedHeaders({ deviceKey: phone.key, deviceId, hostId, method: "GET", path: `${grant.url}x` });
+    expect((await lanRequest(port, grant.url, { headers: wrongHeaders })).status).toBe(HTTP_UNAUTHORIZED);
+  } finally {
+    session.close();
+  }
+  await screenshot(a.page, t, "a-after-phone-steer");
+});
+
+type BoardWire = { projectId: string; cards: { id: string; title: string; column: string; threadId: string | null; badge: string | null }[] };
+const UNPAIR_PATH = "/unpair";
+const HTTP_NO_CONTENT = 204;
+const REFUSAL_HEADER = "aftermath-refusal";
+const CLOSE_UNPAIRED = 4004;
+
+// iPhone M5 (spec §7.3): the Board screen's `WatchBoard` and Settings' "Unpair this iPhone" over the
+// paired phone's wire. `WatchBoard` (project class) streams the project's cards to the phone and a card
+// made on the Mac shows up live; a signed `POST /unpair` with the phone's P-256 key answers 204, ends the
+// device (revoked, "signed-out"), closes its open `/rpc` socket with the unpaired code, and from then on
+// the device is told `unpaired` (a second `/unpair` from a phone that missed the first answer reads as
+// done). How this can fail: `WatchBoard` refused to a phone, `/unpair` refusing a P-256 signature,
+// the device left live after its 204, its socket left open, a bare 401 the phone can't tell apart.
+test("phone-app-board-unpair-wire", async () => {
+  test.setTimeout(180_000);
+  const t = "phone-app-board-unpair-wire";
+  const { a, url, host } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const deviceId = await pairOwnerPhone(a, url, phone);
+  const port = host.port!;
+  const hostId = host.hostId!;
+  const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+  const first = session.stream("WatchWorkspace", {});
+  const ws = (await first.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace;
+  first.interrupt();
+  const projectId = ws.projects[0]!.project.id;
+
+  // ---- Board: the phone watches the project's board; a card made on the Mac arrives live.
+  const board = session.stream("WatchBoard", { projectId });
+  await board.waitFor((v) => v.length > 0, UI_MS);
+  const created = await rpcCard(a.page, projectId, "Made on the Mac");
+  const withCard = (await board.waitFor((v) => v.some((b) => (b as BoardWire).cards.some((c) => c.id === created.id)), UI_MS)).at(-1) as BoardWire;
+  expect(withCard.projectId).toBe(projectId);
+  expect(withCard.cards.find((c) => c.id === created.id)).toMatchObject({ title: "Made on the Mac", column: "todo", threadId: null, badge: null });
+  // An unknown project is a typed failure the Board screen shows as words.
+  expect(await session.stream("WatchBoard", { projectId: "no-such-project" }).ended).toMatchObject({ ok: false, tag: "NotFound" });
+
+  // ---- Unpair: the signed POST, then the device is ended and its socket closed.
+  const unpair = () => lanRequest(port, UNPAIR_PATH, { method: "POST", headers: { ...signedHeaders({ deviceKey: phone.key, deviceId, hostId, method: "POST", path: UNPAIR_PATH }), "content-length": "0" } });
+  expect((await unpair()).status).toBe(HTTP_NO_CONTENT);
+  expect(await session.closed).toBe(CLOSE_UNPAIRED);
+  const row = query(join(a.dataDir, DB_FILE), `SELECT revoked_at AS revokedAt, ended_reason AS reason FROM paired_devices WHERE id = ?`, deviceId);
+  expect(row).toHaveLength(1);
+  expect(row[0]!.revokedAt).not.toBeNull();
+  expect(row[0]!.reason).toBe("signed-out");
+  // From now on it is told it is unpaired: a second /unpair (the phone missed the 204) and any signed request.
+  const again = await unpair();
+  expect(again.status).toBe(HTTP_UNAUTHORIZED);
+  expect(again.headers[REFUSAL_HEADER]).toBe("unpaired");
+  const probe = await signedProbe(port, hostId, deviceId, phone.key);
+  expect(probe.status).toBe(HTTP_UNAUTHORIZED);
+  expect(probe.headers[REFUSAL_HEADER]).toBe("unpaired");
+  await screenshot(a.page, t, "a-after-phone-unpair");
 });
 
 test("phone-pairing-wrong-qr-is-another-person", async () => {

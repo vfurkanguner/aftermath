@@ -1,6 +1,7 @@
 import {
   type BoardCard,
   type CardReview as CardReviewData,
+  type PreviousFindingStatus,
   REVIEW_NO_VERDICT_COPY,
   type ReviewFinding,
   ROUNDS_EXHAUSTED_COPY,
@@ -23,7 +24,16 @@ const COPY = {
   error: "Review error",
   reviewing: "Reviewing…",
   openThread: "Open review thread",
+  previous: "Previous findings",
+  finding: "Finding",
 } as const;
+
+/** Review convergence: how an anchored re-review checked each finding of the last `changes` verdict. */
+const STATUS_COPY: Record<PreviousFindingStatus, string> = {
+  fixed: "fixed",
+  "not-fixed": "not fixed (still open)",
+  "no-longer-applies": "no longer applies",
+};
 
 const location = (finding: ReviewFinding): string | null =>
   finding.file === undefined ? null : finding.line === undefined ? finding.file : `${finding.file}:${finding.line}`;
@@ -72,6 +82,26 @@ export function CardReview({
         <p data-testid="drawer-review-exhausted" className="text-[12px] text-text-muted">
           {ROUNDS_EXHAUSTED_COPY}
         </p>
+      ) : null}
+      {report?.previous !== undefined && report.previous.length > 0 ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] text-text-muted">{COPY.previous}</span>
+          <ul data-testid="drawer-review-previous" className="flex flex-col gap-0.5">
+            {report.previous.map((check) => (
+              <li
+                key={check.finding}
+                data-testid="drawer-review-previous-check"
+                data-status={check.status}
+                className="text-[11px] break-words text-text-muted"
+              >
+                <span className="text-text">
+                  {COPY.finding} {check.finding}: {STATUS_COPY[check.status]}
+                </span>
+                {check.note !== undefined ? <span> — {check.note}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
       {report !== null && report.findings.length > 0 ? (
         <ol data-testid="drawer-review-findings" className="flex flex-col gap-2">

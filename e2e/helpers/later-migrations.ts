@@ -9,6 +9,18 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0046_thread_move: `thread_moves`, then `threads.move_state`, `threads.moved_to`,
+ *   `threads.agent_note`;
+ * - 0045_card_cancelled: only a `cards` rebuild (the widened attention CHECK), left alone as 0024's
+ *   and 0028's are: the re-run skips a table that already has the flag;
+ * - 0044_run_reviewed_fingerprint: `card_runs.reviewed_fingerprint`;
+ * - 0043_noise_keys: columns and an index on `paired_devices` / `paired_hosts`, which go with those
+ *   tables (0017's undo);
+ * - 0042_iphone_devices: `device_push_keys` (before `paired_devices`, which it references); its
+ *   `paired_devices` columns go with that table;
+ * - 0041_mcp_app_views: `mcp_app_views`;
+ * - 0040_card_harness: `cards.harness_reason`, `cards.harness_count`, `cards.sandbox_skips` (its
+ *   `cards` rebuild is left alone, as 0045's);
  * - 0039_scheduled_tasks: `scheduled_task_runs`, `scheduled_tasks`, then `threads.scheduled_task_id`,
  *   `threads.unattended`, `threads.max_turns`, `cards.created_by_label`, `cards.created_by_task_run`;
  * - 0038_scm_undo: `scm_undo`;
@@ -46,8 +58,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0039_scheduled_tasks`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 39;
+/** The newest migration this helper undoes (`0046_thread_move`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 46;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -70,14 +82,22 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
-  // 0039 (runs first: they reference the tasks), then 0038: tables (their indexes go with them).
-  for (const table of ["scheduled_task_runs", "scheduled_tasks", "scm_undo"]) {
+  // 0046, 0042 and 0041 (their indexes go with them), then 0039 (runs first: they reference the
+  // tasks), then 0038: tables.
+  for (const table of ["thread_moves", "device_push_keys", "mcp_app_views", "scheduled_task_runs", "scheduled_tasks", "scm_undo"]) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);
   }
-  // 0039: plain columns.
+  // 0046, 0044, 0040, then 0039: plain columns.
   for (const [table, column] of [
+    ["threads", "move_state"],
+    ["threads", "moved_to"],
+    ["threads", "agent_note"],
+    ["card_runs", "reviewed_fingerprint"],
+    ["cards", "harness_reason"],
+    ["cards", "harness_count"],
+    ["cards", "sandbox_skips"],
     ["threads", "scheduled_task_id"],
     ["threads", "unattended"],
     ["threads", "max_turns"],

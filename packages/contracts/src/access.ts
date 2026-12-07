@@ -264,6 +264,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UndoStart: project("card"),
   ResumeCard: project("card"),
   StopCard: project("card"),
+  ResumeCardNow: project("card"),
+  ResumeAllPaused: project("project"),
   AddCardImage: project("card-attachment"),
   RemoveCardImage: project("card"),
   RemoveWorktree: project("card"),
@@ -360,6 +362,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // Tailscale: the owner's reach setting; any signed device may learn the host's tailnet routes.
   SetRemoteReach: HOST_ONLY,
   GetHostRoutes: OPEN,
+  // iPhone spec §3: the contract version and host name, re-checked over the signed channel.
+  GetHostInfo: OPEN,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,

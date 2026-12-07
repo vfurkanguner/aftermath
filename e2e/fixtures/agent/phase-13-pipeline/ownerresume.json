@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_resume_card",
+      "input": { "cardId": "{{promptWord.1}}" }
+    },
+    { "type": "text", "text": "Resumed the card." }
+  ]
+}

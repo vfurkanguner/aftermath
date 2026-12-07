@@ -241,7 +241,7 @@ test("reviewFixPrompt: the summary, each finding fenced with its place and sever
   expect(text).toContain("```text\nFINDING-ALPHA: a is never read\n```");
   // A fence longer than any backtick run inside the finding.
   expect(text).toContain("````text\nuses ``` inside\n````");
-  expect(text.endsWith("Fix these, commit, and finish your reply.")).toBe(true);
+  expect(text.endsWith("Address each finding: fix it, or say in your reply why not (it is wrong, or no longer applies). Then commit, and finish your reply.")).toBe(true);
 });
 
 test("pipelineStart: a step's run keeps the ended run's depth, and no agent label", () => {

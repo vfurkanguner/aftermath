@@ -1,0 +1,406 @@
+import Foundation
+
+// Codable mirrors of the host's contracts (`packages/contracts`) that the phone reads. Tolerant on
+// purpose (spec §3): unknown fields are ignored, optional ones may be missing, unknown literals
+// fall back to a neutral value, and an unknown event type decodes as `.unknown` (shown as nothing).
+
+/// RPC tags the phone uses.
+public enum RpcTag {
+    public static let getHostInfo = "GetHostInfo"
+    public static let getHostRoutes = "GetHostRoutes"
+    public static let watchWorkspace = "WatchWorkspace"
+    public static let subscribeThread = "SubscribeThread"
+    public static let sendMessage = "SendMessage"
+    public static let queueMessage = "QueueMessage"
+    public static let removeQueuedMessage = "RemoveQueuedMessage"
+    public static let sendQueuedNow = "SendQueuedNow"
+    public static let respondToApproval = "RespondToApproval"
+    public static let interruptTurn = "InterruptTurn"
+    public static let stopSubagent = "StopSubagent"
+    public static let grantMedia = "GrantMedia"
+    public static let watchBoard = "WatchBoard"
+}
+
+/// `GetHostInfo`: `{ contract: "<major>.<minor>", hostName }`.
+public struct HostInfo: Codable, Equatable, Sendable {
+    public let contract: String
+    public let hostName: String
+}
+
+/// `GetHostRoutes`: a tailnet route the host hands its paired devices.
+public struct HostRoute: Codable, Equatable, Sendable {
+    public let kind: String
+    public let address: String
+    public let port: Int
+
+    public var text: String { "\(address):\(port)" }
+}
+
+/// `"<major>.<minor>"` → major; nil when it isn't one.
+public func contractMajor(_ text: String?) -> Int? {
+    guard let text, let first = text.split(separator: ".").first else { return nil }
+    return Int(first)
+}
+
+/// What a host's contract version means for this build (spec §3).
+public enum ContractCheck: Equatable, Sendable {
+    case ok
+    /// The host is on an older major (or says none): "Update Aftermath on <host>".
+    case hostTooOld
+    /// The host is on a newer major: "Update this app".
+    case appTooOld
+
+    public init(contract: String?, ours: Int = Wire.contractMajor) {
+        guard let major = contractMajor(contract) else { self = .hostTooOld; return }
+        self = major == ours ? .ok : major < ours ? .hostTooOld : .appTooOld
+    }
+}
+
+// MARK: workspace
+
+public struct Project: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let path: String?
+    public let createdAt: String?
+}
+
+public enum ThreadStatus: String, Codable, Equatable, Sendable {
+    case idle
+    case running
+    case awaitingApproval = "awaiting-approval"
+    /// A status this build doesn't know: shown as idle.
+    case other
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ThreadStatus(rawValue: raw) ?? .other
+    }
+}
+
+public struct ThreadCardRef: Codable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let column: String
+    public let attention: String?
+}
+
+/// `QueuedMessage`: a message waiting for the running turn to end (sent by the host, in order).
+public struct QueuedMessage: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let text: String
+    public let createdAt: String?
+
+    public init(id: String, text: String, createdAt: String? = nil) {
+        self.id = id
+        self.text = text
+        self.createdAt = createdAt
+    }
+}
+
+/// `SubagentRun`: one of the running turn's subagents; `id` is the `Agent` call's tool call id.
+public struct SubagentRun: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let description: String
+    /// `running`, `done` or `failed` (anything else reads as not running).
+    public let state: String
+
+    public var isRunning: Bool { state == "running" }
+
+    public init(id: String, description: String, state: String) {
+        self.id = id
+        self.description = description
+        self.state = state
+    }
+}
+
+public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let projectId: String
+    public let title: String
+    public let model: String?
+    public let status: ThreadStatus
+    public let createdAt: String?
+    public let updatedAt: String
+    public let lastSeq: Int?
+    public let pinnedAt: String?
+    public let parentThreadId: String?
+    public let hidden: Bool
+    public let card: ThreadCardRef?
+    /// Messages waiting for the running turn, oldest first (empty when none).
+    public let queue: [QueuedMessage]
+    /// Why the queue waits for Send now (`failed`, `interrupted`, `unsent`); nil while it sends on its own.
+    public let queuePaused: String?
+    /// The running turn's subagents (empty when none).
+    public let subagents: [SubagentRun]
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, title, model, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectId = try c.decode(String.self, forKey: .projectId)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
+        status = (try? c.decode(ThreadStatus.self, forKey: .status)) ?? .other
+        createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
+        updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
+        lastSeq = try? c.decodeIfPresent(Int.self, forKey: .lastSeq)
+        pinnedAt = try? c.decodeIfPresent(String.self, forKey: .pinnedAt)
+        parentThreadId = try? c.decodeIfPresent(String.self, forKey: .parentThreadId)
+        hidden = (try? c.decodeIfPresent(Bool.self, forKey: .hidden)) ?? false
+        card = try? c.decodeIfPresent(ThreadCardRef.self, forKey: .card)
+        // One odd entry is dropped, not the thread.
+        queue = ((try? c.decodeIfPresent([JSONValue].self, forKey: .queue)) ?? []).compactMap { try? $0.decode(QueuedMessage.self) }
+        queuePaused = try? c.decodeIfPresent(String.self, forKey: .queuePaused)
+        subagents = ((try? c.decodeIfPresent([JSONValue].self, forKey: .subagents)) ?? []).compactMap { try? $0.decode(SubagentRun.self) }
+    }
+
+    public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = []) {
+        self.queue = queue
+        self.queuePaused = queuePaused
+        self.subagents = subagents
+        self.id = id
+        self.projectId = projectId
+        self.title = title
+        model = nil
+        self.status = status
+        createdAt = nil
+        self.updatedAt = updatedAt
+        lastSeq = nil
+        self.pinnedAt = pinnedAt
+        parentThreadId = nil
+        self.hidden = hidden
+        card = nil
+    }
+}
+
+public struct WorkspaceProject: Codable, Equatable, Sendable {
+    public let project: Project
+    public let threads: [ThreadSummary]
+
+    enum CodingKeys: String, CodingKey { case project, threads }
+
+    public init(project: Project, threads: [ThreadSummary]) {
+        self.project = project
+        self.threads = threads
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        project = try c.decode(Project.self, forKey: .project)
+        // One thread that doesn't decode is dropped, not the project.
+        threads = ((try? c.decode([JSONValue].self, forKey: .threads)) ?? []).compactMap { try? $0.decode(ThreadSummary.self) }
+    }
+}
+
+public struct Workspace: Codable, Equatable, Sendable {
+    public let projects: [WorkspaceProject]
+
+    public init(projects: [WorkspaceProject]) { self.projects = projects }
+
+    enum CodingKeys: String, CodingKey { case projects }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projects = ((try? c.decode([JSONValue].self, forKey: .projects)) ?? []).compactMap { try? $0.decode(WorkspaceProject.self) }
+    }
+}
+
+/// The Threads screen's sections (spec §7.3): one per project with visible threads, threads
+/// waiting for approval first, then newest first. Hidden threads are left out, as the sidebar does.
+public struct ThreadSection: Equatable, Sendable, Identifiable {
+    public let project: Project
+    public let threads: [ThreadSummary]
+    public var id: String { project.id }
+}
+
+public extension Workspace {
+    var sections: [ThreadSection] {
+        projects.compactMap { entry in
+            let visible = entry.threads.filter { !$0.hidden }
+            guard !visible.isEmpty else { return nil }
+            let sorted = visible.enumerated().sorted { a, b in
+                let wa = a.element.status == .awaitingApproval, wb = b.element.status == .awaitingApproval
+                if wa != wb { return wa }
+                if a.element.updatedAt != b.element.updatedAt { return a.element.updatedAt > b.element.updatedAt }
+                return a.offset < b.offset
+            }.map(\.element)
+            return ThreadSection(project: entry.project, threads: sorted)
+        }
+    }
+}
+
+// MARK: thread events
+
+/// `{ accountId, name, remote: true }`: the remote account that did something.
+public struct Actor: Codable, Equatable, Sendable {
+    public let accountId: String
+    public let name: String
+}
+
+public struct AttachmentRef: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let mime: String?
+    public let kind: String?
+    public let size: Int?
+}
+
+public struct UsageModel: Codable, Equatable, Sendable {
+    public let model: String
+}
+
+public struct UsageBody: Codable, Equatable, Sendable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var costUsd: Double?
+    public var cacheReadTokens: Int?
+    public var cacheCreationTokens: Int?
+    public var model: String?
+    public var models: [UsageModel]?
+    public var durationMs: Int?
+
+    public init(inputTokens: Int, outputTokens: Int, costUsd: Double? = nil, cacheReadTokens: Int? = nil, cacheCreationTokens: Int? = nil, model: String? = nil, models: [UsageModel]? = nil, durationMs: Int? = nil) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.costUsd = costUsd
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheCreationTokens = cacheCreationTokens
+        self.model = model
+        self.models = models
+        self.durationMs = durationMs
+    }
+}
+
+/// `allowAlways`: `true`, `false` or `"folder"`.
+public enum AllowAlways: Codable, Equatable, Sendable {
+    case no
+    case yes
+    case folder
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let b = try? c.decode(Bool.self) { self = b ? .yes : .no; return }
+        self = (try? c.decode(String.self)) == "folder" ? .folder : .no
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .no: try c.encode(false)
+        case .yes: try c.encode(true)
+        case .folder: try c.encode("folder")
+        }
+    }
+}
+
+/// A thread event's body. Unknown types are `.unknown(type)`, folded as nothing.
+public enum EventBody: Equatable, Sendable {
+    case userMessage(text: String, attachments: [AttachmentRef])
+    case turnStarted
+    case session(sessionId: String)
+    case textDelta(partId: String, text: String, parent: String?)
+    case reasoningDelta(partId: String, text: String, parent: String?)
+    case toolCall(toolCallId: String, name: String, input: JSONValue, parent: String?)
+    case toolResult(toolCallId: String, output: String, isError: Bool)
+    case approvalRequest(requestId: String, toolCallId: String?, toolName: String, input: JSONValue, reason: String, path: String?, allowAlways: AllowAlways, folder: String?, app: Bool)
+    case approvalResolved(requestId: String, decision: String, answers: [String: String]?, mode: String?, feedback: String?)
+    case usage(UsageBody)
+    case turnCompleted
+    case turnFailed(message: String, reason: String?, accountId: String?)
+    case turnInterrupted(reason: String)
+    case notice(text: String)
+    case mcpApp(toolCallId: String, server: String, resourceUri: String)
+    case unknown(String)
+}
+
+public struct ThreadEvent: Decodable, Equatable, Sendable {
+    public let threadId: String
+    public let seq: Int
+    public let turnId: String
+    public let at: String?
+    public let actor: Actor?
+    public let body: EventBody
+
+    public init(threadId: String = "t", seq: Int, turnId: String, actor: Actor? = nil, body: EventBody) {
+        self.threadId = threadId
+        self.seq = seq
+        self.turnId = turnId
+        at = nil
+        self.actor = actor
+        self.body = body
+    }
+
+    enum CodingKeys: String, CodingKey { case threadId, seq, turnId, at, actor, body }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threadId = try c.decode(String.self, forKey: .threadId)
+        seq = try c.decode(Int.self, forKey: .seq)
+        turnId = (try? c.decode(String.self, forKey: .turnId)) ?? ""
+        at = try? c.decodeIfPresent(String.self, forKey: .at)
+        actor = try? c.decodeIfPresent(Actor.self, forKey: .actor)
+        let raw = (try? c.decode(JSONValue.self, forKey: .body)) ?? .null
+        body = EventBody.parse(raw)
+    }
+}
+
+extension EventBody {
+    /// Reads a body; any type or required field this build can't read gives `.unknown`.
+    static func parse(_ b: JSONValue) -> EventBody {
+        let type = b["type"]?.stringValue ?? ""
+        func s(_ k: String) -> String? { b[k]?.stringValue }
+        switch type {
+        case "user-message":
+            guard let text = s("text") else { break }
+            let attachments: [AttachmentRef] = {
+                guard case let .array(items)? = b["attachments"] else { return [] }
+                return items.compactMap { try? $0.decode(AttachmentRef.self) }
+            }()
+            return .userMessage(text: text, attachments: attachments)
+        case "turn-started": return .turnStarted
+        case "session":
+            guard let id = s("sessionId") else { break }
+            return .session(sessionId: id)
+        case "text-delta", "reasoning-delta":
+            guard let partId = s("partId"), let text = s("text") else { break }
+            return type == "text-delta"
+                ? .textDelta(partId: partId, text: text, parent: s("parentToolCallId"))
+                : .reasoningDelta(partId: partId, text: text, parent: s("parentToolCallId"))
+        case "tool-call":
+            guard let id = s("toolCallId"), let name = s("name") else { break }
+            return .toolCall(toolCallId: id, name: name, input: b["input"] ?? .null, parent: s("parentToolCallId"))
+        case "tool-result":
+            guard let id = s("toolCallId") else { break }
+            return .toolResult(toolCallId: id, output: s("output") ?? b["output"]?.compactText ?? "", isError: b["isError"]?.boolValue ?? false)
+        case "approval-request":
+            guard let requestId = s("requestId"), let toolName = s("toolName") else { break }
+            let allow = (try? (b["allowAlways"] ?? .bool(false)).decode(AllowAlways.self)) ?? .no
+            return .approvalRequest(requestId: requestId, toolCallId: s("toolCallId"), toolName: toolName, input: b["input"] ?? .null, reason: s("reason") ?? "ask-mode", path: s("path"), allowAlways: allow, folder: s("folder"), app: b["app"]?.boolValue == true)
+        case "approval-resolved":
+            guard let requestId = s("requestId") else { break }
+            let answers: [String: String]? = {
+                guard case let .object(o)? = b["answers"] else { return nil }
+                return o.compactMapValues(\.stringValue)
+            }()
+            return .approvalResolved(requestId: requestId, decision: s("decision") ?? "cancelled", answers: answers, mode: s("mode"), feedback: s("feedback"))
+        case "usage":
+            guard let usage = try? b.decode(UsageBody.self) else { break }
+            return .usage(usage)
+        case "turn-completed": return .turnCompleted
+        case "turn-failed": return .turnFailed(message: s("message") ?? "", reason: s("reason"), accountId: s("accountId"))
+        case "turn-interrupted": return .turnInterrupted(reason: s("reason") ?? "user")
+        case "notice":
+            guard let text = s("text") else { break }
+            return .notice(text: text)
+        case "mcp-app":
+            guard let id = s("toolCallId"), let server = s("server"), let uri = s("resourceUri") else { break }
+            return .mcpApp(toolCallId: id, server: server, resourceUri: uri)
+        default: break
+        }
+        return .unknown(type)
+    }
+}
