@@ -148,8 +148,9 @@ export function rerunPlan(tests, specExists, isSerial = () => false) {
       byFile.set(t.file, null);
       continue;
     }
+    // A file already marked whole (null) stays whole, whatever `isSerial` says now.
+    if (byFile.get(t.file) === null) continue;
     const list = byFile.get(t.file) ?? [];
-    if (list === null) continue;
     list.push({ title: t.titlePath.at(-1) ?? "" });
     byFile.set(t.file, list);
   }
