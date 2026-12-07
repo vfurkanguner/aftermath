@@ -14,6 +14,7 @@ import {
   mergePreconditions,
   parseMergeAuto,
   parseMergeChecks,
+  serializeMergeChecks,
   cleanMergeChecks,
   parseMergePaused,
   queueOrder,
@@ -188,6 +189,16 @@ describe("settings", () => {
       "npx vp run --no-cache -r typecheck",
     ]);
     expect(parseMergeChecks(Option.some(JSON.stringify([AFFECTED_UNIT_TESTS])))).toEqual([AFFECTED_UNIT_TESTS]);
+  });
+  test("merge.checks: the owner removes packaging-externals in Board settings and it stays out (follow-ups E)", () => {
+    const withoutPackaging = ["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS];
+    // Saved by this release: read back as saved, not upgraded to the default.
+    expect(parseMergeChecks(Option.some(serializeMergeChecks(withoutPackaging)))).toEqual(withoutPackaging);
+    expect(parseMergeChecks(Option.some(serializeMergeChecks(DEFAULT_MERGE_CHECKS)))).toEqual(DEFAULT_MERGE_CHECKS);
+    expect(parseMergeChecks(Option.some(serializeMergeChecks([])))).toEqual([]);
+    // A blank entry or an install entry: as with the plain list.
+    expect(parseMergeChecks(Option.some(serializeMergeChecks(["", "x"])))).toEqual(DEFAULT_MERGE_CHECKS);
+    expect(parseMergeChecks(Option.some(serializeMergeChecks(["pnpm install", "x"])))).toEqual(["x"]);
   });
   test("merge.checks: a leftover pnpm install entry is dropped (the harness's step now)", () => {
     expect(parseMergeChecks(Option.some('["pnpm install --prefer-offline", "npx vp run -r typecheck"]'))).toEqual([
