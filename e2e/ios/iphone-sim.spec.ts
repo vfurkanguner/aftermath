@@ -81,6 +81,8 @@ const STEER_TITLE = "Phone sim steer";
 const SEND_TEXT = "echo from the simulator";
 /** `echo.json`: "You said: …". */
 const REPLY_PREFIX = "You said:";
+/** Words only SEND_TEXT's reply carries (not the opener's): the phone waits for its own reply. */
+const REPLY_MARK = "from the simulator";
 /** `tools.json`: asks to run Bash `pnpm test` (an approval in an ask thread). */
 const TOOLS_TEXT = "tools please";
 const PUSH_TITLE = "Phone sim secret push";
@@ -326,14 +328,17 @@ test("ios-sim-steer", async () => {
     AFTERMATH_E2E_THREAD_ID: thread.id,
     AFTERMATH_E2E_SEND_TEXT: SEND_TEXT,
     AFTERMATH_E2E_REPLY_PREFIX: REPLY_PREFIX,
+    AFTERMATH_E2E_REPLY_MARK: REPLY_MARK,
     AFTERMATH_E2E_TOOLS_TEXT: TOOLS_TEXT,
   });
   const userMessages = () => storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message");
 
   // The phone's message is the host thread's, and its turn ran.
   await phone.says("sent");
-  const sent = userMessages().find((e) => e.body.text === SEND_TEXT);
-  expect(sent, "the phone's message reached the host's thread").toBeDefined();
+  let sent: ReturnType<typeof userMessages>[number] | undefined;
+  await expect
+    .poll(() => (sent = userMessages().find((e) => e.body.text === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
+    .toBe(true);
   expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
   simShot("sent");
   rig!.toPhone("sent-checked");

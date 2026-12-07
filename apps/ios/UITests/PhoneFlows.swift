@@ -93,7 +93,13 @@ final class PhoneFlows: XCTestCase {
         try openThread(try Rig.env("AFTERMATH_E2E_THREAD_ID"))
 
         try send(try Rig.env("AFTERMATH_E2E_SEND_TEXT"))
-        XCTAssertTrue(text(beginningWith: try Rig.env("AFTERMATH_E2E_REPLY_PREFIX")).waitForExistence(timeout: turnWait), "the host's reply to the phone's message shows")
+        // The reply to this message, not the opener's: it begins like every echo reply and carries
+        // words only this message has (the user bubble doesn't begin with the reply's prefix).
+        let reply = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@",
+            try Rig.env("AFTERMATH_E2E_REPLY_PREFIX"), try Rig.env("AFTERMATH_E2E_REPLY_MARK")
+        )).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: turnWait), "the host's reply to the phone's message shows")
         try await rig.say("sent")
         _ = try await rig.hear("sent-checked")
 
@@ -141,10 +147,6 @@ final class PhoneFlows: XCTestCase {
 
     private func text(containing s: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch
-    }
-
-    private func text(beginningWith s: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", s)).firstMatch
     }
 
     private func openThread(_ id: String) throws {

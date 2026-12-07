@@ -123,21 +123,18 @@ export function destroySimulator(sim: Sim | undefined): void {
   owned.delete(key);
 }
 
-const cleanUp = (): void => {
+// No signal handlers: Playwright's worker keeps its own SIGINT listener for a graceful stop, so a
+// re-raised signal would not end it, and the device would vanish under the running flow and
+// `afterAll`. `afterAll`, this exit hook, and the stale-pid sweeps (run.mjs, `createSimulator`)
+// cover every way out.
+process.on("exit", () => {
   for (const key of [...owned]) {
     try {
       destroyIosDevice(JSON.parse(key) as { udid: string; name: string });
     } catch {}
     owned.delete(key);
   }
-};
-process.on("exit", cleanUp);
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-  process.once(signal, () => {
-    cleanUp();
-    process.kill(process.pid, signal);
-  });
-}
+});
 
 /** `simctl openurl`: what the system Camera does with the pair QR. */
 export const openUrl = (sim: Sim, url: string): void => void simctl(["openurl", sim.udid, url]);
@@ -193,8 +190,8 @@ export function runUiTest(opts: { xctestrun: string; sim: Sim; test: string; env
 export type Rig = {
   /** `host:port`, for the test environment's `AFTERMATH_RIG`. */
   address: string;
-  /** What the phone said for `key`, once it says it. */
-  fromPhone: (key: string, ms: number) => Promise<string>;
+  /** What the phone said for `key`, once it says it. When `stop` settles first the wait is dropped (its timer cleared). */
+  fromPhone: (key: string, ms: number, stop?: Promise<unknown>) => Promise<string>;
   /** The host's go-ahead for `key`. */
   toPhone: (key: string, value?: string) => void;
   /** Forgets every key (each flow starts clean). */
@@ -265,18 +262,26 @@ export async function startRig(): Promise<Rig> {
 
   return {
     address: `127.0.0.1:${port}`,
-    fromPhone: (key, ms) =>
+    fromPhone: (key, ms, stop) =>
       new Promise((resolve, reject) => {
         const said = phone.get(key);
         if (said !== undefined) return resolve(said);
-        const timer = setTimeout(() => reject(new Error(`the phone never said "${key}" (${ms} ms)`)), ms);
-        phoneWaiters.set(key, [
-          ...(phoneWaiters.get(key) ?? []),
-          (v) => {
-            clearTimeout(timer);
-            resolve(v);
-          },
-        ]);
+        const waiters = phoneWaiters;
+        const drop = () => {
+          clearTimeout(timer);
+          waiters.set(key, (waiters.get(key) ?? []).filter((w) => w !== waiter));
+        };
+        const timer = setTimeout(() => {
+          drop();
+          reject(new Error(`the phone never said "${key}" (${ms} ms)`));
+        }, ms);
+        const waiter = (v: string) => {
+          clearTimeout(timer);
+          resolve(v);
+        };
+        waiters.set(key, [...(waiters.get(key) ?? []), waiter]);
+        // The race was lost (the XCUITest ended first): nothing waits on this any more.
+        void stop?.then(drop, drop);
       }),
     toPhone: (key, value = "") => {
       host.set(key, value);
@@ -306,7 +311,7 @@ export function conversation(rig: Rig, test: Running, what: string, ms: number) 
   });
   ended.catch(() => undefined);
   return {
-    says: (key: string): Promise<string> => Promise.race([rig.fromPhone(key, ms), ended]),
+    says: (key: string): Promise<string> => Promise.race([rig.fromPhone(key, ms, test.exited), ended]),
     passed: async (): Promise<void> => {
       const r = await test.exited;
       if (r.code !== 0) throw new Error(`${what}: the XCUITest failed (${r.code}):\n${r.tail}`);
