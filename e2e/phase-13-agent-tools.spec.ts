@@ -53,6 +53,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const TOOLS_FIXTURES_DIR = resolve(here, "fixtures/agent/phase-13-tools");
 const BOARD_SERVER = "aftermath-board";
 const BOARD_TOOLS = ["board_list_cards", "board_create_card", "board_move_card", "board_update_card"];
+/** 2026-12-07: listed on every turn with the card tools, refused anywhere but the owner's own chat. */
+const OWNER_CHAT_TOOLS = ["board_stop_card", "board_resume_card"];
 /** C1 §7: every card turn's progress note tool, on the same server. */
 const PROGRESS_TOOL_NAME = "board_set_progress";
 const toolName = (tool: string) => `mcp__${BOARD_SERVER}__${tool}`;
@@ -873,7 +875,8 @@ test("agent-tools-off", async () => {
   // Default on: the options the real Claude adapter hands `query()` carry the in-process server.
   const on = await echoOf("echo-options tools on");
   // C1 §7: a card's turn also gets its progress note tool.
-  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, PROGRESS_TOOL_NAME] });
+  // 2026-12-07: board_stop_card / board_resume_card are on every turn (refused outside the owner's chat).
+  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME] });
   // A chat turn in the project gets it too.
   const chat = await createThread(e.page, e.projectId, "board chat");
   const listed = await sendRpc(e.page, chat.id, "tools-list please");
