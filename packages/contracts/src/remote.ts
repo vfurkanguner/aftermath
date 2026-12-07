@@ -859,6 +859,6 @@ export const RemoteWindowRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
   }),
   /** This Mac's moves from the window's host, at once and on every change. */
-  Rpc.make("WatchHostMoves", { payload: {}, success: Schema.Array(ThreadMoveView), error: DbError, stream: true }),
+  Rpc.make("WatchHostMoves", { payload: {}, success: Schema.Array(ThreadMoveView), error: Schema.Union([NotFound, DbError]), stream: true }),
   Rpc.make("CancelHostMove", { payload: { moveId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
 );

@@ -6,6 +6,7 @@ import { LinkManager } from "../remote/link-manager.js";
 import { copyHostReport } from "../remote/report-copy.js";
 import { PairingClient } from "../remote/pairing-client.js";
 import { WindowHost } from "../remote/window-scope.js";
+import { ThreadMoveService } from "../thread-move/service.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 import { getLayoutFor, saveLayoutFor } from "./dock.js";
 
@@ -25,6 +26,7 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
     const links = yield* LinkManager;
     const pairing = yield* PairingClient;
     const reports = yield* TestReportCaps;
+    const moves = yield* ThreadMoveService;
     /** Hosts with a report copy in flight on this server (one at a time per host). */
     const copying = new Set<string>();
     const sql = yield* SqlClient.SqlClient;
@@ -40,6 +42,17 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
       GetWindowLayout: () => windowHost.pipe(Effect.flatMap(getLayoutFor), withSql, dbBoundary("GetWindowLayout")),
       // Task 12: the host's report, copied here and opened from this Mac's own sandboxed route.
       OpenHostTestReport: ({ path }) => windowHost.pipe(Effect.flatMap((hostId) => copyHostReport(links.existing(hostId), path, reports, copying))),
+      // Thread move (pull): this Mac takes the window's host's thread; its moves from that host.
+      ContinueThreadHere: ({ threadId }) =>
+        windowHost.pipe(
+          Effect.flatMap((hostId) => moves.continueHere(hostId, threadId)),
+          dbBoundary("ContinueThreadHere"),
+        ),
+      WatchHostMoves: () =>
+        Stream.unwrap(
+          Effect.map(windowHost, (hostId) => moves.watch.pipe(Stream.map((all) => all.filter((m) => m.direction === "in" && m.peer.hostId === hostId)))),
+        ).pipe(dbBoundaryStream("WatchHostMoves")),
+      CancelHostMove: ({ moveId }) => windowHost.pipe(Effect.andThen(moves.cancel(moveId)), dbBoundary("CancelHostMove")),
       SaveWindowLayout: ({ layout }) =>
         windowHost.pipe(
           Effect.flatMap((hostId) => saveLayoutFor(hostId, layout)),

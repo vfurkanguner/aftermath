@@ -1,0 +1,776 @@
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import {
+  bundleProblem,
+  MOVE_ID,
+  MOVE_REFUSALS,
+  type MovePeer,
+  type MoveRefusal,
+  NotFound,
+  ThreadBundleV1,
+  ThreadMoveRefused,
+  type ThreadMoveView,
+} from "@aftermath/contracts";
+import { Context, Effect, Fiber, FiberMap, Layer, Option, Schema, type Scope, Stream, SubscriptionRef } from "effect";
+import { SqlClient } from "effect/sql";
+import type { AccountServiceShape } from "../accounts/account-service.js";
+import type { ChatServiceShape } from "../chat/chat-service.js";
+import * as Moves from "../db/thread-moves.js";
+import { appendAudit } from "../remote/audit.js";
+import type { RemoteCaller } from "../remote/signing.js";
+import type { PeerHttp } from "./client.js";
+import { abortOut, beginOut, commitOut, resumedOut, type SourceDeps } from "./source.js";
+import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
+import { dropStagingIn, finalizeIn, type Imported, importBundle, rollbackIn, type TargetDeps } from "./target.js";
+
+/*
+ * Thread move (spec 2026-12-07-thread-move-design): both machines' sides of a move.
+ * - Pull: this Mac (`continueHere`) takes a paired host's thread: begin there, fetch the parts,
+ *   import, commit there; then, after the first completed turn here, tell the host ("resumed").
+ * - Push: this Mac (`moveTo`) sends its own thread to a paired host (a VPS is only ever a host):
+ *   begin here, upload the parts, the host imports, commit here and there; then poll the host for
+ *   "resumed".
+ * - The routes (`routes`): what the other machine calls, owner devices only.
+ * Transfers resume from the bytes on disk after a drop, with backoff, as long as the link can be
+ * made; a restart resumes them at boot.
+ */
+
+const decodeManifest = Schema.decodeUnknownOption(ThreadBundleV1);
+const BACKOFF_START_MS = 1_000;
+const BACKOFF_MAX_MS = 30_000;
+const STALE_MS = 24 * 60 * 60_000;
+const SWEEP_EVERY_MS = 60 * 60_000;
+const RESUMED_POLL_MS = 60_000;
+const PUBLISH_EVERY_MS = 250;
+/** One upload request's bytes (well inside the LAN app's per-request time on a slow link). */
+const PUT_SLICE_BYTES = 8 * 1024 * 1024;
+/** Commit and "resumed" notices are retried this many times in one run (the sweep tries again later). */
+const NOTICE_TRIES = 20;
+
+export interface MoveRouteAnswer {
+  readonly status: number;
+  readonly body?: unknown;
+  /** A part's bytes: `GET /thread-move/out/<id>/<part>`. */
+  readonly file?: { readonly path: string; readonly offset: number; readonly length: number };
+}
+
+export interface MoveRoutes {
+  readonly outBegin: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
+  readonly outPart: (moveId: string, part: string, offset: number) => Effect.Effect<MoveRouteAnswer>;
+  readonly outCommit: (caller: RemoteCaller, moveId: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
+  readonly outAbort: (caller: RemoteCaller, moveId: string) => Effect.Effect<MoveRouteAnswer>;
+  readonly outResumed: (moveId: string) => Effect.Effect<MoveRouteAnswer>;
+  readonly inBegin: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
+  readonly inPut: (moveId: string, part: string, offset: number, body: Readable) => Effect.Effect<MoveRouteAnswer>;
+  readonly inImport: (moveId: string) => Effect.Effect<MoveRouteAnswer>;
+  readonly inCommit: (caller: RemoteCaller, moveId: string) => Effect.Effect<MoveRouteAnswer>;
+  readonly inAbort: (caller: RemoteCaller, moveId: string) => Effect.Effect<MoveRouteAnswer>;
+  readonly inStatus: (moveId: string) => Effect.Effect<MoveRouteAnswer>;
+}
+
+export interface ThreadMoveShape {
+  /** Pull: takes a paired host's idle thread; answers once the host froze it. */
+  readonly continueHere: (hostId: string, threadId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
+  /** Push: sends this machine's idle thread to a paired host; answers once it is frozen here. */
+  readonly moveTo: (threadId: string, hostId: string) => Effect.Effect<{ readonly moveId: string }, NotFound | ThreadMoveRefused>;
+  readonly cancel: (moveId: string) => Effect.Effect<void, NotFound>;
+  readonly watch: Stream.Stream<ReadonlyArray<ThreadMoveView>>;
+  readonly routes: MoveRoutes;
+}
+
+export class ThreadMoveService extends Context.Service<ThreadMoveService, ThreadMoveShape>()("aftermath/ThreadMoveService") {}
+
+export interface ThreadMoveConfig {
+  readonly dataDir: string;
+  readonly attachmentsDir: string;
+  readonly chat: ChatServiceShape;
+  readonly accounts: AccountServiceShape;
+  readonly me: () => MovePeer;
+  /** The HTTP to a paired host, once its link is online; `null` when offline; NotFound when not paired. */
+  readonly peer: (hostId: string) => Effect.Effect<PeerHttp | null, NotFound>;
+  readonly cardBusy: (cardId: string) => boolean;
+  readonly boardChanged: (projectId: string) => Effect.Effect<void>;
+  readonly now?: () => number;
+}
+
+const refused = (reason: MoveRefusal) => new ThreadMoveRefused({ reason });
+const isRefusal = (v: unknown): v is MoveRefusal => typeof v === "string" && (MOVE_REFUSALS as ReadonlyArray<string>).includes(v);
+const reasonOf = (body: unknown): MoveRefusal => {
+  const r = typeof body === "object" && body !== null ? (body as { reason?: unknown }).reason : undefined;
+  return isRefusal(r) ? r : "refused";
+};
+const sleep = (ms: number) => Effect.sleep(`${ms} millis`);
+
+export const makeThreadMove = (config: ThreadMoveConfig) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const withSql = Effect.provideService(SqlClient.SqlClient, sql);
+    const now = config.now ?? Date.now;
+    const runners = yield* FiberMap.make<string>();
+    const views = yield* SubscriptionRef.make<ReadonlyArray<ThreadMoveView>>([]);
+    /** Bytes moved so far per move (memory; the row is written at the end of each part). */
+    const progress = new Map<string, number>();
+    const sourceDeps: SourceDeps = {
+      sql,
+      chat: config.chat,
+      accounts: config.accounts,
+      dataDir: config.dataDir,
+      me: config.me,
+      cardBusy: config.cardBusy,
+      boardChanged: config.boardChanged,
+    };
+    const targetDeps: TargetDeps = {
+      sql,
+      chat: config.chat,
+      accounts: config.accounts,
+      dataDir: config.dataDir,
+      attachmentsDir: config.attachmentsDir,
+      me: config.me,
+      boardChanged: config.boardChanged,
+    };
+
+    // ---- views ------------------------------------------------------------------------------
+    let publishQueued = false;
+    const publishNow = Effect.gen(function* () {
+      publishQueued = false;
+      const rows = yield* Moves.list().pipe(withSql);
+      const list = rows.map((r) => {
+        const v = Moves.toView(r);
+        const live = progress.get(`${r.direction}:${r.moveId}`);
+        return live === undefined ? v : { ...v, bytesDone: Math.max(v.bytesDone, live), state: v.state === "preparing" && live > 0 ? ("transferring" as const) : v.state };
+      });
+      yield* SubscriptionRef.set(views, list);
+    });
+    const publish = publishNow.pipe(Effect.catchCause(() => Effect.void));
+    /** Progress: at most one publish per `PUBLISH_EVERY_MS`. */
+    const publishSoon = Effect.suspend(() => {
+      if (publishQueued) return Effect.void;
+      publishQueued = true;
+      return sleep(PUBLISH_EVERY_MS).pipe(Effect.andThen(publish), Effect.forkDetach, Effect.asVoid);
+    });
+
+    const audit = (kind: "move-begin" | "move-commit" | "move-abort", caller: RemoteCaller | null, detail: Record<string, unknown>) =>
+      appendAudit(kind, caller?.accountId ?? null, caller?.deviceId ?? null, detail).pipe(withSql);
+
+    const loadManifest = (row: Moves.MoveRow | null): ThreadBundleV1 | null => {
+      if (row?.manifest == null) return null;
+      try {
+        return Option.getOrNull(decodeManifest(JSON.parse(row.manifest)));
+      } catch {
+        return null;
+      }
+    };
+
+    /** Retries `attempt` with backoff while it answers `retry`; stops on `done`. */
+    const withBackoff = <A>(attempt: Effect.Effect<{ readonly done: true; readonly value: A } | { readonly done: false }>) =>
+      Effect.gen(function* () {
+        let wait = BACKOFF_START_MS;
+        for (;;) {
+          const r = yield* attempt;
+          if (r.done) return r.value;
+          yield* sleep(wait);
+          wait = Math.min(wait * 2, BACKOFF_MAX_MS);
+        }
+      });
+
+    /** The peer's HTTP, waiting (with backoff) while the link is down; fails when unpaired. */
+    const peerOf = (hostId: string): Effect.Effect<PeerHttp, NotFound, Scope.Scope> =>
+      Effect.acquireRelease(
+        Effect.gen(function* () {
+          let wait = BACKOFF_START_MS;
+          for (;;) {
+            const p = yield* config.peer(hostId);
+            if (p !== null) return p;
+            yield* sleep(wait);
+            wait = Math.min(wait * 2, BACKOFF_MAX_MS);
+          }
+        }),
+        (p) => Effect.sync(p.release),
+      );
+
+    const tryPromise = <A>(f: () => Promise<A>): Effect.Effect<A, "transport"> => Effect.tryPromise({ try: f, catch: () => "transport" as const });
+
+    // ---- target: fetching (pull) -------------------------------------------------------------
+    const fetchParts = (moveId: string, manifest: ThreadBundleV1, peer: PeerHttp) =>
+      Effect.gen(function* () {
+        const staging = stagingDir(config.dataDir, "in", moveId);
+        let done = 0;
+        for (const part of manifest.parts) {
+          const path = partPath(staging, part.name);
+          let refetched = false;
+          for (;;) {
+            const have = yield* Effect.promise(() => sizeOf(path));
+            progress.set(`in:${moveId}`, done + have);
+            if (have < part.size) {
+              const status = yield* tryPromise(() =>
+                peer.download(`/thread-move/out/${moveId}/${part.name}?offset=${have}`, async (res) => {
+                  await appendAt(path, have, part.size, res, (n) => {
+                    progress.set(`in:${moveId}`, (progress.get(`in:${moveId}`) ?? 0) + n);
+                    Effect.runFork(publishSoon);
+                  });
+                }),
+              ).pipe(Effect.orElseSucceed(() => 0));
+              if (status === 404) return yield* Effect.fail(refused("refused"));
+              if (status !== 200) yield* sleep(BACKOFF_START_MS);
+              continue;
+            }
+            const verdict = yield* Effect.promise(() => verifyPart(path, part.size, part.sha256));
+            if (verdict === "ok") break;
+            if (refetched) return yield* Effect.fail(refused("refused"));
+            refetched = true;
+          }
+          done += part.size;
+          yield* Moves.update(moveId, "in", { bytesDone: done }, now()).pipe(withSql);
+        }
+      });
+
+    const writeImported = (moveId: string, imported: Imported) =>
+      Moves.update(moveId, "in", { state: "imported", imported: JSON.stringify(imported), threadId: imported.rootThreadId }, now()).pipe(withSql);
+    const importedOf = (row: Moves.MoveRow | null): Imported | null => {
+      try {
+        return row?.imported == null ? null : (JSON.parse(row.imported) as Imported);
+      } catch {
+        return null;
+      }
+    };
+
+    const failIn = (moveId: string, reason: MoveRefusal) =>
+      Effect.gen(function* () {
+        yield* Moves.update(moveId, "in", { state: "failed", error: reason }, now()).pipe(withSql);
+        yield* dropStagingIn(config.dataDir, moveId);
+        progress.delete(`in:${moveId}`);
+        yield* publish;
+      });
+
+    /** Pull, on this Mac: fetch → import → commit there → usable here. Resumable from its row. */
+    const runPull = (moveId: string, hostId: string): Effect.Effect<void> =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const row = yield* Moves.get(moveId, "in").pipe(withSql);
+          const manifest = loadManifest(row);
+          if (row === null || manifest === null) return;
+          const peer = yield* peerOf(hostId);
+          if (row.state === "fetching") {
+            const fetched = yield* fetchParts(moveId, manifest, peer).pipe(Effect.result);
+            if (fetched._tag === "Failure") {
+              yield* tryPromise(() => peer.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
+              return yield* failIn(moveId, fetched.failure.reason);
+            }
+            const imported = yield* importBundle(targetDeps, manifest).pipe(Effect.result);
+            if (imported._tag === "Failure") {
+              yield* tryPromise(() => peer.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
+              yield* audit("move-abort", null, { moveId, reason: imported.failure.reason });
+              return yield* failIn(moveId, imported.failure.reason);
+            }
+            yield* writeImported(moveId, imported.success);
+            yield* publish;
+          }
+          const current = yield* Moves.get(moveId, "in").pipe(withSql);
+          const imported = importedOf(current);
+          if (current?.state !== "imported" || imported === null) return;
+          // Commit at the source: retried while it cannot be reached; a source that no longer
+          // knows the move (aborted there) means everything here goes again.
+          let tries = 0;
+          const answer = yield* withBackoff(
+            tryPromise(() => peer.json("POST", `/thread-move/out/${moveId}/commit`, { target: config.me(), threadId: imported.rootThreadId })).pipe(
+              Effect.map((r) => (r.status === 204 || r.status === 404 || r.status === 409 || ++tries >= NOTICE_TRIES * 10 ? { done: true as const, value: r.status } : { done: false as const })),
+              Effect.orElseSucceed(() => ({ done: false as const })),
+            ),
+          );
+          if (answer !== 204) {
+            yield* rollbackIn(targetDeps, imported);
+            yield* Moves.update(moveId, "in", { state: "aborted", error: "refused" }, now()).pipe(withSql);
+            yield* dropStagingIn(config.dataDir, moveId);
+            return yield* publish;
+          }
+          yield* finalizeIn(targetDeps, imported);
+          yield* Moves.update(moveId, "in", { state: "committed", error: null }, now()).pipe(withSql);
+          yield* audit("move-commit", null, { moveId, from: manifest.source.name });
+          yield* dropStagingIn(config.dataDir, moveId);
+          progress.delete(`in:${moveId}`);
+          yield* publish;
+        }),
+      ).pipe(Effect.catchCause(() => Effect.void));
+
+    const continueHere: ThreadMoveShape["continueHere"] = (hostId, threadId) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const p = yield* config.peer(hostId);
+          if (p === null) return yield* Effect.fail(refused("offline"));
+          yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          const answer = yield* tryPromise(() => p.json("POST", "/thread-move/out", { threadId })).pipe(Effect.mapError(() => refused("offline")));
+          if (answer.status === 409) return yield* Effect.fail(refused(reasonOf(answer.body)));
+          if (answer.status !== 200) return yield* Effect.fail(refused(answer.status === 404 ? "refused" : "failed"));
+          const manifest = Option.getOrNull(decodeManifest(answer.body));
+          if (manifest === null || bundleProblem(manifest) !== null) {
+            const moveId = typeof (answer.body as { moveId?: unknown } | null)?.moveId === "string" ? (answer.body as { moveId: string }).moveId : null;
+            if (moveId !== null && MOVE_ID.test(moveId)) yield* tryPromise(() => p.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
+            return yield* Effect.fail(refused("refused"));
+          }
+          const moveId = manifest.moveId;
+          const existing = yield* Moves.get(moveId, "in").pipe(withSql);
+          if (existing === null) {
+            const staging = stagingDir(config.dataDir, "in", moveId);
+            yield* Effect.promise(() => ensureStaging(staging));
+            yield* Effect.promise(() => writeFile(join(staging, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 }));
+            yield* Moves.insert({
+              moveId,
+              direction: "in",
+              mode: "pull",
+              threadId: null,
+              sourceThreadId: manifest.threads[0]!.id,
+              title: manifest.threads[0]!.title,
+              peer: { name: p.name, hostId },
+              state: "fetching",
+              bytesTotal: manifest.parts.reduce((n, x) => n + x.size, 0),
+              manifest: JSON.stringify(manifest),
+              now: now(),
+            }).pipe(withSql);
+            yield* audit("move-begin", null, { moveId, from: p.name });
+          }
+          yield* FiberMap.run(runners, `in:${moveId}`, runPull(moveId, hostId), { onlyIfMissing: true });
+          yield* publish;
+          return { moveId };
+        }),
+      );
+
+    // ---- source: pushing ----------------------------------------------------------------------
+    const runPush = (moveId: string, hostId: string): Effect.Effect<void> =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const row = yield* Moves.get(moveId, "out").pipe(withSql);
+          const manifest = loadManifest(row);
+          if (row === null || manifest === null) return;
+          const peer = yield* peerOf(hostId);
+          const fail = (reason: MoveRefusal) =>
+            Effect.gen(function* () {
+              yield* tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/abort`)).pipe(Effect.ignore);
+              yield* abortOut(sourceDeps, moveId, reason);
+              yield* audit("move-abort", null, { moveId, reason });
+              progress.delete(`out:${moveId}`);
+              yield* publish;
+            });
+          if (row.state === "moving") {
+            const staging = stagingDir(config.dataDir, "out", moveId);
+            // Upload: what the target has, then each part from there.
+            const have = yield* withBackoff<{ readonly status: number; readonly body: unknown }>(
+              tryPromise(() => peer.json("POST", "/thread-move/in", { manifest })).pipe(
+                Effect.map((r) => (r.status === 200 || r.status === 409 ? { done: true as const, value: r } : { done: false as const })),
+                Effect.orElseSucceed(() => ({ done: false as const })),
+              ),
+            );
+            if (have.status === 409) return yield* fail(reasonOf(have.body));
+            let offsets = (have.body as { have?: Record<string, number> } | null)?.have ?? {};
+            let sent = 0;
+            for (const part of manifest.parts) {
+              const file = part.name === "repo.bundle" ? join(staging, "repo.bundle") : partPath(staging, part.name);
+              for (;;) {
+                const at = Math.min(Math.max(offsets[part.name] ?? 0, 0), part.size);
+                progress.set(`out:${moveId}`, sent + at);
+                if (at >= part.size) break;
+                // Slices: the LAN app ends any request not received within `LAN_REQUEST_TIMEOUT_MS`.
+                const length = Math.min(part.size - at, PUT_SLICE_BYTES);
+                const put = yield* tryPromise(() => peer.upload(`/thread-move/in/${moveId}/${part.name}?offset=${at}`, file, at, length)).pipe(Effect.option);
+                if (Option.isSome(put) && put.value.status === 204) {
+                  offsets = { ...offsets, [part.name]: at + length };
+                  continue;
+                }
+                if (Option.isSome(put) && put.value.status === 409) {
+                  offsets = { ...offsets, ...((put.value.body as { have?: Record<string, number> } | null)?.have ?? {}) };
+                  continue;
+                }
+                if (Option.isSome(put) && put.value.status === 404) return yield* fail("refused");
+                yield* sleep(BACKOFF_START_MS);
+                const status = yield* tryPromise(() => peer.json("GET", `/thread-move/in/${moveId}`)).pipe(Effect.option);
+                if (Option.isSome(status) && status.value.status === 200) offsets = { ...offsets, ...((status.value.body as { have?: Record<string, number> } | null)?.have ?? {}) };
+                Effect.runFork(publishSoon);
+              }
+              sent += part.size;
+              yield* Moves.update(moveId, "out", { bytesDone: sent }, now()).pipe(withSql);
+              Effect.runFork(publishSoon);
+            }
+            const imported = yield* withBackoff<{ readonly status: number; readonly body: unknown }>(
+              tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/import`)).pipe(
+                Effect.map((r) => (r.status === 200 || r.status === 409 || r.status === 404 ? { done: true as const, value: r } : { done: false as const })),
+                Effect.orElseSucceed(() => ({ done: false as const })),
+              ),
+            );
+            if (imported.status !== 200) return yield* fail(reasonOf(imported.body));
+            const targetThreadId = (imported.body as { threadId?: unknown } | null)?.threadId;
+            yield* commitOut(sourceDeps, moveId, { name: peer.name, hostId }, typeof targetThreadId === "string" ? targetThreadId : null);
+            yield* audit("move-commit", null, { moveId, to: peer.name });
+            progress.delete(`out:${moveId}`);
+            yield* publish;
+          }
+          // The target's commit, then "resumed" by polling (the target cannot reach this machine).
+          yield* withBackoff(
+            tryPromise(() => peer.json("POST", `/thread-move/in/${moveId}/commit`)).pipe(
+              Effect.map((r) => (r.status === 204 || r.status === 404 ? { done: true as const, value: undefined } : { done: false as const })),
+              Effect.orElseSucceed(() => ({ done: false as const })),
+            ),
+          );
+          for (;;) {
+            const current = yield* Moves.get(moveId, "out").pipe(withSql);
+            if (current === null || current.worktreeRemoved || current.state === "aborted") return;
+            const status = yield* tryPromise(() => peer.json("GET", `/thread-move/in/${moveId}`)).pipe(Effect.option);
+            if (Option.isSome(status) && status.value.status === 200 && (status.value.body as { resumed?: unknown } | null)?.resumed === true) {
+              yield* resumedOut(sourceDeps, moveId);
+              yield* publish;
+              return;
+            }
+            yield* sleep(RESUMED_POLL_MS);
+          }
+        }),
+      ).pipe(Effect.catchCause(() => Effect.void));
+
+    const moveTo: ThreadMoveShape["moveTo"] = (threadId, hostId) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const p = yield* config.peer(hostId);
+          if (p === null) return yield* Effect.fail(refused("offline"));
+          yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          const moveId = randomUUID();
+          yield* beginOut(sourceDeps, { threadId, moveId, peer: { name: p.name, hostId }, mode: "push" });
+          yield* audit("move-begin", null, { moveId, to: p.name });
+          yield* FiberMap.run(runners, `out:${moveId}`, runPush(moveId, hostId), { onlyIfMissing: true });
+          yield* publish;
+          return { moveId };
+        }),
+      );
+
+    const cancel: ThreadMoveShape["cancel"] = (moveId) =>
+      Effect.gen(function* () {
+        const out = yield* Moves.get(moveId, "out").pipe(withSql);
+        const inn = yield* Moves.get(moveId, "in").pipe(withSql);
+        if (out === null && inn === null) return yield* Effect.fail(new NotFound({ what: "move", id: moveId }));
+        if (out !== null && out.state === "moving") {
+          yield* FiberMap.remove(runners, `out:${moveId}`);
+          if (out.mode === "push" && out.peerHostId !== null) {
+            const p = yield* config.peer(out.peerHostId).pipe(Effect.orElseSucceed(() => null));
+            if (p !== null) {
+              yield* tryPromise(() => p.json("POST", `/thread-move/in/${moveId}/abort`)).pipe(Effect.ignore);
+              p.release();
+            }
+          }
+          yield* abortOut(sourceDeps, moveId, null);
+          yield* audit("move-abort", null, { moveId });
+        }
+        if (inn !== null && (inn.state === "fetching" || inn.state === "imported")) {
+          yield* FiberMap.remove(runners, `in:${moveId}`);
+          const imported = importedOf(inn);
+          if (imported !== null) yield* rollbackIn(targetDeps, imported);
+          if (inn.mode === "pull" && inn.peerHostId !== null) {
+            const p = yield* config.peer(inn.peerHostId).pipe(Effect.orElseSucceed(() => null));
+            if (p !== null) {
+              yield* tryPromise(() => p.json("POST", `/thread-move/out/${moveId}/abort`)).pipe(Effect.ignore);
+              p.release();
+            }
+          }
+          yield* Moves.update(moveId, "in", { state: "aborted" }, now()).pipe(withSql);
+          yield* dropStagingIn(config.dataDir, moveId);
+          yield* audit("move-abort", null, { moveId });
+        }
+        yield* publish;
+      });
+
+    // ---- routes ------------------------------------------------------------------------------
+    const ok = (body?: unknown): MoveRouteAnswer => (body === undefined ? { status: 204 } : { status: 200, body });
+    const notFound: MoveRouteAnswer = { status: 404 };
+    const conflict = (reason: MoveRefusal, extra: Record<string, unknown> = {}): MoveRouteAnswer => ({ status: 409, body: { reason, ...extra } });
+    const owner = (caller: RemoteCaller, run: Effect.Effect<MoveRouteAnswer>) => (caller.isOwner ? run : Effect.succeed(notFound));
+    const touch = (moveId: string, direction: Moves.MoveDirection) => Moves.update(moveId, direction, {}, now()).pipe(withSql);
+    const peerFromBody = (body: unknown, fallback: string): MovePeer => {
+      const target = typeof body === "object" && body !== null ? (body as { target?: unknown }).target : undefined;
+      const name = typeof target === "object" && target !== null ? (target as { name?: unknown }).name : undefined;
+      const hostId = typeof target === "object" && target !== null ? (target as { hostId?: unknown }).hostId : undefined;
+      return { name: typeof name === "string" && name.trim() !== "" ? name.slice(0, 200) : fallback, hostId: typeof hostId === "string" ? hostId.slice(0, 64) : null };
+    };
+
+    const haveOf = (moveId: string, manifest: ThreadBundleV1) =>
+      Effect.promise(async () => {
+        const staging = stagingDir(config.dataDir, "in", moveId);
+        const have: Record<string, number> = {};
+        for (const part of manifest.parts) have[part.name] = await sizeOf(partPath(staging, part.name));
+        return have;
+      });
+
+    const routes: MoveRoutes = {
+      outBegin: (caller, body) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const threadId = typeof body === "object" && body !== null ? (body as { threadId?: unknown }).threadId : undefined;
+            if (typeof threadId !== "string") return notFound;
+            // The same thread already moving to a puller: its manifest again (the answer was lost).
+            const live = yield* Moves.liveOutOf(threadId).pipe(withSql);
+            if (live !== null && live.mode === "pull") return ok(JSON.parse(live.manifest ?? "null"));
+            const moveId = randomUUID();
+            const begun = yield* beginOut(sourceDeps, { threadId, moveId, peer: { name: caller.name, hostId: null }, mode: "pull" }).pipe(Effect.result);
+            if (begun._tag === "Failure") return conflict(begun.failure.reason);
+            yield* audit("move-begin", caller, { moveId, to: caller.name });
+            yield* publish;
+            return ok(begun.success.manifest);
+          }),
+        ),
+      outPart: (moveId, part, offset) =>
+        Effect.gen(function* () {
+          const row = yield* Moves.get(moveId, "out").pipe(withSql);
+          const manifest = loadManifest(row);
+          if (row === null || row.state !== "moving" || manifest === null) return notFound;
+          const declared = manifest.parts.find((p) => p.name === part);
+          if (declared === undefined || !Number.isSafeInteger(offset) || offset < 0 || offset > declared.size) return notFound;
+          const staging = stagingDir(config.dataDir, "out", moveId);
+          const path = part === "repo.bundle" ? join(staging, "repo.bundle") : partPath(staging, part);
+          yield* touch(moveId, "out");
+          progress.set(`out:${moveId}`, manifest.parts.slice(0, manifest.parts.indexOf(declared)).reduce((n, p) => n + p.size, 0) + offset);
+          Effect.runFork(publishSoon);
+          return { status: 200, file: { path, offset, length: declared.size - offset } };
+        }),
+      outCommit: (caller, moveId, body) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const row = yield* Moves.get(moveId, "out").pipe(withSql);
+            if (row === null || row.mode !== "pull" || row.state === "aborted") return notFound;
+            const threadId = typeof body === "object" && body !== null ? (body as { threadId?: unknown }).threadId : undefined;
+            const done = yield* commitOut(sourceDeps, moveId, peerFromBody(body, caller.name), typeof threadId === "string" ? threadId : null);
+            if (!done) return notFound;
+            yield* audit("move-commit", caller, { moveId, to: caller.name });
+            progress.delete(`out:${moveId}`);
+            yield* publish;
+            return ok();
+          }),
+        ),
+      outAbort: (caller, moveId) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const aborted = yield* abortOut(sourceDeps, moveId, "refused");
+            if (aborted) yield* audit("move-abort", caller, { moveId });
+            progress.delete(`out:${moveId}`);
+            yield* publish;
+            return ok();
+          }),
+        ),
+      outResumed: (moveId) =>
+        Effect.gen(function* () {
+          const done = yield* resumedOut(sourceDeps, moveId);
+          yield* publish;
+          return done ? ok() : notFound;
+        }),
+      inBegin: (caller, body) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const raw = typeof body === "object" && body !== null ? (body as { manifest?: unknown }).manifest : undefined;
+            const manifest = Option.getOrNull(decodeManifest(raw));
+            if (manifest === null || bundleProblem(manifest) !== null) return conflict("refused");
+            const existing = yield* Moves.get(manifest.moveId, "in").pipe(withSql);
+            if (existing !== null) {
+              if (existing.state !== "fetching") return conflict("refused");
+              return ok({ have: yield* haveOf(manifest.moveId, manifest) });
+            }
+            const staging = stagingDir(config.dataDir, "in", manifest.moveId);
+            yield* Effect.promise(() => ensureStaging(staging));
+            yield* Effect.promise(() => writeFile(join(staging, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 }));
+            yield* Moves.insert({
+              moveId: manifest.moveId,
+              direction: "in",
+              mode: "push",
+              threadId: null,
+              sourceThreadId: manifest.threads[0]!.id,
+              title: manifest.threads[0]!.title,
+              peer: manifest.source,
+              state: "fetching",
+              bytesTotal: manifest.parts.reduce((n, x) => n + x.size, 0),
+              manifest: JSON.stringify(manifest),
+              now: now(),
+            }).pipe(withSql);
+            yield* audit("move-begin", caller, { moveId: manifest.moveId, from: manifest.source.name });
+            yield* publish;
+            return ok({ have: yield* haveOf(manifest.moveId, manifest) });
+          }),
+        ),
+      inPut: (moveId, part, offset, body) =>
+        Effect.gen(function* () {
+          const row = yield* Moves.get(moveId, "in").pipe(withSql);
+          const manifest = loadManifest(row);
+          if (row === null || row.state !== "fetching" || manifest === null) {
+            body.resume();
+            return notFound;
+          }
+          const declared = manifest.parts.find((p) => p.name === part);
+          if (declared === undefined) {
+            body.resume();
+            return notFound;
+          }
+          const path = partPath(stagingDir(config.dataDir, "in", moveId), part);
+          const before = manifest.parts.slice(0, manifest.parts.indexOf(declared)).reduce((n, p) => n + p.size, 0);
+          const result = yield* Effect.promise(() =>
+            appendAt(path, offset, declared.size, body, (n) => {
+              progress.set(`in:${moveId}`, (progress.get(`in:${moveId}`) ?? before + offset) + n);
+              Effect.runFork(publishSoon);
+            }),
+          );
+          yield* touch(moveId, "in");
+          if (result.ok) return ok();
+          return { status: 409, body: { reason: "refused", have: { [part]: result.size } } };
+        }),
+      inImport: (moveId) =>
+        Effect.gen(function* () {
+          const row = yield* Moves.get(moveId, "in").pipe(withSql);
+          const manifest = loadManifest(row);
+          if (row === null || manifest === null) return notFound;
+          if (row.state === "imported" || row.state === "committed") return ok({ threadId: row.threadId });
+          if (row.state !== "fetching") return conflict("refused");
+          const staging = stagingDir(config.dataDir, "in", moveId);
+          for (const part of manifest.parts) {
+            const verdict = yield* Effect.promise(() => verifyPart(partPath(staging, part.name), part.size, part.sha256));
+            if (verdict !== "ok") return { status: 409, body: { reason: "refused", have: yield* haveOf(moveId, manifest) } };
+          }
+          const imported = yield* importBundle(targetDeps, manifest).pipe(Effect.result);
+          if (imported._tag === "Failure") {
+            yield* failIn(moveId, imported.failure.reason);
+            return conflict(imported.failure.reason);
+          }
+          yield* writeImported(moveId, imported.success);
+          progress.delete(`in:${moveId}`);
+          yield* publish;
+          return ok({ threadId: imported.success.rootThreadId });
+        }),
+      inCommit: (caller, moveId) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const row = yield* Moves.get(moveId, "in").pipe(withSql);
+            if (row === null) return notFound;
+            if (row.state === "committed") return ok();
+            const imported = importedOf(row);
+            if (row.state !== "imported" || imported === null) return notFound;
+            yield* finalizeIn(targetDeps, imported);
+            yield* Moves.update(moveId, "in", { state: "committed", error: null }, now()).pipe(withSql);
+            yield* audit("move-commit", caller, { moveId, from: row.peerName });
+            yield* dropStagingIn(config.dataDir, moveId);
+            yield* publish;
+            return ok();
+          }),
+        ),
+      inAbort: (caller, moveId) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const row = yield* Moves.get(moveId, "in").pipe(withSql);
+            if (row === null || row.state === "committed") return ok();
+            const imported = importedOf(row);
+            if (row.state === "imported" && imported !== null) yield* rollbackIn(targetDeps, imported);
+            if (row.state === "fetching" || row.state === "imported") {
+              yield* Moves.update(moveId, "in", { state: "aborted" }, now()).pipe(withSql);
+              yield* audit("move-abort", caller, { moveId });
+            }
+            yield* dropStagingIn(config.dataDir, moveId);
+            progress.delete(`in:${moveId}`);
+            yield* publish;
+            return ok();
+          }),
+        ),
+      inStatus: (moveId) =>
+        Effect.gen(function* () {
+          const row = yield* Moves.get(moveId, "in").pipe(withSql);
+          const manifest = loadManifest(row);
+          if (row === null || manifest === null) return notFound;
+          return ok({ state: row.state, resumed: row.resumed, have: row.state === "fetching" ? yield* haveOf(moveId, manifest) : {} });
+        }),
+    };
+
+    // ---- the first resumed turn ---------------------------------------------------------------
+    /** Pull: tells the source its worktree may go (retried by the sweep until it answers). */
+    const tellResumed = (row: Moves.MoveRow) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          if (row.mode !== "pull" || row.peerHostId === null) return;
+          const p = yield* config.peer(row.peerHostId).pipe(Effect.orElseSucceed(() => null));
+          if (p === null) return;
+          yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          const answer = yield* tryPromise(() => p.json("POST", `/thread-move/out/${row.moveId}/resumed`)).pipe(Effect.option);
+          if (Option.isSome(answer) && (answer.value.status === 204 || answer.value.status === 404)) {
+            yield* Moves.update(row.moveId, "in", { worktreeRemoved: true }, now()).pipe(withSql);
+            yield* publish;
+          }
+        }),
+      ).pipe(Effect.catchCause(() => Effect.void));
+
+    const onTurnCompleted = (threadId: string) =>
+      Effect.gen(function* () {
+        // The one-time note has done its work.
+        yield* Moves.setAgentNote(threadId, null).pipe(withSql);
+        const row = yield* Moves.inOf(threadId).pipe(withSql);
+        if (row === null || row.state !== "committed" || row.resumed) return;
+        yield* Moves.update(row.moveId, "in", { resumed: true }, now()).pipe(withSql);
+        yield* FiberMap.run(runners, `resumed:${row.moveId}`, tellResumed({ ...row, resumed: true }), { onlyIfMissing: true });
+      }).pipe(Effect.catchCause(() => Effect.void));
+
+    yield* config.chat.activity.pipe(
+      Stream.runForEach((a) => (a.type === "turn-ended" && a.outcome === "completed" ? onTurnCompleted(a.threadId) : Effect.void)),
+      Effect.forkScoped,
+    );
+
+    // The note for the moved thread's next turns: where it came from, and (when the session could
+    // not be resumed and the thread starts fresh) the recent exchanges as a handoff.
+    config.chat.addTurnPrompt(({ threadId }) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<{ note: string | null; session: string | null }>`SELECT agent_note AS note, agent_session_id AS session FROM threads WHERE id = ${threadId}`;
+        const raw = rows[0]?.note ?? null;
+        if (raw === null) return {};
+        const parsed = JSON.parse(raw) as { note?: unknown; handoff?: unknown };
+        const note = typeof parsed.note === "string" ? parsed.note : "";
+        const handoff = typeof parsed.handoff === "string" && parsed.handoff !== "" && rows[0]?.session === null ? `\n\nThe previous session could not be resumed. The recent conversation:\n${parsed.handoff}` : "";
+        return note === "" ? {} : { systemPromptAppend: `${note}${handoff}` };
+      }).pipe(Effect.orElseSucceed(() => ({}))),
+    );
+
+    // ---- boot: holds, unfinished moves, the sweep ----------------------------------------------
+    const held = yield* sql<{ id: string; state: string }>`SELECT id, move_state AS state FROM threads WHERE move_state IS NOT NULL`.pipe(Effect.orDie);
+    for (const t of held) {
+      if (t.state === "moving" || t.state === "moved" || t.state === "arriving") yield* config.chat.setMoveHold(t.id, t.state);
+    }
+    const resumeAll = Effect.gen(function* () {
+      for (const row of yield* Moves.list().pipe(withSql)) {
+        if (row.peerHostId === null) continue;
+        if (row.direction === "in" && row.mode === "pull" && (row.state === "fetching" || row.state === "imported")) {
+          yield* FiberMap.run(runners, `in:${row.moveId}`, runPull(row.moveId, row.peerHostId), { onlyIfMissing: true });
+        }
+        if (row.direction === "out" && row.mode === "push" && (row.state === "moving" || (row.state === "committed" && !row.worktreeRemoved))) {
+          yield* FiberMap.run(runners, `out:${row.moveId}`, runPush(row.moveId, row.peerHostId), { onlyIfMissing: true });
+        }
+        if (row.direction === "in" && row.mode === "pull" && row.state === "committed" && row.resumed && !row.worktreeRemoved) {
+          yield* FiberMap.run(runners, `resumed:${row.moveId}`, tellResumed(row), { onlyIfMissing: true });
+        }
+      }
+    });
+    const sweep = Effect.gen(function* () {
+      for (const row of yield* Moves.list().pipe(withSql)) {
+        if (row.direction === "out" && row.mode === "pull" && row.state === "moving" && now() - row.updatedAt > STALE_MS) {
+          yield* abortOut(sourceDeps, row.moveId, "failed");
+          yield* audit("move-abort", null, { moveId: row.moveId, reason: "stale" });
+        }
+      }
+      yield* resumeAll;
+      yield* publish;
+    }).pipe(Effect.catchCause(() => Effect.void));
+    yield* sweep.pipe(Effect.andThen(Effect.forever(sleep(SWEEP_EVERY_MS).pipe(Effect.andThen(sweep)))), Effect.forkScoped);
+
+    return {
+      continueHere,
+      moveTo,
+      cancel,
+      watch: SubscriptionRef.changes(views),
+      routes,
+    } satisfies ThreadMoveShape;
+  });
+
+export const threadMoveLayer = (config: ThreadMoveConfig) => Layer.effect(ThreadMoveService, makeThreadMove(config));
+
+/** Keeps `Fiber` imported for callers that interrupt a runner directly (tests). */
+export type RunnerFiber = Fiber.Fiber<void>;

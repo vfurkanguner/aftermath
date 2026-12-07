@@ -1,0 +1,333 @@
+import { execFileSync } from "node:child_process";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Account, type MovePeer, ThreadMoveRefused } from "@aftermath/contracts";
+import { Context, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
+import type { AccountServiceShape } from "../accounts/account-service.js";
+import type { ChatServiceShape, ThreadActivity } from "../chat/chat-service.js";
+import * as Cards from "../db/cards.js";
+import { dbLayer } from "../db/client.js";
+import * as Events from "../db/events.js";
+import * as Projects from "../db/projects.js";
+import * as Moves from "../db/thread-moves.js";
+import * as Threads from "../db/threads.js";
+import * as Worktrees from "../db/worktrees.js";
+import type { RemoteCaller } from "../remote/signing.js";
+import { cliProjectFolderName } from "../sandbox/policy.js";
+import { gitTest as test } from "../test-support/git-test.js";
+import type { PeerHttp } from "./client.js";
+import { makeThreadMove, type MoveRouteAnswer, type MoveRoutes, type ThreadMoveShape } from "./service.js";
+
+/*
+ * Thread move, both machines in one process: two databases, two checkouts of one repository, the
+ * other machine's routes called directly (the HTTP layer is `routes.ts`). Pull, push, a card, the
+ * "resumed" worktree removal, and the refusals that leave the source as it was.
+ */
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const SID = "4b0c6a2e-0d5c-4b8e-9d0a-7c1e2f3a4b5c";
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "ignore" });
+const out = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd }).toString().trim();
+
+interface Machine {
+  readonly name: string;
+  readonly dir: string;
+  readonly repo: string;
+  readonly projectId: string;
+  readonly sql: SqlClient.SqlClient;
+  readonly moves: ThreadMoveShape;
+  readonly activity: PubSub.PubSub<ThreadActivity>;
+  readonly busy: Set<string>;
+  readonly holds: Map<string, string>;
+  readonly configDir: string;
+}
+
+let base = "";
+let scope: Scope.Closeable;
+let A: Machine;
+let B: Machine;
+const routesOf = new Map<string, MoveRoutes>();
+
+const run = <A, E>(m: Machine, e: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.runPromise(e.pipe(Effect.provideService(SqlClient.SqlClient, m.sql)) as Effect.Effect<A, E>);
+
+const callerFrom = (name: string): RemoteCaller => ({ deviceId: `dev-${name}`, accountId: `acc-${name}`, name, isOwner: true }) as RemoteCaller;
+
+/** The other machine's routes as `PeerHttp` (what `client.ts` does over a link). */
+const peerHttp = (from: string, to: string): PeerHttp => {
+  const caller = callerFrom(from);
+  const routes = () => routesOf.get(to)!;
+  const split = (path: string) => {
+    const url = new URL(path, "http://x");
+    const [, , side, id, rest] = url.pathname.split("/");
+    return { side, id, rest, offset: Number(url.searchParams.get("offset") ?? "0") };
+  };
+  const dispatch = (method: string, path: string, body: unknown) => {
+    const { side, id, rest } = split(path);
+    const r = routes();
+    if (side === "out" && id === undefined) return r.outBegin(caller, body);
+    if (side === "out" && rest === "commit") return r.outCommit(caller, id!, body);
+    if (side === "out" && rest === "abort") return r.outAbort(caller, id!);
+    if (side === "out" && rest === "resumed") return r.outResumed(id!);
+    if (side === "in" && id === undefined) return r.inBegin(caller, body);
+    if (side === "in" && rest === undefined && method === "GET") return r.inStatus(id!);
+    if (side === "in" && rest === "import") return r.inImport(id!);
+    if (side === "in" && rest === "commit") return r.inCommit(caller, id!);
+    if (side === "in" && rest === "abort") return r.inAbort(caller, id!);
+    return Effect.succeed<MoveRouteAnswer>({ status: 404 });
+  };
+  return {
+    name: to,
+    hostId: `host-${to}`,
+    json: (method, path, body) => Effect.runPromise(dispatch(method, path, body)).then((a) => ({ status: a.status, body: a.body ?? null })),
+    download: async (path, sink) => {
+      const { id, rest, offset } = split(path);
+      const a = await Effect.runPromise(routes().outPart(id!, rest!, offset));
+      if (a.status !== 200 || a.file === undefined) return a.status;
+      const stream = a.file.length === 0 ? createReadStream("/dev/null") : createReadStream(a.file.path, { start: a.file.offset, end: a.file.offset + a.file.length - 1 });
+      await sink(stream as unknown as IncomingMessage);
+      return 200;
+    },
+    upload: async (path, file, offset, length) => {
+      const { id, rest } = split(path);
+      const input = length === 0 ? createReadStream("/dev/null") : createReadStream(file, { start: offset, end: offset + length - 1 });
+      const a = await Effect.runPromise(routes().inPut(id!, rest!, offset, input));
+      return { status: a.status, body: a.body ?? null };
+    },
+    release: () => {},
+  };
+};
+
+const accountsFor = (configDir: string, work: string): AccountServiceShape => {
+  const make = (id: string, name: string, dir: string): Account =>
+    ({ id, kind: "claude", name, configDir: dir, managed: false, shareSetup: false, status: "ok", statusAt: null, credentialWarning: false, links: [] }) as unknown as Account;
+  const all = [make("claude-default", "Claude (default)", configDir), make("acc-work", "Work", work)];
+  return {
+    list: () => Effect.succeed(all),
+    get: (id: string) => {
+      const a = all.find((x) => x.id === id);
+      return a === undefined ? Effect.fail({ _tag: "AccountNotFound" }) : Effect.succeed(a);
+    },
+    defaultFor: () => Effect.succeed(all[0]!),
+  } as unknown as AccountServiceShape;
+};
+
+const machine = async (name: string, repo: string): Promise<Machine> => {
+  const dir = join(base, name);
+  mkdirSync(join(dir, "attachments"), { recursive: true });
+  const ctx = await Effect.runPromise(Layer.buildWithScope(dbLayer(dir), scope));
+  const sql = Context.get(ctx, SqlClient.SqlClient);
+  const project = await Effect.runPromise(Projects.insertOrGet({ name: "repo", path: repo }).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
+  const activity = await Effect.runPromise(PubSub.unbounded<ThreadActivity>());
+  const busy = new Set<string>();
+  const holds = new Map<string, string>();
+  const chat = {
+    claimForMove: (ids: ReadonlyArray<string>) =>
+      Effect.suspend(() => {
+        if (ids.some((id) => busy.has(id) || holds.has(id))) return Effect.fail({ _tag: "ThreadBusy", threadId: ids[0] });
+        for (const id of ids) holds.set(id, "moving");
+        return Effect.void;
+      }),
+    setMoveHold: (id: string, state: string | null) =>
+      Effect.sync(() => {
+        if (state === null) holds.delete(id);
+        else holds.set(id, state);
+      }),
+    workspaceChanged: Effect.void,
+    activity: Stream.fromPubSub(activity),
+    addTurnPrompt: () => {},
+  } as unknown as ChatServiceShape;
+  const configDir = join(dir, "claude");
+  const moves = await Effect.runPromise(
+    makeThreadMove({
+      dataDir: dir,
+      attachmentsDir: join(dir, "attachments"),
+      chat,
+      accounts: accountsFor(configDir, join(dir, "claude-work")),
+      me: (): MovePeer => ({ name, hostId: `host-${name}` }),
+      peer: (hostId) => Effect.succeed(peerHttp(name, hostId.replace(/^host-/, ""))),
+      cardBusy: () => false,
+      boardChanged: () => Effect.void,
+    }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Scope.provide(scope)),
+  );
+  routesOf.set(name, moves.routes);
+  return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir };
+};
+
+/** Waits for `pred` (polling the database), at most 10 s. */
+const until = async (what: string, pred: () => Promise<boolean>) => {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (await pred()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+};
+
+const moveState = (m: Machine, moveId: string, direction: "in" | "out") => run(m, Moves.get(moveId, direction)).then((r) => r?.state ?? null);
+
+/** A worktree chat on A with a commit, uncommitted work, history, an image and a session. */
+const worktreeChat = async (slug: string, card?: { column: "in_progress" | "todo" }) => {
+  const path = join(A.repo, ".aftermath", "worktrees", slug);
+  const baseSha = out(A.repo, "rev-parse", "HEAD");
+  git(A.repo, "worktree", "add", "-q", path, "-b", `aftermath/${slug}`, baseSha);
+  writeFileSync(join(path, "done.txt"), "committed\n");
+  git(path, "add", ".");
+  git(path, "commit", "-q", "-m", "work");
+  writeFileSync(join(path, "a.txt"), "uncommitted\n");
+  writeFileSync(join(path, "new.txt"), "untracked\n");
+  const threadId = `t-${slug}`;
+  const attachmentId = `att-${slug}`;
+  await run(
+    A,
+    Effect.gen(function* () {
+      const w = yield* Worktrees.insert({ id: `w-${slug}`, projectId: A.projectId, cardId: null, threadId: null, path, branch: `aftermath/${slug}`, baseRef: null, baseSha, baseDirty: false, origin: card === undefined ? "chat" : "card" });
+      yield* Threads.insert({ id: threadId, projectId: A.projectId, title: `Chat ${slug}`, agent: "claude", model: "m", permissionMode: "auto", accountId: "acc-work", ...(card === undefined ? { bindWorktreeId: w.id } : {}) });
+      if (card !== undefined) {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE worktrees SET thread_id = ${threadId} WHERE id = ${w.id}`;
+        yield* Cards.insert({ id: `card-${slug}`, projectId: A.projectId, column: card.column, rank: "a0", title: `Card ${slug}`, description: "do it", agent: "claude", model: "m", permissionMode: "auto", accountId: "acc-work" });
+        yield* Cards.setThread(`card-${slug}`, threadId);
+        yield* sql`UPDATE worktrees SET card_id = ${`card-${slug}`} WHERE id = ${w.id}`;
+        yield* sql`INSERT INTO card_activity (id, card_id, at, text, actor) VALUES ('ca-1', ${`card-${slug}`}, '2026-12-01T00:00:00.000Z', 'Created in To do', NULL)`;
+      }
+      yield* Threads.setSessionId(threadId, SID);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO attachments (id, thread_id, turn_id, name, mime, kind, size, file_name, created_at)
+        VALUES (${attachmentId}, ${threadId}, 'turn-1', 'shot.png', 'image/png', 'image', ${PNG.length}, ${`${attachmentId}.png`}, '2026-12-01T00:00:00.000Z')`;
+      yield* Events.append(threadId, "turn-1", { type: "user-message", text: "hello", attachments: [{ id: attachmentId, name: "shot.png", mime: "image/png", kind: "image", size: PNG.length }] });
+      yield* Events.append(threadId, "turn-1", { type: "text-delta", partId: "p1", text: "hi there" });
+      yield* Events.append(threadId, "turn-1", { type: "turn-completed" } as never);
+    }),
+  );
+  writeFileSync(join(A.dir, "attachments", `${attachmentId}.png`), PNG);
+  const folder = join(A.dir, "claude-work", "projects", cliProjectFolderName(path));
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `${SID}.jsonl`), `${JSON.stringify({ cwd: path, sessionId: SID, type: "user" })}\n`);
+  return { threadId, path, attachmentId };
+};
+
+beforeAll(async () => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), "aftermath-thread-move-")));
+  scope = await Effect.runPromise(Scope.make());
+  const repoA = join(base, "repo-a");
+  mkdirSync(repoA);
+  git(repoA, "init", "-q", "-b", "main");
+  writeFileSync(join(repoA, "a.txt"), "a\n");
+  git(repoA, "add", ".");
+  git(repoA, "commit", "-q", "-m", "init");
+  writeFileSync(join(repoA, ".git", "info", "exclude"), "/.aftermath/\n");
+  const repoB = join(base, "repo-b");
+  execFileSync("git", ["clone", "-q", repoA, repoB], { stdio: "ignore" });
+  A = await machine("A", repoA);
+  B = await machine("B", realpathSync(repoB));
+});
+
+afterAll(async () => {
+  await Effect.runPromise(Scope.close(scope, Exit.void));
+  rmSync(base, { recursive: true, force: true });
+});
+
+test("pull: B continues A's worktree chat; A keeps a link; B's first completed turn removes A's worktree", async () => {
+  const { threadId, path } = await worktreeChat("pull-a");
+  const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
+  await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
+
+  const row = (await run(B, Moves.get(moveId, "in")))!;
+  const newId = row.threadId!;
+  const thread = Option.getOrThrow(await run(B, Threads.get(newId)));
+  expect(thread.title).toBe("Chat pull-a");
+  expect(thread.move).toBeUndefined();
+  expect(thread.accountId).toBe("acc-work");
+  expect(thread.worktree?.branch).toBe("aftermath/pull-a");
+  expect(B.holds.has(newId)).toBe(false);
+  // History, with the image under a new id, and the move's notice last.
+  const events = await run(B, Events.after(newId, 0, 100));
+  expect(events.map((e) => e.body.type)).toEqual(["user-message", "text-delta", "turn-completed", "notice"]);
+  const message = events[0]!.body as unknown as { attachments: { id: string }[] };
+  const newAttachment = message.attachments[0]!.id;
+  expect(newAttachment).not.toBe("att-pull-a");
+  const sql = B.sql;
+  const att = await Effect.runPromise(sql<{ fileName: string; threadId: string }>`SELECT file_name AS fileName, thread_id AS threadId FROM attachments WHERE id = ${newAttachment}`);
+  expect(att[0]?.threadId).toBe(newId);
+  expect(readFileSync(join(B.dir, "attachments", att[0]!.fileName)).equals(PNG)).toBe(true);
+  // The worktree: the commit, and the uncommitted work unstaged.
+  const wt = join(B.repo, ".aftermath", "worktrees", "pull-a");
+  expect(readFileSync(join(wt, "done.txt"), "utf8")).toBe("committed\n");
+  expect(readFileSync(join(wt, "a.txt"), "utf8")).toBe("uncommitted\n");
+  expect(readFileSync(join(wt, "new.txt"), "utf8")).toBe("untracked\n");
+  // The session, under B's folder for the new cwd, its cwd rewritten.
+  const session = join(B.dir, "claude-work", "projects", cliProjectFolderName(wt), `${SID}.jsonl`);
+  expect(JSON.parse(readFileSync(session, "utf8").trim()).cwd).toBe(wt);
+
+  // A: a read-only link to B; the session let go; the worktree still there until B resumes.
+  const source = Option.getOrThrow(await run(A, Threads.get(threadId)));
+  expect(source.move).toEqual({ state: "moved", peer: { name: "B", hostId: "host-B" } });
+  expect(source.agentSessionId).toBeNull();
+  expect(A.holds.get(threadId)).toBe("moved");
+  expect(existsSync(path)).toBe(true);
+
+  await Effect.runPromise(PubSub.publish(B.activity, { type: "turn-ended", threadId: newId, turnId: "x", outcome: "completed", origin: "owner", at: Date.now() } as ThreadActivity));
+  await until("A's worktree removal", async () => !existsSync(path));
+  expect(out(A.repo, "rev-parse", "--verify", "aftermath/pull-a")).toMatch(/^[0-9a-f]{40}$/);
+  expect(await moveState(A, moveId, "out")).toBe("done");
+});
+
+test("a card moves with its thread: same column, paused, its history as activity; A's card goes", async () => {
+  const { threadId } = await worktreeChat("card-a", { column: "in_progress" });
+  const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
+  await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
+  const newId = (await run(B, Moves.get(moveId, "in")))!.threadId!;
+  const card = Option.getOrThrow(await run(B, Cards.byThread(newId)));
+  expect(card.column).toBe("in_progress");
+  expect(card.attention).toBe("interrupted");
+  expect(card.title).toBe("Card card-a");
+  expect(card.slug).toBe("card-a");
+  const lines = await Effect.runPromise(B.sql<{ text: string }>`SELECT text FROM card_activity WHERE card_id = ${card.id} ORDER BY at`);
+  expect(lines.map((l) => l.text)).toContain("Created in To do");
+  expect(lines.map((l) => l.text)).toContain("Moved from A, paused until you resume it");
+  expect(Option.isNone(await run(A, Cards.get("card-card-a")))).toBe(true);
+});
+
+test("push: A moves its own thread to B (a host that never dials A)", async () => {
+  const { threadId } = await worktreeChat("push-a");
+  const { moveId } = await Effect.runPromise(A.moves.moveTo(threadId, "host-B"));
+  await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
+  await until("A's commit", async () => (await moveState(A, moveId, "out")) === "committed");
+  const newId = (await run(B, Moves.get(moveId, "in")))!.threadId!;
+  expect(Option.getOrThrow(await run(B, Threads.get(newId))).title).toBe("Chat push-a");
+  expect(readFileSync(join(B.repo, ".aftermath", "worktrees", "push-a", "a.txt"), "utf8")).toBe("uncommitted\n");
+  expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move?.state).toBe("moved");
+});
+
+test("a busy thread is refused and nothing changes on either side", async () => {
+  const { threadId } = await worktreeChat("busy-a");
+  A.busy.add(threadId);
+  const exit = await Effect.runPromiseExit(B.moves.continueHere("host-A", threadId));
+  expect(Exit.isFailure(exit)).toBe(true);
+  const error = Exit.isFailure(exit) ? exit.cause.reasons.find((r) => r._tag === "Fail") : undefined;
+  expect((error as { error?: ThreadMoveRefused } | undefined)?.error?.reason).toBe("busy");
+  expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move).toBeUndefined();
+  A.busy.delete(threadId);
+});
+
+test("a target without the project refuses after the transfer; the source unfreezes", async () => {
+  const { threadId } = await worktreeChat("noproj-a");
+  // B forgets the project for this one move.
+  await Effect.runPromise(B.sql`UPDATE projects SET path = ${join(base, "elsewhere")} WHERE id = ${B.projectId}`);
+  const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
+  await until("B's failure", async () => (await moveState(B, moveId, "in")) === "failed");
+  await Effect.runPromise(B.sql`UPDATE projects SET path = ${B.repo} WHERE id = ${B.projectId}`);
+  expect((await run(B, Moves.get(moveId, "in")))?.error).toBe("no-project");
+  await until("A's abort", async () => (await moveState(A, moveId, "out")) === "aborted");
+  expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move).toBeUndefined();
+  expect(A.holds.has(threadId)).toBe(false);
+});
