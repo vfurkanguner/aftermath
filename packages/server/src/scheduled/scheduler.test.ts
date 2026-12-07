@@ -391,7 +391,8 @@ test("the seeded weekly follow-ups task collects the open follow-up cards on Mon
         yield* Cards.insert({
           id: "card-a",
           projectId: r.project.id,
-          column: "review",
+          // Done: its follow-up's source has landed, so the batch collects it.
+          column: "done",
           rank: "a0",
           title: "Agent import",
           description: "",

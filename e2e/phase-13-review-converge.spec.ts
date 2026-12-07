@@ -265,3 +265,52 @@ test("converge-open-major-still-blocks", async () => {
   await screenshot(e.page, "converge-open-major-still-blocks", "blocked");
   evidence("converge-open-major-still-blocks", { cardId: c.id, runs: await runsOf(e, c.id), verdict: "changes" });
 });
+
+// 2026-12-08 (no follow-ups of follow-ups), through the engine. How it could fail: a follow-up
+// card's approve opens "Follow-ups: Follow-ups …"; its minor finding in its own change is not sent
+// back to its own fix run (no round counted, wrong prompt); the re-review is not anchored on it and
+// finds it anew; the older-code finding is fixed or carried instead of recorded and dropped; with
+// no round left the card does not approve.
+test("converge-follow-up-card-polishes-itself", async () => {
+  test.setTimeout(PIPELINE_MS * 3);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { autoRounds: 1 });
+  // A follow-up card by its title (the "Follow-ups" fallback of cards made by hand or before kinds).
+  const title = "Follow-ups pipe-polish";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+
+  // Review 1 approves with a minor finding in this change: its own fix run, round 1/1.
+  await expect
+    .poll(() => activity(e, c.id), { timeout: PIPELINE_MS, ...POLL })
+    .toContain("Review approved with minor/nit findings in this change → fix run 1/1");
+  await expect
+    .poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS, ...POLL })
+    .toMatch(/^Review approved, but left minor and nit findings in code this change introduced\./);
+  const fixPrompt = await newestPrompt(e, c.id);
+  expect(fixPrompt).toContain("POLISH-MINOR: the name is vague");
+  expect(fixPrompt).not.toContain("POLISH-OLDER");
+
+  // Review 2 is anchored on that finding, says it is not fixed; no round left: recorded, approved.
+  await expect
+    .poll(() => activity(e, c.id), { timeout: PIPELINE_MS, ...POLL })
+    .toContain(REVIEW_APPROVED_LINE);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.autoRounds).toBe(1);
+  expect((d.review?.report as { previous?: { finding: number; status: string }[] } | undefined)?.previous).toEqual([
+    { finding: 1, status: "not-fixed" },
+  ]);
+  const reviewPromptText = prompts(e, d.review!.threadId!).at(-1) ?? "";
+  expect(reviewPromptText).toContain("This card is itself a follow-up: no follow-up card is opened for it.");
+  expect(reviewPromptText).toContain("that review approved but left minor and nit findings in this change");
+  expect(reviewPromptText).toContain("POLISH-MINOR");
+  const lines = await activity(e, c.id);
+  expect(count(lines, REVIEW_STARTED_LINE)).toBe(2);
+  expect(lines.some((l) => l.startsWith("Not fixed, out of scope:") && l.includes("POLISH-OLDER"))).toBe(true);
+  expect(lines.some((l) => l.startsWith("Not fixed, no automatic round left:") && l.includes("POLISH-MINOR"))).toBe(true);
+  // No follow-up card of the follow-up card.
+  const board = await boardSnapshot(e.page, e.projectId);
+  expect(board.cards.filter((x) => x.title.startsWith("Follow-ups: "))).toEqual([]);
+  await screenshot(e.page, "converge-follow-up-card-polishes-itself", "approved");
+  evidence("converge-follow-up-card-polishes-itself", { cardId: c.id, runs: await runsOf(e, c.id), autoRounds: d.autoRounds });
+});

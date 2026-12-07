@@ -18,7 +18,6 @@ import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
 import { firstSlotAfter } from "../scheduled/due.js";
 import * as ScheduledStore from "../scheduled/store.js";
-import { DEPENDS_ON_MAX } from "./dependencies.js";
 import {
   FOLLOW_UPS_OPENED_LINE,
   followUpFindings,
@@ -240,12 +239,24 @@ const batchSection = (c: Pick<CardRow, "id" | "title" | "description">): string 
   `## ${c.title.replace(/\s+/g, " ").trim()}\n\n(card ${c.id})\n\n${c.description.trim()}`;
 
 /**
+ * Whether a follow-up card's source work has landed for the weekly batch: each card it waits on is
+ * Done, gone, or archived (cancelled: it will never land, so its findings are collected for the
+ * weekly card to judge). Anything else (In progress, Review, a stuck card) keeps only this
+ * follow-up card waiting in the Backlog for a later week, never the whole weekly card.
+ */
+export const sourcesSettled = (card: Pick<CardRow, "dependsOn">, byId: ReadonlyMap<string, CardRow>): boolean =>
+  card.dependsOn.every((id) => {
+    const dep = byId.get(id);
+    return dep === undefined || dep.column === "done" || dep.attention === "cancelled";
+  });
+
+/**
  * The weekly batch (no agent turn), under the project lock, in one transaction: every open
- * follow-up card of the project (Backlog or To do, never started, no attention, not `busy`) in
- * board order, as many as fit one description, goes under its own heading in one new "Follow-ups
- * week <date>" card in To do (`kind: "follow-up-batch"`, depending on the cards they still wait
- * on); each is then archived (Backlog, `cancelled`) and linked to it. Null: nothing to collect, or
- * the board is full.
+ * follow-up card of the project (Backlog or To do, not archived, not `busy`; started and stopped
+ * ones too) whose source work has settled (`sourcesSettled`), in board order, as many as fit one
+ * description, goes under its own heading in one new "Follow-ups week <date>" card in To do
+ * (`kind: "follow-up-batch"`, with no dependencies: every source is settled); each is then
+ * archived (Backlog, `cancelled`) and linked to it. Null: nothing to collect, or the board is full.
  */
 export const followUpsBatchWrite = (p: {
   readonly projectId: string;
@@ -259,13 +270,14 @@ export const followUpsBatchWrite = (p: {
 }) =>
   Effect.gen(function* () {
     const cards = yield* Cards.listByProject(p.projectId);
+    const byId = new Map(cards.map((c) => [c.id, c] as const));
     const candidates = cards.filter(
       (c) =>
         c.kind === "follow-up" &&
         (c.column === "backlog" || c.column === "todo") &&
-        c.attention === null &&
-        c.threadId === null &&
-        !(p.busy?.(c.id) ?? false),
+        c.attention !== "cancelled" &&
+        !(p.busy?.(c.id) ?? false) &&
+        sourcesSettled(c, byId),
     );
     if (candidates.length === 0 || cards.length >= BOARD_CARDS_MAX) return null;
     const title = followUpsWeekTitle(p.date);
@@ -295,11 +307,6 @@ export const followUpsBatchWrite = (p: {
       kind: "follow-up-batch",
       followUpKeys: keys,
     });
-    const done = new Set(cards.filter((c) => c.column === "done").map((c) => c.id));
-    const known = new Set(cards.map((c) => c.id));
-    const takenIds = new Set(taken.map((c) => c.id));
-    const waits = [...new Set(taken.flatMap((c) => c.dependsOn))].filter((id) => known.has(id) && !done.has(id) && !takenIds.has(id));
-    if (waits.length > 0) yield* Cards.setDependsOn(batch.id, waits.slice(0, DEPENDS_ON_MAX));
     yield* CardActivity.add(batch.id, followUpsBatchOpenedLine(taken.length));
     for (const c of taken) {
       if (c.column !== "backlog") {

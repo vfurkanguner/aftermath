@@ -21,9 +21,9 @@ import {
   followUpsWrite,
   isFollowUpCard,
 } from "./follow-ups.js";
-import { NOT_FIXED_PREFIX, OUT_OF_SCOPE_PREFIX, polishFixRunLine } from "./pipeline.js";
+import { NOT_FIXED_PREFIX, OUT_OF_SCOPE_PREFIX, polishFixRunLine, priorFindingsOf, reviewAnchorOf, reviewFixLine } from "./pipeline.js";
 import { rankAt } from "./ranks.js";
-import { POLISH_FIX_INTRO, reviewFixRunPrompt } from "./prompt.js";
+import { FOLLOW_UP_VERDICT_POLICY, POLISH_FIX_INTRO, reviewFixRunPrompt, reviewPrompt } from "./prompt.js";
 import { parseReviewInput } from "./review-tool.js";
 
 /*
@@ -137,6 +137,27 @@ test("its in-scope minor findings go to its own fix run; older ones are recorded
       expect(prompt).toContain("MINOR-NEW");
       expect(prompt).not.toContain("NIT-OLD");
       expect(polishFixRunLine(1, 3)).toBe("Review approved with minor/nit findings in this change → fix run 1/3");
+      // The engine's activity line for the step: the polish line for an approve, else the usual one.
+      expect(reviewFixLine(outcome.report, 1, 3)).toBe(polishFixRunLine(1, 3));
+      expect(reviewFixLine({ ...outcome.report, verdict: "changes" }, 1, 3)).toBe("Review requested changes → fix run 1/3");
+
+      // Review finding 3: the re-review after the polish round is anchored on exactly those
+      // findings (never the older one), so it checks them instead of finding them anew.
+      const last = { runId: "r", threadId: null, report: parsed, fingerprint: { head: "h".repeat(40), treeSha256: "t".repeat(64) } };
+      const anchor = reviewAnchorOf(last, true);
+      expect(priorFindingsOf(anchor)).toEqual([parsed.findings[0]]);
+      const anchored = reviewPrompt({ title: card.title, description: "" }, "c".repeat(40), anchor, true);
+      expect(anchored).toContain("that review approved but left minor and nit findings in this change");
+      expect(anchored).toContain("First check each previous finding");
+      expect(anchored).toContain("MINOR-NEW");
+      expect(anchored).not.toContain("NIT-OLD");
+      // An ordinary card's approve never anchors (its findings went to a follow-up card).
+      expect(reviewAnchorOf(last, false)).toBeNull();
+      expect(reviewAnchorOf({ ...last, report: approve([OLDER]) }, true)).toBeNull();
+      // Review finding 5: a follow-up card's reviewer is told where its findings go.
+      expect(anchored).toContain(FOLLOW_UP_VERDICT_POLICY);
+      expect(anchored).not.toContain("the harness opens a follow-up card");
+      expect(reviewPrompt({ title: "Agent import", description: "" }, "c".repeat(40))).toContain("the harness opens a follow-up card");
 
       // The round limit still applies: no round left, the card approves and records the rest.
       const spent = yield* makeCard({ title: "Follow-ups: Other", kind: "follow-up", autoRounds: 3 });
@@ -224,64 +245,81 @@ test("dedupe: a finding (file + text) already open is added to that card, not op
 });
 
 // Failure: follow-up cards piled up in the Backlog, one pipeline run each.
-test("the weekly batch groups every open follow-up card into one To do card and archives them", async () => {
+// Review finding (2026-12-08): the weekly card took the originals' dependencies, so one archived or
+// stuck source card held the whole week's batch back forever; a started-then-stopped follow-up card
+// was never collected.
+test("the weekly batch groups every settled follow-up card into one To do card and archives them", async () => {
   await boot(
     Effect.gen(function* () {
+      const batchOf = (date: string, runId: string, busy?: string) =>
+        followUpsBatchWrite({
+          projectId,
+          date,
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: "claude-default",
+          createdByTask: { label: "scheduled task “Collect follow-ups”", runId },
+          busy: (id) => id === busy,
+        });
+      const moveTo = (id: string, column: "backlog" | "todo" | "done") =>
+        Effect.gen(function* () {
+          const ranks = yield* Cards.neighbours(projectId, column);
+          yield* Cards.move(id, column, rankAt(ranks, ranks.length)).pipe(Effect.orDie);
+        });
+      // Source still in Review: its follow-up waits for a later week (only it).
       const a = yield* makeCard({ title: "Agent import" });
+      // Source Done; its follow-up was moved into To do by the owner.
       const b = yield* makeCard({ title: "Session list", column: "done" });
+      // Source archived: it will never land, so its follow-up is collected (and adds no wait).
+      const x = yield* makeCard({ title: "Abandoned idea" });
       const fa = (yield* followUpsWrite(a, [MINOR]))!;
       const fb = (yield* followUpsWrite(b, [{ severity: "nit", text: "NIT-B" }]))!;
-      // One the owner moved into To do is collected too; a running one is not.
-      yield* Cards.move(fb, "todo", "a0").pipe(Effect.orDie);
-      const busy = (yield* followUpsWrite(yield* makeCard({ title: "Busy" }), [{ severity: "nit", text: "NIT-BUSY" }]))!;
+      const fx = (yield* followUpsWrite(x, [{ severity: "nit", text: "NIT-X" }]))!;
+      yield* moveTo(x.id, "backlog");
+      yield* Cards.setAttention(x.id, "cancelled", "archived");
+      yield* moveTo(fb, "todo");
+      // Started from the group, then stopped: back in Backlog with an attention; collected.
+      const s = yield* makeCard({ title: "Stopped source", column: "done" });
+      const fs = (yield* followUpsWrite(s, [{ severity: "nit", text: "NIT-S" }]))!;
+      yield* Cards.setAttention(fs, "interrupted", null);
+      // A running one is not collected.
+      const busy = (yield* followUpsWrite(yield* makeCard({ title: "Busy", column: "done" }), [{ severity: "nit", text: "NIT-BUSY" }]))!;
       // An ordinary Backlog card is never collected.
       const plain = yield* makeCard({ title: "Plain idea", column: "backlog" });
 
-      const made = yield* followUpsBatchWrite({
-        projectId,
-        date: "2026-12-14",
-        agent: "claude",
-        model: "m",
-        permissionMode: "auto",
-        accountId: "claude-default",
-        createdByTask: { label: "scheduled task “Collect follow-ups”", runId: "run-1" },
-        busy: (id) => id === busy,
-      });
-      expect(made?.collected).toBe(2);
+      const made = yield* batchOf("2026-12-14", "run-1", busy);
+      expect(made?.collected).toBe(3);
       const batch = yield* get(made!.id);
       expect(batch).toMatchObject({ title: "Follow-ups week 2026-12-14", column: "todo", kind: "follow-up-batch", createdByTaskRun: "run-1" });
       // Each original under its own heading, its text as it was.
-      expect(batch.description).toContain("## Follow-ups: Agent import");
       expect(batch.description).toContain("## Follow-ups: Session list");
-      expect(batch.description).toContain("MINOR-NEW");
-      expect(batch.description).toContain("NIT-B");
+      expect(batch.description).toContain("## Follow-ups: Abandoned idea");
+      expect(batch.description).toContain("## Follow-ups: Stopped source");
+      expect(batch.description).not.toContain("MINOR-NEW");
       expect(batch.description).not.toContain("NIT-BUSY");
-      // It waits for what the originals waited on that is not Done (a, not b).
-      expect(batch.dependsOn).toEqual([a.id]);
-      expect(batch.followUpKeys).toEqual(expect.arrayContaining([followUpKey(MINOR), followUpKey({ text: "NIT-B" })]));
+      // Every source is settled: the weekly card waits on nothing, so it is pulled.
+      expect(batch.dependsOn).toEqual([]);
+      expect(batch.followUpKeys).toEqual(expect.arrayContaining([followUpKey({ text: "NIT-B" }), followUpKey({ text: "NIT-X" })]));
 
-      for (const id of [fa, fb]) {
+      for (const id of [fb, fx, fs]) {
         const original = yield* get(id);
         expect(original).toMatchObject({ column: "backlog", attention: "cancelled", followUpOf: batch.id });
         expect(yield* lines(id)).toContain(collectedIntoLine("Follow-ups week 2026-12-14"));
       }
+      expect((yield* get(fa)).attention).toBeNull();
       expect((yield* get(busy)).attention).toBeNull();
       expect((yield* get(plain.id)).attention).toBeNull();
       // The weekly card is the follow-ups' card now: a finding it holds is not opened again.
-      expect(yield* followUpsWrite(yield* makeCard({ title: "Again" }), [MINOR])).toBeNull();
+      expect(yield* followUpsWrite(yield* makeCard({ title: "Again" }), [{ severity: "nit", text: "NIT-B" }])).toBeNull();
 
-      // Nothing left to collect (the busy one aside): no card.
-      const again = yield* followUpsBatchWrite({
-        projectId,
-        date: "2026-12-21",
-        agent: "claude",
-        model: "m",
-        permissionMode: "auto",
-        accountId: "claude-default",
-        createdByTask: { label: "x", runId: "run-2" },
-        busy: (id) => id === busy,
-      });
-      expect(again).toBeNull();
+      // Next week, the source in Review still is: nothing to collect.
+      expect(yield* batchOf("2026-12-21", "run-2", busy)).toBeNull();
+      // Once it is Done, its follow-up is collected the week after.
+      yield* moveTo(a.id, "done");
+      const later = yield* batchOf("2026-12-28", "run-3", busy);
+      expect(later?.collected).toBe(1);
+      expect((yield* get(later!.id)).description).toContain("MINOR-NEW");
     }),
   );
 });

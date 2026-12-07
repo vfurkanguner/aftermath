@@ -73,14 +73,14 @@ export const setupPrompt = (card: Pick<CardRow, "title" | "description">): strin
   `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${SETUP_INSTRUCTIONS}`;
 
 /** The reviewer's fixed instructions around the card's base commit (pipeline review run). */
-const reviewInstructions = (baseSha: string): string =>
+const reviewInstructions = (baseSha: string, followUp: boolean): string =>
   [
     "This card is in Code Review. Review the change made in this worktree for the card above.",
     `Run \`git diff ${baseSha}\` (every committed and uncommitted change since the card's branch was made) and \`git status\` in this worktree, and read the full diff before deciding.`,
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
     `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,
     ORIGIN_POLICY,
-    VERDICT_POLICY,
+    followUp ? FOLLOW_UP_VERDICT_POLICY : VERDICT_POLICY,
     "End by calling board_submit_review exactly once.",
   ].join("\n");
 
@@ -92,7 +92,17 @@ const ORIGIN_POLICY =
 const VERDICT_POLICY =
   'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve": the harness opens a follow-up card listing the minor and nit ones.';
 
+/**
+ * 2026-12-08: the verdict policy of a follow-up card's review (a follow-up or weekly card): its
+ * minor and nit findings never open another card.
+ */
+export const FOLLOW_UP_VERDICT_POLICY =
+  'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve". This card is itself a follow-up: no follow-up card is opened for it. Minor and nit findings in code this change introduced go back to this card\'s own fix run; ones marked "origin":"older" are recorded as out of scope and dropped.';
+
 const ANCHOR_INTRO = "This card was reviewed before, and that review requested changes. Its findings are listed below.";
+/** 2026-12-08: a follow-up card's re-review after its own polish round. */
+const POLISH_ANCHOR_INTRO =
+  "This card was reviewed before; that review approved but left minor and nit findings in this change, sent back to this card's fix run. They are listed below.";
 const anchorScope = (sinceHead: string | null): string =>
   sinceHead === null
     ? "New findings are allowed only for code changed since that review, or for blocker and major issues anywhere."
@@ -118,19 +128,21 @@ const findingsList = (findings: ReadonlyArray<ReviewFinding>): string[] =>
  * commit the card's branch was made from. With `anchor` (the card's last verdict asked for
  * changes), the review first checks each of its findings (fenced, as data), and new findings are
  * limited to code changed since then or blocker and major issues. Starts with the card's title;
- * ends with the `board_submit_review` instruction.
+ * ends with the `board_submit_review` instruction. `followUp`: the card is a follow-up (or weekly)
+ * card, whose minor and nit findings never open another card (`FOLLOW_UP_VERDICT_POLICY`).
  */
 export const reviewPrompt = (
   card: Pick<CardRow, "title" | "description">,
   baseSha: string,
   anchor: ReviewAnchor | null = null,
+  followUp = false,
 ): string => {
-  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha)}`;
+  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha, followUp)}`;
   if (anchor === null || anchor.report.findings.length === 0) return head;
   return [
     head,
     "",
-    ANCHOR_INTRO,
+    anchor.report.verdict === "approve" ? POLISH_ANCHOR_INTRO : ANCHOR_INTRO,
     anchorScope(anchor.sinceHead),
     ANCHOR_STEPS,
     "",
@@ -166,7 +178,7 @@ const REVIEW_FIX_INTRO = "Review requested changes:";
  * own change (the report's verdict is `approve`): they are fixed here, never in another card.
  */
 export const POLISH_FIX_INTRO =
-  "The review approved, but left minor and nit findings in code this change introduced. This card is itself a follow-up, so they are fixed here, not in another card:";
+  "Review approved, but left minor and nit findings in code this change introduced. This card is itself a follow-up, so they are fixed here, not in another card:";
 /** The fix prompt of a review's fix run: a polish round when the review approved (`POLISH_FIX_INTRO`). */
 export const reviewFixRunPrompt = (report: ReviewReport): string =>
   reviewFixPrompt(report, report.verdict === "approve" ? POLISH_FIX_INTRO : REVIEW_FIX_INTRO);

@@ -195,7 +195,7 @@ import {
   DIFF_GATES_UNREAD_COPY,
   fixRunLine,
   carriesLastVerdict,
-  polishFixRunLine,
+  reviewFixLine,
   type GateOutcome,
   gateOutcome,
   mergeReport,
@@ -266,7 +266,7 @@ import {
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
-import { approveFindingsWrite, followUpsBatchWrite } from "./follow-ups.js";
+import { approveFindingsWrite, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -2119,7 +2119,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // pipeline fix the review's findings or the failed suite's report.
           const bodyText =
             run.kind === "review" && run.review !== null
-              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor)
+              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor, isFollowUpCard(card.value))
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
                 ? reviewFixRunPrompt(run.fix.report)
@@ -2982,7 +2982,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return;
             }
           }
-          anchor = reviewAnchorOf(last);
+          anchor = reviewAnchorOf(last, isFollowUpCard(card.value));
         }
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
@@ -4081,8 +4081,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* logRun(ended.id, `pipeline:fix:${step.source.cause}`);
             yield* CardActivity.addAfter(
               card.id,
-              step.source.cause === "review" && step.source.report.verdict === "approve"
-                ? polishFixRunLine(step.round, step.limit)
+              step.source.cause === "review"
+                ? reviewFixLine(step.source.report, step.round, step.limit)
                 : fixRunLine(step.source.cause, step.round, step.limit),
             ).pipe(withDb);
           }).pipe(
