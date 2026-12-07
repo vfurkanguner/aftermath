@@ -35,6 +35,10 @@ import {
   BOARD_AGENTS_MANAGE_CARDS_KEY,
   BOARD_COLUMN_LABELS,
   BOARD_MAX_RUNNING_KEY,
+  BOARD_MAX_TEST_RUNS_KEY,
+  MAX_TEST_RUNS_MAX,
+  MAX_TEST_RUNS_MIN,
+  parseMaxTestRuns,
   BOARD_RESUME_AFTER_RESTART_KEY,
   RESUME_AFTER_RESTART_DEFAULT,
   type BoardColumn,
@@ -237,7 +241,16 @@ import {
   runPromptText,
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
-import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
+import { deleteKeptReports, E2E_PARALLEL_RUNS_ENV, runSuite, type SuiteOutcome } from "./test-run.js";
+import {
+  appKeyOf,
+  ExclusiveKeys,
+  suiteTimeoutFor,
+  TestSlots,
+  testClaimable,
+  testWaitingFor,
+  turnTakesSlotNow,
+} from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
@@ -271,10 +284,14 @@ import { followUpsWrite } from "./follow-ups.js";
  *
  * Logs carry ids, states and reason tags only: never a title, a path, a prompt or git output.
  *
- * A `test` run has two phases. While it waits (window, queued) it holds nothing. Then, one per
- * project at a time (`activeTests`; the others show "Waiting for another test run"):
+ * A `test` run has two phases. While it waits (window, queued) it holds nothing. Then it holds a
+ * test slot (`activeTests`, `test-slots.ts`: at most `board.maxTestRuns`, default 3, across every
+ * project; the others show "Waiting for a test slot (N running)"). Its claim takes no agent slot:
+ * its set-up and the test-turn decision run without one (`slotless`), so full agent slots never
+ * hold back a suite.
  * 1. the agent phase (`starting`/`running`): the card's thread gets `testPrompt` with the turn's
- *    own `e2e mcp` server; it takes an agent slot like any run (ruling K-R2);
+ *    own `e2e mcp` server; it takes an agent slot like any run (ruling K-R2), waiting for one
+ *    (its test slot given back, `wantsTurn`) when none is free;
  * 2. the suite phase (`suite`, the DB row stays `running`): Aftermath runs the project's suite
  *    (`test-run.ts`); it takes NO agent slot. Its exit code and report decide: pass → Done,
  *    fail → In progress with `tests-failed` (nothing starts), error → stays in Test, `test-error`.
@@ -494,6 +511,22 @@ export interface LiveRun {
   /** A `test` run past its claim: what its suite runs. */
   test: TestSetup | null;
   /**
+   * A `test` run claimed into `starting` without an agent slot (its set-up, git and the
+   * test-turn decision take none). It takes one only if it then needs a test-writing turn
+   * (`wantsTurn`); until then `usedSlots` does not count it.
+   */
+  slotless?: boolean;
+  /**
+   * A `test` run whose test-turn decision said "a turn": it needs an agent slot as well as a test
+   * slot from then on (a requeue keeps it, so the next claim waits for both).
+   */
+  wantsTurn?: boolean;
+  /**
+   * A `test` run's exclusive key (`app:<App URL>`, `test-slots.ts`), known once its set-up was
+   * read; null: none (the project's settings start no app). Only runs of the same key wait.
+   */
+  appKey?: string | null;
+  /**
    * A `review` run past the making of its thread; null before (and for every other kind). Its
    * `threadId` is the card's own thread until then (so it waits for the implementer's turn, a
    * self-move's tail included), then its fresh review thread.
@@ -678,7 +711,9 @@ export interface KanbanEngineShape {
    * its `not_before` (`retryAtOf`); `rate-limit` (C1 §3) while its account is rate limited
    * (`retryAtOf` says until when).
    */
-  readonly waitingForOf: (cardId: string) => "account-login" | "test-run" | "retry" | "rate-limit" | null;
+  readonly waitingForOf: (
+    cardId: string,
+  ) => "account-login" | "test-run" | "app-url" | "agent-slot" | "retry" | "rate-limit" | null;
   /** C1 §2/§3: when the card's queued retry, or its account's rate limit, lets it start (ISO); else null. */
   readonly retryAtOf: (cardId: string) => string | null;
   /** Starts what can start now (queued runs, waiting tests): after a removal ends, say. */
@@ -690,6 +725,11 @@ export interface KanbanEngineShape {
   /** A run end the DB refused, still being re-written: the card shows `failed`. */
   readonly unsavedEndOf: (cardId: string) => string | undefined;
   readonly usedSlots: () => number;
+  /** Test runs holding a test slot now, across every project. */
+  readonly testRunsRunning: () => number;
+  /** `board.maxTestRuns`: test runs at once (default 3). */
+  readonly maxTestRuns: () => number;
+  readonly setMaxTestRuns: (n: number) => Effect.Effect<number, CardInvalid>;
   readonly maxRunning: () => number;
   /**
    * Scheduled tasks §3: a run slot for work outside the board (a scheduled chat run), by `key`.
@@ -1265,8 +1305,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const unsaved = new Map<string, string>();
     const undoFibers = new Map<string, Fiber.Fiber<void>>();
     const missing = new Map<string, MissingState>();
-    /** The test run past waiting, per project: one at a time (dev servers and devices clash). */
-    const activeTests = new Map<string, LiveRun>();
+    /**
+     * The test runs past waiting, across every project: at most `maxTestRuns` at once (owner rule
+     * 2026-12-07). Each runs in its own worktree with its own output dir, data dirs and ports (the
+     * suite's own isolation); what can truly run only once (a device) is the suite's own named
+     * lock, not a whole-run slot.
+     */
+    const activeTests = new TestSlots<LiveRun>(
+      parseMaxTestRuns(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb))),
+    );
+    const testSlotFree = () => activeTests.free();
+    /** Review finding 1: a project's one App URL serves one test run at a time. */
+    const testKeys = new ExclusiveKeys<LiveRun>();
+    const appKeyHeld = (run: LiveRun) =>
+      run.appKey !== undefined && run.appKey !== null && testKeys.heldByOther(run.appKey, run);
     /** The fiber of each test run's suite phase: interrupting it kills the suite's process tree. */
     const suiteFibers = new Map<string, { readonly fiber: Fiber.Fiber<void>; readonly cardId: string }>();
     const reportsRoot = opts.dataDir === undefined ? null : join(opts.dataDir, TEST_REPORTS_DIR);
@@ -1340,6 +1392,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const usedSlots = () => {
       let used = stopping.size + externalSlots.size;
       for (const run of runs.values()) {
+        if (run.phase === "starting" && run.slotless === true) continue;
         if (run.phase === "starting" || run.phase === "running" || (run.phase === "window" && run.reserved)) {
           used += 1;
         }
@@ -1379,12 +1432,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     };
 
     let lastBroadcastSlots = 0;
-    /** The project's boards; every board too when the slots in use changed (`runningAll`). */
+    let lastBroadcastTestSlots = 0;
+    /**
+     * The project's boards; every board too when the slots in use changed (`runningAll`), or the
+     * test slots held (global: another project's waiting Test card now reads "(N running)").
+     */
     const changed = (projectId: string) =>
       Effect.suspend(() => {
         const used = usedSlots();
-        const all = used !== lastBroadcastSlots;
+        const tests = activeTests.size;
+        const all = used !== lastBroadcastSlots || tests !== lastBroadcastTestSlots;
         lastBroadcastSlots = used;
+        lastBroadcastTestSlots = tests;
         return PubSub.publish(signals, all ? ALL_PROJECTS : projectId).pipe(Effect.asVoid);
       });
 
@@ -1433,9 +1492,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       return undefined;
     };
 
-    /** The project's test run lets the next one go (it ended, or went back to waiting). */
+    /** A test run gives its test slot back (it ended, or went back to waiting). */
     const releaseTest = (run: LiveRun) => {
-      if (activeTests.get(run.projectId) === run) activeTests.delete(run.projectId);
+      activeTests.release(run);
+      testKeys.release(run);
+      run.slotless = false;
     };
 
     /**
@@ -2177,6 +2238,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const policy = suiteSandboxPolicy(setup.unsandboxed, () =>
               run.threadId === null || run.turnId === null ? undefined : chat.turnSandbox(run.threadId, run.turnId),
             );
+            /** The suites running as this one starts, itself included (see `extraEnv` below). */
+            const parallelSuites = Math.max(1, suiteFibers.size);
             const suiteOutcome: SuiteOutcome =
               policy === undefined
                 ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
@@ -2186,9 +2249,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
               reportDir:
                 reportsRoot === null ? join(setup.worktree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, run.id) : join(reportsRoot, run.id),
-              timeoutMs: setup.timeoutMs,
+              // Fewer workers when it shares the machine, so a longer timeout (`suiteTimeoutFor`).
+              timeoutMs: suiteTimeoutFor(setup.timeoutMs, parallelSuites),
               app: setup.app,
               sandbox: policy === null ? null : { policy, doctorCommand: yield* doctorCommand(setup.worktree) },
+              // The suite takes its share of the machine: the suites running as it starts, itself
+              // included (`suiteFibers`; a run still writing its tests starts no app, so it does
+              // not count) (`E2E_PARALLEL_RUNS_ENV`). Read once: a suite already running keeps its
+              // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
+              // keeps every worker.
+              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites) },
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
@@ -2690,6 +2760,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
           const setup = yield* testSetup(run, worktree.path, worktree.baseSha);
+          // Review finding 1: a project that starts its app at one App URL tests one card at a
+          // time there; a run of another project, or one with no app, never waits for it.
+          const appKey = appKeyOf(setup.app);
+          const appBusy = yield* withProject(
+            run.projectId,
+            Effect.gen(function* () {
+              if (!stillStarting(run)) return true;
+              run.appKey = appKey;
+              if (appKey === null || testKeys.take(appKey, run)) return false;
+              run.phase = "queued";
+              releaseTest(run);
+              yield* logRun(run.id, "queued:app-url");
+              return true;
+            }),
+          );
+          if (appBusy) {
+            yield* changed(run.projectId);
+            yield* promote;
+            return;
+          }
           // C0 §4: the card's changes before its test turn (git, outside the lock), so an owner's
           // run of an unapproved card can tell what the test turn itself changed (spec §3: the
           // owner may skip review, never let a test turn change product code).
@@ -2704,13 +2794,40 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 )
               : null;
           const path = testTurnDecision(setup.testTurn, setup.unsandboxed, touchesSpecs);
-          // The card's activity says which path this run took.
-          yield* CardActivity.add(run.cardId, TEST_TURN_LINES[path.reason]).pipe(
-            withDb,
-            Effect.catchCause((cause) =>
-              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} test path line not recorded`),
-            ),
-          );
+          // The card's activity says which path this run took (once: a run requeued for an agent
+          // slot decides again, and says nothing new).
+          if (run.wantsTurn !== true) {
+            yield* CardActivity.add(run.cardId, TEST_TURN_LINES[path.reason]).pipe(
+              withDb,
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} test path line not recorded`),
+              ),
+            );
+          }
+          if (!path.skip && run.slotless === true) {
+            // The test-writing turn takes an agent slot (ruling K-R2). None free: back to waiting,
+            // its test slot given back, until both are free (`promoteQueue`).
+            const waits = yield* withProject(
+              run.projectId,
+              Effect.gen(function* () {
+                if (!stillStarting(run)) return true;
+                run.wantsTurn = true;
+                if (turnTakesSlotNow({ agentSlotFree: !dispatchHeld && usedSlots() < maxRunning })) {
+                  run.slotless = false;
+                  return false;
+                }
+                run.phase = "queued";
+                releaseTest(run);
+                yield* logRun(run.id, "queued:agent-slot");
+                return true;
+              }),
+            );
+            if (waits) {
+              yield* changed(run.projectId);
+              yield* promote;
+              return;
+            }
+          }
           if (path.skip) {
             yield* beginSuiteOnly(run);
             yield* changed(run.projectId);
@@ -2867,8 +2984,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /**
      * Fills free slots with queued runs, in queue order: per project the In Progress rank,
      * across projects the earlier request first. A queued run whose thread is busy waits.
-     * A waiting test run is a candidate too (its agent phase takes a slot), the earliest request
-     * of its project first, only while no other test run of that project is past waiting. A test
+     * A waiting test run is a candidate too, the earliest request of its project first, while a
+     * test slot is free (`activeTests`); it needs no agent slot unless it is already known to need
+     * its test-writing turn (`testClaimable`), so it is claimed even while every agent slot is
+     * taken. A test
      * run does not wait for its account's login (review M9): its claim goes ahead and a login
      * failure ends it as `test-error`, which the owner retries.
      * Claiming is synchronous, so no run is claimed twice.
@@ -2876,9 +2995,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const promoteQueue: Effect.Effect<void> = Semaphore.withPermit(
       promoteLock,
       Effect.gen(function* () {
-        if (dispatchHeld || usedSlots() >= maxRunning) return;
+        // A test run's claim needs a test slot, not an agent slot (its suite takes none): full
+        // agent slots stop only the agent queue.
+        if (dispatchHeld) return;
+        const agentFull = usedSlots() >= maxRunning;
+        if (agentFull && !testSlotFree()) return;
+        // Something to claim: any queued run while an agent slot is free; with every agent slot
+        // taken, only a queued test run (it needs a test slot alone). Otherwise no DB read: an
+        // agent-only queue at full slots returns here, as before test slots.
         let anyQueued = false;
-        for (const run of runs.values()) if (run.phase === "queued") anyQueued = true;
+        for (const run of runs.values()) {
+          if (run.phase === "queued" && (!agentFull || run.kind === "test")) anyQueued = true;
+        }
         if (!anyQueued) return;
         const order = yield* CardRuns.live().pipe(withDb);
         const queues = new Map<string, LiveRun[]>();
@@ -2905,9 +3033,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const claimed: LiveRun[] = [];
         // C1 §2: a retry waiting for its `not_before` is passed over (its timer promotes again).
         const nowMs = Date.now();
-        while (usedSlots() < maxRunning) {
+        for (;;) {
+          const agentFree = usedSlots() < maxRunning;
+          if (!agentFree && !testSlotFree()) break;
           let best: LiveRun | undefined;
-          for (const list of queues.values()) {
+          for (const list of agentFree ? queues.values() : []) {
             const head = list.find(
               (r) =>
                 r.phase === "queued" &&
@@ -2918,11 +3048,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
-          for (const [projectId, list] of tests) {
-            if (activeTests.has(projectId)) continue;
+          for (const list of testSlotFree() ? tests.values() : []) {
             const head = list.find(
               (r) =>
                 r.phase === "queued" &&
+                // A run that needs its test-writing turn waits for an agent slot too.
+                testClaimable({
+                  testSlotFree: true,
+                  agentSlotFree: agentFree,
+                  wantsTurn: r.wantsTurn === true,
+                  keyHeld: appKeyHeld(r),
+                }) &&
                 runs.get(r.id) === r &&
                 !retryWaiting(r.notBeforeMs, nowMs) &&
                 threadIdle(r.threadId) &&
@@ -2933,7 +3069,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           if (best === undefined) break;
           best.phase = "starting";
-          if (best.kind === "test") activeTests.set(best.projectId, best);
+          if (best.kind === "test") {
+            activeTests.take(best);
+            // Its set-up takes no agent slot; a run already known to need its turn takes one now.
+            best.slotless = best.wantsTurn !== true;
+          }
           claimed.push(best);
         }
         for (const run of claimed) {
@@ -3244,8 +3384,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run === undefined || run.phase !== "window") return;
         agentWindows.delete(run.id);
         if (run.kind === "test") {
-          // A test always queues: the promotion that follows claims it when its project has no
-          // other test run past waiting and an agent slot is free.
+          // A test always queues: the promotion that follows claims it when a test slot is free.
           const ok = yield* CardRuns.setState(run.id, "pending", "queued").pipe(withDb);
           if (!ok) {
             yield* forget(run);
@@ -4783,6 +4922,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return n;
       });
 
+    const setMaxTestRuns: KanbanEngineShape["setMaxTestRuns"] = (n) =>
+      Effect.gen(function* () {
+        if (!Number.isInteger(n) || n < MAX_TEST_RUNS_MIN || n > MAX_TEST_RUNS_MAX) {
+          return yield* Effect.fail(new CardInvalid({ reason: "max-test-runs" }));
+        }
+        yield* Settings.set(BOARD_MAX_TEST_RUNS_KEY, String(n)).pipe(withDb);
+        activeTests.setLimit(n);
+        // Raising it promotes waiting tests; lowering it never stops a running one.
+        yield* PubSub.publish(signals, ALL_PROJECTS);
+        yield* promote;
+        return n;
+      });
+
     /**
      * An owner's own reply on a card thread. In Review it moves the card back with a tracked
      * `reply` run; in In Progress with no live run it is tracked in place. A reply is never
@@ -5551,9 +5703,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run === undefined || run.phase !== "queued") return null;
         if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
-          const active = activeTests.get(run.projectId);
-          if (active !== undefined && active !== run) return "test-run";
-          return runLimited(run) ? "rate-limit" : null;
+          return testWaitingFor({
+            testSlotFree: testSlotFree(),
+            keyHeld: appKeyHeld(run),
+            accountLimited: runLimited(run),
+            wantsTurn: run.wantsTurn === true,
+            agentSlotFree: !dispatchHeld && usedSlots() < maxRunning,
+          });
         }
         if (accountNeedsLogin(run.accountId)) return "account-login";
         return runLimited(run) ? "rate-limit" : null;
@@ -5574,6 +5730,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       dropReports: (runIds) => (reportsRoot === null ? Effect.void : deleteKeptReports(reportsRoot, runIds)),
       unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
+      testRunsRunning: () => activeTests.size,
+      maxTestRuns: () => activeTests.limit,
+      setMaxTestRuns,
       liveRunCount,
       setDispatchHold: (on: boolean) =>
         Effect.suspend(() => {

@@ -108,7 +108,7 @@ export function ActionButton({
       disabled={disabled}
       className={cn(
         "h-7 shrink-0 rounded-md bg-control px-2.5 text-xs shadow-control outline-none hover:bg-control-hover focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
-        danger ? "text-danger" : "text-text",
+        danger ? "text-danger-text" : "text-text",
       )}
     >
       {children}

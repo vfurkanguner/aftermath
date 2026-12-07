@@ -153,6 +153,40 @@ export const parseMergePaused = (raw: Option.Option<string>): boolean => Option.
  * merge step against the card's changed files).
  */
 export const AFFECTED_UNIT_TESTS = "affected-unit-tests";
+/**
+ * Stands for "the e2e tests the card's change affects" in `merge.checks`: the project's selector
+ * (`scripts/board-e2e.mjs`, the Test column's own command) against the merge's base, never the
+ * whole suite unless the selection states why. Not a default: the Test column already ran them on
+ * the card's tree, and the checks run sandboxed (an Electron suite cannot start there).
+ */
+export const AFFECTED_E2E_TESTS = "affected-e2e-tests";
+/** The project's e2e selector, relative to the merged tree's root. */
+const E2E_SELECTOR = "scripts/board-e2e.mjs";
+
+/**
+ * Owner rule (2026-12-07): merge checks run the affected tests, never a whole suite, wherever an
+ * affected form can stand for the command. Only commands whose affected form is known are
+ * recognised: this repository's own runners (`vp test` per package, `scripts/board-e2e.mjs`). Any
+ * other command (`npm test`, jest, a filtered run) is the owner's and runs as written. Null: not a
+ * recognised whole-suite command. Whether the affected form applies to a given merge is
+ * `resolveChecks`' (review 3: it falls back to the configured command, saying why, never to no
+ * check).
+ */
+const WHOLE_UNIT_SUITE: ReadonlyArray<RegExp> = [
+  /^(?:npx\s+)?vp\s+test(?:\s+(?:--run|run))?(?:\s+--passWithNoTests)?$/,
+  /^(?:npx\s+)?vp\s+run\s+(?:--no-cache\s+)?(?:-r\s+)?test$/,
+];
+const WHOLE_E2E_SUITE: ReadonlyArray<RegExp> = [
+  /^(?:npx\s+)?vp\s+run\s+e2e(?::[\w-]+)?$/,
+  /^(?:pnpm|npm)\s+(?:run\s+)?e2e(?::[\w-]+)?$/,
+  /^(?:AFTERMATH_E2E_\w+=\S+\s+)*node\s+e2e\/run\.mjs(?:\s+--all)?$/,
+];
+export const affectedFormOf = (command: string): typeof AFFECTED_UNIT_TESTS | typeof AFFECTED_E2E_TESTS | null => {
+  const c = command.trim().replace(/\s+/g, " ");
+  if (WHOLE_UNIT_SUITE.some((re) => re.test(c))) return AFFECTED_UNIT_TESTS;
+  if (WHOLE_E2E_SUITE.some((re) => re.test(c))) return AFFECTED_E2E_TESTS;
+  return null;
+};
 
 /**
  * Stands for "the packaging externals check" in `merge.checks`: `node <PACKAGING_EXTERNALS_SCRIPT>`
@@ -213,32 +247,83 @@ export interface ResolvedCheck {
 const UNIT_TEST_COMMAND = "npx vp test --run --passWithNoTests";
 const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
 
+/** Where the affected e2e check writes its report, relative to the merge worktree. */
+const MERGE_E2E_OUTPUT = ".aftermath/merge-e2e";
+
+/** Changed paths that no unit test can depend on (prose). */
+const NOT_TESTED = (path: string) => path.startsWith("docs/") || path.endsWith(".md");
+/** A check that fails with `message` (an affected form asked for but impossible here). */
+const failingCheck = (label: string, message: string): ResolvedCheck => ({
+  label,
+  dir: "",
+  command: `echo ${JSON.stringify(message)} >&2; exit 2`,
+});
+
 /**
  * The checks to run, in order: each configured command at the root (a `pnpm install` entry
- * dropped: the harness installs); `AFFECTED_UNIT_TESTS`
- * becomes the unit tests of every package (`packages/*`, `apps/*` with a `package.json` in the
- * merged tree) a path of the merge touches, by name; `PACKAGING_EXTERNALS` becomes its script when
- * the merged tree has it. `exists` answers for a path relative to the merged tree's root.
+ * dropped: the harness installs). `exists` answers for a path relative to the merged tree's root.
+ * - `AFFECTED_UNIT_TESTS` becomes the unit tests of every package (`packages/*`, `apps/*` with a
+ *   `package.json` in the merged tree) a path of the merge touches, by name.
+ * - `PACKAGING_EXTERNALS` becomes its script when the merged tree has it.
+ * - `AFFECTED_E2E_TESTS` becomes the project's e2e selector against `base` (the merge's target);
+ *   a tree with no selector gets a check that fails saying so (asked for, impossible: never
+ *   silently none).
+ * - A recognised whole-suite command (`affectedFormOf`) runs as its affected form only when that
+ *   covers the merge: every changed path (but prose) inside a package with a `package.json` (unit),
+ *   or the tree has the e2e selector (e2e). Otherwise it runs as configured, under its own label
+ *   (review 3: a configured check never disappears).
  */
 export const resolveChecks = (
   checks: ReadonlyArray<string>,
   paths: ReadonlyArray<string>,
   exists: (path: string) => boolean,
-): ReadonlyArray<ResolvedCheck> =>
-  checks.flatMap((command): ReadonlyArray<ResolvedCheck> => {
+  base: string | null = null,
+): ReadonlyArray<ResolvedCheck> => {
+  const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))]
+    .filter((dir) => exists(`${dir}/package.json`))
+    .sort();
+  const unitTests = (note: string) =>
+    dirs.map((dir) => ({ label: `unit tests: ${dir}${note}`, dir, command: UNIT_TEST_COMMAND }));
+  const hasSelector = base !== null && exists(E2E_SELECTOR);
+  const e2eTests = (note: string): ResolvedCheck => ({
+    label: `e2e tests: affected${note}`,
+    dir: "",
+    command: `node ${E2E_SELECTOR} --base ${base ?? "HEAD"} --output ${MERGE_E2E_OUTPUT}`,
+  });
+  /**
+   * The configured command as written, under its own label: no affected form covers this merge
+   * (`why`, kept for the reader of this code). The label stays the command, as the badge, the
+   * send-back note and the harness's repeat-failure check name it.
+   */
+  const asConfigured = (command: string, _why: string): ResolvedCheck => ({ label: command, dir: "", command });
+  return checks.flatMap((configured): ReadonlyArray<ResolvedCheck> => {
     // A leftover install entry is the harness's step now (`prepareDependencies`), never a check.
-    if (isInstallCheck(command)) return [];
-    if (command === PACKAGING_EXTERNALS) {
+    if (isInstallCheck(configured)) return [];
+    if (configured === PACKAGING_EXTERNALS) {
       return exists(PACKAGING_EXTERNALS_SCRIPT)
         ? [{ label: "packaging externals", dir: "", command: `node ${PACKAGING_EXTERNALS_SCRIPT}` }]
         : [];
     }
-    if (command !== AFFECTED_UNIT_TESTS) return [{ label: command, dir: "", command }];
-    const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))]
-      .filter((dir) => exists(`${dir}/package.json`))
-      .sort();
-    return dirs.map((dir) => ({ label: `unit tests: ${dir}`, dir, command: UNIT_TEST_COMMAND }));
+    if (configured === AFFECTED_UNIT_TESTS) return unitTests("");
+    if (configured === AFFECTED_E2E_TESTS) {
+      return hasSelector
+        ? [e2eTests("")]
+        : [failingCheck(`e2e tests: affected (no ${E2E_SELECTOR})`, `affected-e2e-tests: this project has no ${E2E_SELECTOR} to select e2e tests with`)];
+    }
+    const form = affectedFormOf(configured);
+    const note = ` (affected only; configured: ${configured})`;
+    if (form === AFFECTED_UNIT_TESTS) {
+      const outside = paths.filter((p) => !NOT_TESTED(p) && !dirs.some((d) => p.startsWith(`${d}/`)));
+      if (outside.length > 0) return [asConfigured(configured, `the change touches ${outside[0]}, outside the packages`)];
+      if (dirs.length === 0) return [asConfigured(configured, "no package of the change to select")];
+      return unitTests(note);
+    }
+    if (form === AFFECTED_E2E_TESTS) {
+      return hasSelector ? [e2eTests(note)] : [asConfigured(configured, `no ${E2E_SELECTOR} to select e2e tests with`)];
+    }
+    return [{ label: configured, dir: "", command: configured }];
   });
+};
 
 /** §2 step 6: the target moved during the checks this many times → `failed`. */
 export const MAX_TARGET_TRIES = 3;
@@ -547,7 +632,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)));
+        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
         /** 5. Back to work with the note; the round is counted. */
         const failCheck = (label: string, note: string) =>
           Effect.gen(function* () {
@@ -881,7 +966,7 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)));
+        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
         if (resolved.length > 0) {
           // The dependencies, as for a merge: the harness's step, outside the sandbox. A harness
           // failure moves nothing and is the owner's to retry; a revert whose own dependency

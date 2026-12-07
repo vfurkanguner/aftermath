@@ -19,7 +19,13 @@
 // The runnable specs are ranked (changed spec, then helpers, then the most names) and capped at
 // `max`; the rest are listed as dropped. Specs the dev build cannot run (packaged app, devices,
 // perf budgets, the live Claude spec, the capture browser when absent) are never run: each is
-// listed with its reason. Nothing mapped: the smoke set, whole. Never the whole suite.
+// listed with its reason. Nothing mapped: the smoke set, whole.
+//
+// The whole suite runs only for a stated reason (`wholeSuiteReasons`): the change touches the e2e
+// harness itself (`e2e/run.mjs`, the Playwright config, global setup and teardown, the launch
+// helpers), a helper most specs import, or the app's boot path (the desktop main process and
+// preload, the server's entry and boot). Then every runnable spec runs whole, with no cap, and
+// the reasons are the report's first note. Specs the dev build cannot run stay skipped.
 
 /** At most this many specs run for one card. */
 export const MAX_SPECS = 8;
@@ -33,6 +39,56 @@ const EXPORT_MIN = 6;
 const COPY_MIN = 12;
 /** How many levels of a spec's own helpers a name is followed through to its tests. */
 const NAME_DEPTH = 3;
+/** A helper imported by at least this many specs is shared by the suite: a change to it runs all. */
+export const SHARED_HELPER_SPECS = 20;
+/** The e2e harness itself: every test runs through these. */
+const HARNESS_FILES = new Map([
+  ["e2e/run.mjs", "the e2e runner (e2e/run.mjs)"],
+  ["e2e/playwright.config.ts", "the Playwright config"],
+  ["e2e/helpers/global-setup.ts", "the suite's global setup"],
+  ["e2e/helpers/global-teardown.ts", "the suite's global teardown"],
+  ["e2e/helpers/launch.ts", "the app launch helper every spec uses"],
+  ["e2e/helpers/target.ts", "the launch target helper every spec uses"],
+]);
+/** The app's boot path: every test starts the app through it. */
+const BOOT_FILES = new Map([
+  ["apps/desktop/src/main.ts", "the desktop main process"],
+  ["apps/desktop/src/preload.ts", "the desktop preload"],
+  ["apps/desktop/src/server-process.ts", "the desktop's server start"],
+  ["apps/desktop/src/window.ts", "the desktop window"],
+  ["packages/server/src/main.ts", "the server entry"],
+  ["packages/server/src/boot.ts", "the server boot"],
+  ["packages/server/src/http.ts", "the server's HTTP entry"],
+]);
+
+/**
+ * Why the change needs the whole suite (empty: it does not). Each reason names the file and what
+ * it is; the caller puts them in the report.
+ */
+export function wholeSuiteReasons(changed, specs) {
+  const reasons = [];
+  for (const { path } of changed) {
+    const harness = HARNESS_FILES.get(path);
+    if (harness !== undefined) {
+      reasons.push(`${path} changed: ${harness}`);
+      continue;
+    }
+    const boot = BOOT_FILES.get(path);
+    if (boot !== undefined) {
+      reasons.push(`${path} changed: ${boot}, the app's boot path`);
+      continue;
+    }
+    const helper = HELPER_FILE.exec(path);
+    if (helper !== null) {
+      const re = new RegExp(`helpers/${escapeRegExp(helper[1])}["'.]`);
+      const importers = specs.filter((s) => re.test(s.source)).length;
+      if (importers >= SHARED_HELPER_SPECS)
+        reasons.push(`${path} changed: a helper ${importers} specs import`);
+    }
+  }
+  return reasons;
+}
+
 /** When nothing maps: one quick spec that launches the dev app and checks it connects. */
 export const SMOKE_SPECS = ["phase-1.spec.ts"];
 
@@ -384,6 +440,7 @@ export function selectSpecs({
   max = MAX_SPECS,
 }) {
   const known = new Map(specs.map((s) => [s.name, s]));
+  const whole = wholeSuiteReasons(changed, specs);
   const parsed = new Map();
   const blocksOf = (name) => {
     if (!parsed.has(name)) parsed.set(name, testBlocksOf(known.get(name)?.source ?? ""));
@@ -518,6 +575,15 @@ export function selectSpecs({
     for (const token of tokensOf(file.path, file.source, file.patch)) selectByToken(token, 1, "names");
   }
 
+  // The whole suite: every spec runs whole (those the change maps to first), never capped.
+  if (whole.length > 0) {
+    for (const s of specs) if (!hits.has(s.name)) hitWhole(s.name, 0, "whole suite");
+    for (const h of hits.values()) {
+      h.whole = true;
+      if (!h.reasons.includes("whole suite")) h.reasons.push("whole suite");
+    }
+  }
+  const cap = whole.length > 0 ? Number.POSITIVE_INFINITY : max;
   const ranked = [...hits.entries()].sort(
     (a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0]),
   );
@@ -532,7 +598,7 @@ export function selectSpecs({
       ? null
       : [...h.tests.entries()].map(([title, why]) => ({ title, why }));
     if (reason !== null) skipped.push({ name, reason, why: h.reasons });
-    else if (run.length < max) run.push({ name, why: h.reasons, tests, count: countOf(name, tests) });
+    else if (run.length < cap) run.push({ name, why: h.reasons, tests, count: countOf(name, tests) });
     else dropped.push({ name, why: h.reasons });
   }
   const smoke = run.length === 0;
@@ -546,7 +612,7 @@ export function selectSpecs({
           count: countOf(name, null),
         });
   }
-  return { run, skipped, dropped, smoke, generic, ignored, max };
+  return { run, skipped, dropped, smoke, generic, ignored, max, whole };
 
   function countOf(name, tests) {
     return tests === null ? blocksOf(name).blocks.length : tests.length;
@@ -575,6 +641,13 @@ export function grepOf(selection) {
 /** Human notes for the report: what runs and why, what was not run, and why. */
 export function selectionNotes(selection) {
   const notes = [];
+  if ((selection.whole ?? []).length > 0) {
+    notes.push(`Ran the whole suite: ${selection.whole.join("; ")}.`);
+  } else if (!selection.smoke) {
+    notes.push(
+      `Ran only the tests this change affects (${selection.run.length} spec(s), at most ${selection.max}).`,
+    );
+  }
   if (selection.smoke) {
     notes.push(
       selection.skipped.length > 0

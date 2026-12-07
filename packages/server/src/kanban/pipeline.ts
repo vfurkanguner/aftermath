@@ -8,6 +8,8 @@ import {
   type CardRunKind,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
+  MAX_TEST_RUNS_MAX,
+  MAX_TEST_RUNS_MIN,
   REVIEW_CHANGED_WORKTREE_COPY,
   REVIEW_FINDINGS_MAX,
   REVIEW_NO_VERDICT_COPY,
@@ -137,10 +139,12 @@ const inRange = (n: number | undefined, min: number, max: number): boolean =>
  */
 export const boardSettingsInvalid = (p: {
   readonly maxRunning?: number | undefined;
+  readonly maxTestRuns?: number | undefined;
   readonly agentRunDepth?: number | undefined;
   readonly autoRounds?: number | undefined;
-}): "max-running" | "agent-run-depth" | "auto-rounds" | null => {
+}): "max-running" | "max-test-runs" | "agent-run-depth" | "auto-rounds" | null => {
   if (!inRange(p.maxRunning, MAX_RUNNING_MIN, MAX_RUNNING_MAX)) return "max-running";
+  if (!inRange(p.maxTestRuns, MAX_TEST_RUNS_MIN, MAX_TEST_RUNS_MAX)) return "max-test-runs";
   if (!inRange(p.agentRunDepth, AGENT_RUN_DEPTH_MIN, AGENT_RUN_DEPTH_MAX)) return "agent-run-depth";
   if (!inRange(p.autoRounds, AUTO_ROUNDS_MIN, AUTO_ROUNDS_MAX)) return "auto-rounds";
   return null;

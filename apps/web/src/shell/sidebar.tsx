@@ -305,6 +305,8 @@ function ThreadRow({
   /** Set by the menu's Rename: the menu must not take focus back from the input it opens. */
   const renaming = useRef(false);
   const pending = useRef(false);
+  /** The row: a closed menu gives focus back here, never to its hidden trigger. */
+  const rowRef = useRef<HTMLButtonElement | null>(null);
   const pinned = thread.pinnedAt !== undefined;
   const stop = () => {
     setEditing(false);
@@ -339,6 +341,7 @@ function ThreadRow({
   return (
     <div className="group/thread relative ml-3 w-[calc(100%-0.75rem)]">
     <button
+      ref={rowRef}
       type="button"
       // On the row itself, not its wrapper: the menu and dialog portals nest in the wrapper and
       // a right-click inside them would bubble up and reopen the menu.
@@ -366,7 +369,11 @@ function ThreadRow({
           .join(" ") || undefined
       }
       tabIndex={tree.tabIndex}
-      onKeyDown={tree.onKeyDown}
+      // The options button beside the row is hidden from the tree (`opensMenu`): the row says
+      // it has a menu, and how to open it.
+      aria-haspopup="menu"
+      aria-keyshortcuts={MENU_KEYS}
+      onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
       onFocus={tree.onFocus}
       onClick={(e) =>
         openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
@@ -412,7 +419,7 @@ function ThreadRow({
           )}
         </span>
       ) : null}
-      <span className="truncate">{thread.title}</span>
+      <span className="truncate" title={thread.title}>{thread.title}</span>
     </button>
       {parent === undefined ? null : (
         <>
@@ -422,6 +429,8 @@ function ThreadRow({
             data-testid="thread-caret"
             data-thread-id={thread.id}
             tabIndex={-1}
+            // The row's own aria-expanded and arrow keys do this; a tree holds only its items.
+            aria-hidden="true"
             aria-label={parent.expanded ? "Hide card chats" : "Show card chats"}
             aria-controls={parent.groupId}
             onClick={() => setExpandedChoice(thread.id, !parent.expanded)}
@@ -475,6 +484,9 @@ function ThreadRow({
             data-thread-id={thread.id}
             variant="ghost"
             size="icon"
+            // The row opens this menu from the keyboard (`opensMenu`); see there.
+            tabIndex={-1}
+            aria-hidden="true"
             aria-label={`Chat options for ${thread.title}`}
             className={cn(
               "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
@@ -488,9 +500,14 @@ function ThreadRow({
           align="start"
           side="right"
           onCloseAutoFocus={(e) => {
-            if (!renaming.current) return;
-            renaming.current = false;
+            // Never back to the trigger: it is hidden and out of the tree (`opensMenu`), so the
+            // arrows would stop moving through the rows. Rename keeps its input's focus.
             e.preventDefault();
+            if (renaming.current) {
+              renaming.current = false;
+              return;
+            }
+            rowRef.current?.focus();
           }}
         >
           <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned)}>
@@ -554,9 +571,12 @@ function ChildRow({
   const state = childState(thread);
   const deletable = childDeletable(thread);
   const title = thread.card?.title ?? thread.title;
+  /** The row: a closed menu gives focus back here, never to its hidden trigger. */
+  const rowRef = useRef<HTMLButtonElement | null>(null);
   return (
     <div className="group/thread relative mt-0.5 ml-7 w-[calc(100%-1.75rem)]">
       <button
+        ref={rowRef}
         type="button"
         onContextMenu={(e) => {
           e.preventDefault();
@@ -578,7 +598,9 @@ function ChildRow({
         aria-describedby={thread.subagents !== undefined ? `thread-subagents-${thread.id}-summary` : undefined}
         title={state.tooltip}
         tabIndex={tree.tabIndex}
-        onKeyDown={tree.onKeyDown}
+        aria-haspopup={deletable ? "menu" : undefined}
+        aria-keyshortcuts={deletable ? MENU_KEYS : undefined}
+        onKeyDown={(e) => (opensMenu(e) ? openMenuFromKey(e, setMenuOpen) : tree.onKeyDown(e))}
         onFocus={tree.onFocus}
         onClick={(e) =>
           openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
@@ -627,6 +649,9 @@ function ChildRow({
                 data-thread-id={thread.id}
                 variant="ghost"
                 size="icon"
+                // The row opens this menu from the keyboard (`opensMenu`); see there.
+                tabIndex={-1}
+                aria-hidden="true"
                 aria-label={`Chat options for ${title}`}
                 className={cn(
                   "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
@@ -636,7 +661,15 @@ function ChildRow({
                 <EllipsisIcon className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" side="right">
+            <DropdownMenuContent
+              align="start"
+              side="right"
+              onCloseAutoFocus={(e) => {
+                // Never back to the hidden trigger (`opensMenu`): back to the row.
+                e.preventDefault();
+                rowRef.current?.focus();
+              }}
+            >
               <DropdownMenuItem
                 data-testid="thread-menu-delete"
                 variant="destructive"
@@ -653,6 +686,21 @@ function ChildRow({
     </div>
   );
 }
+
+/**
+ * The context-menu key (or Shift+F10) on a row opens its chat options. The options button beside
+ * the row is out of the tab order and hidden from the accessibility tree: a tree's rows may hold
+ * only tree items and groups (axe `aria-required-children`, the UI audit), so the row itself is the
+ * keyboard's (and a screen reader's) way to the menu, as a right-click is the mouse's.
+ */
+/** `aria-keyshortcuts` of a row with a menu: the keys `opensMenu` takes. */
+const MENU_KEYS = "Shift+F10 ContextMenu";
+const opensMenu = (e: { readonly key: string; readonly shiftKey: boolean }): boolean =>
+  e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+const openMenuFromKey = (e: { preventDefault: () => void }, open: (on: boolean) => void): void => {
+  e.preventDefault();
+  open(true);
+};
 
 const TREE_KEYS: ReadonlySet<string> = new Set<TreeKey>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
@@ -1005,8 +1053,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                     id={listId}
                     inert={!open}
                     className={cn(
-                      "grid transition-[grid-template-rows] duration-(--motion-base) ease-(--motion-easing)",
-                      open ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+                      // `visibility` transitions with the rows, so a fold animates closed and then
+                      // hides its chats (a 0fr row only clips them: they kept their boxes and read
+                      // as shown, the fix 988f1136 made for card chats).
+                      "grid transition-[grid-template-rows,visibility] duration-(--motion-base) ease-(--motion-easing)",
+                      open ? "visible grid-rows-[1fr]" : "invisible grid-rows-[0fr]",
                     )}
                   >
                     <div className="flex min-h-0 flex-col overflow-hidden pb-1">

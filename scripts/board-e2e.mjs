@@ -1,10 +1,18 @@
 // node scripts/board-e2e.mjs --output <dir> [--base <ref>] [--max <n>] [--no-build] [--dry-run]
+//   [--no-main-check]
+//
+// When a whole-suite run fails, its failed tests are run again at the base's head (a clean
+// detached worktree; scripts/board-e2e/main-check.mjs). Those that fail there too are "pre-existing
+// on main": the report lists them apart and they do not fail the card (`--no-main-check`: off).
 //
 // Aftermath's own suite for Aftermath's board: the "E2E command" of the aftermath project, run by
 // the Test (e2e) column in a card's worktree. It
 // 1. picks the e2e tests the card's change can affect: the worktree (committed or not, untracked
 //    files too) against its merge-base with `--base` (default `main`), mapped to single tests (or
-//    whole specs) by scripts/board-e2e/select.mjs. Nothing maps: a smoke set. Never the whole suite;
+//    whole specs) by scripts/board-e2e/select.mjs, capped at `--max` specs. Nothing maps: a smoke
+//    set. The whole suite only for a reason the selection states (the change touches the e2e
+//    harness or the app's boot path), shown first in the report. Every board test run takes this
+//    path, the "suite only" one (no test-writing turn) included: it is the same command;
 // 2. installs the dependencies when the worktree has none, builds (`npx vp run -r build`), and runs
 //    `AFTERMATH_E2E_TARGET=dev node e2e/run.mjs --all <specs…> [--grep <the selected tests>]`
 //    with every lane also writing
@@ -47,7 +55,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
+import { annotateFailures, failedTests, markPreExisting, RESULTS_DIR, toHtml, toReportDocument } from "./board-e2e/report.mjs";
+import { abandonMainCheck, failuresOnMain, tooLateFor } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
@@ -59,6 +68,7 @@ import {
   testCount,
 } from "./board-e2e/select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
+import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -80,7 +90,7 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { output: null, base: "main", max: MAX_SPECS, build: true, dryRun: false };
+  const opts = { output: null, base: "main", max: MAX_SPECS, build: true, dryRun: false, mainCheck: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--output") opts.output = argv[++i] ?? null;
@@ -88,6 +98,7 @@ function parseArgs(argv) {
     else if (a === "--max") opts.max = Number.parseInt(argv[++i] ?? "", 10);
     else if (a === "--no-build") opts.build = false;
     else if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--no-main-check") opts.mainCheck = false;
     else fail(`unknown argument ${a}`);
   }
   if (!Number.isInteger(opts.max) || opts.max < 1) fail("--max must be a positive integer");
@@ -285,6 +296,10 @@ function writeReport(jsonDir, output, selection, notes, runExit, checks) {
   return translated.doc;
 }
 
+// Shared with the other board test runs (scripts/board-e2e/workers.mjs).
+const { workers: sharedWorkers, env: workersEnv } = workersEnvOf(process.env);
+const parallelRuns = process.env[PARALLEL_RUNS_ENV];
+
 const opts = parseArgs(process.argv.slice(2));
 const { mergeBase, changed } = changedFiles(opts.base);
 const specs = specFiles();
@@ -299,6 +314,10 @@ const selection = selectSpecs({
 const grep = grepOf(selection);
 const notes = selectionNotes(selection);
 if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
+if (sharedWorkers !== null)
+  notes.push(
+    `Ran on ${sharedWorkers} worker(s) (of ${LONE_RUN_WORKERS}): ${parallelRuns} board test runs were running when it started.`,
+  );
 const packagingBecause = packagingTriggers(changed.map((c) => c.path));
 if (packagingBecause.length > 0)
   console.log(`  check packaging externals  (changed: ${packagingBecause.join(", ")})`);
@@ -313,6 +332,8 @@ for (const s of selection.run) {
     for (const t of s.tests) console.log(`          › ${t.title}  (${t.why.join("; ")})`);
   }
 }
+if (selection.whole.length > 0)
+  console.log(`  whole suite: ${selection.whole.join("; ")}`);
 for (const s of selection.skipped) console.log(`  skip  ${s.name}  (${s.reason})`);
 for (const s of selection.dropped) console.log(`  cap   ${s.name}  (${s.why.join("; ")})`);
 if (selection.generic.length > 0)
@@ -321,8 +342,9 @@ if (selection.generic.length > 0)
   );
 
 if (opts.dryRun) {
-  console.log(
-    JSON.stringify(
+  // Written, then flushed, before the exit: `process.exit` right after a large write to a pipe cut
+  // the JSON at 64 KB (a merge's 300+ changed files).
+  const json = `${JSON.stringify(
       {
         mergeBase,
         changed: changed.map((c) => c.path),
@@ -334,8 +356,8 @@ if (opts.dryRun) {
       },
       null,
       2,
-    ),
-  );
+    )}\n`;
+  await new Promise((done) => process.stdout.write(json, done));
   process.exit(EXIT_PASSED);
 }
 if (selection.run.length === 0) fail("no spec to run (not even the smoke set)");
@@ -394,6 +416,8 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
         : Promise.race([current, new Promise((r) => setTimeout(r, STOP_WAIT_MS))]);
     void wait.then(() => {
       cleanUp({ stopped: true });
+      // A main check under way: its worktree and its installed, built copy go too.
+      abandonMainCheck();
       process.exit(code);
     });
   });
@@ -410,7 +434,7 @@ const runExit = await run(
     "--grep-invert",
     PERF_GREP_INVERT,
   ],
-  { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir },
+  { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir, ...workersEnv },
 );
 let doc;
 try {
@@ -420,12 +444,44 @@ try {
   cleanUp();
 }
 
+// A failed whole-suite run: are its failures main's? Only the failed tests, at main's head.
+const failedBefore = doc.run.summary.failed;
+if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
+  const tests = failedTests(doc);
+  const deadline = Number(process.env.E2E_DEADLINE_MS ?? "");
+  const late = tooLateFor(Number.isFinite(deadline) && deadline > 0 ? deadline - Date.now() : null);
+  console.log(`\nboard-e2e: ${tests.length} failed test(s); running them at ${opts.base}'s head to see which are main's`);
+  const onMain =
+    tests.length === 0
+      ? { error: "no failed test can be run by name" }
+      : late !== null
+        ? { error: late }
+        : await failuresOnMain({ root, base: opts.base, tests, env: workersEnv });
+  if ("error" in onMain) {
+    console.log(`board-e2e: not checked against ${opts.base}: ${onMain.error}`);
+    doc = { ...doc, notes: [`Not checked against ${opts.base}: ${onMain.error}. Every failure counts.`, ...(doc.notes ?? [])] };
+    doc = annotateFailures(doc, `not checked against ${opts.base}: ${onMain.error}`);
+  } else {
+    const marked = markPreExisting(doc, onMain.onMain, onMain.sha);
+    doc = marked.doc;
+    const short = onMain.sha.slice(0, 10);
+    console.log(`board-e2e: checked against ${opts.base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
+    if (marked.marked.length === 0)
+      doc = { ...doc, notes: [`Checked against ${opts.base} (${short}): none of the failures fails there.`, ...(doc.notes ?? [])] };
+    doc = annotateFailures(doc, `checked against ${opts.base} ${short}: passes there, so this change's`);
+  }
+  writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
+  writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
+}
+
 const { summary } = doc.run;
 console.log(
   `\nboard-e2e: ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky; report in ${output}`,
 );
-for (const n of notes) console.log(`  note: ${n}`);
+for (const n of doc.notes ?? notes) console.log(`  note: ${n}`);
 if (summary.failed > 0) process.exit(EXIT_FAILED);
+// Every failure was main's: run.mjs's own failing exit is theirs, not this change's.
+if (failedBefore > 0) process.exit(EXIT_PASSED);
 // Every test passed, yet run.mjs failed: the host slept, or the index failed. Not evidence.
 if (runExit !== 0)
   fail(`e2e/run.mjs exited ${runExit ?? "by signal"} though no test failed (see its output above)`);

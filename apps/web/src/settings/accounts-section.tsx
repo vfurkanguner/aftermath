@@ -99,7 +99,7 @@ function AddAccount({ kind, accounts }: { readonly kind: AccountKind; readonly a
 /** A provider that is not available yet: its mark, its name and "Coming soon". */
 function UpcomingProvider({ id, label }: { readonly id: "codex"; readonly label: string }) {
   return (
-    <div data-testid={`account-upcoming-${id}`} className="flex items-center gap-2.5 px-4 py-2.5 opacity-70">
+    <div data-testid={`account-upcoming-${id}`} className="flex items-center gap-2.5 px-4 py-2.5">
       <ProviderMark kind={id} />
       <span className="min-w-0 flex-1 truncate text-[13px] text-text-muted">{label}</span>
       <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">{COMING_SOON}</span>

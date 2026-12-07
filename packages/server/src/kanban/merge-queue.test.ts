@@ -3,9 +3,12 @@ import { Option } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import type { SavedApproval } from "../db/card-runs.js";
 import {
+  AFFECTED_E2E_TESTS,
   AFFECTED_UNIT_TESTS,
+  affectedFormOf,
   PACKAGING_EXTERNALS,
   DEFAULT_MERGE_CHECKS,
+  resolveChecks,
   approvalCovers,
   mergeButtonRefusal,
   mergePreconditions,
@@ -200,5 +203,68 @@ describe("mergeButtonRefusal (the owner's Merge button)", () => {
     for (const s of ["queued", "merging", "waiting"] as const) {
       expect(mergeButtonRefusal({ column: "merge", mergeState: s })).toBe("the card is already in the merge queue");
     }
+  });
+});
+
+describe("merge checks run the affected tests, never a whole suite (owner rule 2026-12-07)", () => {
+  const paths = ["packages/server/src/kanban/engine.ts", "apps/web/src/board/card-badges.tsx", "docs/x.md"];
+  /** Every package has a package.json, and the tree has the e2e selector. */
+  const withSelector = (rel: string) => rel.endsWith("/package.json") || rel === "scripts/board-e2e.mjs";
+  /** Every package has a package.json; no e2e selector (another project). */
+  const noSelector = (rel: string) => rel.endsWith("/package.json");
+  const BASE = "abc123";
+
+  test("only whole-suite commands with a known affected form are recognised; others are the owner's", () => {
+    for (const c of ["npx vp test", "vp test --run", "npx vp test run --passWithNoTests", "npx vp run -r test"])
+      expect(affectedFormOf(c), c).toBe(AFFECTED_UNIT_TESTS);
+    // Another runner (npm's script, jest, plain vitest): no per-package form is known, as written.
+    for (const c of ["npm test", "pnpm test", "npm run test", "vitest run", "npx jest"]) expect(affectedFormOf(c), c).toBeNull();
+    for (const c of ["npx vp run e2e", "vp run e2e:all", "pnpm e2e", "node e2e/run.mjs --all", "AFTERMATH_E2E_TARGET=dev node e2e/run.mjs"])
+      expect(affectedFormOf(c), c).toBe(AFFECTED_E2E_TESTS);
+    for (const c of ["npx vp test packages/server", "node e2e/run.mjs --grep foo", "npx vp run --no-cache -r typecheck", "pnpm lint"])
+      expect(affectedFormOf(c), c).toBeNull();
+  });
+
+  test("a whole unit suite runs as the touched packages' tests, its label saying so", () => {
+    expect(resolveChecks(["npx vp test"], paths, withSelector, BASE)).toEqual([
+      { label: "unit tests: apps/web (affected only; configured: npx vp test)", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
+      { label: "unit tests: packages/server (affected only; configured: npx vp test)", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
+    ]);
+  });
+
+  test("affected e2e tests: the Test column's selector against the merge's base; a whole e2e suite runs as that", () => {
+    const selector = { label: "e2e tests: affected", dir: "", command: "node scripts/board-e2e.mjs --base abc123 --output .aftermath/merge-e2e" };
+    expect(resolveChecks([AFFECTED_E2E_TESTS], paths, withSelector, BASE)).toEqual([selector]);
+    expect(resolveChecks(["npx vp run e2e:all"], paths, withSelector, BASE)).toEqual([
+      { ...selector, label: "e2e tests: affected (affected only; configured: npx vp run e2e:all)" },
+    ]);
+  });
+
+  test("review 3: a configured check never disappears; where no affected form covers the merge, it runs as configured", () => {
+    // A whole e2e suite with no selector in the tree (another project): as configured.
+    expect(resolveChecks(["pnpm e2e"], paths, noSelector, BASE)).toEqual([
+      { label: "pnpm e2e", dir: "", command: "pnpm e2e" },
+    ]);
+    // `affected-e2e-tests` asked for where it cannot be: a check that fails saying so.
+    const [failing] = resolveChecks([AFFECTED_E2E_TESTS], paths, noSelector, BASE);
+    expect(failing?.label).toBe("e2e tests: affected (no scripts/board-e2e.mjs)");
+    expect(failing?.command).toMatch(/has no scripts\/board-e2e\.mjs.*exit 2$/);
+    // A single-package repo (src/ at the root): the unit suite as configured, never no check.
+    expect(resolveChecks(["npx vp test"], ["src/index.ts"], () => false, BASE)).toEqual([
+      { label: "npx vp test", dir: "", command: "npx vp test" },
+    ]);
+    // A root file next to package files (a shared config): the whole suite too.
+    expect(resolveChecks(["npx vp test"], ["vite.config.ts", "packages/server/src/a.ts"], withSelector, BASE)[0]?.command).toBe("npx vp test");
+    // Only prose changed: no package to select from, so as configured.
+    expect(resolveChecks(["npx vp test"], ["docs/x.md"], withSelector, BASE)).toEqual([
+      { label: "npx vp test", dir: "", command: "npx vp test" },
+    ]);
+    // `npm test` (any runner) always runs as written.
+    expect(resolveChecks(["npm test"], paths, withSelector, BASE)).toEqual([{ label: "npm test", dir: "", command: "npm test" }]);
+  });
+
+  test("the defaults stay typecheck and the affected unit tests; other commands run as written", () => {
+    expect(DEFAULT_MERGE_CHECKS).toEqual(["npx vp run --no-cache -r typecheck", AFFECTED_UNIT_TESTS, PACKAGING_EXTERNALS]);
+    expect(resolveChecks(["pnpm lint"], paths, withSelector, BASE)).toEqual([{ label: "pnpm lint", dir: "", command: "pnpm lint" }]);
   });
 });

@@ -245,7 +245,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           ),
           dbBoundary("RemoveOrphanWorktree"),
         ),
-      GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), ...engine.agentSettings() })),
+      GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), maxTestRuns: engine.maxTestRuns(), ...engine.agentSettings() })),
       GetBoardAutoPull: ({ projectId }) =>
         requireProject(projectId).pipe(
           Effect.andThen(engine.autoPullOf(projectId)),
@@ -320,13 +320,14 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           }
           return yield* mergeSettingsOf(projectId);
         }).pipe(dbBoundary("SetMergeSettings")),
-      SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth, autoPipeline, autoRounds, watchdog }) =>
+      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, autoRounds, watchdog }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
-          const invalid = boardSettingsInvalid({ maxRunning, agentRunDepth, autoRounds });
+          const invalid = boardSettingsInvalid({ maxRunning, maxTestRuns, agentRunDepth, autoRounds });
           if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
           if (watchdogInvalid(watchdog)) return yield* Effect.fail(new CardInvalid({ reason: "watchdog" }));
           if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
+          if (maxTestRuns !== undefined) yield* engine.setMaxTestRuns(maxTestRuns);
           yield* engine.setAgentSettings({
             ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
             ...(agentRunDepth === undefined ? {} : { agentRunDepth }),
@@ -336,7 +337,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             ...(autoRounds === undefined ? {} : { autoRounds }),
             ...(watchdog === undefined ? {} : { watchdog }),
           });
-          return { maxRunning: engine.maxRunning(), ...engine.agentSettings() };
+          return { maxRunning: engine.maxRunning(), maxTestRuns: engine.maxTestRuns(), ...engine.agentSettings() };
         }).pipe(dbBoundary("SetBoardSettings")),
       GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
       // Task 5b fix round 5 (owner ruling): what a suite runs (`e2eCommand`, `appStartCommand`) and

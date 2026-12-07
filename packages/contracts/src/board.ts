@@ -99,6 +99,20 @@ export const MAX_RUNNING_DEFAULT = 3;
 export const MAX_RUNNING_MIN = 1;
 export const MAX_RUNNING_MAX = 8;
 export const BOARD_MAX_RUNNING_KEY = "board.maxRunning";
+/**
+ * Test runs (e2e suites, and the test-writing turns before them) past waiting at once, across
+ * every project (owner rule 2026-12-07: at most 3). A suite takes no agent slot; this is its own
+ * limit. The settings key is `BOARD_MAX_TEST_RUNS_KEY`.
+ */
+export const MAX_TEST_RUNS_DEFAULT = 3;
+export const MAX_TEST_RUNS_MIN = 1;
+export const MAX_TEST_RUNS_MAX = 8;
+export const BOARD_MAX_TEST_RUNS_KEY = "board.maxTestRuns";
+/** `board.maxTestRuns` as stored: an integer in range, else the default. */
+export const parseMaxTestRuns = (raw: string | null | undefined): number => {
+  const n = raw === null || raw === undefined ? Number.NaN : Number(raw);
+  return Number.isInteger(n) && n >= MAX_TEST_RUNS_MIN && n <= MAX_TEST_RUNS_MAX ? n : MAX_TEST_RUNS_DEFAULT;
+};
 /** A test run's timeout in minutes (`board.testTimeoutMin`). */
 export const BOARD_TEST_TIMEOUT_KEY = "board.testTimeoutMin";
 export const TEST_TIMEOUT_MIN_DEFAULT = 15;
@@ -256,7 +270,14 @@ export const E2E_MCP_SERVER_NAME = "e2e";
 /** Copy (plan Global Constraints). */
 export const TESTS_PASSED_COPY = "Tests passed";
 export const TESTS_FAILED_COPY = "Tests failed";
-export const WAITING_FOR_TEST_RUN_COPY = "Waiting for another test run";
+export const WAITING_FOR_TEST_RUN_COPY = "Waiting for a test slot";
+/** A Test card whose project's App URL serves another card's test run. */
+export const WAITING_FOR_APP_URL_COPY = "Waiting for the App URL (another test run uses it)";
+/** A Test card whose test-writing turn waits for an agent slot. */
+export const WAITING_FOR_AGENT_SLOT_COPY = "Waiting for an agent slot";
+/** A Test card waiting for a test slot, with how many test runs hold one now. */
+export const waitingForTestSlotCopy = (running: number | null): string =>
+  running === null ? WAITING_FOR_TEST_RUN_COPY : `${WAITING_FOR_TEST_RUN_COPY} (${running} running)`;
 export const SET_UP_E2E_COPY = "Set up e2e for this project";
 /** The e2e config files Aftermath looks for at the e2e project root, in lookup order. */
 export const E2E_CONFIG_FILE_NAMES = ["e2e.config.ts", "e2e.config.mts", "e2e.config.js", "e2e.config.mjs"] as const;
@@ -664,12 +685,17 @@ export const BoardCard = Schema.Struct({
   /**
    * With the `queued` badge only: why the run is not being started. `account-login`: the card's
    * account needs login, so its queued runs wait until the account's status changes (shown as
-   * "Waiting for account login"). `test-run`: a Test card's run waits because another test run
-   * of the project is running (one per project; `WAITING_FOR_TEST_RUN_COPY`). `retry` (C1 §2): a
+   * "Waiting for account login"). `test-run`: a Test card's run waits because every test slot
+   * (`board.maxTestRuns`, across projects) is taken ("Waiting for a test slot (N running)",
+   * `testRunsRunning`). `app-url`: another test run of the project serves its App URL
+   * (`WAITING_FOR_APP_URL_COPY`). `agent-slot`: its test-writing turn waits for an agent slot
+   * (`WAITING_FOR_AGENT_SLOT_COPY`). `retry` (C1 §2): a
    * failed run's retry waits until `retryAt` ("Retrying at HH:MM"). `rate-limit` (C1 §3): the
    * card's account is rate limited until `retryAt` ("Rate limit until HH:MM"). Null otherwise.
    */
-  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run", "retry", "rate-limit"])),
+  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run", "app-url", "agent-slot", "retry", "rate-limit"])),
+  /** With `waitingFor: "test-run"` only: the test runs holding a slot now; null otherwise. */
+  testRunsRunning: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** With `waitingFor: "retry"` or `"rate-limit"` only: when the run may start (ISO); null otherwise. */
   retryAt: Schema.NullOr(Schema.String),
   /** 1-based; only with the `queued` badge. */
@@ -894,6 +920,8 @@ export type AllowedFolder = typeof AllowedFolder.Type;
 
 export const BoardSettings = Schema.Struct({
   maxRunning: Schema.Int,
+  /** "Test runs at once" (`MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX`, default 3). */
+  maxTestRuns: Schema.optionalKey(Schema.Int),
   /** "Let agents manage cards": off → no turn gets the `aftermath-board` server. */
   agentsManageCards: Schema.Boolean,
   /** "Agent-started run depth": an agent move that would start a deeper run is refused. */
@@ -978,6 +1006,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "too-many-images",
     "too-many-cards",
     "max-running",
+    /** `SetBoardSettings`: test runs at once out of `MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX`. */
+    "max-test-runs",
     "column",
     /** A test setting out of range (timeout) or too long. */
     "test-settings",
@@ -1339,6 +1369,8 @@ export const BoardRpcs = RpcGroup.make(
   Rpc.make("SetBoardSettings", {
     payload: {
       maxRunning: Schema.optionalKey(Schema.Int),
+      /** Out of `MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX` fails `CardInvalid("max-test-runs")`. */
+      maxTestRuns: Schema.optionalKey(Schema.Int),
       agentsManageCards: Schema.optionalKey(Schema.Boolean),
       agentRunDepth: Schema.optionalKey(Schema.Int),
       autoPipeline: Schema.optionalKey(Schema.Boolean),

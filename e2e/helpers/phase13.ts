@@ -302,7 +302,14 @@ const E2E_PROJECT_FILES = [
 const INSTALL_LOCK = "/tmp/aftermath-install.lock";
 /** Spec copy (plan Global Constraints). */
 export const COPY_TESTS_FAILED = "Tests failed";
-export const COPY_WAITING_TEST = "Waiting for another test run";
+/** A Test card waiting for a test slot while one test run holds it (`board.maxTestRuns` set to 1). */
+export const COPY_WAITING_TEST = "Waiting for a test slot (1 running)";
+/** The same with `n` test runs holding a slot. */
+/** A Test card whose test-writing turn waits for an agent slot. */
+export const COPY_WAITING_AGENT_SLOT = "Waiting for an agent slot";
+/** A Test card whose project's App URL serves another card's test run. */
+export const COPY_WAITING_APP_URL = "Waiting for the App URL (another test run uses it)";
+export const copyWaitingTestSlot = (n: number): string => `Waiting for a test slot (${n} running)`;
 export const COPY_SET_UP_E2E = "Set up e2e for this project";
 /** `test-run.ts` copy (review I2). */
 export const COPY_APP_URL_BUSY = "Something else is already serving the App URL.";

@@ -102,7 +102,27 @@ export interface SuiteSpec {
    * owner's own shell would (the thread's sandbox is off).
    */
   readonly sandbox: { readonly policy: SandboxPolicy; readonly doctorCommand: string } | null;
+  /**
+   * Extra env for the suite and the app (after the server's own is dropped): the board's
+   * `E2E_PARALLEL_RUNS_ENV`, so a suite can share the machine with the other test runs. Unsandboxed
+   * suites only: a sandboxed one keeps its minimal env.
+   */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }
+
+/**
+ * How many suites are running as this suite starts (itself included), told to every suite:
+ * a suite that starts several workers of its own (Aftermath's: 4 Electron apps) takes its share, so
+ * three runs at once do not start twelve apps on one Mac and fail on timing, while a lone run keeps
+ * them all.
+ */
+export const E2E_PARALLEL_RUNS_ENV = "E2E_PARALLEL_RUNS";
+/**
+ * When the board stops an unsandboxed suite (epoch ms): a suite that does extra work after its
+ * tests (scripts/board-e2e's re-run at main's head) skips it when too little time is left, instead
+ * of being cut off mid-way.
+ */
+export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
 
 export type SuiteOutcome =
   | { readonly kind: "passed"; readonly report: TestReport }
@@ -466,6 +486,11 @@ const ReportResult = Schema.Struct({
   selected: Schema.optionalKey(Schema.Boolean),
   status: Schema.String,
   attempts: Schema.optionalKey(Schema.Array(ReportAttempt)),
+  /**
+   * Set by an adapter that re-ran the failure at the base branch's head and saw it fail there too
+   * (scripts/board-e2e: "pre-existing on main"): listed in the report, not this change's failure.
+   */
+  preExistingOnMain: Schema.optionalKey(Schema.Boolean),
   /** Playwright-style annotations: a `skip` / `fixme` one says why the test was skipped. */
   annotations: Schema.optionalKey(
     Schema.Array(Schema.Struct({ type: Schema.String, description: Schema.optionalKey(Schema.String) })),
@@ -595,7 +620,10 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   } catch {
     // No HTML report.
   }
-  const failing = doc.run.results.filter((r) => r.selected !== false && FAILED_STATUSES.has(r.status));
+  // A failure the adapter saw at the base branch's head too is not this change's (its notes say so).
+  const failing = doc.run.results.filter(
+    (r) => r.selected !== false && FAILED_STATUSES.has(r.status) && r.preExistingOnMain !== true,
+  );
   const failures: TestFailure[] = [];
   for (const [index, result] of failing.slice(0, TEST_FAILURES_KEPT_MAX).entries()) {
     const attempt = result.attempts?.at(-1);
@@ -673,7 +701,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     };
     const deadline = Date.now() + spec.timeoutMs;
     const timer = setTimeout(() => settle({ kind: "error", message: timedOutCopy(spec.timeoutMs) }), spec.timeoutMs);
-    const appEnv: Record<string, string> = spec.app === null ? {} : { APP_URL: spec.app.url };
+    // The board's share hint only for an unsandboxed suite: a sandboxed one gets the minimal env and
+    // the project's declared one, nothing else (K-R13 hardening M2; `test-run-sandbox-minimal-env`).
+    const shareEnv = spec.sandbox === null ? { ...spec.extraEnv, [E2E_DEADLINE_ENV]: String(deadline) } : undefined;
+    const appEnv: Record<string, string> = { ...shareEnv, ...(spec.app === null ? {} : { APP_URL: spec.app.url }) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
     const sandboxProfile = spec.sandbox === null ? undefined : seatbeltProfile(spec.sandbox.policy);
