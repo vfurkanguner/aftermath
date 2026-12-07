@@ -46,7 +46,7 @@ import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../
 import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
 import { target } from "../helpers/target";
 
-const { screenshot, screenshotWith, record, writeReport } = p14;
+const { screenshot, evidence, record, writeReport } = p14;
 
 /** Building the app and booting a fresh simulator: minutes on a cold cache. */
 const SETUP_MS = 25 * 60_000;
@@ -143,6 +143,8 @@ test.beforeAll(async ({}, info) => {
 
 test.afterEach(async () => {
   const info = test.info();
+  const phoneSide = phoneEvidence.get(info.title);
+  if (phoneSide !== undefined) evidence(info.title, { phone: phoneSide });
   record(info.title, info.status ?? "unknown", info.duration);
 });
 
@@ -230,20 +232,34 @@ const usedThread = async (title: string, opts: { permissionMode?: "auto" | "ask"
   return thread;
 };
 
-/** One flow's XCUITest, its conversation with the spec, and a screenshot helper. */
+/**
+ * Where each flow's phone-side evidence went: its xcodebuild log, its result bundle (the XCUITest's
+ * own screenshots are attached there) and the rig's `simctl io` screenshots. They stay beside the
+ * logs, outside `e2e/artifacts` (whose PNGs must be page screenshots linked from the index); the
+ * flow's evidence JSON names them.
+ */
+const phoneEvidence = new Map<string, { log: string; results: string; screenshots: string[] }>();
+
+/** One flow's XCUITest, its conversation with the spec, and a simulator screenshot helper. */
 const startFlow = (t: string, testName: string, env: Record<string, string>) => {
   rig!.reset();
+  const kept = { log: join(logs, `${t}.log`), results: join(logs, `${t}-${Date.now()}.xcresult`), screenshots: [] as string[] };
+  phoneEvidence.set(t, kept);
   const running = runUiTest({
     xctestrun,
     sim: sim!,
     test: testName,
     env: { AFTERMATH_RIG: rig!.address, AFTERMATH_E2E_PUSH_TOKEN: pushToken, ...env },
-    log: join(logs, `${t}.log`),
-    results: join(logs, `${t}-${Date.now()}.xcresult`),
+    log: kept.log,
+    results: kept.results,
     ms: FLOW_MS,
   });
   const phone = conversation(rig!, running, t, PHONE_MS);
-  const simShot = (step: string) => screenshotWith(t, `sim-${step}`, (path) => simScreenshot(sim!, path));
+  const simShot = (step: string) => {
+    const file = join(logs, `${t}--sim-${step}.png`);
+    simScreenshot(sim!, file);
+    kept.screenshots.push(file);
+  };
   return { phone, simShot };
 };
 
