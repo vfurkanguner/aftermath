@@ -249,7 +249,7 @@ const signedProbe = (port: number, hostId: string, deviceId: string, key: KeyObj
   const ts = String(Date.now());
   const nonce = randomBytes(16).toString(B64);
   const sig = sign("sha256", canonicalRequest({ hostId, method: "GET", pathAndQuery: SIGNED_PROBE_PATH, ts, nonce }), { key, dsaEncoding: "ieee-p1363" });
-  if (tamper) sig[7] ^= 1;
+  if (tamper) sig[7] = sig[7]! ^ 1;
   return lanRequest(port, SIGNED_PROBE_PATH, { headers: { [HEADER_DEVICE]: deviceId, [HEADER_TS]: ts, [HEADER_NONCE]: nonce, [HEADER_SIG]: sig.toString(B64) } });
 };
 

@@ -124,7 +124,7 @@ const signedGet = (port: number, hostId: string, deviceId: string, key: KeyObjec
         const ts = String(Date.now());
         const nonce = randomBytes(16).toString(B64URL);
         const sig = sign("sha256", canonicalRequest({ hostId, method: "GET", pathAndQuery: path, ts, nonce }), { key, dsaEncoding: "ieee-p1363" });
-        if (opts.tamper === true) sig[5] ^= 1;
+        if (opts.tamper === true) sig[5] = sig[5]! ^ 1;
         const headers = { "aftermath-device": deviceId, "aftermath-ts": ts, "aftermath-nonce": nonce, "aftermath-sig": sig.toString(B64URL), connection: "close" };
         const req = request({ host: LOOPBACK, port, path, agent: false, headers }, (res) => {
           res.resume();

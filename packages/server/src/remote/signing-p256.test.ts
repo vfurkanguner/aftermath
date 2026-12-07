@@ -29,7 +29,7 @@ test("P-256: a compressed or off-curve point is refused, never thrown", () => {
   const raw = sign("sha256", payload, { key: k.privateKey, dsaEncoding: "ieee-p1363" }).toString(B64URL);
   const compressed = Buffer.concat([Buffer.from([2 + (k.point[64]! & 1)]), k.point.subarray(1, 33)]).toString(B64URL);
   const offCurve = Buffer.from(k.point);
-  offCurve[64] ^= 1;
+  offCurve[64] = offCurve[64]! ^ 1;
   expect(verifyDeviceSig("p256", compressed, payload, raw)).toBe(false);
   expect(verifyDeviceSig("p256", offCurve.toString(B64URL), payload, raw)).toBe(false);
   expect(verifyDeviceSig("p256", k.pub, payload, "not base64url!")).toBe(false);
