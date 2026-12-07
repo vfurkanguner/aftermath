@@ -1021,11 +1021,18 @@ export const unchangedReviewWrite = (
   run: { readonly id: string; readonly cardId: string; readonly started: boolean },
   report: ReviewReport,
   fingerprint: CardRuns.ReviewedFingerprint,
-  p: { readonly autoPipeline: boolean; readonly autoRounds: number; readonly endedAt: string },
+  p: {
+    readonly autoPipeline: boolean;
+    readonly autoRounds: number;
+    readonly endedAt: string;
+    /** The thread of the review whose verdict is reused: the drawer's "open the review" goes there. */
+    readonly threadId: string | null;
+  },
 ) =>
   Effect.gen(function* () {
     const ok = yield* CardRuns.setState(run.id, ["pending", "queued"], "completed", {
       endedAt: p.endedAt,
+      threadId: p.threadId,
       ...(run.started ? {} : { startedAt: null }),
     });
     if (!ok) return null;
@@ -2195,7 +2202,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * or `rounds-exhausted` when none is left (so unchanged content can never loop). Only while the
      * card is still in Review and the pipeline is on.
      */
-    const reuseChangesVerdict = (run: LiveRun, report: ReviewReport, fingerprint: WorktreeFingerprint) =>
+    const reuseChangesVerdict = (
+      run: LiveRun,
+      report: ReviewReport,
+      fingerprint: WorktreeFingerprint,
+      reviewThreadId: string | null,
+    ) =>
       withProject(
         run.projectId,
         Effect.gen(function* () {
@@ -2212,7 +2224,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       { id: run.id, cardId: run.cardId, started: run.turnId !== null },
                       report,
                       fingerprint,
-                      { autoPipeline, autoRounds, endedAt: now() },
+                      { autoPipeline, autoRounds, endedAt: now(), threadId: reviewThreadId },
                     );
                     yield* logRun(run.id, next === null ? "review:unchanged" : `review:unchanged:fix:${next.round}`);
                     if (next === null) return null;
@@ -2530,7 +2542,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             );
             const reused = reusedVerdict({ eligible: true, last, fingerprint });
             if (reused !== null && fingerprint !== null) {
-              yield* reuseChangesVerdict(run, reused, fingerprint);
+              yield* reuseChangesVerdict(run, reused, fingerprint, last.threadId);
               return;
             }
           }

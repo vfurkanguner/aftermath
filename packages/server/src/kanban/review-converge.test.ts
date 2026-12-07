@@ -112,7 +112,7 @@ test("findings carried into the fix run: the automatic fix, and a restart or Res
       yield* review("failed", null);
       yield* review("interrupted", null);
       const last = yield* CardRuns.lastVerdict(CARD);
-      expect(last).toEqual({ runId: changesId, report: CHANGES, fingerprint: FP });
+      expect(last).toEqual({ runId: changesId, threadId: null, report: CHANGES, fingerprint: FP });
 
       // The automatic fix run: told to address each finding or say why not.
       const fix = reviewFixPrompt(CHANGES);
@@ -172,7 +172,7 @@ test("anchored re-review: the previous findings come first, checked one by one",
       expect(report).toMatchObject({ verdict: "approve", findings: [], previous: [{ finding: 1 }, { finding: 2 }] });
       // No anchor after an approve, or with no verdict at all.
       expect(reviewAnchorOf(null)).toBeNull();
-      expect(reviewAnchorOf({ runId: "r", report: APPROVE, fingerprint: FP })).toBeNull();
+      expect(reviewAnchorOf({ runId: "r", threadId: null, report: APPROVE, fingerprint: FP })).toBeNull();
     }),
   );
 });
@@ -258,7 +258,7 @@ test("an unchanged fingerprint skips the review: the fix run gets the same findi
       expect(reusedVerdict({ eligible: true, last, fingerprint: { ...FP, head: "e".repeat(40) } })).toBeNull();
       expect(reusedVerdict({ eligible: true, last, fingerprint: null })).toBeNull();
       expect(reusedVerdict({ eligible: true, last: last === null ? null : { ...last, fingerprint: null }, fingerprint: FP })).toBeNull();
-      expect(reusedVerdict({ eligible: true, last: { runId: "r", report: APPROVE, fingerprint: FP }, fingerprint: FP })).toBeNull();
+      expect(reusedVerdict({ eligible: true, last: { runId: "r", threadId: null, report: APPROVE, fingerprint: FP }, fingerprint: FP })).toBeNull();
 
       const skipped = yield* review("pending", null);
       const at = new Date().toISOString();
@@ -266,13 +266,14 @@ test("an unchanged fingerprint skips the review: the fix run gets the same findi
         autoPipeline: true,
         autoRounds: 3,
         endedAt: at,
+        threadId: "review-thread-1",
       });
       expect(next).toEqual({ round: 1, report: CHANGES });
       const run = Option.getOrThrow(yield* CardRuns.get(skipped));
       expect(run.state).toBe("completed");
       expect(run.startedAt).toBeNull();
       // The skipped run carries the verdict on: it is the card's last verdict now, same content.
-      expect(yield* CardRuns.lastVerdict(CARD)).toEqual({ runId: skipped, report: CHANGES, fingerprint: FP });
+      expect(yield* CardRuns.lastVerdict(CARD)).toEqual({ runId: skipped, threadId: "review-thread-1", report: CHANGES, fingerprint: FP });
       expect(yield* lines()).toContain(UNCHANGED_SINCE_REVIEW_LINE);
       // A run already settled is never written twice.
       expect(
@@ -280,6 +281,7 @@ test("an unchanged fingerprint skips the review: the fix run gets the same findi
           autoPipeline: true,
           autoRounds: 3,
           endedAt: at,
+          threadId: null,
         }),
       ).toBeNull();
     }),
@@ -295,6 +297,7 @@ test("an unchanged fingerprint with no round left: rounds-exhausted, nothing sta
         autoPipeline: true,
         autoRounds: 3,
         endedAt: new Date().toISOString(),
+        threadId: null,
       });
       expect(next).toBeNull();
       const after = yield* card();
@@ -308,6 +311,7 @@ test("an unchanged fingerprint with no round left: rounds-exhausted, nothing sta
           autoPipeline: false,
           autoRounds: 3,
           endedAt: new Date().toISOString(),
+          threadId: null,
         }),
       ).toBeNull();
       expect((yield* card()).autoRounds).toBe(0);

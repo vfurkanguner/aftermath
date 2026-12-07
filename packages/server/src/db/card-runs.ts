@@ -562,6 +562,8 @@ export const setReviewedFingerprint = (runId: string, fingerprint: ReviewedFinge
 /** The card's last verdict (`lastVerdict`): the review run that gave it, its report and worktree. */
 export interface LastVerdict {
   readonly runId: string;
+  /** The review's own thread (null: none recorded). */
+  readonly threadId: string | null;
   readonly report: ReviewReport;
   /** Null: not recorded (a row from before 0041). */
   readonly fingerprint: ReviewedFingerprint | null;
@@ -576,8 +578,8 @@ export interface LastVerdict {
 export const lastVerdict = (cardId: string, exceptRunId: string | null = null) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly id: string; readonly report: string; readonly fingerprint: string | null }>`
-      SELECT id, review_report AS report, reviewed_fingerprint AS fingerprint FROM card_runs
+    const rows = yield* sql<{ readonly id: string; readonly threadId: string | null; readonly report: string; readonly fingerprint: string | null }>`
+      SELECT id, thread_id AS threadId, review_report AS report, reviewed_fingerprint AS fingerprint FROM card_runs
       WHERE card_id = ${cardId} AND kind = 'review' AND state = 'completed' AND review_report IS NOT NULL
         AND id <> ${exceptRunId ?? ""}
       ORDER BY seq DESC LIMIT 1`;
@@ -587,6 +589,7 @@ export const lastVerdict = (cardId: string, exceptRunId: string | null = null) =
     if (Option.isNone(report)) return null;
     return {
       runId: row.id,
+      threadId: row.threadId,
       report: report.value,
       fingerprint: row.fingerprint === null ? null : Option.getOrNull(decodeFingerprint(row.fingerprint)),
     } satisfies LastVerdict;

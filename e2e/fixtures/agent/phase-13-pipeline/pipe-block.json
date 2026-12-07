@@ -1,0 +1,37 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "approve",
+        "summary": "Approving despite the open major.",
+        "findings": "[]",
+        "previous": "[{\"finding\":1,\"status\":\"not-fixed\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "changes",
+        "summary": "The major is still not fixed.",
+        "findings": "[]",
+        "previous": "[{\"finding\":1,\"status\":\"not-fixed\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "changes",
+        "summary": "One major.",
+        "findings": "[{\"file\":\"src/app.ts\",\"line\":1,\"severity\":\"major\",\"text\":\"BLOCK-MAJOR: a is never read\"}]"
+      }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}
