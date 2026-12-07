@@ -44,8 +44,35 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
     func requestPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard granted else { return }
-            Task { @MainActor in UIApplication.shared.registerForRemoteNotifications() }
+            Task { @MainActor in
+                if let token = Self.testToken {
+                    PushCoordinator.shared.received(token: token)
+                } else {
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
+            }
         }
+    }
+
+    /// Debug builds only (iPhone spec §10, the e2e rig in `e2e/ios`): `-AftermathTestPushToken <hex>`
+    /// stands in for the APNs token, as an unsigned simulator build gets none from Apple. The host
+    /// then captures what it would send (`AFTERMATH_TEST_APNS=capture:<dir>`) and the rig delivers
+    /// it with `simctl push`. Compiled out of Release.
+    nonisolated static var testToken: Data? {
+        #if DEBUG
+        guard let hex = UserDefaults.standard.string(forKey: "AftermathTestPushToken"), !hex.isEmpty, hex.count % 2 == 0 else { return nil }
+        var bytes = [UInt8]()
+        var at = hex.startIndex
+        while at < hex.endIndex {
+            let next = hex.index(at, offsetBy: 2)
+            guard let byte = UInt8(hex[at..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            at = next
+        }
+        return Data(bytes)
+        #else
+        return nil
+        #endif
     }
 
     func received(token: Data) {

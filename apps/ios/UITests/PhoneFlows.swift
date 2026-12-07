@@ -1,0 +1,202 @@
+import XCTest
+
+/// iPhone M6 (spec §10): the four flows on the iOS simulator, against a real host. Each test is one
+/// `xcodebuild test-without-building -only-testing:AftermathUITests/PhoneFlows/<test>` run that
+/// `e2e/ios/iphone-sim.spec.ts` starts, in this order, on one simulator: the pairing made by
+/// `testPair` (Keychain, defaults) is what the later flows open on. The phone and Playwright take
+/// turns through the `Rig`; every fixed value (thread ids, titles, the test push token) comes from
+/// the test environment.
+///
+/// How this can fail (written before the code): the pair link opens nothing, or no code; the code
+/// differs from the host's; Approve never reaches the phone; the paired host's threads never list;
+/// a turn's text arrives only at its end (no streaming) or never; Send doesn't reach the host; an
+/// approval card never shows or its Approve doesn't resolve; the Notification Service Extension
+/// leaves the placeholder ("New activity") or shows nothing.
+@MainActor
+final class PhoneFlows: XCTestCase {
+    private var app: XCUIApplication!
+    private var rig: Rig!
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    /// Generous: the simulator, the host and the scripted agent all run on one busy Mac.
+    private let uiWait: TimeInterval = 30
+    private let turnWait: TimeInterval = 90
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        rig = try Rig.fromEnvironment()
+        app = XCUIApplication()
+        // A software device key (no Secure Enclave on the simulator) and the stand-in APNs token
+        // (an unsigned simulator build gets none from Apple). Both are Debug-only switches.
+        app.launchArguments = ["-AftermathSoftKeys", "YES", "-AftermathTestPushToken", try Rig.env("AFTERMATH_E2E_PUSH_TOKEN")]
+    }
+
+    // MARK: 1. pair
+
+    /// The host's pair link opened by `simctl openurl` → the code on both → the host approves →
+    /// the phone lists the host's threads.
+    func testPair() async throws {
+        app.launch()
+        XCTAssertTrue(element("add-mac").waitForExistence(timeout: uiWait), "a fresh install opens on Hosts with Add a Mac")
+        try await rig.say("ready")
+
+        // Playwright opens the link (`simctl openurl`); iOS may ask before opening our scheme.
+        acceptOpenPrompt()
+        let code = element("pair-code")
+        XCTAssertTrue(code.waitForExistence(timeout: uiWait), "the pair link shows a comparison code")
+        let digits = String(code.label.filter(\.isNumber))
+        XCTAssertEqual(digits.count, 6, "the code is six digits: \(code.label)")
+        attach("pair-code")
+        try await rig.say("code", digits)
+
+        // The host showed the same code; the phone says so, then waits for the owner's Approve.
+        _ = try await rig.hear("code-checked")
+        element("codes-match").tap()
+        XCTAssertTrue(element("approve-on-host").waitForExistence(timeout: uiWait), "after Codes match the phone waits for the host")
+        try await rig.say("waiting-approval")
+
+        XCTAssertTrue(element("paired").waitForExistence(timeout: turnWait), "the host's Approve reaches the phone")
+        // Spec §5.3 step 4: paired, it asks for notifications (the push flow needs them).
+        allowNotifications()
+        attach("paired")
+        element("pair-close").tap()
+
+        let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
+        XCTAssertTrue(element("thread-\(threadId)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+        attach("threads")
+        try await rig.say("threads")
+    }
+
+    // MARK: 2. watch
+
+    /// A scripted turn started on the host streams to the phone; the phone shows its final text.
+    func testWatch() async throws {
+        app.launch()
+        try openThread(try Rig.env("AFTERMATH_E2E_THREAD_ID"))
+        try await rig.say("watching")
+
+        let first = text(containing: try Rig.env("AFTERMATH_E2E_FIRST_TEXT"))
+        let last = text(containing: try Rig.env("AFTERMATH_E2E_FINAL_TEXT"))
+        XCTAssertTrue(first.waitForExistence(timeout: turnWait), "the turn's first words reach the phone")
+        // Streamed: the start was on screen before the end had arrived.
+        let streamed = !last.exists
+        XCTAssertTrue(last.waitForExistence(timeout: turnWait), "the turn's final text reaches the phone")
+        attach("final")
+        try await rig.say("final", streamed ? "streamed" : "all-at-once")
+    }
+
+    // MARK: 3. steer
+
+    /// Send from the phone reaches the host's thread; an approval card's Approve resolves it.
+    func testSteer() async throws {
+        app.launch()
+        try openThread(try Rig.env("AFTERMATH_E2E_THREAD_ID"))
+
+        try send(try Rig.env("AFTERMATH_E2E_SEND_TEXT"))
+        XCTAssertTrue(text(beginningWith: try Rig.env("AFTERMATH_E2E_REPLY_PREFIX")).waitForExistence(timeout: turnWait), "the host's reply to the phone's message shows")
+        try await rig.say("sent")
+        _ = try await rig.hear("sent-checked")
+
+        try send(try Rig.env("AFTERMATH_E2E_TOOLS_TEXT"))
+        let approve = element("approval-approve")
+        XCTAssertTrue(approve.waitForExistence(timeout: turnWait), "the turn's approval shows as a card with Approve")
+        attach("approval")
+        try await rig.say("approval-shown")
+        approve.tap()
+        XCTAssertTrue(waitGone(approve, timeout: uiWait), "an answered card no longer offers Approve")
+        attach("approved")
+        try await rig.say("approved")
+    }
+
+    // MARK: 4. push
+
+    /// A captured APNs request delivered by `simctl push`: the Notification Service Extension opens
+    /// it and the banner shows the real title and text, not the placeholder Apple saw.
+    func testPush() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        app.launch()
+        // Connected (the list loaded) and so registered with the stand-in token.
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+        try await rig.say("launched")
+        _ = try await rig.hear("registered")
+        // Away from the app: the push shows as a banner, and the phone watches no thread.
+        XCUIDevice.shared.press(.home)
+        try await rig.say("home")
+
+        _ = try await rig.hear("pushed")
+        let title = try Rig.env("AFTERMATH_E2E_PUSH_TITLE")
+        let body = try Rig.env("AFTERMATH_E2E_PUSH_BODY")
+        let shown = try notification(containing: title)
+        XCTAssertTrue(shown.label.contains(body), "the banner carries the decrypted body: \(shown.label)")
+        XCTAssertFalse(shown.label.contains("New activity"), "the extension replaced the placeholder: \(shown.label)")
+        attach("banner", app: springboard)
+        try await rig.say("shown", shown.label)
+    }
+
+    // MARK: helpers
+
+    private func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func text(containing s: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch
+    }
+
+    private func text(beginningWith s: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", s)).firstMatch
+    }
+
+    private func openThread(_ id: String) throws {
+        let row = element("thread-\(id)")
+        XCTAssertTrue(row.waitForExistence(timeout: uiWait), "thread \(id) is listed")
+        row.tap()
+        XCTAssertTrue(element("thread-screen").waitForExistence(timeout: uiWait), "the thread opens")
+    }
+
+    private func send(_ message: String) throws {
+        let input = element("composer-input")
+        XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the composer shows")
+        input.tap()
+        input.typeText(message)
+        let send = element("composer-send")
+        XCTAssertTrue(send.isEnabled, "Send is enabled with text in the composer")
+        send.tap()
+    }
+
+    private func waitGone(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: e)
+        return XCTWaiter().wait(for: [gone], timeout: timeout) == .completed
+    }
+
+    /// iOS may confirm before an `openurl` opens our scheme.
+    private func acceptOpenPrompt() {
+        let open = springboard.buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+    }
+
+    private func allowNotifications() {
+        let allow = springboard.alerts.buttons["Allow"]
+        if allow.waitForExistence(timeout: 10) { allow.tap() }
+    }
+
+    /// The banner, or (gone already) the same notification in Notification Center.
+    private func notification(containing s: String) throws -> XCUIElement {
+        let predicate = NSPredicate(format: "label CONTAINS %@", s)
+        let banner = springboard.descendants(matching: .any).matching(predicate).firstMatch
+        if banner.waitForExistence(timeout: uiWait) { return banner }
+        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.005))
+        top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7)))
+        let listed = springboard.descendants(matching: .any).matching(predicate).firstMatch
+        XCTAssertTrue(listed.waitForExistence(timeout: uiWait), "a notification saying \"\(s)\" shows")
+        return listed
+    }
+
+    /// A screenshot in the result bundle (the rig also keeps its own `simctl io` ones).
+    private func attach(_ name: String, app target: XCUIApplication? = nil) {
+        let shot = XCTAttachment(screenshot: (target ?? app).screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

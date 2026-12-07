@@ -1,0 +1,411 @@
+// iPhone M6 (docs/superpowers/specs/2026-12-07-iphone-app-design.md §10): the real app on the iOS
+// simulator against a real host, four flows in order on one simulator:
+// 1. pair: `simctl openurl` the window's pair link → the code on both → the host approves → the
+//    phone lists the host's threads;
+// 2. watch: a scripted turn started on the host streams to the phone; the phone shows its final text;
+// 3. steer: Send from the phone reaches the host's thread; an approval card's Approve resolves it;
+// 4. push: the host's captured APNs request (`AFTERMATH_TEST_APNS=capture:<dir>`) is delivered by
+//    `simctl push`; the banner shows the Notification Service Extension's rewritten text, and the
+//    captured body carries no title in clear.
+//
+// How this can fail (written before the code): the build or the simulator never comes up (said in
+// words: CoreSimulatorService denied in a sandbox); the pair link opens nothing or no code; the
+// phone's code differs from the host prompt's, or the phone is shown as another person though it
+// carried the QR token; Approve never reaches the phone; no thread is listed; the turn's text
+// arrives only at its end or not at all; the phone's message never reaches the host, or its Approve
+// doesn't resolve the request; no push registration (the stand-in token never sent); the capture
+// carries the title, command or thread id in clear; the extension leaves "New activity".
+//
+// The host is the phase-14 rig (loopback, scratch HOME/data/Keychain, signed in through the fake
+// issuer, scripted agent); the phone is the Debug build with a software device key and a stand-in
+// APNs token. Device lane: one device test at a time (playwright.config.ts `DEVICE_SPECS`).
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { captureBrowser, type CaptureBrowser } from "../helpers/auth-browser";
+import { streamValues, workspace } from "../helpers/board";
+import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "../helpers/fake-oidc";
+import {
+  assertSimulatorReachable,
+  buildForTesting,
+  conversation,
+  createSimulator,
+  destroySimulator,
+  openUrl,
+  push,
+  type Rig,
+  runUiTest,
+  type Sim,
+  simScreenshot,
+  startRig,
+} from "../helpers/ios-sim";
+import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
+import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
+import { target } from "../helpers/target";
+
+const { screenshot, screenshotWith, record, writeReport } = p14;
+
+/** Building the app and booting a fresh simulator: minutes on a cold cache. */
+const SETUP_MS = 25 * 60_000;
+/** One flow: an `xcodebuild test-without-building` run (its own launch overhead) plus the flow. */
+const FLOW_MS = 8 * 60_000;
+/** How long the spec waits for the phone's next step. */
+const PHONE_MS = 4 * 60_000;
+const TURN_MS = 60_000;
+const PUSH_WAIT_MS = 30_000;
+const DB_FILE = "aftermath.db";
+const B64 = "base64url";
+
+/** Copy (plan-chosen, contracts `PAIRING_COPY`), restated so a drift fails. */
+const COPY_PAIR_A_PHONE = "Pair a phone";
+const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const PAGE_SIGNED_IN = "You're signed in to Aftermath";
+const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
+const COPY_YOUR_PHONE = "Your iPhone (scanned the code)";
+const COPY_PHONE_LABEL = "iPhone";
+const KEY_ID = "ABCDE12345";
+const TEAM_ID = "TEAM123456";
+const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s) registered`;
+
+/** The scripted agent (`e2e/fixtures/agent`): the fixture is the prompt's first word. */
+const LISTED_TITLE = "Phone sim listed";
+const WATCH_TITLE = "Phone sim watch";
+const WATCH_PROMPT = "stream-slow watch";
+/** `stream-slow.json`: "Streaming <rest of prompt>: Lorem ipsum … ea commodo co." in 4-character chunks. */
+const WATCH_FIRST = "Streaming watch";
+const WATCH_FINAL = "ea commodo co.";
+const STEER_TITLE = "Phone sim steer";
+const SEND_TEXT = "echo from the simulator";
+/** `echo.json`: "You said: …". */
+const REPLY_PREFIX = "You said:";
+/** `tools.json`: asks to run Bash `pnpm test` (an approval in an ask thread). */
+const TOOLS_TEXT = "tools please";
+const PUSH_TITLE = "Phone sim secret push";
+const PUSH_BODY = "Needs approval: Bash `pnpm test`";
+
+type PhoneHost = { on: boolean; hostId: string | null; port: number | null; hostName: string; pairing: { phoneUrl?: string } | null };
+type Captured = { env: string; path: string; headers: Record<string, string>; body: { aps: { category?: string; alert?: unknown }; e: string } };
+
+test.describe.configure({ mode: "serial" });
+test.skip(process.platform !== "darwin", "the iOS simulator needs macOS");
+test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and call Apple");
+
+let sim: Sim | undefined;
+let rig: Rig | undefined;
+let xctestrun = "";
+let host: Instance | undefined;
+let issuer: FakeIssuer | undefined;
+let browser: CaptureBrowser | undefined;
+let capture = "";
+let projectId = "";
+let listedId = "";
+let deviceId = "";
+/** The stand-in APNs token the phone registers (`-AftermathTestPushToken`), 32 bytes as hex. */
+const pushToken = randomBytes(32).toString("hex");
+const logs = join(tmpdir(), `aftermath-e2e-ios-logs-${process.pid}`);
+
+test.beforeAll(async ({}, info) => {
+  info.setTimeout(SETUP_MS);
+  assertSimulatorReachable();
+  xctestrun = await buildForTesting(join(logs, "build.log"));
+  sim = createSimulator();
+  rig = await startRig();
+  capture = mkdtempSync(join(tmpdir(), "aftermath-apns-"));
+
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  host = await launchInstance("A", {
+    env: {
+      AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
+      AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
+      AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
+      AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
+      AFTERMATH_TEST_APNS: `capture:${capture}`,
+    },
+  });
+  await signInOwner(host);
+  const section = await remoteSection(host.page);
+  const toggle = section.getByTestId("remote-access-switch");
+  await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await remoteHost(host.page, (h) => h.on);
+  await setApnsKey(section);
+
+  projectId = (await workspace(host.page)).projects[0]!.project.id;
+  listedId = (await usedThread(LISTED_TITLE)).id;
+});
+
+test.afterEach(async () => {
+  const info = test.info();
+  record(info.title, info.status ?? "unknown", info.duration);
+});
+
+test.afterAll(async () => {
+  await disposeInstances([host]);
+  await browser?.close().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  await rig?.close().catch(() => undefined);
+  destroySimulator(sim);
+  if (capture !== "") rmSync(capture, { recursive: true, force: true });
+  writeReport();
+});
+
+// ---------------------------------------------------------------- the host side
+
+const capturedUrls = (inst: Instance): Promise<string[]> =>
+  inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
+
+const signInOwner = async (inst: Instance): Promise<void> => {
+  const panel = await openSettings(inst.page, "accounts");
+  const section = panel.getByTestId("settings-sign-in");
+  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
+  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
+  await section.getByTestId("google-client-save").click();
+  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  const before = (await capturedUrls(inst)).length;
+  await section.getByTestId("sign-in-google").click();
+  await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
+  issuer!.setNextLogin("owner");
+  const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await page.close();
+  await expect(section.getByTestId("sign-in-account")).toHaveText(`${FAKE_ACCOUNTS.owner.name} · ${FAKE_ACCOUNTS.owner.email}`, { timeout: UI_MS });
+};
+
+const remoteSection = async (page: Page): Promise<Locator> => {
+  const panel = await openSettings(page, "remote");
+  const section = panel.getByTestId("settings-remote");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  return section;
+};
+
+const remoteHost = async (page: Page, until: (h: PhoneHost) => boolean): Promise<PhoneHost> => {
+  const values = (await streamValues(page, "WatchRemoteHost", {}, { until: (v) => v.some((x) => until(x as PhoneHost)), ms: UI_MS })) as PhoneHost[];
+  const hit = [...values].reverse().find(until);
+  if (hit === undefined) throw new Error(`WatchRemoteHost never matched: ${JSON.stringify(values.at(-1))}`);
+  return hit;
+};
+
+/** Settings → Remote access → iPhone notifications: a P-256 .p8 made here (never stored in the repo). */
+const setApnsKey = async (section: Locator): Promise<void> => {
+  const notifications = section.getByTestId("iphone-notifications");
+  await expect(notifications).toBeVisible({ timeout: UI_MS });
+  const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+  await notifications.getByTestId("apns-key-id").fill(KEY_ID);
+  await notifications.getByTestId("apns-team-id").fill(TEAM_ID);
+  await notifications.getByTestId("apns-p8").fill(p8);
+  await notifications.getByTestId("apns-save").click();
+  await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(0), { timeout: UI_MS });
+};
+
+const query = (sql: string, ...params: string[]): Record<string, unknown>[] => {
+  const db = new DatabaseSync(join(host!.dataDir, DB_FILE), { readOnly: true });
+  try {
+    return db.prepare(sql).all(...params) as Record<string, unknown>[];
+  } finally {
+    db.close();
+  }
+};
+
+const capturedPushes = (): Captured[] =>
+  readdirSync(capture)
+    .filter((f) => f.endsWith(".json"))
+    .sort()
+    .map((f) => JSON.parse(readFileSync(join(capture, f), "utf8")) as Captured);
+
+/** The opening message every flow's thread gets before the phone looks for it (a listed thread has a turn). */
+const OPENER = "echo ready for the phone";
+
+/** A thread with one finished turn, so the phone's Threads list has it like any used thread. */
+const usedThread = async (title: string, opts: { permissionMode?: "auto" | "ask" } = {}) => {
+  const a = host!;
+  const thread = await createThread(a.page, projectId, title, opts);
+  expect((await waitTurnEnd(a.dataDir, thread.id, await sendRpc(a.page, thread.id, OPENER), TURN_MS)).type).toBe("turn-completed");
+  return thread;
+};
+
+/** One flow's XCUITest, its conversation with the spec, and a screenshot helper. */
+const startFlow = (t: string, testName: string, env: Record<string, string>) => {
+  rig!.reset();
+  const running = runUiTest({
+    xctestrun,
+    sim: sim!,
+    test: testName,
+    env: { AFTERMATH_RIG: rig!.address, AFTERMATH_E2E_PUSH_TOKEN: pushToken, ...env },
+    log: join(logs, `${t}.log`),
+    results: join(logs, `${t}-${Date.now()}.xcresult`),
+    ms: FLOW_MS,
+  });
+  const phone = conversation(rig!, running, t, PHONE_MS);
+  const simShot = (step: string) => screenshotWith(t, `sim-${step}`, (path) => simScreenshot(sim!, path));
+  return { phone, simShot };
+};
+
+// ---------------------------------------------------------------- the flows
+
+test("ios-sim-pair", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-pair";
+  const a = host!;
+  const section = await remoteSection(a.page);
+  const pairPhone = section.getByTestId("remote-pair-phone");
+  await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
+  await pairPhone.click();
+  const opened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  const phoneUrl = opened.pairing!.phoneUrl!;
+  await expect(section.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });
+  await screenshot(a.page, t, "a-phone-qr");
+
+  const { phone, simShot } = startFlow(t, "testPair", { AFTERMATH_E2E_THREAD_ID: listedId });
+  await phone.says("ready");
+  simShot("hosts");
+  // What the system Camera does with the QR.
+  openUrl(sim!, phoneUrl);
+  const code = await phone.says("code");
+  expect(code).toMatch(/^\d{6}$/);
+
+  // The owner's prompt: an iPhone that scanned the code (the link's token), the same code.
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  await expect(prompt.getByTestId("pairing-prompt-verification")).toHaveText(COPY_PHONE_LABEL);
+  await expect(prompt.getByTestId("pairing-prompt-kind")).toHaveText(COPY_YOUR_PHONE);
+  await expect(prompt.getByTestId("pairing-prompt-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
+  const approve = prompt.getByTestId("pairing-prompt-approve");
+  await expect(approve).toBeDisabled();
+  await screenshot(a.page, t, "a-prompt");
+  rig!.toPhone("code-checked");
+
+  // The phone's "Codes match" enables Approve; the owner approves.
+  await phone.says("waiting-approval");
+  await expect(approve).toBeEnabled({ timeout: UI_MS });
+  await approve.click();
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  await phone.says("threads");
+  simShot("threads");
+  await phone.passed();
+
+  // Stored as the owner's phone, P-256, with a push key; registered with the stand-in token.
+  const phones = query(
+    `SELECT d.id AS id, d.key_alg AS keyAlg, a.kind AS accountKind FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id WHERE d.device_kind = 'phone' AND d.revoked_at IS NULL`,
+  );
+  expect(phones).toHaveLength(1);
+  expect(phones[0]).toMatchObject({ keyAlg: "p256", accountKind: "owner" });
+  deviceId = phones[0]!.id as string;
+  expect(query(`SELECT device_id FROM device_push_keys WHERE device_id = ?`, deviceId)).toHaveLength(1);
+  await expect.poll(() => query(`SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken, env: "sandbox" }]);
+});
+
+test("ios-sim-watch", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-watch";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const thread = await usedThread(WATCH_TITLE);
+  const { phone, simShot } = startFlow(t, "testWatch", { AFTERMATH_E2E_THREAD_ID: thread.id, AFTERMATH_E2E_FIRST_TEXT: WATCH_FIRST, AFTERMATH_E2E_FINAL_TEXT: WATCH_FINAL });
+  await phone.says("watching");
+  const turnId = await sendRpc(a.page, thread.id, WATCH_PROMPT);
+  // The phone saw the turn's start before its end: it streamed.
+  expect(await phone.says("final")).toBe("streamed");
+  simShot("final");
+  await phone.passed();
+  expect((await waitTurnEnd(a.dataDir, thread.id, turnId, TURN_MS)).type).toBe("turn-completed");
+  await screenshot(a.page, t, "a-after");
+});
+
+test("ios-sim-steer", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-steer";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const thread = await usedThread(STEER_TITLE, { permissionMode: "ask" });
+  const { phone, simShot } = startFlow(t, "testSteer", {
+    AFTERMATH_E2E_THREAD_ID: thread.id,
+    AFTERMATH_E2E_SEND_TEXT: SEND_TEXT,
+    AFTERMATH_E2E_REPLY_PREFIX: REPLY_PREFIX,
+    AFTERMATH_E2E_TOOLS_TEXT: TOOLS_TEXT,
+  });
+  const userMessages = () => storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message");
+
+  // The phone's message is the host thread's, and its turn ran.
+  await phone.says("sent");
+  const sent = userMessages().find((e) => e.body.text === SEND_TEXT);
+  expect(sent, "the phone's message reached the host's thread").toBeDefined();
+  expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
+  simShot("sent");
+  rig!.toPhone("sent-checked");
+
+  // Its approval: shown on the phone, approved there, resolved on the host.
+  await phone.says("approval-shown");
+  simShot("approval");
+  const asked = storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-request");
+  expect(asked, "the turn asked for approval").toBeDefined();
+  await phone.says("approved");
+  await phone.passed();
+  await expect
+    .poll(() => storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-resolved")?.body, { timeout: UI_MS })
+    .toMatchObject({ requestId: asked!.body.requestId, decision: "approve" });
+  expect(userMessages().map((e) => e.body.text)).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
+  await waitTurnEnd(a.dataDir, thread.id, asked!.turnId, TURN_MS);
+  await screenshot(a.page, t, "a-after");
+});
+
+test("ios-sim-push", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-push";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const thread = await createThread(a.page, projectId, PUSH_TITLE, { permissionMode: "ask" });
+  const { phone, simShot } = startFlow(t, "testPush", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_PUSH_TITLE: PUSH_TITLE,
+    AFTERMATH_E2E_PUSH_BODY: PUSH_BODY,
+  });
+
+  // Launched and connected: registered (again) with the stand-in token.
+  await phone.says("launched");
+  await expect.poll(() => query(`SELECT token FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken }]);
+  rig!.toPhone("registered");
+  await phone.says("home");
+
+  // An approval in an ask thread: the host captures the APNs request it would send to Apple.
+  const before = capturedPushes().length;
+  const turnId = await sendRpc(a.page, thread.id, TOOLS_TEXT);
+  let asked: Captured | undefined;
+  await expect
+    .poll(
+      () => {
+        asked = capturedPushes()
+          .slice(before)
+          .find((c) => c.path === `/3/device/${pushToken}` && c.body.aps.category === "APPROVAL");
+        return asked !== undefined;
+      },
+      { timeout: PUSH_WAIT_MS },
+    )
+    .toBe(true);
+  // What Apple sees: the placeholder, no title, command or thread id in clear.
+  expect(asked!.body.aps.alert).toEqual({ title: "Aftermath", body: "New activity" });
+  const wire = JSON.stringify(asked);
+  for (const secret of [PUSH_TITLE, "pnpm test", thread.id]) expect(wire).not.toContain(secret);
+  expect(Buffer.from(asked!.body.e, B64).length).toBeGreaterThan(28);
+
+  // Delivered as Apple would; the phone's extension opens it.
+  push(sim!, asked!.body, logs);
+  rig!.toPhone("pushed");
+  const shown = await phone.says("shown");
+  simShot("banner");
+  await phone.passed();
+  expect(shown).toContain(PUSH_TITLE);
+  expect(shown).toContain(PUSH_BODY);
+  expect(shown).not.toContain("New activity");
+
+  // Leave nothing pending: deny it on the host, the turn ends.
+  const request = storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-request");
+  expect(request).toBeDefined();
+  expect((await rpcDetailed(a.page, "RespondToApproval", { threadId: thread.id, requestId: request!.body.requestId, decision: "deny" })).ok).toBe(true);
+  await waitTurnEnd(a.dataDir, thread.id, turnId, TURN_MS);
+  await screenshot(a.page, t, "a-after");
+});

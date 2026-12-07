@@ -187,6 +187,17 @@ export function createReporter(phase: string) {
     shots.set(test, [...(shots.get(test) ?? []), `artifacts/${phase}/${file}`]);
   }
 
+  /**
+   * A screenshot of something that is not a page (a simulator's screen, iPhone M6): `write` puts
+   * the PNG at the path it is given, `<test>--<step>.png`, linked like `screenshot`'s.
+   */
+  function screenshotWith(test: string, step: string, write: (path: string) => void): void {
+    mkdirSync(artifactDir, { recursive: true });
+    const file = `${test}--${step}.png`;
+    write(join(artifactDir, file));
+    shots.set(test, [...(shots.get(test) ?? []), `artifacts/${phase}/${file}`]);
+  }
+
   /** Writes `<test>.json` next to the screenshots. Never put the token in `data`. */
   function evidence(test: string, data: unknown): void {
     mkdirSync(artifactDir, { recursive: true });
@@ -216,7 +227,7 @@ export function createReporter(phase: string) {
     appendFileSync(recordsFile, JSON.stringify({ ...rec, ...orderOfCurrentTest() }) + "\n");
   }
 
-  return { screenshot, evidence, record, hasScreenshot, writeReport: () => writePhaseReport(phase), artifactDir };
+  return { screenshot, screenshotWith, evidence, record, hasScreenshot, writeReport: () => writePhaseReport(phase), artifactDir };
 }
 
 /** Where a record sorts: its spec file, then its line (the serial run's order). Never in report.json. */
