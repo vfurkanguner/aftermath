@@ -69,6 +69,39 @@ export const cardSyncAction = (turn: CardSyncTurn, result: CardSyncResult): Card
     : { kind: "wait", message: conflictWaitMessage(result.main) };
 };
 
+/** Whether a run of `kind` takes main first: the setting on and a run kind that writes product code. */
+export const cardSyncTurnFor = (enabled: boolean, kind: string): CardSyncTurn | null =>
+  enabled ? cardSyncTurnOf(kind) : null;
+
+/** A run's prompt with the conflict note (when there is one) in front. */
+export const withMainNote = (text: string, note: string | undefined): string =>
+  note === undefined ? text : `${note}\n\n${text}`;
+
+/**
+ * What the engine does with a result (pure): `base`, the card's base the run uses (null: as it
+ * was); `recordBase`, whether the engine still writes it (a merge already wrote it in `onMoved`);
+ * `note`, the conflict note for an In progress run; `wait`, the message a Review or Test run
+ * stops with (the card waits with `main-conflict`); `activity`, the card's activity line.
+ */
+export interface CardSyncStep {
+  readonly base: string | null;
+  readonly recordBase: boolean;
+  readonly note: string | null;
+  readonly wait: string | null;
+  readonly activity: string | null;
+}
+
+export const cardSyncStep = (turn: CardSyncTurn, result: CardSyncResult): CardSyncStep => {
+  const action = cardSyncAction(turn, result);
+  return {
+    base: result.kind === "merged" || result.kind === "base-moved" ? result.baseSha : null,
+    recordBase: result.kind === "base-moved",
+    note: action.kind === "note" ? action.note : null,
+    wait: action.kind === "wait" ? action.message : null,
+    activity: cardSyncActivity(result),
+  };
+};
+
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const HARNESS_DIR = ".aftermath/";
 const GIT_TIMEOUT_MS = 60_000;
@@ -107,6 +140,12 @@ export interface CardSyncInput {
   readonly moves: RefMoveLog;
   /** The engine's git lock (`withGit`): the branch moves under it, as the sync's fast-forward does. */
   readonly withGit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /**
+   * Runs right after the branch moved, in the same uninterruptible step as the move: the card's
+   * new base (main's commit) is recorded even when the caller stopped waiting (its timeout), so a
+   * branch that holds main never keeps a stale base.
+   */
+  readonly onMoved?: (baseSha: string) => Effect.Effect<void>;
 }
 
 /** Updates the card's branch from main when it is behind (see the header). Never fails. */
@@ -134,9 +173,9 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
         : false;
       return baseOnMain ? ({ kind: "base-moved", baseSha: mainSha } as const) : ({ kind: "up-to-date" } as const);
     }
-    // The owner took the last update of this branch back: left alone until main moves on (then the
-    // newest move is no longer that undo).
-    const last = yield* input.moves.last(input.projectId);
+    // The owner took the last update of this branch back: left alone until main moves on. The
+    // newest move of THIS branch is read: another card's update or a sync of main never ends the hold.
+    const last = yield* input.moves.lastOnRef(input.projectId, cardRef);
     if (last !== null && last.reason === "undo" && last.ref === cardRef && last.newSha === head) {
       return skipped("its last update from main was undone");
     }
@@ -158,10 +197,14 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
         // Re-read under the lock: an agent's commit since the merge was made is never dropped.
         const now = yield* readHeads(dir);
         if (now.ref !== cardRef || now.head !== head) return "changed" as const;
+        const onMoved = input.onMoved ?? (() => Effect.void);
         return yield* moveRef(dir, input.moves, {
           move: { projectId: input.projectId, ref: cardRef, oldSha: head, newSha: merged, reason: cardSyncReason(input.cardId) },
           args: ["merge", "--ff-only", "--no-autostash", "--no-edit", "-q", merged],
-        });
+        }).pipe(
+          Effect.tap((m) => (m === "moved" ? onMoved(mainSha) : Effect.void)),
+          Effect.uninterruptible,
+        );
       }),
     );
     if (moved === "changed") return skipped("the card's branch moved meanwhile");

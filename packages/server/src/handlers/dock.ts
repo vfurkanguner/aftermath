@@ -81,6 +81,7 @@ export const dockHandlersLayer = DockRpcs.toLayer(
       record: (move) => GitRefMoves.record(move).pipe(withSql),
       discard: (id) => GitRefMoves.discard(id).pipe(withSql),
       last: (projectId) => GitRefMoves.last(projectId).pipe(withSql),
+      lastOnRef: (projectId, ref) => GitRefMoves.lastOnRef(projectId, ref).pipe(withSql),
     };
     /**
      * "Undo last sync" of a card's update from main (`card-sync.ts`), under the git lock: never

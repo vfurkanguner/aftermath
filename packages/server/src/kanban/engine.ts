@@ -92,7 +92,7 @@ import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
-import { cardSyncAction, cardSyncActivity, cardSyncTurnOf, updateCardFromMain } from "../git/card-sync.js";
+import { cardSyncStep, cardSyncTurnFor, updateCardFromMain, withMainNote } from "../git/card-sync.js";
 import { DISPATCH_WAIT_MS } from "../git/sync.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
@@ -1167,6 +1167,33 @@ export const parkRevertedWrite = (cardId: string) =>
  * prompt is returned (the caller starts it); otherwise the card waits for the owner with the note
  * as its attention (`failed`, or `rounds-exhausted`) and null is returned.
  */
+
+/**
+ * 2026-12-07: a Review or Test run whose card cannot take main cleanly (`card-sync.ts`), in one
+ * transaction: the run (still pending or queued) ends `failed` with the message, never retried
+ * (`permanent`), and the card waits for its owner with `main-conflict`. False: the run was no
+ * longer waiting (nothing written).
+ */
+export const mainConflictWrite = (runId: string, cardId: string, message: string, endedAt: string, neverStarted: boolean) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const ok = yield* CardRuns.setState(runId, ["pending", "queued"], "failed", {
+            error: message,
+            failureClass: "permanent",
+            endedAt,
+            ...(neverStarted ? { startedAt: null } : {}),
+          });
+          if (!ok) return false;
+          yield* Cards.setAttention(cardId, "main-conflict", message);
+          return true;
+        }),
+      )
+      .pipe(Effect.orDie);
+  });
+
 /** A gate stop's log tag: a secret's reason (`secret`, `secret-in-test`), else its kind. */
 const gateLogKind = (outcome: GateStopOutcome): string => (outcome.kind === "secret" ? outcome.reason : outcome.kind);
 
@@ -2041,7 +2068,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     : Option.getOrNull(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb)),
                 );
           // 2026-12-07: a conflict with main the update left to this In progress run comes first.
-          const sentText = run.mainNote === undefined ? text : `${run.mainNote}\n\n${text}`;
+          const sentText = withMainNote(text, run.mainNote);
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
           const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
           // A review's thread is not the implementer's: the card's unsent images stay unsent.
@@ -2694,6 +2721,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       record: (move: GitRefMoves.GitRefMove) => GitRefMoves.record(move).pipe(withDb),
       discard: (id: number) => GitRefMoves.discard(id).pipe(withDb),
       last: (projectId: string) => GitRefMoves.last(projectId).pipe(withDb),
+      lastOnRef: (projectId: string, ref: string) => GitRefMoves.lastOnRef(projectId, ref).pipe(withDb),
     };
 
     /**
@@ -2705,8 +2733,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const updateFromMainBeforeRun = (run: LiveRun, root: string, w: WorktreeRow): Effect.Effect<WorktreeRow | null> =>
       Effect.gen(function* () {
-        const turn = cardSyncTurnOf(run.kind);
-        if (!updateFromMain || turn === null) return w;
+        // A requeued run decides again: an old note never outlives the conflict it was for.
+        delete run.mainNote;
+        const turn = cardSyncTurnFor(updateFromMain, run.kind);
+        if (turn === null) return w;
+        /** The new base, written in the move's own uninterruptible step (a timeout never loses it). */
+        const recordBase = (baseSha: string) =>
+          Worktrees.setBaseSha(w.id, baseSha).pipe(
+            withDb,
+            Effect.andThen(refreshGit(run.projectId)),
+            Effect.catchCause(() => log(`card run ${run.id} main-update base not recorded (database)`)),
+          );
+        // The update is interrupted past the wait only outside the move: the move and its base write
+        // run to their end once begun.
         const result = yield* updateCardFromMain({
           projectId: run.projectId,
           cardId: run.cardId,
@@ -2714,30 +2753,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           worktree: { path: w.path, branch: w.branch, baseRef: w.baseRef, baseSha: w.baseSha },
           moves: refMoves,
           withGit: (effect) => withGit(run.projectId, effect),
+          onMoved: recordBase,
         }).pipe(
           Effect.timeoutOption(Duration.millis(DISPATCH_WAIT_MS)),
           Effect.map((r) => Option.getOrElse(r, () => ({ kind: "skipped", reason: "timed out" }) as const)),
         );
         yield* logRun(run.id, `main-update:${result.kind}${result.kind === "skipped" ? `:${result.reason}` : ""}`);
-        const line = cardSyncActivity(result);
-        if (line !== null) {
-          yield* CardActivity.add(run.cardId, line).pipe(
+        const step = cardSyncStep(turn, result);
+        if (step.activity !== null) {
+          yield* CardActivity.add(run.cardId, step.activity).pipe(
             withDb,
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} main-update line not recorded`),
             ),
           );
         }
-        if (result.kind === "merged" || result.kind === "base-moved") {
-          // The card's diff now starts at main: the stale-base badge goes.
-          yield* Worktrees.setBaseSha(w.id, result.baseSha).pipe(withDb);
-          yield* refreshGit(run.projectId);
-          return { ...w, baseSha: result.baseSha };
-        }
-        const action = cardSyncAction(turn, result);
-        if (action.kind === "note") run.mainNote = action.note;
-        if (action.kind === "wait") {
-          yield* stopAtMainConflict(run, action.message);
+        // The card's diff now starts at main: the stale-base badge goes.
+        if (step.recordBase && step.base !== null) yield* recordBase(step.base);
+        if (step.base !== null) return { ...w, baseSha: step.base };
+        if (step.note !== null) run.mainNote = step.note;
+        if (step.wait !== null) {
+          yield* stopAtMainConflict(run, step.wait);
           return null;
         }
         return w;
@@ -2760,23 +2796,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (!stillStarting(run)) return;
           yield* settle(
             run,
-            Effect.gen(function* () {
-              const sql = yield* SqlClient.SqlClient;
-              yield* sql
-                .withTransaction(
-                  Effect.gen(function* () {
-                    const ok = yield* CardRuns.setState(run.id, ["pending", "queued"], "failed", {
-                      error: message,
-                      failureClass: NOT_RETRIED,
-                      endedAt: now(),
-                      ...(run.turnId === null ? { startedAt: null } : {}),
-                    });
-                    if (!ok) return;
-                    yield* Cards.setAttention(run.cardId, "main-conflict", message);
-                  }),
-                )
-                .pipe(Effect.orDie);
-            }).pipe(withDb),
+            mainConflictWrite(run.id, run.cardId, message, now(), run.turnId === null).pipe(Effect.asVoid, withDb),
           );
           yield* logRun(run.id, "main-conflict");
         }),

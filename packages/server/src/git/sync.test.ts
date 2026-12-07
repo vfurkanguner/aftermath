@@ -147,6 +147,14 @@ const memoryLog = (rows: RefMove[], onRecord: () => void = () => {}): RefMoveLog
         const m = rows.at(-1);
         return m === undefined ? null : { ...m, id: ids.at(-1) ?? 0, at: 0 };
       }),
+    lastOnRef: (_projectId, ref) =>
+      Effect.sync(() => {
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          const m = rows[i];
+          if (m !== undefined && m.ref === ref) return { ...m, id: ids[i] ?? 0, at: 0 };
+        }
+        return null;
+      }),
   };
 };
 
@@ -399,6 +407,18 @@ test("undo restores the old sha, keeps the reflog, and logs itself as a move", a
   expect(h.moves.at(-1)).toEqual({ projectId: "p", ref: "refs/heads/main", oldSha: p.next, newSha: p.before, reason: "undo" });
   // An undo is not undone again.
   expect(await Effect.runPromise(undoLastMove("p", p.path, log))).toEqual({ kind: "refused", reason: "nothing to undo" });
+});
+
+test("after an undo, a card's update from main (another ref, now the newest move) does not end the hold", async () => {
+  const { p, h, log } = await syncedProject();
+  await Effect.runPromise(undoLastMove("p", p.path, log));
+  // A card's branch updated from main: the project's newest move, on `aftermath/card`.
+  h.moves.push({ projectId: "p", ref: "refs/heads/aftermath/card", oldSha: p.before, newSha: p.next, reason: "card-sync:c1" });
+  for (const trigger of ["interval", "manual"] as const) {
+    const again = await withSync(h, (s) => s.syncProject("p", trigger));
+    expect(again).toMatchObject({ kind: "skipped", reason: "last sync was undone" });
+  }
+  expect(out(p.path, "rev-parse", "HEAD")).toBe(p.before);
 });
 
 test("after an undo the loop leaves that upstream commit alone, then syncs once the upstream moves on", async () => {

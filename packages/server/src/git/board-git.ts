@@ -1,6 +1,6 @@
 import type { BoardGit, ProjectGitStatus } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
-import type { GitRefMoveRow } from "../db/git-ref-moves.js";
+import { cardSyncCardOf, type GitRefMoveRow } from "../db/git-ref-moves.js";
 import { gitBaseEnv } from "./env.js";
 import { type RemoteRunError, runRemoteGit } from "./remote.js";
 import { projectGitStatus } from "./status.js";
@@ -27,6 +27,13 @@ export type BoardGitInputs = {
   readonly fetchPaused: boolean;
   /** The last move's ref as it points now, when the last move is a card's update from main (else null). */
   readonly lastRefHead?: string | null;
+  /**
+   * The newest move of the checkout's own branch (the undo hold reads it, never `last`: a card's
+   * update from main is a move of another ref). Absent: `last`.
+   */
+  readonly lastOnHead?: GitRefMoveRow | null;
+  /** The last move is a card's update from main and that card has a live run: Undo would be refused. */
+  readonly lastCardLive?: boolean;
 };
 
 /**
@@ -39,13 +46,15 @@ export const boardGitLine = (i: BoardGitInputs): BoardGit => {
   let note: string | null = null;
   if (decision.kind === "skip") note = decision.reason === "up to date" ? null : decision.reason;
   else if (!i.syncEnabled) note = "sync is off";
-  else if (i.heads !== null && undoneSync(i.last, i.heads)) note = "last sync was undone";
+  else if (i.heads !== null && undoneSync(i.lastOnHead === undefined ? i.last : i.lastOnHead, i.heads)) {
+    note = "last sync was undone";
+  }
   // A card's update from main (`card-sync.ts`) is undone in its worktree: its branch must still
   // point at the merge.
   const canUndo =
     i.last !== null &&
     ((i.last.reason === "sync" && i.heads !== null && i.heads.ref === i.last.ref && i.heads.head === i.last.newSha) ||
-      (i.last.reason.startsWith("card-sync:") && i.lastRefHead === i.last.newSha));
+      (i.last.reason.startsWith("card-sync:") && i.lastRefHead === i.last.newSha && i.lastCardLive !== true));
   return { status: i.status, note, fetchPaused: i.fetchPaused, canUndo };
 };
 
@@ -83,6 +92,10 @@ export const readBoardGit = (
     readonly syncEnabled: boolean;
     readonly fetchPaused: boolean;
     readonly bases: ReadonlyArray<CardBase>;
+    /** The project's newest move of one ref (`GitRefMoves.lastOnRef`); absent: `last` stands in. */
+    readonly lastOnRef?: (ref: string) => Effect.Effect<GitRefMoveRow | null>;
+    /** Whether a card has a live run (a card's update from main is not offered for Undo then). */
+    readonly cardLive?: (cardId: string) => boolean;
   },
 ): Effect.Effect<{ readonly git: BoardGit; readonly baseBehind: ReadonlyMap<string, number> }> =>
   Effect.gen(function* () {
@@ -95,6 +108,11 @@ export const readBoardGit = (
       Option.isSome(context) && opts.last !== null && opts.last.reason.startsWith("card-sync:")
         ? yield* refHead(context.value.realRoot, opts.last.ref)
         : null;
+    const lastOnHead =
+      heads !== null && heads.ref.startsWith("refs/heads/") && opts.lastOnRef !== undefined
+        ? yield* opts.lastOnRef(heads.ref)
+        : undefined;
+    const lastCard = opts.last === null ? null : cardSyncCardOf(opts.last.reason);
     const git = boardGitLine({
       status,
       heads,
@@ -102,6 +120,8 @@ export const readBoardGit = (
       syncEnabled: opts.syncEnabled,
       fetchPaused: opts.fetchPaused,
       lastRefHead,
+      ...(lastOnHead === undefined ? {} : { lastOnHead }),
+      lastCardLive: lastCard !== null && opts.cardLive !== undefined && opts.cardLive(lastCard),
     });
     const baseBehind =
       Option.isSome(context) && heads !== null && FULL_SHA.test(heads.head)

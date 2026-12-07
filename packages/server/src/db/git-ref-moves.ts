@@ -92,18 +92,32 @@ export const discard = (id: number) =>
   }).pipe(Effect.asVoid, Effect.orDie);
 
 /** The project's newest move, or null. */
-export const last = (projectId: string) =>
+export const last = (projectId: string) => newest(projectId, null);
+
+/**
+ * The project's newest move of `ref`, or null. The "leave it alone after an undo" holds read
+ * this, not `last`: a move of another ref (a card's update from main, `card-sync:<cardId>`) must
+ * never end the hold of an undo on `main` or on another card's branch.
+ */
+export const lastOnRef = (projectId: string, ref: string) => newest(projectId, ref);
+
+const newest = (projectId: string, ref: string | null) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{
+    type Row = {
       readonly id: number;
       readonly ref: string;
       readonly old_sha: string;
       readonly new_sha: string;
       readonly reason: string;
       readonly at: number;
-    }>`SELECT id, ref, old_sha, new_sha, reason, at FROM git_ref_moves
-      WHERE project_id = ${projectId} ORDER BY id DESC LIMIT 1`;
+    };
+    const rows =
+      ref === null
+        ? yield* sql<Row>`SELECT id, ref, old_sha, new_sha, reason, at FROM git_ref_moves
+            WHERE project_id = ${projectId} ORDER BY id DESC LIMIT 1`
+        : yield* sql<Row>`SELECT id, ref, old_sha, new_sha, reason, at FROM git_ref_moves
+            WHERE project_id = ${projectId} AND ref = ${ref} ORDER BY id DESC LIMIT 1`;
     const row = rows[0];
     if (row === undefined) return null;
     return {

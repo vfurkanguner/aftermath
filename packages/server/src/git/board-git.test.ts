@@ -92,6 +92,16 @@ test("boardGitLine: a card's update from main is offered for Undo while its bran
   expect(line({ last: cardMove, lastRefHead: null }).canUndo).toBe(false);
   // The checkout's own branch does not matter for a card's move.
   expect(line({ last: cardMove, lastRefHead: B, heads: null }).canUndo).toBe(true);
+  // While that card runs, Undo would only be refused: not offered.
+  expect(line({ last: cardMove, lastRefHead: B, lastCardLive: true }).canUndo).toBe(false);
+});
+
+test("boardGitLine: an undo of main keeps its note when a card's update from main is the newest move", () => {
+  const undone = move({ reason: "undo", oldSha: B, newSha: A });
+  const cardMove = move({ reason: "card-sync:c1", ref: "refs/heads/aftermath/c1", oldSha: A, newSha: B });
+  const behind = { status: branch({ behind: 1 }), heads: { ref: "refs/heads/main", head: A, upstream: B } };
+  expect(line({ ...behind, last: cardMove, lastOnHead: undone }).note).toBe("last sync was undone");
+  expect(line({ ...behind, last: cardMove, lastOnHead: null }).note).toBeNull();
 });
 
 test("readBoardGit: the status line, and each card's base counted against HEAD (> 0 only)", async () => {

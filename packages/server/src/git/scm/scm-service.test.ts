@@ -48,6 +48,7 @@ const memoryLog = (): RefMoveLog & { moves: RefMove[] } => {
     record: (m) => Effect.sync(() => moves.push(m)),
     discard: () => Effect.void,
     last: () => Effect.succeed(null),
+    lastOnRef: () => Effect.succeed(null),
   };
 };
 

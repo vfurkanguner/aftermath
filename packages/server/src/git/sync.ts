@@ -95,6 +95,11 @@ export interface RefMoveLog<E = never> {
   readonly record: (move: RefMove) => Effect.Effect<number, E>;
   readonly discard: (id: number) => Effect.Effect<void, E>;
   readonly last: (projectId: string) => Effect.Effect<GitRefMoveRow | null, E>;
+  /**
+   * The project's newest move of one ref. The undo holds read this (never `last`): a move of
+   * another ref, such as a card's update from main, must not end the hold of an undo.
+   */
+  readonly lastOnRef: (projectId: string, ref: string) => Effect.Effect<GitRefMoveRow | null, E>;
 }
 
 /** No log (tests of the move alone): nothing recorded, nothing to undo. */
@@ -102,6 +107,7 @@ export const NO_MOVE_LOG: RefMoveLog = {
   record: () => Effect.succeed(0),
   discard: () => Effect.void,
   last: () => Effect.succeed(null),
+  lastOnRef: () => Effect.succeed(null),
 };
 
 /** What the checkout looked like when the fast-forward was decided (outside the lock). */
@@ -428,7 +434,8 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
         return { kind: "skipped", fetch, reason: "git did not answer" } as const;
       }
       // The owner undid the last sync: leave that upstream commit alone until the upstream moves on.
-      if (undoneSync(yield* moves.last(projectId), heads.value)) {
+      // The newest move of this branch: a card's update from main (another ref) never ends the hold.
+      if (undoneSync(yield* moves.lastOnRef(projectId, `refs/heads/${status.branch}`), heads.value)) {
         return { kind: "skipped", fetch, reason: "last sync was undone" } as const;
       }
       const expected: FfExpected = { branch: status.branch, headSha: heads.value.head, upstreamSha: heads.value.upstream };
