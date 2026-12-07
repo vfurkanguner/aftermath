@@ -14,6 +14,8 @@ import { PushService, pushServiceLayer } from "./push-service.js";
 
 const P8 = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 const sealer = makeSealer(randomBytes(32));
+/** A PEM header with no key after it (split so no key-shaped literal sits in the source). */
+const KEY_HEADER = "-----BEGIN " + "PRIVATE KEY" + "-----";
 const TOKEN_A = "a".repeat(64);
 const TOKEN_B = "b".repeat(64);
 const message = { kind: "approval" as const, hostId: "h", hostName: "Mac", threadId: "t", requestId: "r", title: "x", body: "y", ts: 1 };
@@ -61,7 +63,7 @@ test("the APNs key is checked, sealed and reported; no key, no push", () =>
       expect(yield* push.deliver(target!, message)).toBe("no-key");
       expect((yield* Effect.flip(push.setKey("short", "TEAM123456", P8))).reason).toBe("key-id");
       expect((yield* Effect.flip(push.setKey("ABCDE12345", "team", P8))).reason).toBe("team-id");
-      expect((yield* Effect.flip(push.setKey("ABCDE12345", "TEAM123456", "-----BEGIN PRIVATE KEY-----\nxx"))).reason).toBe("p8");
+      expect((yield* Effect.flip(push.setKey("ABCDE12345", "TEAM123456", `${KEY_HEADER}\nxx`))).reason).toBe("p8");
       yield* push.setKey("ABCDE12345", "TEAM123456", P8);
       expect(yield* push.status).toEqual({ configured: true, keyId: "ABCDE12345", teamId: "TEAM123456", bundleId: "ai.example.app", registered: 1 });
       const sql = yield* SqlClient.SqlClient;

@@ -155,7 +155,7 @@ export const PUSH_COPY = {
   keyIdLabel: "Key ID",
   teamIdLabel: "Team ID",
   p8Label: "Key (.p8)",
-  p8Placeholder: "-----BEGIN PRIVATE KEY-----",
+  p8Placeholder: "Paste the contents of AuthKey_<Key ID>.p8",
   save: "Save key",
   clear: "Remove key",
   configured: "Key {keyId} is set · {count} iPhone(s) registered",
