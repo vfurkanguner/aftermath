@@ -17,8 +17,10 @@
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
 // in through the fake issuer; the host binds loopback and advertises a per-test service type.
 import { createHash, createHmac, createECDH, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
@@ -27,8 +29,8 @@ import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
 import { createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
-import { remoteSession } from "./helpers/remote-rpc";
-import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest } from "./helpers/remote-signer";
+import { type RemoteExit, remoteSession } from "./helpers/remote-rpc";
+import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
 const { screenshot, record, writeReport } = p14;
@@ -412,6 +414,157 @@ test("phone-app-rpc-wire", async () => {
     session.close();
   }
   await screenshot(a.page, t, "a-after-phone-rpc");
+});
+
+type QueuedWire = { id: string; text: string };
+type SteerThread = { id: string; status: string; queue?: QueuedWire[]; queuePaused?: string };
+type SteerEvent = {
+  seq: number;
+  turnId: string;
+  body: { type: string; text?: string; requestId?: string; decision?: string; allowAlways?: boolean | string; attachments?: { id: string; kind: string }[] };
+};
+const RED_PNG = join(dirname(fileURLToPath(import.meta.url)), "fixtures/media/red.png");
+const UPLOAD_CHUNK = 256 * 1024;
+
+const ok = <T>(exit: RemoteExit, what: string): T => {
+  if (!exit.ok) throw new Error(`${what} failed: ${exit.tag} ${JSON.stringify(exit.error)}`);
+  return exit.value as T;
+};
+
+// iPhone M3 (spec §1, §7.3–7.4): what the app's composer, approval cards, Stop and image loader send,
+// over the paired phone's wire. Send on an idle thread starts a turn; on a running one it is
+// `ThreadBusy` (the composer then queues); `QueueMessage` shows in `Thread.queue` while the turn
+// runs, and a queued message can be removed; Stop interrupts the turn and pauses the queue, Send now
+// sends it; `StopSubagent` is a no-op on a run that isn't running; approvals answer deny /
+// approve(-always) and a second answer is `ApprovalNotPending`; an image the phone uploaded is
+// granted a `/files?cap=` URL that serves its bytes to a P-256 signed GET, each fetch signed anew.
+// How this can fail: a steer tag missing from the phone's access (refused), the queue not carried on
+// the workspace thread, a queued message sent while the turn still runs, Stop leaving the turn
+// running, an approval answer that doesn't resolve the request, `/files` refusing the phone's P-256
+// signature or serving without one.
+test("phone-app-steer-wire", async () => {
+  test.setTimeout(240_000);
+  const t = "phone-app-steer-wire";
+  const { a, url, host } = await openPhoneWindow(t);
+  const phone = makePhone();
+  const deviceId = await pairOwnerPhone(a, url, phone);
+  const port = host.port!;
+  const hostId = host.hostId!;
+  const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+  try {
+    const first = session.stream("WatchWorkspace", {});
+    const ws = (await first.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace;
+    first.interrupt();
+    const projectId = ws.projects[0]!.project.id;
+
+    /** The thread as the phone's Threads list (WatchWorkspace) has it, once `until` holds. */
+    const threadOnPhone = async (threadId: string, until: (x: SteerThread) => boolean): Promise<SteerThread> => {
+      const s = session.stream("WatchWorkspace", {});
+      const find = (v: unknown) => (v as { projects: { threads: SteerThread[] }[] }).projects.flatMap((p) => p.threads).find((x) => x.id === threadId);
+      try {
+        const values = await s.waitFor((v) => v.some((w) => { const x = find(w); return x !== undefined && until(x); }), UI_MS);
+        return [...values].reverse().map(find).find((x) => x !== undefined && until(x))!;
+      } finally {
+        s.interrupt();
+      }
+    };
+
+    // ---- composer, queue, Stop: a turn that runs until stopped.
+    const running = await createThread(a.page, projectId, "Phone steer");
+    const { turnId: hangTurn } = ok<{ turnId: string }>(await session.call("SendMessage", { threadId: running.id, text: "hang from the phone" }), "SendMessage");
+    expect(hangTurn.length).toBeGreaterThan(0);
+    await threadOnPhone(running.id, (x) => x.status === "running");
+    // A second Send while it runs is ThreadBusy: the composer queues instead.
+    const busy = await session.call("SendMessage", { threadId: running.id, text: "echo too soon" });
+    expect(busy).toMatchObject({ ok: false, tag: "ThreadBusy" });
+    const { id: queuedId } = ok<{ id: string }>(await session.call("QueueMessage", { threadId: running.id, text: "echo queued from the phone" }), "QueueMessage");
+    const { id: droppedId } = ok<{ id: string }>(await session.call("QueueMessage", { threadId: running.id, text: "echo dropped" }), "QueueMessage 2");
+    const queued = await threadOnPhone(running.id, (x) => (x.queue ?? []).length === 2);
+    expect(queued.status).toBe("running");
+    expect(queued.queue!.map((q) => [q.id, q.text])).toEqual([
+      [queuedId, "echo queued from the phone"],
+      [droppedId, "echo dropped"],
+    ]);
+    ok(await session.call("RemoveQueuedMessage", { threadId: running.id, id: droppedId }), "RemoveQueuedMessage");
+    await threadOnPhone(running.id, (x) => (x.queue ?? []).map((q) => q.id).join() === queuedId);
+    // StopSubagent on a run that isn't running is a no-op, not a refusal.
+    ok(await session.call("StopSubagent", { threadId: running.id, runId: "toolu_not_running" }), "StopSubagent");
+    // Stop: the turn ends interrupted; the queue waits for Send now.
+    ok(await session.call("InterruptTurn", { threadId: running.id }), "InterruptTurn");
+    expect((await waitTurnEnd(a.dataDir, running.id, hangTurn)).type).toBe("turn-interrupted");
+    const paused = await threadOnPhone(running.id, (x) => x.status === "idle" && x.queuePaused !== undefined);
+    expect(paused.queuePaused).toBe("interrupted");
+    expect(paused.queue!.map((q) => q.id)).toEqual([queuedId]);
+    ok(await session.call("SendQueuedNow", { threadId: running.id }), "SendQueuedNow");
+    await threadOnPhone(running.id, (x) => (x.queue ?? []).length === 0 && x.queuePaused === undefined && x.status === "idle");
+    const userTexts = () => storedEvents(a.dataDir, running.id).filter((e) => e.type === "user-message");
+    await expect.poll(() => userTexts().map((e) => e.body.text), { timeout: UI_MS }).toContain("echo queued from the phone");
+    const queuedMessage = userTexts().find((e) => e.body.text === "echo queued from the phone")!;
+    await waitTurnEnd(a.dataDir, running.id, queuedMessage.turnId);
+    // Sent after the stopped turn, never during it; the removed one never.
+    expect(queuedMessage.seq).toBeGreaterThan(storedEvents(a.dataDir, running.id).find((e) => e.type === "turn-interrupted")!.seq);
+    expect(userTexts().map((e) => e.body.text)).not.toContain("echo dropped");
+    expect(userTexts().map((e) => e.body.text)).not.toContain("echo too soon");
+
+    // ---- approvals: an ask thread; the phone denies one request and approves the next.
+    const ask = await createThread(a.page, projectId, "Phone approvals", { permissionMode: "ask" });
+    const events = session.stream("SubscribeThread", { threadId: ask.id, afterSeq: 0 });
+    const isType = (type: string) => (e: unknown) => (e as SteerEvent).body.type === type;
+    const answer = async (nth: number, decide: (req: SteerEvent["body"]) => string): Promise<{ requestId: string; decision: string; turnId: string }> => {
+      const { turnId } = ok<{ turnId: string }>(await session.call("SendMessage", { threadId: ask.id, text: "tools please" }), "SendMessage tools");
+      const asks = (await events.waitFor((v) => v.filter(isType("approval-request")).length >= nth, UI_MS)).filter(isType("approval-request")) as SteerEvent[];
+      const req = asks[nth - 1]!.body;
+      const decision = decide(req);
+      ok(await session.call("RespondToApproval", { threadId: ask.id, requestId: req.requestId, decision }), `RespondToApproval ${decision}`);
+      await waitTurnEnd(a.dataDir, ask.id, turnId);
+      return { requestId: req.requestId!, decision, turnId };
+    };
+    const denied = await answer(1, () => "deny");
+    // "Always" only where the host offers it (the card's rule); otherwise a plain approve.
+    const approved = await answer(2, (req) => (req.allowAlways === true ? "approve-always" : "approve"));
+    const resolved = (await events.waitFor((v) => v.filter(isType("approval-resolved")).length >= 2, UI_MS)).filter(isType("approval-resolved")) as SteerEvent[];
+    events.interrupt();
+    expect(resolved.map((e) => [e.body.requestId, e.body.decision])).toEqual([
+      [denied.requestId, "deny"],
+      [approved.requestId, approved.decision],
+    ]);
+    // A card answered twice (a stale phone): the second answer is refused as no longer pending.
+    expect(await session.call("RespondToApproval", { threadId: ask.id, requestId: denied.requestId, decision: "approve" })).toMatchObject({ ok: false, tag: "ApprovalNotPending" });
+
+    // ---- images: uploaded from the phone's session, sent, granted, fetched with a P-256 signature.
+    const bytes = readFileSync(RED_PNG);
+    const { attachmentId } = ok<{ attachmentId: string }>(await session.call("BeginAttachment", { name: "red.png", mime: "image/png", size: bytes.byteLength }), "BeginAttachment");
+    for (let offset = 0; offset < bytes.byteLength; offset += UPLOAD_CHUNK) {
+      ok(await session.call("AppendAttachmentChunk", { attachmentId, offset, bytes: bytes.subarray(offset, offset + UPLOAD_CHUNK).toString("base64") }), "AppendAttachmentChunk");
+    }
+    ok(await session.call("CommitAttachment", { attachmentId }), "CommitAttachment");
+    const pic = await createThread(a.page, projectId, "Phone image");
+    const { turnId: picTurn } = ok<{ turnId: string }>(await session.call("SendMessage", { threadId: pic.id, text: "echo a picture", attachmentIds: [attachmentId] }), "SendMessage image");
+    await waitTurnEnd(a.dataDir, pic.id, picTurn);
+    const picEvents = session.stream("SubscribeThread", { threadId: pic.id, afterSeq: 0 });
+    const sent = ((await picEvents.waitFor((v) => v.some(isType("user-message")), UI_MS)) as SteerEvent[]).find(isType("user-message"))!;
+    picEvents.interrupt();
+    expect(sent.body.attachments?.map((x) => [x.id, x.kind])).toEqual([[attachmentId, "image"]]);
+
+    const grant = ok<{ url: string; kind: string; size: number }>(await session.call("GrantMedia", { source: { kind: "attachment", attachmentId } }), "GrantMedia");
+    expect(grant.url).toMatch(/^\/files\?cap=[^&]+$/);
+    expect(grant).toMatchObject({ kind: "image", size: bytes.byteLength });
+    const signedGet = (path: string) => lanRequest(port, path, { headers: signedHeaders({ deviceKey: phone.key, deviceId, hostId, method: "GET", path }) });
+    const fetched = await signedGet(grant.url);
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.equals(bytes)).toBe(true);
+    // Each fetch carries its own signature: a second signed GET is served too.
+    const again = await signedGet(grant.url);
+    expect(again.status).toBe(200);
+    expect(again.body.equals(bytes)).toBe(true);
+    // Unsigned, or signed over another URL, it is refused.
+    expect((await lanRequest(port, grant.url)).status).toBe(HTTP_UNAUTHORIZED);
+    const wrongHeaders = signedHeaders({ deviceKey: phone.key, deviceId, hostId, method: "GET", path: `${grant.url}x` });
+    expect((await lanRequest(port, grant.url, { headers: wrongHeaders })).status).toBe(HTTP_UNAUTHORIZED);
+  } finally {
+    session.close();
+  }
+  await screenshot(a.page, t, "a-after-phone-steer");
 });
 
 test("phone-pairing-wrong-qr-is-another-person", async () => {

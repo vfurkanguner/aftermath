@@ -55,5 +55,111 @@ final class ThreadModel {
         guard !buffer.isEmpty else { return }
         view.fold(buffer)
         buffer = []
+        // An answer that landed (or was made elsewhere) frees its card.
+        if !answering.isEmpty {
+            var decided = Set<String>()
+            for turn in view.turns {
+                for case let .approval(a) in turn.parts where a.decision != nil { decided.insert(a.requestId) }
+            }
+            answering.subtract(decided)
+        }
+    }
+
+    // MARK: steering (spec §7.3)
+
+    /// The composer's text.
+    var draft = ""
+    private(set) var sending = false
+    /// The last steering failure, shown over the composer until the next action.
+    private(set) var actionError: String?
+    /// Approvals answered from here whose `approval-resolved` hasn't come back yet.
+    private(set) var answering: Set<String> = []
+    private(set) var stopping = false
+    private(set) var stoppingSubagents: Set<String> = []
+    /// Shown briefly after a message went to the queue.
+    private(set) var lastQueued = false
+
+    var turnRunning: Bool { view.turns.last?.state == .running }
+
+    func queues(_ summary: ThreadSummary?) -> Bool {
+        Composer.queues(status: summary?.status, turnRunning: turnRunning, queued: summary?.queue.count ?? 0)
+    }
+
+    func send(on connection: HostConnection, summary: ThreadSummary?) {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending else { return }
+        let queue = queues(summary)
+        let id = threadId
+        sending = true
+        actionError = nil
+        Task {
+            do {
+                let client = try await connection.connectedClient()
+                let outcome = try await Composer.send(text, threadId: id, queue: queue, via: client)
+                // Words typed while it was sending stay.
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+                if case .queued = outcome { flashQueued() }
+            } catch {
+                actionError = Self.words(error)
+            }
+            sending = false
+        }
+    }
+
+    func respond(_ approval: ApprovalPart, _ answer: ApprovalAnswer, on connection: HostConnection) {
+        guard !answering.contains(approval.requestId) else { return }
+        answering.insert(approval.requestId)
+        run(.respond(threadId: threadId, requestId: approval.requestId, answer), on: connection) { [weak self] failed in
+            if failed { self?.answering.remove(approval.requestId) }
+        }
+    }
+
+    func stopTurn(on connection: HostConnection) {
+        guard !stopping else { return }
+        stopping = true
+        run(.interrupt(threadId: threadId), on: connection) { [weak self] _ in self?.stopping = false }
+    }
+
+    func stopSubagent(_ runId: String, on connection: HostConnection) {
+        guard !stoppingSubagents.contains(runId) else { return }
+        stoppingSubagents.insert(runId)
+        run(.stopSubagent(threadId: threadId, runId: runId), on: connection) { [weak self] _ in self?.stoppingSubagents.remove(runId) }
+    }
+
+    func removeQueued(_ id: String, on connection: HostConnection) {
+        run(.removeQueued(threadId: threadId, id: id), on: connection) { _ in }
+    }
+
+    func sendQueuedNow(on connection: HostConnection) {
+        run(.sendQueuedNow(threadId: threadId), on: connection) { _ in }
+    }
+
+    func clearActionError() { actionError = nil }
+
+    private func run(_ call: SteerCall, on connection: HostConnection, done: @escaping @MainActor (_ failed: Bool) -> Void) {
+        actionError = nil
+        Task {
+            do {
+                try await connection.perform(call)
+                done(false)
+            } catch {
+                actionError = Self.words(error)
+                done(true)
+            }
+        }
+    }
+
+    private func flashQueued() {
+        lastQueued = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.lastQueued = false
+        }
+    }
+
+    static func words(_ error: Error) -> String {
+        if let f = error as? RpcFailure { return f == .disconnected ? "Not connected to the Mac." : f.message }
+        if let h = error as? HostError { return h.message }
+        return error.localizedDescription
     }
 }

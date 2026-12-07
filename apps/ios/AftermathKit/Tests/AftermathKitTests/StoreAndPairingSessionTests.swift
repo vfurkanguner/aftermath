@@ -82,6 +82,8 @@ final class PairHost: HostTransport, @unchecked Sendable {
 
     var firstHello: JSONValue? { lock.withLock { hellos.first } }
 
+    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { try await base.fetch(request) }
+
     func get(_ url: URL, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         try await base.get(url, timeout: timeout)
     }
