@@ -394,7 +394,7 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   await setWindowSize(e, WINDOW_WIDE);
   await setTestSettings(e, { suiteUnsandboxed: true, testTurn: "never", e2eCommand: "node tools/plan-suite.mjs" });
   const probe = (name: string) => {
-    const path = join(probeDir, name);
+    const path = join(probeDir, `${name}.json`);
     return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, number | string | boolean | null>) : null;
   };
   const release = (branch: string) => writeFileSync(join(probeDir, `release-${branch}`), "");
