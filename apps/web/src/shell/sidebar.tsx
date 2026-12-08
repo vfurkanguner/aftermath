@@ -66,6 +66,7 @@ import { KEEP_AWAKE_LABEL, KEEP_AWAKE_LID_NOTE, KEEP_AWAKE_MODE_LABEL } from "@/
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
+import { UsagePlanChip } from "@/usage/plan-chip";
 import {
   buildSidebarTree,
   childDeletable,
@@ -941,6 +942,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             >
               <ChartColumnIcon className="size-4" />
               Usage
+              <UsagePlanChip />
             </Button>
           </TooltipTrigger>
           <TooltipContent side="right">Usage ⌘U</TooltipContent>
