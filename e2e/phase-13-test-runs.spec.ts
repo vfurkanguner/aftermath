@@ -22,7 +22,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { createServer as createSocketServer } from "node:net";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,7 @@ import {
   COPY_APP_URL_BUSY,
   COPY_WAITING_AGENT_SLOT,
   COPY_WAITING_APP_URL,
+  COPY_WAITING_WHOLE_SUITE,
   makeE2eRepo,
   relaunchP13,
   SUITE_PIDS_FILE,
@@ -74,6 +75,9 @@ const tr = newP13Tracker();
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 /** The suite timeout of the timeout test (E2E knob; the setting's unit is minutes). */
 const SUITE_TIMEOUT_MS = 30_000;
+/** The whole-suite test's base suite timeout (E2E knob), and the first run's reserve beyond it. */
+const WHOLE_TIMEOUT_MS = 20_000;
+const WHOLE_RESERVE_MS = 60_000;
 /** After a kill, every process of the suite is gone within this. */
 const KILL_MS = 10_000;
 const POLL = { intervals: [250] };
@@ -369,6 +373,94 @@ test("test-run-two-suites-overlap", async () => {
   expect(da.testReport!.reportPath).not.toBe(db.testReport!.reportPath);
   await screenshot(e.page, "test-run-two-suites-overlap", "both-done");
   evidence("test-run-two-suites-overlap", { overlapped: true, parallel: marks.map((m) => m.parallel), worktrees: 2, both: "test:completed" });
+});
+
+test("test-run-whole-suite-one-at-a-time", async () => {
+  // Owner 2026-12-08: at most one whole-suite run at a time (its own exclusive slot beside its test
+  // slot). Affected-test runs keep sharing the test slots, so two of them run beside it, on fewer
+  // workers. The waiting whole-suite run says so, and its wait never counts against its time: it
+  // waits longer than the whole suite timeout and still passes. The fixture suite
+  // (`tools/plan-suite.mjs`) speaks the plan handshake: a branch naming "whole" plans a whole suite.
+  test.setTimeout(TEST_RUN_MS * 4);
+  const probeDir = makeProbeDir(tr);
+  const e = await setupP13E2e(tr, {
+    FIXTURE_PROBE_DIR: probeDir,
+    AFTERMATH_TEST_SUITE_TIMEOUT_MS: String(WHOLE_TIMEOUT_MS),
+    // The first whole-suite run outlives the base timeout only through its reserve: the second
+    // one's wait is then longer than its whole time limit.
+    FIXTURE_RESERVE_MS: String(WHOLE_RESERVE_MS),
+    FIXTURE_RESERVE_BRANCH: "whole-one",
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { suiteUnsandboxed: true, testTurn: "never", e2eCommand: "node tools/plan-suite.mjs" });
+  const probe = (name: string) => {
+    const path = join(probeDir, name);
+    return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, number | string | boolean | null>) : null;
+  };
+  const release = (branch: string) => writeFileSync(join(probeDir, `release-${branch}`), "");
+  const w1 = await rpcCard(e.page, e.projectId, "whole one");
+  const w2 = await rpcCard(e.page, e.projectId, "whole two");
+  const a1 = await rpcCard(e.page, e.projectId, "affected one");
+  const a2 = await rpcCard(e.page, e.projectId, "affected two");
+
+  await rpcMove(e.page, w1.id, "test", 0);
+  await expect.poll(() => probe("go-whole-one")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("whole-suite");
+  // The second whole-suite run plans, then waits for the slot and says so.
+  await rpcMove(e.page, w2.id, "test", 0);
+  await expect.poll(() => probe("plan-whole-two")?.wholeSuite, { timeout: TEST_RUN_MS, ...POLL }).toBe(true);
+  const waits = card(e.page, "whole two").locator('[data-testid="card-waiting-for"][data-kind="whole-suite"]');
+  await expect(waits).toHaveText(COPY_WAITING_WHOLE_SUITE, { timeout: UI_MS });
+  expect((await detailOf(e, w2.id)).card.waitingFor).toBe("whole-suite");
+  await screenshot(e.page, "test-run-whole-suite-one-at-a-time", "second-whole-waits");
+
+  // Two affected runs go beside the running whole-suite run (the waiting one gave its test slot back).
+  await rpcMove(e.page, a1.id, "test", 0);
+  await rpcMove(e.page, a2.id, "test", 0);
+  await expect.poll(() => probe("go-affected-one")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("test");
+  await expect.poll(() => probe("go-affected-two")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("test");
+  expect(probe("go-whole-two"), "the second whole-suite run still waits").toBeNull();
+  // Fewer workers beside a whole-suite run: at most half of a lone run's, from the machine's parallelism.
+  const lone = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2)));
+  const half = Math.max(1, Math.floor(lone / 2));
+  expect(Number(probe("go-affected-one")!.workers)).toBeLessThanOrEqual(half);
+  expect(Number(probe("go-affected-two")!.workers)).toBeLessThanOrEqual(half);
+  release("affected-one");
+  release("affected-two");
+  await waitColumn(e.page, "affected one", "done", TEST_RUN_MS);
+  await waitColumn(e.page, "affected two", "done", TEST_RUN_MS);
+  await expect(waits).toBeVisible();
+
+  // The first whole-suite run holds on past the base timeout (its reserve covers it), so the second
+  // one waits longer than its own whole time limit.
+  const goneOne = Number(probe("go-whole-one")!.goAt);
+  await sleep(Math.max(0, goneOne + WHOLE_TIMEOUT_MS + 3_000 - Date.now()));
+  expect(probe("go-whole-two")).toBeNull();
+  release("whole-one");
+  await waitColumn(e.page, "whole one", "done", TEST_RUN_MS);
+  await expect.poll(() => probe("go-whole-two")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("whole-suite");
+  await expect(waits).toHaveCount(0, { timeout: UI_MS });
+  // Serialized: the second went only after the first had finished.
+  expect(Number(probe("go-whole-two")!.goAt)).toBeGreaterThanOrEqual(Number(probe("done-whole-one")!.doneAt));
+  release("whole-two");
+  await waitColumn(e.page, "whole two", "done", TEST_RUN_MS);
+  expect(await runsOf(e, w2.id)).toEqual(["test:completed"]);
+
+  // The reports record the slot, the workers and the queue wait.
+  const [r1, r2, ra] = [(await detailOf(e, w1.id)).testReport!, (await detailOf(e, w2.id)).testReport!, (await detailOf(e, a1.id)).testReport!];
+  expect(r1).toMatchObject({ slot: "whole-suite", failed: 0 });
+  expect(r2).toMatchObject({ slot: "whole-suite", failed: 0 });
+  expect(r2.queuedMs!, "queue time longer than the whole time limit, and not counted").toBeGreaterThan(WHOLE_TIMEOUT_MS);
+  expect(ra).toMatchObject({ slot: "test", failed: 0 });
+  expect(ra.workers!).toBeLessThanOrEqual(half);
+  expect(r1.workers!).toBeGreaterThanOrEqual(1);
+  evidence("test-run-whole-suite-one-at-a-time", {
+    wholeSerialized: true,
+    affectedBeside: 2,
+    waitingFor: "whole-suite",
+    affectedWorkers: [ra.workers, Number(probe("go-affected-two")!.workers)],
+    secondQueuedOverTimeout: r2.queuedMs! > WHOLE_TIMEOUT_MS,
+    all: "done",
+  });
 });
 
 test("test-run-suite-only-while-agents-busy", async () => {

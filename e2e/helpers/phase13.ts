@@ -298,6 +298,7 @@ const E2E_PROJECT_FILES = [
   "vite.config.mjs",
   "tests/home.e2e.ts",
   "tools/fake-report.mjs",
+  "tools/plan-suite.mjs",
 ] as const;
 const INSTALL_LOCK = "/tmp/aftermath-install.lock";
 /** Spec copy (plan Global Constraints). */
@@ -310,6 +311,8 @@ export const COPY_WAITING_AGENT_SLOT = "Waiting for an agent slot";
 export const COPY_WAITING_APP_URL = "Waiting for the App URL (another test run uses it)";
 /** The same as `COPY_WAITING_TEST` with `n` test runs holding a slot. */
 export const copyWaitingTestSlot = (n: number): string => `Waiting for a test slot (${n} running)`;
+/** A Test card whose whole-suite run waits for the one whole-suite slot (owner 2026-12-08). */
+export const COPY_WAITING_WHOLE_SUITE = "Waiting for the whole-suite slot (1 running)";
 export const COPY_SET_UP_E2E = "Set up e2e for this project";
 /** `test-run.ts` copy (review I2). */
 export const COPY_APP_URL_BUSY = "Something else is already serving the App URL.";
@@ -421,6 +424,10 @@ export type TestReportView = {
   failures: { name: string; message: string; screenshot?: string }[];
   failuresOmitted?: number;
   reportPath?: string;
+  /** Owner 2026-12-08: the slot the suite ran in, its workers and its queue wait. */
+  slot?: "test" | "whole-suite";
+  workers?: number;
+  queuedMs?: number;
 };
 
 /** Whether a process is alive (signal 0). */
