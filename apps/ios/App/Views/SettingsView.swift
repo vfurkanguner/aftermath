@@ -1,8 +1,8 @@
 import AftermathKit
 import SwiftUI
 
-/// Settings (spec §7.3): each host with its contract version and "Unpair this iPhone", and the
-/// app's version. Per-host notification switches come with push (M4, `SetPushPrefs`).
+/// Settings (spec §7.3): each host with its contract version, "Unpair this iPhone" and its
+/// notification switches, and the app's version.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -82,6 +82,9 @@ struct HostSettingsSection: View {
         } message: {
             Text("\(failure ?? "") You can forget it on this iPhone now; \(host.name) keeps listing this iPhone until you revoke it in Settings → Remote access.")
         }
+        if host.state != .unpaired && host.updateNeeded == nil {
+            HostNotificationsSection(host: host)
+        }
     }
 
     private func unpair() {
@@ -94,6 +97,70 @@ struct HostSettingsSection: View {
                 failure = ((error as? HostError)?.message ?? error.localizedDescription) + "."
             }
         }
+    }
+}
+
+/// A host's "Notifications" group (spec §6.5, §7.3): Approvals / Turns / Cards, read with
+/// `GetPushPrefs` and saved with `SetPushPrefs` as each switch flips. A host without an APNs key
+/// says so instead; a phone that refuses notifications says so with a link to iOS Settings.
+struct HostNotificationsSection: View {
+    let host: HostModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Section {
+            switch host.push {
+            case .loading:
+                HStack { Text("Loading…").foregroundStyle(.secondary); Spacer(); ProgressView() }
+            case .noKey:
+                Text("Notifications need an APNs key on \(host.name).")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-push-nokey-\(host.id)")
+            case let .failed(why):
+                Text(why).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-push-failed-\(host.id)")
+            case let .switches(prefs, denied):
+                if denied {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Notifications are off for Aftermath on this iPhone.")
+                        Button("Open iOS Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                        .accessibilityIdentifier("settings-push-open-ios-\(host.id)")
+                    }
+                    .accessibilityIdentifier("settings-push-denied-\(host.id)")
+                }
+                toggle("Approvals", \.approvals, prefs, id: "approvals")
+                toggle("Turns", \.turns, prefs, id: "turns")
+                toggle("Cards", \.cards, prefs, id: "cards")
+            }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            if let error = host.pushError {
+                Text(error).foregroundStyle(.red)
+            } else if case .switches = host.push {
+                Text("Approvals: a tool waits for you. Turns: a turn ends while you're not looking. Cards: a card needs attention.")
+            }
+        }
+        .task(id: host.isConnected) { await host.loadPush() }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from iOS Settings: the permission may have changed.
+            if phase == .active { Task { await host.loadPush() } }
+        }
+    }
+
+    private func toggle(_ title: String, _ key: WritableKeyPath<PushPrefs, Bool>, _ prefs: PushPrefs, id: String) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { prefs[keyPath: key] },
+            set: { on in
+                var next = prefs
+                next[keyPath: key] = on
+                Task { await host.setPush(next) }
+            }
+        ))
+        .accessibilityIdentifier("settings-push-\(id)-\(host.id)")
     }
 }
 
