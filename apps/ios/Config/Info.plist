@@ -5,6 +5,9 @@
 	<!-- iPhone spec §6.2: the Keychain group shared with the Notification Service Extension. -->
 	<key>AftermathKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)co.getaftermath.ios.shared</string>
+	<!-- The app's own group (its device key; older builds' hosts and push keys, moved out on launch). -->
+	<key>AftermathKeychainOwnGroup</key>
+	<string>$(AppIdentifierPrefix)co.getaftermath.ios</string>
 	<!-- iPhone spec §5.3: the host's pairing link, from our scanner, the system Camera or `simctl openurl`. -->
 	<key>CFBundleURLTypes</key>
 	<array>

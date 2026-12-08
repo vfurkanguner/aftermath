@@ -36,6 +36,11 @@
 //
 // A run takes 15–25 min (build included): set the board's "Test run timeout (min)" to 40.
 //
+// The board's slot (owner 2026-12-08, scripts/board-e2e/slot.mjs): right after the selection, the
+// run writes its plan (whole suite or not, its size, the main check's reserve) and waits for the
+// board's go. At most one whole-suite run goes at a time; the go names this run's workers and its
+// deadline, which starts at the go (a slot wait never counts against the run's time).
+//
 // Exit: 0 every selected test passed; 1 tests failed (the report says which); 2 the suite could
 // not run (no report; the `ERROR board-e2e:` line says why). Specs the dev build cannot run
 // (packaged app, devices, perf, live Claude) are never run; the report lists each with its reason.
@@ -66,7 +71,14 @@ import {
   toReportDocument,
   withoutLaneReports,
 } from "./board-e2e/report.mjs";
-import { abandonMainCheck, failuresOnMain, mainCheckStep, sweepMainChecks, tooLateFor } from "./board-e2e/main-check.mjs";
+import {
+  abandonMainCheck,
+  failuresOnMain,
+  MAIN_CHECK_MIN_MS,
+  mainCheckStep,
+  sweepMainChecks,
+  tooLateFor,
+} from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
@@ -75,10 +87,13 @@ import {
   MAX_SPECS,
   selectionNotes,
   selectSpecs,
+  testBlocksOf,
   testCount,
+  unrunnableReason,
 } from "./board-e2e/select.mjs";
+import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
-import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
+import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -309,24 +324,27 @@ function writeReport(jsonDir, output, selection, notes, runExit, checks) {
 }
 
 // Shared with the other board test runs (scripts/board-e2e/workers.mjs).
-const { workers: sharedWorkers, env: workersEnv } = workersEnvOf(process.env);
+const shared = workersEnvOf(process.env);
+const sharedWorkers = shared.workers;
+let workersEnv = shared.env;
 const parallelRuns = process.env[PARALLEL_RUNS_ENV];
 
 const opts = parseArgs(process.argv.slice(2));
 const { mergeBase, changed } = changedFiles(opts.base);
 const specs = specFiles();
 const specSources = new Map(specs.map((s) => [s.name, s.source]));
+const captureBrowserInstalled = existsSync(join(E2E_DIR, ".browsers"));
 const selection = selectSpecs({
   changed,
   specs,
   helpers: helperFiles(),
-  captureBrowserInstalled: existsSync(join(E2E_DIR, ".browsers")),
+  captureBrowserInstalled,
   max: opts.max,
 });
 const grep = grepOf(selection);
 const notes = selectionNotes(selection);
 if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
-if (sharedWorkers !== null)
+if (sharedWorkers !== null && process.env.E2E_PLAN_FILE === undefined)
   notes.push(
     `Ran on ${sharedWorkers} worker(s) (of ${LONE_RUN_WORKERS}): ${parallelRuns} board test runs were running when it started.`,
   );
@@ -373,6 +391,31 @@ if (opts.dryRun) {
   process.exit(EXIT_PASSED);
 }
 if (selection.run.length === 0) fail("no spec to run (not even the smoke set)");
+
+// The board's slot (scripts/board-e2e/slot.mjs): a whole-suite run waits for the one whole-suite
+// slot before it installs, builds or runs anything; the go says its workers and its deadline.
+const wholeSuite = selection.whole.length > 0;
+const go = await awaitSlot(
+  process.env,
+  {
+    wholeSuite,
+    tests: testCount(selection),
+    suiteTests: specs
+      .filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null)
+      .reduce((n, s) => n + testBlocksOf(s.source).blocks.length, 0),
+    // The main check's budget, reserved by the board up front (a failed whole-suite run re-runs its
+    // failures at main's head; it needs this much of the run's time left).
+    reserveMs: wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0,
+  },
+  { onWait: () => console.log("board-e2e: waiting for the whole-suite slot (another whole-suite run holds it)") },
+);
+if (go !== null) {
+  if (go.workers !== null && !process.env[WORKERS_ENV]) workersEnv = { [WORKERS_ENV]: String(go.workers) };
+  notes.push(slotNote(go));
+  console.log(`board-e2e: ${slotNote(go)}`);
+}
+/** The run's deadline (epoch ms): the go's (it starts after any slot wait), else the board's env. */
+const runDeadline = go?.deadlineMs ?? Number(process.env.E2E_DEADLINE_MS ?? "");
 
 const output = resolve(process.cwd(), opts.output);
 const jsonDir = join(output, "playwright");
@@ -468,7 +511,7 @@ try {
 const failedBefore = doc.run.summary.failed;
 if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
   const tests = failedTests(doc);
-  const deadline = Number(process.env.E2E_DEADLINE_MS ?? "");
+  const deadline = runDeadline;
   const late = tooLateFor(Number.isFinite(deadline) && deadline > 0 ? deadline - Date.now() : null);
   console.log(`\nboard-e2e: ${tests.length} failed test(s); running them at ${opts.base}'s head to see which are main's`);
   const onMain =

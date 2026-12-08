@@ -8,7 +8,11 @@
 //    `simctl push`; the banner shows the Notification Service Extension's rewritten text, and the
 //    captured body carries no title in clear;
 // 5. new chat (spec §12): the compose button → message → Send; the thread opens on the phone and
-//    shows on the Mac.
+//    shows on the Mac;
+// 6. noise sniffer (iPhone Noise IK follow-up of the Noise spec): over every flow above, the host's
+//    LAN tap (`AFTERMATH_TEST_LAN_TAP`, the passive observer's view) shows the phone's signed traffic
+//    only inside Noise: its one signed plaintext request is `POST /noise-key`, and no Noise
+//    connection carries a plaintext marker (its message, the RPC path, the signing headers).
 //
 // How this can fail (written before the code): the build or the simulator never comes up (said in
 // words: CoreSimulatorService denied in a sandbox); the pair link opens nothing or no code; the
@@ -45,6 +49,8 @@ import {
   startRig,
 } from "../helpers/ios-sim";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
+import { iosLogsDir } from "../helpers/ios-devices.mjs";
+import { isNoiseWire, tapConnections, wireConnections } from "../helpers/lan-tap";
 import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
 import { target } from "../helpers/target";
 
@@ -107,12 +113,19 @@ let host: Instance | undefined;
 let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
 let capture = "";
+/** The host's LAN tap (the sniffer's view) and, beside it, `<tap>.plain` (the app's view). */
+let tap = "";
 let projectId = "";
 let listedId = "";
 let deviceId = "";
 /** The stand-in APNs token the phone registers (`-AftermathTestPushToken`), 32 bytes as hex. */
 const pushToken = randomBytes(32).toString("hex");
-const logs = join(tmpdir(), `aftermath-e2e-ios-logs-${process.pid}`);
+/**
+ * The build log and each flow's log, result bundle, screenshots and pushed payloads: kept after the
+ * run as its phone-side evidence (the report names them), swept by the next device-lane run once
+ * this worker is gone (`sweepStaleIosLogs`).
+ */
+const logs = iosLogsDir(process.pid);
 
 test.beforeAll(async ({}, info) => {
   info.setTimeout(SETUP_MS);
@@ -121,6 +134,7 @@ test.beforeAll(async ({}, info) => {
   sim = createSimulator();
   rig = await startRig();
   capture = mkdtempSync(join(tmpdir(), "aftermath-apns-"));
+  tap = join(capture, "lan.tap");
 
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
@@ -131,6 +145,7 @@ test.beforeAll(async ({}, info) => {
       AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       AFTERMATH_TEST_APNS: `capture:${capture}`,
+      AFTERMATH_TEST_LAN_TAP: tap,
     },
   });
   await signInOwner(host);
@@ -385,15 +400,22 @@ test("ios-sim-push", async () => {
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
   const a = host!;
   const thread = await createThread(a.page, projectId, PUSH_TITLE, { permissionMode: "ask" });
+  // ios-sim-pair left this row: only a newer write shows the relaunched app registered again.
+  const registeredAt = () => query(`SELECT updated_at AS at FROM push_registrations WHERE device_id = ?`, deviceId)[0]?.at as string | undefined;
+  const pairedAt = registeredAt();
+  expect(pairedAt, "ios-sim-pair registered").toBeDefined();
   const { phone, simShot } = startFlow(t, "testPush", {
     AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
     AFTERMATH_E2E_PUSH_TITLE: PUSH_TITLE,
     AFTERMATH_E2E_PUSH_BODY: PUSH_BODY,
   });
 
-  // Launched and connected: registered (again) with the stand-in token.
+  // Launched and connected: registered again (a fresh write, not pair's row) with the stand-in token.
   await phone.says("launched");
-  await expect.poll(() => query(`SELECT token FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken }]);
+  await expect
+    .poll(() => (registeredAt() ?? "") > pairedAt!, { timeout: UI_MS, message: "the relaunched app registered its token again" })
+    .toBe(true);
+  expect(query(`SELECT token FROM push_registrations WHERE device_id = ?`, deviceId)).toEqual([{ token: pushToken }]);
   rig!.toPhone("registered");
   await phone.says("home");
 
@@ -469,4 +491,51 @@ test("ios-sim-new-chat", async () => {
   // And on the Mac: its sidebar lists it.
   await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
   await screenshot(a.page, t, "a-after");
+});
+
+// The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
+// protected by the code and the owner's Approve), registered its static once (`POST /noise-key`),
+// then every connection of the flows above was Noise. Read from the tap the whole run wrote.
+// How this can fail: the phone never registers (no `noise_pub`, its `/rpc` stays signed plaintext
+// under the iPhone transition); it registers but keeps dialing in plaintext; a Noise connection
+// leaks a marker (the encryption is not applied to what the app sends); the app's view of the Noise
+// connections is not HTTP (the tap decrypts nothing: the check would be vacuous).
+test("ios-sim-noise-sniffer", async () => {
+  const t = "ios-sim-noise-sniffer";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const registered = query(`SELECT noise_pub AS pub FROM paired_devices WHERE id = ?`, deviceId);
+  expect(registered[0]?.pub, "the phone registered its Noise static").toEqual(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/));
+
+  const app = tapConnections(tap);
+  const wire = wireConnections(tap);
+  const signedPlain: string[] = [];
+  const noiseConns: number[] = [];
+  for (const [conn, bytes] of wire) {
+    if (isNoiseWire(bytes.in)) {
+      noiseConns.push(conn);
+      continue;
+    }
+    const head = bytes.in.toString("latin1");
+    const headers = head.slice(0, Math.max(0, head.indexOf("\r\n\r\n"))).toLowerCase();
+    if (headers.includes("aftermath-sig:")) signedPlain.push(head.split("\r\n")[0] ?? "");
+  }
+  // The registration is the phone's only signed plaintext request.
+  expect(signedPlain).toEqual(["POST /noise-key HTTP/1.1"]);
+  expect(noiseConns.length).toBeGreaterThan(3);
+  const markers = [SEND_TEXT, NEW_CHAT_TEXT, TOOLS_TEXT, "aftermath-sig", "Aftermath-Sig", "/rpc", "SubscribeThread", "HTTP/1.1"];
+  for (const conn of noiseConns) {
+    const bytes = wire.get(conn)!;
+    for (const m of markers) {
+      expect(bytes.in.includes(m), `conn ${conn} in: ${m}`).toBe(false);
+      expect(bytes.out.includes(m), `conn ${conn} out: ${m}`).toBe(false);
+    }
+    // The app's view of the same connection is HTTP: the decrypted tap lines up with the wire.
+    expect(app.get(conn)?.in.toString("latin1")).toMatch(/^(GET|POST) \//);
+  }
+  // Not vacuous: the phone's signed `/rpc` upgrades crossed those connections, readable only by the
+  // host (its WebSocket frames are client-masked, so the message text itself is not matched here).
+  const signedRpc = noiseConns.filter((c) => /^GET \/rpc HTTP\/1\.1\r\n/.test(app.get(c)!.in.toString("latin1")) && app.get(c)!.in.toString("latin1").toLowerCase().includes("aftermath-sig:"));
+  expect(signedRpc.length).toBeGreaterThan(0);
+  await screenshot(host!.page, t, "a-after");
+  evidence(t, { noiseConnections: noiseConns.length, signedRpcOverNoise: signedRpc.length, signedPlain, markers });
 });

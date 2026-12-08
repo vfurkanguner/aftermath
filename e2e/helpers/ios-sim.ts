@@ -9,12 +9,11 @@
 // 2026-12-07), and says so instead of hanging.
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { destroyIosDevice, iosDeviceName, sweepStaleIosDevices } from "./ios-devices.mjs";
+import { destroyIosDevice, iosDerivedDataDir, iosDeviceName, newestXctestrun, sweepStaleIosDevices, sweepStaleIosLogs } from "./ios-devices.mjs";
 import { expectedDefault } from "./phase12-sim-set";
 import { repoRoot } from "./target";
 
@@ -24,8 +23,8 @@ export const IOS_SCHEME = "Aftermath";
 /** The app's bundle id (Debug and Release alike; spec §6.1). */
 export const IOS_BUNDLE_ID = "co.getaftermath.ios";
 export const UI_TEST_CLASS = "AftermathUITests/PhoneFlows";
-/** Kept between runs so a rerun builds incrementally; the device lane runs one test at a time. */
-export const DERIVED_DATA = join(tmpdir(), "aftermath-e2e-ios-derived");
+/** Kept between runs so a rerun builds incrementally; one per checkout (worktrees never share it). */
+export const DERIVED_DATA = iosDerivedDataDir(repoRoot);
 
 const XCRUN = "/usr/bin/xcrun";
 const SIMCTL_MS = 120_000;
@@ -82,6 +81,8 @@ function run(cmd: string, args: string[], log: string, env: NodeJS.ProcessEnv = 
  */
 export async function buildForTesting(log: string): Promise<string> {
   const products = join(DERIVED_DATA, "Build", "Products");
+  // An earlier Xcode's .xctestrun must never be the one picked: only this build's remain.
+  if (existsSync(products)) for (const f of readdirSync(products)) if (f.endsWith(".xctestrun")) rmSync(join(products, f), { force: true });
   const build = run(
     XCRUN,
     ["xcodebuild", "build-for-testing", "-project", IOS_PROJECT, "-scheme", IOS_SCHEME, "-configuration", "Debug", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", DERIVED_DATA],
@@ -89,10 +90,10 @@ export async function buildForTesting(log: string): Promise<string> {
   );
   const { code, tail } = await build.exited;
   if (code !== 0) throw new Error(`xcodebuild build-for-testing failed (${code}); log: ${log}\n${tail}`);
-  const xctestrun = readdirSync(products)
-    .filter((f) => f.startsWith(`${IOS_SCHEME}_`) && f.endsWith(".xctestrun") && f.includes("iphonesimulator"))
-    .sort()
-    .at(-1);
+  const xctestrun = newestXctestrun(
+    readdirSync(products).map((name) => ({ name, mtimeMs: statSync(join(products, name)).mtimeMs })),
+    IOS_SCHEME,
+  );
   if (xctestrun === undefined) throw new Error(`no .xctestrun in ${products}`);
   return join(products, xctestrun);
 }
@@ -101,9 +102,13 @@ export async function buildForTesting(log: string): Promise<string> {
 
 export type Sim = { udid: string; name: string; runtime: string; deviceType: string };
 
-/** A run-owned iPhone on the newest iOS runtime, booted. Stale ones from killed runs are swept first. */
+/**
+ * A run-owned iPhone on the newest iOS runtime, booted. Stale ones from killed runs, and the logs of
+ * workers that are gone, are swept first.
+ */
 export function createSimulator(): Sim {
   sweepStaleIosDevices();
+  sweepStaleIosLogs();
   const { runtime, deviceType } = expectedDefault();
   const name = iosDeviceName(process.pid, randomBytes(4).toString("hex"));
   const udid = simctl(["create", name, deviceType, runtime]).trim();

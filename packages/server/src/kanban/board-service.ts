@@ -431,6 +431,7 @@ export const boardServiceLayer = (
       const badge = state.badge;
       const inWindow = live !== undefined && live.phase === "window" && live.startsAtMs !== null;
       const harnessCard = card.attention === "harness-error" ? harnessCardTitleOf(card.lastError ?? undefined) : null;
+      const waiting = engine.waitingForOf(card.id);
       return {
         id: card.id,
         projectId: card.projectId,
@@ -446,9 +447,10 @@ export const boardServiceLayer = (
         worktree: worktreeStateOf(card, worktree),
         badge,
         failureReason: badge === "failed" ? (failureReasons.get(card.id) ?? null) : null,
-        waitingFor: badge === "queued" ? engine.waitingForOf(card.id) : null,
-        testRunsRunning:
-          badge === "queued" && engine.waitingForOf(card.id) === "test-run" ? engine.testRunsRunning() : null,
+        // A whole-suite run waits past its claim (its suite's plan asked), so with any badge.
+        waitingFor: badge === "queued" || waiting === "whole-suite" ? waiting : null,
+        testRunsRunning: badge === "queued" && waiting === "test-run" ? engine.testRunsRunning() : null,
+        ...(waiting === "whole-suite" ? { wholeSuiteRunning: engine.wholeSuiteRunning() } : {}),
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         queuePosition: state.queuePosition,
         undoRunId: inWindow ? live.id : null,

@@ -31,7 +31,7 @@ let seq = 0;
 const run = (
   mode: PermissionMode,
   opts: { readonly card?: boolean; readonly answer?: "approve" | "deny"; readonly always?: ReadonlyArray<string>; readonly turnEndsFirst?: boolean; readonly deleted?: boolean } = {},
-): Promise<{ readonly result: ApproveOutcome; readonly requests: number; readonly status: string }> => {
+): Promise<{ readonly result: ApproveOutcome; readonly requests: number; readonly status: string; readonly pendingTool?: ReadonlyArray<string | undefined> }> => {
   const layer = approvalGateLayer.pipe(
     Layer.provideMerge(threadHubLayer),
     Layer.provideMerge(dbLayer(mkdtempSync(join(R, "data", "db-")))),
@@ -70,12 +70,15 @@ const run = (
           Effect.map((events) => events.flatMap((e) => (e.body.type === "approval-request" ? [e.body.requestId] : []))),
         );
       let requests: ReadonlyArray<string> = [];
+      let pendingTool: ReadonlyArray<string | undefined> | undefined;
       if (opts.answer !== undefined || opts.deleted === true) {
         for (let i = 0; i < 50 && requests.length === 0; i += 1) {
           yield* Effect.sleep("10 millis");
           requests = yield* requestsOf();
         }
         // Another turn of the thread ends (or is interrupted) while the view's ask waits.
+        // The pending request's tool, for that thread only (`/rpc-once` refuses plans and questions by it).
+        pendingTool = [gate.pendingTool(threadId, requests[0]!), gate.pendingTool("other-thread", requests[0]!)];
         if (opts.turnEndsFirst === true) yield* gate.cancelAll(threadId);
         // The thread is deleted while the view's ask waits: it ends now, nobody answers it.
         if (opts.deleted === true) yield* gate.cancelAppAsks(threadId);
@@ -83,7 +86,8 @@ const run = (
       }
       const result = yield* Fiber.join(fiber);
       requests = yield* requestsOf();
-      return { result, requests: requests.length, status: hub.status(threadId) };
+      const answered = requests[0] === undefined ? undefined : gate.pendingTool(threadId, requests[0]);
+      return { result, requests: requests.length, status: hub.status(threadId), ...(pendingTool === undefined ? {} : { pendingTool: [...pendingTool, answered] }) };
     }).pipe(Effect.provide(layer), Effect.scoped, Effect.orDie),
   );
 };
@@ -97,7 +101,8 @@ test("an always-allowed tool goes through in ask mode", async () => {
 });
 
 test("ask mode asks the owner outside any turn, and the answer decides", async () => {
-  expect(await run("ask", { answer: "approve" })).toMatchObject({ result: "allow", requests: 1 });
+  // While it waits, the gate names its tool (for its own thread only); once answered, nothing is pending.
+  expect(await run("ask", { answer: "approve" })).toMatchObject({ result: "allow", requests: 1, pendingTool: [TOOL, undefined, undefined] });
   const denied = await run("ask", { answer: "deny" });
   expect(denied).toMatchObject({ result: "deny", requests: 1 });
   // An app ask never puts an idle thread into "awaiting approval".
