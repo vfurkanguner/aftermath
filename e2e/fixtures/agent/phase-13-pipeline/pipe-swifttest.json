@@ -1,0 +1,21 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "apps/ios/UITests/PhoneFlows.swift" },
+      "output": "Wrote apps/ios/UITests/PhoneFlows.swift",
+      "apply": [{ "op": "write", "path": "apps/ios/UITests/PhoneFlows.swift", "text": "// the test turn's own UI flow\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "apps/ios/AftermathKit/Tests/AftermathKitTests/NoiseTests.swift" },
+      "output": "Wrote apps/ios/AftermathKit/Tests/AftermathKitTests/NoiseTests.swift",
+      "apply": [
+        { "op": "write", "path": "apps/ios/AftermathKit/Tests/AftermathKitTests/NoiseTests.swift", "text": "// the test turn's own unit test\n" }
+      ]
+    },
+    { "type": "text", "text": "Swift tests written." }
+  ]
+}
