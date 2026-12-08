@@ -122,14 +122,25 @@ test("ds-keyboard-context-menu", async () => {
   const trigger = page.getByTestId("ds-context-trigger");
   const menu = page.getByTestId("ds-context-menu");
   const last = page.getByTestId("ds-context-last");
-  // Shift+F10 opens it at the trigger; the arrows and Enter run an item.
+  // Shift+F10 opens it at the trigger; the arrows and Enter run an item. The pointer is parked
+  // away first: the menu opens where the trigger is, and an item under the pointer would start
+  // highlighted (one ArrowDown then lands on the second item: seen, "copy" instead of "rename").
+  await page.mouse.move(0, 0);
   await trigger.focus();
   await page.keyboard.press("Shift+F10");
   await expect(menu).toBeVisible();
   const t = (await trigger.boundingBox())!;
   const m = (await menu.boundingBox())!;
   expect(Math.abs(m.x - (t.x + t.width / 2)), "opens at the trigger").toBeLessThan(t.width);
+  const items = menu.getByRole("menuitem");
   await page.keyboard.press("ArrowDown");
+  // Home pins the highlight to the first item whatever the open left highlighted.
+  await page.keyboard.press("Home");
+  await expect(items.first()).toHaveAttribute("data-highlighted", "");
+  await page.keyboard.press("ArrowDown");
+  await expect(items.nth(1)).toHaveAttribute("data-highlighted", "");
+  await page.keyboard.press("ArrowUp");
+  await expect(items.first()).toHaveAttribute("data-highlighted", "");
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(last).toHaveText("Last action: rename");
