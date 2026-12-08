@@ -129,7 +129,12 @@ test("ds-keyboard-context-menu", async () => {
   const t = (await trigger.boundingBox())!;
   const m = (await menu.boundingBox())!;
   expect(Math.abs(m.x - (t.x + t.width / 2)), "opens at the trigger").toBeLessThan(t.width);
+  // Radix focuses the first item on a keyboard open only when no pointer move came after the key
+  // (its `isUsingKeyboard`), so a lone ArrowDown landed on Rename or Copy by timing. Home pins the
+  // first item; the arrows then move down and back.
+  await page.keyboard.press("Home");
   await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(last).toHaveText("Last action: rename");

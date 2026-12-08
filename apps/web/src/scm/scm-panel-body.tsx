@@ -382,6 +382,8 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       onKeyDown={onPanelKey}
       className="@container flex h-full min-h-0 flex-col overflow-hidden bg-bg text-ui-base text-text"
     >
+      {/* The panel's own heading: its sections' and cards' titles (h3) sit under it. */}
+      <h2 className="sr-only">Source Control</h2>
       {/* Header */}
       <div className="flex flex-col border-b border-border">
         {targets.length > 0 ? (

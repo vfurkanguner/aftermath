@@ -15,6 +15,7 @@ import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { undoLastSync } from "@/data/board";
+import { refreshProjectGit } from "@/data/project-git";
 
 /*
  * UI 2 (2026-12-08): the project checkout's sync state under the Source Control toolbar, moved
@@ -49,6 +50,8 @@ export function ScmSyncLine({ projectId, git, onUndone }: { readonly projectId: 
       setConfirming(false);
       if (refusal !== null) pushNoticeToast(refusal);
       onUndone();
+      // The sidebar's git line follows at once (↓1 again).
+      void refreshProjectGit(projectId);
     });
   };
 

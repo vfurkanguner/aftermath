@@ -525,6 +525,10 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
       leave: async ({ page }) => {
         await resetScreen(page);
+        // Closed, so the next screens' focus walk never lands in its diff.
+        const tab = page.locator('[data-testid="dock-tab"][data-kind="scm"]');
+        for (let i = await tab.count(); i > 0; i--) await tab.first().getByTestId("dock-tab-close").dispatchEvent("click");
+        await expect(page.getByTestId("scm-panel")).toHaveCount(0, { timeout: UI_MS });
         const back = dsPrevious.theme;
         dsPrevious.theme = null;
         if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
