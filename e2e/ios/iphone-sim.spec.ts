@@ -8,7 +8,9 @@
 //    `simctl push`; the banner shows the Notification Service Extension's rewritten text, and the
 //    captured body carries no title in clear;
 // 5. new chat (spec §12): the compose button → message → Send; the thread opens on the phone and
-//    shows on the Mac.
+//    shows on the Mac;
+// 6. notification switches (spec §6.5, §7.3): Settings' per-host switches read and save the host's
+//    push prefs; with the APNs key cleared on the Mac the phone says it needs one.
 //
 // How this can fail (written before the code): the build or the simulator never comes up (said in
 // words: CoreSimulatorService denied in a sandbox); the pair link opens nothing or no code; the
@@ -206,7 +208,7 @@ const remoteHost = async (page: Page, until: (h: PhoneHost) => boolean): Promise
 };
 
 /** Settings → Remote access → iPhone notifications: a P-256 .p8 made here (never stored in the repo). */
-const setApnsKey = async (section: Locator): Promise<void> => {
+const setApnsKey = async (section: Locator, registered = 0): Promise<void> => {
   const notifications = section.getByTestId("iphone-notifications");
   await expect(notifications).toBeVisible({ timeout: UI_MS });
   const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
@@ -214,7 +216,7 @@ const setApnsKey = async (section: Locator): Promise<void> => {
   await notifications.getByTestId("apns-team-id").fill(TEAM_ID);
   await notifications.getByTestId("apns-p8").fill(p8);
   await notifications.getByTestId("apns-save").click();
-  await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(0), { timeout: UI_MS });
+  await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(registered), { timeout: UI_MS });
 };
 
 const query = (sql: string, ...params: string[]): Record<string, unknown>[] => {
@@ -482,4 +484,50 @@ test("ios-sim-new-chat", async () => {
   // And on the Mac: its sidebar lists it.
   await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
   await screenshot(a.page, t, "a-after");
+});
+
+// iPhone M5 follow-up (spec §6.5, §7.3): Settings → the host's Notifications group. The phone reads
+// its switches (`GetPushPrefs`) and saves a flip (`SetPushPrefs`) into the host's `push_prefs`; with
+// the host's APNs key cleared it says "Notifications need an APNs key on <host>" instead.
+// How this can fail: no group, or no switches with a key set (`configured` misread); a flip that
+// never reaches `push_prefs`, or touches the other switches; the switches still shown without a key,
+// or the no-key words without the host's name; the saved switch not read back after the key returns.
+// (Permission denied on the phone is not driven here: the simulator's grant can't be revoked from the
+// rig; `PushSettingsState` covers it in AftermathKit's tests.)
+test("ios-sim-notification-switches", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-notification-switches";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const { hostId, hostName } = await remoteHost(a.page, (h) => h.hostId !== null);
+  const prefs = () => query(`SELECT approvals, turns, cards FROM push_prefs WHERE device_id = ?`, deviceId);
+  const { phone, simShot } = startFlow(t, "testNotificationSwitches", { AFTERMATH_E2E_LISTED_THREAD_ID: listedId, AFTERMATH_E2E_HOST_ID: hostId! });
+
+  // Key set: the three switches, all on.
+  await phone.says("switches");
+  simShot("switches");
+
+  // Turns off from the phone: saved on the host, the others untouched.
+  await phone.says("turns-off");
+  await expect.poll(prefs, { timeout: UI_MS, message: "the phone's flip reached push_prefs" }).toEqual([{ approvals: 1, turns: 0, cards: 1 }]);
+
+  // The owner clears the APNs key on the Mac.
+  const section = await remoteSection(a.page);
+  const notifications = section.getByTestId("iphone-notifications");
+  await notifications.getByTestId("iphone-notifications-clear").click();
+  await expect(notifications.getByTestId("iphone-notifications-status")).toHaveAttribute("data-configured", "false", { timeout: UI_MS });
+  await screenshot(a.page, t, "a-key-cleared");
+  rig!.toPhone("key-cleared");
+
+  // The phone says the key is missing, naming the host, instead of the switches.
+  expect(await phone.says("nokey")).toBe(`Notifications need an APNs key on ${hostName}.`);
+  simShot("nokey");
+
+  // Key back (this phone is registered): the switches return with Turns still off; the phone turns it on.
+  await setApnsKey(section, 1);
+  rig!.toPhone("key-set");
+  await phone.says("turns-on");
+  simShot("restored");
+  await phone.passed();
+  await expect.poll(prefs, { timeout: UI_MS, message: "turning it back on reached push_prefs" }).toEqual([{ approvals: 1, turns: 1, cards: 1 }]);
 });
