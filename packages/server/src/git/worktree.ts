@@ -1749,6 +1749,9 @@ const gitRecords = (
  * file, a directory (an untracked nested repo, which `ls-files` lists as `dir/`, or a gitlink),
  * a special file, or a path leading out of the worktree.
  */
+/** Files hashed at once by `changedFiles` and `worktreeFingerprint` (results keep git's order). */
+const HASH_CONCURRENCY = 16;
+
 const hashWorktreeFile = (dir: string, rel: string): Effect.Effect<string | null, WorktreeError> =>
   Effect.promise(async (): Promise<{ readonly sha256: string | null } | { readonly unhashable: string }> => {
     if (rel === "" || isAbsolute(rel) || rel.split("/").includes("..")) return { unhashable: "unsafe-path" };
@@ -1799,17 +1802,20 @@ export const changedFiles = (
       env,
     );
     const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
-    const out: ChangedFile[] = [];
+    const listed: Array<{ readonly path: string; readonly deleted: boolean; readonly untracked: boolean }> = [];
     for (let i = 0; i + 1 < status.length; i += 2) {
-      const letter = status[i] ?? "";
-      const path = status[i + 1] ?? "";
-      const sha256 = letter.startsWith("D") ? null : yield* hashWorktreeFile(dir, path);
-      out.push({ path, sha256, untracked: false });
+      listed.push({ path: status[i + 1] ?? "", deleted: (status[i] ?? "").startsWith("D"), untracked: false });
     }
-    for (const path of untracked) {
-      out.push({ path, sha256: yield* hashWorktreeFile(dir, path), untracked: true });
-    }
-    return out;
+    for (const path of untracked) listed.push({ path, deleted: false, untracked: true });
+    // Hashed a few at a time (order kept): one by one, thousands of files take tens of seconds.
+    return yield* Effect.forEach(
+      listed,
+      (f): Effect.Effect<ChangedFile, WorktreeError> =>
+        f.deleted
+          ? Effect.succeed({ path: f.path, sha256: null, untracked: false })
+          : Effect.map(hashWorktreeFile(dir, f.path), (sha256) => ({ path: f.path, sha256, untracked: f.untracked })),
+      { concurrency: HASH_CONCURRENCY },
+    );
   });
 
 /** One line the card added since its base: its file (as git spells it), 1-based line, text. */
@@ -2053,9 +2059,8 @@ export const worktreeFingerprint = (path: string): Effect.Effect<WorktreeFingerp
       )),
     ].sort();
     const files = createHash("sha256");
-    for (const rel of untracked) {
-      files.update(`${rel}\0${(yield* hashWorktreeFile(dir, rel)) ?? "-"}\0`);
-    }
+    const hashes = yield* Effect.forEach(untracked, (rel) => hashWorktreeFile(dir, rel), { concurrency: HASH_CONCURRENCY });
+    untracked.forEach((rel, i) => files.update(`${rel}\0${hashes[i] ?? "-"}\0`));
     // Each part is hashed on its own and the digests joined, so no part can spell another.
     const treeSha256 = sha256Hex(`${status}\n${diff}\n${files.digest("hex")}\n`);
     return { head, treeSha256 };

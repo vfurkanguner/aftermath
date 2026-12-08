@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -53,8 +53,16 @@ export interface McpServersShape {
   readonly turnServers: (projectId: string) => Effect.Effect<Readonly<Record<string, McpConnection>>>;
   /** An enabled managed server's connection by name; null when none. */
   readonly connection: (projectId: string, name: string) => Effect.Effect<McpConnection | null>;
-  /** The CLI's statuses from a chat's turn in the project. */
-  readonly noteStatus: (projectId: string, servers: ReadonlyArray<{ readonly name: string; readonly status: string }>) => void;
+  /**
+   * The CLI's statuses from a chat's turn in the project. Only an owner chat's turn runs the managed
+   * servers (and lets an enabled one override the configured server of that name), so only its
+   * statuses are kept: a card's or a grantee's turn may run the repo's server of the same name.
+   */
+  readonly noteStatus: (
+    projectId: string,
+    servers: ReadonlyArray<{ readonly name: string; readonly status: string }>,
+    turn: { readonly ownerChat: boolean },
+  ) => void;
 }
 
 export class McpServersService extends Context.Service<McpServersService, McpServersShape>()("aftermath/McpServers") {}
@@ -309,8 +317,19 @@ export const mcpServersLayer = (opts: McpServersOptions) =>
               try: async () => {
                 const file = join(path, SHARE_FILE);
                 const tmp = `${file}.aftermath-${randomUUID()}.tmp`;
-                await writeFile(tmp, content, { encoding: "utf8", flag: "wx", mode: 0o644 });
-                await rename(tmp, file);
+                // An existing file keeps its permissions (a 0600 .mcp.json stays 0600); a new one is 0644.
+                const mode = await lstat(file).then(
+                  (st) => st.mode & 0o777,
+                  () => 0o644,
+                );
+                try {
+                  await writeFile(tmp, content, { encoding: "utf8", flag: "wx", mode });
+                  await chmod(tmp, mode); // past the umask
+                  await rename(tmp, file);
+                } catch (e) {
+                  await rm(tmp, { force: true });
+                  throw e;
+                }
               },
               catch: () => new McpShareFailed({ message: "Could not write .mcp.json." }),
             });
@@ -340,7 +359,8 @@ export const mcpServersLayer = (opts: McpServersOptions) =>
           Effect.catchCause(() => Effect.succeed(null)),
         );
 
-      const noteStatus: McpServersShape["noteStatus"] = (projectId, servers) => {
+      const noteStatus: McpServersShape["noteStatus"] = (projectId, servers, turn) => {
+        if (!turn.ownerChat) return;
         const seen = statuses.get(projectId) ?? new Map<string, string>();
         for (const s of servers) {
           seen.delete(s.name);

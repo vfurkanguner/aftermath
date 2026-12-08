@@ -165,6 +165,36 @@ final class NoiseStreamTests: XCTestCase {
         _ = host
     }
 
+    func testADestroyedCipherStateRefusesInsteadOfPassingThrough() throws {
+        let c = NoiseCipherState(Data(repeating: 1, count: 32))
+        c.destroy()
+        XCTAssertThrowsError(try c.encrypt(ad: Data(), Data("secret".utf8))) { XCTAssertEqual($0 as? NoiseError, .destroyed) }
+        XCTAssertThrowsError(try c.decrypt(ad: Data(), Data(count: 32))) { XCTAssertEqual($0 as? NoiseError, .destroyed) }
+        // The handshake's key-less state still passes through (Noise semantics).
+        XCTAssertEqual(try NoiseCipherState().encrypt(ad: Data(), Data("hi".utf8)), Data("hi".utf8))
+    }
+
+    func testASendAfterCloseNeverGoesOutInClear() async throws {
+        /// A transport that still delivers after close (the case the ordering must not rely on).
+        final class Leaky: ByteStream, @unchecked Sendable {
+            let inner: PipeEnd
+            init(_ inner: PipeEnd) { self.inner = inner }
+            func send(_ data: Data) { inner.send(data) }
+            func receive() async throws -> Data { try await inner.receive() }
+            func close() {}
+        }
+        let (a, b) = PipeEnd.pair()
+        let hostStatic = X25519Private()
+        let phoneStatic = X25519Private()
+        async let hostSide = NoiseStream.respond(b, prologue: Data(), s: hostStatic, authorize: { _ in true })
+        let phone = try await NoiseStream.initiate(Leaky(a), prologue: Data(), s: phoneStatic, rs: hostStatic.publicKey.rawRepresentation, timeout: 5)
+        let host = try await hostSide
+        phone.close()
+        phone.send(Data("POST /rpc signed-secret".utf8))
+        XCTAssertNil(a.wire.range(of: Data("signed-secret".utf8)))
+        _ = host
+    }
+
     func testAnUnknownStaticIsRefused() async throws {
         let (a, b) = PipeEnd.pair()
         let hostStatic = X25519Private()
@@ -328,6 +358,31 @@ final class StreamWebSocketTests: XCTestCase {
             XCTFail("closed")
         } catch {}
     }
+
+    func testACloseMidDialClosesTheUpgradedStreamNobodyAsksFor() async throws {
+        let (a, b) = PipeEnd.pair()
+        let socket = StreamWebSocket(url: URL(string: "ws://h:1/rpc")!, headers: [:], timeout: 5) { a }
+        // The dial got as far as the request; close lands before the host's 101.
+        let read = try await StreamReader(b).until(Data("\r\n\r\n".utf8), max: 65536)
+        let head = try XCTUnwrap(read)
+        socket.close()
+        let key = String(decoding: head, as: UTF8.self).components(separatedBy: "\r\n").first { $0.hasPrefix("Sec-WebSocket-Key: ") }!.dropFirst(19)
+        let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        b.send(Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n".utf8))
+        // No `ready()` ever runs again; the stream is closed anyway.
+        for _ in 0 ..< 200 where !a.isClosed { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(a.isClosed)
+    }
+
+    func testACloseAfterTheDialFinishedButBeforeAnyReadClosesTheStream() async throws {
+        let (a, b) = PipeEnd.pair()
+        let socket = StreamWebSocket(url: URL(string: "ws://h:1/rpc")!, headers: [:], timeout: 5) { a }
+        _ = try await WSServer.upgrade(b)
+        try await Task.sleep(for: .milliseconds(50)) // the upgrade is done; nothing called ready()
+        socket.close()
+        for _ in 0 ..< 200 where !a.isClosed { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(a.isClosed)
+    }
 }
 
 /// A dialer onto an in-memory Noise host that answers one HTTP request per connection.
@@ -383,7 +438,9 @@ final class NoiseHostTransportTests: XCTestCase {
 
 /// Interop with the host's own Noise (`noise.ts`, `noise-duplex.ts`) and Node's HTTP server: run
 /// only when `AFTERMATH_NOISE_INTEROP=<port>,<hostStaticHex>,<hostId>,<phonePrivHex>` names a
-/// listening interop host (the card's verification, not part of `swift test` otherwise).
+/// listening interop host. The host is `packages/server/src/test-support/noise-interop-host.ts`;
+/// one command starts it and runs this test against it:
+/// `cd packages/server && AFTERMATH_SWIFT_INTEROP=1 npx vp test run src/remote/noise-interop.test.ts`.
 final class NoiseInteropTests: XCTestCase {
     func testAgainstTheHostsNoise() async throws {
         guard let spec = ProcessInfo.processInfo.environment["AFTERMATH_NOISE_INTEROP"] else { throw XCTSkip("no interop host") }

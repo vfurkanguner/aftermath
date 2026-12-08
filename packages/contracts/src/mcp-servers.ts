@@ -182,6 +182,9 @@ export const mcpInputProblem = (input: ManagedMcpServerInput): string | null => 
       if (seen.has(p.key)) return `${p.key} is listed twice.`;
       seen.add(p.key);
       if (!p.secret && p.value === undefined) return `${p.key} needs a value.`;
+      // An empty secret would overwrite the Keychain value (or store one) with "": leave the value
+      // out to keep a stored one.
+      if (p.secret && p.value === "") return `${p.key} needs a value.`;
     }
   }
   const tooLong = [input.command, input.url, ...input.args, ...[...input.env, ...input.headers].map((p) => p.value ?? "")].some(

@@ -22,6 +22,9 @@ import { makeGitRepo } from "./helpers/project";
  *    key, never the value (not on the page, not in the database file, not in the Keychain file in
  *    the clear); its tool runs in an owner chat with the value; its status then shows; after a
  *    restart the value comes back from the Keychain; switched off, the turn no longer gets it.
+ *  - mcp-servers-secret-form-keeps-stored-value (follow-ups H): unticking and re-ticking Secret
+ *    keeps the stored value, a renamed key loses the keep hint, a new secret without a value is
+ *    refused; the turn still gets the real secret after the save.
  *  - mcp-servers-share-with-repo: "Share with repo" shows the whole new `.mcp.json` with a
  *    `${NAME}` placeholder for the secret and writes exactly that on confirm.
  */
@@ -189,6 +192,59 @@ test("mcp-servers-secret-env-runs-in-chat", async () => {
   await closeSettings(again.page);
   await sendAndWait(again.page, dataDir, chat, thread.id, "mprobe");
   expect(lastToolOutput(dataDir, thread.id)).toBe("no tracker server on this turn");
+  expect(allBytes(dataDir)).not.toContain(SECRET);
+});
+
+test("mcp-servers-secret-form-keeps-stored-value", async () => {
+  test.setTimeout(180_000);
+  const { page, dataDir, projectId } = await setup();
+  const panel = await openMcp(page);
+  const row = await addTracker(panel);
+
+  // Unticking then re-ticking Secret on the stored secret still keeps it ("leave empty to keep it").
+  await row.getByTestId("mcp-edit").click();
+  const form = page.getByTestId("mcp-form");
+  const pair = form.getByTestId("mcp-form-env").first();
+  const value = pair.getByTestId("mcp-pair-value");
+  const secret = pair.getByTestId("mcp-pair-secret");
+  await expect(value).toHaveAttribute("placeholder", /Keychain/);
+  await secret.uncheck();
+  await expect(secret).not.toBeChecked();
+  await expect(value).toHaveAttribute("placeholder", "");
+  await secret.check();
+  await expect(value).toHaveValue("");
+  await expect(value).toHaveAttribute("placeholder", /Keychain/);
+
+  // A renamed key has nothing stored under it: no keep hint; renamed back, the hint returns.
+  const key = pair.getByTestId("mcp-pair-key");
+  await key.fill("RENAMED_TOKEN");
+  await expect(value).toHaveAttribute("placeholder", "");
+  await key.fill(ENV_KEY);
+  await expect(value).toHaveAttribute("placeholder", /Keychain/);
+
+  // A new secret with no value is refused, not stored as "".
+  await form.getByTestId("mcp-add-env").click();
+  const extra = form.getByTestId("mcp-form-env").nth(1);
+  await extra.getByTestId("mcp-pair-key").fill("EXTRA_TOKEN");
+  await expect(extra.getByTestId("mcp-pair-secret")).toBeChecked();
+  await form.getByTestId("mcp-form-save").click();
+  await expect(form.getByTestId("settings-error")).toHaveText("EXTRA_TOKEN needs a value.", { timeout: UI_MS });
+  await expect(form).toBeVisible();
+  await screenshot(page, "mcp-servers-empty-secret-refused");
+
+  // Without the extra row, the re-ticked secret saves and keeps its stored value.
+  await extra.getByTestId("mcp-pair-remove").click();
+  await form.getByTestId("mcp-form-save").click();
+  await expect(page.getByTestId("mcp-form")).toHaveCount(0, { timeout: UI_MS });
+  await expect(row.locator(`[data-testid="mcp-pair"][data-key="${ENV_KEY}"]`)).toHaveText(`env ${ENV_KEY} · secret (Keychain)`);
+  await expect(row.locator('[data-testid="mcp-pair"][data-key="EXTRA_TOKEN"]')).toHaveCount(0);
+  await closeSettings(page);
+
+  // The turn still gets the real secret (an empty value would fail the server's check).
+  const thread = await threadOf(page, projectId, "Kept secret", { permissionMode: "auto" });
+  const chat = await openThreadPanel(page, thread);
+  await sendAndWait(page, dataDir, chat, thread.id, "mprobe");
+  expect(lastToolOutput(dataDir, thread.id)).toBe(`tools: ${TOOL}; ${TOOL}: ok`);
   expect(allBytes(dataDir)).not.toContain(SECRET);
 });
 

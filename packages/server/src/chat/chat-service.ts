@@ -399,7 +399,8 @@ export type TurnCaller = "local" | "remote-owner" | "remote-non-owner";
 /** See `ChatServiceShape.setProjectMcp`. `servers` never fails (empty on any error). */
 export interface ProjectMcpProvider {
   readonly servers: (projectId: string) => Effect.Effect<Readonly<Record<string, McpConnection>>>;
-  readonly noteStatus: (projectId: string, servers: McpStatusSignal["servers"]) => void;
+  /** `ownerChat`: the turn ran the managed servers (only those statuses are kept). */
+  readonly noteStatus: (projectId: string, servers: McpStatusSignal["servers"], turn: { readonly ownerChat: boolean }) => void;
 }
 
 /** See `ChatServiceShape.addTurnTools`. Never fails; an empty list gives the turn nothing. */
@@ -1490,7 +1491,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ),
               // MCP servers (Settings): the CLI's status of its servers, kept per project, never stored.
               Stream.tap((event) =>
-                event.type === "mcp-status" ? Effect.sync(() => projectMcp?.noteStatus(thread.projectId, event.servers)) : Effect.void,
+                event.type === "mcp-status" ? Effect.sync(() => projectMcp?.noteStatus(thread.projectId, event.servers, { ownerChat })) : Effect.void,
               ),
               Stream.filter(
                 (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal | McpStatusSignal> =>
