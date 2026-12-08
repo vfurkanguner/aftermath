@@ -6,6 +6,7 @@ import {
   GOOGLE_CLIENT_FIELD_MAX,
   GoogleClient,
   KEYCHAIN_DIR,
+  McpSecrets,
   type SERVER_CONFIG,
   type SHELL_TO_SERVER,
 } from "@aftermath/contracts";
@@ -47,6 +48,8 @@ const KEYCHAIN_READ_FAILED_MESSAGE = `${KEYCHAIN_READ_FAILED}: Aftermath could n
 const PROBE_BYTES = 16;
 export const DATA_KEY_FILE = "data-key.bin";
 export const GOOGLE_CLIENT_FILE = "google-client.bin";
+/** MCP servers (Settings, per project): the managed servers' secret values, one Keychain-encrypted JSON map. */
+export const MCP_SECRETS_FILE = "mcp-secrets.bin";
 /** The stand-in's own AES key, in the stand-in dir (a named dir keeps it out of the data dir; the hidden fallback does not). */
 const STAND_IN_KEY_FILE = "stand-in.key";
 const STAND_IN_CIPHER = "aes-256-gcm";
@@ -167,6 +170,8 @@ interface KeychainState {
    * time). `null`: none saved, or a file a working Keychain cannot open (kept, logged once).
    */
   googleClient?: GoogleClient | null;
+  /** Like `googleClient`: `undefined` until read (or after a Keychain that did not work). */
+  mcpSecrets?: McpSecrets;
 }
 
 let state: KeychainState | undefined;
@@ -319,12 +324,62 @@ export const writeGoogleClient = (v: GoogleClient | null): void => {
   s.googleClient = next;
 };
 
-/** What every server child is told at start: the data key and, when saved, the Google client. */
-export const launchSecrets = (): Pick<SERVER_CONFIG, "dataKey" | "googleClient"> => {
+const isMcpSecrets = Schema.is(McpSecrets);
+
+/**
+ * The managed MCP servers' secret values (Settings › MCP servers), or `{}`: none saved, or a file
+ * that does not open (kept on disk, logged once without its content). Read once, then kept.
+ */
+export const readMcpSecrets = (): McpSecrets => {
+  const s = current();
+  if (s.mcpSecrets !== undefined) return s.mcpSecrets;
+  const file = path.join(s.dir, MCP_SECRETS_FILE);
+  if (!existsSync(file)) {
+    s.mcpSecrets = {};
+    return s.mcpSecrets;
+  }
+  try {
+    const parsed: unknown = JSON.parse(s.cipher.decrypt(readFileSync(file)));
+    if (isMcpSecrets(parsed)) {
+      s.mcpSecrets = { ...parsed };
+      return s.mcpSecrets;
+    }
+  } catch {
+    // Judged below without the content.
+  }
+  if (!cipherWorks(s.cipher)) {
+    console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the MCP secrets are not read this time`);
+    return {};
+  }
+  console.error("[desktop] keychain: the MCP secrets do not open");
+  s.mcpSecrets = {};
+  return s.mcpSecrets;
+};
+
+/** Replaces the managed MCP servers' secrets (the server sends them whole); an empty map removes the file. */
+export const writeMcpSecrets = (values: McpSecrets): void => {
+  const s = current();
+  ensureDir(s.dir);
+  const file = path.join(s.dir, MCP_SECRETS_FILE);
+  const next = { ...values };
+  try {
+    if (Object.keys(next).length === 0) rmSync(file, { force: true });
+    else writePrivate(file, s.cipher.encrypt(JSON.stringify(next)));
+    s.mcpSecrets = next;
+  } catch {
+    // The server still holds them for this run; they are lost at the next start.
+    console.error("[desktop] keychain: the MCP secrets could not be saved");
+  }
+};
+
+/** What every server child is told at start: the data key and, when saved, the Google client and the MCP secrets. */
+export const launchSecrets = (): Pick<SERVER_CONFIG, "dataKey" | "googleClient" | "mcpSecrets"> => {
   const googleClient = readGoogleClient();
+  const mcpSecrets = readMcpSecrets();
   return {
     dataKey: dataKey().toString(DATA_KEY_ENCODING),
     ...(googleClient === null ? {} : { googleClient }),
+    ...(Object.keys(mcpSecrets).length === 0 ? {} : { mcpSecrets }),
   };
 };
 

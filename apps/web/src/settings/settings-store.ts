@@ -8,6 +8,7 @@ export const SETTINGS_TABS = [
   "sandbox",
   "device",
   "browser",
+  "mcp",
   "accounts",
   "remote",
 ] as const;

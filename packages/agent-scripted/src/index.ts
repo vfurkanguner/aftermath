@@ -217,7 +217,9 @@ const bashEnv = (ctx: TurnContext, keys: ReadonlyArray<string>): Promise<string>
 
 const probeMcp = (ctx: TurnContext, server: string, call: string | undefined): Promise<string> =>
   new Promise((resolveProbe) => {
-    const config = ctx.turnMcpServers?.[server];
+    // The turn's own server first, then the project's managed one (Settings › MCP servers), as the adapter merges them.
+    const managed = ctx.projectMcpServers?.[server];
+    const config = ctx.turnMcpServers?.[server] ?? (managed?.type === "stdio" ? managed : undefined);
     if (config === undefined) return resolveProbe(`no ${server} server on this turn`);
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
@@ -698,9 +700,15 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         const name = `mcp__${step.server}__${step.call ?? "tools_list"}`;
         return Stream.concat(
           Stream.make({ type: "tool-call", toolCallId, name, input: {} } as AgentEvent),
-          Stream.fromEffect(
-            Effect.promise(() => probeMcp(ctx, step.server, step.call)).pipe(
-              Effect.map((output): AgentEvent => ({ type: "tool-result", toolCallId, output, isError: false })),
+          Stream.fromEffect(Effect.promise(() => probeMcp(ctx, step.server, step.call))).pipe(
+            Stream.flatMap((output) =>
+              Stream.make(
+                // As the CLI's `system/init` reports a server it started: a managed one only.
+                ...(ctx.projectMcpServers?.[step.server] !== undefined && ctx.turnMcpServers?.[step.server] === undefined
+                  ? [{ type: "mcp-status", servers: [{ name: step.server, status: /^tools: [^;]/.test(output) ? "connected" : "failed" }] } as AgentEvent]
+                  : []),
+                { type: "tool-result", toolCallId, output, isError: false } as AgentEvent,
+              ),
             ),
           ),
         );

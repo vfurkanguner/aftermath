@@ -84,10 +84,10 @@ export {
   isLoopbackTestApi,
   type TestApi,
 } from "./account-env.js";
-import { withTurnMcp } from "./mcp-option.js";
+import { withProjectMcp, withTurnMcp } from "./mcp-option.js";
 import { turnToolNamesOf, turnToolsShape, withTurnTools } from "./board-tools-option.js";
 export { turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
-export { buildMcpOption, type SharedMcpServers, withTurnMcp } from "./mcp-option.js";
+export { buildMcpOption, type SharedMcpServers, withProjectMcp, withTurnMcp } from "./mcp-option.js";
 export {
   SANDBOX_NETWORK,
   SANDBOX_UNAVAILABLE_MESSAGE,
@@ -969,7 +969,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Plus the turn's in-process tool servers (phase 13: `aftermath-board`), this turn only.
         // Task 5b fix round 5: a non-owner's turn (`forceAsk`) gets none of the owner's shared servers.
         const shared = ctx.forceAsk === true ? undefined : yield* sharedMcpFor(opts, ctx.account);
-        const withMcp = withTurnMcp(shared, ctx.turnMcpServers);
+        // MCP servers (Settings): the project's managed servers on an owner chat's turn, over the shared ones.
+        const withMcp = withTurnMcp(withProjectMcp(shared, ctx.projectMcpServers), ctx.turnMcpServers);
         return runTurn(query, ctx, images, withMcp, sdk);
       }),
     );

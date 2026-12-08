@@ -233,6 +233,13 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   McpAppReadResource: HOST_ONLY,
   McpAppMessage: HOST_ONLY,
   McpAppModelContext: HOST_ONLY,
+  // MCP servers (Settings, per project): commands that run on this Mac and their secrets; the owner's own window only.
+  ListMcpServers: HOST_ONLY,
+  SaveMcpServer: HOST_ONLY,
+  SetMcpServerEnabled: HOST_ONLY,
+  RemoveMcpServer: HOST_ONLY,
+  PreviewMcpShare: HOST_ONLY,
+  ShareMcpServer: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,

@@ -1143,7 +1143,31 @@ const threadMoveFollowUpsMigration = Effect.gen(function* () {
 });
 
 /**
- * 0051 follow-up kinds (owner decision 2026-12-08): `cards.kind` (NULL: an ordinary card;
+ * 0051 (MCP servers, per project): the servers Aftermath manages for a project. `env_json` and
+ * `headers_json` hold `[{ key, secret, value? }]`: a secret's value is never here (the Keychain,
+ * through the desktop main). A name is unique within its project. Idempotent.
+ */
+const projectMcpServersMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS project_mcp_servers (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    command TEXT NOT NULL,
+    args_json TEXT NOT NULL,
+    url TEXT NOT NULL,
+    env_json TEXT NOT NULL,
+    headers_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  )`;
+});
+
+/**
+ * 0052 follow-up kinds (owner decision 2026-12-08): `cards.kind` (NULL: an ordinary card;
  * `follow-up`: an approve's minor and nit findings, `follow-up-batch`: the weekly card collecting
  * them), `cards.follow_up_keys` (JSON array: the keys of the findings a follow-up card holds, for
  * dedupe; NULL: none), `cards.follow_up_of` (an archived follow-up card: the weekly card that
@@ -1217,5 +1241,6 @@ export const migrations = {
   "0048_thread_move": threadMoveMigration,
   "0049_card_main_conflict": cardMainConflictMigration,
   "0050_thread_move_follow_ups": threadMoveFollowUpsMigration,
-  "0051_follow_up_kinds": followUpKindsMigration,
+  "0051_project_mcp_servers": projectMcpServersMigration,
+  "0052_follow_up_kinds": followUpKindsMigration,
 };

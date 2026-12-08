@@ -84,7 +84,7 @@ export const CardRow = Schema.Struct({
   /** How many tests the last passing merge check skipped in the sandbox (`sandbox_skips.count`; 0: none). */
   sandboxSkipCount: Schema.Int,
   /**
-   * Follow-up kinds (0051): `follow-up` / `follow-up-batch` for the harness's follow-up cards
+   * Follow-up kinds (0052): `follow-up` / `follow-up-batch` for the harness's follow-up cards
    * (null: an ordinary card); the keys of the findings a follow-up card holds (`followUpKey`, for
    * dedupe); an archived follow-up card's weekly card.
    */

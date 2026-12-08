@@ -30,5 +30,6 @@ export * from "./schedule.js";
 export * from "./scheduled.js";
 export * from "./browser.js";
 export * from "./mcp-apps.js";
+export * from "./mcp-servers.js";
 export * from "./thread-move.js";
 export * from "./needs-you.js";

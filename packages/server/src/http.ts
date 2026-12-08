@@ -70,7 +70,10 @@ import { frameHandlersLayer } from "./handlers/frames.js";
 import { frameRoute } from "./frames/frame-route.js";
 import { htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
+import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
 import { mcpAppsLayer } from "./mcp-apps/service.js";
+import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
+import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
 import { resolveAccountFor } from "./accounts/resolve.js";
@@ -605,9 +608,20 @@ export const startServer = (
     if (opts.shellPort.connected) yield* followShellBrowser(shellBrowser, opts.shellPort.messages).pipe(Effect.forkIn(scope));
     chatService.addTurnTools(browserToolsProvider({ browser: shellBrowser, prefs: () => appSettings.get().browser }));
 
+    // MCP servers (Settings, per project): the managed servers, their Keychain-held secrets, and
+    // the enabled ones on every owner chat's turn in their project.
+    const mcpServers = yield* Layer.buildWithScope(
+      mcpServersLayer({ secrets: opts.secrets?.mcpSecrets ?? makeMcpSecretStore(undefined, null) }).pipe(
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    const managedMcp = Context.get(mcpServers, McpServersService);
+    chatService.setProjectMcp({ servers: managedMcp.turnServers, noteStatus: managedMcp.noteStatus });
+
     // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
     const mcpApps = yield* Layer.buildWithScope(
-      mcpAppsLayer().pipe(
+      mcpAppsLayer({ managed: (projectId, server) => Effect.runPromise(managedMcp.connection(projectId, server)) }).pipe(
         Layer.provide(Layer.succeedContext(renders)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
@@ -850,6 +864,7 @@ export const startServer = (
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
+      mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),

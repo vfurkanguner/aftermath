@@ -78,9 +78,9 @@ const MINOR: ReviewFinding = { file: "src/a.ts", line: 3, severity: "minor", tex
 const OLDER: ReviewFinding = { file: "src/old.ts", line: 9, severity: "nit", text: "NIT-OLD: an older typo", origin: "older" };
 const approve = (findings: ReadonlyArray<ReviewFinding>): ReviewReport => ({ verdict: "approve", summary: "Fine.", findings });
 
-test("0051 is the next migration after 0050", () => {
+test("0052 is the next migration after 0051", () => {
   const keys = Object.keys(migrations);
-  expect(keys[keys.indexOf("0050_thread_move_follow_ups") + 1]).toBe("0051_follow_up_kinds");
+  expect(keys[keys.indexOf("0051_project_mcp_servers") + 1]).toBe("0052_follow_up_kinds");
 });
 
 // Failure: the review of a follow-up card opened "Follow-ups: Follow-ups …", an endless tail.
