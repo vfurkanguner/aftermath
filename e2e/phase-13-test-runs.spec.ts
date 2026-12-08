@@ -440,9 +440,10 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   await expect(waits).toBeVisible();
 
   // The first whole-suite run holds on past the base timeout (its reserve covers it), so the second
-  // one waits longer than its own whole time limit.
-  const goneOne = Number(probe("go-whole-one")!.goAt);
-  await sleep(Math.max(0, goneOne + WHOLE_TIMEOUT_MS + 3_000 - Date.now()));
+  // one waits longer than its own whole time limit. Its wait starts at its own plan (written after
+  // the first one's go), so the hold is measured from there.
+  const plannedTwo = Number(probe("plan-whole-two")!.plannedAt);
+  await sleep(Math.max(0, plannedTwo + WHOLE_TIMEOUT_MS + 5_000 - Date.now()));
   expect(probe("go-whole-two")).toBeNull();
   release("whole-one");
   await waitColumn(e.page, "whole one", "done", TEST_RUN_MS);
