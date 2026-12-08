@@ -143,4 +143,10 @@ export default defineConfig({
       /^@modelcontextprotocol\//,
     ],
   },
+  test: {
+    // Many server tests drive real git (fixture repos, worktrees, fetches). The merge queue runs the
+    // whole suite on a loaded machine, where those took over the default 5s and failed one run after
+    // another (sync, merge-revert, thread-move; 2026-12-08). A hang still fails, just later.
+    testTimeout: 30_000,
+  },
 });
