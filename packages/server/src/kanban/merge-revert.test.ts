@@ -265,7 +265,8 @@ test("refusals change nothing: not merged, checkout on another branch, merge no 
     expect(f.moves).toEqual([]);
     expect(f.fixCards).toEqual([]);
   }
-});
+  // Four fixture repos through real git: slow on a loaded machine, like the test below.
+}, 30_000);
 
 test("the dependency install runs before the revert's checks: a harness failure is refused, the revert's own is needs-card", async () => {
   const order: string[] = [];
@@ -304,7 +305,9 @@ test("the dependency install runs before the revert's checks: a harness failure 
   expect(own.states.at(-1)).toEqual({ state: "merged", reason: REVERT_NEEDS_CARD });
   expect(own.fixCards).toHaveLength(1);
   expect(own.moves).toEqual([]);
-});
+  // Three fixture repos and three reverts through real git: slow on a loaded machine (it timed
+  // out at the default 5s in the merge check, 2026-12-08).
+}, 30_000);
 
 test("Merge column (2026-12-07): a reverted card leaves Done, under the same lock as its state; one that needs a card stays", async () => {
   const f = fixture();
