@@ -1,7 +1,10 @@
 import {
   type AgentId,
   type DayString,
+  type ExtraUsage,
   type InvalidTimeZone,
+  type PlanLimits,
+  type PlanUsageReport,
   type RateLimitSignal,
   USAGE_NOTIFY_COALESCE_MS,
   USAGE_TOP_THREADS,
@@ -57,6 +60,19 @@ export interface UsageServiceShape {
     signal: RateLimitSignal,
     threadId?: string,
   ) => Effect.Effect<void>;
+  /**
+   * UI 3: stores a usage check's windows under `accountId` (status `rejected` at 100 % used,
+   * else `allowed`) and keeps its extra usage in memory; watchers then recompute.
+   */
+  readonly recordPlanUsage: (
+    agent: AgentId,
+    accountId: string,
+    report: PlanUsageReport,
+  ) => Effect.Effect<void>;
+  /** UI 3: every account's plan windows and extra usage. */
+  readonly planLimits: Effect.Effect<PlanLimits>;
+  /** UI 3: `planLimits` at once, then after changes, coalesced as `watch`. */
+  readonly watchPlan: Stream.Stream<PlanLimits>;
   /** True while usage stored before migration 0005 is still being back-filled. */
   readonly computing: () => boolean;
   /** True once a back-fill stopped on a database error (until the next start retries it). */
@@ -69,7 +85,7 @@ export interface UsageServiceShape {
     sessionId: string,
   ) => Effect.Effect<UsageSnapshot | null>;
   /** Diagnostics: open `watch` streams, a count only. */
-  readonly stats: () => { readonly watchers: number };
+  readonly stats: () => { readonly watchers: number; readonly planWatchers: number };
 }
 
 /** The usage RPCs' engine. DB failures surface as defects; the RPC layer maps them. */
@@ -86,6 +102,7 @@ export const usageServiceLayer = Layer.effect(
     // Ends every open watch stream when the server closes.
     yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
     let watchers = 0;
+    let planWatchers = 0;
 
     const changed = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
 
@@ -175,6 +192,7 @@ export const usageServiceLayer = Layer.effect(
           endDay,
           range,
           ...rows,
+          extraUsage: extrasFor(accountId),
           queryMs,
           ...(computing ? { computing: true } : {}),
           ...(partial ? { partial: true } : {}),
@@ -182,35 +200,71 @@ export const usageServiceLayer = Layer.effect(
         return result;
       });
 
+    /** Extra usage per account from the last usage check: memory only, never stored. */
+    const extras = new Map<string, ExtraUsage>();
+    const extrasFor = (accountId?: string): ExtraUsage[] =>
+      [...extras.values()].filter((e) => accountId === undefined || e.accountId === accountId);
+
     const watch: UsageServiceShape["watch"] = (tz, endDay, range, accountId) =>
-      Stream.unwrap(
+      sampled(
+        "usage",
+        assertTimeZone(tz).pipe(Effect.andThen(summary(tz, endDay, range, accountId))),
+        () => summary(tz, endDay, range, accountId),
+      );
+
+    /**
+     * `first` at once, then `read` after each change, coalesced: wait for a change, let the window
+     * collect more, drop what it collected (the read that follows covers it), then read. Subscribed
+     * before the first read, so a change during it is never lost. `kind` picks the open-stream count.
+     */
+    function sampled<A, E>(
+      kind: "usage" | "plan",
+      first: Effect.Effect<A, E>,
+      read: () => Effect.Effect<A, E>,
+    ): Stream.Stream<A, E> {
+      const count = (n: number) => () => {
+        if (kind === "usage") watchers += n;
+        else planWatchers += n;
+      };
+      return Stream.unwrap(
         Effect.gen(function* () {
-          yield* assertTimeZone(tz);
-          yield* Effect.acquireRelease(
-            Effect.sync(() => {
-              watchers += 1;
-            }),
-            () =>
-              Effect.sync(() => {
-                watchers -= 1;
-              }),
-          );
-          // Subscribed before the first read: a change during it is never lost.
+          yield* Effect.acquireRelease(Effect.sync(count(1)), () => Effect.sync(count(-1)));
           const subscription = yield* PubSub.subscribe(changes);
-          // Wait for a change, let the window collect more, drop what it collected (the read
-          // that follows covers it), then read. A change during the read stays queued and
-          // starts the next window.
           const sample = PubSub.take(subscription).pipe(
             Effect.andThen(Effect.sleep(Duration.millis(USAGE_NOTIFY_COALESCE_MS))),
             Effect.andThen(PubSub.takeUpTo(subscription, CHANGE_CAPACITY)),
-            Effect.andThen(summary(tz, endDay, range, accountId)),
+            Effect.andThen(Effect.suspend(read)),
           );
-          return Stream.concat(
-            Stream.fromEffect(summary(tz, endDay, range, accountId)),
-            Stream.fromEffectRepeat(sample),
-          );
+          return Stream.concat(Stream.fromEffect(first), Stream.fromEffectRepeat(sample));
         }),
       );
+    }
+
+    const planLimits: UsageServiceShape["planLimits"] = Effect.suspend(() =>
+      Usage.rateLimits().pipe(
+        withDb,
+        Effect.map((rateLimits): PlanLimits => ({ rateLimits, extraUsage: extrasFor() })),
+      ),
+    );
+
+    const recordPlanUsage: UsageServiceShape["recordPlanUsage"] = (agent, accountId, report) =>
+      Effect.gen(function* () {
+        const observedAt = new Date().toISOString();
+        for (const w of report.windows) {
+          const signal: RateLimitSignal = {
+            type: "rate-limit",
+            window: w.window,
+            status: w.usedPct !== null && w.usedPct >= 100 ? "rejected" : "allowed",
+            usedPct: w.usedPct,
+            resetsAt: w.resetsAt,
+          };
+          yield* Usage.upsertRateLimit(agent, signal, observedAt, undefined, accountId).pipe(withDb);
+        }
+        if (report.extraUsage === null) extras.delete(accountId);
+        else extras.set(accountId, { accountId, ...report.extraUsage, observedAt });
+        // Always: the panel's "as of" moves even when every value is the same.
+        yield* changed;
+      });
 
     const recordRateLimit: UsageServiceShape["recordRateLimit"] = (agent, signal, threadId) =>
       Usage.upsertRateLimit(agent, signal, new Date().toISOString(), threadId).pipe(
@@ -223,11 +277,14 @@ export const usageServiceLayer = Layer.effect(
       changed,
       watch,
       recordRateLimit,
+      recordPlanUsage,
+      planLimits,
+      watchPlan: sampled("plan", planLimits, () => planLimits),
       baselineFor: (threadId, sessionId) => Usage.baselineFor(threadId, sessionId).pipe(withDb),
       computing: () => computing,
       partial: () => partial,
       ready: Deferred.await(ready),
-      stats: () => ({ watchers }),
+      stats: () => ({ watchers, planWatchers }),
     });
   }),
 );

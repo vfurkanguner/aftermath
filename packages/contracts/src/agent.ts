@@ -305,8 +305,33 @@ export interface DraftTextRequest {
   readonly model: string;
 }
 
+/** UI 3: one plan window from a usage check. `usedPct` 0 to 100. */
+export interface PlanUsageWindow {
+  readonly window: string;
+  readonly usedPct: number | null;
+  readonly resetsAt: string | null;
+}
+
+/**
+ * UI 3: an account's plan limits, asked without a turn. `available` false: plan limits do not
+ * apply to the login (an API key). `extraUsage` amounts in major units (dollars); null when the
+ * check did not report it.
+ */
+export interface PlanUsageReport {
+  readonly available: boolean;
+  readonly windows: ReadonlyArray<PlanUsageWindow>;
+  readonly extraUsage: {
+    readonly enabled: boolean;
+    readonly spent: number | null;
+    readonly limit: number | null;
+    readonly currency: string;
+  } | null;
+}
+
 export interface AgentAdapter {
   readonly info: AgentInfo;
+  /** UI 3: the account's plan limits without a turn. Absent: the agent cannot check. */
+  readonly planUsage?: (account: AccountContext) => Effect.Effect<PlanUsageReport, AgentError>;
   /** Part 2 §S6: one-shot text with no tools. Absent: the agent cannot draft. */
   readonly draftText?: (req: DraftTextRequest) => Effect.Effect<string, AgentError>;
   /** Runs one turn. Must end after emitting turn-completed or turn-failed, or fail with AgentError. */

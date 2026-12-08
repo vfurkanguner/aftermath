@@ -341,6 +341,32 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await expect(page.getByTestId("usage-panel")).toBeVisible({ timeout: UI_MS });
     },
   },
+  // UI 3: the "Plan left" cards filled by "Check now" (the scripted agent's usage check), in every
+  // theme: the default theme at every viewport, the others at the default one. The theme in force
+  // before is put back on leave.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `usage-plan-left-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        await page.keyboard.press("Meta+KeyU");
+        await expect(page.getByTestId("usage-panel")).toBeVisible({ timeout: UI_MS });
+        const card = page.locator('[data-testid^="rate-limits-account-"]').first();
+        await expect(card).toBeVisible({ timeout: UI_MS });
+        if ((await card.getAttribute("data-has-data")) !== "true") {
+          await card.locator('[data-testid^="usage-check-now-"]').click();
+          await expect(card).toHaveAttribute("data-has-data", "true", { timeout: UI_MS });
+        }
+      },
+      leave: async ({ page }) => {
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
   {
     name: "settings",
     reach: async ({ page }) => {
