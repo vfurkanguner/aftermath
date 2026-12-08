@@ -65,7 +65,18 @@ function jsonReporter(): ReporterDescription[] {
   return [["json", { outputFile: join(dir, `${lane ?? "serial"}.json`) }]];
 }
 
+/**
+ * `scripts/board-e2e.mjs` sets this to when the run must stop starting tests (epoch ms, its time
+ * budget; scripts/board-e2e/budget.mjs): each lane gets what is left as Playwright's
+ * `globalTimeout`, so near the board's deadline it starts no more tests and still writes its
+ * report, instead of being killed mid-run. At least 1 ms (0 would mean no limit). Unset: none.
+ */
+const STOP_AT_ENV = "AFTERMATH_E2E_STOP_AT";
+const stopAt = Number(process.env[STOP_AT_ENV] ?? "");
+const globalTimeout = Number.isFinite(stopAt) && stopAt > 0 ? Math.max(1, Math.round(stopAt - Date.now())) : undefined;
+
 export default defineConfig({
+  ...(globalTimeout === undefined ? {} : { globalTimeout }),
   testDir: ".",
   testMatch: lane === DEVICE ? DEVICE_SPECS : "*.spec.ts",
   testIgnore: functional ? [...liveIgnore, ...DEVICE_SPECS] : liveIgnore,

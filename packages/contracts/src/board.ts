@@ -354,6 +354,9 @@ export const sandboxSkipsCopy = (count: number): string =>
 /** The slot a test run's suite ran in (owner 2026-12-08: at most one whole-suite run at a time). */
 export const TEST_RUN_SLOTS = ["test", "whole-suite"] as const;
 export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
+/** Why a test run ended before every selected test ran (it ended with the report it had). */
+export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget"] as const;
+export type TestRunIncompleteReason = (typeof TEST_RUN_INCOMPLETE_REASONS)[number];
 
 export const TestReport = Schema.Struct({
   passed: NonNegativeInt,
@@ -375,6 +378,19 @@ export const TestReport = Schema.Struct({
   slot: Schema.optionalKey(Schema.Literals(TEST_RUN_SLOTS)),
   workers: Schema.optionalKey(PositiveInt),
   queuedMs: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The run's own wall time, from its go (after any slot wait; its start when it wrote no plan) to
+   * the suite's exit: install, build, the tests and the main check (the Metrics cards; the
+   * whole-suite time limit is derived from it).
+   */
+  runMs: Schema.optionalKey(NonNegativeInt),
+  /** The part of `runMs` the adapter spent re-running failures at main's head. */
+  mainCheckMs: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The run stopped starting tests near its time limit and ended with what it had (`time-budget`):
+   * a harness failure, never the card's (no automatic round spent).
+   */
+  incomplete: Schema.optionalKey(Schema.Literals(TEST_RUN_INCOMPLETE_REASONS)),
 });
 export type TestReport = typeof TestReport.Type;
 

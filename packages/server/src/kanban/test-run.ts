@@ -72,6 +72,8 @@ const EXIT_NOT_FOUND = 127;
 /** e2e's exit codes (`e2e run --help`): 0 pass, 1 a test failed. */
 const EXIT_PASSED = 0;
 const EXIT_TESTS_FAILED = 1;
+/** The suite could not run (scripts/board-e2e); also a run that stopped on its time budget. */
+const EXIT_ERROR = 2;
 const APP_POLL_MS = 250;
 /** One "does the App URL answer" probe gives up after this. */
 const APP_PROBE_TIMEOUT_MS = 1_000;
@@ -203,9 +205,14 @@ export const E2E_PARALLEL_RUNS_ENV = "E2E_PARALLEL_RUNS";
  */
 export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
 
+/**
+ * `incomplete`: the suite stopped starting tests near its time limit and ended with the report it
+ * had (`report.incomplete`): kept, but a harness failure, never the card's (no round spent).
+ */
 export type SuiteOutcome =
   | { readonly kind: "passed"; readonly report: TestReport }
   | { readonly kind: "failed"; readonly report: TestReport }
+  | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
 /** The env of every child: the server's (its login PATH merged), no `AFTERMATH_*`, telemetry off. */
@@ -548,6 +555,13 @@ export const COMMAND_MISSING_COPY = "The e2e command was not found.";
 export const COMMAND_FAILED_COPY = "The e2e command could not start.";
 export const NO_TESTS_COPY = "The suite selected no tests.";
 export const REPORT_UNSAVED_COPY = "The test report could not be saved.";
+/** Where a test run's harness failure happened (its "Harness: …" card names it). */
+export const SUITE_HARNESS_WHERE = "Test run";
+/** A suite that stopped near its time limit (`incomplete: time-budget`), with the tests it left unrun. */
+export const incompleteTimeBudgetCopy = (notRun: number | null) =>
+  `Incomplete: time budget. The test run stopped starting tests near its time limit${
+    notRun === null || notRun === 0 ? "" : ` (${notRun} ${notRun === 1 ? "test" : "tests"} not run)`
+  } and ended with the report it had.`;
 const exitedCopy = (code: number | null, line: string | null) =>
   `e2e could not run the suite (exit ${code ?? "signal"})${line === null ? "." : `: ${line}`}`;
 
@@ -580,6 +594,12 @@ const ReportDocument = Schema.Struct({
   schemaVersion: Schema.String,
   run: Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+    /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
+    mainCheckMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+    /** The adapter stopped starting tests near the run's deadline (scripts/board-e2e/budget.mjs). */
+    incomplete: Schema.optionalKey(
+      Schema.Struct({ reason: Schema.String, notRun: Schema.optionalKey(NonNegativeInt) }),
+    ),
     results: Schema.Array(ReportResult),
     summary: Schema.Struct({
       selected: NonNegativeInt,
@@ -590,6 +610,8 @@ const ReportDocument = Schema.Struct({
   }),
 });
 type ReportDocument = typeof ReportDocument.Type;
+/** The one reason a suite ends incomplete (`TEST_RUN_INCOMPLETE_REASONS`). */
+const TIME_BUDGET = "time-budget";
 /** Exported for tests (the board adapter's report, scripts/board-e2e). */
 export const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(ReportDocument));
 
@@ -720,6 +742,8 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),
+    ...(doc.run.mainCheckMs === undefined ? {} : { mainCheckMs: Math.round(doc.run.mainCheckMs) }),
+    ...(doc.run.incomplete?.reason === TIME_BUDGET ? { incomplete: TIME_BUDGET } : {}),
     failures,
     ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
     ...(skips.skipped.length > 0 ? { skipped: skips.skipped } : {}),
@@ -783,6 +807,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const timeOut = (ms: number) => setTimeout(() => settle({ kind: "error", message: timedOutCopy(ms) }), ms);
     let deadline = Date.now() + spec.timeoutMs;
     let timer = timeOut(spec.timeoutMs);
+    /** When the run's own time (the report's `runMs`) starts: now, or at a planned suite's go. */
+    let startedAt = Date.now();
     let planPoll: NodeJS.Timeout | undefined;
     /** The slot, workers and queue wait the kept report records (owner 2026-12-08: the Metrics cards). */
     let placement: { slot: SuiteGrant["slot"]; workers?: number; queuedMs: number } = {
@@ -825,6 +851,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
               if (settled) return;
               const queuedMs = Date.now() - askedAt;
               placement = { slot: grant.slot, workers: grant.workers, queuedMs };
+              // The run's own time (`runMs`) starts at the go too.
+              startedAt = Date.now();
               deadline = Date.now() + grant.timeoutMs;
               timer = timeOut(grant.timeoutMs);
               try {
@@ -851,10 +879,17 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       // The owner's app died under the suite: whatever it reported, it did not test this app.
       if (spec.app !== null && appExited) return { kind: "error", message: APP_STOPPED_COPY };
       const doc = await readReport(outputDir);
+      const runMs = Math.max(0, Date.now() - startedAt);
+      // Stopped near its time limit (the adapter exits 2 so an older board shows a harness-side
+      // error): kept, and never the card's failure, whatever the tests that ran said.
+      if (Option.isSome(doc) && doc.value.run.incomplete?.reason === TIME_BUDGET && code !== null && code <= EXIT_ERROR) {
+        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
+        return { kind: "incomplete", report, message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null) };
+      }
       if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
         const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
         if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
-        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement };
+        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
         if (failing || report.failed > 0) return { kind: "failed", report };
         return { kind: "passed", report };
       }

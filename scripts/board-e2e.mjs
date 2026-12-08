@@ -92,6 +92,7 @@ import {
   unrunnableReason,
 } from "./board-e2e/select.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
+import { budgetStopped, incompleteNote, markIncomplete, STOP_AT_ENV, stopAtOf } from "./board-e2e/budget.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
 import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
@@ -295,8 +296,7 @@ function ownScreenshots() {
 }
 
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
-function writeReport(jsonDir, output, selection, notes, runExit, checks) {
-  const lanes = readLaneReports(jsonDir);
+function writeReport(lanes, output, selection, notes, runExit, checks) {
   // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
   // the report keeps that failure (the packaging externals check), with the missing report as one.
   const laneless = withoutLaneReports(lanes, checks, runExit);
@@ -416,6 +416,11 @@ if (go !== null) {
 }
 /** The run's deadline (epoch ms): the go's (it starts after any slot wait), else the board's env. */
 const runDeadline = go?.deadlineMs ?? Number(process.env.E2E_DEADLINE_MS ?? "");
+/**
+ * When the tests stop starting (scripts/board-e2e/budget.mjs): the deadline less the main check's
+ * reserve (a whole-suite run) and the report's margin. Null: no deadline (a run by hand).
+ */
+const stopAt = stopAtOf({ deadline: runDeadline, reserveMs: wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0 });
 
 const output = resolve(process.cwd(), opts.output);
 const jsonDir = join(output, "playwright");
@@ -497,19 +502,41 @@ const runExit = await run(
     "--grep-invert",
     PERF_GREP_INVERT,
   ],
-  { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir, ...workersEnv },
+  {
+    AFTERMATH_E2E_TARGET: "dev",
+    AFTERMATH_E2E_JSON_DIR: jsonDir,
+    ...workersEnv,
+    ...(stopAt === null ? {} : { [STOP_AT_ENV]: String(stopAt) }),
+  },
 );
+const lanes = readLaneReports(jsonDir);
 let doc;
 try {
-  doc = writeReport(jsonDir, output, selection, notes, runExit, checks);
+  doc = writeReport(lanes, output, selection, notes, runExit, checks);
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
 }
 
+// Stopped near the deadline (Playwright's globalTimeout): the report it has, marked incomplete. No
+// main check (there is no time for it, and an incomplete run is the harness's, not the card's).
+if (stopAt !== null && budgetStopped(lanes)) {
+  doc = markIncomplete(doc, lanes);
+  writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
+  writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
+  const { summary } = doc.run;
+  console.log(
+    `\nboard-e2e: ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky before the time budget ran out; report in ${output}`,
+  );
+  // Exit 2 with the report: this board keeps it as incomplete; an older one shows a test error.
+  console.error(`ERROR board-e2e: ${incompleteNote(doc.run.incomplete.notRun)}`);
+  process.exit(EXIT_ERROR);
+}
+
 // A failed whole-suite run: are its failures main's? Only the failed tests, at main's head.
 const failedBefore = doc.run.summary.failed;
 if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
+  const mainCheckStart = Date.now();
   const tests = failedTests(doc);
   const deadline = runDeadline;
   const late = tooLateFor(Number.isFinite(deadline) && deadline > 0 ? deadline - Date.now() : null);
@@ -532,6 +559,8 @@ if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
     if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, opts.base, short), ...(doc.notes ?? [])] };
     doc = annotateFailures(doc, `checked against ${opts.base} ${short}: passes there, so this change's`);
   }
+  // The board takes it out of the run's time when it learns a whole-suite run's duration.
+  doc = { ...doc, run: { ...doc.run, mainCheckMs: Date.now() - mainCheckStart } };
   writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
   writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
 }

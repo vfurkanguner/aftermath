@@ -252,6 +252,7 @@ import {
   deleteKeptReports,
   E2E_PARALLEL_RUNS_ENV,
   runSuite,
+  SUITE_HARNESS_WHERE,
   type SuiteGrant,
   type SuiteOutcome,
   type SuitePlan,
@@ -263,7 +264,10 @@ import {
   LONE_RUN_WORKERS,
   promotable,
   refreshedAppKey,
+  SUITE_HISTORY_RUNS,
   suiteBudgetMs,
+  suiteRunSampleOf,
+  type SuiteRunSample,
   suiteTimeoutOf,
   suiteWorkers,
   suiteWorkersFor,
@@ -2381,10 +2385,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * before it, else gives its test slot back and waits (its card says "Waiting for the whole-suite
      * slot (1 running)") until `grantWholeSuite` lets it go. The grant's workers come from the
      * machine's parallelism and the suites running now (`suiteWorkers`: fewer beside a whole-suite
-     * run), its time limit from the selection's size and the workers, with the main check's reserve
-     * (`suiteBudgetMs`); the limit starts at the go, so queue time never counts.
+     * run), its time limit from the project's measured whole-suite runs (their `runMs`), the
+     * selection's size and the workers, with the main check's reserve (`suiteBudgetMs`); the limit
+     * starts at the go, so queue time never counts.
      */
     const requestSuiteSlot = (run: LiveRun, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
+      Effect.runPromise(
+        CardRuns.wholeSuiteReports(run.projectId, SUITE_HISTORY_RUNS * 2).pipe(
+          withDb,
+          Effect.map((reports) => reports.flatMap((r) => suiteRunSampleOf(r) ?? [])),
+          // No history readable: the owner's timeout, scaled, as with too few runs.
+          Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<SuiteRunSample>)),
+        ),
+      ).then((history) => grantSuiteSlot(run, plan, baseMs, history));
+
+    const grantSuiteSlot = (
+      run: LiveRun,
+      plan: SuitePlan,
+      baseMs: number,
+      history: ReadonlyArray<SuiteRunSample>,
+    ): Promise<SuiteGrant> =>
       new Promise<SuiteGrant>((resolve) => {
         const go = () => {
           let othersWorkers = 0;
@@ -2401,7 +2421,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           resolve({
             slot: plan.wholeSuite ? "whole-suite" : "test",
             workers,
-            timeoutMs: suiteBudgetMs({ baseMs, workers, tests: plan.tests, suiteTests: plan.suiteTests, reserveMs: plan.reserveMs }),
+            timeoutMs: suiteBudgetMs({
+              baseMs,
+              workers,
+              wholeSuite: plan.wholeSuite,
+              tests: plan.tests,
+              suiteTests: plan.suiteTests,
+              reserveMs: plan.reserveMs,
+              history,
+            }),
           });
         };
         // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
@@ -2763,6 +2791,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       limit: autoRounds,
                     };
                   }
+                } else if (outcome.kind === "incomplete") {
+                  // Stopped near its time limit: the harness's (its attention and streak, a
+                  // "Harness: …" card after repeats), never a round. The card stays in Test.
+                  const out = yield* harnessFailureWrite(card, {
+                    origin: "harness",
+                    where: SUITE_HARNESS_WHERE,
+                    reason: "time-budget",
+                    detail: outcome.message,
+                    retried: false,
+                  });
+                  if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
                 } else {
                   yield* Cards.setAttention(card.id, "test-error", outcome.message);
                 }

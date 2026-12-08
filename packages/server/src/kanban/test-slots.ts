@@ -266,26 +266,117 @@ export const SETUP_SHARE = 0.25;
 /** The most a suite may ask the board to reserve for its main check (`SuitePlan.reserveMs`). */
 export const RESERVE_MAX_MS = 60 * 60_000;
 
+/*
+ * Board tests, 2026-12-08: a whole-suite run of 617 tests on 4 workers took ~42 min and timed out
+ * at a 45 min limit (the owner's 30 + the main check's 15) with "only 3 min of the run's time left".
+ * So the limit comes from measured history, not a constant: the p90 of the project's last
+ * whole-suite runs (their `runMs` less their main check, at the same worker count) × 1.3, plus the
+ * main check's reserve, between a floor and a ceiling. Affected runs scale it by their share of the
+ * suite's tests. Until enough runs are measured, a whole-suite run gets the ceiling.
+ */
+
+/** A whole-suite run's limit is never below this (the main check's reserve included). */
+export const WHOLE_SUITE_FLOOR_MS = 60 * 60_000;
+/** No planned run's limit is above this (or above the owner's timeout, when that is longer). */
+export const SUITE_CEILING_MS = 120 * 60_000;
+/** The whole-suite runs history looks at, newest first. */
+export const SUITE_HISTORY_RUNS = 10;
+/** Fewer measured runs than this: no history (the owner's timeout, scaled, as before). */
+export const SUITE_HISTORY_MIN_RUNS = 3;
+/** The percentile of the measured runs, and the margin on top of it. */
+export const SUITE_HISTORY_PERCENTILE = 0.9;
+export const SUITE_HISTORY_MARGIN = 1.3;
+
+/** One measured whole-suite run: its workers and its time from the go to the end of its tests (main check excluded). */
+export interface SuiteRunSample {
+  readonly workers: number;
+  readonly ms: number;
+}
+
+/** The `p` percentile of `values` (nearest rank); null when empty. */
+export const percentile = (values: ReadonlyArray<number>, p: number): number | null => {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.min(sorted.length, Math.max(1, Math.ceil(p * sorted.length)));
+  return sorted[rank - 1] ?? null;
+};
+
 /**
- * A planned suite's time limit, from its go on (owner 2026-12-08): the owner's timeout is sized
- * for a lone whole-suite run, so its test part scales with the selection's share of the suite and
- * with the workers it got (1 of 4: 4× as long); never below the owner's timeout. The main check's
- * budget (`reserveMs`, a whole-suite run's re-run of its failures at main's head) is added up front,
- * so a slow suite never leaves it "only 3 min of the run's time left".
+ * A whole-suite run's expected time on `workers` from history (newest first): the p90 of the last
+ * `SUITE_HISTORY_RUNS` runs at the same worker count × `SUITE_HISTORY_MARGIN`. Too few at that
+ * count: every run's time scaled to it (2 workers take twice what 4 do). Too few at all: null.
+ */
+export const historyWholeSuiteMs = (history: ReadonlyArray<SuiteRunSample>, workers: number): number | null => {
+  const valid = history.filter((s) => Number.isFinite(s.ms) && s.ms > 0 && Number.isInteger(s.workers) && s.workers > 0);
+  const same = valid.filter((s) => s.workers === workers).slice(0, SUITE_HISTORY_RUNS);
+  const samples =
+    same.length >= SUITE_HISTORY_MIN_RUNS
+      ? same.map((s) => s.ms)
+      : valid.slice(0, SUITE_HISTORY_RUNS).map((s) => (s.ms * s.workers) / Math.max(1, workers));
+  if (samples.length < SUITE_HISTORY_MIN_RUNS) return null;
+  const p90 = percentile(samples, SUITE_HISTORY_PERCENTILE);
+  return p90 === null ? null : p90 * SUITE_HISTORY_MARGIN;
+};
+
+/**
+ * A planned suite's time limit, from its go on (owner 2026-12-08; queue time never counts).
+ * The whole suite's expected time on these workers comes from history (`historyWholeSuiteMs`);
+ * with too little history, from the owner's timeout (sized for a lone whole-suite run) scaled by
+ * the workers (1 of 4: the test part 4× as long). A run's test part then scales with its share of
+ * the suite's tests. The main check's reserve (`reserveMs`, a whole-suite run's re-run of its
+ * failures at main's head) is added up front, so the tests never eat it.
+ * - whole suite: between `WHOLE_SUITE_FLOOR_MS` and `SUITE_CEILING_MS`;
+ * - affected tests: never below the owner's timeout, never above `SUITE_CEILING_MS`.
+ * The ceiling never cuts below the owner's own timeout.
  */
 export const suiteBudgetMs = (p: {
   readonly baseMs: number;
   readonly workers: number;
+  readonly wholeSuite: boolean;
   readonly tests: number | null;
   readonly suiteTests: number | null;
   readonly reserveMs: number;
+  /** The project's measured whole-suite runs, newest first (`CardRuns.wholeSuiteHistory`). */
+  readonly history: ReadonlyArray<SuiteRunSample>;
 }): number => {
   const share =
-    p.tests !== null && p.suiteTests !== null && p.suiteTests > 0 ? Math.min(1, Math.max(0, p.tests / p.suiteTests)) : 1;
+    p.wholeSuite || p.tests === null || p.suiteTests === null || p.suiteTests <= 0
+      ? 1
+      : Math.min(1, Math.max(0, p.tests / p.suiteTests));
   const factor = LONE_RUN_WORKERS / Math.max(1, p.workers);
-  const scaled = p.baseMs * (SETUP_SHARE + (1 - SETUP_SHARE) * share * factor);
+  const measured = historyWholeSuiteMs(p.history, p.workers);
+  const ceiling = Math.max(SUITE_CEILING_MS, p.baseMs);
+  // Nothing measured yet: a whole-suite run gets the ceiling, so it runs to its end and is measured
+  // (a guess from the owner's timeout cut the first ones short, and a cut run measures little).
+  if (measured === null && p.wholeSuite) return Math.round(ceiling);
+  // The whole suite's time on these workers, as its set-up (install, build) and its tests: only the
+  // tests scale with the selection (and, unmeasured, with the workers).
+  const setupMs = (measured ?? p.baseMs) * SETUP_SHARE;
+  const testsMs = measured === null ? p.baseMs * (1 - SETUP_SHARE) * factor : measured * (1 - SETUP_SHARE);
+  const scaled = setupMs + testsMs * share;
   const reserve = Math.min(RESERVE_MAX_MS, Math.max(0, p.reserveMs));
-  return Math.round(Math.max(p.baseMs, scaled) + reserve);
+  const floor = p.wholeSuite ? Math.max(WHOLE_SUITE_FLOOR_MS, p.baseMs) : p.baseMs;
+  return Math.round(Math.min(ceiling, Math.max(floor, Math.max(p.baseMs, scaled) + reserve)));
+};
+
+/**
+ * A stored report as a history sample: a whole-suite run that says its workers and its time
+ * (`runMs`), less its main check. A run stopped on its time budget counts with the time it had (a
+ * lower bound): the next limit is then at least 1.3× it, so a budget that is too short grows until
+ * runs fit. Anything else (an affected run, an older report without `runMs`) is no sample.
+ */
+export const suiteRunSampleOf = (report: {
+  readonly slot?: string;
+  readonly workers?: number;
+  readonly runMs?: number;
+  readonly mainCheckMs?: number;
+  /** Counted all the same (see above). */
+  readonly incomplete?: string;
+}): SuiteRunSample | null => {
+  if (report.slot !== "whole-suite") return null;
+  if (report.workers === undefined || report.runMs === undefined) return null;
+  const ms = report.runMs - (report.mainCheckMs ?? 0);
+  return ms > 0 ? { workers: report.workers, ms } : null;
 };
 
 /**
