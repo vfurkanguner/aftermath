@@ -350,14 +350,17 @@ export const upsertRateLimit = (
   signal: RateLimitSignal,
   observedAt: string,
   threadId?: string,
+  /** UI 3: the account itself (a usage check has no thread); wins over `threadId`. */
+  forAccount?: string,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const owner = threadId === undefined ? [] : yield* query(ACCOUNT_OF_THREAD, [threadId]);
+        const owner =
+          forAccount !== undefined || threadId === undefined ? [] : yield* query(ACCOUNT_OF_THREAD, [threadId]);
         const accountId =
-          typeof owner[0]?.accountId === "string" ? owner[0].accountId : DEFAULT_CLAUDE_ACCOUNT_ID;
+          forAccount ?? (typeof owner[0]?.accountId === "string" ? owner[0].accountId : DEFAULT_CLAUDE_ACCOUNT_ID);
         const before = yield* query(RATE_ROW, [accountId, signal.window]);
         yield* query(
           `INSERT INTO rate_limits (account_id, agent, "window", status, used_pct, resets_at, observed_at)
