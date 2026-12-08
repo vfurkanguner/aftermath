@@ -5,7 +5,8 @@
 //  - ds-keyboard-switch: Space and Enter toggle a Switch; Tab reaches it.
 //  - ds-keyboard-segmented: the arrows move and choose in a SegmentedControl (looping), and in Tabs.
 //  - ds-keyboard-context-menu: Shift+F10 and the Menu key open the ContextMenu at its trigger; the
-//    arrows and Enter run an item; Escape closes it and gives focus back to the trigger.
+//    keyboard open starts on the first item; the arrows and Enter run an item; Escape closes it and
+//    gives focus back to the trigger.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
 import { expect, test, type Page } from "@playwright/test";
@@ -129,7 +130,13 @@ test("ds-keyboard-context-menu", async () => {
   const t = (await trigger.boundingBox())!;
   const m = (await menu.boundingBox())!;
   expect(Math.abs(m.x - (t.x + t.width / 2)), "opens at the trigger").toBeLessThan(t.width);
+  // A keyboard open starts on the first item (not on the menu), whatever the pointer did before.
+  const items = menu.getByRole("menuitem");
+  await expect(items.nth(0)).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await expect(items.nth(1)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(items.nth(0)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(last).toHaveText("Last action: rename");
