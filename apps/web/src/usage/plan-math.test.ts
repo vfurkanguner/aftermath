@@ -46,6 +46,8 @@ describe("meter maths: the share LEFT", () => {
     [0, 100],
     [38, 62],
     [37.6, 62],
+    [81.5, 18],
+    [82.4, 18],
     [100, 0],
     [130, 0],
     [-5, 100],
@@ -80,7 +82,10 @@ describe("reset time in words", () => {
     expect(resetText(NOW + 2 * HOUR + 10 * MIN, NOW)).toBe("resets in 2 h 10 m");
     expect(resetText(NOW + 45 * MIN, NOW)).toBe("resets in 45 m");
     expect(resetText(NOW + 3 * HOUR, NOW)).toBe("resets in 3 h");
-    expect(resetText(NOW + 20_000, NOW)).toBe("resets in 1 m");
+    expect(resetText(NOW + 20_000, NOW)).toBe("resets in under a minute");
+    expect(resetText(NOW + 40_000, NOW)).toBe("resets in 1 m");
+    // Read a few ms after it was computed: still the same minute.
+    expect(resetText(NOW + 2 * HOUR + 10 * MIN - 50, NOW)).toBe("resets in 2 h 10 m");
   });
 
   test("a day or more away: weekday and 24-hour time", () => {

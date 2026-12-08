@@ -13,9 +13,12 @@ export const LEFT_OK_ABOVE = 50;
 /** Less than this much left is nearly gone; from here up to `LEFT_OK_ABOVE` is a warning. */
 export const LEFT_LOW_BELOW = 20;
 
-/** The share left, 0 to 100, rounded; `null` when the share used is not known. */
+/**
+ * The share left, 0 to 100: 100 minus the share used rounded, so the two always add up to 100
+ * (81.5 % used reads 82 % used, 18 % left). `null` when the share used is not known.
+ */
 export const leftPct = (usedPct: number | null): number | null =>
-  usedPct === null || !Number.isFinite(usedPct) ? null : Math.round(PCT_MAX - Math.min(PCT_MAX, Math.max(0, usedPct)));
+  usedPct === null || !Number.isFinite(usedPct) ? null : PCT_MAX - Math.round(Math.min(PCT_MAX, Math.max(0, usedPct)));
 
 /** success above 50 % left, warning from 20 % to 50 %, danger below 20 %; neutral when unknown. */
 export const leftTone = (left: number | null): StatusTone =>
@@ -62,7 +65,8 @@ export const resetText = (resetsAtMs: number | null, now: number): string | null
   const ms = resetsAtMs - now;
   if (ms <= 0) return "Reset since last update";
   if (ms >= DAY) return `resets ${weekdayTime.format(resetsAtMs).replace(",", "")}`;
-  const total = Math.ceil(ms / MINUTE);
+  // The nearest minute: a reset 2 h 10 m away, read a few ms later, still says 2 h 10 m.
+  const total = Math.round(ms / MINUTE);
   if (total < 1) return "resets in under a minute";
   const h = Math.floor(total / 60);
   const m = total % 60;
