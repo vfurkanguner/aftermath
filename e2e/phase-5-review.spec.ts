@@ -591,6 +591,10 @@ test("turn-end-keeps-scroll", async () => {
 });
 
 test("review-patch-cache-capped", async () => {
+  // A launch, a review of ~4 MB of patches, then 20 file-by-file loads plus one more (each bounded
+  // by UI_TIMEOUT_MS): more than the 30 s default in a loaded parallel lane (seen timing out). What
+  // it checks is bytes held, not speed.
+  test.setTimeout(120_000);
   const r = repo();
   const pad = "x".repeat(BIG_LINE_PAD);
   const body = (v: string) =>
