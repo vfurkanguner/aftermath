@@ -13,7 +13,10 @@ import {
   parseHotkey,
   serializeHotkey,
 } from "@/voice/hotkey";
-import { ActionButton, Row, Section } from "./controls";
+import { Button } from "@/components/ui/button";
+import { Field, SettingRow } from "@/components/ui/field";
+import { Section } from "@/components/ui/section";
+import { Textarea } from "@/components/ui/textarea";
 
 /** The commands as Settings lists them, with a few of their phrases each. */
 const COMMAND_HELP: ReadonlyArray<{ readonly id: CommandId; readonly label: string }> = [
@@ -41,11 +44,14 @@ const SYSTEM = "system";
 /** Records the next key combination pressed on it; Esc gives up. */
 function HotkeyRecorder({
   testId,
+  name,
   value,
   other,
   onChange,
 }: {
   testId: string;
+  /** What the key is for, the button's name with its value. */
+  name: string;
   value: string | null;
   /** The other voice key, which this one may not be: its name for the refusal. */
   other: { readonly value: string | null; readonly name: string };
@@ -81,22 +87,24 @@ function HotkeyRecorder({
   };
   return (
     <div className="flex flex-col items-end gap-1">
-      <button
-        type="button"
+      <Button
         data-testid={testId}
         data-recording={recording ? "true" : undefined}
+        variant="secondary"
+        size="sm"
+        aria-label={`${name}: ${recording ? "recording, press keys" : parsed === null ? "off" : formatHotkey(parsed)}`}
         onClick={() => {
           setRecording((r) => !r);
           setRefused(null);
         }}
         onKeyDown={onKeyDown}
         onBlur={() => setRecording(false)}
-        className="h-7 min-w-24 shrink-0 rounded-md border border-border bg-surface-2 px-2.5 font-mono text-xs text-text outline-none hover:bg-border focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        className={recording ? "min-w-24 font-mono ring-3 ring-ring/50" : "min-w-24 font-mono"}
       >
         {recording ? "Press keys…" : parsed === null ? "Off" : formatHotkey(parsed)}
-      </button>
+      </Button>
       {refused !== null ? (
-        <span role="alert" className="text-xs text-danger">
+        <span role="alert" className="text-ui-sm text-status-danger">
           {refused}
         </span>
       ) : null}
@@ -117,135 +125,144 @@ export function DictationSection() {
   const locales = prefs.locale === "" || engine.locales.includes(prefs.locale) ? engine.locales : [prefs.locale, ...engine.locales];
   const names = languageNames(locales);
   return (
-    <Section testId="settings-dictation" title="Dictation" note={engine.note ?? NOTE}>
-      <Row
-        label="Dictation key"
-        hint="Hold to talk, release to insert. Tap to start, press again to stop. Enter sends, Esc cancels."
-      >
-        <div className="flex items-start gap-2">
-          <HotkeyRecorder
-            testId="dictation-hotkey"
-            value={prefs.hotkey}
-            other={{ value: prefs.commandHotkey, name: "voice command key" }}
-            onChange={(hotkey) => setDictationPrefs({ hotkey })}
-          />
-          {prefs.hotkey === null ? (
-            <ActionButton
-              testId="dictation-hotkey-reset"
-              // Its default is the command key's now: record another instead.
-              disabled={sameKey(DEFAULT_HOTKEY, prefs.commandHotkey)}
-              onClick={() => setDictationPrefs({ hotkey: DEFAULT_HOTKEY })}
-            >
-              Turn on
-            </ActionButton>
-          ) : (
-            <ActionButton testId="dictation-hotkey-off" onClick={() => setDictationPrefs({ hotkey: null })}>
-              Turn off
-            </ActionButton>
-          )}
-        </div>
-      </Row>
-      <Row
-        label="Voice command key"
-        hint="Hold, say a command, release. Send, approve and stop wait 3 seconds with Undo; deny asks first."
-      >
-        <div className="flex items-start gap-2">
-          <HotkeyRecorder
-            testId="dictation-command-hotkey"
-            value={prefs.commandHotkey}
-            other={{ value: prefs.hotkey, name: "dictation key" }}
-            onChange={(commandHotkey) => setDictationPrefs({ commandHotkey })}
-          />
-          {prefs.commandHotkey === null ? (
-            <ActionButton
-              testId="dictation-command-hotkey-reset"
-              disabled={sameKey(DEFAULT_COMMAND_HOTKEY, prefs.hotkey)}
-              onClick={() => setDictationPrefs({ commandHotkey: DEFAULT_COMMAND_HOTKEY })}
-            >
-              Turn on
-            </ActionButton>
-          ) : (
-            <ActionButton testId="dictation-command-hotkey-off" onClick={() => setDictationPrefs({ commandHotkey: null })}>
-              Turn off
-            </ActionButton>
-          )}
-        </div>
-      </Row>
-      <Row
-        label="Send automatically"
-        hint="After you stop talking, a tapped dictation sends itself. A short countdown comes first; Esc stops it. Never while a key is held."
-      >
-        <Select
-          value={prefs.autoSendMs === null ? AUTO_SEND_OFF : String(prefs.autoSendMs)}
-          onValueChange={(v) => setDictationPrefs({ autoSendMs: v === AUTO_SEND_OFF ? null : (Number(v) as AutoSendDelay) })}
-        >
-          <SelectTrigger data-testid="dictation-auto-send" aria-label="Send automatically" size="sm" className="w-56">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {AUTO_SEND_CHOICES.map((ms) => (
-              <SelectItem
-                key={ms ?? AUTO_SEND_OFF}
-                value={ms === null ? AUTO_SEND_OFF : String(ms)}
-                data-testid={`dictation-auto-send-${ms ?? AUTO_SEND_OFF}`}
-              >
-                {autoSendLabel(ms)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Row>
-      <details data-testid="dictation-commands" className="group px-4 py-2.5">
-        <summary className="cursor-pointer text-[13px] text-text outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          Voice commands
-        </summary>
-        <p className="mt-1.5 text-xs text-text-muted">
-          Say one on its own. Anything else is added to the composer as text; nothing is guessed.
-        </p>
-        <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs">
-          {COMMAND_HELP.map(({ id, label }) => (
-            <div key={id} className="contents">
-              <dt className="text-text">{label}</dt>
-              <dd className="text-text-muted">{COMMAND_PHRASES[id].slice(0, 6).map((p) => `“${p}”`).join(", ")}</dd>
-            </div>
-          ))}
-        </dl>
-      </details>
-      <Row label="Language" hint="Models download the first time a language is used.">
-        <Select value={prefs.locale === "" ? SYSTEM : prefs.locale} onValueChange={(v) => setDictationPrefs({ locale: v === SYSTEM ? "" : v })}>
-          <SelectTrigger data-testid="dictation-locale" aria-label="Dictation language" size="sm" className="w-56">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={SYSTEM}>System language</SelectItem>
-            {locales.map((tag) => (
-              <SelectItem key={tag} value={tag} data-testid={`dictation-locale-${tag}`}>
-                <span lang={tag}>{names.get(tag) ?? tag}</span>
-                {engine.installed.has(tag) ? " · installed" : ""}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Row>
-      <div className="flex flex-col gap-1.5 px-4 py-2.5">
-        <label htmlFor="dictation-words" className="text-[13px] text-text">
-          Words to expect
-        </label>
-        <span className="text-xs text-text-muted">
-          Project names, identifiers, people: one per line. The recogniser spells these as written.
-        </span>
-        <textarea
-          id="dictation-words"
-          data-testid="dictation-words"
-          rows={4}
-          value={wordsText}
-          onChange={(e) => setWordsText(e.currentTarget.value)}
-          onBlur={() => setDictationPrefs({ words: parseWords(wordsText) })}
-          spellCheck={false}
-          className="min-h-20 resize-y rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-xs text-text outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          placeholder={"Aftermath\nSpeechAnalyzer\nkanban-agent-pipeline"}
+    <>
+      <Section data-testid="settings-dictation" title="Dictation" description={engine.note ?? NOTE}>
+        <SettingRow
+          label="Dictation key"
+          hint="Hold to talk, release to insert. Tap to start, press again to stop. Enter sends, Esc cancels."
+          aside={
+            <>
+              <HotkeyRecorder
+                testId="dictation-hotkey"
+                name="Dictation key"
+                value={prefs.hotkey}
+                other={{ value: prefs.commandHotkey, name: "voice command key" }}
+                onChange={(hotkey) => setDictationPrefs({ hotkey })}
+              />
+              {prefs.hotkey === null ? (
+                <Button
+                  data-testid="dictation-hotkey-reset"
+                  variant="secondary"
+                  size="sm"
+                  // Its default is the command key's now: record another instead.
+                  disabled={sameKey(DEFAULT_HOTKEY, prefs.commandHotkey)}
+                  onClick={() => setDictationPrefs({ hotkey: DEFAULT_HOTKEY })}
+                >
+                  Turn on
+                </Button>
+              ) : (
+                <Button data-testid="dictation-hotkey-off" variant="secondary" size="sm" onClick={() => setDictationPrefs({ hotkey: null })}>
+                  Turn off
+                </Button>
+              )}
+            </>
+          }
         />
-      </div>
-    </Section>
+        <SettingRow
+          label="Voice command key"
+          hint="Hold, say a command, release. Send, approve and stop wait 3 seconds with Undo; deny asks first."
+          aside={
+            <>
+              <HotkeyRecorder
+                testId="dictation-command-hotkey"
+                name="Voice command key"
+                value={prefs.commandHotkey}
+                other={{ value: prefs.hotkey, name: "dictation key" }}
+                onChange={(commandHotkey) => setDictationPrefs({ commandHotkey })}
+              />
+              {prefs.commandHotkey === null ? (
+                <Button
+                  data-testid="dictation-command-hotkey-reset"
+                  variant="secondary"
+                  size="sm"
+                  disabled={sameKey(DEFAULT_COMMAND_HOTKEY, prefs.hotkey)}
+                  onClick={() => setDictationPrefs({ commandHotkey: DEFAULT_COMMAND_HOTKEY })}
+                >
+                  Turn on
+                </Button>
+              ) : (
+                <Button
+                  data-testid="dictation-command-hotkey-off"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setDictationPrefs({ commandHotkey: null })}
+                >
+                  Turn off
+                </Button>
+              )}
+            </>
+          }
+        />
+        <SettingRow
+          label="Send automatically"
+          hint="After you stop talking, a tapped dictation sends itself. A short countdown comes first; Esc stops it. Never while a key is held."
+        >
+          <Select
+            value={prefs.autoSendMs === null ? AUTO_SEND_OFF : String(prefs.autoSendMs)}
+            onValueChange={(v) => setDictationPrefs({ autoSendMs: v === AUTO_SEND_OFF ? null : (Number(v) as AutoSendDelay) })}
+          >
+            <SelectTrigger data-testid="dictation-auto-send" aria-label="Send automatically" size="sm" className="w-56 shrink-0">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {AUTO_SEND_CHOICES.map((ms) => (
+                <SelectItem
+                  key={ms ?? AUTO_SEND_OFF}
+                  value={ms === null ? AUTO_SEND_OFF : String(ms)}
+                  data-testid={`dictation-auto-send-${ms ?? AUTO_SEND_OFF}`}
+                >
+                  {autoSendLabel(ms)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow label="Language" hint="Models download the first time a language is used.">
+          <Select value={prefs.locale === "" ? SYSTEM : prefs.locale} onValueChange={(v) => setDictationPrefs({ locale: v === SYSTEM ? "" : v })}>
+            <SelectTrigger data-testid="dictation-locale" aria-label="Dictation language" size="sm" className="w-56 shrink-0">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={SYSTEM}>System language</SelectItem>
+              {locales.map((tag) => (
+                <SelectItem key={tag} value={tag} data-testid={`dictation-locale-${tag}`}>
+                  <span lang={tag}>{names.get(tag) ?? tag}</span>
+                  {engine.installed.has(tag) ? " · installed" : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <div className="px-4 py-3">
+          <Field label="Words to expect" hint="Project names, identifiers, people: one per line. The recogniser spells these as written.">
+            <Textarea
+              data-testid="dictation-words"
+              rows={4}
+              value={wordsText}
+              onChange={(e) => setWordsText(e.currentTarget.value)}
+              onBlur={() => setDictationPrefs({ words: parseWords(wordsText) })}
+              spellCheck={false}
+              className="min-h-20 resize-y font-mono text-ui-sm md:text-ui-sm"
+              placeholder={"Aftermath\nSpeechAnalyzer\nkanban-agent-pipeline"}
+            />
+          </Field>
+        </div>
+      </Section>
+      <Section title="Voice commands" description="Say one on its own. Anything else is added to the composer as text; nothing is guessed.">
+        <details data-testid="dictation-commands" className="group">
+          <summary className="flex min-h-12 cursor-pointer items-center px-4 py-2.5 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">
+            Show the commands and what to say
+          </summary>
+          <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 border-t border-border px-4 py-3 text-ui-sm">
+            {COMMAND_HELP.map(({ id, label }) => (
+              <div key={id} className="contents">
+                <dt className="text-text">{label}</dt>
+                <dd className="text-text-muted">{COMMAND_PHRASES[id].slice(0, 6).map((p) => `“${p}”`).join(", ")}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      </Section>
+    </>
   );
 }

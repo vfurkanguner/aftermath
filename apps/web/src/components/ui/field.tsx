@@ -61,18 +61,25 @@ function Field({
 function SettingRow({
   label,
   hint,
+  aside,
   className,
   children,
-}: {
+  ...props
+}: Omit<React.ComponentProps<"div">, "children"> & {
   readonly label: React.ReactNode;
   readonly hint?: React.ReactNode;
+  /**
+   * Free content on the right when the row has no single control: a value, a badge, or a group
+   * of controls that each carry their own name. Not tied to the label.
+   */
+  readonly aside?: React.ReactNode;
   readonly className?: string;
   /** One control element (it gets the label), or nothing for a read-only row. */
   readonly children?: React.ReactElement<ControlProps>;
 }) {
   const ids = useIds(hint, undefined);
   return (
-    <div data-slot="setting-row" className={cn("flex min-h-12 items-center justify-between gap-4 px-4 py-2.5", className)}>
+    <div data-slot="setting-row" className={cn("flex min-h-12 items-center justify-between gap-4 px-4 py-2.5", className)} {...props}>
       <div className="flex min-w-0 flex-col gap-0.5">
         {children === undefined ? (
           <span className="text-ui-base text-text">{label}</span>
@@ -90,6 +97,7 @@ function SettingRow({
       {/* `aria-labelledby` as well as the label's `for`: a switch is a button, and a button's
           name should not hang on `<label>` association alone. */}
       {children === undefined ? null : React.cloneElement(withIds(children, ids.id, ids.describedBy), { "aria-labelledby": ids.labelId })}
+      {aside === undefined ? null : <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-2">{aside}</div>}
     </div>
   );
 }

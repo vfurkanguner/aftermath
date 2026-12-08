@@ -1,7 +1,10 @@
 import type { DevicePrefs } from "@aftermath/contracts";
 import { useState } from "react";
+import { SettingRow } from "@/components/ui/field";
+import { Section } from "@/components/ui/section";
+import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
-import { Row, Section, Switch } from "./controls";
+import { RowNote } from "./row-note";
 
 /** Spec copy (plan 2026-11-30-device-panel, Global Constraints). */
 const LABEL = "Let Claude use the device";
@@ -19,14 +22,19 @@ export function DeviceSection({ device }: { readonly device: DevicePrefs }) {
     });
   };
   return (
-    <Section testId="settings-device" title="Device">
-      <Row label={LABEL} hint={HINT}>
-        <Switch testId="device-toggle-claude" label={LABEL} checked={device.claudeUsesDevice} onChange={update} />
-      </Row>
+    <Section data-testid="settings-device" title="Device">
+      <SettingRow label={LABEL} hint={HINT}>
+        <Switch
+          data-testid="device-toggle-claude"
+          data-checked={device.claudeUsesDevice ? "true" : "false"}
+          checked={device.claudeUsesDevice}
+          onCheckedChange={update}
+        />
+      </SettingRow>
       {error === null ? null : (
-        <div data-testid="settings-error" role="alert" className="px-4 py-2 text-xs text-danger">
+        <RowNote data-testid="settings-error" tone="danger">
           {error}
-        </div>
+        </RowNote>
       )}
     </Section>
   );
