@@ -23,9 +23,9 @@ export function PhonePairingQr({ url }: { readonly url: string }) {
         aria-label={PAIRING_COPY.phoneTitle}
         viewBox={`0 0 ${side} ${side}`}
         shapeRendering="crispEdges"
-        className="size-44 shrink-0 rounded bg-white"
+        className="size-44 shrink-0 rounded bg-qr-bg"
       >
-        <path d={qrPath(modules, QUIET_ZONE)} fill="#000" />
+        <path d={qrPath(modules, QUIET_ZONE)} className="fill-qr-fg" />
       </svg>
       <div className="flex min-w-0 flex-col gap-2">
         <span className="text-sm font-medium text-text">{PAIRING_COPY.phoneTitle}</span>

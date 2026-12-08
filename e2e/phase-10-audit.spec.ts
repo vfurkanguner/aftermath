@@ -119,6 +119,7 @@ test("ui-audit", async () => {
       await setReducedMotion(launched.page, true);
     }
     for (const screen of AUDIT_SCREENS) {
+      if (screen.viewports !== undefined && !screen.viewports.includes(vp.name)) continue;
       const launched = screen.empty === true ? empty : demo;
       const page: Page = launched.page;
       const key = `${screen.name}--${vp.name}`;

@@ -1,0 +1,95 @@
+import * as React from "react";
+import { cn } from "@/lib/utils";
+
+/*
+ * Field: a label above its control (a form: text inputs, a textarea, a select that needs room).
+ * SettingRow: a label on the left, the control on the right (a settings list: a switch, a short
+ * select, a button). Both tie the label and hint to the control by id, so a screen reader reads
+ * them with it.
+ */
+
+type ControlProps = { id: string; "aria-describedby"?: string };
+
+/** Hands the control its id and describedby (the hint), whatever control it is. */
+const useIds = (hint: React.ReactNode | undefined, error: React.ReactNode | undefined) => {
+  const id = React.useId();
+  const hintId = hint === undefined ? undefined : `${id}-hint`;
+  const errorId = error === undefined ? undefined : `${id}-error`;
+  const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
+  return { id: `${id}-control`, hintId, errorId, describedBy };
+};
+
+const withIds = (children: React.ReactElement<ControlProps>, id: string, describedBy: string | undefined) =>
+  React.cloneElement(children, { id, "aria-describedby": describedBy });
+
+/** Label above the control, the hint (or error) below it. `children`: one control element. */
+function Field({
+  label,
+  hint,
+  error,
+  className,
+  children,
+}: {
+  readonly label: React.ReactNode;
+  readonly hint?: React.ReactNode;
+  readonly error?: React.ReactNode;
+  readonly className?: string;
+  readonly children: React.ReactElement<ControlProps>;
+}) {
+  const ids = useIds(hint, error);
+  return (
+    <div data-slot="field" data-invalid={error === undefined ? undefined : true} className={cn("flex flex-col gap-1.5", className)}>
+      <label htmlFor={ids.id} className="text-ui-base font-medium text-text">
+        {label}
+      </label>
+      {withIds(children, ids.id, ids.describedBy)}
+      {hint === undefined ? null : (
+        <p id={ids.hintId} className="text-ui-sm text-text-muted">
+          {hint}
+        </p>
+      )}
+      {error === undefined ? null : (
+        <p id={ids.errorId} className="text-ui-sm text-status-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** One row of a settings list: label and hint on the left, the control on the right. */
+function SettingRow({
+  label,
+  hint,
+  className,
+  children,
+}: {
+  readonly label: React.ReactNode;
+  readonly hint?: React.ReactNode;
+  readonly className?: string;
+  /** One control element (it gets the label), or nothing for a read-only row. */
+  readonly children?: React.ReactElement<ControlProps>;
+}) {
+  const ids = useIds(hint, undefined);
+  return (
+    <div data-slot="setting-row" className={cn("flex min-h-12 items-center justify-between gap-4 px-4 py-2.5", className)}>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        {children === undefined ? (
+          <span className="text-ui-base text-text">{label}</span>
+        ) : (
+          <label htmlFor={ids.id} className="text-ui-base text-text">
+            {label}
+          </label>
+        )}
+        {hint === undefined ? null : (
+          <span id={ids.hintId} className="text-ui-sm text-text-muted">
+            {hint}
+          </span>
+        )}
+      </div>
+      {children === undefined ? null : withIds(children, ids.id, ids.describedBy)}
+    </div>
+  );
+}
+
+export { Field, SettingRow };
