@@ -53,6 +53,7 @@ public enum RpcFailure: Error, Equatable, Sendable {
             case "ApprovalOwnerOnly": return "Only the Mac's owner can answer this."
             case "OwnerOnlySetting": return "Only the Mac's owner can do that."
             case "MediaUnavailable": return "The file isn't available."
+            case "PushNotADevice": return "The Mac doesn't know this iPhone as a paired device."
             default:
                 if let m = error["message"]?.stringValue, !m.isEmpty { return m }
                 return "The Mac refused: \(tag)"
