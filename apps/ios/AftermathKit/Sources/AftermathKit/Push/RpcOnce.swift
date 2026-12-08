@@ -63,6 +63,15 @@ public enum RpcOnce {
         return .unreachable
     }
 
+    /// How to post to `host` (Noise spec): inside a Noise session once this pairing registered its
+    /// static, `plain` before (the host's "iPhone transition"). A registered host whose static was
+    /// lost is never posted to in plaintext: the connection registers again first.
+    public static func post(for host: PairedHost, noise: NoiseSetup, plain: @escaping Post) -> Post {
+        guard host.hostNoisePub != nil else { return plain }
+        guard let secure = noise.transport(for: host) else { return { _ in throw NoiseRefused(why: "no static") } }
+        return { request in try await secure.fetch(request) }
+    }
+
     /// `URLSession`'s POST, for the app.
     public static func urlSessionPost(_ session: URLSession = URLSession(configuration: .ephemeral)) -> Post {
         { request in

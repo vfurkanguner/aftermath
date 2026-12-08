@@ -122,7 +122,8 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         guard let host = store.hosts().first(where: { $0.hostId == hostId }) else { return }
         let outcome: RpcOnce.Outcome
         if let key = try? DeviceKeyStore.loadOrCreate(store: KeychainStore(), soft: AppModel.useSoftKeys) {
-            outcome = await RpcOnce.send(host: host, key: key, threadId: threadId, requestId: requestId, decision: decision, post: RpcOnce.urlSessionPost())
+            let post = RpcOnce.post(for: host, noise: .tcp(statics: store), plain: RpcOnce.urlSessionPost())
+            outcome = await RpcOnce.send(host: host, key: key, threadId: threadId, requestId: requestId, decision: decision, post: post)
         } else {
             outcome = .unreachable
         }
