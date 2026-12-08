@@ -1,4 +1,5 @@
 import type { UsageTotals } from "@aftermath/contracts";
+import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { formatCost, formatTokens } from "./format";
 
@@ -26,22 +27,23 @@ export function BreakdownList({
   testId,
   title,
   rows,
+  wide = false,
 }: {
   readonly testId: string;
   readonly title: string;
   readonly rows: ReadonlyArray<BreakdownRow>;
+  /** Spans both columns of the panel's two-column grid. */
+  readonly wide?: boolean;
 }) {
   const byCost = rows.some((r) => (r.totals.costUsd ?? 0) > 0);
   const measure = (t: UsageTotals): number => (byCost ? (t.costUsd ?? 0) : totalTokens(t));
   const max = rows.reduce((m, r) => Math.max(m, measure(r.totals)), 0);
   return (
-    <div
-      data-testid={testId}
-      className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-surface px-2 py-3"
-    >
-      <div className="px-2 pb-1 text-xs text-text-muted">{title}</div>
+    // The title is the first child and every row a direct child after it (the specs read rows so).
+    <Card data-testid={testId} className={cn("min-w-0 gap-1 px-2 py-3", wide && "@2xl/usage:col-span-2")}>
+      <div className="px-2 pb-1 text-ui-sm font-medium text-text-muted">{title}</div>
       {rows.length === 0 ? (
-        <div className="px-2 py-1 text-[13px] text-text-muted">Nothing in this range</div>
+        <div className="px-2 py-1 text-ui-base text-text-muted">Nothing in this range</div>
       ) : (
         rows.map((r) => {
           const share = max > 0 ? measure(r.totals) / max : 0;
@@ -49,7 +51,7 @@ export function BreakdownList({
           const unmeasured = byCost && r.totals.costUsd === null;
           const body = (
             <>
-              <div className="flex items-baseline gap-3 text-[13px]">
+              <div className="flex items-baseline gap-3 text-ui-base">
                 <span className="min-w-0 flex-1 truncate text-text">
                   {r.label}
                   {r.sub !== undefined ? <span className="ml-2 text-text-muted">{r.sub}</span> : null}
@@ -78,6 +80,6 @@ export function BreakdownList({
           );
         })
       )}
-    </div>
+    </Card>
   );
 }

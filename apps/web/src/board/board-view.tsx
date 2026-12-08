@@ -35,7 +35,7 @@ import {
 } from "@/data/board";
 import { RunLamp } from "@/components/run-lamp";
 import { useProject } from "@/data/store";
-import { Switch } from "@/settings/controls";
+import { Switch } from "@/components/ui/switch";
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
@@ -333,11 +333,12 @@ export function AutoPullToggle({ projectId, meta }: { projectId: string; meta: B
       <label className="flex items-center gap-2">
         <span aria-hidden="true">{AUTO_PULL_COPY}</span>
         <Switch
-          testId="board-auto-pull"
-          label={AUTO_PULL_COPY}
+          data-testid="board-auto-pull"
+          data-checked={meta.autoPull === true ? "true" : "false"}
+          aria-label={AUTO_PULL_COPY}
           checked={meta.autoPull === true}
           disabled={meta.autoPull === null || busy}
-          onChange={onChange}
+          onCheckedChange={onChange}
         />
       </label>
     </span>

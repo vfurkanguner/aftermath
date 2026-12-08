@@ -613,7 +613,7 @@ test("accounts-identity", async () => {
     JSON.stringify({ loggedIn: true, email: "b@example.test", orgName: "Example Org", subscriptionType: "max", authMethod: "claude.ai" }),
   );
   const settings = await openSettings(page, "accounts");
-  await expect(settings.getByTestId("account-add")).toContainText("Add another account");
+  await expect(settings.getByTestId("account-add")).toContainText("Add account");
   await settings.getByTestId(`account-check-${b.id}`).click();
   await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   await expect(settings.getByTestId(`account-email-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });
@@ -2267,8 +2267,14 @@ test("usage-per-account", async () => {
   const breakdown = page.getByTestId("usage-by-account");
   await expect(breakdown).toContainText("A");
   await expect(breakdown).toContainText("B");
-  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("87");
-  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21");
+  // UI 3: a "Plan left" card per account, the share LEFT: 87 % used is 13 % left, 21 % used 79 %.
+  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("13% left");
+  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("79% left");
+  await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
+  await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
+  // The sidebar chip names the account with the least left (no weekly window here: the 5-hour one).
+  await expect(page.getByTestId("usage-plan-chip")).toHaveText("5-hour 13% left");
+  await expect(page.getByTestId("usage-plan-chip")).toHaveAttribute("data-account-id", b.id);
   await shot(page, t, "all-accounts");
   await page.getByTestId("usage-account-filter").click();
   await page.getByRole("option", { name: "B" }).click();

@@ -15,7 +15,7 @@ export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPara
   // A thread converted a moment ago may not be in the workspace stream yet.
   const title = thread?.title ?? DRAFT_TITLE;
 
-  if (p?.kind === "terminal" || p?.kind === "usage" || p?.kind === "board" || p?.kind === "scm") return null;
+  if (p?.kind === "terminal" || p?.kind === "usage" || p?.kind === "scheduled" || p?.kind === "from-terminal" || p?.kind === "board" || p?.kind === "scm") return null;
 
   return (
     <DockTab

@@ -1,0 +1,203 @@
+import { type ExtraUsage, MODEL_WINDOW_PREFIX, type RateLimitStatus } from "@aftermath/contracts";
+import type { StatusTone } from "@/components/ui/status";
+
+/*
+ * UI 3: "Plan left", pure. Claude reports plan limits as windows (5-hour, weekly, weekly per
+ * model), each a share used and a reset time. The panel shows what is LEFT. Pro/Max plans have
+ * no monthly quota: the only monthly figure is extra usage, and only when it was reported.
+ */
+
+const PCT_MAX = 100;
+/** More than this much left is fine. */
+export const LEFT_OK_ABOVE = 50;
+/** Less than this much left is nearly gone; from here up to `LEFT_OK_ABOVE` is a warning. */
+export const LEFT_LOW_BELOW = 20;
+
+/**
+ * The share left, 0 to 100: 100 minus the share used rounded, so the two always add up to 100
+ * (81.5 % used reads 82 % used, 18 % left). `null` when the share used is not known.
+ */
+export const leftPct = (usedPct: number | null): number | null =>
+  usedPct === null || !Number.isFinite(usedPct) ? null : PCT_MAX - Math.round(Math.min(PCT_MAX, Math.max(0, usedPct)));
+
+/** success above 50 % left, warning from 20 % to 50 %, danger below 20 %; neutral when unknown. */
+export const leftTone = (left: number | null): StatusTone =>
+  left === null ? "neutral" : left > LEFT_OK_ABOVE ? "success" : left >= LEFT_LOW_BELOW ? "warning" : "danger";
+
+const WINDOW_LABEL: Readonly<Record<string, string>> = {
+  five_hour: "5-hour",
+  seven_day: "Weekly",
+  seven_day_opus: "Weekly · Opus",
+  seven_day_sonnet: "Weekly · Sonnet",
+  seven_day_overage_included: "Weekly (incl. extra)",
+  overage: "Extra usage",
+  unknown: "Plan limit",
+};
+
+export const windowLabel = (window: string): string =>
+  WINDOW_LABEL[window] ??
+  (window.startsWith(MODEL_WINDOW_PREFIX) ? `Weekly · ${window.slice(MODEL_WINDOW_PREFIX.length)}` : window);
+
+/** Weekly first, then the per-model weekly windows, then the rest; the 5-hour window last. */
+const rank = (window: string): number =>
+  window === "seven_day"
+    ? 0
+    : window === "seven_day_opus" || window === "seven_day_sonnet" || window.startsWith(MODEL_WINDOW_PREFIX)
+      ? 1
+      : window === "seven_day_overage_included"
+        ? 2
+        : window === "five_hour"
+          ? 4
+          : 3;
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const weekdayTime = new Intl.DateTimeFormat("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+
+/**
+ * When a window resets, in words: `resets in 2 h 10 m` within a day (`in 45 m`, `in 3 h`, `in
+ * under a minute`), else the weekday and the 24-hour time in the owner's zone (`resets Mon 09:00`).
+ * `null` without a reset time.
+ */
+export const resetText = (resetsAtMs: number | null, now: number): string | null => {
+  if (resetsAtMs === null || Number.isNaN(resetsAtMs)) return null;
+  const ms = resetsAtMs - now;
+  if (ms <= 0) return "Reset since last update";
+  if (ms >= DAY) return `resets ${weekdayTime.format(resetsAtMs).replace(",", "")}`;
+  // The nearest minute: a reset 2 h 10 m away, read a few ms later, still says 2 h 10 m.
+  const total = Math.round(ms / MINUTE);
+  if (total < 1) return "resets in under a minute";
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `resets in ${[h > 0 ? `${h} h` : "", m > 0 ? `${m} m` : ""].filter((s) => s !== "").join(" ")}`;
+};
+
+export interface PlanWindowView {
+  readonly window: string;
+  readonly label: string;
+  /** `unknown` once the reset has passed: the stored share says nothing about now. */
+  readonly status: RateLimitStatus["status"];
+  readonly left: number | null;
+  readonly tone: StatusTone;
+  readonly reset: string | null;
+  readonly observedAt: string;
+}
+
+export const windowView = (limit: RateLimitStatus, now: number): PlanWindowView => {
+  const resetsAt = limit.resetsAt === null ? null : Date.parse(limit.resetsAt);
+  const passed = resetsAt !== null && !Number.isNaN(resetsAt) && resetsAt <= now;
+  const left = passed ? null : leftPct(limit.usedPct);
+  return {
+    window: limit.window,
+    label: windowLabel(limit.window),
+    status: passed ? "unknown" : limit.status,
+    left,
+    // A blocked window is out, whatever share was last reported.
+    tone: !passed && limit.status === "rejected" ? "danger" : leftTone(left),
+    reset: resetText(resetsAt, now),
+    observedAt: limit.observedAt,
+  };
+};
+
+export interface PlanAccountView {
+  readonly accountId: string;
+  /** The weekly window, shown large; `null` when not reported. */
+  readonly weekly: PlanWindowView | null;
+  /** Every other window, weekly per model first, the 5-hour window last. */
+  readonly others: ReadonlyArray<PlanWindowView>;
+  /** `overage`: extra usage's own window, shown with the extra-usage line, not as a meter. */
+  readonly overage: PlanWindowView | null;
+  readonly extra: ExtraUsage | null;
+}
+
+/** One view per account in `accountIds` order, then any other account that has data. */
+export const planAccounts = (
+  accountIds: ReadonlyArray<string>,
+  limits: ReadonlyArray<RateLimitStatus>,
+  extras: ReadonlyArray<ExtraUsage>,
+  now: number,
+): PlanAccountView[] => {
+  const ids = [...accountIds];
+  for (const id of [...limits.map((l) => l.accountId), ...extras.map((e) => e.accountId)]) {
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids.map((accountId) => {
+    const views = limits
+      .filter((l) => l.accountId === accountId)
+      .map((l) => windowView(l, now))
+      .sort((a, b) => rank(a.window) - rank(b.window) || a.label.localeCompare(b.label));
+    return {
+      accountId,
+      weekly: views.find((v) => v.window === "seven_day") ?? null,
+      others: views.filter((v) => v.window !== "seven_day" && v.window !== "overage"),
+      overage: views.find((v) => v.window === "overage") ?? null,
+      extra: extras.find((e) => e.accountId === accountId) ?? null,
+    };
+  });
+};
+
+export const hasPlanData = (a: PlanAccountView): boolean =>
+  a.weekly !== null || a.others.length > 0 || a.overage !== null || a.extra !== null;
+
+const money = (currency: string) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export const NO_MONTHLY_CAP = "No monthly cap on this plan; limits reset weekly.";
+
+/**
+ * The extra-usage line: spend and limit when reported (`$12.50 of $50.00 spent this month`), the
+ * overage window's share when that is all there is, else the plan has no monthly figure at all.
+ * Never a monthly quota of the plan itself.
+ */
+export const extraText = (extra: ExtraUsage | null, overage: PlanWindowView | null): string => {
+  if (extra !== null && extra.enabled) {
+    const fmt = money(extra.currency);
+    if (extra.spent !== null && extra.limit !== null) return `${fmt.format(extra.spent)} of ${fmt.format(extra.limit)} spent this month`;
+    if (extra.spent !== null) return `${fmt.format(extra.spent)} spent this month, no limit set`;
+    return "Extra usage on; spend not reported";
+  }
+  if (overage !== null && overage.left !== null) return `${PCT_MAX - overage.left}% of the monthly extra-usage limit used`;
+  if (extra !== null) return `Extra usage off. ${NO_MONTHLY_CAP}`;
+  return NO_MONTHLY_CAP;
+};
+
+/** Share of the extra-usage limit left, when spend and limit are both reported. */
+export const extraLeft = (extra: ExtraUsage | null): number | null =>
+  extra === null || !extra.enabled || extra.spent === null || extra.limit === null || extra.limit <= 0
+    ? null
+    : leftPct((extra.spent / extra.limit) * PCT_MAX);
+
+export interface PlanChip {
+  readonly accountId: string;
+  readonly text: string;
+  readonly tone: StatusTone;
+}
+
+/**
+ * The sidebar's one-line summary: the account with the least weekly share left (`Weekly 62% left`),
+ * else the least 5-hour share. `null` with nothing current to show.
+ */
+export const planChip = (limits: ReadonlyArray<RateLimitStatus>, now: number): PlanChip | null => {
+  const pick = (window: string): PlanChip | null => {
+    let best: { accountId: string; view: PlanWindowView } | null = null;
+    for (const l of limits) {
+      if (l.window !== window) continue;
+      const view = windowView(l, now);
+      if (view.left === null) continue;
+      if (best === null || view.left < (best.view.left ?? PCT_MAX)) best = { accountId: l.accountId, view };
+    }
+    return best === null ? null : { accountId: best.accountId, text: `${best.view.label} ${best.view.left}% left`, tone: best.view.tone };
+  };
+  return pick("seven_day") ?? pick("five_hour");
+};
+
+/** The earliest reset still ahead of `now`, so a chip can re-render when a window resets. */
+export const nextReset = (limits: ReadonlyArray<RateLimitStatus>, now: number): number | null => {
+  let next: number | null = null;
+  for (const l of limits) {
+    const at = l.resetsAt === null ? Number.NaN : Date.parse(l.resetsAt);
+    if (!Number.isNaN(at) && at > now && (next === null || at < next)) next = at;
+  }
+  return next;
+};

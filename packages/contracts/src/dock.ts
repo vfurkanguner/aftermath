@@ -64,6 +64,13 @@ export const DockPanelParams = Schema.Union([
    * An older build prunes it as an unknown component.
    */
   Schema.Struct({ kind: Schema.Literal("usage"), pinned }),
+  /**
+   * The singleton Scheduled tasks and From terminal panels (UI 1, ids `"scheduled"` and
+   * `"from-terminal"`): every project's, grouped inside, so they carry nothing else but a pin. An
+   * older build prunes them as unknown components.
+   */
+  Schema.Struct({ kind: Schema.Literal("scheduled"), pinned }),
+  Schema.Struct({ kind: Schema.Literal("from-terminal"), pinned }),
   /** A project's kanban board (phase 6): panel id `board:${projectId}`. */
   Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String, pinned }),
   /** A project's Source Control panel (git panel): panel id `scm:${projectId}`. An older build prunes it. */
