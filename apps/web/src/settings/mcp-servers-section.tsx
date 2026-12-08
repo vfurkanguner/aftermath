@@ -26,6 +26,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
+import { isStored, newPairDraft, type PairDraft, pairDrafts, pairInputs } from "./mcp-pairs";
 import { RowNote } from "./row-note";
 
 /*
@@ -62,14 +63,6 @@ const statusTone = (status: string): StatusTone =>
 const errorText = (error: { readonly _tag: string; readonly message?: string }): string =>
   error.message !== undefined && (error._tag === "McpServerInvalid" || error._tag === "McpShareFailed") ? error.message : FAILED;
 
-interface PairDraft {
-  readonly key: string;
-  readonly value: string;
-  readonly secret: boolean;
-  /** A secret already stored for this key (the server's copy). */
-  readonly stored: boolean;
-}
-
 interface Draft {
   readonly id: string | undefined;
   readonly name: string;
@@ -83,9 +76,6 @@ interface Draft {
 
 const EMPTY_DRAFT: Draft = { id: undefined, name: "", transport: "stdio", command: "", args: "", url: "", env: [], headers: [] };
 
-const pairDrafts = (pairs: ReadonlyArray<McpPair>): PairDraft[] =>
-  pairs.map((p) => ({ key: p.key, value: p.value ?? "", secret: p.secret, stored: p.secret && p.set }));
-
 const draftOf = (s: ManagedMcpServer): Draft => ({
   id: s.id,
   name: s.name,
@@ -96,16 +86,6 @@ const draftOf = (s: ManagedMcpServer): Draft => ({
   env: pairDrafts(s.env),
   headers: pairDrafts(s.headers),
 });
-
-/** A stored secret left empty is kept (no `value`); anything typed is sent once. */
-const pairInputs = (pairs: ReadonlyArray<PairDraft>) =>
-  pairs
-    .filter((p) => p.key.trim() !== "")
-    .map((p) => {
-      const key = p.key.trim();
-      if (p.secret && p.value === "" && p.stored) return { key, secret: true };
-      return { key, secret: p.secret, value: p.value };
-    });
 
 const inputOf = (d: Draft): ManagedMcpServerInput => ({
   name: d.name.trim(),
@@ -419,7 +399,7 @@ function PairsEditor({
             autoComplete="off"
             value={p.value}
             onChange={(e) => set(i, { value: e.target.value })}
-            placeholder={p.secret && p.stored ? SECRET_KEEP_HINT : ""}
+            placeholder={isStored(p) ? SECRET_KEEP_HINT : ""}
             className="min-w-0 flex-1 font-mono"
           />
           <label className="flex shrink-0 items-center gap-1.5 text-ui-sm text-text-muted">
@@ -427,7 +407,7 @@ function PairsEditor({
               type="checkbox"
               data-testid="mcp-pair-secret"
               checked={p.secret}
-              onChange={(e) => set(i, { secret: e.target.checked, stored: false })}
+              onChange={(e) => set(i, { secret: e.target.checked })}
               className="size-icon-sm accent-tint"
             />
             Secret
@@ -448,7 +428,7 @@ function PairsEditor({
           data-testid={`mcp-add-${kind}`}
           variant="secondary"
           size="sm"
-          onClick={() => onChange([...pairs, { key: "", value: "", secret: true, stored: false }])}
+          onClick={() => onChange([...pairs, newPairDraft()])}
         >
           <Icon icon={PlusIcon} size="sm" />
           {kind === "env" ? "Add variable" : "Add header"}

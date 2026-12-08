@@ -269,6 +269,12 @@ public struct NewCardDraft: Codable, Equatable, Sendable {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return projectId != nil && !t.isEmpty && t.count <= NewChat.cardTitleMax
     }
+
+    /// Where the app keeps a card draft: one per host and project, so a half-written card in one
+    /// project survives opening '+' on another project's board.
+    public static func storeKey(hostId: String, projectId: String) -> String {
+        "draft.newCard.\(hostId).\(projectId)"
+    }
 }
 
 // MARK: calls
@@ -368,9 +374,18 @@ public enum NewChat {
         do {
             let sent = try await client.call(send.tag, send.payload)
             return NewChatResult(threadId: threadId, turnId: sent?["turnId"]?.stringValue, sendError: nil)
-        } catch let f as RpcFailure {
-            return NewChatResult(threadId: threadId, turnId: nil, sendError: f)
+        } catch {
+            // Once the thread exists, every error is the first message's: rethrowing would keep the
+            // sheet's draft, and a second Send would make a second, empty thread on the Mac.
+            return NewChatResult(threadId: threadId, turnId: nil, sendError: sendFailure(error))
         }
+    }
+
+    /// Any error of the first `SendMessage` as an `RpcFailure` (a cancelled task reads as `disconnected`).
+    static func sendFailure(_ error: Error) -> RpcFailure {
+        if let f = error as? RpcFailure { return f }
+        if error is CancellationError { return .disconnected }
+        return .badResponse(error.localizedDescription)
     }
 
     /// `CreateCard` (Backlog or To do): made, never started; starting it stays a separate move.

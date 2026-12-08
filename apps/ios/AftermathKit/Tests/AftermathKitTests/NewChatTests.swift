@@ -139,6 +139,13 @@ final class NewChatTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(NewCardDraft.self, from: JSONEncoder().encode(card)), card)
     }
 
+    func testCardDraftsAreKeptPerHostAndProject() {
+        let a = NewCardDraft.storeKey(hostId: "h", projectId: "pA")
+        XCTAssertNotEqual(a, NewCardDraft.storeKey(hostId: "h", projectId: "pB"))
+        XCTAssertNotEqual(a, NewCardDraft.storeKey(hostId: "h2", projectId: "pA"))
+        XCTAssertEqual(a, NewCardDraft.storeKey(hostId: "h", projectId: "pA"))
+    }
+
     // MARK: errors
 
     func fail(_ tag: String, _ reason: String? = nil) -> RpcFailure {
@@ -207,6 +214,24 @@ final class NewChatTests: XCTestCase {
         let out = try await NewChat.start(text: "hi", projectId: "p", choice: ChatChoice(agent: "claude", model: "default"), via: c)
         XCTAssertEqual(out.threadId, "t9")
         XCTAssertNotNil(out.sendError)
+    }
+
+    func testAnyFirstMessageErrorBecomesTheSendErrorNotAThrow() {
+        struct Odd: Error {}
+        XCTAssertEqual(NewChat.sendFailure(RpcFailure.interrupted), .interrupted)
+        XCTAssertEqual(NewChat.sendFailure(CancellationError()), .disconnected)
+        guard case .badResponse = NewChat.sendFailure(Odd()) else { return XCTFail("a foreign error is still a send error") }
+    }
+
+    func testADroppedConnectionAfterCreateStillReturnsTheThread() async throws {
+        let (c, socket) = await client { _, _, id in FakeHost.success(id, .object(["id": .string("t9")])) }
+        socket.onSend = { [weak socket] text in
+            guard let socket, let v = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)), let id = v["id"]?.stringValue else { return }
+            if v["tag"]?.stringValue == "CreateThread" { socket.push(FakeHost.success(id, .object(["id": .string("t9")]))) } else { socket.close() }
+        }
+        let out = try await NewChat.start(text: "hi", projectId: "p", choice: ChatChoice(agent: "claude", model: "default"), via: c)
+        XCTAssertEqual(out.threadId, "t9")
+        XCTAssertEqual(out.sendError, .disconnected)
     }
 
     func testCreateCardDecodesTheCard() async throws {

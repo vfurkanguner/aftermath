@@ -39,6 +39,8 @@ public enum NoiseError: Error, Equatable, Sendable {
     case outOfOrder
     case nonceExhausted
     case messageTooLarge
+    /// The transport state was destroyed (closed): nothing goes in or out, never in clear.
+    case destroyed
 }
 
 typealias X25519Private = Curve25519.KeyAgreement.PrivateKey
@@ -63,6 +65,8 @@ public final class NoiseCipherState: @unchecked Sendable {
     static let maxNonce = UInt64.max
     private var k: SymmetricKey?
     public private(set) var n: UInt64 = 0
+    /// Set by `destroy()`: a key-less state is the handshake's pass-through, a destroyed one refuses.
+    private var destroyed = false
 
     init(_ k: Data? = nil) { self.k = k.map { SymmetricKey(data: $0) } }
 
@@ -81,6 +85,7 @@ public final class NoiseCipherState: @unchecked Sendable {
     }
 
     public func encrypt(ad: Data, _ plaintext: Data) throws -> Data {
+        guard !destroyed else { throw NoiseError.destroyed }
         guard let k else { return plaintext }
         guard n < Self.maxNonce else { throw NoiseError.nonceExhausted }
         let out = try Self.seal(k, n, ad, plaintext)
@@ -89,6 +94,7 @@ public final class NoiseCipherState: @unchecked Sendable {
     }
 
     public func decrypt(ad: Data, _ ciphertext: Data) throws -> Data {
+        guard !destroyed else { throw NoiseError.destroyed }
         guard let k else { return ciphertext }
         guard n < Self.maxNonce else { throw NoiseError.nonceExhausted }
         guard ciphertext.count >= Noise.tagLen else { throw NoiseError.shortMessage }
@@ -108,8 +114,9 @@ public final class NoiseCipherState: @unchecked Sendable {
         self.k = SymmetricKey(data: next.prefix(32))
     }
 
-    /// Drops the key; the state is unusable after.
+    /// Drops the key; the state is unusable after: encrypt and decrypt throw `destroyed`.
     public func destroy() {
+        destroyed = true
         k = nil
         n = Self.maxNonce
     }
