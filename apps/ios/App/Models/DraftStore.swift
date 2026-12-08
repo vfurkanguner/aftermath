@@ -2,14 +2,14 @@ import AftermathKit
 import Foundation
 
 /// Where the new-chat and new-card drafts live (spec §12: a draft survives the app going to the
-/// background, and a relaunch). The drafts are small JSON in the app's defaults, one per host (and
-/// per project for a card); a draft's photos are files in Application Support/Drafts.
+/// background, and a relaunch). The drafts are small JSON in the app's defaults: one chat draft per
+/// host, one card draft per host and project; a draft's photos are files in Application Support/Drafts.
 @MainActor
 enum DraftStore {
     private static let defaults = UserDefaults.standard
 
     private static func chatKey(_ hostId: String) -> String { "draft.newChat.\(hostId)" }
-    private static func cardKey(_ hostId: String) -> String { "draft.newCard.\(hostId)" }
+    private static func cardKey(_ hostId: String, _ projectId: String) -> String { NewCardDraft.storeKey(hostId: hostId, projectId: projectId) }
 
     static func chat(_ hostId: String) -> NewChatDraft? { read(chatKey(hostId)) }
 
@@ -23,11 +23,14 @@ enum DraftStore {
         defaults.removeObject(forKey: chatKey(hostId))
     }
 
-    static func card(_ hostId: String) -> NewCardDraft? { read(cardKey(hostId)) }
+    static func card(_ hostId: String, projectId: String) -> NewCardDraft? { read(cardKey(hostId, projectId)) }
 
-    static func saveCard(_ draft: NewCardDraft, hostId: String) { write(draft, cardKey(hostId)) }
+    static func saveCard(_ draft: NewCardDraft, hostId: String) {
+        guard let projectId = draft.projectId else { return }
+        write(draft, cardKey(hostId, projectId))
+    }
 
-    static func clearCard(_ hostId: String) { defaults.removeObject(forKey: cardKey(hostId)) }
+    static func clearCard(_ hostId: String, projectId: String) { defaults.removeObject(forKey: cardKey(hostId, projectId)) }
 
     // MARK: photos
 

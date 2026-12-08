@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ManagedMcpServerInput, SERVER_TO_SHELL } from "@aftermath/contracts";
@@ -91,6 +91,8 @@ test("a new secret without a value, a bad name or a clash is refused", async () 
   const fail = (input: ManagedMcpServerInput, id?: string) =>
     t.run((s, pid) => s.save(pid, id, input).pipe(Effect.flip, Effect.map((e) => (e._tag === "McpServerInvalid" ? e.message : e._tag))));
   expect(await fail(stdio({ env: [{ key: "API_TOKEN", secret: true }] }))).toBe("API_TOKEN needs a value.");
+  // 'Add variable' with a key and no value: an empty secret is refused, not stored as "".
+  expect(await fail(stdio({ env: [{ key: "API_TOKEN", secret: true, value: "" }] }))).toBe("API_TOKEN needs a value.");
   expect(await fail(stdio({ name: "aftermath-board" }))).toContain("Aftermath uses itself");
   expect(await fail(stdio({ name: "has space" }))).toContain("letters, digits");
   await t.run((s, pid) => s.save(pid, undefined, stdio()));
@@ -122,7 +124,20 @@ test("the CLI's status shows on the server's row once a chat ran", async () => {
   await t.run((s, pid) => s.save(pid, undefined, stdio()));
   const list = await t.run((s, pid) =>
     Effect.gen(function* () {
-      s.noteStatus(pid, [{ name: "tracker", status: "connected" }]);
+      s.noteStatus(pid, [{ name: "tracker", status: "connected" }], { ownerChat: true });
+      return yield* s.list(pid);
+    }),
+  );
+  expect(list.managed[0]?.status).toBe("connected");
+});
+
+test("a card's or grantee's turn never paints the managed row (it may run the repo's server of that name)", async () => {
+  const t = setup("status-owner-only");
+  await t.run((s, pid) => s.save(pid, undefined, stdio()));
+  const list = await t.run((s, pid) =>
+    Effect.gen(function* () {
+      s.noteStatus(pid, [{ name: "tracker", status: "connected" }], { ownerChat: true });
+      s.noteStatus(pid, [{ name: "tracker", status: "failed" }], { ownerChat: false });
       return yield* s.list(pid);
     }),
   );
@@ -153,6 +168,27 @@ test("share writes the previewed entry with placeholders, keeps the file's other
   await t.run((s, pid) => s.share(pid, saved.id, fresh.content));
   expect(readFileSync(join(t.project, ".mcp.json"), "utf8")).toBe(fresh.content);
   expect((await t.run((s, pid) => s.list(pid))).managed[0]?.inRepo).toBe(true);
+});
+
+test("an empty value never overwrites a stored secret", async () => {
+  const t = setup("empty-secret");
+  const saved = await t.run((s, pid) => s.save(pid, undefined, stdio()));
+  const refused = await t.run((s, pid) => s.save(pid, saved.id, stdio({ env: [{ key: "API_TOKEN", secret: true, value: "" }] })).pipe(Effect.flip));
+  expect(refused._tag).toBe("McpServerInvalid");
+  expect(t.secrets.get(saved.id, "env", "API_TOKEN")).toBe(SECRET);
+});
+
+test("share keeps an existing .mcp.json's permissions; a new one is 0644", async () => {
+  const t = setup("share-mode");
+  const saved = await t.run((s, pid) => s.save(pid, undefined, stdio()));
+  const file = join(t.project, ".mcp.json");
+  const fresh = await t.run((s, pid) => s.previewShare(pid, saved.id));
+  await t.run((s, pid) => s.share(pid, saved.id, fresh.content));
+  expect(statSync(file).mode & 0o777).toBe(0o644);
+  chmodSync(file, 0o600);
+  const again = await t.run((s, pid) => s.previewShare(pid, saved.id));
+  await t.run((s, pid) => s.share(pid, saved.id, again.content));
+  expect(statSync(file).mode & 0o777).toBe(0o600);
 });
 
 test("share refuses a .mcp.json that is a link or not a JSON object", async () => {
