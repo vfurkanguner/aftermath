@@ -13,6 +13,7 @@ import {
   type AgentEvent,
   type ApproveOutcome,
   type DraftTextRequest,
+  type PlanUsageReport,
   type SubagentSignal,
   type TurnAttachment,
   type TurnContext,
@@ -49,6 +50,7 @@ import {
 } from "./account-env.js";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
 import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
+import { planUsageFromSdk } from "./plan-usage.js";
 import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 import { READ_DENIED_MESSAGE, READ_DENY_MATCHER, fileToolReadDenied } from "./read-deny.js";
@@ -111,6 +113,8 @@ const DENY_MESSAGE = "The user denied this action.";
 export const SDK_UNAVAILABLE_MESSAGE = "Claude Agent SDK not available";
 /** Git panel part 2 §S6: a one-shot draft is cut after this long. */
 const DRAFT_TIMEOUT_MS = 90_000;
+/** UI 3: a usage check (CLI start plus one control request) gives up after this. */
+const PLAN_USAGE_TIMEOUT_MS = 30_000;
 
 /**
  * What the Claude CLI prints (stderr, carried into the SDK's exit error, or an error
@@ -1434,10 +1438,64 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       });
     });
 
+  /**
+   * UI 3: the account's plan limits without a turn. Starts the CLI in streaming-input mode, sends
+   * no message (no model call, nothing billed), asks the SDK's experimental usage request (the
+   * data behind `/usage`, transcript scan skipped), then closes. 30 s cap.
+   */
+  const planUsage = (account: AccountContext): Effect.Effect<PlanUsageReport, AgentError> =>
+    Effect.gen(function* () {
+      if (opts.testApi !== undefined && account.configDir === null) {
+        return yield* Effect.fail(new AgentError({ message: TEST_API_DEFAULT_ACCOUNT_MESSAGE }));
+      }
+      const query = opts.query ?? (yield* loadSdk()).query;
+      const executable = claudeExecutablePath();
+      const env: Options["env"] = childEnvFor(account, opts.testApi, childEnvOptionsFor(undefined));
+      return yield* Effect.tryPromise({
+        try: async (signal) => {
+          const abort = new AbortController();
+          const stop = () => abort.abort();
+          signal.addEventListener("abort", stop, { once: true });
+          const timer = setTimeout(stop, PLAN_USAGE_TIMEOUT_MS);
+          // Never yields: the session stays open for the control request and sends no message.
+          const input = new Channel<SDKUserMessage>();
+          const q = query({
+            prompt: input,
+            options: {
+              cwd: tmpdir(),
+              tools: [],
+              persistSession: false,
+              settingSources: [],
+              abortController: abort,
+              env,
+              sandbox: sandboxOption(null),
+              ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
+            },
+          });
+          try {
+            const ask = (q as Query & { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (o: { skipBehaviors: boolean }) => Promise<unknown> })
+              .usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+            if (typeof ask !== "function") throw new Error("this Claude Code version cannot report usage without a turn");
+            const aborted = new Promise<never>((_, reject) =>
+              abort.signal.addEventListener("abort", () => reject(new Error("the usage check timed out")), { once: true }),
+            );
+            return planUsageFromSdk(await Promise.race([ask.call(q, { skipBehaviors: true }), aborted]));
+          } finally {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", stop);
+            input.end();
+            q.close();
+          }
+        },
+        catch: (error) => new AgentError({ message: errorMessage(error) }),
+      });
+    });
+
   return {
     info: { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: false },
     startTurn,
     draftText,
+    planUsage,
     interrupt,
     accountRecipe: claudeAccountRecipe,
     onBackground: (listener) => {

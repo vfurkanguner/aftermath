@@ -1,5 +1,7 @@
 import * as React from "react";
+import { ChevronRightIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Icon } from "./icon";
 
 /*
  * A section of a page (Settings, a panel): a header, then its rows in one grouped surface.
@@ -64,4 +66,63 @@ function SectionGroup({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-export { Section, SectionGroup, SectionHeader };
+/**
+ * A `Section` whose rows fold away: its title is the toggle (a button with `aria-expanded`, as a
+ * WAI-ARIA accordion header), and a closed section keeps only its header line. Controlled.
+ */
+function CollapsibleSection({
+  title,
+  description,
+  actions,
+  open,
+  onOpenChange,
+  grouped = true,
+  className,
+  children,
+  ...props
+}: Omit<React.ComponentProps<"section">, "title"> & {
+  readonly title: string;
+  readonly description?: React.ReactNode;
+  readonly actions?: React.ReactNode;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly grouped?: boolean;
+}) {
+  const bodyId = React.useId();
+  return (
+    <section
+      data-slot="section"
+      data-state={open ? "open" : "closed"}
+      aria-label={title}
+      className={cn("flex flex-col gap-3", className)}
+      {...props}
+    >
+      <SectionHeader
+        title={
+          <button
+            type="button"
+            data-slot="section-toggle"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            onClick={() => onOpenChange(!open)}
+            className="flex max-w-full min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <Icon
+              icon={ChevronRightIcon}
+              size="sm"
+              className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")}
+            />
+            <span className="truncate">{title}</span>
+          </button>
+        }
+        description={description}
+        actions={actions}
+      />
+      <div id={bodyId} hidden={!open}>
+        {grouped ? <SectionGroup>{children}</SectionGroup> : children}
+      </div>
+    </section>
+  );
+}
+
+export { CollapsibleSection, Section, SectionGroup, SectionHeader };

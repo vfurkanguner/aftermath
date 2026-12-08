@@ -887,5 +887,24 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
       return `${subject}\n\nDrafted by the scripted agent (${req.model}).`;
     });
 
-  return { info, startTurn, interrupt, accountRecipe, draftText };
+  /**
+   * UI 3 stand-in for the no-turn usage check: fixed percentages, resets relative to now, extra
+   * usage on with a spend, so e2e can check "Check now" and the cards without a CLI.
+   */
+  const planUsage: NonNullable<AgentAdapter["planUsage"]> = () =>
+    Effect.sync(() => {
+      const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+      const hour = 3_600_000;
+      return {
+        available: true,
+        windows: [
+          { window: "five_hour", usedPct: 30, resetsAt: at(2 * hour + 10 * 60_000) },
+          { window: "seven_day", usedPct: 38, resetsAt: at(3 * 24 * hour) },
+          { window: "seven_day_opus", usedPct: 85, resetsAt: at(3 * 24 * hour) },
+        ],
+        extraUsage: { enabled: true, spent: 12.5, limit: 50, currency: "USD" },
+      };
+    });
+
+  return { info, startTurn, interrupt, accountRecipe, draftText, planUsage };
 };

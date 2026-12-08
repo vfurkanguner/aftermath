@@ -16,7 +16,7 @@ const FollowUpRow = memo(function FollowUpRow({ projectId, cardId }: { projectId
   const { openDrawer } = useBoardActions();
   if (card === undefined) return null;
   return (
-    <li data-testid="board-follow-ups-row" data-card-id={cardId} className="flex min-w-0 items-center gap-2 py-0.5 text-[12px]">
+    <li data-testid="board-follow-ups-row" data-card-id={cardId} className="flex min-w-0 items-center gap-2 py-0.5 text-ui-sm">
       <button
         type="button"
         data-testid="board-follow-ups-open"
@@ -50,7 +50,7 @@ export const FollowUpsGroup = memo(function FollowUpsGroup({ projectId }: { proj
         data-testid="board-follow-ups-toggle"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex h-7 w-full items-center gap-1.5 text-left text-[12px] text-text-muted hover:text-text"
+        className="flex h-7 w-full items-center gap-1.5 text-left text-ui-sm text-text-muted hover:text-text"
       >
         <ListChecks className="size-3.5 shrink-0" aria-hidden="true" />
         <span data-testid="board-follow-ups-title">{heading}</span>

@@ -263,6 +263,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // usage
   GetUsageSummary: filtered("usage"),
   WatchUsage: filtered("usage"),
+  // UI 3: the owner's plan limits; the check starts the CLI on the host with an account's login.
+  WatchPlanLimits: OWNER_REMOTE,
+  CheckPlanUsage: HOST_ONLY,
   // board
   WatchAgentStarts: filtered("agent-starts"),
   WatchBoard: project("project"),

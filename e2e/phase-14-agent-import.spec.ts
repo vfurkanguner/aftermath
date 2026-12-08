@@ -12,8 +12,8 @@ import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/proje
  * Agent import (spec 2026-12-06-agent-import-design.md), on the real built app (scripted agent).
  * The fixture transcripts sit in the default account's config dir (the scratch home's
  * `~/.claude`), written as the CLI writes them; the app reads them only through the SDK.
- *  - agent-import-continue-in-place: an idle terminal session is listed under the project's
- *    "From terminal", its preview masks the secret it holds, and Continue in Aftermath opens a chat
+ *  - agent-import-continue-in-place: an idle terminal session is listed in the From terminal panel
+ *    (the sidebar's one entry under Usage, grouped by project), its preview masks the secret it holds, and Continue in Aftermath opens a chat
  *    with its history and the "from terminal" chip that resumes the same session; the session
  *    leaves the list.
  *  - agent-import-elsewhere-and-retry: a session that ran in another git worktree of the repo is
@@ -99,7 +99,7 @@ test("agent-import-continue-in-place", async () => {
   const hourAgo = new Date(Date.now() - 60 * 60_000);
   utimesSync(file, hourAgo, hourAgo);
 
-  await page.getByTestId("from-terminal-toggle").click();
+  await page.getByTestId("open-from-terminal").click();
   const row = page.locator(`[data-testid="from-terminal-row"][data-session-id="${IDLE_ID}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
   await expect(row).toContainText("Deploy with ghp_…");
@@ -132,9 +132,9 @@ test("agent-import-continue-in-place", async () => {
   await screenshot(page, t, "imported");
 
   // The session left the list (it is linked to the chat now).
-  await page.getByTestId("from-terminal-toggle").click();
-  await page.getByTestId("from-terminal-toggle").click();
+  await page.getByTestId("open-from-terminal").click();
   await expect(page.getByTestId("from-terminal-empty")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("from-terminal-count")).toHaveCount(0);
 });
 
 test("agent-import-live-forks", async () => {
@@ -143,7 +143,7 @@ test("agent-import-live-forks", async () => {
   const { page, dataDir, configDir, cwd } = await setup();
   writeFixtureSession({ configDir, cwd, sessionId: LIVE_ID, prompt: "Refactor the parser", reply: "Still working on it.", at: new Date() });
 
-  await page.getByTestId("from-terminal-toggle").click();
+  await page.getByTestId("open-from-terminal").click();
   const row = page.locator(`[data-testid="from-terminal-row"][data-session-id="${LIVE_ID}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
   await expect(row.getByTestId("from-terminal-live")).toBeVisible();
@@ -176,7 +176,7 @@ test("agent-import-elsewhere-and-retry", async () => {
   const retryFile = writeFixtureSession({ configDir, cwd, sessionId: RETRY_ID, prompt: "Tidy the README", reply: "Tidied." });
   utimesSync(retryFile, old, old);
 
-  await page.getByTestId("from-terminal-toggle").click();
+  await page.getByTestId("open-from-terminal").click();
   const siblingRow = page.locator(`[data-testid="from-terminal-row"][data-session-id="${SIBLING_ID}"]`);
   await expect(siblingRow).toBeVisible({ timeout: UI_MS });
   await expect(siblingRow).toBeDisabled();
