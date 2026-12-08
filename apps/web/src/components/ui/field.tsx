@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
  * them with it.
  */
 
-type ControlProps = { id: string; "aria-describedby"?: string };
+type ControlProps = { id: string; "aria-describedby"?: string; "aria-labelledby"?: string };
 
 /** Hands the control its id and describedby (the hint), whatever control it is. */
 const useIds = (hint: React.ReactNode | undefined, error: React.ReactNode | undefined) => {
@@ -16,7 +16,7 @@ const useIds = (hint: React.ReactNode | undefined, error: React.ReactNode | unde
   const hintId = hint === undefined ? undefined : `${id}-hint`;
   const errorId = error === undefined ? undefined : `${id}-error`;
   const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
-  return { id: `${id}-control`, hintId, errorId, describedBy };
+  return { id: `${id}-control`, labelId: `${id}-label`, hintId, errorId, describedBy };
 };
 
 const withIds = (children: React.ReactElement<ControlProps>, id: string, describedBy: string | undefined) =>
@@ -77,7 +77,7 @@ function SettingRow({
         {children === undefined ? (
           <span className="text-ui-base text-text">{label}</span>
         ) : (
-          <label htmlFor={ids.id} className="text-ui-base text-text">
+          <label id={ids.labelId} htmlFor={ids.id} className="text-ui-base text-text">
             {label}
           </label>
         )}
@@ -87,7 +87,9 @@ function SettingRow({
           </span>
         )}
       </div>
-      {children === undefined ? null : withIds(children, ids.id, ids.describedBy)}
+      {/* `aria-labelledby` as well as the label's `for`: a switch is a button, and a button's
+          name should not hang on `<label>` association alone. */}
+      {children === undefined ? null : React.cloneElement(withIds(children, ids.id, ids.describedBy), { "aria-labelledby": ids.labelId })}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { RadioGroup as RadioGroupPrimitive, Tabs as TabsPrimitive } from "radix-ui";
+import { Tabs as TabsPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
 /*
@@ -14,20 +14,88 @@ const TRACK = "inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-surface-
 const SEGMENT =
   "inline-flex h-7 min-w-12 flex-1 items-center justify-center gap-1.5 rounded-md px-3 text-ui-base font-medium whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-control data-[state=active]:text-text data-[state=active]:shadow-control data-[state=checked]:bg-control data-[state=checked]:text-text data-[state=checked]:shadow-control [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
 
-function SegmentedControl({ className, ...props }: React.ComponentProps<typeof RadioGroupPrimitive.Root>) {
+type SegmentedContextValue = { value: string; select: (value: string) => void };
+const SegmentedContext = React.createContext<SegmentedContextValue | null>(null);
+
+/**
+ * A radio group drawn as segments. One tab stop (the chosen segment); ArrowRight/ArrowDown and
+ * ArrowLeft/ArrowUp choose the next/previous enabled segment and move focus to it, wrapping;
+ * Home and End choose the first and last. Needs a name (`aria-label`).
+ */
+function SegmentedControl({
+  value: valueProp,
+  defaultValue,
+  onValueChange,
+  className,
+  onKeyDown,
+  ...props
+}: Omit<React.ComponentProps<"div">, "defaultValue"> & {
+  readonly value?: string;
+  readonly defaultValue?: string;
+  readonly onValueChange?: (value: string) => void;
+}) {
+  const [inner, setInner] = React.useState(defaultValue ?? "");
+  const value = valueProp ?? inner;
+  const select = React.useCallback(
+    (next: string) => {
+      if (valueProp === undefined) setInner(next);
+      onValueChange?.(next);
+    },
+    [valueProp, onValueChange],
+  );
+  const ctx = React.useMemo(() => ({ value, select }), [value, select]);
   return (
-    <RadioGroupPrimitive.Root
-      data-slot="segmented-control"
-      orientation="horizontal"
-      loop
-      className={cn(TRACK, className)}
-      {...props}
-    />
+    <SegmentedContext.Provider value={ctx}>
+      <div
+        role="radiogroup"
+        data-slot="segmented-control"
+        className={cn(TRACK, className)}
+        onKeyDown={(e) => {
+          onKeyDown?.(e);
+          if (e.defaultPrevented) return;
+          const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+          if (step === 0 && e.key !== "Home" && e.key !== "End") return;
+          const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)'));
+          if (items.length === 0) return;
+          const at = items.findIndex((el) => el === document.activeElement);
+          const index =
+            e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (Math.max(at, 0) + step + items.length) % items.length;
+          const target = items[index]!;
+          e.preventDefault();
+          target.focus();
+          select(target.dataset.value ?? "");
+        }}
+        {...props}
+      />
+    </SegmentedContext.Provider>
   );
 }
 
-function SegmentedControlItem({ className, ...props }: React.ComponentProps<typeof RadioGroupPrimitive.Item>) {
-  return <RadioGroupPrimitive.Item data-slot="segmented-control-item" className={cn(SEGMENT, className)} {...props} />;
+function SegmentedControlItem({
+  value,
+  className,
+  onClick,
+  ...props
+}: Omit<React.ComponentProps<"button">, "value"> & { readonly value: string }) {
+  const ctx = React.useContext(SegmentedContext);
+  const checked = ctx?.value === value;
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      data-state={checked ? "checked" : "unchecked"}
+      data-value={value}
+      data-slot="segmented-control-item"
+      tabIndex={checked ? 0 : -1}
+      className={cn(SEGMENT, className)}
+      onClick={(e) => {
+        onClick?.(e);
+        if (!e.defaultPrevented) ctx?.select(value);
+      }}
+      {...props}
+    />
+  );
 }
 
 function Tabs({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Root>) {
@@ -43,7 +111,7 @@ function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPr
 }
 
 function TabsContent({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Content>) {
-  return <TabsPrimitive.Content data-slot="tabs-content" className={cn("outline-none", className)} {...props} />;
+  return <TabsPrimitive.Content data-slot="tabs-content" className={cn("rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50", className)} {...props} />;
 }
 
 export { SegmentedControl, SegmentedControlItem, Tabs, TabsContent, TabsList, TabsTrigger };
