@@ -12,6 +12,7 @@ import { openSpotlight, typeQuery } from "./spotlight";
 import { hoverTick, scrollRailTo, tickOf } from "./turn-rail";
 import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
 import { repoRoot } from "./target";
+import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./design-system";
 
 /*
  * Phase 10's UI/UX audit (spec R13): the viewports, the screens (each reached from the demo seed),
@@ -62,6 +63,8 @@ export type AuditScreen = {
   reach: (ctx: AuditContext) => Promise<void>;
   /** Undoes what `reach` started (a running turn, an open dialog), so the next screen starts clean. */
   leave?: (ctx: AuditContext) => Promise<void>;
+  /** Only at these viewports (`AUDIT_VIEWPORTS` names); every one when absent. */
+  viewports?: readonly string[];
 };
 
 const threadRow = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
@@ -113,6 +116,8 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
 }
 
 const streaming: { threadId: string | null } = { threadId: null };
+/** The theme a design-system screen replaced, restored by its `leave`. */
+const dsPrevious: { theme: { id: string; scheme: string } | null } = { theme: null };
 
 export const AUDIT_SCREENS: readonly AuditScreen[] = [
   { name: "empty-app", empty: true, reach: async ({ page }) => expect(page.getByTestId("projects-empty")).toBeVisible({ timeout: UI_MS }) },
@@ -429,6 +434,27 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await resetScreen(page);
     },
   },
+  // UI 0: the design-system primitives (the gallery, diagnostics runs only) in every theme. The
+  // default theme at every viewport; the other themes at the default viewport (their layout is
+  // the same, only the colours change). The theme in force before is put back on leave.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `design-system-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        await openGallery(page);
+      },
+      leave: async ({ page }) => {
+        await closeGallery(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        await resetScreen(page);
+      },
+    }),
+  ),
 ];
 
 const worktreeThread = (ctx: AuditContext): string => {

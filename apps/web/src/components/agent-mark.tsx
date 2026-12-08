@@ -14,9 +14,9 @@ export function AgentMark({ kind, className }: { readonly kind: AccountKind | "c
     <span
       aria-hidden="true"
       data-agent-mark="claude"
-      className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-[#d97757]/15", className)}
+      className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-claude-bg", className)}
     >
-      <AsteriskIcon className="size-4 text-[#d97757] [:root[data-scheme=light]_&]:text-[#b5532f]" />
+      <AsteriskIcon className="size-4 text-brand-claude" />
     </span>
   ) : (
     <span
@@ -39,8 +39,8 @@ export const initialsOf = (name: string): string => {
   return `${[...first][0] ?? ""}${[...last][0] ?? ""}`.toLocaleUpperCase();
 };
 
-/** Calm fills, readable under white initials in both schemes. */
-const AVATAR_FILLS = ["#3f9d5b", "#3b82c4", "#8b5cc7", "#c2603a", "#b8860b", "#2a9d8f", "#c2477a"] as const;
+/** Calm fills, readable under white initials in both schemes (`--avatar-1`…`--avatar-7`, styles.css). */
+const AVATAR_FILLS = [1, 2, 3, 4, 5, 6, 7].map((n) => `var(--avatar-${n})`);
 
 const fillOf = (seed: string): string => {
   let h = 0;
@@ -60,7 +60,7 @@ export function AccountAvatar({ name, seed, className }: { readonly name: string
       data-initials={initialsOf(name)}
       style={{ backgroundColor: fillOf(seed) }}
       className={cn(
-        "flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold tracking-wide text-white before:content-[attr(data-initials)]",
+        "flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold tracking-wide text-avatar-fg before:content-[attr(data-initials)]",
         className,
       )}
     />

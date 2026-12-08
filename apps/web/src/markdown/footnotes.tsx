@@ -126,7 +126,7 @@ export function MarkdownLink(props: AnchorProps) {
       }
       href={href}
       data-testid={isRef ? "md-footnote-ref" : undefined}
-      className="font-medium text-[var(--link)] no-underline hover:underline"
+      className="font-medium text-link no-underline hover:underline"
       onClick={(event) => onInPageClick(event, announce)}
     >
       {children}

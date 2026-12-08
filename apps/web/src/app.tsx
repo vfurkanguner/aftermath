@@ -21,6 +21,7 @@ import { installTasksAutoOpen } from "@/side/tasks/tasks-auto-open";
 import { installBrowserEvents } from "@/side/browser/browser-store";
 import { installDeviceAutoOpen } from "@/side/device/device-auto-open";
 import { DOCK_INSET_VAR, useSideLayout } from "@/side/side-layout-store";
+import { DesignGalleryHost } from "@/design/gallery-host";
 
 /** The overlaid column's inset, read from the root's CSS variable (never React state). */
 const DOCK_INSET_STYLE = { paddingRight: `var(${DOCK_INSET_VAR}, 0px)` } as const;
@@ -83,6 +84,8 @@ export function App() {
           <SpotlightHost />
           <PairingPrompt />
           <SettingsDialog />
+          {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}
+          <DesignGalleryHost />
         </div>
       </TooltipProvider>
       </OverlayRootProvider>
