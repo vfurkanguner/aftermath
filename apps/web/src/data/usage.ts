@@ -1,7 +1,7 @@
-import { type UsageRange, type UsageSummary, addDays, dayStartMs, localDay } from "@aftermath/contracts";
+import { type PlanLimits, type UsageRange, type UsageSummary, addDays, dayStartMs, localDay } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
-import { onConnected } from "./connection";
+import { call, onConnected } from "./connection";
 
 /*
  * The Usage panel's live summary: one `WatchUsage` stream while the panel is mounted (there is
@@ -172,6 +172,40 @@ export const useMinuteNow = (enabled: boolean): number => {
   }, [enabled]);
   return now;
 };
+
+let planSubscriptions = 0;
+
+/** Diagnostics, a count only: live `WatchPlanLimits` streams (the sidebar's Usage chip). */
+export const planLimitsDiagnostics = (): { subscriptions: number } => ({ subscriptions: planSubscriptions });
+
+/**
+ * UI 3: every account's plan windows and extra usage, live (`WatchPlanLimits`): light, no usage
+ * totals, so the always-visible sidebar can hold it. `null` until the first emit, and for a caller
+ * the server refuses (another person's device): the chip then stays hidden.
+ */
+export const usePlanLimits = (): PlanLimits | null => {
+  const [limits, setLimits] = useState<PlanLimits | null>(null);
+  useEffect(() => {
+    let live = true;
+    const dispose = onConnected((client) =>
+      Stream.runForEach(client.WatchPlanLimits({}), (next) =>
+        Effect.sync(() => {
+          if (live) setLimits(next);
+        }),
+      ).pipe(Effect.ignore),
+    );
+    planSubscriptions += 1;
+    return () => {
+      live = false;
+      dispose();
+      planSubscriptions -= 1;
+    };
+  }, []);
+  return limits;
+};
+
+/** UI 3: "Check now": the account's plan limits without a turn; the watchers then update. */
+export const checkPlanUsage = (accountId: string) => call((c) => c.CheckPlanUsage({ accountId }));
 
 const timeOfDay = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
 const monthDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });

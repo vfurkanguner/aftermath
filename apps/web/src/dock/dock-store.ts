@@ -37,6 +37,12 @@ export const TERMINAL_COMPONENT = "terminal";
 export const USAGE_COMPONENT = "usage";
 /** The Usage panel is a singleton: always this id. */
 export const USAGE_PANEL_ID = "usage";
+/**
+ * UI 1: the Scheduled tasks and From terminal panels, opened from the sidebar under Usage. Each is
+ * a singleton; its component, tab component and panel id are all this name.
+ */
+export const SCHEDULED_COMPONENT = "scheduled";
+export const FROM_TERMINAL_COMPONENT = "from-terminal";
 /** The board panel's component and tab component name (phase 6). */
 export const BOARD_COMPONENT = "board";
 /**
@@ -138,13 +144,20 @@ const forgetClaimsOf = (panelId: string): void => {
 export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams | null =>
   panel === undefined ? null : decodeDockPanelParams(panel.params);
 
-/** Panels that belong to no project: Usage, and phase 9's Settings and account terminals. */
+/**
+ * Panels that belong to no project: Usage, Scheduled and From terminal (every project's), and
+ * phase 9's Settings and account terminals.
+ */
 type ProjectlessParams = Extract<
   DockPanelParams,
-  { kind: "usage" | "settings" | "account-terminal" }
+  { kind: "usage" | "scheduled" | "from-terminal" | "settings" | "account-terminal" }
 >;
 export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
-  p.kind === "usage" || p.kind === "settings" || p.kind === "account-terminal";
+  p.kind === "usage" ||
+  p.kind === "scheduled" ||
+  p.kind === "from-terminal" ||
+  p.kind === "settings" ||
+  p.kind === "account-terminal";
 
 /** The project a panel belongs to; `null` for none and for a project-less panel. */
 export const projectIdOf = (p: DockPanelParams | null): string | null =>
@@ -981,6 +994,20 @@ export const openUsage = (): void => {
   }
   addDockPanel(api, USAGE_COMPONENT, USAGE_COMPONENT, { kind: "usage" }, undefined, USAGE_PANEL_ID);
 };
+
+/** The sidebar's Scheduled / From terminal: activates the singleton panel, or adds it (as Usage). */
+const openSingleton = (kind: "scheduled" | "from-terminal"): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const existing = api.getPanel(kind);
+  if (existing !== undefined) {
+    existing.api.setActive();
+    return;
+  }
+  addDockPanel(api, kind, kind, { kind }, undefined, kind);
+};
+export const openScheduled = (): void => openSingleton(SCHEDULED_COMPONENT);
+export const openFromTerminal = (): void => openSingleton(FROM_TERMINAL_COMPONENT);
 
 /**
  * ⌘, and the sidebar's gear: opens the Settings modal (on General, or on its shown tab when it is
