@@ -22,12 +22,13 @@ const DRAG_STEPS = 20;
 const ACTIVATE_PX = 12;
 /** A drop point must sit at least this far inside the visible part of the board's columns. */
 const EDGE_MARGIN_PX = 40;
-const AUTOSCROLL_EDGE_PX = 6;
-const AUTOSCROLL_WAIT_MS = 120;
-const AUTOSCROLL_TRIES = 60;
 const SETTLE_MS = 120;
-/** Re-aims at a slot that an auto-scroll moved, until it holds still. */
-const REAIM_TRIES = 6;
+/** Aims again (scroll the target into the calm middle, move onto the slot) at most this often. */
+const AIM_TRIES = 8;
+/** The strip and the target column hold still for this many animation frames and this long. */
+const STILL_FRAMES = 8;
+const STILL_MIN_MS = 150;
+const STILL_TIMEOUT_MS = 5_000;
 /** Past the board's `DRAG_CLICK_GUARD_MS` (250). */
 const DRAG_CLICK_GUARD_MS = 300;
 const KEY_GAP_MS = 150;
@@ -446,32 +447,99 @@ async function slotPoint(page: Page, title: string, toColumn: string, toIndex: n
 }
 
 /**
- * Scrolls `toColumn`'s body (vertically only) so the card now at `toIndex` (the dragged card left
- * out) starts at the body's top when the point `slotPoint` aims at is out of the body's view, as
- * an owner scrolls a column before dropping into a slot of it. An earlier drag can leave the
- * column scrolled past its first cards (a handle's `scrollIntoViewIfNeeded`): `slotPoint` would
- * then aim above the body, over the column's header, where no owner can drop, and whether the
- * drop lands is luck.
+ * Scrolls the strip so `toColumn` sits in its middle, and `toColumn`'s body so the point
+ * `slotPoint` aims at sits in the body's middle (its end, for a slot below the last card), as an
+ * owner scrolls with the trackpad while holding a card. The browser clamps both at the scroll
+ * ends. Why the middle: `@dnd-kit`'s AutoScroller scrolls a container while the pointer is within
+ * 20 % of its width (or height) of an edge it can still scroll towards (its default `threshold`,
+ * 0.2). A drop point in that zone keeps moving under a held pointer, so the drop lands one or two
+ * columns past the target; how far depends on the window and sidebar widths and on load. The
+ * middle 60 % (or a container scrolled to its end on that side) never scrolls.
  */
-async function revealSlot(page: Page, title: string, toColumn: string, toIndex: number): Promise<void> {
-  const others = column(page, toColumn)
-    .locator('[data-testid="board-card"]')
-    .filter({ hasNot: page.locator('[data-testid="card-title"]').getByText(title, { exact: true }) });
-  if (toIndex >= (await others.count())) return;
-  await others.nth(toIndex).evaluate((card, fraction) => {
-    const body = card.closest('[data-testid="board-column-body"]');
-    if (body === null) return;
-    const c = card.getBoundingClientRect();
-    const b = body.getBoundingClientRect();
-    const aim = c.top + c.height * fraction;
-    if (aim < b.top || aim > b.bottom) body.scrollTop += c.top - b.top;
-  }, SLOT_AIM_FRACTION);
+async function centreTarget(page: Page, title: string, toColumn: string, toIndex: number): Promise<void> {
+  await column(page, toColumn).evaluate(
+    (col, { title, toIndex, fraction }) => {
+      const strip = col.closest('[data-testid="board-columns"]');
+      const body = col.querySelector('[data-testid="board-column-body"]');
+      if (strip === null || body === null) return;
+      const s = strip.getBoundingClientRect();
+      const c = col.getBoundingClientRect();
+      strip.scrollLeft += c.left + c.width / 2 - (s.left + s.width / 2);
+      const others = [...body.querySelectorAll('[data-testid="board-card"]')].filter(
+        (el) => el.querySelector('[data-testid="card-title"]')?.textContent?.trim() !== title,
+      );
+      if (toIndex >= others.length) {
+        body.scrollTop = body.scrollHeight;
+        return;
+      }
+      const r = others[toIndex]!.getBoundingClientRect();
+      const b = body.getBoundingClientRect();
+      body.scrollTop += r.top + r.height * fraction - (b.top + b.height / 2);
+    },
+    { title, toIndex, fraction: SLOT_AIM_FRACTION },
+  );
 }
 
 /**
- * A real pointer drag: press on the card's handle, move past the 4 px activation, bring the
- * target column into view (the board's auto-scroll at its edge when it is narrow), move onto
- * the slot in `DRAG_STEPS` steps and release. `beforeDrop` runs with the pointer over the slot.
+ * Resolves true once the strip's and `toColumn`'s scroll offsets and boxes stay the same for
+ * `STILL_FRAMES` frames and `STILL_MIN_MS`; false when they still move after `STILL_TIMEOUT_MS`.
+ */
+async function holdsStill(page: Page, toColumn: string): Promise<boolean> {
+  return column(page, toColumn).evaluate(
+    async (col, { frames, minMs, timeoutMs }) => {
+      const strip = col.closest('[data-testid="board-columns"]');
+      const body = col.querySelector('[data-testid="board-column-body"]');
+      if (strip === null || body === null) return false;
+      const read = (): string => {
+        const c = col.getBoundingClientRect();
+        const b = body.getBoundingClientRect();
+        return [strip.scrollLeft, body.scrollTop, c.left, c.width, b.top, b.height].map((v) => Math.round(v)).join(":");
+      };
+      const t0 = performance.now();
+      let last = read();
+      let since = t0;
+      let same = 0;
+      while (performance.now() - t0 < timeoutMs) {
+        // A timer, not requestAnimationFrame: an unfocused test window may throttle frames to none.
+        await new Promise((r) => setTimeout(r, 16));
+        const now = read();
+        if (now !== last) {
+          last = now;
+          since = performance.now();
+          same = 0;
+          continue;
+        }
+        same += 1;
+        if (same >= frames && performance.now() - since >= minMs) return true;
+      }
+      return false;
+    },
+    { frames: STILL_FRAMES, minMs: STILL_MIN_MS, timeoutMs: STILL_TIMEOUT_MS },
+  );
+}
+
+/** The `data-column` of the board column under a viewport point (the drag overlay left out). */
+function columnAt(page: Page, at: { x: number; y: number }): Promise<string | null> {
+  return page.evaluate(({ x, y }) => {
+    for (const el of document.elementsFromPoint(x, y)) {
+      if (el.closest('[data-testid="board-card-overlay"]') !== null) continue;
+      const col = el.closest('[data-testid="board-column"]');
+      if (col !== null) return col.getAttribute("data-column");
+    }
+    return null;
+  }, at);
+}
+
+/**
+ * A real pointer drag: press on the card's handle and move past the 4 px activation; park the
+ * pointer in the strip's middle (out of every auto-scroll zone); scroll the target column and its
+ * slot into the strip's calm middle (`centreTarget`) and wait until nothing moves; move onto the
+ * slot in `DRAG_STEPS` steps; then, before releasing, check that nothing moves any more, that the
+ * slot is still where the pointer is, and that the column under the pointer is `toColumn`, else
+ * aim again (`AIM_TRIES`). Independent of the window and sidebar widths and of where the strip
+ * was scrolled. Last, the board's own drop target must be `toColumn`: if the pointer is over it
+ * and the board says otherwise, that is a product bug, reported as one, not re-aimed away.
+ * `beforeDrop` runs with the pointer over the slot.
  */
 export async function dragCard(
   page: Page,
@@ -484,7 +552,6 @@ export async function dragCard(
   await expect(page.getByTestId("board-card-overlay")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   await expect(page.locator('[data-testid="board-card"][data-drag-source="true"]')).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   const handle = handleOf(page, title);
-  await revealSlot(page, title, toColumn, toIndex);
   await handle.scrollIntoViewIfNeeded();
   const hb = await handle.boundingBox();
   if (hb === null) throw new Error(`dragCard: ${title} has no box`);
@@ -494,28 +561,63 @@ export async function dragCard(
   await page.mouse.down();
   await page.mouse.move(start.x + ACTIVATE_PX, start.y + 2, { steps: 4 });
   await expect(page.getByTestId("board-card-overlay")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  let target = await slotPoint(page, title, toColumn, toIndex);
-  for (let i = 0; target === null && i < AUTOSCROLL_TRIES; i++) {
-    const cols = (await boxOf(page.getByTestId("board-columns").first()))!;
-    const body = (await boxOf(column(page, toColumn).getByTestId("board-column-body")))!;
-    const right = body.x + body.width / 2 > cols.x + cols.width / 2;
-    const edgeX = right ? cols.x + cols.width - AUTOSCROLL_EDGE_PX : cols.x + AUTOSCROLL_EDGE_PX;
-    await page.mouse.move(edgeX, cols.y + cols.height / 2, { steps: 4 });
-    await page.waitForTimeout(AUTOSCROLL_WAIT_MS);
-    target = await slotPoint(page, title, toColumn, toIndex);
-  }
-  if (target === null) throw new Error(`dragCard: ${toColumn} never came into view`);
-  await page.mouse.move(target.x, target.y, { steps: DRAG_STEPS });
-  await page.waitForTimeout(SETTLE_MS);
-  // The slot may move under an auto-scroll (a narrow board's 200 px columns put a card close to
-  // the strip's scroll edge): aim again until it holds still.
-  let aimed = target;
-  for (let i = 0; i < REAIM_TRIES; i++) {
-    const again = await slotPoint(page, title, toColumn, toIndex);
-    if (again === null || (Math.abs(again.x - aimed.x) <= 2 && Math.abs(again.y - aimed.y) <= 2)) break;
-    await page.mouse.move(again.x, again.y, { steps: 5 });
+  const park = async (steps: number): Promise<void> => {
+    const strip = await boxOf(column(page, toColumn).locator('xpath=ancestor::*[@data-testid="board-columns"][1]'));
+    if (strip === null) throw new Error(`dragCard: the board's columns have no box`);
+    await page.mouse.move(strip.x + strip.width / 2, strip.y + strip.height / 2, { steps });
+  };
+  let aimed: { x: number; y: number } | null = null;
+  let miss = "";
+  for (let i = 0; aimed === null && i < AIM_TRIES; i++) {
+    // Out of every auto-scroll zone first, so nothing scrolls while the target is brought in.
+    await park(4);
+    await centreTarget(page, title, toColumn, toIndex);
+    if (!(await holdsStill(page, toColumn))) {
+      miss = "the strip kept scrolling with the pointer parked in its middle";
+      continue;
+    }
+    const target = await slotPoint(page, title, toColumn, toIndex);
+    if (target === null) {
+      miss = `${toColumn} is not in the strip's view after scrolling it to the middle`;
+      continue;
+    }
+    await page.mouse.move(target.x, target.y, { steps: i === 0 ? DRAG_STEPS : 5 });
     await page.waitForTimeout(SETTLE_MS);
-    aimed = again;
+    if (!(await holdsStill(page, toColumn))) {
+      miss = `the strip kept scrolling with the pointer on the slot (${Math.round(target.x)}, ${Math.round(target.y)})`;
+      continue;
+    }
+    const again = await slotPoint(page, title, toColumn, toIndex);
+    if (again === null || Math.abs(again.x - target.x) > 2 || Math.abs(again.y - target.y) > 2) {
+      miss = "the slot moved away from the pointer";
+      continue;
+    }
+    const under = await columnAt(page, target);
+    if (under !== toColumn) {
+      miss = `the pointer is over ${under ?? "no column"}`;
+      continue;
+    }
+    aimed = target;
+  }
+  if (aimed === null) {
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    throw new Error(`dragCard: could not aim "${title}" at ${toColumn}[${toIndex}] in ${AIM_TRIES} tries: ${miss}`);
+  }
+  // The pointer is over toColumn and nothing moves: the board's drop target must be toColumn too.
+  const dropTarget = await expect(column(page, toColumn))
+    .toHaveAttribute("data-drop-target", "true", { timeout: UI_TIMEOUT_MS })
+    .then(() => null)
+    .catch(async () => {
+      const shown = await page.locator('[data-testid="board-column"][data-drop-target="true"]').getAttribute("data-column", { timeout: 1_000 }).catch(() => null);
+      return shown ?? "none";
+    });
+  if (dropTarget !== null) {
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    throw new Error(
+      `dragCard: product drag bug? The pointer holds still over ${toColumn} at (${Math.round(aimed.x)}, ${Math.round(aimed.y)}), but the board's drop target is ${dropTarget}`,
+    );
   }
   if (opts.beforeDrop !== undefined) await opts.beforeDrop();
   await page.mouse.up();
