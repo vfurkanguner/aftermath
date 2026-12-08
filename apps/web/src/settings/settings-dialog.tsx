@@ -1,11 +1,11 @@
 import {
-  BellIcon,
   GlobeIcon,
   type LucideIcon,
   MicIcon,
   PaletteIcon,
   PlugIcon,
   RadioTowerIcon,
+  SettingsIcon,
   ShieldCheckIcon,
   SmartphoneIcon,
   UsersIcon,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
 import { refreshAccounts, useAccounts, useAppSettings } from "@/data/accounts";
 import { cn } from "@/lib/utils";
 import { PairedHostsSection } from "@/remote/paired-hosts";
@@ -45,7 +46,7 @@ type TabMeta = {
 };
 
 const TAB_META: Record<SettingsTabId, TabMeta> = {
-  general: { label: "General", icon: BellIcon, localOnly: false },
+  general: { label: "General", icon: SettingsIcon, localOnly: false },
   appearance: { label: "Appearance", icon: PaletteIcon, localOnly: false },
   voice: { label: "Voice", icon: MicIcon, localOnly: true },
   sandbox: { label: "Sandbox", icon: ShieldCheckIcon, localOnly: false },
@@ -108,7 +109,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
     listRef.current?.querySelector<HTMLElement>(`#${tabDomId(next)}`)?.focus();
   };
 
-  const loading = <div className="py-10 text-center text-[13px] text-text-muted">Loading…</div>;
+  const loading = <div className="py-10 text-center text-ui-base text-text-muted">Loading…</div>;
   const content: Record<SettingsTabId, () => ReactNode> = {
     general: () =>
       settings === null ? (
@@ -145,6 +146,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
     ),
   };
 
+  const { label: title, icon: titleIcon } = TAB_META[tab];
   return (
     <DialogContent
       data-testid="settings-panel"
@@ -152,9 +154,10 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
       data-tab={tab}
       aria-describedby={undefined}
       showCloseButton={false}
-      className="flex h-[min(760px,calc(100vh-4rem))] w-[min(1040px,calc(100vw-4rem))] max-w-none gap-0 overflow-hidden rounded-xl border-border bg-bg p-0 sm:max-w-none"
+      className="flex h-190 max-h-[90dvh] w-260 max-w-[94vw] gap-0 overflow-hidden rounded-xl border-border bg-bg p-0 sm:max-w-[94vw]"
     >
-      <nav aria-label="Settings sections" className="flex w-56 shrink-0 flex-col border-r border-border bg-sidebar p-2">
+      <nav aria-label="Settings sections" className="flex w-56 shrink-0 flex-col gap-3 border-r border-border bg-sidebar px-2 py-4">
+        <span className="px-2 text-ui-sm font-semibold text-text-muted">Settings</span>
         <div
           ref={listRef}
           role="tablist"
@@ -164,7 +167,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
           className="flex flex-col gap-0.5"
         >
           {tabs.map((t) => {
-            const { label, icon: Icon } = TAB_META[t];
+            const { label, icon } = TAB_META[t];
             const selected = t === tab;
             return (
               <button
@@ -179,11 +182,11 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
                 data-tab={t}
                 onClick={() => selectSettingsTab(t)}
                 className={cn(
-                  "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-                  selected ? "bg-control text-text" : "text-text-muted hover:bg-control-hover hover:text-text",
+                  "flex h-8 items-center gap-2 rounded-md px-2 text-left text-ui-base outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50",
+                  selected ? "bg-control text-text shadow-control" : "text-text-muted hover:bg-control-hover hover:text-text",
                 )}
               >
-                <Icon aria-hidden className="size-4 shrink-0" />
+                <Icon icon={icon} size="md" className={selected ? "text-tint" : undefined} />
                 <span className="truncate">{label}</span>
               </button>
             );
@@ -191,20 +194,17 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         </div>
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border px-5">
-          <DialogTitle className="flex min-w-0 items-center gap-2 text-[13px] font-normal">
-            <span className="text-text-muted">Settings</span>
-            <span aria-hidden className="text-text-muted">
-              /
-            </span>
-            <span className="truncate text-text">{TAB_META[tab].label}</span>
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border px-6">
+          <DialogTitle className="flex min-w-0 items-center gap-2 text-ui-title font-semibold text-text">
+            <Icon icon={titleIcon} size="lg" className="text-text-muted" />
+            <span className="truncate">{title}</span>
           </DialogTitle>
           <DialogClose
             data-testid="settings-close"
             aria-label="Close settings"
-            className="inline-flex size-7 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="inline-flex size-8 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <XIcon aria-hidden className="size-4" />
+            <Icon icon={XIcon} size="md" />
           </DialogClose>
         </header>
         {/* `key`: a tab switch starts scrolled to the top. */}
@@ -215,9 +215,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
           aria-labelledby={tabDomId(tab)}
           className="min-h-0 flex-1 overflow-y-auto"
         >
-          <div className="mx-auto flex max-w-[720px] flex-col gap-6 px-6 py-6">
-            {content[tab]()}
-          </div>
+          <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-6">{content[tab]()}</div>
         </div>
       </div>
     </DialogContent>

@@ -3,7 +3,7 @@ import { Slot } from "radix-ui";
 import { cn } from "@/lib/utils";
 
 /**
- * One row of a list: a leading icon, a title, a line of meta under it, trailing content (a badge,
+ * One row of a list: a leading icon (at least 20 px; an avatar may be larger), a title, a line of meta under it, trailing content (a badge,
  * a time, an action). 8 px between parts, 8×12 px inset. `asChild` renders it as the given
  * element (a button, a link), so a whole row can be one target; `selected` marks the current row.
  */
@@ -29,7 +29,7 @@ function ListItem({
   const body = (
     <>
       {icon === undefined ? null : (
-        <span data-slot="list-item-icon" className="flex size-5 shrink-0 items-center justify-center text-text-muted">
+        <span data-slot="list-item-icon" className="flex min-h-5 min-w-5 shrink-0 items-center justify-center text-text-muted">
           {icon}
         </span>
       )}

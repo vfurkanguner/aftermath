@@ -7,11 +7,17 @@ import {
   TAILNET_COPY,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
+import { MonitorSmartphoneIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { AccountAvatar } from "@/components/agent-mark";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { ListItem } from "@/components/ui/list-item";
+import { Section } from "@/components/ui/section";
+import { StatusBadge, StatusDot } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { cn } from "@/lib/utils";
-import { ActionButton } from "./controls";
+import { RowNote } from "./row-note";
 
 /** The access log shows this many of its newest entries. */
 const AUDIT_SHOWN = 50;
@@ -21,15 +27,15 @@ const when = (iso: string | null): string => (iso === null ? ACCOUNTS_COPY.never
 /** A confirmation in place of an action: the question, Confirm and Cancel. */
 function ConfirmRow({ testId, question, onConfirm, onCancel }: { readonly testId: string; readonly question: string; readonly onConfirm: () => void; readonly onCancel: () => void }) {
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      <span className="text-xs text-danger">{question}</span>
-      <ActionButton testId={`${testId}-confirm`} danger onClick={onConfirm}>
-        {ACCOUNTS_COPY.confirm}
-      </ActionButton>
-      <ActionButton testId={`${testId}-cancel`} onClick={onCancel}>
+    <span className="flex flex-wrap items-center justify-end gap-2">
+      <span className="text-ui-sm text-status-danger">{question}</span>
+      <Button data-testid={`${testId}-cancel`} variant="secondary" size="sm" onClick={onCancel}>
         {ACCOUNTS_COPY.cancel}
-      </ActionButton>
-    </div>
+      </Button>
+      <Button data-testid={`${testId}-confirm`} variant="danger" size="sm" onClick={onConfirm}>
+        {ACCOUNTS_COPY.confirm}
+      </Button>
+    </span>
   );
 }
 
@@ -47,47 +53,57 @@ function GuardedAction({ testId, label, question, onConfirm }: { readonly testId
       onCancel={() => setAsking(false)}
     />
   ) : (
-    <ActionButton testId={testId} danger onClick={() => setAsking(true)}>
+    <Button data-testid={testId} variant="danger" size="sm" onClick={() => setAsking(true)}>
       {label}
-    </ActionButton>
+    </Button>
   );
 }
 
 function DeviceRow({ device }: { readonly device: RemoteAccountView["devices"][number] }) {
   return (
-    <div data-testid="remote-device" data-device-id={device.deviceId} data-online={device.online ? "true" : "false"} className="flex items-center justify-between gap-3 py-1.5">
-      <div className="flex min-w-0 flex-col">
-        <div className="flex items-center gap-1.5">
-          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", device.online ? "bg-ok" : "bg-text-muted/40")} />
-          <span data-testid="remote-device-name" className="truncate text-[13px] text-text">
-            {device.name}
-          </span>
-          <span data-testid="remote-device-online" className="text-xs text-text-muted">
-            {device.online ? ACCOUNTS_COPY.online : ACCOUNTS_COPY.offline}
-          </span>
+    <ListItem
+      data-testid="remote-device"
+      data-device-id={device.deviceId}
+      data-online={device.online ? "true" : "false"}
+      className="rounded-none px-0 py-2"
+      icon={<Icon icon={MonitorSmartphoneIcon} size="md" />}
+      title={
+        <span className="flex items-center gap-2">
+          <StatusDot tone={device.online ? "success" : "neutral"} />
+          <span data-testid="remote-device-name">{device.name}</span>
           {device.address === null ? null : (
-            <span data-testid="remote-device-address" className="text-xs text-text-muted tabular-nums">
+            <span data-testid="remote-device-address" className="text-ui-sm text-text-muted tabular-nums">
               {device.address}
             </span>
           )}
           {device.via === "tailnet" ? (
-            <span data-testid="remote-device-via" className="text-xs text-text-muted">
+            <span data-testid="remote-device-via" className="text-ui-sm text-text-muted">
               {TAILNET_COPY.viaTailnet}
             </span>
           ) : null}
-        </div>
-        <div className="flex gap-3 text-xs text-text-muted">
+        </span>
+      }
+      meta={
+        <>
           <span data-testid="remote-device-paired">{pairingCopy(ACCOUNTS_COPY.pairedOn, { date: when(device.pairedAt) })}</span>
+          {" · "}
           <span data-testid="remote-device-last-seen">{pairingCopy(ACCOUNTS_COPY.lastSeen, { date: device.online ? ACCOUNTS_COPY.online : when(device.lastSeenAt) })}</span>
-        </div>
-      </div>
-      <GuardedAction
-        testId="remote-device-revoke"
-        label={ACCOUNTS_COPY.revokeDevice}
-        question={pairingCopy(ACCOUNTS_COPY.revokeDeviceConfirm, { name: device.name })}
-        onConfirm={() => void call((c) => c.RevokeDevice({ deviceId: device.deviceId }))}
-      />
-    </div>
+        </>
+      }
+      trailing={
+        <>
+          <StatusBadge data-testid="remote-device-online" tone={device.online ? "success" : "neutral"}>
+            {device.online ? ACCOUNTS_COPY.online : ACCOUNTS_COPY.offline}
+          </StatusBadge>
+          <GuardedAction
+            testId="remote-device-revoke"
+            label={ACCOUNTS_COPY.revokeDevice}
+            question={pairingCopy(ACCOUNTS_COPY.revokeDeviceConfirm, { name: device.name })}
+            onConfirm={() => void call((c) => c.RevokeDevice({ deviceId: device.deviceId }))}
+          />
+        </>
+      }
+    />
   );
 }
 
@@ -117,46 +133,60 @@ function AccountBlock({ account, projects }: { readonly account: RemoteAccountVi
       });
   };
   return (
-    <div data-testid="remote-account" data-account-id={account.accountId} data-kind={account.kind} className="flex flex-col gap-1 px-4 py-2.5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col">
-          <span data-testid="remote-account-name" className="truncate text-[13px] font-medium text-text">
+    <div data-testid="remote-account" data-account-id={account.accountId} data-kind={account.kind} className="flex flex-col gap-2 px-4 py-3">
+      <ListItem
+        className="p-0"
+        icon={<AccountAvatar name={account.name} seed={account.accountId} className="size-8 text-ui-xs" />}
+        title={
+          <span data-testid="remote-account-name" className="font-medium">
             {account.name}
           </span>
-          <div className="flex flex-wrap gap-x-2 text-xs text-text-muted">
+        }
+        meta={
+          <>
             <span data-testid="remote-account-email">{account.email}</span>
+            {" · "}
             <span data-testid="remote-account-verified">{account.verified ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified}</span>
-            <span data-testid="remote-account-kind">{account.kind === "owner" ? ACCOUNTS_COPY.owner : PAIRING_COPY.anotherPerson}</span>
-          </div>
-        </div>
-        <GuardedAction
-          testId="remote-account-revoke"
-          label={ACCOUNTS_COPY.revokeAccount}
-          question={pairingCopy(ACCOUNTS_COPY.revokeAccountConfirm, { name: account.name })}
-          onConfirm={() => void call((c) => c.RevokeAccount({ accountId: account.accountId }))}
-        />
-      </div>
+          </>
+        }
+        trailing={
+          <>
+            <StatusBadge data-testid="remote-account-kind" tone={account.kind === "owner" ? "info" : "neutral"}>
+              {account.kind === "owner" ? ACCOUNTS_COPY.owner : PAIRING_COPY.anotherPerson}
+            </StatusBadge>
+            <GuardedAction
+              testId="remote-account-revoke"
+              label={ACCOUNTS_COPY.revokeAccount}
+              question={pairingCopy(ACCOUNTS_COPY.revokeAccountConfirm, { name: account.name })}
+              onConfirm={() => void call((c) => c.RevokeAccount({ accountId: account.accountId }))}
+            />
+          </>
+        }
+      />
       {account.kind === "person" ? (
-        <div className="flex flex-wrap gap-x-3 gap-y-1">
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 pl-10">
           {projects.map((p) => (
-            <label key={p.id} className="flex items-center gap-1.5 text-xs text-text">
+            <label key={p.id} className="flex items-center gap-1.5 text-ui-sm text-text">
               <input
                 type="checkbox"
                 data-testid="remote-account-grant"
                 data-project-id={p.id}
                 checked={granted.has(p.id)}
                 onChange={(e) => setGrant(p.id, e.currentTarget.checked)}
+                className="size-icon-sm accent-tint"
               />
               {p.name}
             </label>
           ))}
         </div>
       ) : null}
-      <div className="flex flex-col divide-y divide-border">
-        {account.devices.map((d) => (
-          <DeviceRow key={d.deviceId} device={d} />
-        ))}
-      </div>
+      {account.devices.length === 0 ? null : (
+        <div className="flex flex-col divide-y divide-border pl-10">
+          {account.devices.map((d) => (
+            <DeviceRow key={d.deviceId} device={d} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -182,7 +212,7 @@ function AuditRow({ entry, projectNames }: { readonly entry: RemoteAuditEntry; r
   const who = [entry.accountName, entry.deviceName].filter((x): x is string => x !== null && x !== "").join(" · ");
   const detail = detailOf(entry, projectNames);
   return (
-    <div data-testid="remote-audit-row" data-kind={entry.kind} className="flex gap-2 py-1 text-xs text-text-muted">
+    <div data-testid="remote-audit-row" data-kind={entry.kind} className="flex gap-3 px-4 py-2 text-ui-sm text-text-muted">
       <span className="shrink-0 tabular-nums">{when(entry.at)}</span>
       <span className="shrink-0 text-text">{ACCOUNTS_COPY.auditKinds[entry.kind]}</span>
       {who === "" ? null : (
@@ -229,24 +259,20 @@ export function RemoteAccounts() {
   if (accounts === null) return null;
   const projectNames = new Map(projects.map((p) => [p.id, p.name]));
   return (
-    <div data-testid="remote-accounts" className="flex flex-col">
-      <div className="px-4 pt-2.5 text-[13px] text-text">{ACCOUNTS_COPY.accounts}</div>
-      {accounts.length === 0 ? (
-        <div className="px-4 py-2 text-xs text-text-muted">{ACCOUNTS_COPY.noAccounts}</div>
-      ) : (
-        <div className="flex flex-col divide-y divide-border">
-          {accounts.map((a) => (
-            <AccountBlock key={a.accountId} account={a} projects={projects} />
-          ))}
-        </div>
-      )}
-      <div data-testid="remote-audit" className="flex flex-col border-t border-border px-4 py-2.5">
-        <span className="text-[13px] text-text">{ACCOUNTS_COPY.auditTitle}</span>
-        {audit.length === 0 ? <span className="text-xs text-text-muted">{ACCOUNTS_COPY.auditEmpty}</span> : null}
+    <div data-testid="remote-accounts" className="flex flex-col gap-6">
+      <Section title={ACCOUNTS_COPY.accounts}>
+        {accounts.length === 0 ? (
+          <RowNote>{ACCOUNTS_COPY.noAccounts}</RowNote>
+        ) : (
+          accounts.map((a) => <AccountBlock key={a.accountId} account={a} projects={projects} />)
+        )}
+      </Section>
+      <Section data-testid="remote-audit" title={ACCOUNTS_COPY.auditTitle}>
+        {audit.length === 0 ? <RowNote>{ACCOUNTS_COPY.auditEmpty}</RowNote> : null}
         {audit.map((e, i) => (
           <AuditRow key={`${e.at}-${e.kind}-${i}`} entry={e} projectNames={projectNames} />
         ))}
-      </div>
+      </Section>
     </div>
   );
 }

@@ -1,7 +1,12 @@
 import { BROWSER_ALLOWLIST_MAX, type BrowserPrefs, parseAllowlistEntry } from "@aftermath/contracts";
 import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { SettingRow } from "@/components/ui/field";
+import { Section } from "@/components/ui/section";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
-import { Row, Section, Switch } from "./controls";
+import { RowNote } from "./row-note";
 
 /** Spec copy (2026-12-07 §1). */
 const LABEL = "Let Claude use the browser";
@@ -50,49 +55,49 @@ export function BrowserSection({ browser }: { readonly browser: BrowserPrefs }) 
   const dirty = linesOf(draft).join("\n") !== stored;
 
   return (
-    <Section testId="settings-browser" title="Browser">
-      <Row label={LABEL} hint={HINT}>
-        <Switch
-          testId="browser-toggle-claude"
-          label={LABEL}
-          checked={browser.claudeUsesBrowser}
-          onChange={(claudeUsesBrowser) => save({ ...browser, claudeUsesBrowser })}
-        />
-      </Row>
-      <details data-testid="browser-advanced" className="group px-4 py-2.5">
-        <summary className="cursor-pointer text-[13px] text-text-muted select-none hover:text-text">Advanced</summary>
-        <div className="mt-2 flex flex-col gap-2">
-          <label htmlFor="browser-allowlist" className="flex flex-col gap-0.5">
-            <span className="text-[13px] text-text">{ALLOWLIST_LABEL}</span>
-            <span className="text-xs text-text-muted">{ALLOWLIST_HINT}</span>
-          </label>
-          <textarea
-            id="browser-allowlist"
-            data-testid="browser-allowlist"
-            value={draft}
-            rows={4}
-            spellCheck={false}
-            onChange={(e) => setDraft(e.target.value)}
-            className="rounded-md border border-border bg-bg px-2 py-1.5 font-mono text-xs text-text outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    <>
+      <Section data-testid="settings-browser" title="Browser">
+        <SettingRow label={LABEL} hint={HINT}>
+          <Switch
+            data-testid="browser-toggle-claude"
+            data-checked={browser.claudeUsesBrowser ? "true" : "false"}
+            checked={browser.claudeUsesBrowser}
+            onCheckedChange={(claudeUsesBrowser) => save({ ...browser, claudeUsesBrowser })}
           />
-          <div className="flex justify-end">
-            <button
-              type="button"
-              data-testid="browser-allowlist-save"
-              disabled={!dirty}
-              onClick={saveList}
-              className="rounded-md border border-border px-2.5 py-1 text-xs text-text hover:bg-surface-2 disabled:opacity-50"
-            >
-              {SAVE}
-            </button>
+        </SettingRow>
+        {error === null ? null : (
+          <RowNote data-testid="settings-error" tone="danger">
+            {error}
+          </RowNote>
+        )}
+      </Section>
+      <Section title="Advanced">
+        <details data-testid="browser-advanced" className="group">
+          <summary className="flex min-h-12 cursor-pointer items-center px-4 py-2.5 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">
+            {ALLOWLIST_LABEL}
+          </summary>
+          <div className="flex flex-col gap-3 border-t border-border px-4 py-3">
+            <p id="browser-allowlist-hint" className="text-ui-sm text-text-muted">
+              {ALLOWLIST_HINT}
+            </p>
+            <Textarea
+              data-testid="browser-allowlist"
+              aria-label={ALLOWLIST_LABEL}
+              aria-describedby="browser-allowlist-hint"
+              value={draft}
+              rows={4}
+              spellCheck={false}
+              onChange={(e) => setDraft(e.target.value)}
+              className="font-mono text-ui-sm md:text-ui-sm"
+            />
+            <div className="flex justify-end">
+              <Button data-testid="browser-allowlist-save" variant="secondary" size="sm" disabled={!dirty} onClick={saveList}>
+                {SAVE}
+              </Button>
+            </div>
           </div>
-        </div>
-      </details>
-      {error === null ? null : (
-        <div data-testid="settings-error" role="alert" className="px-4 py-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
-    </Section>
+        </details>
+      </Section>
+    </>
   );
 }
