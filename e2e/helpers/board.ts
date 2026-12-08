@@ -469,6 +469,24 @@ async function revealSlot(page: Page, title: string, toColumn: string, toIndex: 
 }
 
 /**
+ * Whether the column under `pt` (the drag overlay and its contents left out) is `toColumn`'s: the
+ * column a drop there lands in.
+ */
+async function pointerOverColumn(page: Page, pt: { x: number; y: number }, toColumn: string): Promise<boolean> {
+  return page.evaluate(
+    ({ x, y, col }) => {
+      for (const el of document.elementsFromPoint(x, y)) {
+        if (el.closest('[data-testid="board-card-overlay"]') !== null) continue;
+        const found = el.closest('[data-testid="board-column"]');
+        if (found !== null) return found.getAttribute("data-column") === col;
+      }
+      return false;
+    },
+    { x: pt.x, y: pt.y, col: toColumn },
+  );
+}
+
+/**
  * A real pointer drag: press on the card's handle, move past the 4 px activation, bring the
  * target column into view (the board's auto-scroll at its edge when it is narrow), move onto
  * the slot in `DRAG_STEPS` steps and release. `beforeDrop` runs with the pointer over the slot.
@@ -494,25 +512,33 @@ export async function dragCard(
   await page.mouse.down();
   await page.mouse.move(start.x + ACTIVATE_PX, start.y + 2, { steps: 4 });
   await expect(page.getByTestId("board-card-overlay")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  let target = await slotPoint(page, title, toColumn, toIndex);
-  for (let i = 0; target === null && i < AUTOSCROLL_TRIES; i++) {
-    const cols = (await boxOf(page.getByTestId("board-columns").first()))!;
-    const body = (await boxOf(column(page, toColumn).getByTestId("board-column-body")))!;
-    const right = body.x + body.width / 2 > cols.x + cols.width / 2;
-    const edgeX = right ? cols.x + cols.width - AUTOSCROLL_EDGE_PX : cols.x + AUTOSCROLL_EDGE_PX;
-    await page.mouse.move(edgeX, cols.y + cols.height / 2, { steps: 4 });
-    await page.waitForTimeout(AUTOSCROLL_WAIT_MS);
-    target = await slotPoint(page, title, toColumn, toIndex);
-  }
-  if (target === null) throw new Error(`dragCard: ${toColumn} never came into view`);
+  /** The slot's point, auto-scrolling the strip (pointer at its edge) until the column is in view. */
+  const bringIntoView = async (): Promise<{ x: number; y: number }> => {
+    let target = await slotPoint(page, title, toColumn, toIndex);
+    for (let i = 0; target === null && i < AUTOSCROLL_TRIES; i++) {
+      const cols = (await boxOf(page.getByTestId("board-columns").first()))!;
+      const body = (await boxOf(column(page, toColumn).getByTestId("board-column-body")))!;
+      const right = body.x + body.width / 2 > cols.x + cols.width / 2;
+      const edgeX = right ? cols.x + cols.width - AUTOSCROLL_EDGE_PX : cols.x + AUTOSCROLL_EDGE_PX;
+      await page.mouse.move(edgeX, cols.y + cols.height / 2, { steps: 4 });
+      await page.waitForTimeout(AUTOSCROLL_WAIT_MS);
+      target = await slotPoint(page, title, toColumn, toIndex);
+    }
+    if (target === null) throw new Error(`dragCard: ${toColumn} never came into view`);
+    return target;
+  };
+  const target = await bringIntoView();
   await page.mouse.move(target.x, target.y, { steps: DRAG_STEPS });
   await page.waitForTimeout(SETTLE_MS);
   // The slot may move under an auto-scroll (a narrow board's 200 px columns put a card close to
-  // the strip's scroll edge): aim again until it holds still.
+  // the strip's scroll edge): aim again until it holds still and the pointer is over the target
+  // column. A slot pushed out of view by the scroll is brought back first: dropping at the old
+  // point then would land in the neighbouring column (seen: a drop meant for In progress in Review).
   let aimed = target;
-  for (let i = 0; i < REAIM_TRIES; i++) {
-    const again = await slotPoint(page, title, toColumn, toIndex);
-    if (again === null || (Math.abs(again.x - aimed.x) <= 2 && Math.abs(again.y - aimed.y) <= 2)) break;
+  for (let i = 0; i < REAIM_TRIES * 2; i++) {
+    const again = (await slotPoint(page, title, toColumn, toIndex)) ?? (await bringIntoView());
+    const still = Math.abs(again.x - aimed.x) <= 2 && Math.abs(again.y - aimed.y) <= 2;
+    if (still && (await pointerOverColumn(page, aimed, toColumn))) break;
     await page.mouse.move(again.x, again.y, { steps: 5 });
     await page.waitForTimeout(SETTLE_MS);
     aimed = again;
