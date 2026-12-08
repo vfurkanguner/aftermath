@@ -81,6 +81,11 @@ public struct PairedHost: Codable, Equatable, Sendable, Identifiable {
     /// The host's contract version (`"<major>.<minor>"`) as last read (`GetHostInfo`, else
     /// `/hello`'s hint); nil until first dialed. Settings shows it.
     public var contract: String?
+    /// The host's Noise static (base64url X25519), from its binding on `POST /noise-key`, checked
+    /// against `hostPub`. Nil until this pairing registered its own static: until then the phone
+    /// still speaks signed plaintext (the host's "iPhone transition" rule); once set, every
+    /// connection to this host is Noise.
+    public var hostNoisePub: String?
 
     public var id: String { hostId }
 
@@ -137,10 +142,15 @@ public final class HostStore: @unchecked Sendable {
         try store.set(Self.hostsKey, encoder.encode(hosts))
     }
 
-    /// Adds or replaces (re-pairing the same host keeps one entry).
+    /// Adds or replaces (re-pairing the same host keeps one entry). A re-pairing (a new device id)
+    /// drops the old pairing's Noise static, so the new device registers a fresh one.
     public func save(_ host: PairedHost) throws {
         try lock.withLock {
-            var all = read().filter { $0.hostId != host.hostId }
+            let before = read()
+            if let old = before.first(where: { $0.hostId == host.hostId }), old.deviceId != host.deviceId {
+                store.delete(noiseKeyKey(host.hostId))
+            }
+            var all = before.filter { $0.hostId != host.hostId }
             all.append(host)
             try write(all)
         }
@@ -159,6 +169,7 @@ public final class HostStore: @unchecked Sendable {
         try lock.withLock {
             try write(read().filter { $0.hostId != hostId })
             store.delete(pushKeyKey(hostId))
+            store.delete(noiseKeyKey(hostId))
         }
     }
 

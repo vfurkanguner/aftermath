@@ -17,10 +17,11 @@ final class HostModel: Identifiable {
     nonisolated var id: String { connectionId }
     private nonisolated let connectionId: String
 
-    init(paired: PairedHost, key: any DeviceKey, transport: HostTransport, onChange: @escaping @Sendable (PairedHost) -> Void) {
+    /// `noise`: every connection to the host is a Noise session once this pairing registered (Noise spec).
+    init(paired: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup, onChange: @escaping @Sendable (PairedHost) -> Void) {
         self.paired = paired
         connectionId = paired.hostId
-        connection = HostConnection(host: paired, key: key, transport: transport)
+        connection = HostConnection(host: paired, key: key, transport: transport, noise: noise)
         let conn = connection
         Task {
             await conn.onHostChange { [weak self] updated in
