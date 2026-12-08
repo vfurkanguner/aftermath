@@ -35,8 +35,8 @@ export const nextAccountName = (accounts: ReadonlyArray<Account>, kind: AccountK
 /** The provider's mark beside its "Add another account". */
 function ProviderMark({ kind }: { readonly kind: AccountKind | "codex" }) {
   return kind === "claude" ? (
-    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[#d97757]/15">
-      <AsteriskIcon className="size-4 text-[#d97757] [:root[data-scheme=light]_&]:text-[#b5532f]" />
+    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-brand-claude-bg">
+      <AsteriskIcon className="size-4 text-brand-claude" />
     </span>
   ) : (
     <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-2">

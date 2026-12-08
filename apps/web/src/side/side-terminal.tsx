@@ -161,7 +161,7 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
       data-tab-id={tab.id}
       data-terminal-id={terminalId}
       data-state={state}
-      className="relative flex h-full min-h-0 flex-col bg-[#0d0d0d] py-1 pl-2"
+      className="relative flex h-full min-h-0 flex-col bg-terminal-bg py-1 pl-2"
     >
       {terminalId !== undefined ? (
         <div className="min-h-0 flex-1">
