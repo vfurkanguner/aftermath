@@ -68,6 +68,108 @@
   --composer-focus-border: color-mix(in srgb, var(--text-muted) 60%, var(--border));
   --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
 
+  /*
+   * Design system (UI 0, docs/superpowers/specs/2026-12-08-design-system.md). Every value a screen
+   * uses comes from here; `design-tokens.test.ts` fails on raw colours in `.tsx`.
+   *
+   * Spacing: one 4 px step. Tailwind's `p-1`, `gap-2`, `size-6` multiply `--spacing` (@theme
+   * below); these named steps are the same values for CSS that is not a utility.
+   */
+  --space-0_5: 2px;
+  --space-1: 4px;
+  --space-1_5: 6px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  /* Icons: three sizes, one stroke. `ui/icon.tsx` applies both. */
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --icon-stroke: 1.75;
+  /* Type: six sizes, each with its line height (`text-ui-*`). 13 px is the body of the app. */
+  --font-size-ui-xs: 11px;
+  --line-height-ui-xs: 14px;
+  --font-size-ui-sm: 12px;
+  --line-height-ui-sm: 16px;
+  --font-size-ui-base: 13px;
+  --line-height-ui-base: 18px;
+  --font-size-ui-md: 14px;
+  --line-height-ui-md: 20px;
+  --font-size-ui-lg: 15px;
+  --line-height-ui-lg: 20px;
+  --font-size-ui-title: 17px;
+  --line-height-ui-title: 22px;
+
+  /*
+   * Status colours, derived from the theme's own colours, so each theme keeps its character.
+   * `fg` is text and icons (above 4.5:1 on its `bg` and on --surface), `bg` a quiet fill, `border`
+   * a hairline. `running` is the accent: work in progress. `--status-mix` is how much of the fg
+   * tints the fill (less on light themes, where a tint reads stronger).
+   */
+  --status-mix: 14%;
+  --status-border-mix: 40%;
+  --status-info-fg: var(--link);
+  --status-success-fg: var(--ok);
+  --status-warning-fg: var(--warn);
+  /* Danger and the accent are lightened toward the text on dark themes to read on their fill. */
+  --status-danger-fg: color-mix(in srgb, var(--danger-text) 75%, var(--text));
+  --status-neutral-fg: var(--text-muted);
+  --status-running-fg: color-mix(in srgb, var(--tint) 65%, var(--text));
+  --status-info-bg: color-mix(in srgb, var(--status-info-fg) var(--status-mix), var(--surface));
+  --status-success-bg: color-mix(in srgb, var(--status-success-fg) var(--status-mix), var(--surface));
+  --status-warning-bg: color-mix(in srgb, var(--status-warning-fg) var(--status-mix), var(--surface));
+  --status-danger-bg: color-mix(in srgb, var(--status-danger-fg) var(--status-mix), var(--surface));
+  --status-neutral-bg: var(--surface-2);
+  --status-running-bg: color-mix(in srgb, var(--status-running-fg) var(--status-mix), var(--surface));
+  --status-info-border: color-mix(in srgb, var(--status-info-fg) var(--status-border-mix), var(--border));
+  --status-success-border: color-mix(in srgb, var(--status-success-fg) var(--status-border-mix), var(--border));
+  --status-warning-border: color-mix(in srgb, var(--status-warning-fg) var(--status-border-mix), var(--border));
+  --status-danger-border: color-mix(in srgb, var(--status-danger-fg) var(--status-border-mix), var(--border));
+  --status-neutral-border: var(--border);
+  --status-running-border: color-mix(in srgb, var(--status-running-fg) var(--status-border-mix), var(--border));
+  /* A whole sheet tinted by a status, barely (the pending-approvals tray). */
+  --status-warning-wash: color-mix(in oklab, var(--surface) 96%, var(--warn));
+
+  /* Shadows the primitives share: a lifted sheet's top edge, a switch's knob. */
+  --sheet-shadow: 0 -8px 24px -12px rgb(0 0 0 / 0.35);
+  --knob-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+  --knob: #ffffff;
+
+  /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
+  --brand-claude: #d97757;
+  --brand-claude-bg: color-mix(in srgb, #d97757 15%, transparent);
+  /* Account avatars: calm fills, readable under white initials in both schemes. */
+  --avatar-1: #3f9d5b;
+  --avatar-2: #3b82c4;
+  --avatar-3: #8b5cc7;
+  --avatar-4: #c2603a;
+  --avatar-5: #b8860b;
+  --avatar-6: #2a9d8f;
+  --avatar-7: #c2477a;
+  --avatar-fg: #ffffff;
+  /* Git graph lanes (scm-history): eight distinct hues on every background. */
+  --lane-1: #60a5fa;
+  --lane-2: #f472b6;
+  --lane-3: #34d399;
+  --lane-4: #fbbf24;
+  --lane-5: #a78bfa;
+  --lane-6: #f87171;
+  --lane-7: #22d3ee;
+  --lane-8: #a3e635;
+  /* Terminals keep a dark canvas under every theme (xterm draws its own colours on it). */
+  --terminal-bg: #0d0d0d;
+  --terminal-fg: #ececec;
+  --terminal-selection: rgba(236, 236, 236, 0.2);
+  /* A QR code is black on white whatever the theme, or phones cannot read it. */
+  --qr-fg: #000000;
+  --qr-bg: #ffffff;
+
   /* Motion (phase 10, spec 11.6.7). Mirrors `motion/tokens.ts`. */
   --motion-fast: 120ms;
   --motion-base: 180ms;
@@ -219,6 +321,12 @@
   --composer-focus-glow: color-mix(in srgb, var(--tint) 14%, transparent);
   /* Light backgrounds need more of the muted text to keep the focus border above 3:1. */
   --composer-focus-border: color-mix(in srgb, var(--text-muted) 80%, var(--border));
+  /* A tint reads stronger on white; the accent darkens toward the text to stay above 4.5:1. */
+  --status-mix: 10%;
+  --status-running-fg: color-mix(in srgb, var(--tint) 72%, var(--text));
+  --status-danger-fg: var(--danger-text);
+  --status-info-fg: color-mix(in srgb, var(--link) 88%, var(--text));
+  --brand-claude: #b5532f;
 }
 :root[data-theme="daylight"] {
   --bg: #ffffff;
@@ -324,6 +432,53 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+
+  /* Design system (UI 0): the 4 px step behind every spacing utility, and the named sizes. */
+  --spacing: var(--space-1);
+  --spacing-icon-sm: var(--icon-sm);
+  --spacing-icon-md: var(--icon-md);
+  --spacing-icon-lg: var(--icon-lg);
+  --text-ui-xs: var(--font-size-ui-xs);
+  --text-ui-xs--line-height: var(--line-height-ui-xs);
+  --text-ui-sm: var(--font-size-ui-sm);
+  --text-ui-sm--line-height: var(--line-height-ui-sm);
+  --text-ui-base: var(--font-size-ui-base);
+  --text-ui-base--line-height: var(--line-height-ui-base);
+  --text-ui-md: var(--font-size-ui-md);
+  --text-ui-md--line-height: var(--line-height-ui-md);
+  --text-ui-lg: var(--font-size-ui-lg);
+  --text-ui-lg--line-height: var(--line-height-ui-lg);
+  --text-ui-title: var(--font-size-ui-title);
+  --text-ui-title--line-height: var(--line-height-ui-title);
+  --color-status-info: var(--status-info-fg);
+  --color-status-info-bg: var(--status-info-bg);
+  --color-status-info-border: var(--status-info-border);
+  --color-status-success: var(--status-success-fg);
+  --color-status-success-bg: var(--status-success-bg);
+  --color-status-success-border: var(--status-success-border);
+  --color-status-warning: var(--status-warning-fg);
+  --color-status-warning-bg: var(--status-warning-bg);
+  --color-status-warning-border: var(--status-warning-border);
+  --color-status-warning-wash: var(--status-warning-wash);
+  --color-status-danger: var(--status-danger-fg);
+  --color-status-danger-bg: var(--status-danger-bg);
+  --color-status-danger-border: var(--status-danger-border);
+  --color-status-neutral: var(--status-neutral-fg);
+  --color-status-neutral-bg: var(--status-neutral-bg);
+  --color-status-neutral-border: var(--status-neutral-border);
+  --color-status-running: var(--status-running-fg);
+  --color-status-running-bg: var(--status-running-bg);
+  --color-status-running-border: var(--status-running-border);
+  --color-brand-claude: var(--brand-claude);
+  --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-avatar-fg: var(--avatar-fg);
+  --color-knob: var(--knob);
+  --color-terminal-bg: var(--terminal-bg);
+  --color-qr-fg: var(--qr-fg);
+  --color-qr-bg: var(--qr-bg);
+  --shadow-sheet: var(--sheet-shadow);
+  --shadow-knob: var(--knob-shadow);
+  --shadow-menu: var(--menu-shadow);
 }
 
 @layer base {
@@ -599,7 +754,9 @@
  */
 :is(
     [data-slot="dropdown-menu-content"],
+    [data-slot="context-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
@@ -610,7 +767,9 @@
 }
 :is(
     [data-slot="dropdown-menu-content"],
+    [data-slot="context-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
@@ -619,7 +778,9 @@
 }
 :is(
     [data-slot="dropdown-menu-content"],
+    [data-slot="context-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
@@ -628,7 +789,9 @@
 }
 :is(
     [data-slot="dropdown-menu-content"],
+    [data-slot="context-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
@@ -637,7 +800,9 @@
 }
 :is(
     [data-slot="dropdown-menu-content"],
+    [data-slot="context-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
@@ -751,6 +916,11 @@
   opacity: 0.5;
 }
 
+/* `ui/icon.tsx`: the one stroke width (CSS beats Lucide's `stroke-width` attribute). */
+.am-icon {
+  stroke-width: var(--icon-stroke);
+}
+
 /* The text selection takes the accent, as in macOS. */
 ::selection {
   background-color: color-mix(in srgb, var(--tint) 30%, transparent);
@@ -776,18 +946,20 @@
  */
 :is(
     [data-slot="dropdown-menu-content"],
+    [data-slot="context-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="hover-card-content"]
   ) {
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   border: 0.5px solid var(--menu-border);
   background-color: var(--menu-bg);
   -webkit-backdrop-filter: blur(28px) saturate(1.8);
   backdrop-filter: blur(28px) saturate(1.8);
   box-shadow: var(--menu-shadow);
 }
-:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]) {
+:is([data-slot="dropdown-menu-content"], [data-slot="context-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-sub-content"]) {
   padding: 5px;
 }
 [data-slot="select-content"] [data-radix-select-viewport] {
@@ -795,20 +967,28 @@
 }
 :is(
     [data-slot="dropdown-menu-item"],
+    [data-slot="context-menu-item"],
     [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="context-menu-checkbox-item"],
     [data-slot="dropdown-menu-radio-item"],
+    [data-slot="context-menu-radio-item"],
     [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="context-menu-sub-trigger"],
     [data-slot="select-item"]
   ) {
-  border-radius: 6px;
-  font-size: 13px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-ui-base);
 }
 /* The highlighted item fills with the accent, as a macOS menu does (no inset focus ring). */
 :is(
     [data-slot="dropdown-menu-item"],
+    [data-slot="context-menu-item"],
     [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="context-menu-checkbox-item"],
     [data-slot="dropdown-menu-radio-item"],
+    [data-slot="context-menu-radio-item"],
     [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="context-menu-sub-trigger"],
     [data-slot="select-item"]
   )[data-highlighted] {
   background-color: var(--tint-fill);
@@ -817,23 +997,27 @@
 }
 :is(
     [data-slot="dropdown-menu-item"],
+    [data-slot="context-menu-item"],
     [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="context-menu-checkbox-item"],
     [data-slot="dropdown-menu-radio-item"],
+    [data-slot="context-menu-radio-item"],
     [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="context-menu-sub-trigger"],
     [data-slot="select-item"]
   )[data-highlighted]
   :is(svg, .text-text-muted, .text-muted-foreground) {
   color: inherit;
 }
-[data-slot="dropdown-menu-item"][data-variant="destructive"][data-highlighted] {
+:is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"])[data-variant="destructive"][data-highlighted] {
   background-color: var(--danger-fill);
   color: #ffffff;
 }
-:is([data-slot="dropdown-menu-separator"], [data-slot="select-separator"]) {
+:is([data-slot="dropdown-menu-separator"], [data-slot="context-menu-separator"], [data-slot="select-separator"]) {
   margin: 4px 6px;
 }
-:is([data-slot="dropdown-menu-label"], [data-slot="select-label"]) {
-  font-size: 11px;
+:is([data-slot="dropdown-menu-label"], [data-slot="context-menu-label"], [data-slot="select-label"]) {
+  font-size: var(--font-size-ui-xs);
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -843,7 +1027,7 @@
  * A frameless dialog (`border-0`: the media lightbox) stays frameless.
  */
 [data-slot="dialog-content"]:not(.border-0) {
-  border-radius: 14px;
+  border-radius: var(--radius-xl);
   border: 0.5px solid var(--menu-border);
   box-shadow: var(--menu-shadow);
 }
@@ -853,7 +1037,7 @@
 
 /* Tooltips: small and quiet. */
 [data-slot="tooltip-content"] {
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--font-size-ui-sm);
 }

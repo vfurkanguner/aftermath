@@ -17,7 +17,7 @@ export const PIERRE_LIGHT_THEME = "pierre-light";
 /** The owner's code font (`settings/fonts.ts`), inherited into the diff's shadow root. */
 const MONO_STACK = 'var(--font-code, ui-monospace, "SF Mono", Menlo, monospace)';
 /** The theme's own background (the tokens reach the shadow root through inheritance). */
-const DIFF_BG = "var(--bg, #0d0d0d)";
+const DIFF_BG = "var(--bg)";
 
 /** Lands in `@pierre/diffs`' last cascade layer: only the background and the font. */
 const UNSAFE_CSS = `:host {
@@ -26,7 +26,7 @@ const UNSAFE_CSS = `:host {
   --diffs-font-family: ${MONO_STACK};
 }
 code:focus-visible {
-  outline: 2px solid var(--text, #ececec);
+  outline: 2px solid var(--text);
   outline-offset: -2px;
 }`;
 
