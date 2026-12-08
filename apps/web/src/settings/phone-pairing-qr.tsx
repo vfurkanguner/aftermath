@@ -15,7 +15,7 @@ export function PhonePairingQr({ url }: { readonly url: string }) {
   return (
     <div
       data-testid="remote-phone-pairing"
-      className="flex items-start gap-4 rounded-lg border border-border bg-surface-2 p-3"
+      className="flex items-start gap-4"
     >
       <svg
         data-testid="remote-phone-qr"
@@ -23,16 +23,16 @@ export function PhonePairingQr({ url }: { readonly url: string }) {
         aria-label={PAIRING_COPY.phoneTitle}
         viewBox={`0 0 ${side} ${side}`}
         shapeRendering="crispEdges"
-        className="size-44 shrink-0 rounded bg-qr-bg"
+        className="size-44 shrink-0 rounded-md bg-qr-bg"
       >
         <path d={qrPath(modules, QUIET_ZONE)} className="fill-qr-fg" />
       </svg>
       <div className="flex min-w-0 flex-col gap-2">
-        <span className="text-sm font-medium text-text">{PAIRING_COPY.phoneTitle}</span>
-        <span className="text-xs text-text-muted">{PAIRING_COPY.phoneScan}</span>
+        <span className="text-ui-md font-medium text-text">{PAIRING_COPY.phoneTitle}</span>
+        <span className="text-ui-sm text-text-muted">{PAIRING_COPY.phoneScan}</span>
         <code
           data-testid="remote-phone-url"
-          className="select-all break-all text-[10px] text-text-muted"
+          className="select-all break-all font-mono text-ui-xs text-text-muted"
         >
           {url}
         </code>

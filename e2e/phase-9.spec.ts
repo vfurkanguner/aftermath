@@ -613,7 +613,7 @@ test("accounts-identity", async () => {
     JSON.stringify({ loggedIn: true, email: "b@example.test", orgName: "Example Org", subscriptionType: "max", authMethod: "claude.ai" }),
   );
   const settings = await openSettings(page, "accounts");
-  await expect(settings.getByTestId("account-add")).toContainText("Add another account");
+  await expect(settings.getByTestId("account-add")).toContainText("Add account");
   await settings.getByTestId(`account-check-${b.id}`).click();
   await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   await expect(settings.getByTestId(`account-email-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });

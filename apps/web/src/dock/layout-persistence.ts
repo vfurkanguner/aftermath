@@ -21,6 +21,8 @@ import {
   TERMINAL_COMPONENT,
   USAGE_COMPONENT,
   USAGE_PANEL_ID,
+  SCHEDULED_COMPONENT,
+  FROM_TERMINAL_COMPONENT,
   boardPanelId,
   scmPanelId,
   closeSilently,
@@ -158,6 +160,8 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
     thread: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
     terminal: { component: TERMINAL_COMPONENT, tab: TERMINAL_COMPONENT },
     usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
+    scheduled: { component: SCHEDULED_COMPONENT, tab: SCHEDULED_COMPONENT },
+    "from-terminal": { component: FROM_TERMINAL_COMPONENT, tab: FROM_TERMINAL_COMPONENT },
     board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
     scm: { component: SCM_COMPONENT, tab: SCM_COMPONENT },
     settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
@@ -195,6 +199,7 @@ const prune = (
   const threadIds = new Set(workspace.projects.flatMap((e) => e.threads.map((t) => t.id)));
   const seenThreads = new Set<string>();
   let seenUsage = false;
+  const seenSingletons = new Set<string>();
   const seenBoards = new Set<string>();
   const seenScm = new Set<string>();
   const doomed: IDockviewPanel[] = [];
@@ -225,6 +230,12 @@ const prune = (
     if (p.kind === "usage") {
       if (panel.id !== USAGE_PANEL_ID || seenUsage) doomed.push(panel);
       else seenUsage = true;
+      continue;
+    }
+    // UI 1: Scheduled and From terminal are singletons under their kind's id, like Usage.
+    if (p.kind === "scheduled" || p.kind === "from-terminal") {
+      if (panel.id !== p.kind || seenSingletons.has(p.kind)) doomed.push(panel);
+      else seenSingletons.add(p.kind);
       continue;
     }
     // Settings is a modal now: a layout saved with the old Settings panel drops it. An account

@@ -86,7 +86,8 @@ const openMcp = (page: Page) => openSettings(page, "mcp");
 /** Adds the env-check server through the form (its env var a secret, the default). */
 const addTracker = async (panel: Locator) => {
   await panel.getByTestId("mcp-add").click();
-  const form = panel.getByTestId("mcp-form");
+  // The add/edit form is a sheet over Settings (a dialog of its own, outside the panel).
+  const form = panel.page().getByTestId("mcp-form");
   await form.getByTestId("mcp-form-name").fill("tracker");
   await form.getByTestId("mcp-form-command").fill(process.execPath);
   await form.getByTestId("mcp-form-args").fill([ENV_SERVER, TOOL, ENV_KEY, SECRET_SHA].join("\n"));
@@ -96,7 +97,7 @@ const addTracker = async (panel: Locator) => {
   await expect(pair.getByTestId("mcp-pair-secret")).toBeChecked();
   await pair.getByTestId("mcp-pair-value").fill(SECRET);
   await form.getByTestId("mcp-form-save").click();
-  await expect(panel.getByTestId("mcp-form")).toHaveCount(0, { timeout: UI_MS });
+  await expect(panel.page().getByTestId("mcp-form")).toHaveCount(0, { timeout: UI_MS });
   return panel.locator('[data-testid="mcp-managed-row"][data-name="tracker"]');
 };
 
@@ -151,10 +152,10 @@ test("mcp-servers-secret-env-runs-in-chat", async () => {
   // The value is nowhere on the page, not even in the edit form.
   expect(await page.content()).not.toContain(SECRET);
   await row.getByTestId("mcp-edit").click();
-  const value = panel.getByTestId("mcp-form").getByTestId("mcp-pair-value").first();
+  const value = page.getByTestId("mcp-form").getByTestId("mcp-pair-value").first();
   await expect(value).toHaveValue("");
   await expect(value).toHaveAttribute("placeholder", /Keychain/);
-  await panel.getByTestId("mcp-form-cancel").click();
+  await page.getByTestId("mcp-form-cancel").click();
   await screenshot(page, "mcp-servers-managed");
   await closeSettings(page);
   // Not in the database file nor in the Keychain stand-in's files in the clear.

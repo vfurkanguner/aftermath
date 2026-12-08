@@ -27,6 +27,8 @@ import {
   TAB_COMPONENT,
   TERMINAL_COMPONENT,
   USAGE_COMPONENT,
+  SCHEDULED_COMPONENT,
+  FROM_TERMINAL_COMPONENT,
   activeProjectId,
   addProjectAndOpen,
   boardShortcut,
@@ -49,6 +51,9 @@ import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
 import { UsageTab } from "./usage-tab";
 import { UsagePanel } from "@/usage/usage-panel";
+import { ScheduledPanel } from "@/shell/scheduled-tasks";
+import { FromTerminalPanel } from "@/shell/from-terminal";
+import { FromTerminalTab, ScheduledTab } from "./global-list-tabs";
 import { startPresence } from "@/shell/presence";
 import { AccountTerminalPanel } from "./account-terminal-panel";
 import { AccountTerminalTab } from "./account-terminal-tab";
@@ -61,6 +66,8 @@ const COMPONENTS = {
   [PANEL_COMPONENT]: ChatPanel,
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
+  [SCHEDULED_COMPONENT]: ScheduledPanel,
+  [FROM_TERMINAL_COMPONENT]: FromTerminalPanel,
   [BOARD_COMPONENT]: BoardPanel,
   [SCM_COMPONENT]: ScmPanel,
   // Settings is a modal now: an older layout's Settings panel restores empty and is dropped.
@@ -71,6 +78,8 @@ const TAB_COMPONENTS = {
   [TAB_COMPONENT]: ChatTab,
   [TERMINAL_COMPONENT]: TerminalTab,
   [USAGE_COMPONENT]: UsageTab,
+  [SCHEDULED_COMPONENT]: ScheduledTab,
+  [FROM_TERMINAL_COMPONENT]: FromTerminalTab,
   [BOARD_COMPONENT]: BoardTab,
   [SCM_COMPONENT]: ScmTab,
   [SETTINGS_COMPONENT]: SettingsTab,

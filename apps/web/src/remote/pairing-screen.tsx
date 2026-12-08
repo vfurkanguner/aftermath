@@ -2,7 +2,7 @@ import { PAIRING_COPY, pairingCopy, type PairingPhase } from "@aftermath/contrac
 import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { call, onConnected } from "@/data/connection";
-import { ActionButton } from "@/settings/controls";
+import { Button } from "@/components/ui/button";
 
 /** The code as shown: two groups of three ("123 456"). */
 const CODE_GROUP = 3;
@@ -75,9 +75,9 @@ export function PairingScreen({
           <p data-testid="pairing-signing-in" className="text-sm text-text">
             {PAIRING_COPY.signingIn}
           </p>
-          <ActionButton testId="pairing-signing-in-cancel" onClick={() => void call((c) => c.AuthCancel({}))}>
+          <Button data-testid="pairing-signing-in-cancel" variant="secondary" size="sm" onClick={() => void call((c) => c.AuthCancel({}))}>
             {PAIRING_COPY.cancel}
-          </ActionButton>
+          </Button>
         </>
       ) : null}
       {view.phase === "code" ? (
@@ -89,12 +89,12 @@ export function PairingScreen({
             {formatCode(view.code)}
           </p>
           <div className="flex gap-2">
-            <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
+            <Button data-testid="pairing-mismatch" variant="danger" size="sm" onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
               {PAIRING_COPY.codesDontMatch}
-            </ActionButton>
-            <ActionButton testId="pairing-match" onClick={() => void call((c) => c.ConfirmCode({ pairingId: view.pairingId }))}>
+            </Button>
+            <Button data-testid="pairing-match" variant="default" size="sm" onClick={() => void call((c) => c.ConfirmCode({ pairingId: view.pairingId }))}>
               {PAIRING_COPY.codesMatch}
-            </ActionButton>
+            </Button>
           </div>
         </>
       ) : null}
@@ -106,9 +106,9 @@ export function PairingScreen({
           <p data-testid="pairing-code" className="font-mono text-3xl tracking-widest text-text-muted tabular-nums">
             {formatCode(view.code)}
           </p>
-          <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
+          <Button data-testid="pairing-mismatch" variant="danger" size="sm" onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
             {PAIRING_COPY.codesDontMatch}
-          </ActionButton>
+          </Button>
         </>
       ) : null}
       {view.phase === "paired" ? (

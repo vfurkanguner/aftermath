@@ -107,9 +107,17 @@ type ThreadFlags = { unattended: number; scheduled_task_id: string | null; sandb
 const threadFlags = (dataDir: string, threadId: string): ThreadFlags | undefined =>
   query<ThreadFlags>(dataDir, "SELECT unattended, scheduled_task_id, sandbox FROM threads WHERE id = ?", threadId)[0];
 
+/** UI 1: the sidebar's one Scheduled entry (under Usage) opens the dock panel of every project's tasks. */
+const openScheduledPanel = async (page: Page) => {
+  await page.getByTestId("open-scheduled").click();
+  await expect(page.getByTestId("scheduled-panel")).toBeVisible({ timeout: UI_MS });
+};
+
 /** Opens the form, fills title and prompt, and leaves it open. */
 const openNewTask = async (page: Page, title: string, prompt: string) => {
-  await page.getByTestId("scheduled-new").click();
+  await openScheduledPanel(page);
+  // One project: New task goes straight to the form.
+  await page.getByTestId("scheduled-new").first().click();
   const dialog = page.getByTestId("scheduled-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   await dialog.getByTestId("scheduled-title").fill(title);
@@ -173,6 +181,8 @@ test("scheduled-chat-fires-on-fake-clock", async () => {
   await threadRow.click();
   const panel = page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
   await expect(panel.getByTestId("chat-unattended-badge")).toBeVisible({ timeout: UI_MS });
+  // The chat took the dock's front: back to the Scheduled panel.
+  await openScheduledPanel(page);
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Done", { timeout: UI_MS });
   await screenshot(page, t, "ran");
 
@@ -181,7 +191,7 @@ test("scheduled-chat-fires-on-fake-clock", async () => {
   expect(runsOf(dataDir, task.id)).toHaveLength(1);
 
   // The history links the run to its chat.
-  await row.locator("button").first().click();
+  await row.getByTestId("scheduled-row-open").click();
   const edit = page.getByTestId("scheduled-dialog");
   await expect(edit.getByTestId("scheduled-history-row")).toHaveCount(1, { timeout: UI_MS });
   await expect(edit.getByTestId("scheduled-history-row").first()).toHaveAttribute("data-status", "done");
@@ -265,7 +275,7 @@ test("scheduled-card-catches-up-once", async () => {
   expect(query(dataDir, "SELECT id FROM cards WHERE created_by_task_run IS NOT NULL")).toHaveLength(1);
 
   const row = page.locator(`[data-testid="scheduled-row"][data-task-id="${task.id}"]`);
-  await row.locator("button").first().click();
+  await row.getByTestId("scheduled-row-open").click();
   const edit = page.getByTestId("scheduled-dialog");
   await expect(edit.locator('[data-testid="scheduled-history-row"][data-status="missed"]').first()).toBeVisible({ timeout: UI_MS });
   await expect(edit.locator('[data-testid="scheduled-history-row"][data-status="done"]')).toContainText("Catch-up after sleep");
