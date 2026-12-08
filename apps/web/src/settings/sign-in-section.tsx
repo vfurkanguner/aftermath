@@ -1,9 +1,17 @@
 import { type AuthAttemptState, type AuthState, GOOGLE_CLIENT_FIELD_MAX, type PasskeyInfo, type SignInOptions } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
-import { call, onConnected } from "@/data/connection";
+import { KeyRoundIcon, UserRoundIcon } from "lucide-react";
+import { AccountAvatar } from "@/components/agent-mark";
+import { Button } from "@/components/ui/button";
+import { Field, SettingRow } from "@/components/ui/field";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { ActionButton, Row, Section } from "./controls";
+import { ListItem } from "@/components/ui/list-item";
+import { Section } from "@/components/ui/section";
+import { StatusBadge } from "@/components/ui/status";
+import { call, onConnected } from "@/data/connection";
+import { RowNote } from "./row-note";
 
 const TITLE = "Sign-in";
 const NOTE =
@@ -34,7 +42,11 @@ const COPY_DIDNT_FINISH = "Sign-in didn't finish";
 const COPY_REFUSED = "Only this Mac's owner can sign in here";
 const COPY_START_FAILED = "Could not start sign-in. Try again.";
 const COPY_LOCALHOST_TAKEN = "Another app is using Aftermath's sign-in address. Quit Aftermath and open it again.";
-const ACCOUNT_LABEL = "Account";
+const COPY_SIGNED_IN = "Signed in";
+const COPY_SIGNED_OUT = "Signed out";
+const COPY_SIGNED_OUT_HINT = "Sign in to turn on remote access and pair devices.";
+const METHOD_LABEL: Readonly<Record<string, string>> = { google: "with Google", passkey: "with a passkey" };
+const COPY_NO_PASSKEYS = "No passkeys yet.";
 const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method: null };
 
 /**
@@ -126,82 +138,129 @@ function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
   const who = state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : COPY_NOT_SIGNED_IN;
   const pending = attempt === "pending";
   const failedCopy = attempt === "expired" ? COPY_DIDNT_FINISH : attempt === "refused" ? COPY_REFUSED : null;
+  const message = pending ? (
+    <span data-testid="sign-in-pending">
+      {purpose === "add-passkey" ? COPY_ADDING_PASSKEY : purpose === "link-google" ? COPY_LINKING_GOOGLE : COPY_PENDING}
+    </span>
+  ) : failedCopy !== null && !state.signedIn ? (
+    <span data-testid="sign-in-failed" className="text-status-danger">
+      {failedCopy}
+    </span>
+  ) : startFailed !== null ? (
+    <span data-testid="sign-in-start-failed" className="text-status-danger">
+      {startFailed}
+    </span>
+  ) : null;
+  const method = state.method === null ? undefined : METHOD_LABEL[state.method];
   return (
     <>
-      <Row label={ACCOUNT_LABEL}>
-        <span data-testid="sign-in-account" data-signed-in={state.signedIn ? "true" : "false"} className="truncate text-xs text-text-muted">
-          {who}
-        </span>
-      </Row>
-      <div className="flex items-center justify-end gap-2 px-4 pb-3">
+      <ListItem
+        className="rounded-none px-4 py-3"
+        icon={
+          state.signedIn ? (
+            <AccountAvatar name={state.name ?? state.email ?? "?"} seed={state.email ?? ""} className="size-8 text-ui-xs" />
+          ) : (
+            <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-full bg-surface-2 text-text-muted">
+              <Icon icon={UserRoundIcon} size="md" />
+            </span>
+          )
+        }
+        title={
+          <span data-testid="sign-in-account" data-signed-in={state.signedIn ? "true" : "false"} className="font-medium">
+            {who}
+          </span>
+        }
+        meta={state.signedIn ? (method === undefined ? COPY_SIGNED_IN : `${COPY_SIGNED_IN} ${method}`) : COPY_SIGNED_OUT_HINT}
+        trailing={
+          <StatusBadge tone={pending ? "running" : state.signedIn ? "success" : "neutral"} dot>
+            {pending ? "Waiting" : state.signedIn ? COPY_SIGNED_IN : COPY_SIGNED_OUT}
+          </StatusBadge>
+        }
+      />
+      <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2.5">
+        {message === null ? null : <span className="mr-auto text-ui-sm text-text-muted">{message}</span>}
         {pending ? (
-          <span data-testid="sign-in-pending" className="mr-auto text-xs text-text-muted">
-            {purpose === "add-passkey" ? COPY_ADDING_PASSKEY : purpose === "link-google" ? COPY_LINKING_GOOGLE : COPY_PENDING}
-          </span>
-        ) : failedCopy !== null && !state.signedIn ? (
-          <span data-testid="sign-in-failed" className="mr-auto text-xs text-danger">
-            {failedCopy}
-          </span>
-        ) : startFailed !== null ? (
-          <span data-testid="sign-in-start-failed" className="mr-auto text-xs text-danger">
-            {startFailed}
-          </span>
-        ) : null}
-        {pending ? (
-          <ActionButton testId="sign-in-cancel" onClick={cancel}>
+          <Button data-testid="sign-in-cancel" variant="secondary" size="sm" onClick={cancel}>
             {COPY_CANCEL}
-          </ActionButton>
+          </Button>
         ) : state.signedIn ? (
           <>
             {canLinkGoogle ? (
-              <ActionButton testId="link-google" disabled={busy} onClick={linkGoogle}>
+              <Button data-testid="link-google" variant="secondary" size="sm" disabled={busy} onClick={linkGoogle}>
                 {COPY_LINK_GOOGLE}
-              </ActionButton>
+              </Button>
             ) : null}
-            <ActionButton testId="add-passkey" disabled={busy} onClick={addPasskey}>
-              {COPY_ADD_PASSKEY}
-            </ActionButton>
-            <ActionButton testId="sign-out" danger onClick={signOut}>
+            <Button data-testid="sign-out" variant="danger" size="sm" onClick={signOut}>
               {COPY_SIGN_OUT}
-            </ActionButton>
+            </Button>
           </>
         ) : (
           <>
             {googleReady ? (
-              <ActionButton testId="sign-in-google" disabled={busy} onClick={signIn}>
+              <Button data-testid="sign-in-google" variant={passkeySignIn ? "secondary" : "default"} size="sm" disabled={busy} onClick={signIn}>
                 {COPY_SIGN_IN_GOOGLE}
-              </ActionButton>
+              </Button>
             ) : null}
             {passkeySignIn ? (
-              <ActionButton testId="sign-in-passkey" disabled={busy} onClick={signInPasskey}>
+              <Button data-testid="sign-in-passkey" variant="default" size="sm" disabled={busy} onClick={signInPasskey}>
                 {COPY_SIGN_IN_PASSKEY}
-              </ActionButton>
+              </Button>
             ) : null}
           </>
         )}
       </div>
-      {state.signedIn && passkeys.length > 0 ? (
-        <>
-          <Row label={COPY_PASSKEYS} />
-          {passkeys.map((p) => (
-            <div key={p.id} data-testid="passkey-row" data-credential={p.credentialId} className="flex items-center justify-between gap-2 px-4 pb-2">
-              <span className="truncate text-xs text-text-muted">
-                {COPY_PASSKEY}
-                {p.createdAt === null ? "" : ` · ${COPY_PASSKEY_ADDED_ON} ${new Date(p.createdAt).toLocaleDateString()}`}
-              </span>
-              <ActionButton testId="passkey-delete" danger onClick={() => deletePasskey(p.id)}>
-                {COPY_DELETE}
-              </ActionButton>
-            </div>
-          ))}
-          {deleteFailed !== null ? (
-            <div className="px-4 pb-3">
-              <span data-testid="passkey-delete-refused" className="text-xs text-danger">
-                {deleteFailed}
-              </span>
-            </div>
-          ) : null}
-        </>
+      {state.signedIn ? (
+        <PasskeyList passkeys={passkeys} busy={busy} onAdd={addPasskey} onDelete={deletePasskey} deleteFailed={deleteFailed} />
+      ) : null}
+    </>
+  );
+}
+
+/** The signed-in account's passkeys, each deletable, and "Add a passkey". */
+function PasskeyList({
+  passkeys,
+  busy,
+  onAdd,
+  onDelete,
+  deleteFailed,
+}: {
+  readonly passkeys: readonly PasskeyInfo[];
+  readonly busy: boolean;
+  readonly onAdd: () => void;
+  readonly onDelete: (id: string) => void;
+  readonly deleteFailed: string | null;
+}) {
+  return (
+    <>
+      <SettingRow
+        label={COPY_PASSKEYS}
+        hint={passkeys.length === 0 ? COPY_NO_PASSKEYS : undefined}
+        aside={
+          <Button data-testid="add-passkey" variant="secondary" size="sm" disabled={busy} onClick={onAdd}>
+            {COPY_ADD_PASSKEY}
+          </Button>
+        }
+      />
+      {passkeys.map((p) => (
+        <ListItem
+          key={p.id}
+          data-testid="passkey-row"
+          data-credential={p.credentialId}
+          className="rounded-none px-4 py-2.5"
+          icon={<Icon icon={KeyRoundIcon} size="md" />}
+          title={COPY_PASSKEY}
+          meta={p.createdAt === null ? undefined : `${COPY_PASSKEY_ADDED_ON} ${new Date(p.createdAt).toLocaleDateString()}`}
+          trailing={
+            <Button data-testid="passkey-delete" variant="danger" size="sm" onClick={() => onDelete(p.id)}>
+              {COPY_DELETE}
+            </Button>
+          }
+        />
+      ))}
+      {deleteFailed !== null ? (
+        <RowNote data-testid="passkey-delete-refused" tone="danger">
+          {deleteFailed}
+        </RowNote>
       ) : null}
     </>
   );
@@ -251,37 +310,46 @@ export function SignInSection() {
   };
 
   const canSave = clientId.trim() !== "" && clientSecret.trim() !== "" && !busy;
+  if (shell === undefined) {
+    return (
+      <Section data-testid="settings-sign-in" title={TITLE}>
+        <RowNote>{COPY_UNAVAILABLE}</RowNote>
+      </Section>
+    );
+  }
   return (
-    <Section testId="settings-sign-in" title={TITLE} note={NOTE}>
-      {shell === undefined ? (
-        <Row label={COPY_UNAVAILABLE} />
-      ) : (
-        <>
-          <AccountRows googleReady={configured === true} />
-          <Row label="Google">
-            <span
+    <div data-testid="settings-sign-in" className="flex flex-col gap-6">
+      <Section title={TITLE}>
+        <AccountRows googleReady={configured === true} />
+      </Section>
+      <Section title="Google sign-in" description={NOTE}>
+        <SettingRow
+          label="Google client"
+          aside={
+            <StatusBadge
               data-testid="google-client-status"
               data-configured={configured === true ? "true" : "false"}
-              className="text-xs text-text-muted"
+              tone={configured === true ? "success" : "neutral"}
             >
               {configured === true ? COPY_CONFIGURED : COPY_NOT_CONFIGURED}
-            </span>
-          </Row>
-          <div className="flex flex-col gap-2 px-4 py-3">
+            </StatusBadge>
+          }
+        />
+        <div className="flex flex-col gap-3 px-4 py-3">
+          <Field label={LABEL_ID}>
             <Input
               data-testid="google-client-id"
-              aria-label={LABEL_ID}
-              placeholder={LABEL_ID}
+              placeholder="1234-abc.apps.googleusercontent.com"
               autoComplete="off"
               spellCheck={false}
               maxLength={GOOGLE_CLIENT_FIELD_MAX}
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
             />
+          </Field>
+          <Field label={LABEL_SECRET}>
             <Input
               data-testid="google-client-secret"
-              aria-label={LABEL_SECRET}
-              placeholder={LABEL_SECRET}
               type="password"
               autoComplete="off"
               spellCheck={false}
@@ -289,27 +357,34 @@ export function SignInSection() {
               value={clientSecret}
               onChange={(e) => setClientSecret(e.target.value)}
             />
-            <div className="flex items-center justify-end gap-2">
-              {failed ? <span className="mr-auto text-xs text-danger">{COPY_SAVE_FAILED}</span> : null}
-              <ActionButton
-                testId="google-client-clear"
-                danger
-                disabled={busy || configured !== true}
-                onClick={() => apply(null)}
-              >
-                Clear
-              </ActionButton>
-              <ActionButton
-                testId="google-client-save"
-                disabled={!canSave}
-                onClick={() => apply({ clientId: clientId.trim(), clientSecret: clientSecret.trim() })}
-              >
-                Save
-              </ActionButton>
-            </div>
+          </Field>
+          <div className="flex items-center justify-end gap-2">
+            {failed ? (
+              <span role="alert" className="mr-auto text-ui-sm text-status-danger">
+                {COPY_SAVE_FAILED}
+              </span>
+            ) : null}
+            <Button
+              data-testid="google-client-clear"
+              variant="danger"
+              size="sm"
+              disabled={busy || configured !== true}
+              onClick={() => apply(null)}
+            >
+              Clear
+            </Button>
+            <Button
+              data-testid="google-client-save"
+              variant="secondary"
+              size="sm"
+              disabled={!canSave}
+              onClick={() => apply({ clientId: clientId.trim(), clientSecret: clientSecret.trim() })}
+            >
+              Save
+            </Button>
           </div>
-        </>
-      )}
-    </Section>
+        </div>
+      </Section>
+    </div>
   );
 }

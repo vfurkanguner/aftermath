@@ -1,8 +1,11 @@
 import { KEEP_AWAKE_MODES, type KeepAwakeMode, type PowerPrefs } from "@aftermath/contracts";
 import { useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SettingRow } from "@/components/ui/field";
+import { Section } from "@/components/ui/section";
+import { StatusBadge } from "@/components/ui/status";
 import { call } from "@/data/connection";
-import { Row, Section } from "./controls";
+import { RowNote } from "./row-note";
 
 export const KEEP_AWAKE_LABEL = "Keep the Mac awake";
 const LABEL = KEEP_AWAKE_LABEL;
@@ -27,32 +30,35 @@ export function PowerSection({ power, keepingAwake }: { readonly power: PowerPre
     });
   };
   return (
-    <Section testId="settings-power" title="Power">
-      <Row label={LABEL} hint={HINT}>
-        <div className="flex flex-col items-end gap-1">
-          <Select value={power.keepAwake} onValueChange={(v) => update(v as KeepAwakeMode)}>
-            <SelectTrigger data-testid="keep-awake-mode" aria-label={LABEL} size="sm" className="max-w-[260px] text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {KEEP_AWAKE_MODES.map((m) => (
-                <SelectItem key={m} value={m} data-testid={`keep-awake-${m}`}>
-                  {KEEP_AWAKE_MODE_LABEL[m]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {keepingAwake === undefined ? null : (
-            <span data-testid="keep-awake-now" className="text-[11px] text-text-muted">
+    <Section data-testid="settings-power" title="Power">
+      <SettingRow label={LABEL} hint={HINT}>
+        <Select value={power.keepAwake} onValueChange={(v) => update(v as KeepAwakeMode)}>
+          <SelectTrigger data-testid="keep-awake-mode" aria-label={LABEL} size="sm" className="w-64 shrink-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {KEEP_AWAKE_MODES.map((m) => (
+              <SelectItem key={m} value={m} data-testid={`keep-awake-${m}`}>
+                {KEEP_AWAKE_MODE_LABEL[m]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingRow>
+      {keepingAwake === undefined ? null : (
+        <SettingRow
+          label="Right now"
+          aside={
+            <StatusBadge data-testid="keep-awake-now" tone={keepingAwake ? "running" : "neutral"} dot>
               {keepingAwake ? "Keeping the Mac awake now" : "Not keeping the Mac awake now"}
-            </span>
-          )}
-        </div>
-      </Row>
+            </StatusBadge>
+          }
+        />
+      )}
       {error === null ? null : (
-        <div data-testid="settings-error" role="alert" className="px-4 py-2 text-xs text-danger">
+        <RowNote data-testid="settings-error" tone="danger">
           {error}
-        </div>
+        </RowNote>
       )}
     </Section>
   );

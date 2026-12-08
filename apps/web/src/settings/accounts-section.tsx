@@ -7,10 +7,15 @@ import {
 } from "@aftermath/contracts";
 import { AsteriskIcon, CodeXmlIcon, PlusIcon } from "lucide-react";
 import { useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { ListItem } from "@/components/ui/list-item";
+import { Section } from "@/components/ui/section";
+import { StatusBadge } from "@/components/ui/status";
 import { call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { AccountRow, failureCopy } from "./account-row";
-import { ActionButton, Section } from "./controls";
+import { RowNote } from "./row-note";
 
 const SECTION_NOTE = "Each account is its own login. A chat starts on the default account; switch a chat's account from its composer.";
 const LOADING_COPY = "Loading accounts…";
@@ -32,28 +37,27 @@ export const nextAccountName = (accounts: ReadonlyArray<Account>, kind: AccountK
   }
 };
 
-/** The provider's mark beside its "Add another account". */
+/** The provider's mark in its row. */
 function ProviderMark({ kind }: { readonly kind: AccountKind | "codex" }) {
   return kind === "claude" ? (
-    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-brand-claude-bg">
-      <AsteriskIcon className="size-4 text-brand-claude" />
+    <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-claude-bg text-brand-claude">
+      <Icon icon={AsteriskIcon} size="md" />
     </span>
   ) : (
-    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-2">
-      <CodeXmlIcon className="size-3.5 text-text-muted" />
+    <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text-muted">
+      <Icon icon={CodeXmlIcon} size="md" />
     </span>
   );
 }
 
 /**
- * One provider's "Add another account": no name and no options. Creating makes a new account with
- * its own config dir (the owner's setup shared) and opens its login terminal at once, so the login
- * always lands in the new account, never in an existing one's.
+ * One provider's "Add account": no name and no options. Creating makes a new account with its own
+ * config dir (the owner's setup shared) and opens its login terminal at once, so the login always
+ * lands in the new account, never in an existing one's.
  */
-function AddAccount({ kind, accounts }: { readonly kind: AccountKind; readonly accounts: ReadonlyArray<Account> }) {
+function useAddAccount(kind: AccountKind, accounts: ReadonlyArray<Account>) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const label = ACCOUNT_KIND_INFO[kind].label;
   // Accounts this button just created: the watched list may not hold them yet, and a quick second
   // click must not pick the same name again.
   const created = useRef<Account[]>([]);
@@ -73,61 +77,62 @@ function AddAccount({ kind, accounts }: { readonly kind: AccountKind; readonly a
     created.current = [...created.current, r.value];
     openAccountTerminal(r.value.id, "login");
   };
-
-  return (
-    <div data-testid={`account-add-${kind}`} className="flex flex-col gap-1.5 px-4 py-2.5">
-      <div className="flex items-center gap-2.5">
-        <ProviderMark kind={kind} />
-        <span className="min-w-0 flex-1 truncate text-[13px] text-text">{label}</span>
-        <ActionButton testId="account-add" disabled={busy} onClick={() => void add()}>
-          <span className="flex items-center gap-1.5">
-            <PlusIcon aria-hidden="true" className="size-3.5" />
-            {busy ? "Adding…" : "Add another account"}
-          </span>
-        </ActionButton>
-      </div>
-      <span className="pl-8.5 text-[11px] text-text-muted">{ADD_HINT}</span>
-      {error === null ? null : (
-        <div data-testid="account-create-error" role="alert" className="pl-8.5 text-xs text-danger">
-          {error}
-        </div>
-      )}
-    </div>
-  );
+  return { add, busy, error };
 }
 
-/** A provider that is not available yet: its mark, its name and "Coming soon". */
-function UpcomingProvider({ id, label }: { readonly id: "codex"; readonly label: string }) {
-  return (
-    <div data-testid={`account-upcoming-${id}`} className="flex items-center gap-2.5 px-4 py-2.5">
-      <ProviderMark kind={id} />
-      <span className="min-w-0 flex-1 truncate text-[13px] text-text-muted">{label}</span>
-      <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">{COMING_SOON}</span>
-    </div>
-  );
-}
-
-/** Accounts: one row per account, then each provider's add button (hidden at the limit). */
+/** Accounts: one row per account, the primary "Add account", and the providers to come. */
 export function AccountsSection({
   accounts,
 }: {
   readonly accounts: ReadonlyArray<Account> | null;
 }) {
+  const adder = useAddAccount("claude", accounts ?? []);
+  const canAdd = accounts !== null && accounts.length < ACCOUNTS_MAX;
   return (
-    <Section testId="settings-accounts" title="Accounts" note={SECTION_NOTE}>
-      {accounts === null ? (
-        <div className="px-4 py-3 text-xs text-text-muted">{LOADING_COPY}</div>
-      ) : (
-        <>
-          {accounts.map((a) => (
-            <AccountRow key={a.id} account={a} />
-          ))}
-          {accounts.length < ACCOUNTS_MAX ? <AddAccount kind="claude" accounts={accounts} /> : null}
-          {UPCOMING_PROVIDERS.map((p) => (
-            <UpcomingProvider key={p.id} id={p.id} label={p.label} />
-          ))}
-        </>
-      )}
-    </Section>
+    <>
+      <Section
+        data-testid="settings-accounts"
+        title="Accounts"
+        description={SECTION_NOTE}
+        actions={
+          canAdd ? (
+            <span data-testid="account-add-claude" className="contents">
+              <Button data-testid="account-add" variant="default" size="sm" title={ADD_HINT} disabled={adder.busy} onClick={() => void adder.add()}>
+                <Icon icon={PlusIcon} size="sm" />
+                {adder.busy ? "Adding…" : "Add account"}
+              </Button>
+            </span>
+          ) : undefined
+        }
+      >
+        {accounts === null ? (
+          <RowNote>{LOADING_COPY}</RowNote>
+        ) : (
+          <>
+            {accounts.map((a) => (
+              <AccountRow key={a.id} account={a} />
+            ))}
+            {canAdd ? <RowNote>{ADD_HINT}</RowNote> : null}
+          </>
+        )}
+        {adder.error === null ? null : (
+          <RowNote data-testid="account-create-error" tone="danger">
+            {adder.error}
+          </RowNote>
+        )}
+      </Section>
+      <Section title="Other agents">
+        {UPCOMING_PROVIDERS.map((p) => (
+          <ListItem
+            key={p.id}
+            data-testid={`account-upcoming-${p.id}`}
+            className="rounded-none px-4 py-2.5"
+            icon={<ProviderMark kind={p.id} />}
+            title={p.label}
+            trailing={<StatusBadge tone="neutral">{COMING_SOON}</StatusBadge>}
+          />
+        ))}
+      </Section>
+    </>
   );
 }

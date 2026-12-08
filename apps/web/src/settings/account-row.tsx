@@ -8,21 +8,24 @@ import type {
   McpShareReason,
 } from "@aftermath/contracts";
 import { ACCOUNT_KIND_INFO, accountLabel } from "@aftermath/contracts";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useRef, useState } from "react";
+import { AccountAvatar } from "@/components/agent-mark";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { ListItem } from "@/components/ui/list-item";
+import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { type CallResult, call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
-import { cn } from "@/lib/utils";
-import { ActionButton } from "./controls";
 
 export const STATUS_LABEL: Readonly<Record<AccountStatus, string>> = {
   ok: "Logged in",
   "needs-login": "Needs login",
   unknown: "Unknown",
 };
-const STATUS_TONE: Readonly<Record<AccountStatus, string>> = {
-  ok: "text-ok",
-  "needs-login": "text-warn",
-  unknown: "text-text-muted",
+const STATUS_TONE: Readonly<Record<AccountStatus, StatusTone>> = {
+  ok: "success",
+  "needs-login": "warning",
+  unknown: "neutral",
 };
 export const LINK_LABEL: Readonly<Record<LinkState, string>> = {
   linked: "Linked",
@@ -98,24 +101,32 @@ function AccountIdentityLine({ accountId, identity }: { accountId: string; ident
     identity.plan === null ? null : planLabel(identity.plan),
     identity.authMethod === null ? null : (AUTH_METHOD_LABEL[identity.authMethod] ?? identity.authMethod),
   ].filter((d): d is string => d !== null);
-  const initial = (identity.email ?? identity.orgName ?? "?").charAt(0).toUpperCase();
   return (
-    <div data-testid={`account-identity-${accountId}`} className="flex items-center gap-2.5 pl-7">
-      <span
-        aria-hidden="true"
-        className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-2 text-xs font-medium text-text"
-      >
-        {initial}
-      </span>
-      <div className="flex min-w-0 flex-col">
-        <span data-testid={`account-email-${accountId}`} className="truncate text-[13px] text-text">
-          {identity.email ?? "Logged in (no email reported)"}
-        </span>
-        {details.length > 0 ? (
-          <span className="truncate text-xs text-text-muted">{details.join(" · ")}</span>
-        ) : null}
-      </div>
-    </div>
+    <span data-testid={`account-identity-${accountId}`}>
+      <span data-testid={`account-email-${accountId}`}>{identity.email ?? "Logged in (no email reported)"}</span>
+      {details.length > 0 ? ` · ${details.join(" · ")}` : null}
+    </span>
+  );
+}
+
+/** A question in place of a row's actions: what happens, then the two answers. */
+function ConfirmCard({
+  testId,
+  question,
+  note,
+  children,
+}: {
+  readonly testId: string;
+  readonly question: string;
+  readonly note: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <Card data-testid={testId} className="gap-2 bg-surface-2 p-3">
+      <span className="text-ui-base font-medium text-text">{question}</span>
+      <span className="text-ui-sm text-text-muted">{note}</span>
+      <div className="flex gap-2 pt-1">{children}</div>
+    </Card>
   );
 }
 
@@ -165,206 +176,205 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mounted row
   }, [account.status, account.identity, account.id]);
 
+  const avatarName = account.identity?.email ?? label;
   return (
     <div
       data-testid={`account-row-${account.id}`}
       data-account-id={account.id}
       data-default={account.isDefault ? "true" : "false"}
-      className="flex flex-col gap-2 px-4 py-3"
+      className="flex flex-col gap-3 px-4 py-3"
     >
-      <div className="flex items-center gap-3">
-        <input
-          type="radio"
-          name={`account-default-${account.kind}`}
-          data-testid={`account-default-${account.id}`}
-          aria-label={`Use ${label} as the default ${account.kind} account`}
-          checked={account.isDefault}
-          disabled={busy}
-          onChange={() =>
-            void run("default", () =>
-              call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })),
-            )
-          }
-          className="am-radio"
-        />
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span data-testid={`account-name-${account.id}`} className="truncate text-[13px] font-medium text-text">
+      <ListItem
+        className="p-0"
+        icon={<AccountAvatar name={avatarName} seed={account.id} className="size-8 text-ui-xs" />}
+        title={
+          <span data-testid={`account-name-${account.id}`} className="font-medium">
             {label}
           </span>
-          <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">
-            {ACCOUNT_KIND_INFO[account.kind].label}
-          </span>
-          <span
-            data-testid={`account-status-${account.id}`}
-            data-status={account.status}
-            className={cn("shrink-0 text-xs", STATUS_TONE[account.status])}
-          >
-            {STATUS_LABEL[account.status]}
-          </span>
-        </div>
-      </div>
-
-      {account.identity !== null ? (
-        <AccountIdentityLine accountId={account.id} identity={account.identity} />
-      ) : account.status === "ok" ? (
-        <div className="pl-7 text-xs text-text-muted">
-          {pending === "check" ? "Reading the login…" : "Press Check to see who is logged in."}
-        </div>
-      ) : null}
+        }
+        meta={
+          account.identity !== null ? (
+            <AccountIdentityLine accountId={account.id} identity={account.identity} />
+          ) : account.status === "ok" ? (
+            pending === "check" ? (
+              "Reading the login…"
+            ) : (
+              "Press Check to see who is logged in."
+            )
+          ) : (
+            ACCOUNT_KIND_INFO[account.kind].label
+          )
+        }
+        trailing={
+          <>
+            <StatusBadge
+              data-testid={`account-status-${account.id}`}
+              data-status={account.status}
+              tone={STATUS_TONE[account.status]}
+              dot
+            >
+              {STATUS_LABEL[account.status]}
+            </StatusBadge>
+            <label className="flex items-center gap-1.5 text-ui-sm text-text-muted">
+              <input
+                type="radio"
+                name={`account-default-${account.kind}`}
+                data-testid={`account-default-${account.id}`}
+                aria-label={`Use ${label} as the default ${account.kind} account`}
+                checked={account.isDefault}
+                disabled={busy}
+                onChange={() =>
+                  void run("default", () =>
+                    call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })),
+                  )
+                }
+                className="am-radio"
+              />
+              Default
+            </label>
+          </>
+        }
+      />
 
       {account.credentialWarning ? (
-        <div data-testid={`account-warning-${account.id}`} className="text-xs text-warn">
+        <p data-testid={`account-warning-${account.id}`} className="pl-10 text-ui-sm text-status-warning">
           {CREDENTIAL_WARNING}
-        </div>
+        </p>
       ) : null}
 
       {account.configDir !== null && account.mcpShare !== null ? (
-        <div
+        <p
           data-testid="account-mcp-share"
           data-count={account.mcpShare.count}
           data-reason={account.mcpShare.reason ?? undefined}
-          className="text-xs text-text-muted"
+          className="pl-10 text-ui-sm text-text-muted"
         >
           {mcpShareCopy(account.mcpShare)}
-        </div>
+        </p>
       ) : null}
 
       {account.shareSetup && account.links.length > 0 ? (
-        <ul className="flex flex-col gap-1">
+        <ul className="flex flex-col gap-1.5 pl-10">
           {account.links.map((link) => (
-            <li key={link.entry} className="flex items-center gap-2 text-xs">
+            <li key={link.entry} className="flex items-center gap-2 text-ui-sm">
               <span className="w-28 shrink-0 truncate font-mono text-text-muted">{link.entry}</span>
-              <span
+              <StatusBadge
                 data-testid={`account-link-${account.id}-${link.entry}`}
                 data-state={link.state}
-                className={cn(link.state === "linked" ? "text-text-muted" : "text-warn")}
+                tone={link.state === "linked" ? "neutral" : "warning"}
               >
                 {LINK_LABEL[link.state]}
-              </span>
+              </StatusBadge>
               {link.state === "replaced" ? (
-                <ActionButton
-                  testId={`account-relink-${account.id}-${link.entry}`}
+                <Button
+                  data-testid={`account-relink-${account.id}-${link.entry}`}
+                  variant="secondary"
+                  size="xs"
                   disabled={busy}
                   onClick={() =>
                     void run("relink", () =>
-                      call((c) =>
-                        c.RelinkAccountSetup({ accountId: account.id, entry: link.entry }),
-                      ),
+                      call((c) => c.RelinkAccountSetup({ accountId: account.id, entry: link.entry })),
                     )
                   }
                 >
                   Re-link
-                </ActionButton>
+                </Button>
               ) : null}
             </li>
           ))}
           {account.links.some((l) => l.state === "replaced") ? (
-            <li className="text-[11px] text-text-muted">{RELINK_NOTE}</li>
+            <li className="text-ui-xs text-text-muted">{RELINK_NOTE}</li>
           ) : null}
         </ul>
       ) : null}
 
-      {mode === "confirm-login" ? (
-        <div
-          data-testid={`account-login-confirm-${account.id}`}
-          className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 px-3 py-2"
-        >
-          <span className="text-xs text-text">
-            {`Replace the login of "${label}"?`}
-          </span>
-          <span className="text-[11px] text-text-muted">{RELOGIN_NOTE}</span>
-          <div className="flex gap-2">
-            <ActionButton
-              testId={`account-login-confirm-yes-${account.id}`}
+      <div className="pl-10">
+        {mode === "confirm-login" ? (
+          <ConfirmCard testId={`account-login-confirm-${account.id}`} question={`Replace the login of "${label}"?`} note={RELOGIN_NOTE}>
+            <Button
+              data-testid={`account-login-confirm-yes-${account.id}`}
+              variant="default"
+              size="sm"
               onClick={() => {
                 setMode("view");
                 openAccountTerminal(account.id, "login");
               }}
             >
               Replace login
-            </ActionButton>
-            <ActionButton testId={`account-login-cancel-${account.id}`} onClick={() => setMode("view")}>
+            </Button>
+            <Button data-testid={`account-login-cancel-${account.id}`} variant="secondary" size="sm" onClick={() => setMode("view")}>
               Cancel
-            </ActionButton>
-          </div>
-        </div>
-      ) : mode === "confirm-remove" ? (
-        <div
-          data-testid={`account-remove-confirm-${account.id}`}
-          className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 px-3 py-2"
-        >
-          <span className="text-xs text-text">{`Remove "${label}"?`}</span>
-          <span className="text-[11px] text-text-muted">{REMOVE_NOTE}</span>
-          <div className="flex gap-2">
-            <ActionButton
-              testId={`account-remove-confirm-yes-${account.id}`}
-              danger
+            </Button>
+          </ConfirmCard>
+        ) : mode === "confirm-remove" ? (
+          <ConfirmCard testId={`account-remove-confirm-${account.id}`} question={`Remove "${label}"?`} note={REMOVE_NOTE}>
+            <Button
+              data-testid={`account-remove-confirm-yes-${account.id}`}
+              variant="danger"
+              size="sm"
               disabled={busy}
               onClick={() => void remove()}
             >
               Remove account
-            </ActionButton>
-            <ActionButton
-              testId={`account-remove-cancel-${account.id}`}
-              onClick={() => setMode("view")}
-            >
+            </Button>
+            <Button data-testid={`account-remove-cancel-${account.id}`} variant="secondary" size="sm" onClick={() => setMode("view")}>
               Cancel
-            </ActionButton>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">
-              <ActionButton
-                testId={`account-login-${account.id}`}
+            </Button>
+          </ConfirmCard>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              data-testid={`account-login-${account.id}`}
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                // A logged-in account asks first: this would replace its login, not add one.
+                if (account.status === "ok") {
+                  setError(null);
+                  setMode("confirm-login");
+                } else openAccountTerminal(account.id, "login");
+              }}
+            >
+              Log in
+            </Button>
+            <Button
+              data-testid={`account-logout-${account.id}`}
+              variant="secondary"
+              size="sm"
+              onClick={() => openAccountTerminal(account.id, "logout")}
+            >
+              Log out
+            </Button>
+            <Button
+              data-testid={`account-check-${account.id}`}
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run("check", () => call((c) => c.CheckAccountLogin({ accountId: account.id })))}
+            >
+              {pending === "check" ? "Checking…" : "Check"}
+            </Button>
+            {account.isDefault ? null : (
+              <Button
+                data-testid={`account-remove-${account.id}`}
+                variant="danger"
+                size="sm"
+                className="ml-auto"
                 onClick={() => {
-                  // A logged-in account asks first: this would replace its login, not add one.
-                  if (account.status === "ok") {
-                    setError(null);
-                    setMode("confirm-login");
-                  } else openAccountTerminal(account.id, "login");
+                  setError(null);
+                  setMode("confirm-remove");
                 }}
               >
-                Log in
-              </ActionButton>
-              <ActionButton
-                testId={`account-logout-${account.id}`}
-                onClick={() => openAccountTerminal(account.id, "logout")}
-              >
-                Log out
-              </ActionButton>
-              <ActionButton
-                testId={`account-check-${account.id}`}
-                disabled={busy}
-                onClick={() =>
-                  void run("check", () =>
-                    call((c) => c.CheckAccountLogin({ accountId: account.id })),
-                  )
-                }
-              >
-                {pending === "check" ? "Checking…" : "Check"}
-              </ActionButton>
-              {account.isDefault ? null : (
-                <ActionButton
-                  testId={`account-remove-${account.id}`}
-                  danger
-                  onClick={() => {
-                    setError(null);
-                    setMode("confirm-remove");
-                  }}
-                >
-                  Remove
-                </ActionButton>
-              )}
-        </div>
-      )}
+                Remove
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
       {error === null ? null : (
-        <div
-          data-testid={`account-error-${account.id}`}
-          role="alert"
-          className="text-xs text-danger"
-        >
+        <p data-testid={`account-error-${account.id}`} role="alert" className="pl-10 text-ui-sm text-status-danger">
           {error}
-        </div>
+        </p>
       )}
     </div>
   );

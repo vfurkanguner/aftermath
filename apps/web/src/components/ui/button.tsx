@@ -14,6 +14,8 @@ const buttonVariants = cva(
           "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:hover:bg-destructive/70 dark:focus-visible:ring-destructive/40",
         outline: "bg-control text-text shadow-control hover:bg-control-hover",
         secondary: "bg-control text-text shadow-control hover:bg-control-hover",
+        // A push button whose action destroys or ends something (Remove, Revoke, Reset).
+        danger: "bg-control text-status-danger shadow-control hover:bg-status-danger-bg",
         ghost: "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
         link: "text-primary underline-offset-4 hover:underline",
       },

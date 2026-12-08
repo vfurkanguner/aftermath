@@ -90,6 +90,22 @@ describe("token-check: no values outside the theme", () => {
   });
 });
 
+describe("token-check: Settings is built on the primitives (UI 4)", () => {
+  const SETTINGS = files.filter(([p]) => p.startsWith("settings/"));
+
+  test("settings/* has no arbitrary lengths", () => {
+    expect(SETTINGS.length).toBeGreaterThan(10);
+    const found = SETTINGS.flatMap(([path, src]) => arbitraryLengths(src).map((h) => `${path}:${h.line} ${h.text}`));
+    expect(found).toEqual([]);
+  });
+
+  test("settings/* draws no switch of its own and no longer has controls.tsx", () => {
+    expect(SOURCES["../settings/controls.tsx"]).toBeUndefined();
+    const handRolled = SETTINGS.filter(([, src]) => /role="switch"/.test(src)).map(([p]) => p);
+    expect(handRolled, "use components/ui/switch").toEqual([]);
+  });
+});
+
 describe("token-check: every theme defines the tokens", () => {
   const SIZE_TOKENS = ["--space-1", "--space-2", "--space-4", "--space-6", "--icon-sm", "--icon-md", "--icon-lg", "--icon-stroke", "--font-size-ui-base", "--line-height-ui-base", "--font-size-ui-title"];
   for (const theme of THEMES) {
@@ -104,6 +120,10 @@ describe("token-check: every theme defines the tokens", () => {
         expect(contrast(over(fg, bg), bg), `${theme.id} ${tone} on its fill`).toBeGreaterThanOrEqual(4.5);
         expect(contrast(over(fg, surface), surface), `${theme.id} ${tone} on --surface`).toBeGreaterThanOrEqual(4.5);
       }
+      // The danger push button (`Button variant="danger"`): its words on the control fill.
+      const control = over(resolveColor("--control", vars), surface);
+      const danger = resolveColor("--status-danger-fg", vars);
+      expect(contrast(over(danger, control), control), `${theme.id} danger on --control`).toBeGreaterThanOrEqual(4.5);
     });
   }
 });

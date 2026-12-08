@@ -1,8 +1,10 @@
 import { CheckIcon } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
+import { SettingRow } from "@/components/ui/field";
+import { Icon } from "@/components/ui/icon";
+import { Section } from "@/components/ui/section";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Row } from "./controls";
 import {
   CODE_FONTS,
   type CodeFontId,
@@ -15,17 +17,17 @@ import {
 } from "./fonts";
 import { THEMES, getTheme, setTheme, useTheme } from "./theme";
 
-const FONT_TRIGGER_CLASS = "h-8 w-48 rounded-[7px] bg-control text-[13px] shadow-control";
+const FONT_TRIGGER_CLASS = "w-48 shrink-0";
 
 /** The interface and code fonts: each option is drawn in its own face, and applies at once. */
 function FontRows() {
   const uiFont = useUiFont();
   const codeFont = useCodeFont();
   return (
-    <div className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface">
-      <Row label="Font" hint="Menus, chats and settings.">
+    <Section title="Fonts">
+      <SettingRow label="Font" hint="Menus, chats and settings.">
         <Select value={uiFont} onValueChange={(v) => setUiFont(v as UiFontId)}>
-          <SelectTrigger data-testid="font-ui" aria-label="Font" className={FONT_TRIGGER_CLASS}>
+          <SelectTrigger data-testid="font-ui" aria-label="Font" size="sm" className={FONT_TRIGGER_CLASS}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -36,10 +38,10 @@ function FontRows() {
             ))}
           </SelectContent>
         </Select>
-      </Row>
-      <Row label="Code font" hint="Code blocks, diffs, branches and paths.">
+      </SettingRow>
+      <SettingRow label="Code font" hint="Code blocks, diffs, branches and paths.">
         <Select value={codeFont} onValueChange={(v) => setCodeFont(v as CodeFontId)}>
-          <SelectTrigger data-testid="font-code" aria-label="Code font" className={FONT_TRIGGER_CLASS}>
+          <SelectTrigger data-testid="font-code" aria-label="Code font" size="sm" className={FONT_TRIGGER_CLASS}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -50,8 +52,8 @@ function FontRows() {
             ))}
           </SelectContent>
         </Select>
-      </Row>
-    </div>
+      </SettingRow>
+    </Section>
   );
 }
 
@@ -102,84 +104,56 @@ export function AppearanceSection() {
       ?.focus();
   };
   return (
-    <section
-      data-testid="settings-appearance"
-      aria-label="Appearance"
-      className="flex flex-col gap-3"
-    >
-      <h3 className="text-[13px] font-semibold text-text">Appearance</h3>
-      <div
-        role="radiogroup"
-        aria-label="Theme"
-        onKeyDown={onKeyDown}
-        className="flex flex-col gap-4"
-      >
-        {SCHEME_GROUPS.map((group) => (
-          <div
-            key={group.scheme}
-            role="presentation"
-            className="flex flex-col gap-2"
-          >
-            <span className="text-[11px] font-semibold text-text-muted">
-              {group.label}
-            </span>
-            <div
-              role="presentation"
-              className="grid grid-cols-2 gap-3 sm:grid-cols-4"
-            >
-              {THEMES.filter((t) => t.scheme === group.scheme).map((t) => {
-                const checked = t.id === theme;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={checked}
-                    tabIndex={checked ? 0 : -1}
-                    data-theme-id={t.id}
-                    data-testid={`theme-option-${t.id}`}
-                    onClick={() => setTheme(t.id)}
-                    className={cn(
-                      "flex flex-col gap-2 rounded-xl border bg-surface p-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-                      checked
-                        ? "border-tint ring-1 ring-tint"
-                        : "border-border hover:border-text-muted",
-                    )}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="relative flex h-14 overflow-hidden rounded-lg border border-black/20"
-                      style={{ background: t.swatch[0] }}
+    <div data-testid="settings-appearance" className="flex flex-col gap-6">
+      <Section title="Theme" description="Applies at once, and is kept per profile." grouped={false}>
+        <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} className="flex flex-col gap-4">
+          {SCHEME_GROUPS.map((group) => (
+            <div key={group.scheme} role="presentation" className="flex flex-col gap-2">
+              <span className="text-ui-xs font-semibold text-text-muted">{group.label}</span>
+              <div role="presentation" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {THEMES.filter((t) => t.scheme === group.scheme).map((t) => {
+                  const checked = t.id === theme;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={checked}
+                      tabIndex={checked ? 0 : -1}
+                      data-theme-id={t.id}
+                      data-testid={`theme-option-${t.id}`}
+                      onClick={() => setTheme(t.id)}
+                      className={cn(
+                        "flex flex-col gap-2 rounded-xl border bg-surface p-2 text-left outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50",
+                        checked ? "border-tint ring-1 ring-tint" : "border-border hover:border-text-muted",
+                      )}
                     >
                       <span
-                        className="m-2 flex-1 rounded-md"
-                        style={{ background: t.swatch[1] }}
-                      />
-                      <span
-                        className="absolute bottom-2 left-4 h-1.5 w-8 rounded-full"
-                        style={{ background: t.swatch[2] }}
-                      />
-                      {checked ? (
-                        <span className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded-full bg-tint-fill">
-                          <CheckIcon
-                            className="size-3 text-tint-foreground"
-                            strokeWidth={3}
-                          />
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="flex flex-col px-0.5">
-                      <span className="text-[13px] text-text">{t.label}</span>
-                      <span className="text-xs text-text-muted">{t.hint}</span>
-                    </span>
-                  </button>
-                );
-              })}
+                        aria-hidden="true"
+                        className="relative flex h-14 overflow-hidden rounded-lg border border-border"
+                        style={{ background: t.swatch[0] }}
+                      >
+                        <span className="m-2 flex-1 rounded-md" style={{ background: t.swatch[1] }} />
+                        <span className="absolute bottom-2 left-4 h-1.5 w-8 rounded-full" style={{ background: t.swatch[2] }} />
+                        {checked ? (
+                          <span className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded-full bg-tint-fill text-tint-foreground">
+                            <Icon icon={CheckIcon} size="sm" className="size-3" />
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="flex flex-col px-0.5">
+                        <span className="text-ui-base text-text">{t.label}</span>
+                        <span className="text-ui-sm text-text-muted">{t.hint}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      </Section>
       <FontRows />
-    </section>
+    </div>
   );
 }
