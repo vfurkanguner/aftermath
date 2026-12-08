@@ -1,4 +1,5 @@
 import {
+  CalendarClockIcon,
   ChartColumnIcon,
   CheckIcon,
   CoffeeIcon,
@@ -42,6 +43,8 @@ import {
   openDraft,
   openSettings,
   openThread,
+  openFromTerminal,
+  openScheduled,
   openUsage,
   useDockState,
 } from "@/dock/dock-store";
@@ -80,8 +83,9 @@ import {
 } from "./sidebar-tree";
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { useToasts } from "@/board/toast-store";
-import { FromTerminal } from "./from-terminal";
-import { ScheduledTasks } from "./scheduled-tasks";
+import { useOutsideLists, useScheduledLists } from "./global-lists";
+import { outsideCount, scheduledCount } from "./global-list-words";
+import { Icon } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
@@ -851,16 +855,53 @@ function ThreadListScroller({ children }: { children: ReactNode }) {
   );
 }
 
+/** The global section's rows (Search, New chat, Usage, Scheduled, From terminal): one look. */
+const GLOBAL_ROW = "h-8 justify-start gap-2 rounded-md px-2.5 text-ui-base text-text";
+
+/**
+ * UI 1: Scheduled tasks and From terminal, every project's, as one entry each under Usage (they
+ * were rows under every project). Each opens its dock panel, grouped by project inside, and
+ * counts beside its name: the tasks with a next run, the sessions found. The owner's only: their
+ * RPCs are owner-only (decisions 2026-12-06).
+ */
+function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
+  const scheduled = scheduledCount(useScheduledLists(projectIds, true));
+  const sessions = outsideCount(useOutsideLists(projectIds, true));
+  return (
+    <>
+      <Button data-testid="open-scheduled" onClick={openScheduled} variant="ghost" className={GLOBAL_ROW}>
+        <Icon icon={CalendarClockIcon} />
+        Scheduled
+        {scheduled > 0 ? (
+          <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
+            {scheduled}
+          </span>
+        ) : null}
+      </Button>
+      <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
+        <Icon icon={SquareTerminalIcon} />
+        From terminal
+        {sessions > 0 ? (
+          <span data-testid="from-terminal-count" aria-label={`${sessions} sessions`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
+            {sessions}
+          </span>
+        ) : null}
+      </Button>
+    </>
+  );
+}
+
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
   const dock = useDockState();
-  // Agent import's "From terminal" is the owner's (its RPCs are owner-only): hidden for a grantee.
+  // Scheduled and From terminal are the owner's (their RPCs are owner-only): hidden for a grantee.
   const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
   const projects = workspace?.projects ?? [];
   const collapsedProjects = useCollapsedProjects();
+  const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
   useEffect(() => {
@@ -890,9 +931,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           data-testid="open-spotlight"
           onClick={() => openSpotlight()}
           variant="ghost"
-          className="h-8 justify-start gap-2 rounded-[7px] px-2.5 text-[13px] text-text"
+          className={GLOBAL_ROW}
         >
-          <SearchIcon className="size-4" />
+          <Icon icon={SearchIcon} />
           Search
           <span className="ml-auto text-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
         </Button>
@@ -901,9 +942,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             data-testid="new-chat"
             onClick={() => newChat(false)}
             variant="ghost"
-            className="h-8 flex-1 justify-start gap-2 rounded-[7px] px-2.5 text-[13px] text-text"
+            className={cn(GLOBAL_ROW, "flex-1")}
           >
-            <SquarePenIcon className="size-4" />
+            <Icon icon={SquarePenIcon} />
             New chat
           </Button>
           {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
@@ -914,7 +955,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 variant="ghost"
                 size="icon"
                 aria-label="New chat options"
-                className="size-8 shrink-0 rounded-[7px] text-text-muted"
+                className="size-8 shrink-0 rounded-md text-text-muted"
               >
                 <ChevronDownIcon className="size-4" />
               </Button>
@@ -937,14 +978,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               data-testid="open-usage"
               onClick={openUsage}
               variant="ghost"
-              className="h-8 justify-start gap-2 rounded-[7px] px-2.5 text-[13px] text-text"
+              className={GLOBAL_ROW}
             >
-              <ChartColumnIcon className="size-4" />
+              <Icon icon={ChartColumnIcon} />
               Usage
             </Button>
           </TooltipTrigger>
           <TooltipContent side="right">Usage ⌘U</TooltipContent>
         </Tooltip>
+        {hostOwner ? <GlobalListEntries projectIds={projectIds} /> : null}
       </div>
 
       <div className="mt-6 flex min-h-0 flex-1 flex-col px-4">
@@ -1067,10 +1109,6 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                         activeThreadId={dock.activeThreadId}
                         openThreadIds={dock.openThreadIds}
                       />
-                      {/* Agent import: Claude Code sessions started outside Aftermath. */}
-                      {hostOwner ? <FromTerminal projectId={project.id} /> : null}
-                      {/* Scheduled tasks: the owner's only (decisions 2026-12-06). */}
-                      {hostOwner ? <ScheduledTasks projectId={project.id} /> : null}
                     </div>
                   </div>
                 </div>
