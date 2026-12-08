@@ -54,6 +54,15 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// The phone's own permission (Settings says so when it's off).
+    static func permission() async -> NotificationPermission {
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .denied: return .denied
+        case .notDetermined: return .undetermined
+        default: return .allowed
+        }
+    }
+
     /// Debug builds only (iPhone spec §10, the e2e rig in `e2e/ios`): `-AftermathTestPushToken <hex>`
     /// stands in for the APNs token, as an unsigned simulator build gets none from Apple. The host
     /// then captures what it would send (`AFTERMATH_TEST_APNS=capture:<dir>`) and the rig delivers
