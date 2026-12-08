@@ -115,6 +115,31 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   return board;
 }
 
+/**
+ * UI 2: beacon-api's Source Control panel from the sidebar's git line, with a modified and an
+ * untracked file (written once; later visits find them), the modified file's diff open.
+ */
+async function openDemoScm(ctx: AuditContext): Promise<Locator> {
+  const { page, seed } = ctx;
+  const repo = seed.repos.beacon!;
+  writeFileSync(join(repo, "src/server.ts"), "export const port = 8081;\n");
+  writeFileSync(join(repo, "NOTES.md"), "# Notes\n");
+  const projectId = seed.projectIds.beacon!;
+  // The window's focus re-reads the sidebar's git status at once (else on its next poll).
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const line = page.locator(`[data-testid="project-git"][data-project-id="${projectId}"]`);
+  await expect(line).toHaveAttribute("data-dirty", "true", { timeout: UI_MS });
+  await line.dispatchEvent("click");
+  const panel = page.locator(`[data-testid="scm-panel"][data-project-id="${projectId}"]`);
+  await expect(panel).toHaveAttribute("data-state", "ok", { timeout: UI_MS });
+  const row = panel.locator('[data-testid="scm-row"][data-group="changes"][data-path="src/server.ts"]');
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  await expect(panel.locator('[data-testid="scm-row"][data-group="untracked"][data-path="NOTES.md"]')).toBeVisible({ timeout: UI_MS });
+  await row.locator("button").first().click();
+  await expect(panel.getByTestId("scm-diff")).toHaveAttribute("data-path", "src/server.ts", { timeout: UI_MS });
+  return panel;
+}
+
 const streaming: { threadId: string | null } = { threadId: null };
 /** The theme a design-system screen replaced, restored by its `leave`. */
 const dsPrevious: { theme: { id: string; scheme: string } | null } = { theme: null };
@@ -455,6 +480,28 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         dsPrevious.theme = null;
         if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
         await resetScreen(page);
+      },
+    }),
+  ),
+  // UI 2: Source Control, opened from the sidebar's git line, with changes in every group it can
+  // show and a file's diff beside the list. The default theme at every viewport; the other themes
+  // at the default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: theme.id === "graphite" ? "source-control" : `source-control-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async (ctx) => {
+        if (theme.id !== "graphite") {
+          dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(ctx.page, theme);
+        }
+        await openDemoScm(ctx);
+      },
+      leave: async ({ page }) => {
+        await resetScreen(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
       },
     }),
   ),

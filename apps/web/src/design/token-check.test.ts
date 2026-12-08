@@ -106,6 +106,28 @@ describe("token-check: Settings is built on the primitives (UI 4)", () => {
   });
 });
 
+describe("token-check: Source Control is built on the primitives (UI 2)", () => {
+  const SCM = files.filter(([p]) => p.startsWith("scm/") || p === "shell/project-git-line.tsx");
+
+  test("scm/* and the sidebar's git line have no arbitrary lengths", () => {
+    expect(SCM.length).toBeGreaterThan(8);
+    const found = SCM.flatMap(([path, src]) => arbitraryLengths(src).map((h) => `${path}:${h.line} ${h.text}`));
+    expect(found).toEqual([]);
+  });
+
+  test("scm/* draws no button of its own: the shared Button, ToolbarButton or ListItem rows", () => {
+    // A raw <button> only as a ListItem's asChild target (its look is the ListItem's).
+    const raw = SCM.flatMap(([path, src]) =>
+      [...src.matchAll(/<button\b[^>]*className=/g)].map((m) => `${path}: ${m[0].slice(0, 60)}`),
+    ).filter((hit) => !hit.startsWith("scm/scm-history.tsx") && !hit.startsWith("shell/project-git-line.tsx"));
+    expect(raw).toEqual([]);
+  });
+
+  test("the board header no longer has a git line", () => {
+    expect(SOURCES["../board/git-status-line.tsx"]).toBeUndefined();
+  });
+});
+
 describe("token-check: every theme defines the tokens", () => {
   const SIZE_TOKENS = ["--space-1", "--space-2", "--space-4", "--space-6", "--icon-sm", "--icon-md", "--icon-lg", "--icon-stroke", "--font-size-ui-base", "--line-height-ui-base", "--font-size-ui-title"];
   for (const theme of THEMES) {

@@ -1,0 +1,70 @@
+import type { ScmBranch } from "@aftermath/contracts";
+import { CheckIcon, GitBranchIcon, GitBranchPlusIcon } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { ListItem } from "@/components/ui/list-item";
+
+/*
+ * UI 2: the branch picker's list, opened from the toolbar's branch button: a new branch's name
+ * (Enter or Create), then the local branches, the current one checked.
+ */
+export function ScmBranchMenu({
+  branches,
+  busy,
+  onSwitch,
+}: {
+  readonly branches: ReadonlyArray<ScmBranch>;
+  readonly busy: boolean;
+  readonly onSwitch: (branch: string, create: boolean) => void;
+}) {
+  const [name, setName] = useState("");
+  const trimmed = name.trim();
+  return (
+    <Card data-testid="scm-branch-menu" className="mx-3 mb-2 flex max-h-72 flex-col overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-border p-2">
+        <Input
+          data-testid="scm-branch-new"
+          aria-label="New branch name"
+          placeholder="New branch name"
+          value={name}
+          autoFocus
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !busy && trimmed !== "") onSwitch(trimmed, true);
+          }}
+          className="h-8 font-mono text-ui-base"
+        />
+        <Button type="button" size="sm" variant="secondary" data-testid="scm-branch-create" disabled={busy || trimmed === ""} onClick={() => onSwitch(trimmed, true)}>
+          <Icon icon={GitBranchPlusIcon} size="sm" />
+          Create
+        </Button>
+      </div>
+      <ul className="flex min-h-0 flex-col overflow-auto p-1">
+        {branches.map((b) => (
+          <li key={b.name}>
+            <ListItem
+              asChild
+              selected={b.current}
+              icon={<Icon icon={b.current ? CheckIcon : GitBranchIcon} />}
+              title={<span className="font-mono">{b.name}</span>}
+              trailing={b.upstream ?? undefined}
+              className="py-1.5"
+            >
+              <button
+                type="button"
+                data-testid="scm-branch-item"
+                data-branch={b.name}
+                data-current={b.current || undefined}
+                disabled={b.current || busy}
+                onClick={() => onSwitch(b.name, false)}
+              />
+            </ListItem>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}

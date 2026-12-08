@@ -1,6 +1,19 @@
 import type { ScmBranchHeader, ScmEntry } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { agoText, errorText, groupsOf, headerText, pathsOf, pushLabel, stagedCount, switchConfirmText } from "./scm-view";
+import {
+  agoText,
+  avatarIndex,
+  errorText,
+  groupsOf,
+  headerText,
+  initialOf,
+  pathsOf,
+  pushLabel,
+  rowBadge,
+  splitPath,
+  stagedCount,
+  switchConfirmText,
+} from "./scm-view";
 
 /** Git panel §8: the panel's groups and copy (pure). */
 
@@ -49,4 +62,38 @@ test("copy", () => {
   expect(switchConfirmText(1, "main")).toBe("1 card is queued to land on main. They will wait until you switch back.");
   expect(agoText(1_000, 31_000)).toBe("30 s ago");
   expect(agoText(0, 5 * 60_000)).toBe("5 min ago");
+});
+
+test("UI 2: the merge-changes group keeps its id; its title says what it is", () => {
+  const [g] = groupsOf([e("c.ts", "U", "U", "unmerged")]);
+  expect(g?.title).toBe("Merge changes");
+});
+
+test("UI 2: a row's badge: git's letter and tone; untracked is U, a conflict !", () => {
+  const groups = groupsOf([e("m.ts", "M", "D"), e("n.ts", "?", "?", "untracked"), e("c.ts", "U", "U", "unmerged"), e("r.ts", "R", ".", "renamed", "o.ts"), e("a.ts", "A", ".")]);
+  const badges = groups.flatMap((g) => g.rows.map((r) => `${g.id}:${r.entry.path}:${rowBadge(r).letter}:${rowBadge(r).tone}`));
+  expect(badges).toEqual([
+    "conflicts:c.ts:!:danger",
+    "staged:a.ts:A:success",
+    "staged:m.ts:M:warning",
+    "staged:r.ts:R:info",
+    "changes:m.ts:D:danger",
+    "untracked:n.ts:U:success",
+  ]);
+  expect(rowBadge(groups[0]!.rows[0]!).label).toBe("Conflict");
+});
+
+test("UI 2: a path splits into its dimmed folder and its name", () => {
+  expect(splitPath("src/scm/app.ts")).toEqual({ dir: "src/scm/", name: "app.ts" });
+  expect(splitPath("README.md")).toEqual({ dir: "", name: "README.md" });
+  expect(splitPath("vendor/lib/")).toEqual({ dir: "vendor/", name: "lib/" });
+});
+
+test("UI 2: the history's avatar: one initial and a stable colour", () => {
+  expect(initialOf("owner")).toBe("O");
+  expect(initialOf("  élodie")).toBe("É");
+  expect(initialOf("")).toBe("?");
+  expect(avatarIndex("Owner")).toBe(avatarIndex("Owner"));
+  expect(avatarIndex("Owner")).toBeGreaterThanOrEqual(1);
+  expect(avatarIndex("Owner")).toBeLessThanOrEqual(7);
 });
