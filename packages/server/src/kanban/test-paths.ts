@@ -13,6 +13,17 @@ const SUITE_CONFIG = /^e2e\.config\.[^/]+$|^e2e\.env$/i;
  * `*.e2e.*` is the e2e runner's own spec naming (`tests/**\/*.e2e.ts`), what a test turn writes.
  */
 const TEST_FILE = /^[^/]+\.(test|spec|e2e)\.[^/]+$/i;
+/** Swift/XCTest file naming: `FooTests.swift`, `FooTest.swift` (something before the suffix). */
+const SWIFT_TEST_FILE = /^.+Tests?\.swift$/;
+/**
+ * Swift/Xcode test target folders: `Tests`, `UITests`, or a name ending in either
+ * (`AftermathKitTests`, `PhoneUITests`). Case-sensitive, Xcode's spelling: a lowercase `tests/`
+ * folder is not a test folder by itself (its files count by their own names, `*.e2e.ts`).
+ */
+const SWIFT_TEST_DIR = /^.*Tests$/;
+/** Xcode project and workspace bundles, and the project file itself: always product. */
+const XCODE_PROJECT_DIR = /\.(xcodeproj|xcworkspace)$/;
+const XCODE_PROJECT_FILE = /\.pbxproj$/;
 
 /**
  * Whether a worktree-relative path (git's spelling, `/`-separated) is a test file: `*.test.*`,
@@ -20,14 +31,22 @@ const TEST_FILE = /^[^/]+\.(test|spec|e2e)\.[^/]+$/i;
  * folder at any depth. An `e2e/` folder deeper in the tree is not a test folder by itself (it may
  * be product code, `packages/x/src/e2e/runtime.ts`). `e2e.config.*` and `e2e.env` are never test
  * files, wherever they sit.
+ *
+ * Swift/Xcode conventions count too: `*Tests.swift` / `*Test.swift`, and anything under a folder
+ * named `Tests` or `UITests` or ending in `Tests` (`apps/ios/UITests/…`,
+ * `apps/ios/AftermathKit/Tests/AftermathKitTests/…`). An Xcode project is still product, even when
+ * it sits under such a folder or its change only adds a test target: anything in a `*.xcodeproj/`
+ * or `*.xcworkspace/` bundle, and any `*.pbxproj`. The project decides what is built and run, so a
+ * test turn must not change it unreviewed.
  */
 export const isTestPath = (path: string): boolean => {
   const parts = path.split("/").filter((p) => p !== "" && p !== ".");
   const base = parts.at(-1);
   if (base === undefined || SUITE_CONFIG.test(base)) return false;
-  if (TEST_FILE.test(base)) return true;
   const dirs = parts.slice(0, -1);
-  return dirs[0] === "e2e" || dirs.includes("__tests__");
+  if (XCODE_PROJECT_FILE.test(base) || parts.some((p) => XCODE_PROJECT_DIR.test(p))) return false;
+  if (TEST_FILE.test(base) || SWIFT_TEST_FILE.test(base)) return true;
+  return dirs[0] === "e2e" || dirs.includes("__tests__") || dirs.some((d) => SWIFT_TEST_DIR.test(d));
 };
 
 /**
