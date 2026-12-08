@@ -15,6 +15,10 @@ describe("mcpInputProblem", () => {
     expect(mcpInputProblem({ ...base, transport: "sse", url: "ftp://x" })).toBe("The URL must be http or https.");
     expect(mcpInputProblem({ ...base, env: [{ key: "1BAD", secret: false, value: "v" }] })).toContain("not a valid env var");
     expect(mcpInputProblem({ ...base, env: [{ key: "A", secret: false }] })).toBe("A needs a value.");
+    // An empty secret is refused (it would store, or overwrite the Keychain value with, ""); no value keeps a stored one.
+    expect(mcpInputProblem({ ...base, env: [{ key: "A", secret: true, value: "" }] })).toBe("A needs a value.");
+    expect(mcpInputProblem({ ...base, env: [{ key: "A", secret: true }] })).toBeNull();
+    expect(mcpInputProblem({ ...base, env: [{ key: "A", secret: false, value: "" }] })).toBeNull();
     expect(
       mcpInputProblem({
         ...base,
