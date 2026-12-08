@@ -129,7 +129,9 @@ test("ds-keyboard-context-menu", async () => {
   const t = (await trigger.boundingBox())!;
   const m = (await menu.boundingBox())!;
   expect(Math.abs(m.x - (t.x + t.width / 2)), "opens at the trigger").toBeLessThan(t.width);
-  await page.keyboard.press("ArrowDown");
+  // Radix focuses the first item of a menu opened from the keyboard, unless a pointer moved since
+  // the key: ArrowDown would then land on the first or the second item. Home always picks the first.
+  await page.keyboard.press("Home");
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(last).toHaveText("Last action: rename");

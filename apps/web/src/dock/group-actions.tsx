@@ -40,7 +40,7 @@ export function GroupActions({ group, isGroupActive }: IDockviewHeaderActionsPro
       data-active={isGroupActive ? "true" : "false"}
       className="h-full"
     >
-      <ContextMenu>
+      <ContextMenu modal={false}>
         <ContextMenuTrigger asChild>
           <span ref={anchorRef} aria-hidden="true" className="hidden" />
         </ContextMenuTrigger>

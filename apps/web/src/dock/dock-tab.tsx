@@ -93,7 +93,8 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
   };
 
   return (
-    <ContextMenu>
+    // Non-modal (as the sidebar's menus): a click elsewhere closes it and still does what it does.
+    <ContextMenu modal={false}>
       <ContextMenuTrigger asChild>
         <div
           ref={rootRef}
@@ -129,7 +130,11 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
             <>
               {showIcon ? <Icon icon={icon} size="sm" className="text-text-muted" /> : null}
               {leading}
-              <span className="min-w-0 flex-1 truncate">{title}</span>
+              {/*
+                * At least 80 px: a click in the middle of a tab lands on its title (and activates
+                * it), never on the "…" or the close mark beside a short title.
+                */}
+              <span className="min-w-20 flex-1 truncate">{title}</span>
               {/*
                 * Not buttons: dockview puts role="tab" on the element around this component, and a
                 * tab's children are presentational, so a focusable control inside it is
