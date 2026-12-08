@@ -201,7 +201,7 @@ export function DictationSection() {
             value={prefs.autoSendMs === null ? AUTO_SEND_OFF : String(prefs.autoSendMs)}
             onValueChange={(v) => setDictationPrefs({ autoSendMs: v === AUTO_SEND_OFF ? null : (Number(v) as AutoSendDelay) })}
           >
-            <SelectTrigger data-testid="dictation-auto-send" size="sm" className="w-56 shrink-0">
+            <SelectTrigger data-testid="dictation-auto-send" aria-label="Send automatically" size="sm" className="w-56 shrink-0">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -219,7 +219,7 @@ export function DictationSection() {
         </SettingRow>
         <SettingRow label="Language" hint="Models download the first time a language is used.">
           <Select value={prefs.locale === "" ? SYSTEM : prefs.locale} onValueChange={(v) => setDictationPrefs({ locale: v === SYSTEM ? "" : v })}>
-            <SelectTrigger data-testid="dictation-locale" size="sm" className="w-56 shrink-0">
+            <SelectTrigger data-testid="dictation-locale" aria-label="Dictation language" size="sm" className="w-56 shrink-0">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

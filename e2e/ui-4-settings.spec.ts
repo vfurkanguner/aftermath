@@ -74,7 +74,10 @@ test("ui4-settings-keyboard", async () => {
   await expect(panel).toHaveAttribute("data-tab", "general");
   await expect(tab("general")).toBeFocused();
 
-  // Tab leaves the list for the page: the first control is the notifications master switch.
+  // Tab leaves the list: the header's Close button, then the page, whose first control is the
+  // notifications master switch.
+  await page.keyboard.press("Tab");
+  expect(await focusedTestId(page)).toBe("settings-close");
   await page.keyboard.press("Tab");
   expect(await focusedTestId(page)).toBe("notify-toggle-enabled");
   const master = panel.getByTestId("notify-toggle-enabled");
@@ -170,7 +173,8 @@ test("ui4-settings-every-theme", async () => {
   test.setTimeout(180_000);
   const page = await launch();
   const panel = await openSettings(page);
-  const row = panel.locator('[data-slot="setting-row"]').filter({ has: panel.getByTestId("notify-toggle-approval") });
+  // `has` is matched inside each row, so the inner locator starts from the page, not the panel.
+  const row = panel.locator('[data-slot="setting-row"]').filter({ has: page.getByTestId("notify-toggle-approval") });
   const label = row.locator("label").first();
   const hint = row.locator("span[id$='-hint']").first();
   const worst: Record<string, number> = {};

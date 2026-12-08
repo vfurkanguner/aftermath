@@ -205,7 +205,7 @@ export function McpServersSection() {
         <Section title="Project">
           <SettingRow label="Servers of" hint="Each project has its own list.">
             <Select value={projectId} onValueChange={setChosen}>
-              <SelectTrigger data-testid="mcp-project" size="sm" className="w-56 shrink-0">
+              <SelectTrigger data-testid="mcp-project" aria-label="Project" size="sm" className="w-56 shrink-0">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

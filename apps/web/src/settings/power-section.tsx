@@ -33,7 +33,7 @@ export function PowerSection({ power, keepingAwake }: { readonly power: PowerPre
     <Section data-testid="settings-power" title="Power">
       <SettingRow label={LABEL} hint={HINT}>
         <Select value={power.keepAwake} onValueChange={(v) => update(v as KeepAwakeMode)}>
-          <SelectTrigger data-testid="keep-awake-mode" size="sm" className="w-64 shrink-0">
+          <SelectTrigger data-testid="keep-awake-mode" aria-label={LABEL} size="sm" className="w-64 shrink-0">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
