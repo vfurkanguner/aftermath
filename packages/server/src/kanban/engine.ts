@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { basename, join, sep } from "node:path";
 import {
   type Actor,
@@ -247,13 +248,26 @@ import {
   runPromptText,
 } from "./prompt.js";
 import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewToolServer, submitRefusal } from "./review-tool.js";
-import { deleteKeptReports, E2E_PARALLEL_RUNS_ENV, runSuite, type SuiteOutcome } from "./test-run.js";
+import {
+  deleteKeptReports,
+  E2E_PARALLEL_RUNS_ENV,
+  runSuite,
+  type SuiteGrant,
+  type SuiteOutcome,
+  type SuitePlan,
+} from "./test-run.js";
 import {
   appKeyOf,
   ExclusiveKeys,
+  grantWaitingWholeSuite,
+  LONE_RUN_WORKERS,
   promotable,
   refreshedAppKey,
+  suiteBudgetMs,
   suiteTimeoutOf,
+  suiteWorkers,
+  suiteWorkersFor,
+  WholeSuiteSlot,
   TestSlots,
   testClaimable,
   testWaitingFor,
@@ -535,6 +549,16 @@ export interface LiveRun {
    */
   appKey?: string | null;
   /**
+   * A `test` run's Playwright workers once its suite started (its share then, or its plan's
+   * grant): the board's worker budget counts them (`suiteWorkers`).
+   */
+  workers?: number;
+  /**
+   * A `test` run whose suite's plan waits for the whole-suite slot (owner 2026-12-08): its go,
+   * called when the slot is granted (`grantWholeSuite`). Its test slot is given back meanwhile.
+   */
+  wholeWait?: () => void;
+  /**
    * A `review` run past the making of its thread; null before (and for every other kind). Its
    * `threadId` is the card's own thread until then (so it waits for the implementer's turn, a
    * self-move's tail included), then its fresh review thread.
@@ -737,7 +761,7 @@ export interface KanbanEngineShape {
    */
   readonly waitingForOf: (
     cardId: string,
-  ) => "account-login" | "test-run" | "app-url" | "agent-slot" | "retry" | "rate-limit" | null;
+  ) => "account-login" | "test-run" | "app-url" | "agent-slot" | "retry" | "rate-limit" | "whole-suite" | null;
   /** C1 §2/§3: when the card's queued retry, or its account's rate limit, lets it start (ISO); else null. */
   readonly retryAtOf: (cardId: string) => string | null;
   /** Starts what can start now (queued runs, waiting tests): after a removal ends, say. */
@@ -751,6 +775,8 @@ export interface KanbanEngineShape {
   readonly usedSlots: () => number;
   /** Test runs holding a test slot now, across every project. */
   readonly testRunsRunning: () => number;
+  /** Runs holding the one whole-suite slot now (0 or 1, owner 2026-12-08). */
+  readonly wholeSuiteRunning: () => number;
   /** `board.maxTestRuns`: test runs at once (default 3). */
   readonly maxTestRuns: () => number;
   readonly setMaxTestRuns: (n: number) => Effect.Effect<number, CardInvalid>;
@@ -1436,6 +1462,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const testKeys = new ExclusiveKeys<LiveRun>();
     const appKeyHeld = (run: LiveRun) =>
       run.appKey !== undefined && run.appKey !== null && testKeys.heldByOther(run.appKey, run);
+    /**
+     * Owner 2026-12-08: at most one whole-suite run at a time, across every project (`test-slots.ts`).
+     * A run learns it is one from its suite's plan (`requestSuiteSlot`).
+     */
+    const wholeSuite = new WholeSuiteSlot<LiveRun>();
+    /**
+     * Gives the free whole-suite slot to the earliest waiting run, with a test slot (it gave its own
+     * back while it waited), and lets its suite go. Before any queued test run is claimed, and
+     * whenever a test slot frees: a waiting whole-suite run is never starved by affected runs.
+     */
+    const grantWholeSuite = () => {
+      for (;;) {
+        const granted = grantWaitingWholeSuite(activeTests, wholeSuite);
+        if (granted === null) return;
+        const go = granted.wholeWait;
+        granted.wholeWait = undefined;
+        go?.();
+        // Its card no longer waits: every board (the "(1 running)" of the others is global).
+        Effect.runFork(changed(ALL_PROJECTS));
+      }
+    };
     /** The fiber of each test run's suite phase: interrupting it kills the suite's process tree. */
     const suiteFibers = new Map<string, { readonly fiber: Fiber.Fiber<void>; readonly cardId: string }>();
     const reportsRoot = opts.dataDir === undefined ? null : join(opts.dataDir, TEST_REPORTS_DIR);
@@ -1613,7 +1660,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const releaseTest = (run: LiveRun) => {
       activeTests.release(run);
       testKeys.release(run);
+      wholeSuite.release(run);
+      run.wholeWait = undefined;
       run.slotless = false;
+      // A test slot (and maybe the whole-suite slot) freed: a waiting whole-suite run goes first.
+      grantWholeSuite();
     };
 
     /**
@@ -2325,6 +2376,42 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       );
 
     /**
+     * Owner 2026-12-08: a suite's plan asks for its slot. An affected-tests run goes at once (it holds
+     * its test slot); a whole-suite run takes the whole-suite slot when it is free and nobody waits
+     * before it, else gives its test slot back and waits (its card says "Waiting for the whole-suite
+     * slot (1 running)") until `grantWholeSuite` lets it go. The grant's workers come from the
+     * machine's parallelism and the suites running now (`suiteWorkers`: fewer beside a whole-suite
+     * run), its time limit from the selection's size and the workers, with the main check's reserve
+     * (`suiteBudgetMs`); the limit starts at the go, so queue time never counts.
+     */
+    const requestSuiteSlot = (run: LiveRun, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
+      new Promise<SuiteGrant>((resolve) => {
+        const go = () => {
+          let othersWorkers = 0;
+          for (const r of runs.values()) {
+            if (r !== run && r.kind === "test" && r.phase === "suite" && activeTests.has(r)) othersWorkers += r.workers ?? 0;
+          }
+          const workers = suiteWorkers({
+            cpus: availableParallelism(),
+            othersWorkers,
+            wholeSuiteLive: wholeSuite.running > 0 && !wholeSuite.holds(run),
+            whole: plan.wholeSuite,
+          });
+          run.workers = workers;
+          resolve({
+            slot: plan.wholeSuite ? "whole-suite" : "test",
+            workers,
+            timeoutMs: suiteBudgetMs({ baseMs, workers, tests: plan.tests, suiteTests: plan.suiteTests, reserveMs: plan.reserveMs }),
+          });
+        };
+        // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
+        if (runs.get(run.id) !== run || !plan.wholeSuite || wholeSuite.request(run)) return go();
+        run.wholeWait = go;
+        activeTests.release(run);
+        Effect.runFork(log(`card run ${run.id} waits for the whole-suite slot`).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote)));
+      });
+
+    /**
      * The suite phase of a test run whose agent turn completed: runs the suite (no agent slot)
      * and writes the outcome. Forked into the engine's fiber set; interrupting it (a move out of
      * Test, Stop, the app quitting) kills the suite's process tree.
@@ -2359,6 +2446,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             );
             /** The suites running as this one starts, itself included (see `extraEnv` below). */
             const parallelSuites = Math.max(1, suiteFibers.size);
+            // Its share until its plan's grant says otherwise (a suite that writes no plan keeps it).
+            run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
             const suiteOutcome: SuiteOutcome =
               policy === undefined
                 ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
@@ -2379,6 +2468,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
               // keeps every worker.
               extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites) },
+              ...(policy === null ? { workers: run.workers, plan: (plan: SuitePlan) => requestSuiteSlot(run, plan, setup.timeoutMs) } : {}),
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
@@ -3204,6 +3294,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const promoteQueue: Effect.Effect<void> = Semaphore.withPermit(
       promoteLock,
       Effect.gen(function* () {
+        // A whole-suite run waiting for its slot takes a freed test slot before any claim.
+        grantWholeSuite();
         // A test run's claim needs a test slot, not an agent slot (its suite takes none): full
         // agent slots stop only the agent queue.
         if (dispatchHeld) return;
@@ -6004,6 +6096,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }),
       waitingForOf: (cardId) => {
         const run = liveRunOf(cardId);
+        if (run !== undefined && run.kind === "test" && run.phase === "suite" && wholeSuite.waiting(run)) return "whole-suite";
         if (run === undefined || run.phase !== "queued") return null;
         if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
@@ -6035,6 +6128,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
       testRunsRunning: () => activeTests.size,
+      wholeSuiteRunning: () => wholeSuite.running,
       maxTestRuns: () => activeTests.limit,
       setMaxTestRuns,
       liveRunCount,

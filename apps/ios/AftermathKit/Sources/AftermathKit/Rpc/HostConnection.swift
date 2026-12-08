@@ -88,7 +88,10 @@ public enum Hello {
         let challenge = Base64URL.encode(Random.bytes(16))
         guard let url = url(route: route, challenge: challenge) else { throw HostError.unreachable("Bad address \(route)") }
         let (data, response): (Data, HTTPURLResponse)
-        do { (data, response) = try await transport.get(url, timeout: timeout) } catch {
+        do { (data, response) = try await transport.get(url, timeout: timeout) } catch let refused as NoiseRefused {
+            // Noise spec: TCP connected, the handshake was refused (the caller re-registers once).
+            throw refused
+        } catch {
             throw HostError.unreachable("Can't reach \(route)")
         }
         guard response.statusCode == 200 else { throw HostError.unreachable("\(route) answered \(response.statusCode)") }
@@ -154,28 +157,37 @@ public func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ op: @escaping @S
 /// checks `/hello` against the pinned key and the contract major, upgrades `/rpc` signed, then
 /// re-checks with `GetHostInfo`. Redials with backoff; `reconnectNow()` (app active, network
 /// change) skips the wait and treats a live socket as dead.
+///
+/// With `noise` (the app), every connection is a Noise session (Noise spec, iPhone follow-up): the
+/// first dial registers this pairing's static (`POST /noise-key`, the only signed plaintext
+/// request), then `/hello`, `/rpc`, `/files` and `/unpair` run inside Noise. A refused handshake
+/// re-registers once, then the route fails like an unreachable one. Without `noise` (tests of the
+/// layers above), plain HTTP as before.
 public actor HostConnection {
     public private(set) var host: PairedHost
     let key: any DeviceKey
+    /// Plain HTTP: `/hello` and `/noise-key` while registering, everything without `noise`.
     let transport: HostTransport
+    let noise: NoiseSetup?
     let pingInterval: Duration?
     var backoff: Backoff
     var runTask: Task<Void, Never>?
     var wake: CheckedContinuation<Void, Never>?
     var sleepCount = 0
     var client: RpcClient?
-    /// The live connection's route and signer (its clock offset), for signed `/files` requests.
-    var live: (route: String, signer: RequestSigner)?
-    var dialed: [String: RequestSigner] = [:]
+    /// The live connection's route, signer (its clock offset) and transport, for signed `/files` requests.
+    var live: (route: String, signer: RequestSigner, transport: HostTransport)?
+    var dialed: [String: (signer: RequestSigner, transport: HostTransport)] = [:]
     var subscribers: [UUID: AsyncStream<RpcClient>.Continuation] = [:]
     var stateWatchers: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
     public private(set) var state: ConnectionState = .stopped
     var onHostChange: (@Sendable (PairedHost) -> Void)?
 
-    public init(host: PairedHost, key: any DeviceKey, transport: HostTransport, backoff: Backoff = Backoff(), pingInterval: Duration? = .seconds(5)) {
+    public init(host: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup? = nil, backoff: Backoff = Backoff(), pingInterval: Duration? = .seconds(5)) {
         self.host = host
         self.key = key
         self.transport = transport
+        self.noise = noise
         self.backoff = backoff
         self.pingInterval = pingInterval
     }
@@ -255,7 +267,7 @@ public actor HostConnection {
                 let (connected, route) = try await dialAny()
                 if Task.isCancelled { await connected.close(); return }
                 client = connected
-                live = dialed[route].map { (route, $0) }
+                live = dialed[route].map { (route, $0.signer, $0.transport) }
                 dialed = [:]
                 set(.connected(route: route))
                 let began = ContinuousClock.now
@@ -326,12 +338,88 @@ public actor HostConnection {
     }
 
     func dial(_ route: String) async throws -> RpcClient {
+        guard let noise else { return try await dial(route, over: transport) }
+        let fresh = host.hostNoisePub == nil
+        if fresh { try await register(route, noise) }
+        do {
+            return try await dial(route, over: try secureTransport(noise))
+        } catch is NoiseRefused {
+            // Noise spec: the host no longer knows this static (or another host answered with
+            // its proof unproven yet): register again once, then give up like an unreachable host.
+            if !fresh {
+                try await register(route, noise)
+                do { return try await dial(route, over: try secureTransport(noise)) } catch is NoiseRefused {}
+            }
+            throw HostError.unreachable("\(route) refused the encrypted connection")
+        }
+    }
+
+    /// The Noise transport for this host (its registered static and ours).
+    func secureTransport(_ noise: NoiseSetup) throws -> HostTransport {
+        guard let pub = host.hostNoisePub, let rs = NoiseKeys.pubBytes(pub) else { throw HostError.badAnswer }
+        return noise.makeTransport(host.hostId, try noise.statics.noiseStatic(hostId: host.hostId), rs)
+    }
+
+    /// The transport every request to this host uses: Noise once registered.
+    func sessionTransport() -> HostTransport {
+        guard let noise, host.hostNoisePub != nil, let t = try? secureTransport(noise) else { return transport }
+        return t
+    }
+
+    /// Noise spec "Keys": registers this pairing's static with a signed plaintext `POST /noise-key`
+    /// (after an unsigned `/hello` proof on the same route, which also gives the host's clock), and
+    /// keeps the host's binding once it verifies against the pinned host key.
+    func register(_ route: String, _ noise: NoiseSetup) async throws {
+        let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+        noteContract(hello.contract)
+        let hint = ContractCheck(contract: hello.contract)
+        if hint != .ok { throw HostError.contract(hint) }
+        let s = try noise.statics.noiseStatic(hostId: host.hostId)
+        let binding = try NoiseKeys.sign(deviceKey: key, deviceId: host.deviceId, pub: s.publicKey.rawRepresentation)
+        let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
+        guard let url = URL(string: "http://\(route)\(NoiseKeys.path)") else { throw HostError.unreachable("Bad address \(route)") }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(binding)
+        for (name, value) in try signer.headers(method: "POST", pathAndQuery: NoiseKeys.path) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        let (data, response): (Data, HTTPURLResponse)
+        do { (data, response) = try await transport.fetch(request) } catch {
+            throw HostError.unreachable("Can't reach \(route)")
+        }
+        switch response.statusCode {
+        case 200:
+            guard let answer = try? JSONDecoder().decode(NoiseBinding.self, from: data),
+                  NoiseKeys.verifyHost(hostPub: host.hostPub, hostId: host.hostId, binding: answer) != nil
+            else { throw HostError.notThisHost }
+            if host.hostNoisePub != answer.pub {
+                host.hostNoisePub = answer.pub
+                onHostChange?(host)
+            }
+        case 401 where response.value(forHTTPHeaderField: Wire.headerRefusal) == Wire.refusalUnpaired:
+            throw HostError.unpaired
+        case 409:
+            // Another live device holds this key (never by chance): make a new one for next time.
+            noise.statics.forgetNoiseStatic(hostId: host.hostId)
+            throw HostError.unreachable("\(route) refused this iPhone's encryption key")
+        case 404:
+            // A host without Noise. Never fall back to plaintext: that would be a downgrade anyone
+            // on the network could force.
+            throw HostError.unreachable("Update Aftermath on \(host.hostName) to connect")
+        default:
+            throw HostError.unreachable("\(route) answered \(response.statusCode)")
+        }
+    }
+
+    func dial(_ route: String, over transport: HostTransport) async throws -> RpcClient {
         let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
         noteContract(hello.contract)
         let hint = ContractCheck(contract: hello.contract)
         if hint != .ok { throw HostError.contract(hint) }
         let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
-        dialed[route] = signer
+        dialed[route] = (signer, transport)
         guard let url = URL(string: "ws://\(route)\(Wire.rpcPath)") else { throw HostError.unreachable("Bad address \(route)") }
         let headers = try signer.headers(method: "GET", pathAndQuery: Wire.rpcPath)
         let socket = transport.webSocket(url, headers: headers, timeout: 8)
@@ -402,10 +490,16 @@ public extension HostConnection {
             if Task.isCancelled { throw CancellationError() }
             do {
                 let signer: RequestSigner
+                let transport: HostTransport
                 if let live, live.route == route {
                     signer = live.signer
+                    transport = live.transport
                 } else {
-                    let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+                    transport = sessionTransport()
+                    let hello: HelloResult
+                    do { hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport) } catch is NoiseRefused {
+                        throw HostError.unreachable("\(route) refused the encrypted connection")
+                    }
                     signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
                 }
                 guard let url = URL(string: "http://\(route)\(Wire.unpairPath)") else { continue }
@@ -469,7 +563,8 @@ public extension HostConnection {
     /// Fetches a signed file.
     func fetchFile(_ pathAndQuery: String) async throws -> Data {
         let request = try signedRequest(pathAndQuery)
-        let (data, response) = try await transport.fetch(request)
+        guard let live else { throw RpcFailure.disconnected }
+        let (data, response) = try await live.transport.fetch(request)
         guard response.statusCode == 200 else { throw FileLoadError.status(response.statusCode) }
         return data
     }

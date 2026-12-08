@@ -8,6 +8,7 @@ import {
   WAITING_FOR_AGENT_SLOT_COPY,
   WAITING_FOR_APP_URL_COPY,
   waitingForTestSlotCopy,
+  waitingForWholeSuiteCopy,
 } from "@aftermath/contracts";
 import { CircleAlert, LockIcon, RotateCw } from "lucide-react";
 import { memo, useCallback, useState } from "react";
@@ -66,6 +67,7 @@ export const CardBadges = memo(function CardBadges({
   failureReason,
   waitingFor,
   testRunsRunning = null,
+  wholeSuiteRunning = null,
   retryAt = null,
   testsPassed = null,
   sandboxSkipped = 0,
@@ -85,6 +87,8 @@ export const CardBadges = memo(function CardBadges({
   waitingFor: BoardCard["waitingFor"];
   /** With `waitingFor: "test-run"`: the test runs holding a slot now. */
   testRunsRunning?: number | null;
+  /** With `waitingFor: "whole-suite"`: the whole-suite runs running now. */
+  wholeSuiteRunning?: number | null;
   /** With `waitingFor: "retry"`: when the retry starts (C1 §2). */
   retryAt?: BoardCard["retryAt"];
   /** A Done card's passing suite run: "Tests passed", the count and the duration. */
@@ -146,6 +150,11 @@ export const CardBadges = memo(function CardBadges({
       {badge === "queued" && waitingFor === "test-run" ? (
         <span data-testid="card-waiting-for" data-kind="test-run" className={STATE_CLASS}>
           {waitingForTestSlotCopy(testRunsRunning)}
+        </span>
+      ) : null}
+      {waitingFor === "whole-suite" ? (
+        <span data-testid="card-waiting-for" data-kind="whole-suite" className={STATE_CLASS}>
+          {waitingForWholeSuiteCopy(wholeSuiteRunning)}
         </span>
       ) : null}
       {badge === "queued" && (waitingFor === "app-url" || waitingFor === "agent-slot") ? (

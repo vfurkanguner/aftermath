@@ -1,4 +1,4 @@
-import { type Actor, RPC_ONCE_DECISIONS, RPC_ONCE_REFUSED, RPC_ONCE_TAGS } from "@aftermath/contracts";
+import { type Actor, PLAN_TOOL, QUESTION_TOOL, RPC_ONCE_DECISIONS, RPC_ONCE_REFUSED, RPC_ONCE_TAGS } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { RemoteCaller } from "../remote/signing.js";
 
@@ -6,7 +6,8 @@ import type { RemoteCaller } from "../remote/signing.js";
  * `POST /rpc-once` (iPhone spec §6.4, §8): a notification's Approve or Deny, as one signed unary RPC
  * over plain HTTP. The LAN guard has already verified the signature and bound the caller; this
  * reads `{ tag, payload }` and serves the allow-list only — `RespondToApproval` with `approve` or
- * `deny`, never approve-always, answers, a plan mode or feedback — through the same project grant
+ * `deny` of a tool's request (never a question's or a plan's), never approve-always, answers, a plan
+ * mode or feedback — through the same project grant
  * the RPC's access class (`project`, resolver `approval`) applies. An ungranted or unknown thread
  * answers `NotFound`, exactly as the RPC would.
  */
@@ -17,6 +18,8 @@ export interface RpcOnceDeps {
   /** The thread's project; undefined for no such thread. */
   readonly projectOfThread: (threadId: string) => Effect.Effect<string | undefined>;
   readonly granted: (accountId: string, isOwner: boolean, projectId: string) => Effect.Effect<boolean>;
+  /** The tool the thread's pending request asks about; undefined when none is pending. */
+  readonly pendingTool: (threadId: string, requestId: string) => string | undefined;
   readonly respond: (
     threadId: string,
     requestId: string,
@@ -27,6 +30,8 @@ export interface RpcOnceDeps {
 }
 
 const ID_MAX = 200;
+/** Requests a notification never answers (the phone opens them instead). */
+const ASKS_TOOLS: readonly string[] = [QUESTION_TOOL, PLAN_TOOL];
 const refused = (): RpcOnceAnswer => ({ status: 400, body: { error: RPC_ONCE_REFUSED } });
 const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= ID_MAX;
 
@@ -52,6 +57,9 @@ export const handleRpcOnce = (deps: RpcOnceDeps, caller: RemoteCaller, raw: unkn
     const projectId = yield* deps.projectOfThread(call.threadId);
     if (projectId === undefined) return notFound;
     if (!caller.isOwner && !(yield* deps.granted(caller.accountId, false, projectId))) return notFound;
+    // A question or a plan needs more than yes/no: its notification offers no buttons, and the
+    // server holds to that itself (an approved plan would switch the mode with no review).
+    if (ASKS_TOOLS.includes(deps.pendingTool(call.threadId, call.requestId) ?? "")) return refused();
     const actor: Actor = { accountId: caller.accountId, name: caller.name, remote: true };
     return yield* deps.respond(call.threadId, call.requestId, call.decision, actor, caller.isOwner === true).pipe(
       Effect.as<RpcOnceAnswer>({ status: 200, body: { ok: true } }),

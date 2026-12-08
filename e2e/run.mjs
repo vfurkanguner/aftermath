@@ -48,7 +48,7 @@ import { fileURLToPath } from "node:url";
 import { sweepStaleAvdHomes } from "./helpers/avd-fixtures.mjs";
 import { acquireSync, LockTimeout, release } from "./helpers/exclusive-lock.mjs";
 import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
-import { sweepStaleIosDevices } from "./helpers/ios-devices.mjs";
+import { sweepStaleIosDevices, sweepStaleIosLogs } from "./helpers/ios-devices.mjs";
 
 const SEPARATOR = "--";
 const FAILED_FLAG = "--failed";
@@ -147,10 +147,8 @@ const deviceSets = sweepStaleDeviceSets();
 if (deviceSets.swept > 0 || deviceSets.refused > 0) {
   console.log(`device sets: swept ${deviceSets.swept} stale, kept ${deviceSets.kept} live, refused ${deviceSets.refused} (not a set)`);
 }
-// iPhone M6's run-owned simulators (`aftermath-e2e-ios-<pid>-…`, in the default set: xcodebuild
-// sees no other) likewise.
-const iosDevices = sweepStaleIosDevices();
-if (iosDevices.swept > 0) console.log(`iOS e2e simulators: swept ${iosDevices.swept} stale, kept ${iosDevices.kept} live`);
+// iPhone M6's run-owned simulators are swept by the device lane only (below): its `simctl` calls
+// would hold up every other run whenever CoreSimulatorService is slow to answer.
 // Its fixture AVDs likewise (a private AVD home and HOME each, with any emulator started there).
 const avdHomes = sweepStaleAvdHomes();
 if (avdHomes.swept > 0 || avdHomes.refused > 0) {
@@ -312,6 +310,12 @@ for (const lane of LANES) {
       continue;
     }
     if (waited > 1000) console.log(`device lock taken after ${minutes(waited)} min`);
+    // iPhone M6's run-owned simulators (`aftermath-e2e-ios-<pid>-…`, in the default set: xcodebuild
+    // sees no other) and logs whose creator is gone, swept like the device sets above.
+    const iosDevices = sweepStaleIosDevices();
+    if (iosDevices.swept > 0) console.log(`iOS e2e simulators: swept ${iosDevices.swept} stale, kept ${iosDevices.kept} live`);
+    const iosLogs = sweepStaleIosLogs();
+    if (iosLogs > 0) console.log(`iOS e2e logs: swept ${iosLogs} stale`);
     try {
       lanes[lane] = { ...runLane(lane, plan), loadavgStart: loadavg(), deviceLockWaitMs: waited };
     } finally {

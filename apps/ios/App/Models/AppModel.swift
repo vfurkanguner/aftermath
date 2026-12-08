@@ -27,8 +27,9 @@ final class AppModel {
         // The device key stays in the app's own items; the hosts and their push keys go to the group
         // the Notification Service Extension shares (spec §6.2), carried over from older builds.
         secrets = KeychainStore()
-        store = HostStore(store: SharedKeychain.store())
-        store.adopt(from: secrets)
+        let shared = SharedKeychain.store()
+        store = HostStore(store: shared)
+        if let legacy = SharedKeychain.legacy(shared: shared, ownGroup: SharedKeychain.ownGroup()) { store.adopt(from: legacy) }
         do {
             deviceKey = try DeviceKeyStore.loadOrCreate(store: secrets, soft: Self.useSoftKeys)
         } catch {
@@ -59,7 +60,7 @@ final class AppModel {
     }
 
     private func makeHost(_ paired: PairedHost) -> HostModel {
-        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport) { [store] updated in
+        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store)) { [store] updated in
             try? store.update(updated.hostId) { $0 = updated }
         }
         if deviceKey != nil { host.start() }

@@ -17,10 +17,11 @@ final class HostModel: Identifiable {
     nonisolated var id: String { connectionId }
     private nonisolated let connectionId: String
 
-    init(paired: PairedHost, key: any DeviceKey, transport: HostTransport, onChange: @escaping @Sendable (PairedHost) -> Void) {
+    /// `noise`: every connection to the host is a Noise session once this pairing registered (Noise spec).
+    init(paired: PairedHost, key: any DeviceKey, transport: HostTransport, noise: NoiseSetup, onChange: @escaping @Sendable (PairedHost) -> Void) {
         self.paired = paired
         connectionId = paired.hostId
-        connection = HostConnection(host: paired, key: key, transport: transport)
+        connection = HostConnection(host: paired, key: key, transport: transport, noise: noise)
         let conn = connection
         Task {
             await conn.onHostChange { [weak self] updated in
@@ -61,6 +62,40 @@ final class HostModel: Identifiable {
                 _ = try? await client.call(RpcTag.registerPush, payload)
             }
         }
+    }
+
+    /// Settings' "Notifications" group for this host (spec §7.3): read with `GetPushPrefs`.
+    private(set) var push: PushSettingsState = .loading
+    /// A switch the host refused to save, shown under the group until the next read.
+    private(set) var pushError: String?
+
+    func loadPush() async {
+        let permission = await PushCoordinator.permission()
+        do {
+            let answer = try await connection.connectedClient().pushPrefs()
+            push = PushSettingsState(answer: answer, permission: permission)
+            pushError = nil
+        } catch {
+            push = .failed(Self.words(error))
+        }
+    }
+
+    /// Flips one switch at once and saves it with `SetPushPrefs`; a refusal puts the old one back.
+    func setPush(_ prefs: PushPrefs) async {
+        guard case let .switches(old, denied) = push, old != prefs else { return }
+        push = .switches(prefs, phoneDenied: denied)
+        do {
+            try await connection.connectedClient().setPushPrefs(prefs)
+            pushError = nil
+        } catch {
+            if case .switches(prefs, _) = push { push = .switches(old, phoneDenied: denied) }
+            pushError = "Couldn't save: " + Self.words(error)
+        }
+    }
+
+    private static func words(_ error: Error) -> String {
+        if case RpcFailure.disconnected = error { return "Not connected." }
+        return (error as? RpcFailure)?.message ?? error.localizedDescription
     }
 
     func stop() {

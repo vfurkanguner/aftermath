@@ -709,6 +709,7 @@ export const startServer = (
             {
               projectOfThread,
               granted: registry.isGranted,
+              pendingTool: chatService.pendingApprovalTool,
               respond: (threadId, requestId, decision, actor, isOwner) => chatService.respondToApproval(threadId, requestId, decision, actor, isOwner),
             },
             caller,

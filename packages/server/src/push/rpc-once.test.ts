@@ -9,6 +9,7 @@ const ok = { tag: "RespondToApproval", payload: { threadId: "t1", requestId: "r1
 const deps = (calls: unknown[], granted = new Set<string>(["p1"])): RpcOnceDeps => ({
   projectOfThread: (threadId) => Effect.succeed(threadId === "t1" ? "p1" : threadId === "t2" ? "p2" : undefined),
   granted: (_accountId, isOwner, projectId) => Effect.succeed(isOwner || granted.has(projectId)),
+  pendingTool: (_threadId, requestId) => (requestId === "plan" ? "ExitPlanMode" : requestId === "question" ? "AskUserQuestion" : requestId === "gone" ? undefined : "Bash"),
   respond: (threadId, requestId, decision, actor, isOwner) =>
     requestId === "gone" ? Effect.fail({ _tag: "ApprovalNotPending" }) : Effect.sync(() => void calls.push({ threadId, requestId, decision, actor, isOwner })),
 });
@@ -42,4 +43,15 @@ test("a refused tag is a 400; an ungranted or unknown thread is NotFound; a stal
   expect(await run(PERSON, { ...ok, payload: { ...ok.payload, requestId: "gone" } })).toEqual({ status: 409, body: { error: "ApprovalNotPending" } });
   expect((await run(PERSON, ok)).status).toBe(200);
   expect(calls).toHaveLength(1);
+});
+
+test("a plan's or a question's request is never answered here, even by the owner", async () => {
+  const calls: unknown[] = [];
+  const run = (requestId: string, decision: string) =>
+    Effect.runPromise(handleRpcOnce(deps(calls), OWNER, { ...ok, payload: { ...ok.payload, requestId, decision } }));
+  for (const requestId of ["plan", "question"]) {
+    for (const decision of ["approve", "deny"]) expect(await run(requestId, decision)).toEqual({ status: 400, body: { error: "RpcOnceRefused" } });
+  }
+  expect(calls).toEqual([]);
+  expect((await run("r1", "deny")).status).toBe(200);
 });
