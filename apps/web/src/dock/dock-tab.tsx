@@ -65,12 +65,14 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
     host.setAttribute("aria-haspopup", "menu");
     host.setAttribute("aria-keyshortcuts", MENU_KEYS);
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (!isContextMenuKey(e)) return;
+      // Only the key on dockview's tab itself: the copy sent below bubbles through here too.
+      if (e.target !== host || !isContextMenuKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       byKey.current = true;
-      const r = root.getBoundingClientRect();
-      openMenuAt(root, r.left + r.width / 2, r.top + r.height / 2);
+      // Through the trigger's own key handler, so the menu opens as a keyboard open (on its
+      // first item) and at the tab, exactly as on any focusable ContextMenuTrigger.
+      root.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, code: e.code, shiftKey: e.shiftKey, bubbles: true, cancelable: true }));
     };
     host.addEventListener("keydown", onKeyDown);
     return () => {
