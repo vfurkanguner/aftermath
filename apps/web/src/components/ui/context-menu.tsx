@@ -19,14 +19,33 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 export const isContextMenuKey = (e: Pick<KeyboardEvent, "key" | "shiftKey">): boolean =>
   e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 
+/*
+ * Whether the trigger opened the menu from the keyboard. Radix decides between "focus the menu"
+ * and "focus its first item" from a document-wide flag that any pointer event clears, so a stray
+ * pointer event between the key and the open moved the starting point (and every arrow press after
+ * it) by one item. A keyboard open always starts on the first item, as the WAI-ARIA menu pattern says.
+ */
+const KeyboardOpenContext = React.createContext<React.MutableRefObject<boolean> | null>(null);
+
 function ContextMenu(props: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
-  return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />;
+  const keyboardOpen = React.useRef(false);
+  return (
+    <KeyboardOpenContext.Provider value={keyboardOpen}>
+      <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
+    </KeyboardOpenContext.Provider>
+  );
 }
 
-function ContextMenuTrigger({ onKeyDown, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Trigger>) {
+function ContextMenuTrigger({ onKeyDown, onContextMenu, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Trigger>) {
+  const keyboardOpen = React.useContext(KeyboardOpenContext);
   return (
     <ContextMenuPrimitive.Trigger
       data-slot="context-menu-trigger"
+      onContextMenu={(e) => {
+        // A real right click (or long press) is a pointer open; the keyboard path's event is untrusted.
+        if (keyboardOpen && e.nativeEvent.isTrusted) keyboardOpen.current = false;
+        onContextMenu?.(e);
+      }}
       onKeyDown={(e) => {
         onKeyDown?.(e);
         if (e.defaultPrevented || !isContextMenuKey(e)) return;
@@ -34,6 +53,7 @@ function ContextMenuTrigger({ onKeyDown, ...props }: React.ComponentProps<typeof
         // Radix opens on `contextmenu` at the event's point: send one at the trigger's centre.
         const el = e.currentTarget;
         const r = el.getBoundingClientRect();
+        if (keyboardOpen) keyboardOpen.current = true;
         el.dispatchEvent(
           new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }),
         );
@@ -43,12 +63,20 @@ function ContextMenuTrigger({ onKeyDown, ...props }: React.ComponentProps<typeof
   );
 }
 
-function ContextMenuContent({ className, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
+function ContextMenuContent({ className, onFocus, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
   const container = useOverlayRoot();
+  const keyboardOpen = React.useContext(KeyboardOpenContext);
   return (
     <ContextMenuPrimitive.Portal container={container}>
       <ContextMenuPrimitive.Content
         data-slot="context-menu-content"
+        onFocus={(e) => {
+          onFocus?.(e);
+          // Radix focuses the menu itself when it opens; after a keyboard open, move on to the first item.
+          if (e.target !== e.currentTarget || !keyboardOpen?.current) return;
+          keyboardOpen.current = false;
+          e.currentTarget.querySelector<HTMLElement>('[role^="menuitem"]:not([data-disabled])')?.focus({ preventScroll: true });
+        }}
         className={cn(
           "z-50 max-h-(--radix-context-menu-content-available-height) min-w-48 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto text-popover-foreground",
           className,

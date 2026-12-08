@@ -23,6 +23,13 @@ final class HostModel: Identifiable {
         connectionId = paired.hostId
         connection = HostConnection(host: paired, key: key, transport: transport, noise: noise)
         let conn = connection
+        pushSettings = PushSettingsModel(
+            read: {
+                let permission = await PushCoordinator.permission()
+                return PushSettingsState(answer: try await conn.connectedClient().pushPrefs(), permission: permission)
+            },
+            save: { try await conn.connectedClient().setPushPrefs($0) }
+        )
         Task {
             await conn.onHostChange { [weak self] updated in
                 onChange(updated)
@@ -64,39 +71,19 @@ final class HostModel: Identifiable {
         }
     }
 
-    /// Settings' "Notifications" group for this host (spec §7.3): read with `GetPushPrefs`.
-    private(set) var push: PushSettingsState = .loading
-    /// A switch the host refused to save, shown under the group until the next read.
-    private(set) var pushError: String?
+    /// Settings' "Notifications" group for this host (spec §7.3): `PushSettingsModel` holds the
+    /// rules (reads never overwrite a save on its way, a failed reload keeps the switches, …).
+    let pushSettings: PushSettingsModel
 
-    func loadPush() async {
-        let permission = await PushCoordinator.permission()
-        do {
-            let answer = try await connection.connectedClient().pushPrefs()
-            push = PushSettingsState(answer: answer, permission: permission)
-            pushError = nil
-        } catch {
-            push = .failed(Self.words(error))
-        }
-    }
+    var push: PushSettingsState { pushSettings.state }
+    /// A switch the host refused to save, or a reload that failed under the shown switches.
+    var pushError: String? { pushSettings.error }
+
+    /// While the host is still connecting nothing is read (Loading…, not "Not connected.").
+    func loadPush() async { await pushSettings.load(connecting: state == .connecting) }
 
     /// Flips one switch at once and saves it with `SetPushPrefs`; a refusal puts the old one back.
-    func setPush(_ prefs: PushPrefs) async {
-        guard case let .switches(old, denied) = push, old != prefs else { return }
-        push = .switches(prefs, phoneDenied: denied)
-        do {
-            try await connection.connectedClient().setPushPrefs(prefs)
-            pushError = nil
-        } catch {
-            if case .switches(prefs, _) = push { push = .switches(old, phoneDenied: denied) }
-            pushError = "Couldn't save: " + Self.words(error)
-        }
-    }
-
-    private static func words(_ error: Error) -> String {
-        if case RpcFailure.disconnected = error { return "Not connected." }
-        return (error as? RpcFailure)?.message ?? error.localizedDescription
-    }
+    func setPush(_ prefs: PushPrefs) async { await pushSettings.setPush(prefs) }
 
     func stop() {
         pushTask?.cancel()

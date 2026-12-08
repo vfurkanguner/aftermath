@@ -144,7 +144,9 @@ struct HostNotificationsSection: View {
                 Text("Approvals: a tool waits for you. Turns: a turn ends while you're not looking. Cards: a card needs attention.")
             }
         }
-        .task(id: host.isConnected) { await host.loadPush() }
+        // Re-read on every connection-state change: connecting → connected reads, connecting →
+        // unreachable says why.
+        .task(id: host.state) { await host.loadPush() }
         .onChange(of: scenePhase) { _, phase in
             // Back from iOS Settings: the permission may have changed.
             if phase == .active { Task { await host.loadPush() } }

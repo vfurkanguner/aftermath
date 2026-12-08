@@ -81,6 +81,20 @@ export const newChatOptions = (
   };
 };
 
+/**
+ * The `GetNewChatOptions` handler's body: a remote non-owner (a grantee) never reaches the account
+ * list, so the owner's accounts can't leak to them.
+ */
+export const getNewChatOptions = <E, R>(
+  agents: ReadonlyArray<AgentInfo>,
+  listAccounts: Effect.Effect<ReadonlyArray<Account>, E, R>,
+): Effect.Effect<NewChatOptions, E, R> =>
+  Effect.gen(function* () {
+    const nonOwner = yield* isRemoteNonOwner;
+    const live = nonOwner ? [] : yield* listAccounts;
+    return newChatOptions(agents, live, nonOwner);
+  });
+
 /** The queue's view of the caller: this Mac and the owner's remote Mac are the owner. */
 const queueCaller: Effect.Effect<QueueCaller> = Effect.map(currentRemote, (remote) =>
   remote === undefined ? LOCAL_QUEUE_CALLER : { accountId: remote.accountId, isOwner: remote.isOwner === true },
@@ -106,12 +120,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     return {
       GetAgents: () => Effect.sync(() => chat.getAgents()),
       GetNewChatOptions: () =>
-        Effect.gen(function* () {
-          const nonOwner = yield* isRemoteNonOwner;
-          const agents = chat.getAgents();
-          const live = nonOwner ? [] : yield* accounts.list();
-          return newChatOptions(agents, live, nonOwner);
-        }).pipe(dbBoundary("GetNewChatOptions")),
+        Effect.suspend(() => getNewChatOptions(chat.getAgents(), accounts.list())).pipe(dbBoundary("GetNewChatOptions")),
       // Card chats carry their board badge, so the sidebar row says what the board card says.
       WatchWorkspace: () => board.withCardStates(chat.watchWorkspace()).pipe(dbBoundaryStream("WatchWorkspace")),
       // A remote Mac picks the path with `ListHostDirectory` (absolute, on this Mac); a relative

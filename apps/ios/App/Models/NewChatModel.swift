@@ -137,8 +137,9 @@ final class NewCardModel {
 
     init(host: HostModel, projectId: String) {
         self.host = host
-        var d = DraftStore.card(host.id) ?? NewCardDraft()
-        if d.projectId != projectId { d = NewCardDraft(projectId: projectId, column: d.column, choice: d.choice) }
+        // Each project keeps its own card draft: opening '+' elsewhere never wipes this one.
+        var d = DraftStore.card(host.id, projectId: projectId) ?? NewCardDraft(projectId: projectId)
+        d.projectId = projectId
         draft = d
     }
 
@@ -165,7 +166,7 @@ final class NewCardModel {
         do {
             let client = try await host.connection.connectedClient()
             let card = try await NewChat.createCard(draft, choice: choice, via: client)
-            DraftStore.clearCard(host.id)
+            if let projectId = draft.projectId { DraftStore.clearCard(host.id, projectId: projectId) }
             return card
         } catch {
             self.error = NewChat.words(error, hostName: host.name)

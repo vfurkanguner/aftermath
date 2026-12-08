@@ -172,6 +172,11 @@ interface KeychainState {
   googleClient?: GoogleClient | null;
   /** Like `googleClient`: `undefined` until read (or after a Keychain that did not work). */
   mcpSecrets?: McpSecrets;
+  /**
+   * Values in the file that the running server was never told (its launch read hit a Keychain that
+   * did not work, so it started with none): kept under every write until a server starts with them.
+   */
+  mcpSecretsUnseen?: McpSecrets;
 }
 
 let state: KeychainState | undefined;
@@ -327,8 +332,23 @@ export const writeGoogleClient = (v: GoogleClient | null): void => {
 const isMcpSecrets = Schema.is(McpSecrets);
 
 /**
+ * The secrets file's content: the map, `"unreadable"` when a working Keychain cannot open it (kept
+ * on disk, logged once without its content), or `"unavailable"` when the Keychain does not work now.
+ */
+const openMcpSecrets = (s: KeychainState, file: string): McpSecrets | "unreadable" | "unavailable" => {
+  try {
+    const parsed: unknown = JSON.parse(s.cipher.decrypt(readFileSync(file)));
+    if (isMcpSecrets(parsed)) return { ...parsed };
+  } catch {
+    // Judged below without the content.
+  }
+  return cipherWorks(s.cipher) ? "unreadable" : "unavailable";
+};
+
+/**
  * The managed MCP servers' secret values (Settings › MCP servers), or `{}`: none saved, or a file
- * that does not open (kept on disk, logged once without its content). Read once, then kept.
+ * that does not open (kept on disk, logged once without its content). Read once, then kept. A
+ * Keychain that does not work is not cached: `{}` this time, tried again next time.
  */
 export const readMcpSecrets = (): McpSecrets => {
   const s = current();
@@ -338,30 +358,39 @@ export const readMcpSecrets = (): McpSecrets => {
     s.mcpSecrets = {};
     return s.mcpSecrets;
   }
-  try {
-    const parsed: unknown = JSON.parse(s.cipher.decrypt(readFileSync(file)));
-    if (isMcpSecrets(parsed)) {
-      s.mcpSecrets = { ...parsed };
-      return s.mcpSecrets;
-    }
-  } catch {
-    // Judged below without the content.
-  }
-  if (!cipherWorks(s.cipher)) {
+  const opened = openMcpSecrets(s, file);
+  if (opened === "unavailable") {
     console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the MCP secrets are not read this time`);
     return {};
   }
-  console.error("[desktop] keychain: the MCP secrets do not open");
-  s.mcpSecrets = {};
+  if (opened === "unreadable") console.error("[desktop] keychain: the MCP secrets do not open");
+  s.mcpSecrets = opened === "unreadable" ? {} : opened;
   return s.mcpSecrets;
 };
 
-/** Replaces the managed MCP servers' secrets (the server sends them whole); an empty map removes the file. */
+/**
+ * Replaces the managed MCP servers' secrets (the server sends them whole); an empty map removes the
+ * file. A server that started without the file's values (the Keychain did not work at its launch)
+ * sends only what it knows: the file is read first and its other values kept, and while the
+ * Keychain still does not work nothing is written, so no stored value is ever lost to that state.
+ */
 export const writeMcpSecrets = (values: McpSecrets): void => {
   const s = current();
   ensureDir(s.dir);
   const file = path.join(s.dir, MCP_SECRETS_FILE);
-  const next = { ...values };
+  if (s.mcpSecrets === undefined && existsSync(file)) {
+    const opened = openMcpSecrets(s, file);
+    if (opened === "unavailable") {
+      console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the MCP secrets are not saved, the file is left as it is`);
+      return;
+    }
+    s.mcpSecretsUnseen = opened === "unreadable" ? {} : opened;
+  }
+  // A value the server sends is its own from now on (a later removal of it must stick).
+  if (s.mcpSecretsUnseen !== undefined) {
+    s.mcpSecretsUnseen = Object.fromEntries(Object.entries(s.mcpSecretsUnseen).filter(([k]) => !Object.hasOwn(values, k)));
+  }
+  const next = { ...s.mcpSecretsUnseen, ...values };
   try {
     if (Object.keys(next).length === 0) rmSync(file, { force: true });
     else writePrivate(file, s.cipher.encrypt(JSON.stringify(next)));
@@ -376,6 +405,8 @@ export const writeMcpSecrets = (values: McpSecrets): void => {
 export const launchSecrets = (): Pick<SERVER_CONFIG, "dataKey" | "googleClient" | "mcpSecrets"> => {
   const googleClient = readGoogleClient();
   const mcpSecrets = readMcpSecrets();
+  // A server told the whole map knows every value: nothing is unseen any more.
+  if (current().mcpSecrets !== undefined) current().mcpSecretsUnseen = undefined;
   return {
     dataKey: dataKey().toString(DATA_KEY_ENCODING),
     ...(googleClient === null ? {} : { googleClient }),

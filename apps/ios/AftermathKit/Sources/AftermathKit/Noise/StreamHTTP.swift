@@ -170,7 +170,12 @@ public final class StreamWebSocket: TextSocket, @unchecked Sendable {
             try await withTimeout(timeout) {
                 let stream = try await open()
                 do {
-                    return try await Self.upgrade(stream, url: url, headers: headers)
+                    try Task.checkCancellation()
+                    let reader = try await Self.upgrade(stream, url: url, headers: headers)
+                    // Closed (or timed out) mid-dial: `withTimeout` has already answered with the
+                    // cancel and drops this result, so the upgraded stream must be closed here.
+                    try Task.checkCancellation()
+                    return reader
                 } catch {
                     stream.close()
                     throw error
@@ -307,6 +312,15 @@ public final class StreamWebSocket: TextSocket, @unchecked Sendable {
         if let stream {
             stream.send(Self.frame(.close, Data([0x03, 0xE8])))
             stream.close()
+        } else {
+            // Mid-dial: the dial may still finish (or already have) without seeing the cancel, and
+            // nobody may call `ready()` again; the upgraded stream is closed once it resolves, so
+            // the host never keeps the session open until its idle timeout.
+            let connecting = connecting
+            Task {
+                guard let reader = try? await connecting.value else { return }
+                reader.stream.close()
+            }
         }
     }
 }

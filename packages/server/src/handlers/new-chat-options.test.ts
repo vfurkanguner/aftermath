@@ -1,6 +1,8 @@
 import { type Account, CLAUDE_MODELS } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { newChatOptions } from "./chat.js";
+import { Effect } from "effect";
+import { Caller, LOCAL_CALLER, remoteCallerOf } from "../remote/caller.js";
+import { getNewChatOptions, newChatOptions } from "./chat.js";
 
 const account = (over: Partial<Account>): Account => ({
   id: "acc-1",
@@ -54,5 +56,36 @@ describe("GetNewChatOptions (iPhone new chat, contract 1.2)", () => {
   it("drops accounts of an agent kind that is not offered", () => {
     const out = newChatOptions([claude], [account({ id: "x", kind: "codex" as Account["kind"] })], false);
     expect(out.accounts).toEqual([]);
+  });
+});
+
+describe("GetNewChatOptions handler: who is asking", () => {
+  const remote = (isOwner: boolean) =>
+    Effect.provideService(Caller, remoteCallerOf({ deviceId: "d", accountId: "r", name: "Phone", isOwner }));
+
+  const run = (provide: <A, E>(e: Effect.Effect<A, E>) => Effect.Effect<A, E>) => {
+    let listed = 0;
+    const list = Effect.sync(() => {
+      listed++;
+      return [account({ id: "owner-acc" })];
+    });
+    const out = Effect.runSync(provide(getNewChatOptions([claude], list)));
+    return { out, listed };
+  };
+
+  it("never lists the owner's accounts for a grantee", () => {
+    const { out, listed } = run(remote(false));
+    expect(listed).toBe(0);
+    expect(out.accounts).toEqual([]);
+    expect(out.defaults.permissionMode).toBe("ask");
+  });
+
+  it("lists them for this Mac's window and for the owner's phone", () => {
+    for (const provide of [Effect.provideService(Caller, LOCAL_CALLER), remote(true)]) {
+      const { out, listed } = run(provide);
+      expect(listed).toBe(1);
+      expect(out.accounts.map((a) => a.id)).toEqual(["owner-acc"]);
+      expect(out.defaults.permissionMode).toBe("auto");
+    }
   });
 });
