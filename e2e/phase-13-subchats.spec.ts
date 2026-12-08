@@ -25,7 +25,7 @@
 // - pinning the parent separates it from its children, or a child shows as pinned;
 // - a child row offers Pin, Rename, or a Delete the server refuses (card In progress);
 // - deleting the parent strands its card chat (no way back to it from the card).
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, resolve } from "node:path";
@@ -53,6 +53,23 @@ const TOOLS_FIXTURES_DIR = resolve(here, "fixtures/agent/phase-13-tools");
 const CHILD_TITLE = "subchat-hang child";
 const TURN_MS = 30_000;
 const POLL = { intervals: [250] };
+
+/**
+ * An unconfirmed `MoveCard` right after a run's turn ended: the turn's end is persisted a moment
+ * before the engine lets go of the run, which answers `CardBusy` until then. Retried until accepted
+ * (any other refusal still fails the poll).
+ */
+const moveSettled = async (page: Page, cardId: string, toColumn: string): Promise<void> => {
+  await expect
+    .poll(
+      async () => {
+        const exit = await rawRpc(page, "MoveCard", { cardId, toColumn, toIndex: 0 });
+        return exit.ok ? "ok" : exit.tag;
+      },
+      { timeout: TURN_MS, ...POLL },
+    )
+    .toBe("ok");
+};
 const DB_FILE = "aftermath.db";
 const TERMINALS = ["turn-completed", "turn-failed", "turn-interrupted"];
 
@@ -350,7 +367,7 @@ test("subchat-row-board-words", async () => {
   const errId = await cardIdByTitle(e, "echo testerr child");
   const errThread = await threadOf(e, errId);
   await waitTurnEnd(e.dataDir, errThread, undefined, TURN_MS);
-  await rpcMove(e.page, errId, "test", 0);
+  await moveSettled(e.page, errId, "test");
   const errRow = rowOf(e, errThread);
   await expect(errRow).toHaveAttribute("data-badge", "test-error", { timeout: TURN_MS });
   await expect(errRow).toHaveAttribute("data-child-status", "test-error");
@@ -391,7 +408,7 @@ test("subchat-row-board-words", async () => {
     "data-run-lamp",
     "failed",
   );
-  await rpcMove(e.page, errId, "done", 0);
+  await moveSettled(e.page, errId, "done");
   await expect(summary).toHaveText("1 card chat · 1 reviewing", { timeout: TURN_MS });
   await expect(rowOf(e, chat.id).locator("..").locator('[data-testid="thread-child-running"]')).toHaveAttribute(
     "data-run-lamp",
