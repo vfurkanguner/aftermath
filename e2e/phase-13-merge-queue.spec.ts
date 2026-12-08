@@ -746,7 +746,11 @@ test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", asy
   expect(git(repo, "rev-list", "--parents", "-n", "1", oneSha).split(" ").slice(1)).toEqual([sOne.base, sOne.head]);
   expect(git(repo, "rev-list", "--parents", "-n", "1", twoSha).split(" ").slice(1)).toEqual([oneSha, sTwo.head]);
   expect(git(repo, "rev-parse", "HEAD")).toBe(twoSha);
-  expect(refMoves(e.dataDir, e.projectId).map((r) => r.reason)).toEqual([`merge:${one.id}`, `merge:${two.id}`]);
+  // The two merges, in order. The dependent card may already be starting (it waits only for "merge
+  // one card"): its branch taking main is logged as `card-sync:<dep>`, and nothing else may be.
+  const reasons = refMoves(e.dataDir, e.projectId).map((r) => r.reason);
+  expect(reasons.filter((r) => r.startsWith("merge:"))).toEqual([`merge:${one.id}`, `merge:${two.id}`]);
+  expect(reasons.filter((r) => !r.startsWith("merge:")).every((r) => r === `card-sync:${dep.id}`)).toBe(true);
   await expect(mergeBadge(e.page, "merge one card")).toHaveText(`Merged as ${oneSha.slice(0, 7)}`, { timeout: UI_MS });
   await expect(mergeBadge(e.page, "merge two card")).toHaveText(`Merged as ${twoSha.slice(0, 7)}`, { timeout: UI_MS });
   // Merged: both moved from Merge into Done (on main).

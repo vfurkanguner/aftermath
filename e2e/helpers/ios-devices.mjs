@@ -8,8 +8,16 @@
 // Plain ESM so that both `e2e/run.mjs` (its preflight) and `e2e/helpers/ios-sim.ts` sweep with one
 // definition.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export const IOS_DEVICE_PREFIX = "aftermath-e2e-ios-";
+const LOGS_PREFIX = "aftermath-e2e-ios-logs-";
+const LOGS_NAME = /^aftermath-e2e-ios-logs-([1-9]\d*)$/;
+const DERIVED_PREFIX = "aftermath-e2e-ios-derived-";
+const ROOT_HASH_CHARS = 12;
 const NAME = /^aftermath-e2e-ios-([1-9]\d*)-[0-9a-f]{8}$/;
 const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const SIMCTL_TIMEOUT_MS = 60_000;
@@ -75,4 +83,53 @@ export function sweepStaleIosDevices() {
   result.swept = stale.length;
   result.kept = ours.length - stale.length;
   return result;
+}
+
+// ---------------------------------------------------------------- what a run leaves in the temp dir
+
+/**
+ * The DerivedData of one checkout, kept between its runs so a rerun builds incrementally. Keyed by
+ * the checkout's path: two worktrees running the device lane never build into, or test, each
+ * other's products.
+ */
+export function iosDerivedDataDir(root, dir = tmpdir()) {
+  return join(dir, `${DERIVED_PREFIX}${createHash("sha256").update(root).digest("hex").slice(0, ROOT_HASH_CHARS)}`);
+}
+
+/** One worker's logs: its build log, and each flow's log, result bundle, screenshots and payloads. */
+export function iosLogsDir(pid, dir = tmpdir()) {
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`bad pid: ${pid}`);
+  return join(dir, `${LOGS_PREFIX}${pid}`);
+}
+
+/** Which of `names` (temp-dir entries) are logs directories whose worker is gone. */
+export function staleIosLogDirs(names, alive = pidAlive) {
+  return names.filter((name) => {
+    const m = LOGS_NAME.exec(name);
+    return m !== null && !alive(Number(m[1]));
+  });
+}
+
+/** Removes the logs of workers that are gone (the last run's stay until the next device-lane run). */
+export function sweepStaleIosLogs(dir = tmpdir()) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  const stale = staleIosLogDirs(names);
+  for (const name of stale) rmSync(join(dir, name), { recursive: true, force: true });
+  return stale.length;
+}
+
+/**
+ * The `.xctestrun` a build just wrote: the scheme's simulator one with the newest mtime. A name
+ * sort would pick a stale file after an Xcode update (`…iphonesimulator26.2…` sorts after `…26.10…`).
+ * `files`: `{ name, mtimeMs }`.
+ */
+export function newestXctestrun(files, scheme) {
+  return files
+    .filter((f) => f.name.startsWith(`${scheme}_`) && f.name.endsWith(".xctestrun") && f.name.includes("iphonesimulator"))
+    .reduce((best, f) => (best === undefined || f.mtimeMs > best.mtimeMs ? f : best), undefined)?.name;
 }

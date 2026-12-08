@@ -40,10 +40,12 @@ final class PhoneFlows: XCTestCase {
         XCTAssertTrue(element("add-mac").waitForExistence(timeout: uiWait), "a fresh install opens on Hosts with Add a Mac")
         try await rig.say("ready")
 
-        // Playwright opens the link (`simctl openurl`); iOS may ask before opening our scheme.
-        acceptOpenPrompt()
+        // Playwright opens the link (`simctl openurl`, after a screenshot); iOS may ask before opening
+        // our scheme. The prompt is looked for as long as the code is waited for, so a slow screenshot
+        // or `openurl` on a busy Mac never leaves it unanswered over the code. (No go-ahead from the
+        // host: `openurl` may itself wait until the prompt is answered.)
         let code = element("pair-code")
-        XCTAssertTrue(code.waitForExistence(timeout: uiWait), "the pair link shows a comparison code")
+        XCTAssertTrue(waitAcceptingOpenPrompt(for: code, timeout: turnWait), "the pair link shows a comparison code")
         let digits = String(code.label.filter(\.isNumber))
         XCTAssertEqual(digits.count, 6, "the code is six digits: \(code.label)")
         attach("pair-code")
@@ -207,10 +209,16 @@ final class PhoneFlows: XCTestCase {
         return XCTWaiter().wait(for: [gone], timeout: timeout) == .completed
     }
 
-    /// iOS may confirm before an `openurl` opens our scheme.
-    private func acceptOpenPrompt() {
+    /// Waits for `target`, tapping iOS's "Open" whenever it asks before an `openurl` opens our scheme.
+    private func waitAcceptingOpenPrompt(for target: XCUIElement, timeout: TimeInterval) -> Bool {
         let open = springboard.buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if target.exists { return true }
+            if open.exists { open.tap() }
+            _ = target.waitForExistence(timeout: 1)
+        }
+        return target.exists
     }
 
     private func allowNotifications() {
