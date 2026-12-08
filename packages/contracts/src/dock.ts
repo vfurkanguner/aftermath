@@ -18,16 +18,16 @@ export const LAYOUT_MAX_BYTES = 262_144;
 export const LAYOUT_SAVE_DEBOUNCE_MS = 500;
 
 /**
- * The only thing persisted per panel. Phase 6 adds members (`board`). `LAYOUT_VERSION` stays 1:
- * a phase-4 layout decodes unchanged, and a phase-4 build prunes `terminal` as an unknown component.
- */
-/**
  * UI 6: `pinned` on every panel kind: the tab stays left in its group, shows its icon only, and
  * survives "Close others" / "Close tabs to the right" / "Close all". Optional and absent while
  * unpinned, so an older layout decodes unchanged and an older build ignores the key.
  */
 const pinned = Schema.optionalKey(Schema.Boolean);
 
+/**
+ * The only thing persisted per panel. Phase 6 adds members (`board`). `LAYOUT_VERSION` stays 1:
+ * a phase-4 layout decodes unchanged, and a phase-4 build prunes `terminal` as an unknown component.
+ */
 export const DockPanelParams = Schema.Union([
   /**
    * `worktree` (phase 10 T12): the draft's "Worktree" toggle, so its first send makes a worktree

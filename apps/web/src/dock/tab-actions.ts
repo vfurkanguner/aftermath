@@ -219,8 +219,13 @@ const reopenable = (panel: IDockviewPanel, place: { groupId: string; index: numb
 };
 
 /** Whether a closed tab can still come back: a deleted thread cannot. */
-const stillThere = (tab: ClosedTab): boolean =>
-  tab.params.kind !== "thread" || getThreadMeta(tab.params.threadId) !== undefined;
+/** Whether a closed tab can still come back: a deleted thread cannot, nor a terminal of one. */
+const stillThere = (tab: ClosedTab): boolean => {
+  const p = tab.params;
+  if (p.kind === "thread") return getThreadMeta(p.threadId) !== undefined;
+  if (p.kind === "terminal" && p.threadId !== undefined) return getThreadMeta(p.threadId) !== undefined;
+  return true;
+};
 
 /** ⇧⌘T, the group menu's and the app menu's "Reopen closed tab". `false` when nothing was left to reopen. */
 export const reopenClosedTab = (): boolean => {
@@ -256,6 +261,22 @@ const subscribeClosed = (cb: () => void): (() => void) => {
 };
 /** How many closed tabs "Reopen closed tab" could bring back (deleted threads included). */
 export const useClosedTabCount = (): number => useSyncExternalStore(subscribeClosed, () => closed.length);
+
+/**
+ * Bumped on every change of the dock's layout (order, groups, params such as a pin): an open menu
+ * reads the tabs again (`useDockLayoutVersion`), so what it enables is never a stale picture.
+ */
+let layoutVersion = 0;
+const layoutListeners = new Set<() => void>();
+const bumpLayout = (): void => {
+  layoutVersion += 1;
+  for (const l of layoutListeners) l();
+};
+const subscribeLayout = (cb: () => void): (() => void) => {
+  layoutListeners.add(cb);
+  return () => layoutListeners.delete(cb);
+};
+export const useDockLayoutVersion = (): number => useSyncExternalStore(subscribeLayout, () => layoutVersion);
 export const closedTabCount = (): number => closed.length;
 
 /**
@@ -268,6 +289,7 @@ export const installTabActions = (api: DockviewApi): (() => void) => {
   const snapshot = (): void => {
     places.clear();
     for (const group of api.groups) group.panels.forEach((p, index) => places.set(p.id, { groupId: group.id, index }));
+    bumpLayout();
   };
   const fixLater = (group: DockviewGroupPanel | undefined): void => {
     if (group === undefined) return;
@@ -289,6 +311,7 @@ export const installTabActions = (api: DockviewApi): (() => void) => {
     api.onDidRemovePanel((panel) => {
       const place = places.get(panel.id);
       places.delete(panel.id);
+      bumpLayout();
       if (wasClosedSilently(panel.id)) return;
       const tab = reopenable(panel, place);
       if (tab !== null) setClosed([...closed, tab].slice(-CLOSED_MAX));

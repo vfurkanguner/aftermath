@@ -55,6 +55,7 @@ import {
   setTabPinned,
   tabPlace,
   useClosedTabCount,
+  useDockLayoutVersion,
 } from "./tab-actions";
 import { bulkCloseIndexes, moveIndex } from "./tab-order";
 
@@ -170,9 +171,13 @@ export function RenameTabDialogHost() {
   );
 }
 
+const RENAME_INVALID = "That name cannot be used.";
+const RENAME_FAILED = "Could not rename the chat. Try again.";
+
 function RenameForm({ panelId, params: p }: { panelId: string; params: DockPanelParams | null }) {
   const [value, setValue] = useState(() => tabName(p));
-  const [invalid, setInvalid] = useState(false);
+  /** Why the last rename did not take, shown under the field; the dialog stays open. */
+  const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const close = (): void => setRenaming(null);
   const submit = async (e: FormEvent): Promise<void> => {
@@ -185,44 +190,51 @@ function RenameForm({ panelId, params: p }: { panelId: string; params: DockPanel
     }
     if (p?.kind !== "thread") return close();
     setBusy(true);
-    const result = await rename(p.threadId, value).finally(() => setBusy(false));
-    if (result === "invalid") setInvalid(true);
-    else close();
+    let result: Awaited<ReturnType<typeof rename>> | "threw";
+    try {
+      result = await rename(p.threadId, value);
+    } catch {
+      result = "threw";
+    } finally {
+      setBusy(false);
+    }
+    if (result === "ok") close();
+    else setProblem(result === "invalid" ? RENAME_INVALID : RENAME_FAILED);
   };
   return (
-        <form onSubmit={(e) => void submit(e)} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle>{p?.kind === "terminal" ? "Rename terminal" : "Rename chat"}</DialogTitle>
-            <DialogDescription>
-              {p?.kind === "terminal" ? "Leave it empty for the default name." : "The sidebar shows the new name too."}
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            data-testid="rename-tab-input"
-            aria-label="Name"
-            aria-invalid={invalid ? true : undefined}
-            autoFocus
-            value={value}
-            onFocus={(e) => e.currentTarget.select()}
-            onChange={(e) => {
-              setValue(e.currentTarget.value);
-              setInvalid(false);
-            }}
-          />
-          {invalid ? (
-            <p data-testid="rename-tab-invalid" role="alert" className="text-ui-sm text-danger-text">
-              That name cannot be used.
-            </p>
-          ) : null}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={close}>
-              Cancel
-            </Button>
-            <Button type="submit" data-testid="rename-tab-save" disabled={busy}>
-              Rename
-            </Button>
-          </DialogFooter>
-        </form>
+    <form onSubmit={(e) => void submit(e)} className="grid gap-4">
+      <DialogHeader>
+        <DialogTitle>{p?.kind === "terminal" ? "Rename terminal" : "Rename chat"}</DialogTitle>
+        <DialogDescription>
+          {p?.kind === "terminal" ? "Leave it empty for the default name." : "The sidebar shows the new name too."}
+        </DialogDescription>
+      </DialogHeader>
+      <Input
+        data-testid="rename-tab-input"
+        aria-label="Name"
+        aria-invalid={problem === RENAME_INVALID ? true : undefined}
+        autoFocus
+        value={value}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => {
+          setValue(e.currentTarget.value);
+          setProblem(null);
+        }}
+      />
+      {problem === null ? null : (
+        <p data-testid="rename-tab-invalid" role="alert" className="text-ui-sm text-danger-text">
+          {problem}
+        </p>
+      )}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={close}>
+          Cancel
+        </Button>
+        <Button type="submit" data-testid="rename-tab-save" disabled={busy}>
+          Rename
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
@@ -262,6 +274,11 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
   return (
     <>
       <Entry testId="tab-menu-rename" icon={PencilIcon} label="Rename…" onSelect={() => setRenaming(panelId)} />
+      {/*
+        * No "Copy link to thread": nothing opens a thread from a URL yet (the app registers no
+        * scheme; `aftermath://` is the phone pairing link only), so the ID is what can be shared.
+        * No "Open in a new window" either: a chat cannot have a window of its own yet.
+        */}
       <Entry
         testId="tab-menu-copy-id"
         icon={CopyIcon}
@@ -353,16 +370,29 @@ function kindItems(panelId: string, p: DockPanelParams | null): ReactNode {
       );
     case "usage":
       return <Entry testId="tab-menu-reveal" icon={LocateFixedIcon} label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "usage" })} />;
+    // No "settings": Settings is a modal now, and a saved Settings panel is dropped on restore
+    // (`RetiredPanel`), so no Settings tab is ever there to reveal.
     default:
       return null;
   }
 }
 
 /**
- * The tab menu's content, read when it opens (Radix mounts it only while open): where the tab is,
- * its group's pins, the other groups.
+ * The tab menu. Its items are a component of their own inside the content: Radix mounts that only
+ * while the menu is open, so they read the dock when it opens (never the tab's last render: a
+ * right click re-renders no tab), and again on every layout change while it stays open.
  */
 export function TabMenuContent({ panelId, onCloseAutoFocus }: { panelId: string; onCloseAutoFocus: (e: Event) => void }) {
+  return (
+    <ContextMenuContent data-testid="tab-menu" data-panel-id={panelId} onCloseAutoFocus={onCloseAutoFocus}>
+      <TabMenuItems panelId={panelId} />
+    </ContextMenuContent>
+  );
+}
+
+/** Where the tab is, its group's pins and the other groups, as the dock has them now. */
+function TabMenuItems({ panelId }: { panelId: string }) {
+  useDockLayoutVersion();
   const place = tabPlace(panelId);
   const api = getDockApi();
   const panel = api?.getPanel(panelId);
@@ -375,8 +405,8 @@ export function TabMenuContent({ panelId, onCloseAutoFocus }: { panelId: string;
   const onlyTab = flags.length < 2;
   const kind = kindItems(panelId, p);
   return (
-    <ContextMenuContent data-testid="tab-menu" data-panel-id={panelId} onCloseAutoFocus={onCloseAutoFocus}>
-      <Entry testId="tab-menu-close" icon={XIcon} label="Close" shortcut="close-tab" onSelect={() => closeTab(panelId)} />
+    <>
+      <Entry testId="tab-menu-close"icon={XIcon} label="Close" shortcut="close-tab" onSelect={() => closeTab(panelId)} />
       <Entry testId="tab-menu-close-others" icon={XIcon} label="Close others" disabledReason={none("others") ? REASON.noOthers : null} onSelect={() => closeTabs(panelId, "others")} />
       <Entry testId="tab-menu-close-right" icon={XIcon} label="Close tabs to the right" disabledReason={none("right") ? REASON.noRight : null} onSelect={() => closeTabs(panelId, "right")} />
       <Entry testId="tab-menu-close-all" icon={XIcon} label="Close all in this group" disabledReason={none("all") ? REASON.allPinned : null} onSelect={() => closeTabs(panelId, "all")} />
@@ -423,7 +453,7 @@ export function TabMenuContent({ panelId, onCloseAutoFocus }: { panelId: string;
           {kind}
         </>
       )}
-    </ContextMenuContent>
+    </>
   );
 }
 
@@ -431,13 +461,23 @@ export function TabMenuContent({ panelId, onCloseAutoFocus }: { panelId: string;
 
 /** The group's menu, on its empty strip: New chat, Reopen closed tab, Close all. */
 export function GroupMenuContent({ groupId }: { groupId: string }) {
+  return (
+    <ContextMenuContent data-testid="group-menu" data-group-id={groupId}>
+      <GroupMenuItems groupId={groupId} />
+    </ContextMenuContent>
+  );
+}
+
+/** Mounted only while open (as `TabMenuItems`): the group's tabs as they are now. */
+function GroupMenuItems({ groupId }: { groupId: string }) {
+  useDockLayoutVersion();
   const closedCount = useClosedTabCount();
   const fallback = useFirstProjectId();
   const group = getDockApi()?.getGroup(groupId);
   const flags = group?.panels.map(isPanelPinned) ?? [];
   const noneToClose = bulkCloseIndexes(flags, -1, "all").length === 0;
   return (
-    <ContextMenuContent data-testid="group-menu" data-group-id={groupId}>
+    <>
       <Entry testId="group-menu-new-chat" icon={PlusIcon} label="New chat" shortcut="new-tab" onSelect={() => newChatInGroup(groupId, fallback)} />
       <Entry
         testId="group-menu-reopen"
@@ -455,6 +495,6 @@ export function GroupMenuContent({ groupId }: { groupId: string }) {
         disabledReason={noneToClose ? (flags.length === 0 ? "No tab in this group" : REASON.allPinned) : null}
         onSelect={() => closeAllInGroup(groupId)}
       />
-    </ContextMenuContent>
+    </>
   );
 }
