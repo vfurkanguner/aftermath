@@ -119,6 +119,9 @@ const streaming: { threadId: string | null } = { threadId: null };
 /** The theme a design-system screen replaced, restored by its `leave`. */
 const dsPrevious: { theme: { id: string; scheme: string } | null } = { theme: null };
 
+/** The Settings tabs with an audit screen of their own (UI 4). */
+const SETTINGS_AUDIT_TABS = ["appearance", "voice", "sandbox", "device", "browser", "mcp", "remote"] as const;
+
 export const AUDIT_SCREENS: readonly AuditScreen[] = [
   { name: "empty-app", empty: true, reach: async ({ page }) => expect(page.getByTestId("projects-empty")).toBeVisible({ timeout: UI_MS }) },
   {
@@ -455,7 +458,45 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 4: every Settings tab on the primitives (General is `settings`, Accounts is
+  // `settings-accounts-mcp`), at the default viewport; then General in every other theme.
+  ...SETTINGS_AUDIT_TABS.map(
+    (tab): AuditScreen => ({
+      name: `settings-${tab}`,
+      viewports: ["default"],
+      reach: async ({ page }) => {
+        await openSettingsTab(page, tab);
+      },
+      leave: async ({ page }) => resetScreen(page),
+    }),
+  ),
+  ...DS_THEMES.filter((theme) => theme.id !== "graphite").map(
+    (theme): AuditScreen => ({
+      name: `settings-${theme.id}`,
+      viewports: ["default"],
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        await openSettingsTab(page, "general");
+      },
+      leave: async ({ page }) => {
+        await resetScreen(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
 ];
+
+/** ⌘, then the tab, once the panel has its data. */
+async function openSettingsTab(page: Page, tab: string): Promise<void> {
+  await page.keyboard.press("Meta+Comma");
+  const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await panel.locator(`[data-testid="settings-tab"][data-tab="${tab}"]`).click();
+  await expect(panel).toHaveAttribute("data-tab", tab, { timeout: UI_MS });
+}
 
 const worktreeThread = (ctx: AuditContext): string => {
   if (ctx.seed.worktreeThreadId === undefined) throw new Error("prepareWorktreeChat was not run");

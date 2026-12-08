@@ -4,11 +4,18 @@ import {
   type SandboxPrefs,
   type SettingsInvalidReason,
 } from "@aftermath/contracts";
-import { XIcon } from "lucide-react";
+import { FolderIcon, FolderLockIcon, FolderPlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { SettingRow } from "@/components/ui/field";
+import { Icon } from "@/components/ui/icon";
+import { ListItem } from "@/components/ui/list-item";
+import { Section } from "@/components/ui/section";
+import { StatusBadge } from "@/components/ui/status";
+import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
-import { ActionButton, Row, Section, Switch } from "./controls";
+import { RowNote } from "./row-note";
 
 const EXPLANATION =
   "Sandboxed, shell commands can write only inside the chat's folder, temp folders and package caches.";
@@ -22,6 +29,7 @@ const FIXED_PATHS: ReadonlyArray<string> = [
   "Temporary folders",
   "Package caches (npm, pnpm, yarn, cargo, pip and the like)",
 ];
+const FIXED_HEADING = "Always writable";
 const EXTRA_HEADING = "Extra folders commands may write to";
 const EXTRA_EMPTY = "None added.";
 const LIMIT_NOTE = `At most ${SANDBOX_EXTRA_PATHS_MAX} extra folders.`;
@@ -102,93 +110,106 @@ export function SandboxSection({
   };
 
   return (
-    <Section testId="settings-sandbox" title="Sandbox" note={EXPLANATION}>
-      <Row label={NEW_CHATS_LABEL} hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}>
-        <Switch
-          testId="sandbox-new-chats"
-          label={NEW_CHATS_LABEL}
-          checked={newChats === "on"}
-          onChange={setNewChats}
-        />
-      </Row>
-      {switchError === null ? null : (
-        <div data-testid="settings-error" role="alert" className="px-4 py-2 text-xs text-danger">
-          {switchError}
-        </div>
-      )}
-      <ul data-testid="sandbox-fixed-list" className="flex flex-col gap-1 px-4 py-2.5">
-        {FIXED_PATHS.map((p) => (
-          <li key={p} className="text-xs text-text-muted">
-            {p}
-          </li>
-        ))}
-      </ul>
-      <div className="flex flex-col gap-2 px-4 py-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[13px] text-text">{EXTRA_HEADING}</span>
-          <ActionButton
-            testId="sandbox-path-add"
+    <>
+      <Section data-testid="settings-sandbox" title="Sandbox" description={EXPLANATION}>
+        <SettingRow label={NEW_CHATS_LABEL} hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}>
+          <Switch data-testid="sandbox-new-chats" checked={newChats === "on"} onCheckedChange={setNewChats} />
+        </SettingRow>
+        {switchError === null ? null : (
+          <RowNote data-testid="settings-error" tone="danger">
+            {switchError}
+          </RowNote>
+        )}
+      </Section>
+      <Section title={FIXED_HEADING}>
+        <ul data-testid="sandbox-fixed-list" className="flex flex-col divide-y divide-border">
+          {FIXED_PATHS.map((p) => (
+            <li key={p}>
+              <ListItem
+                icon={<Icon icon={FolderLockIcon} size="md" />}
+                title={p}
+                trailing={<StatusBadge tone="neutral">Built in</StatusBadge>}
+                className="rounded-none px-4 py-2.5"
+              />
+            </li>
+          ))}
+        </ul>
+      </Section>
+      <Section
+        title={EXTRA_HEADING}
+        description={LIMIT_NOTE}
+        actions={
+          <Button
+            data-testid="sandbox-path-add"
+            variant="secondary"
+            size="sm"
             onClick={() => void add()}
             disabled={busy || paths.length >= SANDBOX_EXTRA_PATHS_MAX}
           >
+            <Icon icon={FolderPlusIcon} size="sm" />
             Add folder…
-          </ActionButton>
-        </div>
-        <ul data-testid="sandbox-path-list" className="flex flex-col gap-1">
-          {paths.length === 0 ? <li className="text-xs text-text-muted">{EXTRA_EMPTY}</li> : null}
+          </Button>
+        }
+      >
+        <ul data-testid="sandbox-path-list" className="flex flex-col divide-y divide-border">
+          {paths.length === 0 ? <li className="px-4 py-2.5 text-ui-sm text-text-muted">{EXTRA_EMPTY}</li> : null}
           {paths.map((p, index) => {
             const stale = issues?.[index] ?? null;
             const invalid = error?.index === index || stale !== null;
             return (
-            <li
-              key={p}
-              data-testid="sandbox-path-row"
-              data-invalid={invalid ? "true" : undefined}
-              data-issue={stale ?? undefined}
-              className={cn(
-                "flex items-center gap-2 rounded-md bg-surface-2 px-2.5 py-1 text-xs text-text",
-                invalid && "ring-1 ring-danger",
-              )}
-            >
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-mono" title={p}>
-                  {p}
-                </span>
-                {stale === null ? null : (
-                  <span data-testid="sandbox-path-issue" className="text-danger">
-                    {STALE_PREFIX}
-                    {REASON_COPY[stale]}
-                  </span>
-                )}
-              </span>
-              <button
-                type="button"
-                data-testid="sandbox-path-remove"
-                aria-label={`Remove ${p}`}
-                disabled={busy}
-                onClick={() =>
-                  void save(
-                    paths.filter((_, i) => i !== index),
-                    p,
-                  )
-                }
-                className="flex size-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-border hover:text-text disabled:opacity-50"
+              <li
+                key={p}
+                data-testid="sandbox-path-row"
+                data-invalid={invalid ? "true" : undefined}
+                data-issue={stale ?? undefined}
+                className={cn(invalid && "bg-status-danger-bg")}
               >
-                <XIcon className="size-3.5" />
-              </button>
-            </li>
+                <ListItem
+                  icon={<Icon icon={FolderIcon} size="md" className={invalid ? "text-status-danger" : undefined} />}
+                  title={
+                    <span className="font-mono" title={p}>
+                      {p}
+                    </span>
+                  }
+                  meta={
+                    stale === null ? undefined : (
+                      <span data-testid="sandbox-path-issue" className="text-status-danger">
+                        {STALE_PREFIX}
+                        {REASON_COPY[stale]}
+                      </span>
+                    )
+                  }
+                  trailing={
+                    <Button
+                      data-testid="sandbox-path-remove"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Remove ${p}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void save(
+                          paths.filter((_, i) => i !== index),
+                          p,
+                        )
+                      }
+                    >
+                      <Icon icon={XIcon} size="sm" />
+                    </Button>
+                  }
+                  className="rounded-none px-4 py-2.5"
+                />
+              </li>
             );
           })}
         </ul>
         {error === null ? null : (
-          <div data-testid="sandbox-path-error" role="alert" className="text-xs text-danger">
+          <RowNote data-testid="sandbox-path-error" tone="danger">
             <span className="font-mono">{error.path}</span>
             {" — "}
             {error.text}
-          </div>
+          </RowNote>
         )}
-        <p className="text-xs text-text-muted">{LIMIT_NOTE}</p>
-      </div>
-    </Section>
+      </Section>
+    </>
   );
 }

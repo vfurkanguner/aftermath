@@ -7,8 +7,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
+import { SettingRow } from "@/components/ui/field";
+import { Section } from "@/components/ui/section";
+import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
-import { ActionButton, Row, Section, Switch } from "./controls";
+import { RowNote } from "./row-note";
 
 type NotifyKey = keyof Omit<NotifySettings, "when">;
 
@@ -77,20 +81,23 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
   };
 
   return (
-    <Section testId="settings-notifications" title="Notifications" note={FOCUS_NOTE}>
-      {KIND_ROWS.map(({ key, label, hint }) => (
-        <Row key={key} label={label} hint={hint}>
-          <Switch
-            testId={`notify-toggle-${key}`}
-            label={label}
-            checked={notify[key] ?? true}
-            onChange={(next) => update({ [key]: next })}
-          />
-        </Row>
-      ))}
-      <Row label="When">
+    <Section data-testid="settings-notifications" title="Notifications" description={FOCUS_NOTE}>
+      {KIND_ROWS.map(({ key, label, hint }) => {
+        const checked = notify[key] ?? true;
+        return (
+          <SettingRow key={key} label={label} hint={hint}>
+            <Switch
+              data-testid={`notify-toggle-${key}`}
+              data-checked={checked ? "true" : "false"}
+              checked={checked}
+              onCheckedChange={(next) => update({ [key]: next })}
+            />
+          </SettingRow>
+        );
+      })}
+      <SettingRow label="When">
         <Select value={notify.when} onValueChange={(when) => update({ when: when as NotifyWhen })}>
-          <SelectTrigger data-testid="notify-when" aria-label="Notify when" size="sm" className="max-w-[320px] text-xs">
+          <SelectTrigger data-testid="notify-when" size="sm" className="w-80 max-w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -101,16 +108,16 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
             ))}
           </SelectContent>
         </Select>
-      </Row>
-      <Row label="Send test notification" hint={testResult ?? undefined}>
-        <ActionButton testId="notify-test" onClick={sendTest}>
+      </SettingRow>
+      <SettingRow label="Test notification" hint={testResult ?? "Sends one now, as the next notification would look."}>
+        <Button data-testid="notify-test" variant="secondary" size="sm" onClick={sendTest}>
           Send test notification
-        </ActionButton>
-      </Row>
+        </Button>
+      </SettingRow>
       {error === null ? null : (
-        <div data-testid="settings-error" role="alert" className="px-4 py-2 text-xs text-danger">
+        <RowNote data-testid="settings-error" tone="danger">
           {error}
-        </div>
+        </RowNote>
       )}
     </Section>
   );

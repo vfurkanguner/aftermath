@@ -9,12 +9,24 @@ import {
   type McpTransport,
   mcpInputProblem,
 } from "@aftermath/contracts";
+import { GlobeIcon, type LucideIcon, PlugIcon, PlusIcon, RadioIcon, SquareTerminalIcon, XIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Field, SettingRow } from "@/components/ui/field";
+import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { ListItem } from "@/components/ui/list-item";
+import { Section } from "@/components/ui/section";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { StatusBadge, StatusDot, type StatusTone } from "@/components/ui/status";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { cn } from "@/lib/utils";
-import { Section, Switch } from "./controls";
+import { RowNote } from "./row-note";
 
 /*
  * Settings › MCP servers, per project (decisions 2026-12-06 §MCP Apps). The servers the agent's CLI
@@ -33,9 +45,19 @@ const MANAGED_NOTE =
   "Servers you add here run on your own chats in this project. Values marked secret are kept in the macOS Keychain.";
 const NOT_KEPT_NOTE = "This server has no Keychain: secret values last until it stops.";
 const NONE_CONFIGURED = "No servers in your Claude config or .mcp.json for this project.";
-const NONE_MANAGED = "None yet.";
+const NONE_MANAGED = "No servers added here yet";
+const NONE_MANAGED_HINT = "Add one to run it on your own chats in this project.";
 const SECRET_KEEP_HINT = "Stored in the Keychain. Leave empty to keep it.";
 const FAILED = "Could not reach Aftermath. Try again.";
+
+/** Each transport's mark: a command on this Mac, or a server at a URL. */
+type AnyTransport = ConfiguredMcpServer["transport"];
+const TRANSPORT_ICON: Record<AnyTransport, LucideIcon> = { stdio: SquareTerminalIcon, http: GlobeIcon, sse: RadioIcon, other: PlugIcon };
+const TRANSPORT_LABEL: Record<AnyTransport, string> = { stdio: "Command", http: "HTTP", sse: "SSE", other: "Other transport" };
+
+/** The CLI's status words (`mcp-servers.ts`) as a lamp. */
+const statusTone = (status: string): StatusTone =>
+  status === "connected" ? "success" : status === "failed" ? "danger" : status === "needs-auth" ? "warning" : status === "pending" ? "running" : "neutral";
 
 const errorText = (error: { readonly _tag: string; readonly message?: string }): string =>
   error.message !== undefined && (error._tag === "McpServerInvalid" || error._tag === "McpShareFailed") ? error.message : FAILED;
@@ -125,7 +147,7 @@ export function McpServersSection() {
   }, [refresh]);
 
   if (projectId === undefined) {
-    return <p className="text-[13px] text-text-muted">Add a project to manage its MCP servers.</p>;
+    return <EmptyState icon={PlugIcon} title="No project yet" description="Add a project to manage its MCP servers." />;
   }
 
   const save = (d: Draft): void => {
@@ -166,126 +188,104 @@ export function McpServersSection() {
       refresh();
     });
   };
+  const closeForm = (): void => {
+    setDraft(null);
+    setError(null);
+  };
+  const errorNote =
+    error === null ? null : (
+      <RowNote data-testid="settings-error" tone="danger" className="px-0">
+        {error}
+      </RowNote>
+    );
 
   return (
     <>
       {projects.length > 1 ? (
-        <label className="flex items-center gap-2 text-[13px] text-text">
-          <span className="text-text-muted">Project</span>
-          <select
-            data-testid="mcp-project"
-            value={projectId}
-            onChange={(e) => setChosen(e.target.value)}
-            className="rounded-md border border-border bg-bg px-2 py-1 text-[13px] text-text outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Section title="Project">
+          <SettingRow label="Servers of" hint="Each project has its own list.">
+            <Select value={projectId} onValueChange={setChosen}>
+              <SelectTrigger data-testid="mcp-project" size="sm" className="w-56 shrink-0">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {projects.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingRow>
+        </Section>
       ) : null}
-      <Section testId="mcp-configured" title="From your Claude config and .mcp.json" note={CONFIGURED_NOTE}>
+      <Section
+        data-testid="mcp-managed"
+        title="Added in Aftermath"
+        description={list !== null && !list.secretsKept ? `${MANAGED_NOTE} ${NOT_KEPT_NOTE}` : MANAGED_NOTE}
+        actions={
+          list === null ? undefined : (
+            <Button data-testid="mcp-add" variant="default" size="sm" onClick={() => setDraft(EMPTY_DRAFT)}>
+              <Icon icon={PlusIcon} size="sm" />
+              Add server
+            </Button>
+          )
+        }
+      >
         {list === null ? (
-          <Empty>Loading…</Empty>
+          <RowNote>Loading…</RowNote>
+        ) : list.managed.length === 0 ? (
+          <EmptyState icon={PlugIcon} title={NONE_MANAGED} description={NONE_MANAGED_HINT} className="py-6" />
+        ) : (
+          list.managed.map((s) => (
+            <ManagedRow
+              key={s.id}
+              server={s}
+              onEdit={() => {
+                setError(null);
+                setDraft(draftOf(s));
+              }}
+              onEnabled={(on) => setEnabled(s.id, on)}
+              onRemove={() => remove(s.id)}
+              onShare={() => previewShare(s)}
+            />
+          ))
+        )}
+        {draft === null && error !== null ? <div className="px-4">{errorNote}</div> : null}
+      </Section>
+      <Section data-testid="mcp-configured" title="From your Claude config and .mcp.json" description={CONFIGURED_NOTE}>
+        {list === null ? (
+          <RowNote>Loading…</RowNote>
         ) : list.configured.length === 0 ? (
-          <Empty>{NONE_CONFIGURED}</Empty>
+          <RowNote>{NONE_CONFIGURED}</RowNote>
         ) : (
           list.configured.map((s) => <ConfiguredRow key={`${s.source}:${s.name}`} server={s} />)
         )}
       </Section>
-      <Section
-        testId="mcp-managed"
-        title="Added in Aftermath"
-        note={list !== null && !list.secretsKept ? `${MANAGED_NOTE} ${NOT_KEPT_NOTE}` : MANAGED_NOTE}
-      >
-        {list === null ? (
-          <Empty>Loading…</Empty>
-        ) : (
-          <>
-            {list.managed.length === 0 && draft === null ? <Empty>{NONE_MANAGED}</Empty> : null}
-            {list.managed.map((s) =>
-              draft?.id === s.id ? (
-                <ServerForm key={s.id} draft={draft} onChange={setDraft} onSave={save} onCancel={() => setDraft(null)} />
-              ) : (
-                <ManagedRow
-                  key={s.id}
-                  server={s}
-                  onEdit={() => setDraft(draftOf(s))}
-                  onEnabled={(on) => setEnabled(s.id, on)}
-                  onRemove={() => remove(s.id)}
-                  onShare={() => previewShare(s)}
-                />
-              ),
-            )}
-            {draft !== null && draft.id === undefined ? (
-              <ServerForm draft={draft} onChange={setDraft} onSave={save} onCancel={() => setDraft(null)} />
-            ) : null}
-            {draft === null ? (
-              <div className="px-4 py-2.5">
-                <SmallButton testId="mcp-add" onClick={() => setDraft(EMPTY_DRAFT)}>
-                  Add server
-                </SmallButton>
-              </div>
-            ) : null}
-          </>
-        )}
-      </Section>
-      {error === null ? null : (
-        <div data-testid="settings-error" role="alert" className="text-xs text-danger">
-          {error}
-        </div>
-      )}
+      <ServerSheet draft={draft} onChange={setDraft} onSave={save} onCancel={closeForm} error={errorNote} />
       <ShareDialog share={share} onCancel={() => setShare(null)} onConfirm={confirmShare} />
     </>
   );
 }
 
-function Empty({ children }: { readonly children: ReactNode }) {
-  return <div className="px-4 py-2.5 text-[13px] text-text-muted">{children}</div>;
+/** A transport's icon. */
+function TransportIcon({ transport }: { readonly transport: AnyTransport }) {
+  return <Icon icon={TRANSPORT_ICON[transport]} size="md" label={TRANSPORT_LABEL[transport]} />;
 }
 
-function SmallButton({
-  testId,
-  onClick,
-  children,
-  danger,
-  disabled,
-}: {
-  readonly testId: string;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-  readonly danger?: boolean;
-  readonly disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid={testId}
-      onClick={onClick}
-      disabled={disabled}
-      className={cn(
-        "rounded-md border border-border px-2.5 py-1 text-xs hover:bg-surface-2 disabled:opacity-50",
-        danger === true ? "text-danger" : "text-text",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
+/** What a chat saw of the server: its status as a lamp and word, and the tools that have a view. */
 function Seen({ status, viewTools }: { readonly status: string | undefined; readonly viewTools: ReadonlyArray<string> }) {
   return (
     <>
-      {status === undefined ? null : (
-        <span data-testid="mcp-status" className="text-xs text-text-muted">
-          {status}
+      {viewTools.length === 0 ? null : (
+        <span data-testid="mcp-view-tools" className="text-ui-sm text-text-muted">
+          Views: {viewTools.join(", ")}
         </span>
       )}
-      {viewTools.length === 0 ? null : (
-        <span data-testid="mcp-view-tools" className="text-xs text-text-muted">
-          Views: {viewTools.join(", ")}
+      {status === undefined ? null : (
+        <span className="flex items-center gap-1.5 text-ui-sm text-text-muted">
+          <StatusDot tone={statusTone(status)} />
+          <span data-testid="mcp-status">{status}</span>
         </span>
       )}
     </>
@@ -294,21 +294,22 @@ function Seen({ status, viewTools }: { readonly status: string | undefined; read
 
 function ConfiguredRow({ server }: { readonly server: ConfiguredMcpServer }) {
   return (
-    <div data-testid="mcp-configured-row" data-name={server.name} className="flex flex-col gap-0.5 px-4 py-2.5">
-      <div className="flex items-center gap-2">
-        <span className="font-mono text-[13px] text-text">{server.name}</span>
-        <span data-testid="mcp-source" className="text-xs text-text-muted">
-          {SOURCE_LABEL[server.source]}
-        </span>
-        <span data-testid="mcp-transport" className="text-xs text-text-muted">
-          {server.transport}
-        </span>
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Seen status={server.status} viewTools={server.viewTools} />
-        {server.overridden ? <span className="text-xs text-text-muted">Replaced by the server added in Aftermath</span> : null}
-      </div>
-    </div>
+    <ListItem
+      data-testid="mcp-configured-row"
+      data-name={server.name}
+      className="rounded-none px-4 py-2.5"
+      icon={<TransportIcon transport={server.transport} />}
+      title={<span className="font-mono">{server.name}</span>}
+      meta={
+        <>
+          <span data-testid="mcp-source">{SOURCE_LABEL[server.source]}</span>
+          {" · "}
+          <span data-testid="mcp-transport">{server.transport}</span>
+          {server.overridden ? " · Replaced by the server added in Aftermath" : null}
+        </>
+      }
+      trailing={<Seen status={server.status} viewTools={server.viewTools} />}
+    />
   );
 }
 
@@ -317,7 +318,7 @@ function PairList({ kind, pairs }: { readonly kind: string; readonly pairs: Read
   return (
     <div className="flex flex-wrap gap-x-3 gap-y-0.5">
       {pairs.map((p) => (
-        <span key={p.key} data-testid="mcp-pair" data-key={p.key} className="font-mono text-xs text-text-muted">
+        <span key={p.key} data-testid="mcp-pair" data-key={p.key} className="font-mono text-ui-sm text-text-muted">
           {kind} {p.key}
           {p.secret ? (p.set ? " · secret (Keychain)" : " · secret, not set") : `=${p.value ?? ""}`}
         </span>
@@ -341,47 +342,49 @@ function ManagedRow({
 }) {
   const target = server.transport === "stdio" ? [server.command, ...server.args].join(" ") : server.url;
   return (
-    <div data-testid="mcp-managed-row" data-name={server.name} className="flex items-start justify-between gap-4 px-4 py-2.5">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-[13px] text-text">{server.name}</span>
-          <span data-testid="mcp-transport" className="text-xs text-text-muted">
-            {server.transport}
+    <div data-testid="mcp-managed-row" data-name={server.name} className="flex flex-col gap-2 px-4 py-3">
+      <ListItem
+        className="p-0"
+        icon={<TransportIcon transport={server.transport} />}
+        title={
+          <span className="flex items-center gap-2">
+            <span className="font-mono">{server.name}</span>
+            <span data-testid="mcp-transport" className="text-ui-sm text-text-muted">
+              {server.transport}
+            </span>
+            {server.inRepo ? <StatusBadge tone="info">in .mcp.json</StatusBadge> : null}
           </span>
-          {server.inRepo ? <span className="text-xs text-text-muted">in .mcp.json</span> : null}
-        </div>
-        <span className="truncate font-mono text-xs text-text-muted">{target}</span>
+        }
+        meta={<span className="font-mono">{target}</span>}
+        trailing={
+          <>
+            <Seen status={server.status} viewTools={server.viewTools} />
+            <Switch
+              data-testid="mcp-enabled"
+              data-checked={server.enabled ? "true" : "false"}
+              aria-label={`Use ${server.name}`}
+              checked={server.enabled}
+              onCheckedChange={onEnabled}
+            />
+          </>
+        }
+      />
+      <div className="flex flex-col gap-2 pl-7">
         <PairList kind="env" pairs={server.env} />
         <PairList kind="header" pairs={server.headers} />
-        <div className="flex flex-wrap items-center gap-3">
-          <Seen status={server.status} viewTools={server.viewTools} />
-        </div>
-        <div className="mt-1 flex gap-2">
-          <SmallButton testId="mcp-edit" onClick={onEdit}>
+        <div className="flex flex-wrap gap-2">
+          <Button data-testid="mcp-edit" variant="secondary" size="sm" onClick={onEdit}>
             Edit
-          </SmallButton>
-          <SmallButton testId="mcp-share" onClick={onShare}>
+          </Button>
+          <Button data-testid="mcp-share" variant="secondary" size="sm" onClick={onShare}>
             Share with repo (.mcp.json)
-          </SmallButton>
-          <SmallButton testId="mcp-remove" onClick={onRemove} danger>
+          </Button>
+          <Button data-testid="mcp-remove" variant="danger" size="sm" className="ml-auto" onClick={onRemove}>
             Remove
-          </SmallButton>
+          </Button>
         </div>
       </div>
-      <Switch testId="mcp-enabled" label={`Use ${server.name}`} checked={server.enabled} onChange={onEnabled} />
     </div>
-  );
-}
-
-const inputClass =
-  "rounded-md border border-border bg-bg px-2 py-1 font-mono text-xs text-text outline-none focus-visible:ring-1 focus-visible:ring-ring";
-
-function Field({ label, children }: { readonly label: string; readonly children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-0.5">
-      <span className="text-xs text-text-muted">{label}</span>
-      {children}
-    </label>
   );
 }
 
@@ -397,19 +400,19 @@ function PairsEditor({
   const set = (i: number, patch: Partial<PairDraft>) => onChange(pairs.map((p, j) => (j === i ? { ...p, ...patch } : p)));
   const title = kind === "env" ? "Environment variables" : "Headers";
   return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs text-text-muted">{title}</span>
+    <div className="flex flex-col gap-2">
+      <span className="text-ui-base font-medium text-text">{title}</span>
       {pairs.map((p, i) => (
         <div key={i} data-testid={`mcp-form-${kind}`} className="flex items-center gap-2">
-          <input
+          <Input
             aria-label={`${title}: name`}
             data-testid="mcp-pair-key"
             value={p.key}
             onChange={(e) => set(i, { key: e.target.value })}
             placeholder={kind === "env" ? "API_KEY" : "Authorization"}
-            className={cn(inputClass, "w-40")}
+            className="w-40 shrink-0 font-mono"
           />
-          <input
+          <Input
             aria-label={`${title}: value`}
             data-testid="mcp-pair-value"
             type={p.secret ? "password" : "text"}
@@ -417,84 +420,120 @@ function PairsEditor({
             value={p.value}
             onChange={(e) => set(i, { value: e.target.value })}
             placeholder={p.secret && p.stored ? SECRET_KEEP_HINT : ""}
-            className={cn(inputClass, "min-w-0 flex-1")}
+            className="min-w-0 flex-1 font-mono"
           />
-          <label className="flex items-center gap-1 text-xs text-text-muted">
+          <label className="flex shrink-0 items-center gap-1.5 text-ui-sm text-text-muted">
             <input
               type="checkbox"
               data-testid="mcp-pair-secret"
               checked={p.secret}
               onChange={(e) => set(i, { secret: e.target.checked, stored: false })}
+              className="size-icon-sm accent-tint"
             />
             Secret
           </label>
-          <button
-            type="button"
+          <Button
             aria-label="Remove"
             data-testid="mcp-pair-remove"
+            variant="ghost"
+            size="icon-sm"
             onClick={() => onChange(pairs.filter((_, j) => j !== i))}
-            className="text-xs text-text-muted hover:text-text"
           >
-            ✕
-          </button>
+            <Icon icon={XIcon} size="sm" />
+          </Button>
         </div>
       ))}
       <div>
-        <SmallButton
-          testId={`mcp-add-${kind}`}
+        <Button
+          data-testid={`mcp-add-${kind}`}
+          variant="secondary"
+          size="sm"
           onClick={() => onChange([...pairs, { key: "", value: "", secret: true, stored: false }])}
         >
+          <Icon icon={PlusIcon} size="sm" />
           {kind === "env" ? "Add variable" : "Add header"}
-        </SmallButton>
+        </Button>
       </div>
     </div>
   );
 }
 
-function ServerForm({
+/** The add/edit sheet: open while there is a draft. */
+function ServerSheet({
   draft,
   onChange,
   onSave,
   onCancel,
+  error,
 }: {
-  readonly draft: Draft;
+  readonly draft: Draft | null;
   readonly onChange: (next: Draft) => void;
   readonly onSave: (d: Draft) => void;
   readonly onCancel: () => void;
+  readonly error: ReactNode;
 }) {
+  return (
+    <Dialog open={draft !== null} onOpenChange={(open) => (open ? undefined : onCancel())}>
+      {draft === null ? null : (
+        <DialogContent data-testid="mcp-form" className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>{draft.id === undefined ? "Add server" : `Edit ${draft.name}`}</DialogTitle>
+            <DialogDescription>{MANAGED_NOTE}</DialogDescription>
+          </DialogHeader>
+          <ServerForm draft={draft} onChange={onChange} />
+          {error}
+          <DialogFooter>
+            <Button data-testid="mcp-form-cancel" variant="secondary" size="sm" onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button data-testid="mcp-form-save" variant="default" size="sm" onClick={() => onSave(draft)}>
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      )}
+    </Dialog>
+  );
+}
+
+function ServerForm({ draft, onChange }: { readonly draft: Draft; readonly onChange: (next: Draft) => void }) {
   const set = (patch: Partial<Draft>) => onChange({ ...draft, ...patch });
   return (
-    <div data-testid="mcp-form" className="flex flex-col gap-2 px-4 py-3">
-      <div className="flex gap-2">
-        <Field label="Name">
-          <input data-testid="mcp-form-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} className={inputClass} />
-        </Field>
-        <Field label="Transport">
-          <select
-            data-testid="mcp-form-transport"
-            value={draft.transport}
-            onChange={(e) => set({ transport: e.target.value as McpTransport })}
-            className={inputClass}
-          >
-            <option value="stdio">stdio (a command)</option>
-            <option value="http">http</option>
-            <option value="sse">sse</option>
-          </select>
-        </Field>
+    <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto">
+      <Field label="Name">
+        <Input data-testid="mcp-form-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} className="font-mono" />
+      </Field>
+      <div className="flex flex-col gap-1.5">
+        <span id="mcp-form-transport-label" className="text-ui-base font-medium text-text">
+          Transport
+        </span>
+        <SegmentedControl
+          data-testid="mcp-form-transport"
+          aria-labelledby="mcp-form-transport-label"
+          value={draft.transport}
+          onValueChange={(v) => set({ transport: v as McpTransport })}
+        >
+          {(["stdio", "http", "sse"] as const).map((t) => (
+            <SegmentedControlItem key={t} value={t} data-testid={`mcp-form-transport-${t}`}>
+              <Icon icon={TRANSPORT_ICON[t]} size="sm" />
+              {t === "stdio" ? "stdio (a command)" : t}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
       </div>
       {draft.transport === "stdio" ? (
         <>
           <Field label="Command">
-            <input data-testid="mcp-form-command" value={draft.command} onChange={(e) => set({ command: e.target.value })} className={inputClass} />
+            <Input data-testid="mcp-form-command" value={draft.command} onChange={(e) => set({ command: e.target.value })} className="font-mono" />
           </Field>
           <Field label="Arguments, one per line">
-            <textarea
+            <Textarea
               data-testid="mcp-form-args"
               rows={2}
               spellCheck={false}
               value={draft.args}
               onChange={(e) => set({ args: e.target.value })}
-              className={inputClass}
+              className="font-mono"
             />
           </Field>
           <PairsEditor kind="env" pairs={draft.env} onChange={(env) => set({ env })} />
@@ -502,19 +541,11 @@ function ServerForm({
       ) : (
         <>
           <Field label="URL">
-            <input data-testid="mcp-form-url" value={draft.url} onChange={(e) => set({ url: e.target.value })} className={inputClass} />
+            <Input data-testid="mcp-form-url" value={draft.url} onChange={(e) => set({ url: e.target.value })} className="font-mono" />
           </Field>
           <PairsEditor kind="header" pairs={draft.headers} onChange={(headers) => set({ headers })} />
         </>
       )}
-      <div className="flex justify-end gap-2">
-        <SmallButton testId="mcp-form-cancel" onClick={onCancel}>
-          Cancel
-        </SmallButton>
-        <SmallButton testId="mcp-form-save" onClick={() => onSave(draft)}>
-          Save
-        </SmallButton>
-      </div>
     </div>
   );
 }
@@ -544,17 +575,17 @@ function ShareDialog({
           </DialogHeader>
           <pre
             data-testid="mcp-share-content"
-            className="max-h-80 overflow-auto rounded-md border border-border bg-surface p-3 font-mono text-xs text-text"
+            className="max-h-80 overflow-auto rounded-md border border-border bg-surface p-3 font-mono text-ui-sm text-text"
           >
             {share.proposal.content}
           </pre>
           <DialogFooter>
-            <SmallButton testId="mcp-share-cancel" onClick={onCancel}>
+            <Button data-testid="mcp-share-cancel" variant="secondary" size="sm" onClick={onCancel}>
               Cancel
-            </SmallButton>
-            <SmallButton testId="mcp-share-confirm" onClick={onConfirm}>
+            </Button>
+            <Button data-testid="mcp-share-confirm" variant="default" size="sm" onClick={onConfirm}>
               Write {share.proposal.path}
-            </SmallButton>
+            </Button>
           </DialogFooter>
         </DialogContent>
       )}

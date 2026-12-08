@@ -1,8 +1,13 @@
 import { PAIRING_COPY, type PairedHost, UNPAIR_TIMEOUT_MS } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
+import { LaptopIcon, PlusIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { ListItem } from "@/components/ui/list-item";
+import { Section } from "@/components/ui/section";
 import { call, onConnected } from "@/data/connection";
-import { ActionButton, Row, Section } from "@/settings/controls";
+import { RowNote } from "@/settings/row-note";
 import { ConnectDialog } from "./connect-dialog";
 
 /**
@@ -35,31 +40,42 @@ export function PairedHostsSection() {
   const forget = (hostId: string) => void call((c) => c.ForgetHost({ hostId })).then(refresh);
 
   return (
-    <Section testId="settings-paired-hosts" title={PAIRING_COPY.otherMacsTitle} note={PAIRING_COPY.otherMacsNote}>
+    <Section
+      data-testid="settings-paired-hosts"
+      title={PAIRING_COPY.otherMacsTitle}
+      description={PAIRING_COPY.otherMacsNote}
+      actions={
+        <Button data-testid="remote-add-mac" variant="secondary" size="sm" onClick={() => setConnecting(true)}>
+          <Icon icon={PlusIcon} size="sm" />
+          {PAIRING_COPY.addMac}
+        </Button>
+      }
+    >
       {hosts.length === 0 ? (
-        <Row label={PAIRING_COPY.noPairedHosts} />
+        <RowNote>{PAIRING_COPY.noPairedHosts}</RowNote>
       ) : (
         hosts.map((h) => (
-          <div key={h.hostId} data-testid="paired-host-row" data-host-id={h.hostId} data-paired-as={h.pairedAs} className="flex items-center justify-between gap-4 px-4 py-2.5">
-            <span data-testid="paired-host-name" className="truncate text-[13px] text-text">
-              {h.name}
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <ActionButton testId="paired-host-connect" onClick={() => void window.aftermathShell?.openRemoteWindow?.(h.hostId)}>
-                {PAIRING_COPY.connect}
-              </ActionButton>
-              <ActionButton testId="paired-host-forget" danger onClick={() => forget(h.hostId)}>
-                {PAIRING_COPY.forget}
-              </ActionButton>
-            </div>
-          </div>
+          <ListItem
+            key={h.hostId}
+            data-testid="paired-host-row"
+            data-host-id={h.hostId}
+            data-paired-as={h.pairedAs}
+            className="rounded-none px-4 py-2.5"
+            icon={<Icon icon={LaptopIcon} size="md" />}
+            title={<span data-testid="paired-host-name">{h.name}</span>}
+            trailing={
+              <>
+                <Button data-testid="paired-host-connect" variant="secondary" size="sm" onClick={() => void window.aftermathShell?.openRemoteWindow?.(h.hostId)}>
+                  {PAIRING_COPY.connect}
+                </Button>
+                <Button data-testid="paired-host-forget" variant="danger" size="sm" onClick={() => forget(h.hostId)}>
+                  {PAIRING_COPY.forget}
+                </Button>
+              </>
+            }
+          />
         ))
       )}
-      <div className="flex justify-end px-4 py-2.5">
-        <ActionButton testId="remote-add-mac" onClick={() => setConnecting(true)}>
-          {PAIRING_COPY.addMac}
-        </ActionButton>
-      </div>
       <ConnectDialog
         open={connecting}
         onClose={() => {

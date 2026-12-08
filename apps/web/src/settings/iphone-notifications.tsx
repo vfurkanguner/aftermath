@@ -2,15 +2,19 @@ import { type ApnsStatus, PUSH_COPY } from "@aftermath/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { Effect } from "effect";
-import { ActionButton } from "./controls";
+import { Button } from "@/components/ui/button";
+import { Field, SettingRow } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Section } from "@/components/ui/section";
+import { StatusBadge } from "@/components/ui/status";
+import { Textarea } from "@/components/ui/textarea";
+import { RowNote } from "./row-note";
 
 /*
  * Settings → Remote access → "iPhone notifications" (iPhone spec §6.1, host-only): the owner's APNs
  * key (Key ID, Team ID and the .p8 text), sealed on this Mac. The .p8 never comes back: the status
  * shows only the Key ID and how many iPhones registered.
  */
-
-const FIELD = "rounded-md border border-border bg-bg px-2 py-1.5 font-mono text-xs text-text outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 const errorCopy = (error: unknown): string => {
   const e = error as { _tag?: unknown; reason?: unknown };
@@ -55,67 +59,84 @@ export function IphoneNotifications() {
     });
   };
 
+  const configured = status?.configured === true;
   return (
-    <div data-testid="iphone-notifications" className="flex flex-col gap-2 px-4 py-2.5">
-      <div className="flex flex-col gap-0.5">
-        <span className="text-[13px] text-text">{PUSH_COPY.sectionTitle}</span>
-        <span className="text-xs text-text-muted">{PUSH_COPY.sectionNote}</span>
-      </div>
-      <div className="flex items-center justify-between gap-2">
-        <span data-testid="iphone-notifications-status" data-configured={status?.configured === true ? "true" : "false"} className="text-xs text-text-muted">
-          {status === null
-            ? ""
-            : status.configured
-              ? PUSH_COPY.configured.replace("{keyId}", status.keyId ?? "").replace("{count}", String(status.registered))
-              : PUSH_COPY.notConfigured}
-        </span>
-        {status?.configured === true ? (
-          <ActionButton testId="iphone-notifications-clear" danger onClick={clear}>
-            {PUSH_COPY.clear}
-          </ActionButton>
-        ) : null}
-      </div>
-      <div className="flex gap-2">
-        <input
-          data-testid="apns-key-id"
-          aria-label={PUSH_COPY.keyIdLabel}
-          placeholder={PUSH_COPY.keyIdLabel}
-          value={keyId}
-          spellCheck={false}
-          onChange={(e) => setKeyId(e.target.value.toUpperCase())}
-          className={`${FIELD} w-32`}
-        />
-        <input
-          data-testid="apns-team-id"
-          aria-label={PUSH_COPY.teamIdLabel}
-          placeholder={PUSH_COPY.teamIdLabel}
-          value={teamId}
-          spellCheck={false}
-          onChange={(e) => setTeamId(e.target.value.toUpperCase())}
-          className={`${FIELD} w-32`}
-        />
-      </div>
-      <textarea
-        data-testid="apns-p8"
-        aria-label={PUSH_COPY.p8Label}
-        placeholder={PUSH_COPY.p8Placeholder}
-        value={p8}
-        rows={4}
-        spellCheck={false}
-        autoComplete="off"
-        onChange={(e) => setP8(e.target.value)}
-        className={FIELD}
+    <Section data-testid="iphone-notifications" title={PUSH_COPY.sectionTitle} description={PUSH_COPY.sectionNote}>
+      <SettingRow
+        label="APNs key"
+        aside={
+          <>
+            {status === null ? null : (
+              <StatusBadge
+                data-testid="iphone-notifications-status"
+                data-configured={configured ? "true" : "false"}
+                tone={configured ? "success" : "neutral"}
+              >
+                {status.configured
+                  ? PUSH_COPY.configured.replace("{keyId}", status.keyId ?? "").replace("{count}", String(status.registered))
+                  : PUSH_COPY.notConfigured}
+              </StatusBadge>
+            )}
+            {configured ? (
+              <Button data-testid="iphone-notifications-clear" variant="danger" size="sm" onClick={clear}>
+                {PUSH_COPY.clear}
+              </Button>
+            ) : null}
+          </>
+        }
       />
-      {failed !== null ? (
-        <span data-testid="iphone-notifications-failed" className="text-xs text-danger">
-          {failed}
-        </span>
-      ) : null}
-      <div className="flex justify-end">
-        <ActionButton testId="apns-save" onClick={save} disabled={busy || keyId === "" || teamId === "" || p8.trim() === ""}>
-          {PUSH_COPY.save}
-        </ActionButton>
+      <div className="flex flex-col gap-3 px-4 py-3">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={PUSH_COPY.keyIdLabel}>
+            <Input
+              data-testid="apns-key-id"
+              value={keyId}
+              spellCheck={false}
+              autoComplete="off"
+              className="font-mono"
+              onChange={(e) => setKeyId(e.target.value.toUpperCase())}
+            />
+          </Field>
+          <Field label={PUSH_COPY.teamIdLabel}>
+            <Input
+              data-testid="apns-team-id"
+              value={teamId}
+              spellCheck={false}
+              autoComplete="off"
+              className="font-mono"
+              onChange={(e) => setTeamId(e.target.value.toUpperCase())}
+            />
+          </Field>
+        </div>
+        <Field label={PUSH_COPY.p8Label}>
+          <Textarea
+            data-testid="apns-p8"
+            placeholder={PUSH_COPY.p8Placeholder}
+            value={p8}
+            rows={4}
+            spellCheck={false}
+            autoComplete="off"
+            className="font-mono text-ui-sm md:text-ui-sm"
+            onChange={(e) => setP8(e.target.value)}
+          />
+        </Field>
+        <div className="flex justify-end">
+          <Button
+            data-testid="apns-save"
+            variant="secondary"
+            size="sm"
+            onClick={save}
+            disabled={busy || keyId === "" || teamId === "" || p8.trim() === ""}
+          >
+            {PUSH_COPY.save}
+          </Button>
+        </div>
       </div>
-    </div>
+      {failed !== null ? (
+        <RowNote data-testid="iphone-notifications-failed" tone="danger">
+          {failed}
+        </RowNote>
+      ) : null}
+    </Section>
   );
 }
