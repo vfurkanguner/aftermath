@@ -193,6 +193,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetServerStats: HOST_ONLY,
   // chat
   GetAgents: OPEN,
+  // The handler shows accounts to the owner only; a grantee's chat runs on the host's default.
+  GetNewChatOptions: OPEN,
   WatchWorkspace: filtered("workspace"),
   AddProject: OWNER_REMOTE,
   CreateThread: project("project"),
@@ -231,6 +233,13 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   McpAppReadResource: HOST_ONLY,
   McpAppMessage: HOST_ONLY,
   McpAppModelContext: HOST_ONLY,
+  // MCP servers (Settings, per project): commands that run on this Mac and their secrets; the owner's own window only.
+  ListMcpServers: HOST_ONLY,
+  SaveMcpServer: HOST_ONLY,
+  SetMcpServerEnabled: HOST_ONLY,
+  RemoveMcpServer: HOST_ONLY,
+  PreviewMcpShare: HOST_ONLY,
+  ShareMcpServer: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,

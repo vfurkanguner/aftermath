@@ -7,6 +7,7 @@ import {
   ApprovalNotPending,
   ApprovalOwnerOnly,
   DEVICE_INSTALL_TOOL,
+  DEVICE_SANDBOXED_BUILD_COPY,
   QUESTION_TOOL,
   PLAN_TOOL,
   PROGRESS_TOOL,
@@ -174,6 +175,12 @@ export interface TurnGate {
 const installRaw = (input: unknown): string => {
   const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).path : undefined;
   return typeof raw === "string" ? raw.trim() : "";
+};
+
+/** `device_install_app` names an Xcode project to build (card 2026-12-08). */
+const installProject = (input: unknown): boolean => {
+  const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).project : undefined;
+  return typeof raw === "string" && raw.trim() !== "";
 };
 
 const installPath = (input: unknown): string => {
@@ -617,6 +624,8 @@ const cardRuleFileDeny = (d: DecideInput): Decision | undefined => {
 export const decide = (d: DecideInput): Decision => {
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
+    // Card 2026-12-08: an Xcode project (no build path) is never built for a sandboxed chat.
+    if (installRaw(d.input) === "" && installProject(d.input)) return { kind: "deny", message: DEVICE_SANDBOXED_BUILD_COPY };
     return { kind: "ask", reason: "device-install", path: installPath(d.input), allowAlways: false };
   }
   // C0 §1: before any mode, ask or always-list: rules change only in an owner chat.

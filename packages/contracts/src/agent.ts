@@ -4,6 +4,7 @@ import type { AccountContext } from "./accounts.js";
 import { AGENT_BOARD_SERVER_NAME, REVIEW_SERVER_NAME, REVIEW_TOOL_NAME } from "./board.js";
 import { type AgentInfo, TURN_FAILURE_REASONS } from "./domain.js";
 import type { AgentEvent, QuestionAnswers, SubagentSignal } from "./events.js";
+import type { McpConnection } from "./mcp-apps.js";
 import type { MediaKind, MediaMime } from "./media.js";
 import type { UsageSnapshot } from "./usage-totals.js";
 
@@ -173,6 +174,13 @@ export interface TurnContext {
    * absent on every other turn. Values are non-secret (an env flag, paths).
    */
   readonly turnMcpServers?: Readonly<Record<string, TurnMcpServer>>;
+  /**
+   * MCP servers (Settings, per project): the project's enabled Aftermath-managed servers, by name,
+   * secret values filled in; on an owner chat's turn only. They win over the CLI's own config and
+   * the shared servers of the same name; `turnMcpServers` win over them. Values may be secrets:
+   * never logged, stored or echoed.
+   */
+  readonly projectMcpServers?: Readonly<Record<string, McpConnection>>;
   /**
    * In-process tool servers for this turn (phase 13: `aftermath-board`, the board's card tools),
    * built by the server for this turn alone; absent when the turn gets none. Their handlers

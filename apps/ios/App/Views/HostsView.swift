@@ -4,6 +4,11 @@ import SwiftUI
 /// Paired hosts with their state, and "Add a Mac" (spec §7.3).
 struct HostsView: View {
     @Environment(AppModel.self) private var model
+    @State private var newChat = false
+    @State private var opened: OpenedThread?
+
+    /// The hosts that offer "New chat" (contract ≥ 1.2).
+    private var newChatHosts: [HostModel] { model.hosts.filter(\.offersNewChat) }
 
     var body: some View {
         List {
@@ -36,6 +41,20 @@ struct HostsView: View {
         .navigationTitle("Aftermath")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
+            if !newChatHosts.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { NewChatButton { newChat = true } }
+            }
+        }
+        .sheet(isPresented: $newChat) {
+            // Asks for the project first (and the Mac, with several).
+            if let first = newChatHosts.first(where: \.isConnected) ?? newChatHosts.first {
+                NewChatSheet(hosts: newChatHosts, host: first, projectId: nil) { opened = $0 }
+            }
+        }
+        .navigationDestination(item: $opened) { o in
+            if let host = model.hosts.first(where: { $0.id == o.hostId }) {
+                ThreadScreen(host: host, threadId: o.threadId, unsent: o.unsent, unsentError: o.unsentError)
+            }
         }
         .overlay {
             if model.hosts.isEmpty {

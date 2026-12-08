@@ -35,6 +35,8 @@ import {
   type QueuedMessage,
   type QueuePauseReason,
   type HeartbeatSignal,
+  type McpConnection,
+  type McpStatusSignal,
   type RateLimitSignal,
   type SubagentSignal,
   newChatSandbox,
@@ -394,6 +396,12 @@ const folderExists = (path: string): Effect.Effect<boolean> =>
  */
 export type TurnCaller = "local" | "remote-owner" | "remote-non-owner";
 
+/** See `ChatServiceShape.setProjectMcp`. `servers` never fails (empty on any error). */
+export interface ProjectMcpProvider {
+  readonly servers: (projectId: string) => Effect.Effect<Readonly<Record<string, McpConnection>>>;
+  readonly noteStatus: (projectId: string, servers: McpStatusSignal["servers"]) => void;
+}
+
 /** See `ChatServiceShape.addTurnTools`. Never fails; an empty list gives the turn nothing. */
 export type TurnToolsProvider = (turn: {
   readonly threadId: string;
@@ -598,6 +606,12 @@ export interface ChatServiceShape {
    */
   readonly addTurnInputPrefix: (provider: (threadId: string) => string) => void;
   /**
+   * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
+   * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
+   * the CLI's status of its servers goes (Settings shows it). Set once by the server; none before.
+   */
+  readonly setProjectMcp: (provider: ProjectMcpProvider) => void;
+  /**
    * Thread move: claims idle threads for a move in one synchronous step (no turn, hold, approval,
    * subagent or queued message on any of them; `ThreadBusy` otherwise) and holds them `moving`.
    */
@@ -753,6 +767,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     };
     const turnPromptProviders: TurnPromptProvider[] = [];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
+    let projectMcp: ProjectMcpProvider | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
         .map((provider) => {
@@ -1331,6 +1346,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
             const turnPrompt = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
+            // MCP servers (Settings): the project's managed servers, on the owner's own chats only
+            // (never a card's, a scheduled chat's or a remote non-owner's turn).
+            const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
+            const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1365,6 +1384,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               agentEnv: E2E_TELEMETRY_ENV,
               ...(agentEnvAllow === undefined ? {} : { agentEnvAllow }),
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
+              ...(Object.keys(managedMcp).length === 0 ? {} : { projectMcpServers: managedMcp }),
               ...turnTools,
               ...turnPrompt,
               ...(turn.unprompted ? { unprompted: true } : {}),
@@ -1406,7 +1426,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
                 // Type narrowing only: heartbeat, rate-limit and subagent signals never reach a group (filtered above).
-                if (event.type === "heartbeat" || event.type === "rate-limit" || event.type === "subagent") return Effect.void;
+                if (event.type === "heartbeat" || event.type === "rate-limit" || event.type === "subagent" || event.type === "mcp-status") return Effect.void;
                 // After a terminal event nothing more from the adapter counts; after Stop's group,
                 // only the usage the interrupt's own result reports (C1 §8).
                 if (!storesAfter(event, { stopped, terminal: captured !== undefined })) return Effect.void;
@@ -1467,6 +1487,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               Stream.tap((event) => (event.type === "subagent" ? hub.noteSubagent(threadId, event) : Effect.void)),
               Stream.filter(
                 (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal> => event.type !== "subagent",
+              ),
+              // MCP servers (Settings): the CLI's status of its servers, kept per project, never stored.
+              Stream.tap((event) =>
+                event.type === "mcp-status" ? Effect.sync(() => projectMcp?.noteStatus(thread.projectId, event.servers)) : Effect.void,
+              ),
+              Stream.filter(
+                (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal | McpStatusSignal> =>
+                  event.type !== "mcp-status",
               ),
               Stream.tap(() => Effect.sync(barrier.enter)),
               // One row and one published event per window and part, not per adapter chunk.
@@ -2176,6 +2204,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       addTurnInputPrefix: (provider) => {
         inputPrefixProviders.push(provider);
+      },
+      setProjectMcp: (provider) => {
+        projectMcp = provider;
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);

@@ -136,6 +136,12 @@ final class ThreadModel {
 
     func clearActionError() { actionError = nil }
 
+    /// A new chat whose first message didn't go (spec §12): its words wait in this composer.
+    func restoreUnsent(_ text: String, error: String?) {
+        if draft.isEmpty { draft = text }
+        actionError = error
+    }
+
     private func run(_ call: SteerCall, on connection: HostConnection, done: @escaping @MainActor (_ failed: Bool) -> Void) {
         actionError = nil
         Task {

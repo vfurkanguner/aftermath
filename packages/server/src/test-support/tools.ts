@@ -29,17 +29,36 @@ export const GIT_RUNS: boolean = runs("git", ["--version"]);
 export const PS_RUNS: boolean = runs("/bin/ps", ["-o", "pid=", "-p", String(process.pid)]);
 
 /**
- * `AFTERMATH_REQUIRE_TOOLS=1`: a missing tool fails the tests instead of skipping them (a run that
- * must not go green by skipping: a developer's shell, a CI outside the check sandbox).
+ * `AFTERMATH_REQUIRE_TOOLS`: a missing tool fails the tests instead of skipping them (a run that
+ * must not go green by skipping). `1`: every tool (a developer's shell, a CI outside the check
+ * sandbox); a comma list (`git`): those tools only. Follow-ups E: the merge queue's checks set
+ * `git` (`CHECK_REQUIRED_TOOLS_ENV`), so a check whose sandbox stops git fails loudly instead of
+ * quietly skipping the real-git tests; ps cannot run there at all, so it still skips.
  */
-const REQUIRE_TOOLS = process.env.AFTERMATH_REQUIRE_TOOLS === "1";
+export const requiredTools = (raw: string | undefined): ((tool: string) => boolean) => {
+  const value = (raw ?? "").trim();
+  if (value === "1") return () => true;
+  const names = new Set(
+    value
+      .split(",")
+      .map((n) => n.trim())
+      .filter((n) => n !== ""),
+  );
+  return (tool) => names.has(tool);
+};
+
+const requires = requiredTools(process.env.AFTERMATH_REQUIRE_TOOLS);
 
 /**
  * A skip is never silent: each test file that skips says so on stderr, once, with the tool and
  * why, so a merge check's log shows how much it did not run.
  */
 export const guarded = (tool: string, ok: boolean) => {
-  if (ok || REQUIRE_TOOLS) return test;
+  if (ok) return test;
+  if (requires(tool)) {
+    process.stderr.write(`[test-support] ${tool} cannot run here, and AFTERMATH_REQUIRE_TOOLS requires it: this file's ${tool} tests run and fail.\n`);
+    return test;
+  }
   process.stderr.write(
     `[test-support] ${tool} cannot run here (sandboxed?): this file's ${tool} tests are SKIPPED, not passed. ` +
       "Set AFTERMATH_REQUIRE_TOOLS=1 to fail instead.\n",

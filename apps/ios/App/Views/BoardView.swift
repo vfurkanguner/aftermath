@@ -2,12 +2,14 @@ import AftermathKit
 import SwiftUI
 
 /// A project's board (spec §7.3): a column picker, the column's cards with their attention flags as
-/// badges; tapping a card opens its thread. Read-only: cards are moved on the Mac.
+/// badges; tapping a card opens its thread. "+" adds a card to Backlog or To do (spec §12); cards are
+/// started and moved on the Mac.
 struct BoardView: View {
     let host: HostModel
     @State private var projectId: String?
     @State private var model: BoardModel?
     @State private var column: BoardColumn?
+    @State private var addingCard = false
 
     init(host: HostModel, projectId: String? = nil) {
         self.host = host
@@ -42,6 +44,12 @@ struct BoardView: View {
         .navigationTitle(projectName ?? "Board")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if host.offersNewChat, projectId != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { addingCard = true } label: { Label("New card", systemImage: "plus") }
+                        .accessibilityIdentifier("new-card-button")
+                }
+            }
             if host.projects.count > 1 {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -52,6 +60,14 @@ struct BoardView: View {
                         Label("Project", systemImage: "folder")
                     }
                     .accessibilityIdentifier("board-project-picker")
+                }
+            }
+        }
+        .sheet(isPresented: $addingCard) {
+            if let projectId {
+                NewCardSheet(host: host, projectId: projectId, column: shownColumn.flatMap { NewCardColumn(rawValue: $0.rawValue) }) { card in
+                    // The new card's column shows, so it is seen landing.
+                    column = card.columnKind
                 }
             }
         }
@@ -66,6 +82,8 @@ struct BoardView: View {
             model = nil
         }
     }
+
+    private var shownColumn: BoardColumn? { column ?? model?.board?.suggestedColumn }
 
     private var projectName: String? {
         host.projects.first { $0.id == projectId }?.name

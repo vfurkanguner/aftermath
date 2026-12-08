@@ -223,21 +223,31 @@ const FORMER_DEFAULT_CHECKS: ReadonlyArray<ReadonlyArray<string>> = [
 
 const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) => a.length === b.length && a.every((c, i) => c === b[i]);
 
+/** Follow-ups E: a list saved by this release (`{"checks": […]}`): the owner's own, never upgraded. */
+const decodeSavedChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ checks: Schema.Array(Schema.String) })));
+
 /**
- * `merge.checks.<projectId>`: a JSON list of commands, run in order (trimmed). Unset, unreadable,
+ * `merge.checks.<projectId>`: the commands, run in order (trimmed). Saved as `{"checks": […]}`
+ * (`serializeMergeChecks`); a plain JSON list was saved by an earlier release. Unset, unreadable,
  * or with a blank entry: the default. An empty list runs no checks. A `pnpm install` entry (saved
- * before the install became the harness's step) is dropped: the harness installs. A list equal to an
- * earlier release's default (`FORMER_DEFAULT_CHECKS`) is today's default.
+ * before the install became the harness's step) is dropped: the harness installs. A plain list
+ * equal to an earlier release's default (`FORMER_DEFAULT_CHECKS`) is today's default; a list saved
+ * by this release is kept as it is, so the owner can leave `packaging-externals` out.
  */
 export const parseMergeChecks = (raw: Option.Option<string>): ReadonlyArray<string> => {
   if (Option.isNone(raw)) return DEFAULT_MERGE_CHECKS;
-  const decoded = decodeChecks(raw.value);
+  const saved = decodeSavedChecks(raw.value);
+  const legacy = Option.isNone(saved);
+  const decoded = Option.isSome(saved) ? Option.some(saved.value.checks) : decodeChecks(raw.value);
   if (Option.isNone(decoded)) return DEFAULT_MERGE_CHECKS;
   const checks = decoded.value.map((c) => c.trim());
   if (checks.some((c) => c === "")) return DEFAULT_MERGE_CHECKS;
   const kept = checks.filter((c) => !isInstallCheck(c));
-  return FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? DEFAULT_MERGE_CHECKS : kept;
+  return legacy && FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? DEFAULT_MERGE_CHECKS : kept;
 };
+
+/** What `SetMergeSettings` stores under `merge.checks.<projectId>` (read by `parseMergeChecks`). */
+export const serializeMergeChecks = (checks: ReadonlyArray<string>): string => JSON.stringify({ checks });
 
 /**
  * `SetMergeSettings`' checks as stored: trimmed, blank ones dropped (an empty list runs no

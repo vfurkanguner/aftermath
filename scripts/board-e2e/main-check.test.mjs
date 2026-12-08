@@ -25,6 +25,7 @@ import {
   failedKeys,
   failedTests,
   failureSignature,
+  mainCheckNote,
   markPreExisting,
   noLaneReportCopy,
   toHtml,
@@ -220,6 +221,61 @@ test("a failure counts as main's only when main fails it the same way", () => {
     failureSignature("Error: Timed out 5000ms waiting for expect(locator).toBeVisible()\nLocator: getByTestId('x')"),
     failureSignature("Error: Timed out 5000ms waiting for expect(locator).toBeVisible()\nLocator: getByTestId('y')"),
   );
+});
+
+test("the main check's note tells 'passes at main' from 'fails there differently' (follow-ups E)", () => {
+  const result = (title, message) => ({ titlePath: [title], file: "a.spec.ts", status: "failed", attempts: [{ error: { message } }] });
+  const card = (...results) => ({
+    schemaVersion: "report-1",
+    notes: [],
+    run: { durationMs: 1, results, summary: { selected: results.length, passed: 0, failed: results.length, flaky: 0 } },
+  });
+  const assertion = "Error: expect(received).toBe(expected)";
+  // Every failure fails at main, but differently: never "none of the failures fails there".
+  const allDifferent = markPreExisting(card(result("t1", assertion)), failedKeys([lane([["a.spec.ts", "t1", false, "Test timeout of 30000ms exceeded."]])]), "7dbaccd7865ed0ab");
+  assert.deepEqual(allDifferent.marked, []);
+  const note1 = mainCheckNote(allDifferent.doc, "main", "7dbaccd786");
+  assert.doesNotMatch(note1, /none of the failures fails there/);
+  assert.match(note1, /every failure fails there too, but differently/);
+  // One passes at main, one fails there differently.
+  const mixed = markPreExisting(
+    card(result("t1", assertion), result("t2", assertion)),
+    failedKeys([lane([["a.spec.ts", "t1", false, "Test timeout of 30000ms exceeded."]])]),
+    "7dbaccd7865ed0ab",
+  );
+  assert.match(mainCheckNote(mixed.doc, "main", "7dbaccd786"), /1 failure\(s\) pass there; 1 fail there too, but differently/);
+  // None fails at main.
+  assert.match(mainCheckNote(card(result("t1", assertion)), "main", "7dbaccd786"), /none of the failures fails there/);
+});
+
+test("a failure's signature ignores worktree paths and ids that differ between the card's run and main's (follow-ups E)", () => {
+  assert.equal(
+    failureSignature("Error: ENOENT: no such file or directory, open '/Volumes/dev/app/.aftermath/worktrees/card-x/e2e/out/a.json'"),
+    failureSignature("Error: ENOENT: no such file or directory, open '/private/var/folders/T/ae2e-main-4242-xyz/e2e/out/a.json'"),
+  );
+  assert.equal(
+    failureSignature("Error: card 3f2a9c1e-4b5d-4e6f-8a7b-9c0d1e2f3a4b not found"),
+    failureSignature("Error: card 0a1b2c3d-1111-4222-8333-944455556666 not found"),
+  );
+  assert.equal(failureSignature("Error: no commit 840ffa22 on main"), failureSignature("Error: no commit a0f13c5e on main"));
+  // Different text is still a different failure; a URL's host and port are not a path.
+  assert.notEqual(failureSignature("Error: ENOENT: open '/a/b/c.json'"), failureSignature("Error: EACCES: open '/a/b/c.json'"));
+  assert.match(failureSignature("Error: page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:5173/board"), /localhost:#/);
+});
+
+test("a serial spec marked whole stays whole even when a later test of it is not seen as serial (follow-ups E)", () => {
+  let calls = 0;
+  const flaky = () => (calls += 1) === 1;
+  const plan = rerunPlan(
+    [
+      { file: "s.spec.ts", titlePath: ["one"] },
+      { file: "s.spec.ts", titlePath: ["two"] },
+    ],
+    () => true,
+    flaky,
+  );
+  assert.deepEqual(plan.specs, ["s.spec.ts"]);
+  assert.equal(plan.grep, null);
 });
 
 test("the packaging check is never re-run at main or annotated by the main check", () => {

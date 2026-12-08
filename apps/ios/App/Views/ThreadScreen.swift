@@ -8,10 +8,12 @@ struct ThreadScreen: View {
     let threadId: String
     @State private var model: ThreadModel
 
-    init(host: HostModel, threadId: String) {
+    init(host: HostModel, threadId: String, unsent: String? = nil, unsentError: String? = nil) {
         self.host = host
         self.threadId = threadId
-        _model = State(initialValue: ThreadModel(threadId: threadId))
+        let m = ThreadModel(threadId: threadId)
+        if let unsent { m.restoreUnsent(unsent, error: unsentError) }
+        _model = State(initialValue: m)
     }
 
     var body: some View {

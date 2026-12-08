@@ -68,6 +68,8 @@ export interface McpAppsOptions {
   readonly connections?: ConnectionRegistry;
   /** Test seam: a configured server by project path and name. */
   readonly configured?: (projectPath: string, server: string) => Promise<McpConnection | null>;
+  /** An enabled Aftermath-managed server of the project by name (Settings › MCP servers); it wins over a configured one. */
+  readonly managed?: (projectId: string, server: string) => Promise<McpConnection | null>;
 }
 
 export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
@@ -83,6 +85,7 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
       yield* Effect.addFinalizer(() => Effect.promise(() => proxy.closeAll()));
       const connections = opts.connections ?? mcpConnections;
       const configured = opts.configured ?? ((path: string, server: string) => configuredConnection(path, server));
+      const managed = opts.managed ?? (() => Promise.resolve(null));
       /** threadId → server → the last context a view of it shared. */
       const contexts = new Map<string, Map<string, string>>();
       const rates = new Map<string, number[]>();
@@ -165,12 +168,18 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
           return { thread: thread.value, projectPath: project.value.path, cwd: workdir.path };
         });
 
-      /** How to reach the view's server: the turn's own, else the configs; null when it cannot be dialled. */
-      const connectionOf = (row: McpAppViewRow, projectPath: string) =>
+      /**
+       * How to reach the view's server: the turn's own, else the project's managed server of that
+       * name (Aftermath's beat the CLI's own, as on a turn), else the configs; null when it cannot be dialled.
+       */
+      const connectionOf = (row: McpAppViewRow, place: { readonly projectPath: string; readonly thread: { readonly projectId: string } }) =>
         Effect.suspend(() => {
           const known = connections.get(row.threadId, row.server);
           if (known !== undefined) return Effect.succeed(known);
-          return Effect.promise(() => configured(projectPath, row.server).catch(() => null));
+          return Effect.promise(async () => {
+            const own = await managed(place.thread.projectId, row.server).catch(() => null);
+            return own ?? (await configured(place.projectPath, row.server).catch(() => null));
+          });
         });
 
       const reachable = (threadId: string, toolCallId: string) =>
@@ -182,7 +191,7 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
           if (place.thread.card !== undefined || place.thread.unattended === true) {
             return yield* unavailable("denied", "This view is read-only in a card's or a scheduled chat.");
           }
-          const connection = yield* connectionOf(row, place.projectPath);
+          const connection = yield* connectionOf(row, place);
           if (connection === null) return yield* unavailable("read-only", READ_ONLY_MESSAGE(row.server));
           return { row, place, connection };
         });
@@ -192,7 +201,7 @@ export const mcpAppsLayer = (opts: McpAppsOptions = {}) =>
           Effect.gen(function* () {
             const row = yield* rowOf(threadId, toolCallId);
             const place = yield* placeOf(row);
-            const connection = yield* connectionOf(row, place.projectPath);
+            const connection = yield* connectionOf(row, place);
             const owned = place.thread.card === undefined && place.thread.unattended !== true;
             // Read-only with its note unless the host's own connection really works (card spec).
             const reachableNow = connection !== null && owned ? yield* probe(place.cwd, row.server, connection) : false;

@@ -187,7 +187,35 @@ export function failureSignature(message) {
     .map((l) => l.trim())
     .filter((l) => l !== "");
   const locator = lines.find((l) => l.startsWith("Locator:"));
-  return [lines[0] ?? "", ...(locator === undefined || locator === lines[0] ? [] : [locator])].join(" | ").replace(/\d+/g, "#");
+  return normalizeSignature([lines[0] ?? "", ...(locator === undefined || locator === lines[0] ? [] : [locator])].join(" | "));
+}
+
+/**
+ * Follow-ups E: what differs between the card's run and main's for the same failure. Absolute
+ * paths (the card's worktree against main's `$TMPDIR/ae2e-main-…` checkout) as `<path>`, uuids and
+ * hex ids (card, thread, commit) as `<id>`, then digits as `#`.
+ */
+const normalizeSignature = (s) =>
+  s
+    .replace(/(?<![\w.:/])\/(?:[^\s'"`()<>,;/]+\/)+[^\s'"`()<>,;]*/g, "<path>")
+    .replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, "<id>")
+    .replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b/gi, "<id>")
+    .replace(/\d+/g, "#");
+
+/**
+ * The note the main check adds when no failure was marked pre-existing (`markPreExisting` adds its
+ * own otherwise): it tells the failures that pass at main from those that fail there differently
+ * (follow-ups E), never "none fails there" when some do.
+ */
+export function mainCheckNote(doc, base, short) {
+  const counted = doc.run.results.filter((r) => rerunnable(r) && r.preExistingOnMain !== true);
+  const differently = counted.filter((r) => r.mainChecked === true).length;
+  const passes = counted.length - differently;
+  if (differently === 0) return `Checked against ${base} (${short}): none of the failures fails there.`;
+  if (passes === 0) {
+    return `Checked against ${base} (${short}): every failure fails there too, but differently, so each still counts against this change.`;
+  }
+  return `Checked against ${base} (${short}): ${passes} failure(s) pass there; ${differently} fail there too, but differently. All count against this change.`;
 }
 
 const signatureOf = (r) => failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);

@@ -6,7 +6,9 @@
 // 3. steer: Send from the phone reaches the host's thread; an approval card's Approve resolves it;
 // 4. push: the host's captured APNs request (`AFTERMATH_TEST_APNS=capture:<dir>`) is delivered by
 //    `simctl push`; the banner shows the Notification Service Extension's rewritten text, and the
-//    captured body carries no title in clear.
+//    captured body carries no title in clear;
+// 5. new chat (spec §12): the compose button → message → Send; the thread opens on the phone and
+//    shows on the Mac.
 //
 // How this can fail (written before the code): the build or the simulator never comes up (said in
 // words: CoreSimulatorService denied in a sandbox); the pair link opens nothing or no code; the
@@ -86,6 +88,9 @@ const REPLY_PREFIX = "You said:";
 const REPLY_MARK = "from the simulator";
 /** `tools.json`: asks to run Bash `pnpm test` (an approval in an ask thread). */
 const TOOLS_TEXT = "tools please";
+/** New chat (spec §12): the first message, the thread's title (one line, under 60 characters). */
+const NEW_CHAT_TEXT = "echo new chat from the simulator";
+const NEW_CHAT_MARK = "new chat from the simulator";
 const PUSH_TITLE = "Phone sim secret push";
 const PUSH_BODY = "Needs approval: Bash `pnpm test`";
 
@@ -441,5 +446,40 @@ test("ios-sim-push", async () => {
   expect(request).toBeDefined();
   expect((await rpcDetailed(a.page, "RespondToApproval", { threadId: thread.id, requestId: request!.body.requestId, decision: "deny" })).ok).toBe(true);
   await waitTurnEnd(a.dataDir, thread.id, turnId, TURN_MS);
+  await screenshot(a.page, t, "a-after");
+});
+
+// iPhone spec §12 (contract 1.2): New chat from the phone. The compose button opens the sheet with
+// the message focused and the host's options; Send makes the thread with the Mac's defaults, sends
+// the first message and opens the thread, whose reply streams in; the thread is on the Mac (its
+// sidebar) with that message as its first user message and its title.
+// How this can fail: no compose button (the phone reading the host as older than 1.2); the sheet
+// without focus or options (`GetNewChatOptions` refused); Send making no thread, or a thread without
+// the message; the thread not opening on the phone or not shown on the Mac.
+test("ios-sim-new-chat", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-new-chat";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const { phone, simShot } = startFlow(t, "testNewChat", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_NEW_CHAT_TEXT: NEW_CHAT_TEXT,
+    AFTERMATH_E2E_REPLY_PREFIX: REPLY_PREFIX,
+    AFTERMATH_E2E_REPLY_MARK: NEW_CHAT_MARK,
+  });
+  await phone.says("sent");
+  simShot("new-chat-thread");
+  await phone.passed();
+
+  // The thread the phone made: in this project, titled by its message, run on the Mac's defaults.
+  type MadeThread = { id: string; title: string; projectId: string; permissionMode: string };
+  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => x.title === NEW_CHAT_TEXT);
+  expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
+  expect(made).toMatchObject({ projectId, permissionMode: "auto" });
+  const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
+  expect(userMessages.map((e) => e.body.text)).toEqual([NEW_CHAT_TEXT]);
+  expect((await waitTurnEnd(a.dataDir, made!.id, userMessages[0]!.turnId, TURN_MS)).type).toBe("turn-completed");
+  // And on the Mac: its sidebar lists it.
+  await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
   await screenshot(a.page, t, "a-after");
 });

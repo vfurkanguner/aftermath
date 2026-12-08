@@ -175,9 +175,16 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
     }
     // The owner took the last update of this branch back: left alone until main moves on. The
     // newest move of THIS branch is read: another card's update or a sync of main never ends the hold.
+    // The hold lasts only while main is still the commit that update merged in (the undone merge's
+    // second parent): once main has moved on, the branch takes the new main.
     const last = yield* input.moves.lastOnRef(input.projectId, cardRef);
-    if (last !== null && last.reason === "undo" && last.ref === cardRef && last.newSha === head) {
-      return skipped("its last update from main was undone");
+    if (last !== null && last.reason === "undo" && last.ref === cardRef && last.newSha === head && FULL_SHA.test(last.oldSha)) {
+      const undoneMain = sha(
+        yield* git.run(git.realRoot, ["rev-parse", "--verify", "-q", `${last.oldSha}^2`], { readOnly: true }).pipe(
+          Effect.catch(() => Effect.succeed("")),
+        ),
+      );
+      if (undoneMain === null || undoneMain === mainSha) return skipped("its last update from main was undone");
     }
     const status = yield* git.records(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
     if (status.some(countsAsDirty)) return skipped("uncommitted changes in the card's worktree");
