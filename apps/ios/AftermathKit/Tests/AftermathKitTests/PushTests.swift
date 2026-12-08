@@ -82,12 +82,79 @@ final class SharedStoreTests: XCTestCase {
         try shared.save(PairedHost(hostId: "h2", hostPub: "k", hostName: "VPS", deviceId: "d2", routes: [], owner: true))
         shared.adopt(from: legacy)
         XCTAssertEqual(Set(shared.hosts().map(\.hostId)), ["h", "h2"])
+        // Moved, not copied: the originals are gone from the app's own group.
+        XCTAssertNil(legacy.get(HostStore.hostsKey))
+        XCTAssertNil(legacy.get("pushkey.h"))
+    }
+
+    func testAPushKeyLeftInTheOwnGroupByAnEarlierAdoptGoesOnceItsHostIsUnpaired() throws {
+        // An M4 build adopted and left the originals; the host was unpaired since (only the shared
+        // copy went). The next launch drops the leftover secret instead of keeping it for good.
+        let legacy = MemoryStore()
+        let old = HostStore(store: legacy)
+        try old.save(PairedHost(hostId: "h", hostPub: "k", hostName: "Mac", deviceId: "d", routes: [], owner: true))
+        try old.savePushKey(SymmetricKey(size: .bits256), hostId: "h")
+        let sharedItems = MemoryStore()
+        try sharedItems.set(HostStore.hostsKey, legacy.get(HostStore.hostsKey)!)
+        let shared = HostStore(store: sharedItems)
+        try shared.remove("h")
+        shared.adopt(from: legacy)
+        XCTAssertEqual(shared.hosts(), [])
+        XCTAssertNil(shared.pushKey(hostId: "h"))
+        XCTAssertNil(legacy.get("pushkey.h"))
+        XCTAssertNil(legacy.get(HostStore.hostsKey))
+    }
+
+    func testAPushKeyThatFailsToCopyStaysForTheNextLaunch() throws {
+        let legacy = MemoryStore()
+        let old = HostStore(store: legacy)
+        try old.save(PairedHost(hostId: "h", hostPub: "k", hostName: "Mac", deviceId: "d", routes: [], owner: true))
+        try old.savePushKey(SymmetricKey(size: .bits256), hostId: "h")
+        let failing = RefusingStore(refused: ["pushkey.h"])
+        HostStore(store: failing).adopt(from: legacy)
+        XCTAssertNotNil(legacy.get("pushkey.h"))
+        XCTAssertNotNil(legacy.get(HostStore.hostsKey))
+        // Next launch the copy works: moved, and nothing is left behind.
+        failing.refused = []
+        let shared = HostStore(store: failing)
+        shared.adopt(from: legacy)
+        XCTAssertNotNil(shared.pushKey(hostId: "h"))
+        XCTAssertNil(legacy.get("pushkey.h"))
+        XCTAssertNil(legacy.get(HostStore.hostsKey))
+    }
+
+    func testTheLegacyStoreIsScopedToTheOwnGroupAndOnlyWhenTheSharedGroupIsReal() {
+        let shared = KeychainStore(accessGroup: "T.co.getaftermath.ios.shared")
+        let legacy = SharedKeychain.legacy(shared: shared, ownGroup: "T.co.getaftermath.ios") as? KeychainStore
+        XCTAssertEqual(legacy?.accessGroup, "T.co.getaftermath.ios")
+        XCTAssertEqual(legacy?.service, shared.service)
+        // Fallen back to the app's own items (unsigned build), or no own group: nothing to move —
+        // an unscoped delete would reach the very items in use.
+        XCTAssertNil(SharedKeychain.legacy(shared: KeychainStore(), ownGroup: "T.co.getaftermath.ios"))
+        XCTAssertNil(SharedKeychain.legacy(shared: shared, ownGroup: nil))
+        XCTAssertNil(SharedKeychain.legacy(shared: shared, ownGroup: "T.co.getaftermath.ios.shared"))
+        XCTAssertNil(SharedKeychain.groupValue("$(AppIdentifierPrefix)co.getaftermath.ios"))
     }
 
     func testTheRegistrationPayloadIsHexAndItsGateway() {
         XCTAssertEqual(PushRegistration.payload(token: Data([0x0a, 0xff]), sandbox: true), .object(["token": .string("0aff"), "env": .string("sandbox")]))
         XCTAssertEqual(PushRegistration.payload(token: Data([1]), sandbox: false), .object(["token": .string("01"), "env": .string("production")]))
     }
+}
+
+/// A memory store whose writes to `refused` keys fail.
+final class RefusingStore: SecretStore, @unchecked Sendable {
+    let items = MemoryStore()
+    var refused: Set<String>
+
+    init(refused: Set<String>) { self.refused = refused }
+
+    func get(_ key: String) -> Data? { items.get(key) }
+    func set(_ key: String, _ data: Data) throws {
+        if refused.contains(key) { throw StoreError(status: -25300) }
+        try items.set(key, data)
+    }
+    func delete(_ key: String) { items.delete(key) }
 }
 
 final class TextLog: @unchecked Sendable {

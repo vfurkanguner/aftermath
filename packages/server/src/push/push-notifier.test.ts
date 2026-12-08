@@ -1,9 +1,9 @@
 import { PUSH_PREFS_DEFAULT } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Duration, Effect, Schedule, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import type { PushTarget } from "../db/push.js";
 import type { PushMessage } from "./apns.js";
-import { approvalWhat, type FlaggedCard, makePushNotifier, type PushNotifierDeps } from "./push-notifier.js";
+import { approvalWhat, BOARD_COALESCE_MS, type FlaggedCard, makePushNotifier, type PushNotifierDeps, runPushNotifier } from "./push-notifier.js";
 
 const target = (deviceId: string, accountId: string, isOwner: boolean, prefs = PUSH_PREFS_DEFAULT): PushTarget => ({
   deviceId,
@@ -40,7 +40,7 @@ const setup = (over: Partial<Omit<PushNotifierDeps, "targets">> & { targets?: re
     lastReply: () => Effect.succeed("3 files changed.\nAll tests pass."),
     now: () => 42,
   };
-  return { notifier: makePushNotifier(deps), sent, flagged };
+  return { notifier: makePushNotifier(deps), deps, sent, flagged };
 };
 
 const run = <A>(e: Effect.Effect<A>) => Effect.runPromise(e);
@@ -175,6 +175,22 @@ test("no host identity yet: nothing is sent", async () => {
   const { notifier, sent } = setup({ host: Effect.succeed(undefined) });
   await run(notifier.onActivity(ask("t1")));
   expect(sent).toEqual([]);
+});
+
+test("a board that never goes quiet still pushes a new flag within a coalescing window", async () => {
+  const { deps, sent, flagged } = setup();
+  // A busy board: a signal every 50 ms (well inside the 250 ms window) for as long as the test runs.
+  const busy = Stream.fromSchedule(Schedule.spaced(Duration.millis(50))).pipe(Stream.map(() => "p1"));
+  await run(
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* runPushNotifier(deps, { activity: Stream.never, boardChanges: busy });
+        flagged.push({ cardId: "c1", projectId: "p1", projectName: "aftermath", title: "Fix login", threadId: "t1", attention: "failed" });
+        yield* Effect.sleep(Duration.millis(BOARD_COALESCE_MS * 3));
+      }),
+    ),
+  );
+  expect(sent.map((s) => s.message.kind)).toEqual(["card-stuck", "card-stuck"]);
 });
 
 test("the approval line names the tool and its command", () => {

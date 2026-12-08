@@ -70,7 +70,10 @@ const REMEMBERED_APPROVALS = 256;
 const REPLY_SNIPPET = 140;
 /** Phones one event delivers to at once. */
 const DELIVERY_CONCURRENCY = 4;
-/** Board signals arrive in bursts; one flagged-cards read per quiet spell. */
+/**
+ * Board signals arrive in bursts: one flagged-cards read per window, which opens at a window's first
+ * signal — so a steady stream of signals (a busy board) still reads at least this often.
+ */
 export const BOARD_COALESCE_MS = 250;
 const SUMMARY_MAX = 80;
 
@@ -256,7 +259,10 @@ export const runPushNotifier = (
     const locked = (effect: Effect.Effect<void>) => Semaphore.withPermit(lock, effect);
     yield* notifier.seed.pipe(guarded("seed"));
     yield* Stream.runForEach(inputs.activity, (a) => locked(notifier.onActivity(a).pipe(guarded("activity")))).pipe(Effect.forkScoped);
-    // Every board signal re-reads the flagged cards: a burst of them is one read.
-    yield* Stream.runForEach(inputs.boardChanges.pipe(Stream.debounce(Duration.millis(BOARD_COALESCE_MS))), (p) => locked(notifier.onBoardChange(p).pipe(guarded("board")))).pipe(Effect.forkScoped);
+    // Every board signal re-reads the flagged cards: a window's signals are one read. Not a debounce:
+    // that waits for a quiet spell, which a busy board never has, and a new flag's push would wait too.
+    yield* Stream.runForEach(inputs.boardChanges.pipe(Stream.groupedWithin(Number.MAX_SAFE_INTEGER, Duration.millis(BOARD_COALESCE_MS))), (ps) =>
+      locked(notifier.onBoardChange(ps.at(-1) ?? ALL_PROJECTS).pipe(guarded("board"))),
+    ).pipe(Effect.forkScoped);
     return notifier;
   });

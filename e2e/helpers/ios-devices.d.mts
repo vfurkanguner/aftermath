@@ -6,3 +6,8 @@ export declare function staleIosDevices<T extends IosDevice>(devices: T[], alive
 export declare function defaultSetDevices(): IosDevice[];
 export declare function destroyIosDevice(device: IosDevice): void;
 export declare function sweepStaleIosDevices(): { swept: number; kept: number };
+export declare function iosDerivedDataDir(root: string, dir?: string): string;
+export declare function iosLogsDir(pid: number, dir?: string): string;
+export declare function staleIosLogDirs(names: string[], alive?: (pid: number) => boolean): string[];
+export declare function sweepStaleIosLogs(dir?: string): number;
+export declare function newestXctestrun(files: { name: string; mtimeMs: number }[], scheme: string): string | undefined;

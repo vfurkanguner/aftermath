@@ -731,6 +731,8 @@ export class ApprovalGate extends Context.Service<
       /** A plan (`ExitPlanMode`): the mode an approval goes on in, or the feedback a denial sends back. */
       plan?: PlanAnswer,
     ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
+    /** The tool a pending request of the thread asks about; undefined when none is pending. */
+    readonly pendingTool: (threadId: string, requestId: string) => string | undefined;
     /**
      * MCP Apps (spec 2026-12-07 §3.4): a view's `tools/call` in an owner chat, decided as the model's
      * own call would be (the thread's mode and always-list). An ask opens on `turnId` (the view's
@@ -1112,6 +1114,10 @@ export const approvalGateLayer = Layer.effect(
       approve,
       approveAppCall,
       respond,
+      pendingTool: (threadId, requestId) => {
+        const request = pending.get(requestId);
+        return request === undefined || request.threadId !== threadId ? undefined : request.toolName;
+      },
       cancelAll,
       cancelAppAsks,
       stats: () => ({ pending: pending.size, openTurns: openTurns.size }),

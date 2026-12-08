@@ -122,6 +122,10 @@ public final class HostStore: @unchecked Sendable {
 
     func read() -> [PairedHost] {
         guard let data = store.get(Self.hostsKey) else { return [] }
+        return Self.decode(data)
+    }
+
+    static func decode(_ data: Data) -> [PairedHost] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([PairedHost].self, from: data)) ?? []

@@ -45,6 +45,7 @@ import {
   startRig,
 } from "../helpers/ios-sim";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
+import { iosLogsDir } from "../helpers/ios-devices.mjs";
 import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
 import { target } from "../helpers/target";
 
@@ -112,7 +113,12 @@ let listedId = "";
 let deviceId = "";
 /** The stand-in APNs token the phone registers (`-AftermathTestPushToken`), 32 bytes as hex. */
 const pushToken = randomBytes(32).toString("hex");
-const logs = join(tmpdir(), `aftermath-e2e-ios-logs-${process.pid}`);
+/**
+ * The build log and each flow's log, result bundle, screenshots and pushed payloads: kept after the
+ * run as its phone-side evidence (the report names them), swept by the next device-lane run once
+ * this worker is gone (`sweepStaleIosLogs`).
+ */
+const logs = iosLogsDir(process.pid);
 
 test.beforeAll(async ({}, info) => {
   info.setTimeout(SETUP_MS);
@@ -385,15 +391,22 @@ test("ios-sim-push", async () => {
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
   const a = host!;
   const thread = await createThread(a.page, projectId, PUSH_TITLE, { permissionMode: "ask" });
+  // ios-sim-pair left this row: only a newer write shows the relaunched app registered again.
+  const registeredAt = () => query(`SELECT updated_at AS at FROM push_registrations WHERE device_id = ?`, deviceId)[0]?.at as string | undefined;
+  const pairedAt = registeredAt();
+  expect(pairedAt, "ios-sim-pair registered").toBeDefined();
   const { phone, simShot } = startFlow(t, "testPush", {
     AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
     AFTERMATH_E2E_PUSH_TITLE: PUSH_TITLE,
     AFTERMATH_E2E_PUSH_BODY: PUSH_BODY,
   });
 
-  // Launched and connected: registered (again) with the stand-in token.
+  // Launched and connected: registered again (a fresh write, not pair's row) with the stand-in token.
   await phone.says("launched");
-  await expect.poll(() => query(`SELECT token FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken }]);
+  await expect
+    .poll(() => (registeredAt() ?? "") > pairedAt!, { timeout: UI_MS, message: "the relaunched app registered its token again" })
+    .toBe(true);
+  expect(query(`SELECT token FROM push_registrations WHERE device_id = ?`, deviceId)).toEqual([{ token: pushToken }]);
   rig!.toPhone("registered");
   await phone.says("home");
 
