@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "apps/ios/UITests/PhoneFlows.swift" },
+      "output": "Wrote apps/ios/UITests/PhoneFlows.swift",
+      "apply": [{ "op": "write", "path": "apps/ios/UITests/PhoneFlows.swift", "text": "// the test turn's own UI flow\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": { "file_path": "apps/ios/Aftermath.xcodeproj/project.pbxproj" },
+      "output": "Added the UITests target to apps/ios/Aftermath.xcodeproj/project.pbxproj",
+      "apply": [{ "op": "write", "path": "apps/ios/Aftermath.xcodeproj/project.pbxproj", "text": "// a new UITests target\n" }]
+    },
+    { "type": "text", "text": "Swift UI flow written; the project gained a test target." }
+  ]
+}

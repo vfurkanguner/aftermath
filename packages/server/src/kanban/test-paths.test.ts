@@ -32,6 +32,40 @@ describe("isTestPath", () => {
   it("a spec-named file in a deeper e2e/ folder is still a test (by its name)", () => {
     expect(isTestPath("apps/web/e2e/flows/login.spec.ts")).toBe(true);
   });
+
+  describe("Swift / Xcode tests", () => {
+    it.each([
+      // Under a UITests folder (the 2026-12-08 false positive), any file type.
+      "apps/ios/UITests/PhoneFlows.swift",
+      "apps/ios/UITests/Info.plist",
+      // Under a Tests folder, and a folder ending in Tests.
+      "apps/ios/AftermathKit/Tests/AftermathKitTests/NoiseTests.swift",
+      "apps/ios/AftermathKit/Tests/helpers.swift",
+      "apps/ios/AftermathKitTests/Fixtures/hello.json",
+      "apps/ios/PhoneUITests/Helpers.swift",
+      // By the file name, anywhere.
+      "apps/ios/Sources/NoiseTests.swift",
+      "apps/ios/Sources/NoiseTest.swift",
+    ])("%s is a test file", (p) => expect(isTestPath(p)).toBe(true));
+
+    it.each([
+      "apps/ios/Sources/Noise.swift",
+      "apps/ios/AftermathKit/Package.swift",
+      // Only the exact suffix counts, case-sensitive.
+      "apps/ios/Sources/Testsuite.swift",
+      "apps/ios/Sources/Tests.swift",
+      "apps/ios/Sources/NoiseTests.swift.orig",
+      "apps/ios/TestsSupport/a.swift",
+      "apps/web/tests/helpers.ts",
+      // Xcode projects are product, even when they only add a test target or sit under Tests.
+      "apps/ios/Aftermath.xcodeproj/project.pbxproj",
+      "apps/ios/AftermathTests.xcodeproj/project.pbxproj",
+      "apps/ios/Aftermath.xcodeproj/xcshareddata/xcschemes/AftermathUITests.xcscheme",
+      "apps/ios/UITests/Fixture.xcodeproj/project.pbxproj",
+      "apps/ios/Aftermath.xcworkspace/contents.xcworkspacedata",
+      "apps/ios/Tests/project.pbxproj",
+    ])("%s is not a test file", (p) => expect(isTestPath(p)).toBe(false));
+  });
 });
 
 describe("isE2eArtifactPath", () => {
@@ -125,6 +159,37 @@ describe("productChangesSince", () => {
   it("ignores a test already deleted at approval", () => {
     const deleted = approval([file("src/a.ts", "a1"), file("e2e/x.spec.ts", null)]);
     expect(productChangesSince(deleted, deleted.files)).toEqual([]);
+  });
+
+  describe("Swift / Xcode tests", () => {
+    const ios = approval([file("apps/ios/Sources/Noise.swift", "n1"), file("apps/ios/UITests/PhoneFlows.swift", "f1")]);
+
+    it("a UITests flow edited or added by the test turn is no product change", () => {
+      expect(
+        productChangesSince(ios, [
+          file("apps/ios/Sources/Noise.swift", "n1"),
+          file("apps/ios/UITests/PhoneFlows.swift", "f2"),
+          file("apps/ios/AftermathKit/Tests/AftermathKitTests/NoiseTests.swift", "t1", true),
+        ]),
+      ).toEqual([]);
+    });
+
+    it("a deleted Swift test still counts", () => {
+      expect(productChangesSince(ios, [file("apps/ios/Sources/Noise.swift", "n1"), file("apps/ios/UITests/PhoneFlows.swift", null)])).toEqual([
+        "apps/ios/UITests/PhoneFlows.swift",
+      ]);
+      expect(productChangesSince(ios, [file("apps/ios/Sources/Noise.swift", "n1")])).toEqual(["apps/ios/UITests/PhoneFlows.swift"]);
+    });
+
+    it("Swift product code and an Xcode project that only adds a test target still count", () => {
+      expect(
+        productChangesSince(ios, [
+          file("apps/ios/Sources/Noise.swift", "n2"),
+          file("apps/ios/UITests/PhoneFlows.swift", "f1"),
+          file("apps/ios/Aftermath.xcodeproj/project.pbxproj", "p1"),
+        ]),
+      ).toEqual(["apps/ios/Aftermath.xcodeproj/project.pbxproj", "apps/ios/Sources/Noise.swift"]);
+    });
   });
 
   describe("generated e2e output (e2e/artifacts)", () => {

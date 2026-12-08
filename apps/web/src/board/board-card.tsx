@@ -95,6 +95,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         failureReason={card.failureReason}
         waitingFor={card.waitingFor}
         testRunsRunning={card.testRunsRunning ?? null}
+        wholeSuiteRunning={card.wholeSuiteRunning ?? null}
         retryAt={card.retryAt}
         testsPassed={card.testsPassed}
         sandboxSkipped={card.sandboxSkipped ?? 0}

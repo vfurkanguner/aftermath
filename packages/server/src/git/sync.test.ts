@@ -419,7 +419,9 @@ test("after an undo, a card's update from main (another ref, now the newest move
     expect(again).toMatchObject({ kind: "skipped", reason: "last sync was undone" });
   }
   expect(out(p.path, "rev-parse", "HEAD")).toBe(p.before);
-});
+  // A sync, an undo and two more syncs with fetches against a local remote: slow on a loaded
+  // machine (it timed out at the default 5s in the merge check, 2026-12-08).
+}, 30_000);
 
 test("after an undo the loop leaves that upstream commit alone, then syncs once the upstream moves on", async () => {
   const { p, h, log } = await syncedProject();

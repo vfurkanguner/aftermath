@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
-import { copyFile, lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   E2E_TELEMETRY_ENV,
@@ -108,7 +108,86 @@ export interface SuiteSpec {
    * suites only: a sandboxed one keeps its minimal env.
    */
   readonly extraEnv?: Readonly<Record<string, string>>;
+  /**
+   * The plan handshake (owner 2026-12-08; unsandboxed suites only): the suite is told
+   * `E2E_PLAN_FILE` / `E2E_GO_FILE`, writes its plan once it knows its selection, and waits for the
+   * go. `plan` answers it (waiting for the whole-suite slot when the plan says so); the suite's
+   * time limit then starts again at the go, from the grant's `timeoutMs`: time spent waiting for a
+   * slot never counts. A suite that never writes a plan runs as before, on `timeoutMs`.
+   */
+  readonly plan?: (plan: SuitePlan) => Promise<SuiteGrant>;
+  /** The workers this suite was told to share as it started (`E2E_PARALLEL_RUNS`), recorded in an unplanned run's report. */
+  readonly workers?: number;
 }
+
+/** What a suite says about its selection before it runs (`<output>/board-plan.json`). */
+export interface SuitePlan {
+  /** It runs the whole suite (the change touches the e2e harness or the app's boot path). */
+  readonly wholeSuite: boolean;
+  /** The tests it selected, and every runnable test of the suite (null: not said). */
+  readonly tests: number | null;
+  readonly suiteTests: number | null;
+  /** Time to reserve after the tests (a whole-suite run's main check), ms. */
+  readonly reserveMs: number;
+}
+
+/** The board's go (`<output>/board-go.json`): the slot, the workers, and the run's own time limit. */
+export interface SuiteGrant {
+  readonly slot: "test" | "whole-suite";
+  readonly workers: number;
+  readonly timeoutMs: number;
+}
+
+export const E2E_PLAN_FILE_ENV = "E2E_PLAN_FILE";
+export const E2E_GO_FILE_ENV = "E2E_GO_FILE";
+const PLAN_FILE = "board-plan.json";
+const GO_FILE = "board-go.json";
+const PLAN_POLL_MS = 250;
+const PLAN_MAX_BYTES = 16 * 1024;
+const PLAN_COUNT_MAX = 1_000_000;
+
+const countOrNull = (v: unknown): number | null =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= PLAN_COUNT_MAX ? v : null;
+
+/**
+ * A plan file's text as a plan: what it does not say (or says wrongly) reads as an affected-tests
+ * run of unknown size with nothing reserved. The suite's own code wrote it: nothing is trusted
+ * beyond these four values, and the board caps the reserve (`RESERVE_MAX_MS`).
+ */
+export const parsePlan = (text: string): SuitePlan => {
+  let doc: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) doc = parsed as Record<string, unknown>;
+  } catch {
+    // Unreadable: the defaults.
+  }
+  const reserve = doc["reserveMs"];
+  return {
+    wholeSuite: doc["wholeSuite"] === true,
+    tests: countOrNull(doc["tests"]),
+    suiteTests: countOrNull(doc["suiteTests"]),
+    reserveMs: typeof reserve === "number" && Number.isFinite(reserve) && reserve > 0 ? Math.round(reserve) : 0,
+  };
+};
+
+/** The plan file once it is complete (the suite renames it into place), else null. */
+const readPlan = async (path: string): Promise<SuitePlan | null> => {
+  try {
+    const stats = await lstat(path);
+    if (!stats.isFile() || stats.size > PLAN_MAX_BYTES) return stats.isFile() ? parsePlan("") : null;
+    return parsePlan(await readFile(path, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
+/** Writes the go: a temp file renamed into place, so the suite never reads half of it. */
+const writeGo = async (path: string, go: Record<string, unknown>): Promise<void> => {
+  const temp = `${path}.${process.pid}.tmp`;
+  await writeFile(temp, `${JSON.stringify(go)}\n`, { mode: 0o600 });
+  await rename(temp, path);
+};
 
 /**
  * How many suites are running as this suite starts (itself included), told to every suite:
@@ -691,6 +770,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearInterval(planPoll);
       void Promise.resolve(outcome)
         .catch((): SuiteOutcome => ({ kind: "error", message: REPORT_UNSAVED_COPY }))
         .then(async (result) => {
@@ -699,11 +779,65 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           resume(Effect.succeed(result));
         });
     };
-    const deadline = Date.now() + spec.timeoutMs;
-    const timer = setTimeout(() => settle({ kind: "error", message: timedOutCopy(spec.timeoutMs) }), spec.timeoutMs);
+    /** The run's time limit: the spec's, until a planned suite's go replaces it (queue time excluded). */
+    const timeOut = (ms: number) => setTimeout(() => settle({ kind: "error", message: timedOutCopy(ms) }), ms);
+    let deadline = Date.now() + spec.timeoutMs;
+    let timer = timeOut(spec.timeoutMs);
+    let planPoll: NodeJS.Timeout | undefined;
+    /** The slot, workers and queue wait the kept report records (owner 2026-12-08: the Metrics cards). */
+    let placement: { slot: SuiteGrant["slot"]; workers?: number; queuedMs: number } = {
+      slot: "test",
+      ...(spec.workers === undefined ? {} : { workers: spec.workers }),
+      queuedMs: 0,
+    };
+    const planned = spec.sandbox === null && spec.plan !== undefined ? spec.plan : null;
+    const planFile = join(outputDir, PLAN_FILE);
+    const goFile = join(outputDir, GO_FILE);
     // The board's share hint only for an unsandboxed suite: a sandboxed one gets the minimal env and
     // the project's declared one, nothing else (K-R13 hardening M2; `test-run-sandbox-minimal-env`).
-    const shareEnv = spec.sandbox === null ? { ...spec.extraEnv, [E2E_DEADLINE_ENV]: String(deadline) } : undefined;
+    const shareEnv =
+      spec.sandbox === null
+        ? {
+            ...spec.extraEnv,
+            [E2E_DEADLINE_ENV]: String(deadline),
+            ...(planned === null ? {} : { [E2E_PLAN_FILE_ENV]: planFile, [E2E_GO_FILE_ENV]: goFile }),
+          }
+        : undefined;
+
+    /**
+     * The plan handshake: once the suite's plan is there, its clock stops; the board's answer (a
+     * slot, at once or after a wait) starts a fresh one with the grant's limit, and the go tells the
+     * suite its workers and its deadline.
+     */
+    const watchPlan = (answer: (plan: SuitePlan) => Promise<SuiteGrant>) => {
+      let reading = false;
+      planPoll = setInterval(() => {
+        if (reading || settled) return;
+        reading = true;
+        void readPlan(planFile).then((plan) => {
+          reading = false;
+          if (plan === null || settled) return;
+          clearInterval(planPoll);
+          clearTimeout(timer);
+          const askedAt = Date.now();
+          void answer(plan).then(
+            async (grant) => {
+              if (settled) return;
+              const queuedMs = Date.now() - askedAt;
+              placement = { slot: grant.slot, workers: grant.workers, queuedMs };
+              deadline = Date.now() + grant.timeoutMs;
+              timer = timeOut(grant.timeoutMs);
+              try {
+                await writeGo(goFile, { slot: grant.slot, workers: grant.workers, deadlineMs: deadline, queuedMs });
+              } catch {
+                settle({ kind: "error", message: COMMAND_FAILED_COPY });
+              }
+            },
+            () => settle({ kind: "error", message: COMMAND_FAILED_COPY }),
+          );
+        });
+      }, PLAN_POLL_MS);
+    };
     const appEnv: Record<string, string> = { ...shareEnv, ...(spec.app === null ? {} : { APP_URL: spec.app.url }) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
@@ -720,7 +854,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
         const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
         if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
-        const report = await keepReport(doc.value, outputDir, spec.reportDir);
+        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement };
         if (failing || report.failed > 0) return { kind: "failed", report };
         return { kind: "passed", report };
       }
@@ -731,6 +865,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       if (settled) return;
       const child = spawnGroup(spec.command, ["--output", spec.outputRel], spawnOpts);
       trees.push(new ProcessTree(child));
+      if (planned !== null) watchPlan(planned);
       const tail = tailOf(child);
       child.on("error", () => settle({ kind: "error", message: COMMAND_FAILED_COPY }));
       child.on("close", (code) => {
@@ -804,6 +939,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     // the fiber ends only once they are gone.
     const onAbort = () => {
       clearTimeout(timer);
+      clearInterval(planPoll);
       if (!settled) {
         settled = true;
         void cleanUp().then(finished);

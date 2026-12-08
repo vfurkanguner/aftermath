@@ -1,6 +1,6 @@
 import XCTest
 
-/// iPhone M6 (spec §10): the four flows on the iOS simulator, against a real host. Each test is one
+/// iPhone M6 (spec §10): the flows on the iOS simulator, against a real host. Each test is one
 /// `xcodebuild test-without-building -only-testing:AftermathUITests/PhoneFlows/<test>` run that
 /// `e2e/ios/iphone-sim.spec.ts` starts, in this order, on one simulator: the pairing made by
 /// `testPair` (Keychain, defaults) is what the later flows open on. The phone and Playwright take
@@ -177,7 +177,81 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("sent")
     }
 
+    // MARK: 6. notification switches
+
+    /// Spec §6.5/§7.3: Settings → the host's Notifications group. The switches read `GetPushPrefs`
+    /// and a flip saves `SetPushPrefs`; a host without an APNs key says so instead of the switches.
+    func testNotificationSwitches() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let hostId = try Rig.env("AFTERMATH_E2E_HOST_ID")
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+
+        // The key is set and notifications were allowed at pairing: the three switches, all on.
+        openSettings()
+        let approvals = element("settings-push-approvals-\(hostId)")
+        let turns = element("settings-push-turns-\(hostId)")
+        let cards = element("settings-push-cards-\(hostId)")
+        XCTAssertTrue(turns.waitForExistence(timeout: uiWait), "the Notifications group shows the switches")
+        XCTAssertTrue(approvals.exists && cards.exists, "Approvals and Cards show beside Turns")
+        XCTAssertTrue(waitValue(turns, "1"), "Turns starts on (the host's default)")
+        XCTAssertEqual(approvals.value as? String, "1")
+        XCTAssertEqual(cards.value as? String, "1")
+        XCTAssertFalse(element("settings-push-denied-\(hostId)").exists, "notifications are allowed on this iPhone")
+        attach("push-switches")
+        try await rig.say("switches")
+
+        // Turns off: saved on the host.
+        flip(turns)
+        XCTAssertTrue(waitValue(turns, "0"), "Turns flips off")
+        try await rig.say("turns-off")
+        _ = try await rig.hear("key-cleared")
+
+        // The host's key is gone: reopened, Settings says so instead of the switches.
+        reopenSettings()
+        let noKey = element("settings-push-nokey-\(hostId)")
+        XCTAssertTrue(noKey.waitForExistence(timeout: uiWait), "a host without an APNs key says so")
+        XCTAssertFalse(turns.exists, "no switches without a key")
+        attach("push-nokey")
+        try await rig.say("nokey", noKey.label)
+        _ = try await rig.hear("key-set")
+
+        // Key back: the switches again, Turns still off as saved; turned back on.
+        reopenSettings()
+        XCTAssertTrue(turns.waitForExistence(timeout: uiWait), "the switches are back with the key")
+        XCTAssertTrue(waitValue(turns, "0"), "Turns reads off, as saved on the host")
+        flip(turns)
+        XCTAssertTrue(waitValue(turns, "1"), "Turns flips back on")
+        attach("push-restored")
+        try await rig.say("turns-on")
+    }
+
     // MARK: helpers
+
+    private func openSettings() {
+        let gear = element("settings-button")
+        XCTAssertTrue(gear.waitForExistence(timeout: uiWait), "the Settings gear shows")
+        gear.tap()
+    }
+
+    private func reopenSettings() {
+        let done = element("settings-done")
+        if done.exists {
+            done.tap()
+            XCTAssertTrue(waitGone(done, timeout: uiWait), "Settings closes")
+        }
+        openSettings()
+    }
+
+    /// A SwiftUI Toggle row: tapping its middle hits the label, so tap the switch at the trailing edge.
+    private func flip(_ toggle: XCUIElement) {
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+    }
+
+    private func waitValue(_ e: XCUIElement, _ value: String) -> Bool {
+        let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: e)
+        return XCTWaiter().wait(for: [match], timeout: uiWait) == .completed
+    }
 
     private func element(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch

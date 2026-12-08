@@ -801,6 +801,70 @@ test("pipeline-test-turn-rewrites-artifacts", async () => {
   evidence("pipeline-test-turn-rewrites-artifacts", { cardId: c.id, column: "done", runs: await runsOf(e, c.id) });
 });
 
+// 2026-12-08 ("iPhone M5 follow-up: per-host notification switches"): Swift/Xcode tests are tests.
+// How it could fail: the test turn adds a flow to apps/ios/UITests/PhoneFlows.swift, and the card
+// bounces to Code Review with "product code changed after the review approved it:
+// apps/ios/UITests/PhoneFlows.swift" though it changed tests only.
+const SWIFT_TESTS = ["apps/ios/AftermathKit/Tests/AftermathKitTests/NoiseTests.swift", "apps/ios/UITests/PhoneFlows.swift"];
+
+test("pipeline-test-turn-swift-tests", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The merge queue's default checks cannot pass in the fixture repo (see pipeline-test-turn-rewrites-artifacts).
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  // Implement writes card.txt; the review approves it.
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve swift");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The test turn writes a UITests flow and an XCTest file, nothing else.
+  await renameForTestTurn(e, c.id, "pipe-swifttest swift");
+  await waitColumn(e.page, "pipe-swifttest swift", "done", TEST_RUN_MS * 2);
+  await expect(card(e.page, "pipe-swifttest swift")).not.toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:completed", "first:completed"]);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("done");
+  expect(d.activity.map((a) => a.text)).not.toContain(PRODUCT_CHANGED_LINE);
+  expect(d.lastError ?? "").not.toContain("apps/ios");
+  expect(d.autoRounds).toBe(0);
+  // The Done commit carries the Swift tests with the card's work.
+  const tree = d.worktree!.path;
+  const committed = execFileSync("git", ["diff", "--name-only", `${d.worktree!.baseSha}..HEAD`], { cwd: tree })
+    .toString()
+    .trim()
+    .split("\n")
+    .sort();
+  expect(committed).toEqual([...SWIFT_TESTS, "card.txt"].sort());
+  await screenshot(e.page, "pipeline-test-turn-swift-tests", "done");
+  evidence("pipeline-test-turn-swift-tests", { cardId: c.id, column: "done", committed, runs: await runsOf(e, c.id) });
+});
+
+// An Xcode project is product even when it only adds a test target. How it could fail: the test
+// turn edits project.pbxproj next to a UITests flow, and the passing suite carries an unreviewed
+// build change to Done because it sits beside Swift tests.
+test("pipeline-test-turn-xcodeproj-is-product", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve xcode");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // The test turn writes apps/ios/UITests/PhoneFlows.swift and apps/ios/Aftermath.xcodeproj/project.pbxproj.
+  await renameForTestTurn(e, c.id, "pipe-xcodeproj xcode");
+  await waitRuns(e, c.id, ["test:completed", "review:completed", "first:completed"], TEST_RUN_MS * 2);
+  await expect(card(e.page, "pipe-xcodeproj xcode")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  // Only the project file is named: the UITests flow beside it is a test.
+  expect(d.lastError).toBe(productChangedFinding(["apps/ios/Aftermath.xcodeproj/project.pbxproj"]));
+  expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  expect(existsSync(join(d.worktree!.path, "apps/ios/UITests/PhoneFlows.swift"))).toBe(true);
+  await screenshot(e.page, "pipeline-test-turn-xcodeproj-is-product", "back-in-review");
+  evidence("pipeline-test-turn-xcodeproj-is-product", {
+    cardId: c.id,
+    column: "review",
+    badge: "review-error",
+    paths: ["apps/ios/Aftermath.xcodeproj/project.pbxproj"],
+    runs: await runsOf(e, c.id),
+  });
+});
+
 // ------------------------------------------------------------ Task 5: automatic moves, rounds
 
 const REVIEW_APPROVED_LINE = "Review approved → Test (e2e)";
