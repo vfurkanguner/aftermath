@@ -54,8 +54,8 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
       className={cn(
         "mx-3 flex max-h-[60vh] flex-col overflow-hidden rounded-t-2xl border border-b-0",
         onlyQuestions
-          ? "border-border bg-surface shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.35)]"
-          : "border-warn/20 bg-[color-mix(in_oklab,var(--surface)_96%,var(--warn))]",
+          ? "border-border bg-surface shadow-sheet"
+          : "border-warn/20 bg-status-warning-wash",
       )}
     >
       {pending.length > 1 ? (

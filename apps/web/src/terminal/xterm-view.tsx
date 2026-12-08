@@ -15,11 +15,15 @@ import { attach, resize, write } from "./terminal-client";
 const WEB_LINK_PROTOCOLS = new Set(["http:", "https:"]);
 const FONT_FAMILY = 'ui-monospace, "SF Mono", Menlo, monospace';
 const FONT_SIZE_PX = 12;
-const THEME = {
-  background: "#0d0d0d",
-  foreground: "#ececec",
-  cursor: "#ececec",
-  selectionBackground: "rgba(236,236,236,0.2)",
+/**
+ * xterm draws with concrete colours, so the terminal tokens (`--terminal-*`, styles.css) are read
+ * from the element once, when the terminal is made. They are the same under every theme.
+ */
+const themeOf = (el: HTMLElement) => {
+  const css = getComputedStyle(el);
+  const token = (name: string) => css.getPropertyValue(name).trim();
+  const fg = token("--terminal-fg");
+  return { background: token("--terminal-bg"), foreground: fg, cursor: fg, selectionBackground: token("--terminal-selection") };
 };
 
 const utf8 = new TextEncoder();
@@ -80,7 +84,7 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
       // A blinking cursor is an animation: off under "Reduce motion", live with the setting.
       cursorBlink: motionAllowed(),
       allowProposedApi: false,
-      theme: THEME,
+      theme: themeOf(root),
       // OSC 8 links come from program output: the label may lie, so the real target is shown on
       // hover and a click only opens what the owner has seen (a click with no hover shows it).
       linkHandler: {

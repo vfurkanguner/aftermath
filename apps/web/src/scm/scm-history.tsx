@@ -13,8 +13,9 @@ import { LANE_W, LogPager, nodeX, ROW_H, refChips, segmentPaths } from "./scm-pa
  */
 
 const PAGE = 100;
-const COLORS = ["#60a5fa", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#f87171", "#22d3ee", "#a3e635"];
-const color = (i: number) => COLORS[i % COLORS.length] ?? "#888";
+/** The theme's eight graph lanes (`--lane-1`…`--lane-8`, styles.css). */
+const LANES = 8;
+const color = (i: number) => `var(--lane-${(i % LANES) + 1})`;
 
 export function ScmHistory({ projectId, target, nonce }: { projectId: string; target: ScmTarget; nonce: number }) {
   const [rows, setRows] = useState<ReadonlyArray<ScmLogRow>>([]);
@@ -93,9 +94,9 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
               >
                 <svg width={width} height={ROW_H} className="shrink-0" aria-hidden>
                   {segmentPaths(row.top, row.bottom).map((p, i) => (
-                    <path key={i} d={p.d} stroke={color(p.color)} strokeWidth={1.5} fill="none" />
+                    <path key={i} d={p.d} style={{ stroke: color(p.color) }} strokeWidth={1.5} fill="none" />
                   ))}
-                  <circle cx={nodeX(row.lane)} cy={ROW_H / 2} r={row.parents.length > 1 ? 3 : 3.5} fill={color(row.color)} stroke="var(--bg)" strokeWidth={1} />
+                  <circle cx={nodeX(row.lane)} cy={ROW_H / 2} r={row.parents.length > 1 ? 3 : 3.5} style={{ fill: color(row.color) }} stroke="var(--bg)" strokeWidth={1} />
                 </svg>
                 <span className="flex min-w-0 flex-1 items-center gap-1">
                   {refChips(row.refs).map((c) => (
