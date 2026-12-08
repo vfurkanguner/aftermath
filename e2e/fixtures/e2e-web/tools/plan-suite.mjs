@@ -1,27 +1,30 @@
 // Owner 2026-12-08 (the whole-suite slot): a stand-in "E2E command" that speaks the board's plan
-// handshake the way scripts/board-e2e.mjs does. A card whose branch names "whole" plans a
-// whole-suite run; any other an affected-tests run. It writes its plan to `E2E_PLAN_FILE`, waits
-// for the board's go (`E2E_GO_FILE`), records the go in `FIXTURE_PROBE_DIR` (`go-<branch>.json`:
-// the go, when it came, when the plan was written), then holds until the test drops
-// `release-<branch>` there, and passes with one test.
+// handshake the way scripts/board-e2e.mjs does. A card whose worktree folder (its slug,
+// `.aftermath/worktrees/<slug>`) names "whole" plans a whole-suite run; any other an affected-tests
+// run. It writes its plan to `E2E_PLAN_FILE`, waits for the board's go (`E2E_GO_FILE`), records the
+// go in `FIXTURE_PROBE_DIR` (`go-<slug>.json`: the go, when it came, when the plan was written),
+// then holds until the test drops `release-<slug>` there, and passes with one test. Anything that
+// stops it early is written to `error-<slug>.txt` there too.
 // Usage: node tools/plan-suite.mjs --output <dir>
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const at = process.argv.indexOf("--output");
 const output = resolve(process.argv[at + 1] ?? ".e2e");
 const probeDir = process.env.FIXTURE_PROBE_DIR;
 const planFile = process.env.E2E_PLAN_FILE;
 const goFile = process.env.E2E_GO_FILE;
-if (!probeDir || !planFile || !goFile) {
-  console.error("ERROR plan-suite: no probe dir or no plan handshake");
+// The card's slug: its worktree folder's name (no git needed).
+const branch = basename(process.cwd());
+const stop = (why) => {
+  console.error(`ERROR plan-suite: ${why}`);
+  if (probeDir) writeFileSync(join(probeDir, `error-${branch}.txt`), `${why}\n`);
   process.exit(2);
-}
-const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" })
-  .trim()
-  .split("/")
-  .pop();
+};
+if (!probeDir) stop("no FIXTURE_PROBE_DIR");
+if (!planFile || !goFile) stop("no plan handshake (E2E_PLAN_FILE / E2E_GO_FILE)");
+process.on("uncaughtException", (e) => stop(String(e?.stack ?? e)));
+writeFileSync(join(probeDir, `start-${branch}.json`), JSON.stringify({ cwd: process.cwd(), at: Date.now() }));
 const wholeSuite = branch.includes("whole");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

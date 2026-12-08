@@ -77,7 +77,7 @@ const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const SUITE_TIMEOUT_MS = 30_000;
 /** The whole-suite test's base suite timeout (E2E knob), and the first run's reserve beyond it. */
 const WHOLE_TIMEOUT_MS = 20_000;
-const WHOLE_RESERVE_MS = 60_000;
+const WHOLE_RESERVE_MS = 300_000;
 /** After a kill, every process of the suite is gone within this. */
 const KILL_MS = 10_000;
 const POLL = { intervals: [250] };
@@ -380,7 +380,7 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   // slot). Affected-test runs keep sharing the test slots, so two of them run beside it, on fewer
   // workers. The waiting whole-suite run says so, and its wait never counts against its time: it
   // waits longer than the whole suite timeout and still passes. The fixture suite
-  // (`tools/plan-suite.mjs`) speaks the plan handshake: a branch naming "whole" plans a whole suite.
+  // (`tools/plan-suite.mjs`) speaks the plan handshake: a card whose slug names "whole" plans a whole suite.
   test.setTimeout(TEST_RUN_MS * 4);
   const probeDir = makeProbeDir(tr);
   const e = await setupP13E2e(tr, {
@@ -403,8 +403,17 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   const a1 = await rpcCard(e.page, e.projectId, "affected one");
   const a2 = await rpcCard(e.page, e.projectId, "affected two");
 
+  /** The run's go slot, else why it has none yet (the fixture's error, the card's error): a failure says why. */
+  const goOrWhy = async (slug: string, cardId: string): Promise<unknown> => {
+    const go = probe(`go-${slug}`);
+    if (go !== null) return go.slot;
+    const error = join(probeDir, `error-${slug}.txt`);
+    if (existsSync(error)) return `fixture: ${readFileSync(error, "utf8").trim()}`;
+    const d = await detailOf(e, cardId);
+    return { started: existsSync(join(probeDir, `start-${slug}.json`)), runs: d.runs.map((r) => `${r.kind}:${r.state}`), lastError: d.lastError };
+  };
   await rpcMove(e.page, w1.id, "test", 0);
-  await expect.poll(() => probe("go-whole-one")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("whole-suite");
+  await expect.poll(() => goOrWhy("whole-one", w1.id), { timeout: TEST_RUN_MS, ...POLL }).toBe("whole-suite");
   // The second whole-suite run plans, then waits for the slot and says so.
   await rpcMove(e.page, w2.id, "test", 0);
   await expect.poll(() => probe("plan-whole-two")?.wholeSuite, { timeout: TEST_RUN_MS, ...POLL }).toBe(true);
@@ -416,8 +425,8 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   // Two affected runs go beside the running whole-suite run (the waiting one gave its test slot back).
   await rpcMove(e.page, a1.id, "test", 0);
   await rpcMove(e.page, a2.id, "test", 0);
-  await expect.poll(() => probe("go-affected-one")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("test");
-  await expect.poll(() => probe("go-affected-two")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("test");
+  await expect.poll(() => goOrWhy("affected-one", a1.id), { timeout: TEST_RUN_MS, ...POLL }).toBe("test");
+  await expect.poll(() => goOrWhy("affected-two", a2.id), { timeout: TEST_RUN_MS, ...POLL }).toBe("test");
   expect(probe("go-whole-two"), "the second whole-suite run still waits").toBeNull();
   // Fewer workers beside a whole-suite run: at most half of a lone run's, from the machine's parallelism.
   const lone = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2)));
@@ -437,7 +446,7 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   expect(probe("go-whole-two")).toBeNull();
   release("whole-one");
   await waitColumn(e.page, "whole one", "done", TEST_RUN_MS);
-  await expect.poll(() => probe("go-whole-two")?.slot, { timeout: TEST_RUN_MS, ...POLL }).toBe("whole-suite");
+  await expect.poll(() => goOrWhy("whole-two", w2.id), { timeout: TEST_RUN_MS, ...POLL }).toBe("whole-suite");
   await expect(waits).toHaveCount(0, { timeout: UI_MS });
   // Serialized: the second went only after the first had finished.
   expect(Number(probe("go-whole-two")!.goAt)).toBeGreaterThanOrEqual(Number(probe("done-whole-one")!.doneAt));
