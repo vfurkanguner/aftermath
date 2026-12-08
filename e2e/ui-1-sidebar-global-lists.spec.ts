@@ -161,8 +161,10 @@ test("ui1-from-terminal-grouped", async () => {
   write(a.cwd, "6a000000-0000-4000-8000-000000000002", "Alpha newer work", 120);
   write(b.cwd, "6b000000-0000-4000-8000-000000000001", "Beta fresh work", 60);
 
-  await expect(page.getByTestId("from-terminal-count")).toHaveText("3", { timeout: UI_MS });
+  // The sidebar's lists may have been read before the sessions above were written (they are read
+  // again every 30 s); opening the panel reads them again at once, and the count shares them.
   await page.getByTestId("open-from-terminal").click();
+  await expect(page.getByTestId("from-terminal-count")).toHaveText("3", { timeout: UI_MS });
   const panel = page.getByTestId("from-terminal-panel");
   const groups = panel.getByTestId("from-terminal-group");
   await expect(groups).toHaveCount(2, { timeout: UI_MS });

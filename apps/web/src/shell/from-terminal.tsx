@@ -56,10 +56,13 @@ interface Picked {
 export function FromTerminalPanel() {
   const workspace = useWorkspace();
   const projects = useMemo(() => (workspace?.projects ?? []).map(({ project }) => ({ id: project.id, name: project.name })), [workspace]);
-  const lists = useOutsideLists(
-    useMemo(() => projects.map((p) => p.id), [projects]),
-    true,
-  );
+  const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
+  const lists = useOutsideLists(projectIds, true);
+  // Opening the panel reads every project's sessions again: the sidebar's count may hold the lists
+  // since before a session was written, and the next 30 s read would leave the panel stale.
+  useEffect(() => {
+    for (const id of projectIds) reloadOutsideSessions(id);
+  }, [projectIds]);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const accounts = useAccounts();
