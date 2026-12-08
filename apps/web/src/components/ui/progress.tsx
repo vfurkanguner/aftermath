@@ -49,7 +49,8 @@ function Progress({
 
 /**
  * A measured amount within a known range (`role="meter"`): usage, quota, disk. Not a task's
- * progress (use `Progress`). The tone turns warning/danger past the thresholds, when given.
+ * progress (use `Progress`). The tone turns warning/danger past the thresholds, when given;
+ * `tone` sets it outright (a share LEFT, where low is bad).
  */
 function Meter({
   value,
@@ -57,6 +58,7 @@ function Meter({
   max = 100,
   warnAt,
   dangerAt,
+  tone: toneProp,
   valueText,
   className,
   ...props
@@ -66,10 +68,12 @@ function Meter({
   readonly max?: number;
   readonly warnAt?: number;
   readonly dangerAt?: number;
+  readonly tone?: StatusTone;
   readonly valueText?: string;
 }) {
   const tone: StatusTone =
-    dangerAt !== undefined && value >= dangerAt ? "danger" : warnAt !== undefined && value >= warnAt ? "warning" : "info";
+    toneProp ??
+    (dangerAt !== undefined && value >= dangerAt ? "danger" : warnAt !== undefined && value >= warnAt ? "warning" : "info");
   return (
     <div
       role="meter"

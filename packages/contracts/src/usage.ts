@@ -45,6 +45,50 @@ export const RateLimitStatus = Schema.Struct({
 export type RateLimitStatus = typeof RateLimitStatus.Type;
 
 /**
+ * UI 3: a model's own weekly window from a usage check (`model_scoped`), stored as this prefix
+ * plus the server's display name for the bucket (`seven_day_model:Fable`).
+ */
+export const MODEL_WINDOW_PREFIX = "seven_day_model:";
+
+/**
+ * UI 3: an account's extra usage this month (spend beyond the plan, billed monthly), as the last
+ * usage check reported it. Pro/Max plans have no monthly quota: this is the only monthly figure.
+ * Amounts are in `currency` major units (dollars), `null` when not reported.
+ */
+export const ExtraUsage = Schema.Struct({
+  accountId: Schema.String,
+  enabled: Schema.Boolean,
+  spent: Schema.NullOr(Schema.Number),
+  limit: Schema.NullOr(Schema.Number),
+  /** ISO 4217, `USD` when not reported. */
+  currency: Schema.String,
+  observedAt: Schema.String,
+});
+export type ExtraUsage = typeof ExtraUsage.Type;
+
+/** UI 3: what the "Plan left" cards and the sidebar chip read, without the usage totals. */
+export const PlanLimits = Schema.Struct({
+  rateLimits: Schema.Array(RateLimitStatus),
+  extraUsage: Schema.Array(ExtraUsage),
+});
+export type PlanLimits = typeof PlanLimits.Type;
+
+/**
+ * `available` false: plan limits do not apply to this login (an API key, Bedrock, Vertex) or
+ * the agent cannot check without a turn. `windows`: plan windows the check stored.
+ */
+export const PlanCheckResult = Schema.Struct({
+  available: Schema.Boolean,
+  windows: Schema.Int,
+});
+export type PlanCheckResult = typeof PlanCheckResult.Type;
+
+/** The usage check failed: the CLI did not start, timed out, or the account is unusable. */
+export class PlanCheckFailed extends Schema.TaggedError<PlanCheckFailed>()("PlanCheckFailed", {
+  message: Schema.String,
+}) {}
+
+/**
  * The three lists cover `range`. Each is sorted by known cost descending, then tokens
  * descending, then name or id ascending. `daily` has exactly `USAGE_DAYS` entries, oldest
  * first, the last one `endDay`. `queryMs` is the server's own measurement.
@@ -70,6 +114,8 @@ export const UsageSummary = Schema.Struct({
     }),
   ),
   rateLimits: Schema.Array(RateLimitStatus),
+  /** UI 3: extra usage per account, from the last usage check (memory only, so empty after a restart). */
+  extraUsage: Schema.optionalKey(Schema.Array(ExtraUsage)),
   /**
    * Per account (phase 9), sorted as the other lists; `removed` accounts keep their history.
    * Always unfiltered: with `accountId` set it still lists every account so they can be
@@ -127,5 +173,25 @@ export const UsageRpcs = RpcGroup.make(
     success: UsageSummary,
     error: SummaryError,
     stream: true,
+  }),
+  /**
+   * UI 3: the plan windows and extra usage of every account, on subscribe and after each change
+   * (coalesced like `WatchUsage`). Light: no usage totals. The sidebar's Usage chip reads it.
+   */
+  Rpc.make("WatchPlanLimits", {
+    payload: {},
+    success: PlanLimits,
+    error: DbError,
+    stream: true,
+  }),
+  /**
+   * UI 3: asks the agent for the account's plan limits without a turn (Claude: the SDK's
+   * experimental usage request, which starts the CLI but sends no message) and stores them.
+   * Watchers then get the new windows.
+   */
+  Rpc.make("CheckPlanUsage", {
+    payload: { accountId: Schema.String },
+    success: PlanCheckResult,
+    error: Schema.Union([PlanCheckFailed, DbError]),
   }),
 );

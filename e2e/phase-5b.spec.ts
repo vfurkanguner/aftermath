@@ -78,9 +78,8 @@ const SETTLE_READ_MS = 100;
 /** After the footnote appears, `scrollTop` is sampled this long. */
 const AFTER_FOOTNOTE_SAMPLE_MS = 1_000;
 const AFTER_FOOTNOTE_EVERY_MS = 50;
-/** `#f59e0b`, the `--warn` token. */
-const WARN_RGB = "rgb(245, 158, 11)";
-const NO_LIMITS_NOTE = "Plan limits appear after a Claude turn (claude.ai sign-in only).";
+/** UI 3: a "Plan left" card with no windows yet says why. */
+const NO_LIMITS_NOTE = "Appears after the first Claude turn on this account.";
 const BAIT_TOKENS = 999_999;
 const SANTIAGO = "America/Santiago";
 /** Santiago's DST begins at 00:00 on 2026-09-06: that midnight never happens on a wall clock. */
@@ -836,29 +835,40 @@ test("rate-limit-status", async () => {
 
   const expectedReset = (p: Page, iso: string) =>
     p.evaluate((ms) => {
-      const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(ms);
-      const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(ms);
-      return `Resets ${time}, ${day}`;
+      // UI 3: a reset a day or more away reads as the weekday and the 24-hour time.
+      const at = new Intl.DateTimeFormat("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }).format(ms);
+      return `resets ${at.replace(",", "")}`;
     }, Date.parse(iso));
   const checkRows = async (p: Page) => {
     const five = p.locator('[data-testid="usage-rate-limit"][data-window="five_hour"]');
     const week = p.locator('[data-testid="usage-rate-limit"][data-window="seven_day"]');
     await expect(five).toContainText("5-hour", { timeout: UI_TIMEOUT_MS });
-    await expect(five).toContainText("42% used");
-    await expect(five.getByRole("meter")).toHaveAttribute("aria-valuenow", "42");
+    // UI 3: the share LEFT. 42 % used is 58 % left (success, above 50 %).
+    await expect(five).toContainText("58% left");
+    await expect(five.getByRole("meter")).toHaveAttribute("aria-valuenow", "58");
+    await expect(five).toHaveAttribute("data-tone", "success");
     await expect(five).toContainText(await expectedReset(p, "2099-01-01T15:40:00Z"));
     await expect(week).toContainText("Weekly");
-    await expect(week).toContainText("81% used");
+    await expect(week).toContainText("19% left");
     await expect(week).toHaveAttribute("data-status", "warning");
-    await expect(week.getByRole("meter")).toHaveAttribute("aria-valuenow", "81");
+    await expect(week.getByRole("meter")).toHaveAttribute("aria-valuenow", "19");
     await expect(week).toContainText(await expectedReset(p, "2099-01-03T00:00:00Z"));
-    const fill = await week
-      .getByRole("meter")
-      .evaluate((m) => getComputedStyle(m.firstElementChild as HTMLElement).backgroundColor);
-    expect(fill).toBe(WARN_RGB);
+    // Below 20 % left: the danger status token's colour.
+    await expect(week).toHaveAttribute("data-tone", "danger");
+    const [fill, danger] = await week.getByRole("meter").evaluate((m) => {
+      const probe = document.createElement("div");
+      probe.className = "bg-status-danger";
+      document.body.append(probe);
+      const want = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return [getComputedStyle(m.firstElementChild as HTMLElement).backgroundColor, want];
+    });
+    expect(fill).toBe(danger);
   };
   await checkRows(page);
   await expect(page.getByText(NO_LIMITS_NOTE)).toHaveCount(0);
+  // The sidebar's chip: the weekly window, the least left.
+  await expect(page.getByTestId("usage-plan-chip")).toHaveText("Weekly 19% left");
   await screenshot(page, "rate-limit-status", "rows");
   const stored = rateLimitRows(dataDir);
 
@@ -878,7 +888,9 @@ test("rate-limit-status", async () => {
   await openUsageFromSidebar(fresh.page);
   await expect(fresh.page.getByText(NO_LIMITS_NOTE)).toBeVisible();
   await expect(fresh.page.getByTestId("usage-rate-limit")).toHaveCount(0);
-  await expect(fresh.page.getByTestId("usage-rate-limits")).toHaveCount(0);
+  // UI 3: the "Plan left" section stays, its card in the no-data state; no chip.
+  await expect(fresh.page.getByTestId("usage-plan-empty")).toBeVisible();
+  await expect(fresh.page.getByTestId("usage-plan-chip")).toHaveCount(0);
   await screenshot(fresh.page, "rate-limit-status", "fresh-data-dir");
 
   evidence("rate-limit-status", {
@@ -1133,11 +1145,11 @@ test("sdk-frames-rate-limits", async () => {
   expect(first.unknown!.status).toBe("rejected");
 
   await expect(row("five_hour")).toHaveAttribute("data-status", "warning", { timeout: UI_TIMEOUT_MS });
-  await expect(row("five_hour")).toContainText("42% used");
-  await expect(row("seven_day")).toContainText("82% used");
+  await expect(row("five_hour")).toContainText("58% left");
+  await expect(row("seven_day")).toContainText("18% left");
   await expect(row("seven_day_opus")).toContainText("Allowed");
   await expect(row("seven_day_opus").getByRole("meter")).toHaveCount(0);
-  await expect(row("seven_day_sonnet")).toContainText("30% used");
+  await expect(row("seven_day_sonnet")).toContainText("70% left");
   await expect(row("unknown")).toContainText("Rejected");
   await screenshot(page, "sdk-frames-rate-limits", "raw-frames-converted");
 
@@ -1155,10 +1167,10 @@ test("sdk-frames-rate-limits", async () => {
   expect(second.seven_day!.resetsAt).not.toBe(first.seven_day!.resetsAt);
   expect(second.seven_day_sonnet!.usedPct).toBeCloseTo(30, 6);
   await expect(row("five_hour")).toHaveAttribute("data-status", "allowed", { timeout: UI_TIMEOUT_MS });
-  await expect(row("five_hour")).not.toContainText("% used");
+  await expect(row("five_hour")).not.toContainText("% left");
   await expect(row("five_hour").getByRole("meter")).toHaveCount(0);
-  await expect(row("seven_day")).not.toContainText("% used");
-  await expect(row("seven_day_sonnet")).toContainText("30% used");
+  await expect(row("seven_day")).not.toContainText("% left");
+  await expect(row("seven_day_sonnet")).toContainText("70% left");
   await screenshot(page, "sdk-frames-rate-limits", "status-and-window-changes");
 
   // Aged on disk: the 5-hour row observed 10 minutes ago, an opus window whose reset has passed,
@@ -1182,7 +1194,7 @@ test("sdk-frames-rate-limits", async () => {
   await sendAndWait(chat, "usage-basic", 3);
   await expect(row("five_hour")).toContainText("as of 10 minutes ago", { timeout: UI_TIMEOUT_MS });
   await expect(row("unknown")).toContainText("Rejected");
-  // A passed reset is not current: Unknown, with an empty meter, never "90% used".
+  // A passed reset is not current: Unknown, with an empty meter, never "10% left".
   await expect(row("seven_day_opus")).toHaveAttribute("data-status", "unknown");
   await expect(row("seven_day_opus")).toContainText("Unknown");
   await expect(row("seven_day_opus")).toContainText("Reset since last update");
