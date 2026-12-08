@@ -281,6 +281,10 @@ export const WAITING_FOR_AGENT_SLOT_COPY = "Waiting for an agent slot";
 /** A Test card waiting for a test slot, with how many test runs hold one now. */
 export const waitingForTestSlotCopy = (running: number | null): string =>
   running === null ? WAITING_FOR_TEST_RUN_COPY : `${WAITING_FOR_TEST_RUN_COPY} (${running} running)`;
+/** A Test card whose whole-suite run waits for the one whole-suite slot (owner 2026-12-08). */
+export const WAITING_FOR_WHOLE_SUITE_COPY = "Waiting for the whole-suite slot";
+export const waitingForWholeSuiteCopy = (running: number | null): string =>
+  running === null ? WAITING_FOR_WHOLE_SUITE_COPY : `${WAITING_FOR_WHOLE_SUITE_COPY} (${running} running)`;
 export const SET_UP_E2E_COPY = "Set up e2e for this project";
 /** The e2e config files Aftermath looks for at the e2e project root, in lookup order. */
 export const E2E_CONFIG_FILE_NAMES = ["e2e.config.ts", "e2e.config.mts", "e2e.config.js", "e2e.config.mjs"] as const;
@@ -347,6 +351,10 @@ export const sandboxSkipsCopy = (count: number): string =>
  * the project writes one, else `report.json`) and every `screenshot` point there. Names and
  * messages are output of agent-written tests: render them as text only.
  */
+/** The slot a test run's suite ran in (owner 2026-12-08: at most one whole-suite run at a time). */
+export const TEST_RUN_SLOTS = ["test", "whole-suite"] as const;
+export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
+
 export const TestReport = Schema.Struct({
   passed: NonNegativeInt,
   failed: NonNegativeInt,
@@ -358,6 +366,15 @@ export const TestReport = Schema.Struct({
   skipped: Schema.optionalKey(Schema.Array(TestSkip)),
   skippedOmitted: Schema.optionalKey(NonNegativeInt),
   reportPath: Schema.optionalKey(Schema.String),
+  /**
+   * Owner 2026-12-08 (the Metrics cards): the slot the suite ran in (`whole-suite`: the one
+   * exclusive whole-suite slot beside its test slot), the Playwright workers it was given (absent:
+   * not known), and how long it waited for its slot after its plan (queue time, never part of its
+   * time limit).
+   */
+  slot: Schema.optionalKey(Schema.Literals(TEST_RUN_SLOTS)),
+  workers: Schema.optionalKey(PositiveInt),
+  queuedMs: Schema.optionalKey(NonNegativeInt),
 });
 export type TestReport = typeof TestReport.Type;
 
@@ -702,9 +719,16 @@ export const BoardCard = Schema.Struct({
    * (`WAITING_FOR_APP_URL_COPY`). `agent-slot`: its test-writing turn waits for an agent slot
    * (`WAITING_FOR_AGENT_SLOT_COPY`). `retry` (C1 §2): a
    * failed run's retry waits until `retryAt` ("Retrying at HH:MM"). `rate-limit` (C1 §3): the
-   * card's account is rate limited until `retryAt` ("Rate limit until HH:MM"). Null otherwise.
+   * card's account is rate limited until `retryAt` ("Rate limit until HH:MM"). `whole-suite`
+   * (owner 2026-12-08; with the card's running badge, its suite past its selection): a whole-suite
+   * run waits for the one whole-suite slot ("Waiting for the whole-suite slot (1 running)",
+   * `wholeSuiteRunning`). Null otherwise.
    */
-  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run", "app-url", "agent-slot", "retry", "rate-limit"])),
+  waitingFor: Schema.NullOr(
+    Schema.Literals(["account-login", "test-run", "app-url", "agent-slot", "retry", "rate-limit", "whole-suite"]),
+  ),
+  /** With `waitingFor: "whole-suite"` only: the whole-suite runs running now (0 or 1). */
+  wholeSuiteRunning: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** With `waitingFor: "test-run"` only: the test runs holding a slot now; null otherwise. */
   testRunsRunning: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** With `waitingFor: "retry"` or `"rate-limit"` only: when the run may start (ISO); null otherwise. */
