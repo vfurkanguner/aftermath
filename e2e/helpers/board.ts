@@ -144,24 +144,6 @@ export const readyBoard = (page: Page, projectId?: string): Locator =>
 
 export const boardTabs = (page: Page): Locator => page.locator('[data-testid="dock-tab"][data-kind="board"]');
 
-/** UI 2: the sidebar's git line under a project's row (branch, ↑↓, dirty dot). */
-export const projectGitLine = (page: Page, projectId: string): Locator =>
-  page.locator(`[data-testid="project-git"][data-project-id="${projectId}"]`);
-
-/** UI 2: opens (or brings back) the project's Source Control panel from the sidebar's git line; waits for its status. */
-export async function openScmFromSidebar(page: Page, projectId: string, timeout = 20_000): Promise<Locator> {
-  await projectGitLine(page, projectId).click({ timeout });
-  const panel = page.locator(`[data-testid="scm-panel"][data-project-id="${projectId}"]`);
-  await expect(panel).toHaveAttribute("data-state", "ok", { timeout });
-  return panel;
-}
-
-/** UI 2: back to the project's board tab (Source Control opens as a tab beside it). */
-export async function showBoardTab(page: Page, projectId: string, timeout = 20_000): Promise<void> {
-  await page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${projectId}"]`).click({ timeout });
-  await expect(readyBoard(page, projectId)).toBeVisible({ timeout });
-}
-
 /** `⌘B`, then a ready board. */
 export async function openBoardViaKey(page: Page, projectId?: string): Promise<Locator> {
   await page.keyboard.press("Meta+KeyB");

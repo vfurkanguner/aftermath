@@ -24,7 +24,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { git, openScmFromSidebar, projectGitLine, rpcCard, rpcMove, showBoardTab } from "./helpers/board";
+import { git, rpcCard, rpcMove } from "./helpers/board";
+import { openScmFromSidebar, projectGitLine, showBoardTab } from "./helpers/scm";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, START_UNDO_MS, setupP13, sleep, waitColumn } from "./helpers/phase13";
 import { pipelineDetail } from "./helpers/pipeline";

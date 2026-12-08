@@ -16,7 +16,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { git, openScmFromSidebar, projectGitLine } from "./helpers/board";
+import { git } from "./helpers/board";
+import { openScmFromSidebar, projectGitLine } from "./helpers/scm";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
 
