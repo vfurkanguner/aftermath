@@ -60,6 +60,17 @@ export interface XtermViewProps {
   readonly onInputRefused?: () => void;
 }
 
+/** The mounted views' "clear the screen and scrollback", by terminal id (the dock tab's Clear). */
+const clearers = new Map<string, () => void>();
+
+/** Clears a mounted terminal view's screen and scrollback; `false` when none shows `terminalId`. */
+export const clearTerminalView = (terminalId: string): boolean => {
+  const clear = clearers.get(terminalId);
+  if (clear === undefined) return false;
+  clear();
+  return true;
+};
+
 export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const callbacks = useRef({ onExit, onGone, onInputRefused });
@@ -112,6 +123,9 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
     term.loadAddon(fit);
     term.loadAddon(links);
     term.open(root);
+    // The prompt line stays; everything above it (and the scrollback) goes.
+    const clear = (): void => term.clear();
+    clearers.set(terminalId, clear);
 
     let disposed = false;
     let pending: string[] = [];
@@ -236,6 +250,7 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
 
     return () => {
       disposed = true;
+      if (clearers.get(terminalId) === clear) clearers.delete(terminalId);
       stopMotionWatch();
       cancelFrame();
       dropPending();

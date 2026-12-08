@@ -1,10 +1,4 @@
-import {
-  type BuiltInContextMenuItem,
-  type DockviewApi,
-  DockviewReact,
-  type DockviewReadyEvent,
-  type GetTabContextMenuItemsParams,
-} from "dockview-react";
+import { type DockviewApi, DockviewReact, type DockviewReadyEvent } from "dockview-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BoardPanel } from "@/board/board-panel";
 import { ScmPanel } from "@/scm/scm-panel";
@@ -44,6 +38,8 @@ import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
 import { modalDialogOpen } from "@/lib/modal-open";
+import { installTabActions, moveActiveTab, reopenClosedTab } from "./tab-actions";
+import { RenameTabDialogHost } from "./tab-menu";
 import { TerminalPanel } from "./terminal-panel";
 import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
@@ -76,11 +72,6 @@ const TAB_COMPONENTS = {
   [SETTINGS_COMPONENT]: SettingsTab,
   [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalTab,
 };
-const TAB_MENU = (_params: GetTabContextMenuItemsParams): BuiltInContextMenuItem[] => [
-  "close",
-  "closeOthers",
-  "closeAll",
-];
 
 /** The main area: every open chat, as dockview tabs in groups. */
 export function DockArea() {
@@ -130,6 +121,18 @@ export function DockArea() {
     };
   }, [api, hasWorkspace]);
 
+  // UI 6: the tab menu's closed-tab memory and pinned-first order.
+  useEffect(() => (api === null ? undefined : installTabActions(api)), [api]);
+
+  // The app menu's File › Reopen Closed Tab (the desktop shell only).
+  useEffect(
+    () =>
+      window.aftermathShell?.onMenuCommand?.((command) => {
+        if (command === "reopen-closed-tab" && !modalDialogOpen()) reopenClosedTab();
+      }),
+    [],
+  );
+
   // Presence: the thread panels the owner can see, reported on change only.
   useEffect(() => (api === null ? undefined : startPresence(api)), [api]);
 
@@ -159,6 +162,13 @@ export function DockArea() {
       if ((id === "new-tab" || id === "close-tab") && sideColumnShortcut(id)) return;
       if (id === "close-tab") {
         closeActivePanel();
+        return;
+      }
+      if (id === "reopen-tab" || id === "move-tab-left" || id === "move-tab-right") {
+        // Behind a modal they would change the layout the owner cannot see (as ⌘⌥S does).
+        if (modalDialogOpen()) return;
+        if (id === "reopen-tab") reopenClosedTab();
+        else moveActiveTab(id === "move-tab-left" ? -1 : 1);
         return;
       }
       if (id === "usage") {
@@ -207,7 +217,6 @@ export function DockArea() {
         noPanelsOverlay="watermark"
         closeEmptyGroups
         defaultRenderer="onlyWhenVisible"
-        getTabContextMenuItems={TAB_MENU}
         components={COMPONENTS}
         tabComponents={TAB_COMPONENTS}
         defaultTabComponent={ChatTab}
@@ -217,6 +226,7 @@ export function DockArea() {
         onReady={onReady}
       />
       <VoiceCommandBar />
+      <RenameTabDialogHost />
     </div>
   );
 }

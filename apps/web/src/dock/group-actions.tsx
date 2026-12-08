@@ -1,18 +1,52 @@
 import type { IDockviewHeaderActionsProps } from "dockview-react";
 import { PlusIcon } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFirstProjectId } from "@/data/store";
 import { newChatInGroup } from "./dock-store";
+import { GroupMenuContent } from "./tab-menu";
 
-/** No controls: a marker per group, so the owner and the tests can count groups. */
+/** dockview's header around the tabs and the actions, and its empty strip after the tabs. */
+const HEADER_SELECTOR = ".dv-tabs-and-actions-container";
+const VOID_SELECTOR = ".dv-void-container";
+
+/**
+ * A marker per group, so the owner and the tests can count groups, and (UI 6) the group's menu: a
+ * right click on the empty strip after the tabs opens New chat, Reopen closed tab and Close all.
+ */
 export function GroupActions({ group, isGroupActive }: IDockviewHeaderActionsProps) {
+  const markerRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const strip = markerRef.current?.closest(HEADER_SELECTOR)?.querySelector<HTMLElement>(VOID_SELECTOR);
+    if (strip === null || strip === undefined) return;
+    strip.setAttribute("data-testid", "dock-group-strip");
+    const onContextMenu = (e: MouseEvent): void => {
+      const anchor = anchorRef.current;
+      if (anchor === null) return;
+      e.preventDefault();
+      // The menu's trigger is a hidden anchor: the same right click, at the same point, goes there.
+      anchor.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }));
+    };
+    strip.addEventListener("contextmenu", onContextMenu);
+    return () => strip.removeEventListener("contextmenu", onContextMenu);
+  }, []);
   return (
     <div
+      ref={markerRef}
       data-testid="dock-group"
       data-group-id={group.id}
       data-active={isGroupActive ? "true" : "false"}
       className="h-full"
-    />
+    >
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <span ref={anchorRef} aria-hidden="true" className="hidden" />
+        </ContextMenuTrigger>
+        <GroupMenuContent groupId={group.id} />
+      </ContextMenu>
+    </div>
   );
 }
 

@@ -21,6 +21,13 @@ export const LAYOUT_SAVE_DEBOUNCE_MS = 500;
  * The only thing persisted per panel. Phase 6 adds members (`board`). `LAYOUT_VERSION` stays 1:
  * a phase-4 layout decodes unchanged, and a phase-4 build prunes `terminal` as an unknown component.
  */
+/**
+ * UI 6: `pinned` on every panel kind: the tab stays left in its group, shows its icon only, and
+ * survives "Close others" / "Close tabs to the right" / "Close all". Optional and absent while
+ * unpinned, so an older layout decodes unchanged and an older build ignores the key.
+ */
+const pinned = Schema.optionalKey(Schema.Boolean);
+
 export const DockPanelParams = Schema.Union([
   /**
    * `worktree` (phase 10 T12): the draft's "Worktree" toggle, so its first send makes a worktree
@@ -33,6 +40,7 @@ export const DockPanelParams = Schema.Union([
     projectId: Schema.String,
     worktree: Schema.optionalKey(Schema.Boolean),
     composerHidden: Schema.optionalKey(Schema.Boolean),
+    pinned,
   }),
   Schema.Struct({
     kind: Schema.Literal("thread"),
@@ -40,32 +48,37 @@ export const DockPanelParams = Schema.Union([
     threadId: Schema.String,
     reviewOpen: Schema.optionalKey(Schema.Boolean),
     composerHidden: Schema.optionalKey(Schema.Boolean),
+    pinned,
   }),
+  /** `title` (UI 6): the name the owner gave the tab with Rename; absent for the default name. */
   Schema.Struct({
     kind: Schema.Literal("terminal"),
     projectId: Schema.String,
     threadId: Schema.optionalKey(Schema.String),
     terminalId: Schema.optionalKey(Schema.String),
+    title: Schema.optionalKey(Schema.String),
+    pinned,
   }),
   /**
    * The singleton Usage panel (id `"usage"`, phase 5b): stateless, so it carries nothing else.
    * An older build prunes it as an unknown component.
    */
-  Schema.Struct({ kind: Schema.Literal("usage") }),
+  Schema.Struct({ kind: Schema.Literal("usage"), pinned }),
   /** A project's kanban board (phase 6): panel id `board:${projectId}`. */
-  Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String, pinned }),
   /** A project's Source Control panel (git panel): panel id `scm:${projectId}`. An older build prunes it. */
-  Schema.Struct({ kind: Schema.Literal("scm"), projectId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("scm"), projectId: Schema.String, pinned }),
   /**
    * The singleton Settings panel (phase 9, id `SETTINGS_PANEL_ID`, `⌘,`). An older build prunes
    * it as an unknown component.
    */
-  Schema.Struct({ kind: Schema.Literal("settings") }),
+  Schema.Struct({ kind: Schema.Literal("settings"), pinned }),
   /** An account's login/logout terminal (phase 9); an older build prunes it as unknown. */
   Schema.Struct({
     kind: Schema.Literal("account-terminal"),
     accountId: Schema.String,
     terminalId: Schema.optionalKey(Schema.String),
+    pinned,
   }),
 ]);
 export type DockPanelParams = typeof DockPanelParams.Type;

@@ -8,6 +8,9 @@
  * listener leaves that key alone.
  * ⌘⌥S shows or hides the sidebar and ⌘⌥J the side panel (side panels). On macOS ⌥ changes the
  * character a key types (⌥S types ß), so these two are matched by the physical `code` only.
+ * UI 6: ⌘⌥← / ⌘⌥→ move the active tab left / right in its group (by `code` too), and ⇧⌘T
+ * reopens the last closed tab (the app menu's File › Reopen Closed Tab shows it, but leaves the
+ * key to the page: `apps/desktop/src/menu.ts`).
  */
 
 export type ShortcutId =
@@ -21,7 +24,10 @@ export type ShortcutId =
   | "settings"
   | "spotlight"
   | "toggle-sidebar"
-  | "toggle-side-panel";
+  | "toggle-side-panel"
+  | "reopen-tab"
+  | "move-tab-left"
+  | "move-tab-right";
 
 /**
  * One key of the table: the character it types, its physical code (the fallback), ⇧ and ⌥. A key
@@ -55,12 +61,22 @@ const SHORTCUT_KEYS: Readonly<Record<ShortcutId, ShortcutKey>> = {
   spotlight: { key: "k", code: "KeyK", shift: false },
   "toggle-sidebar": { key: "s", code: "KeyS", shift: false, alt: true },
   "toggle-side-panel": { key: "j", code: "KeyJ", shift: false, alt: true },
+  "reopen-tab": { key: "t", code: "KeyT", shift: true },
+  "move-tab-left": { key: "←", code: "ArrowLeft", shift: false, alt: true },
+  "move-tab-right": { key: "→", code: "ArrowRight", shift: false, alt: true },
 };
 
 /** The ids matched by their key alone (no ⇧, no ⌥, not a split key), in table order. */
 const PLAIN_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
   (id) =>
     !SHORTCUT_KEYS[id].shift &&
+    SHORTCUT_KEYS[id].alt !== true &&
+    SHORTCUT_KEYS[id].code !== BACKSLASH_CODE,
+);
+/** The ⇧⌘ ids (not the split key): matched by their character, like the plain ones. */
+const SHIFT_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
+  (id) =>
+    SHORTCUT_KEYS[id].shift &&
     SHORTCUT_KEYS[id].alt !== true &&
     SHORTCUT_KEYS[id].code !== BACKSLASH_CODE,
 );
@@ -91,12 +107,10 @@ export const matchShortcut = (e: KeyboardEvent): ShortcutId | null => {
   const key = e.key.length === 1 ? e.key.toLowerCase() : "";
   if (key === BACKSLASH_KEY || key === PIPE_KEY) return split(e);
   if (PRINTABLE_ASCII.test(key)) {
-    if (e.shiftKey) return null;
-    return PLAIN_IDS.find((id) => SHORTCUT_KEYS[id].key === key) ?? null;
+    return (e.shiftKey ? SHIFT_IDS : PLAIN_IDS).find((id) => SHORTCUT_KEYS[id].key === key) ?? null;
   }
   if (e.code === BACKSLASH_CODE) return split(e);
-  if (e.shiftKey) return null;
-  return PLAIN_IDS.find((id) => SHORTCUT_KEYS[id].code === e.code) ?? null;
+  return (e.shiftKey ? SHIFT_IDS : PLAIN_IDS).find((id) => SHORTCUT_KEYS[id].code === e.code) ?? null;
 };
 
 /** The keys of `id` as menus and the Spotlight show them: `⌘K`, `⌘⇧\`. */
