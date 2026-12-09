@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type LineSelection, parsePatch, selectionBetween } from "@aftermath/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { gitTest } from "../../test-support/git-test.js";
+import { sandboxSkip } from "../../test-support/sandbox-skip.js";
+import { resolveGitBinary } from "../binary.js";
 import { patchHash, selectPatch } from "./patch-select.js";
 
 /** Git panel part 2 §S4: the partial-patch builder, alone and round-tripped through real git. */
@@ -97,15 +99,23 @@ describe("selectionBetween", () => {
 // ---------------------------------------------------------------------------------------------
 
 let dir = "";
-beforeAll(() => {
+/**
+ * The git the server runs (`resolveGitBinary`), not the `/usr/bin/git` shim on PATH: the property
+ * test makes ~900 git calls, and through the shim each is three execs, which on a loaded Mac took
+ * it past its timeout (2026-12-09: 230–282 s in a merge check).
+ */
+let gitPath = "git";
+beforeAll(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "aftermath-patch-select-")));
+  const resolved = await resolveGitBinary();
+  if (existsSync(resolved)) gitPath = resolved;
 });
 afterAll(() => {
   if (dir !== "") rmSync(dir, { recursive: true, force: true });
 });
 
 const git = (cwd: string, args: string[], input?: string) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...args], {
+  execFileSync(gitPath, ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...args], {
     cwd,
     input,
     stdio: ["pipe", "pipe", "pipe"],
@@ -184,7 +194,10 @@ const randomSelection = (next: () => number, patch: string): LineSelection => {
 };
 
 describe("selectPatch through git", () => {
-  gitTest("stage, unstage and discard of random selections match the model", () => {
+  // ~900 git execs: even with the shim skipped, 105+ s on the loaded merge-check Mac (load ~500),
+  // close to the limit; it skips there (with the marker), Review and Test still run it.
+  const PROPERTY = "stage, unstage and discard of random selections match the model";
+  sandboxSkip(gitTest, PROPERTY, "~900 git execs, near its 180 s limit on the loaded merge-check Mac")(PROPERTY, () => {
     let applied = 0;
     let refusedEol = 0;
     for (let seed = 1; seed <= 60; seed += 1) {
