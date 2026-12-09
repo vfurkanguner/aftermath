@@ -39,6 +39,9 @@ const SLOT_AIM_FRACTION = 0.25;
 const SLOT_BEFORE_FRACTIONS = [SLOT_AIM_FRACTION, 0.1, 0.4] as const;
 /** For the end slot after the first attempt (below the last card): below the last card's middle. */
 const SLOT_AFTER_FRACTIONS = [0.75, 0.9] as const;
+/** Presses on the source handle before giving up, and how long each may take to start a drag. */
+const PRESS_TRIES = 3;
+const PRESS_ACTIVATE_MS = 3_000;
 /** How long the board's drop indicator may take to follow the pointer. */
 const INDICATOR_MS = 2_000;
 const EMPTY_BODY_PX = 30;
@@ -535,6 +538,25 @@ async function centreTarget(page: Page, title: string, toColumn: string, toIndex
   );
 }
 
+/** Scrolls the strip so `title`'s column sits in its middle, and that column's body so the card sits in the body's middle. */
+async function centreSource(page: Page, title: string): Promise<void> {
+  await card(page, title).evaluate((el) => {
+    const strip = el.closest('[data-testid="board-columns"]');
+    const col = el.closest('[data-testid="board-column"]');
+    const body = el.closest('[data-testid="board-column-body"]');
+    if (strip !== null && col !== null) {
+      const s = strip.getBoundingClientRect();
+      const c = col.getBoundingClientRect();
+      strip.scrollLeft += c.left + c.width / 2 - (s.left + s.width / 2);
+    }
+    if (body !== null) {
+      const b = body.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      body.scrollTop += r.top + r.height / 2 - (b.top + b.height / 2);
+    }
+  });
+}
+
 /**
  * Resolves true once the strip's and `toColumn`'s scroll offsets and boxes stay the same for
  * `STILL_FRAMES` frames and `STILL_MIN_MS`; false when they still move after `STILL_TIMEOUT_MS`.
@@ -610,15 +632,63 @@ export async function dragCard(
   await expect(page.getByTestId("board-card-overlay")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   await expect(page.locator('[data-testid="board-card"][data-drag-source="true"]')).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   const handle = handleOf(page, title);
-  await handle.scrollIntoViewIfNeeded();
-  const hb = await handle.boundingBox();
-  if (hb === null) throw new Error(`dragCard: ${title} has no box`);
-  // At the handle's centre: the drop is judged by the dragged shape's centre, so it must sit under the pointer.
-  const start = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(start.x + ACTIVATE_PX, start.y + 2, { steps: 4 });
-  await expect(page.getByTestId("board-card-overlay")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const cardId = await card(page, title).getAttribute("data-card-id", { timeout: UI_TIMEOUT_MS });
+  const fromColumn = await card(page, title).getAttribute("data-column", { timeout: UI_TIMEOUT_MS });
+  if (cardId === null || fromColumn === null) throw new Error(`dragCard: ${title} has no id or column`);
+  // Press in the strip's calm middle, on the handle itself: the source card is scrolled to the
+  // middle of the strip and of its column (as the target is below), nothing may move, and the
+  // element under the press point must be this card's handle. `scrollIntoViewIfNeeded` alone
+  // could leave the handle clipped at the strip's edge after an earlier drag scrolled it away, and
+  // the press then started no drag (no overlay). A press that starts no drag is released off the
+  // card (no click, so no drawer opens) and tried again; the error says what was under it.
+  let start: { x: number; y: number } | null = null;
+  const pressMisses: string[] = [];
+  for (let i = 0; start === null && i < PRESS_TRIES; i++) {
+    await centreSource(page, title);
+    if (!(await holdsStill(page, fromColumn))) {
+      pressMisses.push("the strip kept moving before the press");
+      continue;
+    }
+    const hb = await handle.boundingBox();
+    if (hb === null) {
+      pressMisses.push("the handle has no box");
+      continue;
+    }
+    // At the handle's centre: the drop is judged by the dragged shape's centre, so it must sit under the pointer.
+    const at = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
+    const hit = await page.evaluate(
+      ({ x, y, id }) => {
+        const el = document.elementFromPoint(x, y);
+        const handleId = el?.closest('[data-testid="board-card-handle"]')?.getAttribute("data-card-id") ?? null;
+        const what = el === null ? "nothing" : `${el.tagName.toLowerCase()}${el.getAttribute("data-testid") ? `[${el.getAttribute("data-testid")}]` : ""}`;
+        return { ok: handleId === id, what };
+      },
+      { ...at, id: cardId },
+    );
+    if (!hit.ok) {
+      pressMisses.push(`the press point (${Math.round(at.x)}, ${Math.round(at.y)}) is over ${hit.what}, not the handle`);
+      continue;
+    }
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + ACTIVATE_PX, at.y + 2, { steps: 4 });
+    const started = await expect(page.getByTestId("board-card-overlay"))
+      .toBeVisible({ timeout: PRESS_ACTIVATE_MS })
+      .then(() => true)
+      .catch(() => false);
+    if (started) {
+      start = at;
+      break;
+    }
+    // Release over the source column's label: a click there opens nothing.
+    const header = await boxOf(column(page, fromColumn).getByTestId("board-column-header"));
+    if (header !== null) await page.mouse.move(header.x + 12, header.y + header.height / 2, { steps: 2 });
+    await page.mouse.up();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(DRAG_CLICK_GUARD_MS);
+    pressMisses.push(`a press on the handle at (${Math.round(at.x)}, ${Math.round(at.y)}) started no drag`);
+  }
+  if (start === null) throw new Error(`dragCard: could not pick up "${title}" in ${PRESS_TRIES} tries: ${pressMisses.join("; ")}`);
   const park = async (steps: number): Promise<void> => {
     const strip = await boxOf(column(page, toColumn).locator('xpath=ancestor::*[@data-testid="board-columns"][1]'));
     if (strip === null) throw new Error(`dragCard: the board's columns have no box`);
