@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,6 +26,10 @@ import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/proje
  *    "Created by scheduled task".
  *  - scheduled-overlap-skips: an every-minute task (with the short-interval warning) whose run still
  *    goes skips the next slot; Run now is refused meanwhile.
+ *  - scheduled-nightly-e2e-on-main (2026-12-10): the owner's "Nightly e2e" task runs the project's
+ *    E2E command (a fake suite) at main's head in a clean worktree with E2E_NIGHTLY=1, no agent
+ *    turn. Red opens one "main is red" To do card waiting in Needs you; red again updates it; green
+ *    records main; a night with main unchanged since green is skipped.
  */
 
 const { screenshot, record, writeReport } = p14;
@@ -304,5 +309,147 @@ test("scheduled-overlap-skips", async () => {
   const row = page.locator(`[data-testid="scheduled-row"][data-task-id="${task.id}"]`);
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Running", { timeout: UI_MS });
   await expect(row.getByTestId("scheduled-run-now")).toBeDisabled();
+  await screenshot(page, t, "skipped");
+});
+
+/**
+ * A fake e2e CLI for the nightly (`<suite> --output <dir>`): notes its cwd, HEAD and E2E_NIGHTLY,
+ * then writes a report-1 that passes or fails `e2e/<spec>.spec.ts` as `<state>/mode` says
+ * (`green`, or `red:<spec>`).
+ */
+const NIGHTLY_SUITE = `
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const state = process.env.FAKE_STATE;
+const out = process.argv[process.argv.indexOf("--output") + 1];
+const head = execFileSync("git", ["rev-parse", "HEAD"]).toString().trim();
+fs.appendFileSync(path.join(state, "runs.jsonl"), JSON.stringify({ cwd: process.cwd(), head, nightly: process.env.E2E_NIGHTLY ?? null }) + "\\n");
+const mode = fs.readFileSync(path.join(state, "mode"), "utf8").trim();
+const red = mode.startsWith("red:") ? mode.slice(4) : null;
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  run: { durationMs: 1,
+    results: [{ titlePath: [red === null ? "e2e/ok.spec.ts" : "e2e/" + red + ".spec.ts", "it works"], status: red === null ? "passed" : "failed",
+      ...(red === null ? {} : { attempts: [{ error: { message: "Error: expected the badge to show" } }] }) }],
+    summary: { selected: 1, passed: red === null ? 1 : 0, failed: red === null ? 0 : 1 } },
+}));
+process.exit(red === null ? 0 : 1);
+`;
+
+const DAY_MS = 86_400_000;
+
+// How it could fail: the nightly opens an agent chat (a green night costs a turn); it runs in the
+// owner's checkout or not at main's head; a red night opens no card, or a second one the next red
+// night; the card does not wait in Needs you; a green night is not recorded, so an unchanged main
+// runs the whole suite again every night.
+test("scheduled-nightly-e2e-on-main", async () => {
+  test.setTimeout(180_000);
+  const t = "scheduled-nightly-e2e-on-main";
+  const { page, dataDir, repo, setClock } = await setup();
+  const state = mkdtempSync(join(tmpdir(), "aftermath-nightly-"));
+  dirs.push(state);
+  const script = join(state, "suite.cjs");
+  writeFileSync(script, NIGHTLY_SUITE);
+  writeFileSync(join(state, "mode"), "red:badges");
+  writeFileSync(join(state, "runs.jsonl"), "");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).toString().trim();
+  const projectId = query<{ id: string }>(dataDir, "SELECT id FROM projects WHERE path = ?", repo)[0]?.id as string;
+  expect(projectId).toBeTruthy();
+  // The owner's Board → Tests settings: the E2E command, and the suite outside the sandbox.
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const setting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    setting.run(`board.e2eCommand.${projectId}`, `FAKE_STATE='${state}' '${process.execPath}' '${script}'`);
+    setting.run(`board.suiteUnsandboxed.${projectId}`, "1");
+  } finally {
+    db.close();
+  }
+
+  // The Scheduled panel's "Nightly e2e": a prefilled form with no prompt, only what it does.
+  await openScheduledPanel(page);
+  await page.getByTestId("scheduled-new-nightly").first().click();
+  const dialog = page.getByTestId("scheduled-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await expect(dialog.getByTestId("scheduled-title")).toHaveValue("Nightly e2e on main");
+  await expect(dialog.getByTestId("scheduled-action")).toContainText("Runs the whole e2e suite at main's head");
+  await expect(dialog.getByTestId("scheduled-prompt")).toHaveCount(0);
+  await expect(dialog.getByTestId("scheduled-target")).toHaveCount(0);
+  await expect(dialog.getByTestId("scheduled-schedule")).toHaveValue("every day at 03:00");
+  await expect(dialog.getByTestId("scheduled-preview-words")).toHaveText("Every day at 03:00");
+  await screenshot(page, t, "form");
+  const task = await saveTask(page, dataDir, "Nightly e2e on main");
+  expect(query<{ action: string; target: string }>(dataDir, "SELECT action, target FROM scheduled_tasks WHERE id = ?", task.id)).toEqual([
+    { action: "main-e2e", target: "card" },
+  ]);
+  // One per project.
+  await page.getByTestId("scheduled-new-nightly").first().click();
+  await dialog.getByTestId("scheduled-save").click();
+  await expect(dialog.getByTestId("scheduled-title-error")).toHaveText("This project has a nightly e2e task already.", { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+
+  const row = page.locator(`[data-testid="scheduled-row"][data-task-id="${task.id}"]`);
+  const nights = () => runsOf(dataDir, task.id).filter((r) => r.status !== "missed");
+  const suiteRuns = () =>
+    readFileSync(join(state, "runs.jsonl"), "utf8")
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l) as { cwd: string; head: string; nightly: string | null });
+  type RedCard = { id: string; column_id: string; title: string; attention: string | null; description: string };
+  const redCards = () =>
+    query<RedCard>(dataDir, "SELECT id, column_id, title, attention, description FROM cards WHERE title LIKE 'main is red: %'");
+  const slot = task.next_run_at as number;
+
+  // Night 1: main is red. One To do card, waiting in Needs you; no agent chat was opened.
+  const shaA = git("rev-parse", "HEAD");
+  setClock(slot + 1_000);
+  await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed"]);
+  expect(suiteRuns()).toEqual([{ cwd: expect.stringContaining(".aftermath/nightly/"), head: shaA, nightly: "1" }]);
+  // The clean worktree is gone after the run; the owner's checkout was never the suite's cwd.
+  expect(existsSync(suiteRuns()[0]!.cwd)).toBe(false);
+  const [card] = redCards();
+  expect(card).toMatchObject({ column_id: "todo", title: "main is red: e2e/badges.spec.ts", attention: "tests-failed" });
+  expect(card!.description).toContain(shaA);
+  expect(card!.description).toContain("e2e/badges.spec.ts › it works · Error: expected the badge to show");
+  expect(card!.description).toContain("Report: file://");
+  expect(nights()[0]?.card_id).toBe(card!.id);
+  expect(query(dataDir, "SELECT id FROM threads WHERE scheduled_task_id = ?", task.id)).toEqual([]);
+  await expect(row.getByTestId("scheduled-row-status")).toHaveText("Failed", { timeout: UI_MS });
+  await screenshot(page, t, "red");
+
+  // Night 2: main moved and is still red (another spec): the same card, updated.
+  writeFileSync(join(repo, "src/app.ts"), "export const a = 2;\n");
+  git("commit", "-q", "-am", "change on main");
+  const shaB = git("rev-parse", "HEAD");
+  writeFileSync(join(state, "mode"), "red:usage");
+  setClock(slot + DAY_MS + 1_000);
+  await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed", "failed"]);
+  expect(suiteRuns().at(-1)?.head).toBe(shaB);
+  const after = redCards();
+  expect(after).toHaveLength(1);
+  expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
+  expect(after[0]!.description).toContain(shaB);
+
+  // Night 3: green. Main's sha is recorded; no new card.
+  writeFileSync(join(state, "mode"), "green");
+  setClock(slot + 2 * DAY_MS + 1_000);
+  await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["done", "failed", "failed"]);
+  expect(query<{ value: string }>(dataDir, "SELECT value FROM settings WHERE key = ?", `scheduled.mainE2eGreen.${projectId}`)).toEqual([
+    { value: shaB },
+  ]);
+  expect(redCards()).toHaveLength(1);
+
+  // Night 4: main has not moved since its green run: skipped, no suite.
+  setClock(slot + 3 * DAY_MS + 1_000);
+  await expect
+    .poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL })
+    .toEqual(["skipped-unchanged", "done", "failed", "failed"]);
+  expect(suiteRuns()).toHaveLength(3);
+  await expect(row.getByTestId("scheduled-row-status")).toHaveText("Skipped", { timeout: UI_MS });
+  await expect(row.getByTestId("scheduled-row-status")).toHaveAttribute("title", "Skipped: main has not changed since its last green run");
   await screenshot(page, t, "skipped");
 });
