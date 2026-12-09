@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { TIME_BUDGET_REASON } from "../../e2e/helpers/stop-at.mjs";
 import {
+  budgetSkippedLanes,
   budgetStopped,
   globalTimeoutOf,
   incompleteNote,
@@ -29,6 +31,56 @@ test("each lane's globalTimeout is what is left; a lane after the stop time stop
   assert.equal(globalTimeoutOf(10_000, 10_000), 1);
   assert.equal(globalTimeoutOf(10_000, 99_000), 1);
   assert.equal(globalTimeoutOf(null), undefined);
+  // 2026-12-09: a `--list` past the stop time failed on its 1 ms limit, the perf lane read
+  // "unknown" and waited at its load gate until the board killed the run. A listing gets none.
+  assert.equal(globalTimeoutOf(10_000, 99_000, ["test", "--list"]), undefined);
+  assert.equal(globalTimeoutOf(10_000, 99_000, ["test"]), 1);
+});
+
+test("the lanes run.mjs did not start past the stop time are read from its lanes.json", () => {
+  const record = {
+    lanes: {
+      functional: { status: "failed", exitCode: 1 },
+      device: { status: "not-run", exitCode: null, reason: TIME_BUDGET_REASON },
+      perf: { status: "not-run", exitCode: null, reason: TIME_BUDGET_REASON },
+    },
+  };
+  assert.deepEqual(budgetSkippedLanes(record), ["device", "perf"]);
+  assert.deepEqual(budgetSkippedLanes({ lanes: { perf: { status: "skipped", reason: "no @perf test selected" } } }), []);
+  assert.deepEqual(budgetSkippedLanes(null), []);
+  assert.match(incompleteNote(0, ["device", "perf"]), /lane\(s\) not started: device, perf/);
+});
+
+test("an interrupted test is not run, never a failure, whatever outcome Playwright gives it", () => {
+  const lanes = [
+    {
+      lane: "functional",
+      report: lane(
+        [
+          ["passed", "expected", [{ status: "passed" }]],
+          ["cut mid-test", "unexpected", [{ status: "interrupted", error: { message: "Test was interrupted." } }]],
+        ],
+        [BUDGET_ERROR],
+      ),
+    },
+  ];
+  const marked = markIncomplete(toReportDocument(lanes).doc, lanes);
+  assert.equal(marked.run.summary.failed, 0);
+  assert.equal(marked.run.incomplete.notRun, 1);
+  assert.equal(marked.run.results.find((r) => r.titlePath.at(-1) === "cut mid-test").status, "skipped");
+});
+
+test("a budget error is dropped whatever its result's shape (a file set, or none)", () => {
+  const doc = {
+    notes: [],
+    run: {
+      results: [{ titlePath: ["run error"], file: "a.spec.ts", status: "failed", attempts: [{ error: { message: BUDGET_ERROR.message } }] }],
+      summary: { selected: 1, passed: 0, failed: 1, flaky: 0 },
+    },
+  };
+  const marked = markIncomplete(doc, []);
+  assert.equal(marked.run.results.length, 0);
+  assert.equal(marked.run.summary.failed, 0);
 });
 
 /** A Playwright JSON report: tests as `[title, status, results, expectedStatus]`, plus top-level errors. */

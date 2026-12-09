@@ -46,7 +46,8 @@ import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sweepStaleAvdHomes } from "./helpers/avd-fixtures.mjs";
-import { acquireSync, LockTimeout, release } from "./helpers/exclusive-lock.mjs";
+import { acquireSync, LockTimeout, lockTimeoutMs, release } from "./helpers/exclusive-lock.mjs";
+import { pastStop, stopAtFromEnv, TIME_BUDGET_REASON } from "./helpers/stop-at.mjs";
 import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
 import { sweepStaleIosDevices, sweepStaleIosLogs } from "./helpers/ios-devices.mjs";
 
@@ -107,6 +108,8 @@ const userSetsMaxFailures = args.some((a) => a.startsWith("--max-failures") || a
 
 const playwright = join(root, "node_modules", ".bin", "playwright");
 const config = join(e2e, "playwright.config.ts");
+/** A board run's stop time (scripts/board-e2e/budget.mjs), or null. */
+const stopAt = stopAtFromEnv(process.env);
 const onMac = process.platform === "darwin";
 
 /** The previous run's lane outcomes, or null. */
@@ -163,7 +166,10 @@ if (onMac && existsSync(CAFFEINATE)) {
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const minutes = (ms) => (ms / MS_PER_MIN).toFixed(1);
 
-/** Blocks until the machine is quiet enough for perf numbers; returns how long it waited. */
+/**
+ * Blocks until the machine is quiet enough for perf numbers; returns how long it waited, or null
+ * when the run's stop time came first (a board run: `AFTERMATH_E2E_STOP_AT`).
+ */
 function loadGate() {
   const started = Date.now();
   for (;;) {
@@ -171,6 +177,10 @@ function loadGate() {
     if (one < LOAD_GATE_1MIN && five < LOAD_GATE_5MIN) {
       console.log(`load gate open: loadavg ${one.toFixed(2)} / ${five.toFixed(2)} (after ${minutes(Date.now() - started)} min)`);
       return Date.now() - started;
+    }
+    if (pastStop(stopAt)) {
+      console.log(`load gate: the run's stop time came first (loadavg ${one.toFixed(2)} / ${five.toFixed(2)})`);
+      return null;
     }
     console.log(`load gate closed: loadavg ${one.toFixed(2)} / ${five.toFixed(2)} (needs < ${LOAD_GATE_1MIN} / < ${LOAD_GATE_5MIN}); waiting ${LOAD_GATE_POLL_MS / 1000} s`);
     sleepSync(LOAD_GATE_POLL_MS);
@@ -277,6 +287,13 @@ for (const lane of LANES) {
     console.log(`\n=== ${lane} lane: passed last time, skipped ===`);
     continue;
   }
+  // A board run's stop time has passed: no lane starts (nor its load gate or device-lock wait).
+  // The board then gets the report it has instead of killing the run at its deadline.
+  if (pastStop(stopAt)) {
+    lanes[lane] = { status: NOT_RUN, exitCode: null, reason: TIME_BUDGET_REASON };
+    console.log(`\n=== ${lane} lane: not run, ${TIME_BUDGET_REASON} ===`);
+    continue;
+  }
   const earlierFailed = Object.values(lanes).some((l) => l.status !== PASSED);
   if (earlierFailed && !runAll) {
     lanes[lane] = { status: NOT_RUN, exitCode: null, reason: "an earlier lane failed (fail-fast)" };
@@ -290,6 +307,11 @@ for (const lane of LANES) {
       continue;
     }
     loadGateWaitMs = loadGate();
+    if (loadGateWaitMs === null) {
+      lanes[lane] = { status: NOT_RUN, exitCode: null, reason: TIME_BUDGET_REASON };
+      console.log(`\n=== perf lane: not run, ${TIME_BUDGET_REASON} ===`);
+      continue;
+    }
   }
   if (lane === "device") {
     if (laneSelection("device", plan) === 0) {
@@ -301,10 +323,17 @@ for (const lane of LANES) {
     try {
       waited = acquireSync("device", {
         onWait: (owner) => console.log(`\n=== device lane: waiting for the device lock (held by pid ${owner?.pid ?? "?"}) ===`),
+        // A board run waits no longer than its stop time.
+        ...(stopAt === null ? {} : { timeoutMs: Math.min(lockTimeoutMs(), Math.max(0, stopAt - Date.now())) }),
       });
     } catch (e) {
       // A lock that never frees fails the lane (saying who holds it), never hangs the run.
       if (!(e instanceof LockTimeout)) throw e;
+      if (pastStop(stopAt)) {
+        lanes[lane] = { status: NOT_RUN, exitCode: null, reason: TIME_BUDGET_REASON };
+        console.log(`\n=== device lane: not run, ${TIME_BUDGET_REASON} (waiting for the device lock) ===`);
+        continue;
+      }
       lanes[lane] = { status: FAILED, exitCode: 1, wallMs: 0, setupHead: null, args: plan, reason: e.message };
       console.error(`\n=== device lane: not run, ${e.message} ===`);
       continue;

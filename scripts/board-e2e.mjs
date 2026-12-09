@@ -92,7 +92,14 @@ import {
   unrunnableReason,
 } from "./board-e2e/select.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
-import { budgetStopped, incompleteNote, markIncomplete, STOP_AT_ENV, stopAtOf } from "./board-e2e/budget.mjs";
+import {
+  budgetSkippedLanes,
+  budgetStopped,
+  incompleteNote,
+  markIncomplete,
+  STOP_AT_ENV,
+  stopAtOf,
+} from "./board-e2e/budget.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
 import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
@@ -295,11 +302,23 @@ function ownScreenshots() {
   return shots;
 }
 
+/** e2e/run.mjs's lane record (`e2e/test-results/lanes.json`) when this run wrote it, else null. */
+function readRunLanes(since) {
+  const path = join(E2E_DIR, "test-results", "lanes.json");
+  try {
+    if (statSync(path).mtimeMs < since) return null;
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
-function writeReport(lanes, output, selection, notes, runExit, checks) {
+function writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut = false } = {}) {
   // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
   // the report keeps that failure (the packaging externals check), with the missing report as one.
-  const laneless = withoutLaneReports(lanes, checks, runExit);
+  // A run the time budget cut before any lane started reports what it has (marked incomplete).
+  const laneless = budgetCut && lanes.length === 0 ? checks : withoutLaneReports(lanes, checks, runExit);
   if (laneless === null) fail(noLaneReportCopy(runExit));
   const own = ownScreenshots();
   const translated = toReportDocument(lanes, {
@@ -491,6 +510,8 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
   });
 }
 
+/** When e2e/run.mjs starts: an older lanes.json is not this run's. */
+const suiteStartedAt = Date.now();
 const runExit = await run(
   process.execPath,
   [
@@ -510,18 +531,22 @@ const runExit = await run(
   },
 );
 const lanes = readLaneReports(jsonDir);
+// The lanes e2e/run.mjs did not start past the stop time (its lanes.json, written by this run).
+const budgetSkipped = stopAt === null ? [] : budgetSkippedLanes(readRunLanes(suiteStartedAt));
+const budgetCut = stopAt !== null && (budgetStopped(lanes) || budgetSkipped.length > 0);
 let doc;
 try {
-  doc = writeReport(lanes, output, selection, notes, runExit, checks);
+  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut });
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
 }
 
-// Stopped near the deadline (Playwright's globalTimeout): the report it has, marked incomplete. No
-// main check (there is no time for it, and an incomplete run is the harness's, not the card's).
-if (stopAt !== null && budgetStopped(lanes)) {
-  doc = markIncomplete(doc, lanes);
+// Stopped near the deadline (Playwright's globalTimeout, or a lane run.mjs did not start): the
+// report it has, marked incomplete. No main check (there is no time for it, and an incomplete run
+// is the harness's, not the card's).
+if (budgetCut) {
+  doc = markIncomplete(doc, lanes, budgetSkipped);
   writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
   writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
   const { summary } = doc.run;
@@ -529,7 +554,7 @@ if (stopAt !== null && budgetStopped(lanes)) {
     `\nboard-e2e: ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky before the time budget ran out; report in ${output}`,
   );
   // Exit 2 with the report: this board keeps it as incomplete; an older one shows a test error.
-  console.error(`ERROR board-e2e: ${incompleteNote(doc.run.incomplete.notRun)}`);
+  console.error(`ERROR board-e2e: ${incompleteNote(doc.run.incomplete.notRun, budgetSkipped)}`);
   process.exit(EXIT_ERROR);
 }
 

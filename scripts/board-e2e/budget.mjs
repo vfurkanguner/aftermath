@@ -11,8 +11,11 @@
 //   (`markIncomplete`): the board keeps it and counts it as a harness failure (no round spent).
 // Pure: no I/O.
 
-/** The env e2e/playwright.config.ts reads: when to stop starting tests (epoch ms). */
-export const STOP_AT_ENV = "AFTERMATH_E2E_STOP_AT";
+import { globalTimeoutOf, STOP_AT_ENV, TIME_BUDGET_REASON } from "../../e2e/helpers/stop-at.mjs";
+
+// The env e2e/playwright.config.ts and e2e/run.mjs read: when to stop starting tests (epoch ms).
+// run.mjs also starts no lane (nor its load gate or device-lock wait) past it.
+export { globalTimeoutOf, STOP_AT_ENV };
 /** Left after the tests for the report (translate, copy screenshots, restore e2e/artifacts). */
 export const REPORT_MARGIN_MS = 3 * 60_000;
 export const TIME_BUDGET = "time-budget";
@@ -27,13 +30,13 @@ export function stopAtOf({ deadline, reserveMs = 0, marginMs = REPORT_MARGIN_MS 
 }
 
 /**
- * Playwright's `globalTimeout` (ms) for a lane starting at `now`: what is left until `stopAt`, at
- * least 1 (0 would mean no limit: a lane starting after the stop time stops at once). Undefined:
- * no stop time.
+ * The lanes e2e/run.mjs did not start because the stop time had passed (its `lanes.json`
+ * record), by name. Such a lane writes no Playwright report, so only this says the run was cut.
  */
-export function globalTimeoutOf(stopAt, now = Date.now()) {
-  if (stopAt === null || stopAt === undefined || !Number.isFinite(stopAt) || stopAt <= 0) return undefined;
-  return Math.max(1, Math.round(stopAt - now));
+export function budgetSkippedLanes(record) {
+  return Object.entries(record?.lanes ?? {})
+    .filter(([, l]) => l?.reason === TIME_BUDGET_REASON)
+    .map(([lane]) => lane);
 }
 
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -64,7 +67,8 @@ export function notRunOf(lanes) {
   for (const { report } of lanes) {
     for (const file of report?.suites ?? []) {
       for (const test of testsOf(file)) {
-        if (test.status === "skipped" && test.expectedStatus !== "skipped") n += 1;
+        const interrupted = test.results?.at(-1)?.status === "interrupted";
+        if (interrupted || (test.status === "skipped" && test.expectedStatus !== "skipped")) n += 1;
       }
     }
   }
@@ -76,15 +80,14 @@ export function notRunOf(lanes) {
  * out waiting …") are no failures of the card's and leave the results, `run.incomplete` says why and
  * how many tests did not run, and the first note says so.
  */
-export function markIncomplete(doc, lanes) {
+export function markIncomplete(doc, lanes, skippedLanes = []) {
   const notRun = notRunOf(lanes);
   let dropped = 0;
   const results = doc.run.results.filter((r) => {
+    // Matched on its words, not its shape: a run error with or without a file is the budget's.
     const budget =
-      r.status === "failed" &&
-      r.file === undefined &&
-      /lane error$/.test(r.titlePath?.[0] ?? "") &&
-      isBudgetError(r.attempts?.[0]?.error?.message);
+      (r.status === "failed" || r.status === "timed-out") &&
+      isBudgetError(r.attempts?.at(-1)?.error?.message);
     if (budget) dropped += 1;
     return !budget;
   });
@@ -95,14 +98,18 @@ export function markIncomplete(doc, lanes) {
   };
   return {
     ...doc,
-    notes: [incompleteNote(notRun), ...(doc.notes ?? [])],
+    notes: [incompleteNote(notRun, skippedLanes), ...(doc.notes ?? [])],
     run: { ...doc.run, results, summary, incomplete: { reason: TIME_BUDGET, notRun } },
   };
 }
 
 /** The report's note (and the adapter's ERROR line) for a run stopped on its time budget. */
-export function incompleteNote(notRun) {
+export function incompleteNote(notRun, skippedLanes = []) {
+  const parts = [
+    ...(notRun > 0 ? [`${notRun} test(s) not run`] : []),
+    ...(skippedLanes.length > 0 ? [`lane(s) not started: ${skippedLanes.join(", ")}`] : []),
+  ];
   return `Incomplete: time budget. The run stopped starting tests near its time limit${
-    notRun > 0 ? ` (${notRun} test(s) not run)` : ""
+    parts.length > 0 ? ` (${parts.join("; ")})` : ""
   }; not checked against main. A harness failure, not the card's: no round spent.`;
 }

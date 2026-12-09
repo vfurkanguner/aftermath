@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { defineConfig, type ReporterDescription } from "@playwright/test";
 import { PERF_TAG_GREP } from "./helpers/report";
+import { globalTimeoutOf, stopAtFromEnv } from "./helpers/stop-at.mjs";
 
 const TEST_TIMEOUT_MS = 30_000;
 
@@ -70,10 +71,11 @@ function jsonReporter(): ReporterDescription[] {
  * budget; scripts/board-e2e/budget.mjs): each lane gets what is left as Playwright's
  * `globalTimeout`, so near the board's deadline it starts no more tests and still writes its
  * report, instead of being killed mid-run. At least 1 ms (0 would mean no limit). Unset: none.
+ * Never for a `--list` (run.mjs's "how many tests does this lane select"): past the stop time a
+ * 1 ms limit failed the listing, so the perf lane read "unknown" and waited at its load gate until
+ * the board killed the run (2026-12-09).
  */
-const STOP_AT_ENV = "AFTERMATH_E2E_STOP_AT";
-const stopAt = Number(process.env[STOP_AT_ENV] ?? "");
-const globalTimeout = Number.isFinite(stopAt) && stopAt > 0 ? Math.max(1, Math.round(stopAt - Date.now())) : undefined;
+const globalTimeout = globalTimeoutOf(stopAtFromEnv(process.env), Date.now(), process.argv);
 
 export default defineConfig({
   ...(globalTimeout === undefined ? {} : { globalTimeout }),
