@@ -277,6 +277,8 @@ export interface DeviceManagerOptions {
   readonly testAdbEmuScan?: boolean | undefined;
   /** How often idle simulators are reaped (`sim-reaper.ts`); null: never on a timer (tests). */
   readonly simReapEveryMs?: number | null | undefined;
+  /** How long a simulator (or session) may sit unused (`SIM_IDLE_MS` unless set: E2E only). */
+  readonly simIdleMs?: number | undefined;
 }
 
 /** E2E-only switches of the device service (all `undefined` when packaged). */
@@ -288,6 +290,8 @@ export interface DeviceTestSwitches {
   readonly testNoAdbFile: string | undefined;
   readonly testAdbSourceProperties: string | undefined;
   readonly testAdbEmuScan: boolean | undefined;
+  /** E2E only: the idle simulator reaper's idle time and interval (`AFTERMATH_TEST_SIM_REAP_MS`). */
+  readonly testSimReapMs?: number | undefined;
 }
 
 export class DeviceManager {
@@ -691,7 +695,7 @@ export class DeviceManager {
         // without a device tool (a 12-minute build); its idle time counts from the turn's end.
         const live = this.chatLive(session.chatKey);
         if (live) session.lastActive = now;
-        if (!sessionIdle({ live, watched: session.subscriber !== null, lastActive: session.lastActive }, now)) continue;
+        if (!sessionIdle({ live, watched: session.subscriber !== null, lastActive: session.lastActive }, now, this.opts.simIdleMs)) continue;
         log("device reaper: ended a simulator session no tab or tool used");
         const key = deviceKey("ios", session.deviceId);
         this.endSession(session, "closed");
@@ -713,7 +717,7 @@ export class DeviceManager {
             (session !== undefined && !session.ended) || this.opening.has(key) || this.booting.has(key) || this.deleting.has(key),
         };
       });
-      const idle = simsToShutDown(views, this.unownedSince, now);
+      const idle = simsToShutDown(views, this.unownedSince, now, this.opts.simIdleMs);
       for (const sim of idle) {
         const entry = this.started.get(sim.key);
         if (entry !== undefined && entry.kind === "ios") {
@@ -1304,6 +1308,10 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         androidKeyHome: join(opts.dataDir, ANDROID_KEY_HOME),
         testAdbSourceProperties: opts.testAdbSourceProperties,
         testAdbEmuScan: opts.testAdbEmuScan,
+        // E2E only: the reaper's idle time, and a tick at a quarter of it.
+        ...(opts.testSimReapMs === undefined
+          ? {}
+          : { simIdleMs: opts.testSimReapMs, simReapEveryMs: Math.max(250, Math.floor(opts.testSimReapMs / 4)) }),
       });
       yield* Effect.addFinalizer(() => Effect.promise(() => manager.stop()));
       return manager;

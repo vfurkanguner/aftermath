@@ -131,6 +131,7 @@ export const boot = (
       testDeviceSet: config.testDeviceSet,
       testDeviceHelper: config.testDeviceHelper,
       testXcrun: config.testXcrun,
+      testSimReapMs: config.testSimReapMs,
       testPsFailFile: config.testPsFailFile,
       testNoAdbFile: config.testNoAdbFile,
       testAdbSourceProperties: config.testAdbSourceProperties,

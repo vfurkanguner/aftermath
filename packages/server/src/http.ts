@@ -158,6 +158,8 @@ export interface StartServerOptions {
   readonly testDeviceHelper?: string | undefined;
   /** E2E only: a pass-through xcrun wrapper (see `discovery.ts`). */
   readonly testXcrun?: string | undefined;
+  /** E2E only: the idle simulator reaper's idle time and interval (see `ServerConfig.testSimReapMs`). */
+  readonly testSimReapMs?: number | undefined;
   /** E2E only: the device liveness check's forced `ps` failure file. */
   readonly testPsFailFile?: string | undefined;
   /** E2E only: while this file exists, the device service has no adb. */
@@ -580,6 +582,7 @@ export const startServer = (
         testDeviceSet: opts.testDeviceSet,
         testDeviceHelper: opts.testDeviceHelper,
         testXcrun: opts.testXcrun,
+        testSimReapMs: opts.testSimReapMs,
         testPsFailFile: opts.testPsFailFile,
         testNoAdbFile: opts.testNoAdbFile,
         testAdbSourceProperties: opts.testAdbSourceProperties,
