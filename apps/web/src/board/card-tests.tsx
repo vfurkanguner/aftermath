@@ -213,7 +213,7 @@ export function CardTests({
       ) : null}
       {report !== null && !errored && (report.flaky ?? []).length > 0 ? (
         <div data-testid="drawer-test-flaky" className="flex flex-col gap-0.5">
-          <p className="text-[12px] text-text">{COPY.flaky}</p>
+          <p className="text-ui-sm text-text">{COPY.flaky}</p>
           <SkipList
             testId="drawer-test-flaky-list"
             tests={(report.flaky ?? []).map((f) => ({ name: f.name, reason: firstLine(f.message) }))}
