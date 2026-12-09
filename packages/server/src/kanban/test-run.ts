@@ -643,6 +643,8 @@ const ReportResult = Schema.Struct({
 /** Counts are non-negative integers: anything else makes the report unreadable (review M2). */
 const ReportDocument = Schema.Struct({
   schemaVersion: Schema.String,
+  /** The branch's commit the suite ran at (scripts/board-e2e's flaky retry writes it). */
+  commit: Schema.optionalKey(Schema.String),
   run: Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     results: Schema.Array(ReportResult),
@@ -743,6 +745,23 @@ export const reportSkips = (doc: ReportDocument): { readonly skipped: ReadonlyAr
   return { skipped, omitted: results.length - skipped.length };
 };
 
+/** A commit sha as the suite may report it (anything else is not kept). */
+const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Owner 2026-12-09 (flaky-test policy): the tests that failed, then passed (status `flaky`: the
+ * adapter's retry on the branch, or the runner's own retries), each with its first attempt's
+ * message, at most `TEST_FAILURES_KEPT_MAX`, and how many more.
+ */
+export const reportFlaky = (doc: ReportDocument): { readonly flaky: ReadonlyArray<TestFailure>; readonly omitted: number } => {
+  const results = doc.run.results.filter((r) => r.selected !== false && r.status === "flaky");
+  const flaky = results.slice(0, TEST_FAILURES_KEPT_MAX).map((result) => ({
+    name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
+    message: clip(result.attempts?.find((a) => a.error?.message !== undefined)?.error?.message ?? "flaky", MESSAGE_MAX),
+  }));
+  return { flaky, omitted: results.length - flaky.length };
+};
+
 /**
  * Keeps the report: `report.json` (and `report.html`, when the project writes one) and the failure
  * screenshots copied into `reportDir`; every stored path points there. The worktree's copy is
@@ -781,12 +800,16 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   }
   const omitted = failing.length - failures.length;
   const skips = reportSkips(doc);
+  const flaky = reportFlaky(doc);
   return {
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),
     failures,
     ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
+    ...(flaky.flaky.length > 0 ? { flaky: flaky.flaky } : {}),
+    ...(flaky.omitted > 0 ? { flakyOmitted: flaky.omitted } : {}),
+    ...(doc.commit !== undefined && COMMIT_SHA.test(doc.commit) ? { commit: doc.commit.toLowerCase() } : {}),
     ...(skips.skipped.length > 0 ? { skipped: skips.skipped } : {}),
     ...(skips.omitted > 0 ? { skippedOmitted: skips.omitted } : {}),
     reportPath: join(reportDir, htmlKept ? HTML_REPORT_FILE : REPORT_FILE),

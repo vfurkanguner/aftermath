@@ -164,6 +164,10 @@ export const reviewPrompt = (
   ].join("\n");
 };
 
+/** The run's flaky tests (owner 2026-12-09): not this card's failures; the board tracks them. */
+const FLAKY_NOTE =
+  "Flaky (failed, then passed on retry on this branch; not counted against this card, and the board tracks them):";
+
 /** Resume of a `tests-failed` card: the report of the suite run that failed. */
 export const testFailurePrompt = (report: TestReport): string => {
   const lines = [
@@ -176,6 +180,9 @@ export const testFailurePrompt = (report: TestReport): string => {
         `${FAILING_LABEL} ${i + 1}:\n${fenced(f.name)}\n${MESSAGE_LABEL}\n${fenced(f.message)}${f.screenshot === undefined ? "" : `\n${SCREENSHOT_NOTE}`}\n`,
     ),
     ...(report.failuresOmitted === undefined ? [] : [`- and ${report.failuresOmitted} more failing tests (see the report)`]),
+    ...((report.flaky ?? []).length === 0
+      ? []
+      : ["", `${FLAKY_NOTE}\n${fenced((report.flaky ?? []).map((f) => f.name).join("\n"))}`]),
     "",
     REPORT_NOTE,
     "",
