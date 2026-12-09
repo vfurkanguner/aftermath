@@ -451,7 +451,10 @@ test("review-hidden-tab-keeps-scroll", async () => {
   expect(mounted).toBeLessThanOrEqual(MAX_MOUNTED);
 });
 
-test("review-column-keeps-turn-list", async () => {
+// `@perf`: it samples the log's scroll every FOLLOW_SAMPLE_MS while a turn streams and needs more
+// than MIN_FOLLOW_SAMPLES of them; in a loaded parallel lane each sample is slow and the stream ends
+// first (seen: 3). It runs in the serial perf lane, like the other timing tests.
+test("review-column-keeps-turn-list", { tag: PERF_TAG }, async () => {
   const r = repo();
   const { page, panel } = await openThread(r);
   const input = panel.getByTestId("composer-input");
