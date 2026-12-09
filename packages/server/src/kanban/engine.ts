@@ -28,6 +28,7 @@ import {
   type TestTurnMode,
   REVIEW_THREAD_TITLE_PREFIX,
   type ReviewReport,
+  type TestInstruction,
   TITLE_MAX,
   type TurnToolResult,
   ASK_OWNER_TO_CONTINUE_COPY,
@@ -207,6 +208,7 @@ import {
   retryReviewAllowed,
   reusedVerdict,
   reviewAnchorOf,
+  testInstructionsOf,
   priorFindingsOf,
   UNCHANGED_SINCE_REVIEW_LINE,
   reviewDecision,
@@ -422,6 +424,11 @@ export interface TestSetup {
   /** C0 §4: the card's worktree root and base, to read its changes again when the suite settles. */
   readonly root: string;
   readonly baseSha: string;
+  /**
+   * Owner 2026-12-09: what the approving review asked the Test stage to run (`testInstructionsOf`):
+   * told to the test-writing turn and to the suite (extra specs, a repeat count).
+   */
+  readonly testInstructions: ReadonlyArray<TestInstruction>;
   /**
    * C0 §4: the card's changes since its base when this run started, before its test turn (null:
    * could not be read; undefined: not read yet). An owner's run of an unapproved card is checked
@@ -2158,7 +2165,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 ? reviewFixPrompt(run.fix.report)
                 : testFailurePrompt(run.fix.report)
               : run.kind === "test"
-              ? testPrompt(card.value)
+              ? testPrompt(card.value, run.test?.testInstructions ?? [])
               : run.kind === "setup"
                 ? setupPrompt(card.value)
                 : run.kind === "resume" && run.clearedAttention?.attention === "secret-found"
@@ -2277,6 +2284,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           testTurn: settings.testTurn,
           root: worktree,
           baseSha,
+          testInstructions: testInstructionsOf(yield* CardRuns.lastVerdict(run.cardId).pipe(withDb)),
         };
       });
 
@@ -2468,6 +2476,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
               // keeps every worker.
               extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites) },
+              // Owner 2026-12-09: the approving review's extra specs and repeat count.
+              testInstructions: setup.testInstructions,
               ...(policy === null ? { workers: run.workers, plan: (plan: SuitePlan) => requestSuiteSlot(run, plan, setup.timeoutMs) } : {}),
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here

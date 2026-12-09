@@ -1,0 +1,22 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/drag.ts" },
+      "output": "Wrote src/drag.ts",
+      "apply": [{ "op": "write", "path": "src/drag.ts", "text": "export const drop = (i: number) => i - 1;\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "changes",
+        "summary": "One real bug.",
+        "findings": "[{\"file\":\"src/drag.ts\",\"line\":1,\"severity\":\"blocker\",\"text\":\"EVIDENCE-CODE: drop returns -1 for an empty column\"},{\"severity\":\"major\",\"kind\":\"evidence\",\"text\":\"EVIDENCE-RUN: no e2e run exists on this HEAD\"}]"
+      }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}
