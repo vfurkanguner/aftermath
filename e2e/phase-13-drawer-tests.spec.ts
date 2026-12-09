@@ -183,6 +183,49 @@ function makeDrawerReportRepo(): string {
   return repo;
 }
 
+/**
+ * Flaky-test policy (owner 2026-12-09): a stand-in suite whose one failure passed on its retry on
+ * the branch (as scripts/board-e2e writes it: status `flaky`, the first attempt's message, the
+ * branch's commit). It exits 0: a flaky test never fails the run.
+ */
+const FLAKY_SHA = "0123456789abcdef0123456789abcdef01234567";
+const FLAKY_REPORT = `// Flaky-test policy stand-in suite (written by the spec).
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+writeFileSync(join(output, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  commit: ${JSON.stringify(FLAKY_SHA)},
+  run: { durationMs: 1234, results: [
+    { titlePath: ["the page opens"], file: "tests/flaky.e2e.ts", status: "passed", attempts: [{}] },
+    { titlePath: ["the drag lands"], file: "tests/flaky.e2e.ts", status: "flaky", flakyOnRetry: true,
+      attempts: [{ error: { message: "rpc GetCard: no Exit within 5000 ms" } }, {}] },
+  ], summary: { selected: 2, passed: 1, failed: 0, flaky: 1 } },
+}));
+process.exit(0);
+`;
+
+function makeFlakyReportRepo(): string {
+  const repo = makeE2eRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "flaky-report.mjs"), FLAKY_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "flaky report");
+  return repo;
+}
+
+/** The flaky ledger's rows (read only). */
+function flakeRows(dataDir: string): Array<{ name: string; message: string; sha: string | null; card_id: string | null }> {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return db.prepare("SELECT name, message, sha, card_id FROM test_flakes ORDER BY id").all() as never;
+  } finally {
+    db.close();
+  }
+}
+
 /** The fixture project with no e2e config (dependencies still there): what `e2e init` would add is missing. */
 function makeNoConfigRepo(): string {
   const repo = makeE2eRepo();
@@ -246,6 +289,43 @@ test("drawer-tests-pass", async () => {
   await expect(d.getByTestId("drawer-run-tests")).toHaveCount(0);
   await screenshot(e.page, "drawer-tests-pass", "drawer");
   evidence("drawer-tests-pass", { column: "done", passed: report.passed, failed: report.failed, cardNote: true, htmlReport: false });
+});
+
+test("drawer-tests-flaky", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), makeFlakyReportRepo);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/flaky-report.mjs" });
+  const c = await rpcCard(e.page, e.projectId, "echo flaky report");
+  await rpcMove(e.page, c.id, "test", 0);
+  // Flaky only: the run passes, no round is spent.
+  await waitColumn(e.page, "echo flaky report", "done", TEST_RUN_MS);
+  const detail = await detailOf(e, c.id);
+  const report = detail.testReport! as TestReportView & { flaky?: Array<{ name: string; message: string }>; commit?: string };
+  expect(report).toMatchObject({ passed: 2, failed: 0 });
+  expect(report.flaky).toEqual([{ name: "tests/flaky.e2e.ts › the drag lands", message: "rpc GetCard: no Exit within 5000 ms" }]);
+  expect(report.commit).toBe(FLAKY_SHA);
+
+  // The ledger: one row (spec › title, message, sha) for the card.
+  expect(flakeRows(e.dataDir)).toEqual([
+    { name: "tests/flaky.e2e.ts › the drag lands", message: "rpc GetCard: no Exit within 5000 ms", sha: FLAKY_SHA, card_id: c.id },
+  ]);
+
+  // The drawer lists it apart, with its first failure; the Test column's badge counts it.
+  const d = await openDrawer(e, "echo flaky report");
+  const tests = d.getByTestId("drawer-tests");
+  await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
+  await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
+  const flaky = tests.getByTestId("drawer-test-flaky");
+  await expect(flaky).toContainText("Flaky (passed on retry)");
+  await expect(flaky.getByTestId("drawer-test-skip")).toHaveCount(1);
+  await expect(flaky.getByTestId("drawer-test-skip")).toContainText("the drag lands");
+  await expect(flaky.getByTestId("drawer-test-skip")).toContainText("rpc GetCard: no Exit within 5000 ms");
+  const badge = e.page.locator('[data-testid="board-column"][data-column="test"]').getByTestId("board-column-flaky");
+  await expect(badge).toHaveText("1 flaky", { timeout: UI_MS });
+  await expect(badge).toHaveAttribute("title", "1 test passed only on retry in the last 7 days");
+  await screenshot(e.page, "drawer-tests-flaky", "drawer");
+  evidence("drawer-tests-flaky", { column: "done", passed: report.passed, failed: report.failed, flaky: report.flaky?.length ?? 0, ledgerRows: 1 });
 });
 
 test("drawer-tests-fail", async () => {

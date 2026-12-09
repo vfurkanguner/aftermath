@@ -6,6 +6,7 @@ import {
   type ReviewReport,
   SET_UP_E2E_COMMAND,
   TESTS_FAILED_COPY,
+  type TestInstruction,
   type TestReport,
 } from "@aftermath/contracts";
 import type { CardRunRow } from "../db/card-runs.js";
@@ -62,8 +63,15 @@ const fenced = (text: string): string => {
  * A test run's agent turn: the card itself (so a card never told its task still gets it), then
  * what to do. Starts with the card's title.
  */
-export const testPrompt = (card: Pick<CardRow, "title" | "description">): string =>
-  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${TEST_INSTRUCTIONS}`;
+export const testPrompt = (
+  card: Pick<CardRow, "title" | "description">,
+  instructions: ReadonlyArray<TestInstruction> = [],
+): string =>
+  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${TEST_INSTRUCTIONS}${
+    instructions.length === 0
+      ? ""
+      : `${TITLE_DESCRIPTION_SEPARATOR}${[TEST_INSTRUCTIONS_INTRO, ...instructions.flatMap(instructionLines), TEST_INSTRUCTIONS_OUTRO].join("\n")}`
+  }`;
 
 /**
  * "Set up e2e for this project" (a `setup` run): the card itself, then the set-up instructions with
@@ -80,12 +88,33 @@ const reviewInstructions = (baseSha: string): string =>
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
     `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,
     VERDICT_POLICY,
+    EVIDENCE_POLICY,
     "End by calling board_submit_review exactly once.",
   ].join("\n");
 
 /** Review convergence: the verdict policy every review is told (the review tool enforces it). */
 const VERDICT_POLICY =
   'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve": the harness opens a follow-up card listing the minor and nit ones.';
+
+/**
+ * Owner 2026-12-09: the review judges the diff. This sandbox cannot launch the app, and the Test
+ * stage runs the suite right after an approve, so a missing run is never a reason for `changes`
+ * (the review tool refuses it as a blocker or major finding).
+ */
+export const EVIDENCE_POLICY =
+  'Judge the diff, not whether tests were run: a missing e2e run, test run or runtime evidence is never a blocker or major finding by itself (this turn cannot launch the app, and the Test stage runs the suite right after an approve). When the card asks for specific verification (e.g. "run X 5×"), approve and pass it as testInstructions ([{"spec":"e2e/x.spec.ts","repeat":5,"note":"…"}]); the Test stage applies them.';
+
+const TEST_INSTRUCTIONS_INTRO = "The review that approved this card asked the Test stage for this verification:";
+const TEST_INSTRUCTIONS_OUTRO =
+  "Aftermath adds the specs and the repeat count to its own suite run (within the owner's limits); make sure the listed specs cover what each note asks.";
+
+/** One test instruction as a prompt line (the note fenced: the reviewer's text is data here). */
+const instructionLines = (t: TestInstruction): string[] => {
+  const head = [t.spec === undefined ? null : `spec \`${t.spec}\``, t.repeat === undefined ? null : `repeat ${t.repeat}×`]
+    .filter((s) => s !== null)
+    .join(", ");
+  return [`- ${head === "" ? "verify" : head}`, ...(t.note === undefined ? [] : [fenced(t.note)])];
+};
 
 const ANCHOR_INTRO = "This card was reviewed before, and that review requested changes. Its findings are listed below.";
 const anchorScope = (sinceHead: string | null): string =>
@@ -135,6 +164,10 @@ export const reviewPrompt = (
   ].join("\n");
 };
 
+/** The run's flaky tests (owner 2026-12-09): not this card's failures; the board tracks them. */
+const FLAKY_NOTE =
+  "Flaky (failed, then passed on retry on this branch; not counted against this card, and the board tracks them):";
+
 /** Resume of a `tests-failed` card: the report of the suite run that failed. */
 export const testFailurePrompt = (report: TestReport): string => {
   const lines = [
@@ -147,6 +180,9 @@ export const testFailurePrompt = (report: TestReport): string => {
         `${FAILING_LABEL} ${i + 1}:\n${fenced(f.name)}\n${MESSAGE_LABEL}\n${fenced(f.message)}${f.screenshot === undefined ? "" : `\n${SCREENSHOT_NOTE}`}\n`,
     ),
     ...(report.failuresOmitted === undefined ? [] : [`- and ${report.failuresOmitted} more failing tests (see the report)`]),
+    ...((report.flaky ?? []).length === 0
+      ? []
+      : ["", `${FLAKY_NOTE}\n${fenced((report.flaky ?? []).map((f) => f.name).join("\n"))}`]),
     "",
     REPORT_NOTE,
     "",

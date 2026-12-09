@@ -1,0 +1,23 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "changes",
+        "summary": "The code looks right.",
+        "findings": "[{\"severity\":\"blocker\",\"kind\":\"evidence\",\"text\":\"EVIDENCE-RUN: no e2e run exists on this HEAD\"},{\"file\":\"tests/home.e2e.ts\",\"severity\":\"major\",\"kind\":\"evidence\",\"text\":\"EVIDENCE-3X: the required 3x verification is missing\"}]",
+        "testInstructions": "[{\"spec\":\"tests/home.e2e.ts\",\"repeat\":3,\"note\":\"EVIDENCE-NOTE: run the home spec 3 times\"}]"
+      }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}
