@@ -57,7 +57,7 @@ const PERF_GREP_INVERT = "@perf(?![\\w-])";
  * so the retry never runs with other settings (target, workers, `--grep-invert`, the env). Only the
  * specs, the `--grep` and the lanes' report dir differ.
  */
-export const suiteCommand = ({ runMjs, specs, grep, jsonDir, workersEnv = {} }) => ({
+export const suiteCommand = ({ runMjs, specs, grep, jsonDir, workersEnv = {}, extraArgs = [] }) => ({
   args: [
     runMjs,
     "--all",
@@ -66,6 +66,8 @@ export const suiteCommand = ({ runMjs, specs, grep, jsonDir, workersEnv = {} }) 
     ...(grep === null ? [] : ["--grep", grep]),
     "--grep-invert",
     PERF_GREP_INVERT,
+    // The run's own settings (the review's repeat count, `instructions.mjs`), the same each attempt.
+    ...extraArgs,
   ],
   env: { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir, ...workersEnv },
 });

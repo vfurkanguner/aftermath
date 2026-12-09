@@ -21,6 +21,10 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a reason the selection states (`wholeSuiteReasons`): the change touches the e2e harness (`e2e/run.mjs`, the Playwright config, global setup/teardown, `helpers/launch.ts`, `helpers/target.ts`), a helper 20 or more specs import, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). The report's first note says which: "Ran the whole suite: …" or "Ran only the tests this change affects …".
 
+## What the review asks for
+
+A review judges the diff; it never blocks on a missing e2e run (its sandbox cannot launch Electron, and this stage runs right after an approve). When a card asks for specific verification ("run X 5×"), the approving review records it as test instructions, and the board passes them to the suite as `E2E_TEST_INSTRUCTIONS` (`{"specs":["e2e/x.spec.ts"],"repeatEach":5}`). `scripts/board-e2e/instructions.mjs` adds each spec whole (within `--max`, unless the whole suite runs) and passes `--repeat-each` (at most 5). The plan counts the repeats, so the board's time limit grows with them, never past the whole suite's. So the repeat stays inside that budget: a whole-suite run is never repeated, and an affected run is repeated at most until its tests × repeats reach the suite's size. The report's notes say what was added, and what was not and why.
+
 ## Flaky tests: retried once on the branch first
 
 Owner decision 2026-12-09. When a run fails, each failed test is first run once more on the same branch (`scripts/board-e2e/retry.mjs`, `judge.mjs`). The retry uses the same worktree and slot and a fresh Playwright process, so it gets fresh workers. It uses the same settings as the first attempt: one `suiteCommand` builds both, and only the specs, the `--grep` and the report dir differ. A failed test in a serial spec is re-run with its whole spec.
@@ -35,6 +39,8 @@ The retry has its own budget inside the run's deadline. The plan reserves `RETRY
 A worker whose teardown runs out of time ("Worker teardown timeout of 30000ms exceeded", seen on a heavily loaded Mac) in a lane where every test passed is reported as a note, not a failure. Playwright itself passes such a run (exit 0). The same error in a lane with a failing test, and every other lane error, still fails the run.
 
 The board keeps each flaky test (spec › title, the message, the branch's sha, the date) in its append-only flaky ledger (`test_flakes`). A test that is flaky 3 or more times in 7 days opens the project's one "Flaky tests: <names>" Todo card, or is added to it while it waits in Backlog or Todo, with the evidence. The Test column's header shows how many tests were flaky in the last 7 days ("2 flaky").
+
+A run that repeats its tests on request (`--repeat-each` from the review's instructions, above) is not retried: it is the flakiness check itself, so a failed repeat counts, and the notes say so. The repeat count is passed through the same `suiteCommand` as everything else.
 
 ## Failures already on main
 

@@ -222,6 +222,9 @@ test("the retry runs with the first attempt's settings: only the specs, the grep
   assert.deepEqual(strip(a), strip(b));
   assert.ok(a.args.includes("--grep-invert"));
   assert.equal(b.env.AFTERMATH_E2E_WORKERS, "2");
+  // The run's own settings (the review's repeat count) go last, the same for every attempt.
+  const repeated = suiteCommand({ runMjs: "r", specs: ["a.spec.ts"], grep: null, jsonDir: "/o", extraArgs: ["--repeat-each", "5"] });
+  assert.deepEqual(repeated.args.slice(-2), ["--repeat-each", "5"]);
 });
 
 test("a serial spec: A flakes, B (skipped after it) fails on the retry: B counts, the run fails", async () => {

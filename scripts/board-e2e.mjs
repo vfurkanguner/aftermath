@@ -96,6 +96,7 @@ import {
   testCount,
   unrunnableReason,
 } from "./board-e2e/select.mjs";
+import { applyInstructions, readInstructions, repeatArgs } from "./board-e2e/instructions.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
 import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
@@ -353,16 +354,31 @@ const { mergeBase, changed } = changedFiles(opts.base);
 const specs = specFiles();
 const specSources = new Map(specs.map((s) => [s.name, s.source]));
 const captureBrowserInstalled = existsSync(join(E2E_DIR, ".browsers"));
-const selection = selectSpecs({
-  changed,
-  specs,
-  helpers: helperFiles(),
-  captureBrowserInstalled,
-  max: opts.max,
-});
+/** Every test the dev build can run here: the plan's suite size, and the repeat's budget. */
+const suiteTests = specs
+  .filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null)
+  .reduce((n, s) => n + testBlocksOf(s.source).blocks.length, 0);
+// The approving review's extra specs and repeat count (scripts/board-e2e/instructions.mjs), the
+// repeat kept within the owner's time budget.
+const { selection, notes: askedNotes, repeatEach } = applyInstructions(
+  selectSpecs({
+    changed,
+    specs,
+    helpers: helperFiles(),
+    captureBrowserInstalled,
+    max: opts.max,
+  }),
+  readInstructions(process.env),
+  { specs, captureBrowserInstalled, suiteTests },
+);
 const grep = grepOf(selection);
-const notes = selectionNotes(selection);
+const notes = [...selectionNotes(selection), ...askedNotes];
 if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
+// Flaky-test policy: a failure is retried once on this branch, unless the run repeats its tests
+// on request ("run X 5×"): that run is the flakiness check itself, so a failed repeat counts.
+const retryFailures = opts.retry && repeatEach === 1;
+if (opts.retry && !retryFailures)
+  notes.push(`Failures are not retried on this branch: the tests run ${repeatEach} times on request, so any failed repeat counts.`);
 if (sharedWorkers !== null && process.env.E2E_PLAN_FILE === undefined)
   notes.push(
     `Ran on ${sharedWorkers} worker(s) (of ${LONE_RUN_WORKERS}): ${parallelRuns} board test runs were running when it started.`,
@@ -372,8 +388,9 @@ if (packagingBecause.length > 0)
   console.log(`  check packaging externals  (changed: ${packagingBecause.join(", ")})`);
 
 console.log(
-  `board-e2e: ${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)`,
+  `board-e2e: ${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)${repeatEach > 1 ? `, each run ${repeatEach} times` : ""}`,
 );
+for (const n of askedNotes) console.log(`  asked ${n}`);
 for (const s of selection.run) {
   if (s.tests === null) console.log(`  run   ${s.name} whole, ${s.count} test(s)  (${s.why.join("; ")})`);
   else {
@@ -398,6 +415,7 @@ if (opts.dryRun) {
         mergeBase,
         changed: changed.map((c) => c.path),
         tests: testCount(selection),
+        repeatEach,
         grep,
         packagingCheck: packagingBecause,
         ...selection,
@@ -418,13 +436,14 @@ const go = await awaitSlot(
   process.env,
   {
     wholeSuite,
-    tests: testCount(selection),
-    suiteTests: specs
-      .filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null)
-      .reduce((n, s) => n + testBlocksOf(s.source).blocks.length, 0),
-    // Reserved by the board up front: the retry of the failures on this branch (any run), and the
-    // main check after it (a failed whole-suite run re-runs what failed twice at main's head).
-    reserveMs: (opts.retry ? RETRY_RESERVE_MS : 0) + (wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0),
+    // Repeats count as tests: the board's budget grows with them, never past the whole suite's
+    // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
+    tests: testCount(selection) * repeatEach,
+    suiteTests,
+    // Reserved by the board up front: the retry of the failures on this branch (any run that
+    // retries), and the main check after it (a failed whole-suite run re-runs what failed twice
+    // at main's head).
+    reserveMs: (retryFailures ? RETRY_RESERVE_MS : 0) + (wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0),
   },
   { onWait: () => console.log("board-e2e: waiting for the whole-suite slot (another whole-suite run holds it)") },
 );
@@ -489,7 +508,14 @@ function guardFor(dir) {
  * attempt and the retry share `suiteCommand`, so the retry never runs with other settings.
  */
 const runSuite = (specs, testGrep, dir, limits) => {
-  const { args, env } = suiteCommand({ runMjs: join(E2E_DIR, "run.mjs"), specs, grep: testGrep, jsonDir: dir, workersEnv });
+  const { args, env } = suiteCommand({
+    runMjs: join(E2E_DIR, "run.mjs"),
+    specs,
+    grep: testGrep,
+    jsonDir: dir,
+    workersEnv,
+    extraArgs: repeatArgs(repeatEach),
+  });
   return run(process.execPath, args, env, limits);
 };
 
@@ -563,7 +589,7 @@ async function retryOnBranch(tests, limitMs) {
 // Flaky-test policy, then the main check (scripts/board-e2e/judge.mjs): a failure that passes on
 // its retry here is flaky; only one that fails twice, on a whole-suite run, is checked at main.
 const judged = await judgeFailures(doc, {
-  retry: opts.retry,
+  retry: retryFailures,
   mainCheck: selection.whole.length > 0 && opts.mainCheck,
   base: opts.base,
   sha: git(["rev-parse", "HEAD"])?.trim() || null,
