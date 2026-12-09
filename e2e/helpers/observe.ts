@@ -4,7 +4,12 @@ import type { Page } from "@playwright/test";
 import WebSocket from "ws";
 
 const TERMINAL_TYPES = ["turn-completed", "turn-failed", "turn-interrupted"];
-const RPC_TIMEOUT_MS = 5_000;
+/**
+ * One rpc's answer. 15 s, as phase 14's: under a loaded whole-suite run (load average 50+), three
+ * apps on different workers all went 5 s without answering a `GetCard` in the same second (a
+ * host stall, not the app), and their tests failed on the helper's own limit.
+ */
+const RPC_TIMEOUT_MS = 15_000;
 
 export type ThreadFacts = {
   agentSessionId: string | null;
