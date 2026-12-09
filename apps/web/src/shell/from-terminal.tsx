@@ -60,9 +60,13 @@ export function FromTerminalPanel() {
   const lists = useOutsideLists(projectIds, true);
   // Opening the panel reads every project's sessions again: the sidebar's count may hold the lists
   // since before a session was written, and the next 30 s read would leave the panel stale.
+  // Keyed by the ids' text: the workspace (so `projectIds`) is a new object on every update, and a
+  // reload per update would rescan the terminal sessions over and over while the panel is open.
+  const projectKey = projectIds.join("\n");
   useEffect(() => {
-    for (const id of projectIds) reloadOutsideSessions(id);
-  }, [projectIds]);
+    if (projectKey === "") return;
+    for (const id of projectKey.split("\n")) reloadOutsideSessions(id);
+  }, [projectKey]);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const accounts = useAccounts();
