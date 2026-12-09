@@ -969,6 +969,16 @@ test("leave-in-progress-confirm", async () => {
   await screenshot(page, "leave-in-progress-confirm", "stopped");
 
   await dragCard(page, "hang q", "in_progress", 0);
+  // A drop that did not land (seen under load: the card stayed in To do, no run) is tried once more;
+  // this move asks nothing, so a second drag changes nothing else.
+  const landed = await card(page, "hang q")
+    .and(page.locator('[data-column="in_progress"]'))
+    .waitFor({ timeout: UI_TIMEOUT_MS })
+    .then(
+      () => true,
+      () => false,
+    );
+  if (!landed && (await card(page, "hang q").getAttribute("data-column")) === "todo") await dragCard(page, "hang q", "in_progress", 0);
   const cont = await waitDetail(page, id, (d) => d.runs[0]?.kind === "continue" && d.runs[0]?.state !== "pending", WITHIN_START_MS + UI_TIMEOUT_MS);
   expect(cont.card.threadId).toBe(threadId);
   await screenshot(page, "leave-in-progress-confirm", "continued");

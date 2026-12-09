@@ -30,6 +30,9 @@ const SETTLE_MS = 120;
 const REAIM_TRIES = 6;
 /** Past the board's `DRAG_CLICK_GUARD_MS` (250). */
 const DRAG_CLICK_GUARD_MS = 300;
+/** A press that shows no drag overlay within this is let go and tried again (up to PRESS_TRIES presses). */
+const PRESS_WAIT_MS = 3_000;
+const PRESS_TRIES = 3;
 const KEY_GAP_MS = 150;
 const BELOW_LAST_PX = 24;
 /** `slotPoint` aims this far down the card now at the slot. */
@@ -503,15 +506,33 @@ export async function dragCard(
   await expect(page.locator('[data-testid="board-card"][data-drag-source="true"]')).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   const handle = handleOf(page, title);
   await revealSlot(page, title, toColumn, toIndex);
-  await handle.scrollIntoViewIfNeeded();
-  const hb = await handle.boundingBox();
-  if (hb === null) throw new Error(`dragCard: ${title} has no box`);
-  // At the handle's centre: the drop is judged by the dragged shape's centre, so it must sit under the pointer.
-  const start = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(start.x + ACTIVATE_PX, start.y + 2, { steps: 4 });
-  await expect(page.getByTestId("board-card-overlay")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const overlay = page.getByTestId("board-card-overlay");
+  // A press that starts no drag changes nothing, so it is tried again: something drawn over the
+  // handle for a moment (a start toast, a card chat opening in the dock) can take the press (seen
+  // under load: no overlay after the press, the card never dragged).
+  for (let attempt = 1; ; attempt++) {
+    await handle.scrollIntoViewIfNeeded();
+    const hb = await handle.boundingBox();
+    if (hb === null) throw new Error(`dragCard: ${title} has no box`);
+    // At the handle's centre: the drop is judged by the dragged shape's centre, so it must sit under the pointer.
+    const start = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + ACTIVATE_PX, start.y + 2, { steps: 4 });
+    if (attempt >= PRESS_TRIES) {
+      await expect(overlay).toBeVisible({ timeout: UI_TIMEOUT_MS });
+      break;
+    }
+    const started = await overlay.waitFor({ state: "visible", timeout: PRESS_WAIT_MS }).then(
+      () => true,
+      () => false,
+    );
+    if (started) break;
+    // Let go away from whatever took the press (a toast's Undo, say): no click lands anywhere.
+    await page.mouse.move(0, 0, { steps: 2 });
+    await page.mouse.up();
+    await page.waitForTimeout(DRAG_CLICK_GUARD_MS);
+  }
   /** The slot's point, auto-scrolling the strip (pointer at its edge) until the column is in view. */
   const bringIntoView = async (): Promise<{ x: number; y: number }> => {
     let target = await slotPoint(page, title, toColumn, toIndex);
