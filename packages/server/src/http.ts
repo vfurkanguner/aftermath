@@ -836,7 +836,7 @@ export const startServer = (
           send: (threadId, text) => chatService.sendScheduled(threadId, text),
           turnEnds: chatService.activity.pipe(Stream.filter((a) => a.type === "turn-ended")),
         },
-        board: { createCard: (p) => boardService.create(p) },
+        board: { createCard: (p) => boardService.create(p), batchFollowUps: (p) => board.batchFollowUps(p) },
         engine: {
           acquireSlot: board.acquireExternalSlot,
           releaseSlot: board.releaseExternalSlot,

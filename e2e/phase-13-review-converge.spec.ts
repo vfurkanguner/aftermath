@@ -14,8 +14,8 @@
 // fixture its implement run and its reviews play; "Review requested changes:" (the automatic fix)
 // plays `Review.json` (changes nothing) and "Continue the task." (the owner's restart) plays
 // `Continue.json` (writes tests/card.e2e.ts). Evidence holds ids, states and counts only.
-import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, cardDetail, rpcCard, rpcMove } from "./helpers/board";
+import { expect, type Page, test } from "@playwright/test";
+import { boardSnapshot, card, cardDetail, column, rpcCard, rpcMove } from "./helpers/board";
 import { storedEvents } from "./helpers/phase9";
 import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
 import {
@@ -69,6 +69,29 @@ const reviewToolResults = async (e: Env, cardId: string): Promise<{ text: string
     .map((ev) => ({ text: String(ev.body.output ?? ""), isError: ev.body.isError === true }));
 };
 
+/**
+ * 2026-12-08: a follow-up card is flagged (`kind: "follow-up"`), waits in the Backlog, and shows
+ * there in the closed "Follow-ups (N)" group (opened here to find its row), not as a board card.
+ */
+const expectFollowUpInBacklog = async (page: Page, projectId: string, title: string, timeout: number) => {
+  await expect
+    .poll(
+      async () => {
+        const found = (await boardSnapshot(page, projectId)).cards.find((x) => x.title === title) as
+          | { column: string; kind?: string }
+          | undefined;
+        return found === undefined ? null : { column: found.column, kind: found.kind ?? null };
+      },
+      { timeout, ...POLL },
+    )
+    .toEqual({ column: "backlog", kind: "follow-up" });
+  await expect(card(page, title)).toHaveCount(0);
+  const group = column(page, "backlog").getByTestId("board-follow-ups");
+  await expect(group).toBeVisible({ timeout: UI_MS });
+  if ((await group.getAttribute("data-open")) !== "true") await group.getByTestId("board-follow-ups-toggle").click();
+  await expect(group.getByTestId("board-follow-ups-row").filter({ hasText: title })).toHaveCount(1, { timeout: UI_MS });
+};
+
 const activity = async (e: Env, cardId: string) => (await pipelineDetail(e, cardId)).activity.map((a) => a.text);
 const count = (lines: string[], line: string) => lines.filter((l) => l === line).length;
 
@@ -87,8 +110,7 @@ test("converge-minor-only-approves-with-follow-up", async () => {
   const c = await rpcCard(e.page, e.projectId, "pipe-minor one");
   await rpcMove(e.page, c.id, "in_progress", 0);
   const followTitle = "Follow-ups: pipe-minor one";
-  const follow = card(e.page, followTitle);
-  await expect(follow).toHaveAttribute("data-column", "backlog", { timeout: PIPELINE_MS });
+  await expectFollowUpInBacklog(e.page, e.projectId, followTitle, PIPELINE_MS);
   await expect(card(e.page, "pipe-minor one")).not.toHaveAttribute("data-column", "review", { timeout: UI_MS });
 
   // The reviewer first tried `changes` with only a nit: refused with the policy, then approved.
@@ -171,7 +193,7 @@ test("converge-carried-anchored-unchanged-skip", async () => {
   // The restart changed the content: a real, anchored review. It checks both previous findings;
   // only the minor is left open, so it approves and the minor goes to the follow-up card.
   const followTitle = `Follow-ups: ${title}`;
-  await expect(card(e.page, followTitle)).toHaveAttribute("data-column", "backlog", { timeout: PIPELINE_MS * 2 });
+  await expectFollowUpInBacklog(e.page, e.projectId, followTitle, PIPELINE_MS * 2);
   const d = await pipelineDetail(e, c.id);
   expect(d.review?.report?.verdict).toBe("approve");
   expect(d.review?.report?.findings.map((f) => f.text)).toEqual(["ANCHOR-MINOR: the name is vague"]);
@@ -242,4 +264,53 @@ test("converge-open-major-still-blocks", async () => {
   await expect(card(e.page, `Follow-ups: ${title}`)).toHaveCount(0);
   await screenshot(e.page, "converge-open-major-still-blocks", "blocked");
   evidence("converge-open-major-still-blocks", { cardId: c.id, runs: await runsOf(e, c.id), verdict: "changes" });
+});
+
+// 2026-12-08 (no follow-ups of follow-ups), through the engine. How it could fail: a follow-up
+// card's approve opens "Follow-ups: Follow-ups …"; its minor finding in its own change is not sent
+// back to its own fix run (no round counted, wrong prompt); the re-review is not anchored on it and
+// finds it anew; the older-code finding is fixed or carried instead of recorded and dropped; with
+// no round left the card does not approve.
+test("converge-follow-up-card-polishes-itself", async () => {
+  test.setTimeout(PIPELINE_MS * 3);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { autoRounds: 1 });
+  // A follow-up card by its title (the "Follow-ups" fallback of cards made by hand or before kinds).
+  const title = "Follow-ups pipe-polish";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+
+  // Review 1 approves with a minor finding in this change: its own fix run, round 1/1.
+  await expect
+    .poll(() => activity(e, c.id), { timeout: PIPELINE_MS, ...POLL })
+    .toContain("Review approved with minor/nit findings in this change → fix run 1/1");
+  await expect
+    .poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS, ...POLL })
+    .toMatch(/^Review approved, but left minor and nit findings in code this change introduced\./);
+  const fixPrompt = await newestPrompt(e, c.id);
+  expect(fixPrompt).toContain("POLISH-MINOR: the name is vague");
+  expect(fixPrompt).not.toContain("POLISH-OLDER");
+
+  // Review 2 is anchored on that finding, says it is not fixed; no round left: recorded, approved.
+  await expect
+    .poll(() => activity(e, c.id), { timeout: PIPELINE_MS, ...POLL })
+    .toContain(REVIEW_APPROVED_LINE);
+  const d = await pipelineDetail(e, c.id);
+  expect(d.autoRounds).toBe(1);
+  expect((d.review?.report as { previous?: { finding: number; status: string }[] } | undefined)?.previous).toEqual([
+    { finding: 1, status: "not-fixed" },
+  ]);
+  const reviewPromptText = prompts(e, d.review!.threadId!).at(-1) ?? "";
+  expect(reviewPromptText).toContain("This card is itself a follow-up: no follow-up card is opened for it.");
+  expect(reviewPromptText).toContain("that review approved but left minor and nit findings in this change");
+  expect(reviewPromptText).toContain("POLISH-MINOR");
+  const lines = await activity(e, c.id);
+  expect(count(lines, REVIEW_STARTED_LINE)).toBe(2);
+  expect(lines.some((l) => l.startsWith("Not fixed, out of scope:") && l.includes("POLISH-OLDER"))).toBe(true);
+  expect(lines.some((l) => l.startsWith("Not fixed, no automatic round left:") && l.includes("POLISH-MINOR"))).toBe(true);
+  // No follow-up card of the follow-up card.
+  const board = await boardSnapshot(e.page, e.projectId);
+  expect(board.cards.filter((x) => x.title.startsWith("Follow-ups: "))).toEqual([]);
+  await screenshot(e.page, "converge-follow-up-card-polishes-itself", "approved");
+  evidence("converge-follow-up-card-polishes-itself", { cardId: c.id, runs: await runsOf(e, c.id), autoRounds: d.autoRounds });
 });

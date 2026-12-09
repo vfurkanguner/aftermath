@@ -2,6 +2,7 @@ import {
   AUTO_ROUNDS_DEFAULT,
   BOARD_COLUMNS,
   isArchived,
+  isFollowUpInBacklog,
   needsYouOf,
   landingColumn,
   CARD_TITLE_MAX,
@@ -86,6 +87,11 @@ export interface BoardMeta {
    * left out of the shown Backlog list and gathered in its closed "Archived (N)" group.
    */
   readonly archived: readonly string[];
+  /**
+   * 2026-12-08: the Backlog's follow-up cards (`isFollowUpInBacklog`), in board order. Left out of
+   * the shown Backlog list like the archived ones, and gathered in its closed "Follow-ups (N)" group.
+   */
+  readonly followUps: readonly string[];
   /** Owner 2026-12-09: tests that passed only on retry in the last 7 days (the Test column's badge). */
   readonly flakyTests: number;
 }
@@ -117,6 +123,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   needsYou: EMPTY_IDS,
   autoRounds: AUTO_ROUNDS_DEFAULT,
   archived: EMPTY_IDS,
+  followUps: EMPTY_IDS,
   flakyTests: 0,
 });
 const MISSING_TAG = "NotFound";
@@ -312,13 +319,19 @@ const showLists = (entry: Entry, next: ColumnLists): void => {
 };
 
 /**
- * The lists without the Backlog's archived cards (their own group shows them). The server's lists
- * keep them, so a move's index still finds its neighbour there (`serverIndex`).
+ * The lists without the Backlog's archived and follow-up cards (their own groups show them). The
+ * server's lists keep them, so a move's index still finds its neighbour there (`serverIndex`).
  */
 const withoutArchived = (entry: Entry, lists: ColumnLists): ColumnLists => {
   const backlog = lists.backlog;
-  if (!backlog.some((id) => isArchivedId(entry, id))) return lists;
-  return { ...lists, backlog: backlog.filter((id) => !isArchivedId(entry, id)) };
+  const grouped = (id: string) => isArchivedId(entry, id) || isFollowUpId(entry, id);
+  if (!backlog.some(grouped)) return lists;
+  return { ...lists, backlog: backlog.filter((id) => !grouped(id)) };
+};
+
+const isFollowUpId = (entry: Entry, id: string): boolean => {
+  const card = entry.cards.get(id);
+  return card !== undefined && isFollowUpInBacklog(card);
 };
 
 const isArchivedId = (entry: Entry, id: string): boolean => {
@@ -377,6 +390,7 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.paused?.count === next.paused?.count &&
     sameIds(prev.needsYou, next.needsYou) &&
     sameIds(prev.archived, next.archived) &&
+    sameIds(prev.followUps, next.followUps) &&
     prev.autoRounds === next.autoRounds &&
     prev.flakyTests === next.flakyTests &&
     sameGit(prev.git, next.git)
@@ -397,9 +411,11 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   const autoRounds = board.autoRounds ?? AUTO_ROUNDS_DEFAULT;
   const needsYou: string[] = [];
   const archived: string[] = [];
+  const followUps: string[] = [];
   for (const card of board.cards) {
     if (inMergeQueue(card.merge)) mergeQueue += 1;
     if (isArchived(card)) archived.push(card.id);
+    if (isFollowUpInBacklog(card)) followUps.push(card.id);
     if (needsYouOf(card, autoRounds) !== null) needsYou.push(card.id);
     if (card.badge === "needs-approval") {
       needsApproval += 1;
@@ -444,6 +460,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     needsYou,
     autoRounds,
     archived,
+    followUps,
     flakyTests: board.flakyTests ?? 0,
   });
   syncShown(entry);
@@ -1067,6 +1084,7 @@ export const setCardArchived = async (cardId: string, archived: boolean): Promis
     setMeta(entry, {
       ...entry.meta,
       archived: entry.server.backlog.filter((id) => isArchivedId(entry, id)),
+      followUps: entry.server.backlog.filter((id) => isFollowUpId(entry, id)),
       needsYou: needsYouIds(entry.server, entry.cards, entry.meta.autoRounds),
     });
     syncShown(entry);
@@ -1078,6 +1096,12 @@ export const setCardArchived = async (cardId: string, archived: boolean): Promis
 export const useArchivedIds = (projectId: string): readonly string[] => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.archived ?? EMPTY_IDS);
+};
+
+/** The Backlog's follow-up cards (`BoardMeta.followUps`), in board order. */
+export const useFollowUpIds = (projectId: string): readonly string[] => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.followUps ?? EMPTY_IDS);
 };
 
 /** `ResumeCardNow` ("Resume now" on a paused run); a fixed-copy toast on failure. */

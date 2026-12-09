@@ -3,7 +3,9 @@ import type { BoardCard, CardMerge } from "./board.js";
 import {
   archivedHeading,
   findingRounds,
+  followUpsGroupHeading,
   isArchived,
+  isFollowUpInBacklog,
   harnessCardTitleOf,
   NEEDS_YOU_KINDS,
   needsYouCards,
@@ -168,6 +170,17 @@ describe("isArchived: the Backlog's archived group", () => {
     expect(isArchived(boardCard({ badge: "interrupted", column: "backlog" }))).toBe(false);
     expect(isArchived(boardCard({ badge: "cancelled", column: "todo" }))).toBe(false);
     expect(archivedHeading(3)).toBe("Archived (3)");
+  });
+});
+
+describe("isFollowUpInBacklog: the Backlog's follow-ups group (2026-12-08)", () => {
+  test("a Backlog follow-up card, not archived, is in the group; the weekly card and others are not", () => {
+    expect(isFollowUpInBacklog(boardCard({ column: "backlog", kind: "follow-up", badge: null }))).toBe(true);
+    expect(isFollowUpInBacklog(boardCard({ column: "backlog", kind: "follow-up", badge: "cancelled" }))).toBe(false);
+    expect(isFollowUpInBacklog(boardCard({ column: "todo", kind: "follow-up", badge: null }))).toBe(false);
+    expect(isFollowUpInBacklog(boardCard({ column: "backlog", kind: "follow-up-batch", badge: null }))).toBe(false);
+    expect(isFollowUpInBacklog(boardCard({ column: "backlog", badge: null }))).toBe(false);
+    expect(followUpsGroupHeading(4)).toBe("Follow-ups (4)");
   });
 });
 
