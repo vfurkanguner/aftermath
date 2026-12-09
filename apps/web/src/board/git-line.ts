@@ -1,9 +1,11 @@
 import type { BoardGit } from "@aftermath/contracts";
 
 /*
- * C2 §5: the board header's git line, as text (pure; `git-status-line.tsx` renders it).
- * `main · ↓3 ↑0 · clean · fetched 2 min ago`, plus why the checkout was not fast-forwarded and
- * the last fetch failure when there is one.
+ * C2 §5: the project checkout's git line, as text (pure). `main · ↓3 ↑0 · clean · fetched 2 min
+ * ago`, plus why the checkout was not fast-forwarded and the last fetch failure when there is one.
+ * UI 2 (2026-12-08): the board header no longer shows it; the Source Control panel's sync line
+ * (`scm/scm-sync-line.tsx`) shows its fetch part, note and error under the panel's toolbar, whose
+ * chips already say the branch and ↑↓.
  */
 
 export const FETCH_NOW = "Fetch now";
@@ -68,6 +70,12 @@ export const gitLineView = (git: BoardGit, nowMs: number): GitLineView => {
       return { parts, note, error, canFetch: fetchable, branch: s.branch };
     }
   }
+};
+
+/** UI 2: the panel's sync line: the last fetch ("fetched 2 min ago"), or null when nothing is fetched. */
+export const fetchedText = (git: BoardGit, nowMs: number): string | null => {
+  const view = gitLineView(git, nowMs);
+  return view.canFetch ? (view.parts.at(-1) ?? null) : null;
 };
 
 /** The stale-base badge: "Base is 12 commits behind main". */

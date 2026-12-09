@@ -1,6 +1,9 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
+import { TriangleAlertIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 
 /*
  * Git panel §8: the Source Control dock panel (`scm:<projectId>`). Like the board, this file is the
@@ -52,12 +55,17 @@ function ScmPanelShell({ projectId, visible }: { projectId: string; visible: boo
   return (
     <div data-testid="scm-panel" data-project-id={projectId} data-state="loading" className="flex h-full min-h-0 flex-col bg-bg">
       {failed ? (
-        <div role="alert" className="flex h-full flex-col items-center justify-center gap-2 text-[13px] text-text-muted">
-          <span>Could not load Source Control</span>
-          <button type="button" onClick={retry} className="h-7 rounded-md bg-surface-2 px-3 text-[12px] text-text hover:bg-surface">
-            Retry
-          </button>
-        </div>
+        <EmptyState
+          role="alert"
+          className="h-full"
+          icon={TriangleAlertIcon}
+          title="Could not load Source Control"
+          action={
+            <Button type="button" size="sm" variant="secondary" onClick={retry}>
+              Retry
+            </Button>
+          }
+        />
       ) : null}
     </div>
   );

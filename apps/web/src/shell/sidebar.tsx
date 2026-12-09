@@ -93,6 +93,7 @@ import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
+import { ProjectContextMenu, ProjectGitLine } from "./project-git-line";
 
 /**
  * The cup beside the server status: Settings › Power's "Keep the Mac awake", changed right here
@@ -1036,6 +1037,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 <div key={project.id} data-testid="project-group" data-project-id={project.id} className="flex flex-col">
                   {/* The row folds its chats away; + starts a new chat in it, the board opens on hover. */}
                   <div className="group/project relative flex items-center rounded-[7px] hover:bg-surface">
+                    <ProjectContextMenu projectId={project.id}>
                     <button
                       type="button"
                       data-testid="project-row"
@@ -1057,6 +1059,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       <FolderIcon className="size-4 shrink-0 text-text-muted" />
                       <span className="truncate">{project.name}</span>
                     </button>
+                    </ProjectContextMenu>
                     <div className="absolute right-1 flex items-center gap-0.5">
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -1092,6 +1095,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       </Tooltip>
                     </div>
                   </div>
+                  <ProjectGitLine projectId={project.id} projectName={project.name} />
                   {/* Folded with a grid-rows transition, so the list's height animates without measuring. */}
                   <div
                     id={listId}

@@ -43,7 +43,6 @@ import { BoardSettings, OrphanWorktrees } from "./board-settings";
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
-import { GitStatusLine } from "./git-status-line";
 import { NeedsYouStrip } from "./needs-you-strip";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
@@ -416,7 +415,6 @@ function BoardHeader({
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
         </div>
       </div>
-      <GitStatusLine projectId={projectId} git={meta.git} mergeQueue={meta.mergeQueue} />
       <NeedsYouStrip projectId={projectId} cardIds={meta.needsYou} />
       <p data-testid="board-hint" className="mt-1 text-[12px] text-text-muted">
         {HINT}
