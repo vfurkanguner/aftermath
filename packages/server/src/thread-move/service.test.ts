@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type Account, type MovePeer, ThreadMoveRefused } from "@aftermath/contracts";
 import { Context, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
-import { afterAll, beforeAll, expect, vi } from "vite-plus/test";
+import { afterAll, beforeAll, expect } from "vite-plus/test";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape, ThreadActivity } from "../chat/chat-service.js";
 import * as Cards from "../db/cards.js";
@@ -21,10 +21,6 @@ import { cliProjectFolderName } from "../sandbox/policy.js";
 import { gitTest as test } from "../test-support/git-test.js";
 import type { PeerHttp } from "./client.js";
 import { makeThreadMove, type MoveRouteAnswer, type MoveRoutes, type ThreadMoveShape } from "./service.js";
-
-/** A move's test waits on two hosts' transfers (`until`): minutes, not 30 s, on a loaded machine. */
-const MOVE_TEST_MS = 180_000;
-vi.setConfig({ testTimeout: MOVE_TEST_MS });
 
 /*
  * Thread move, both machines in one process: two databases, two checkouts of one repository, the
@@ -182,14 +178,9 @@ const machine = async (name: string, repo: string): Promise<Machine> => {
   return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir };
 };
 
-/**
- * Waits for `pred` (polling the database), at most `UNTIL_MS`. 10 s timed out in the merge queue's
- * full parallel run (132 files at once on a loaded machine): a move's transfer and commit take
- * seconds there. The file's tests get `MOVE_TEST_MS` for the same reason.
- */
-const UNTIL_MS = 45_000;
+/** Waits for `pred` (polling the database), at most 10 s. */
 const until = async (what: string, pred: () => Promise<boolean>) => {
-  const deadline = Date.now() + UNTIL_MS;
+  const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     if (await pred()) return;
     await new Promise((r) => setTimeout(r, 25));
@@ -430,7 +421,7 @@ test("a download answered 200 with no bytes backs off instead of looping", async
   emptyDownloads = false;
   await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
   // The 1.5 s wait plus the backoff's next step (1 s, 2 s, 4 s…) before the commit: past the 5 s default.
-}, MOVE_TEST_MS);
+}, 30_000);
 
 test("a target without the project refuses after the transfer; the source unfreezes", async () => {
   const { threadId } = await worktreeChat("noproj-a");
