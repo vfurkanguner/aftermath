@@ -63,6 +63,11 @@ const SCAN_MS = 1_000;
 export const KILL_GRACE_MS = 5_000;
 /** After SIGKILL, how long the runner waits for the kernel to reap. */
 const KILL_WAIT_MS = 5_000;
+/**
+ * A kill that starts within this of the root's exit may still signal the root's (now leaderless)
+ * group; a later one may not (the group id could lead someone else's group by then).
+ */
+const ROOT_GROUP_WINDOW_MS = 10_000;
 const POLL_MS = 100;
 /** The tail of the suite's output kept for an error line. */
 const OUTPUT_TAIL_BYTES = 16 * 1024;
@@ -299,8 +304,17 @@ class ProcessTree {
   private scanning: Promise<void> | null = null;
   private readonly timer: NodeJS.Timeout;
   private readonly rootPid: number | undefined;
+  private readonly child: ChildProcess;
+  /** When the root exited (null: not yet, or exited before we listened: then never trusted). */
+  private rootExitedAt: number | null = null;
+  /** This kill may probe and signal the root's group after the root was reaped (`rootGroupAlive`). */
+  private groupTrusted = false;
   constructor(child: ChildProcess) {
+    this.child = child;
     this.rootPid = child.pid;
+    child.once("exit", () => {
+      this.rootExitedAt = Date.now();
+    });
     this.timer = setInterval(() => void this.scan(), SCAN_MS);
     void this.scan();
   }
@@ -364,25 +378,68 @@ class ProcessTree {
     return alive;
   }
 
+  /**
+   * Whether the root child is still unreaped: its pid (and so its group, which `spawnGroup` made
+   * it lead) can be no one else's. Hotfix 2026-12-09: where `ps` is refused (a sandboxed card
+   * thread running the server's tests), nothing is ever recorded, and a timed-out or stopped suite
+   * used to be left running forever; its own group is now signalled directly.
+   */
+  private rootUnreaped(): boolean {
+    return this.rootPid !== undefined && this.child.exitCode === null && this.child.signalCode === null;
+  }
+
+  /**
+   * Whether the root's group still has a member. Review round 1, finding 4: members that outlive
+   * the root (a same-group worker that ignored SIGTERM) are still ours. A group id is never
+   * reused while the group has a member. Review round 2, finding 2: a kill that starts long after
+   * the root went (the sandbox doctor's tree, killed only when the run settles) never probes the
+   * group: the empty group's id may by then lead someone else's. Only a kill that started while
+   * the root was unreaped, or within `ROOT_GROUP_WINDOW_MS` of its exit, may (`groupTrusted`).
+   */
+  private rootGroupAlive(): boolean {
+    if (this.rootPid === undefined) return false;
+    if (this.rootUnreaped()) return true;
+    if (!this.groupTrusted) return false;
+    try {
+      process.kill(-this.rootPid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private signalRootGroup(sig: NodeJS.Signals): void {
+    if (!this.rootGroupAlive()) return;
+    try {
+      process.kill(-(this.rootPid as number), sig);
+    } catch {
+      // Gone already.
+    }
+  }
+
   private async waitGone(ms: number): Promise<boolean> {
     const deadline = Date.now() + ms;
     for (;;) {
-      if ((await this.living()).length === 0) return true;
+      if ((await this.living()).length === 0 && !this.rootGroupAlive()) return true;
       if (Date.now() >= deadline) return false;
       await sleep(POLL_MS);
     }
   }
 
-  /** SIGTERM every recorded group, SIGKILL after the grace; resolves once all are gone. */
+  /** SIGTERM every recorded group (and the root's), SIGKILL after the grace; resolves once all are gone. */
   async kill(): Promise<void> {
     clearInterval(this.timer);
+    this.groupTrusted =
+      this.rootUnreaped() || (this.rootExitedAt !== null && Date.now() - this.rootExitedAt <= ROOT_GROUP_WINDOW_MS);
     await this.scan();
     const first = await this.living();
-    if (first.length === 0) return;
+    if (first.length === 0 && !this.rootGroupAlive()) return;
     signalProcs(first, "SIGTERM");
+    this.signalRootGroup("SIGTERM");
     if (await this.waitGone(KILL_GRACE_MS)) return;
     await this.scan();
     signalProcs(await this.living(), "SIGKILL");
+    this.signalRootGroup("SIGKILL");
     await this.waitGone(KILL_WAIT_MS);
   }
 }

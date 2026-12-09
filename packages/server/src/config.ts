@@ -199,6 +199,11 @@ export interface ServerConfig {
   readonly testDeviceHelper: string | undefined;
   /** E2E only (`AFTERMATH_TEST_XCRUN`): a pass-through xcrun wrapper that can hold a simulator's reported state. */
   readonly testXcrun: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_SIM_REAP_MS`, honoured only with the scripted agent): the idle
+   * simulator reaper's idle time and its interval (`device/sim-reaper.ts`), instead of 10 min / 60 s.
+   */
+  readonly testSimReapMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_PS_FAIL_FILE`): while this file exists, the device liveness check's `ps` gives no answer. */
   readonly testPsFailFile: string | undefined;
   /** E2E only (`AFTERMATH_TEST_NO_ADB_FILE`): while this file exists, the device service has no adb. */
@@ -330,6 +335,7 @@ export const readConfig = (
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
       testXcrun: undefined,
+      testSimReapMs: undefined,
       testPsFailFile: undefined,
       testNoAdbFile: undefined,
       testAdbSourceProperties: undefined,
@@ -383,6 +389,7 @@ export const readConfig = (
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
+    testSimReapMs: testPositiveMs(env, env.AFTERMATH_TEST_SIM_REAP_MS),
     testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
     testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
     testAdbSourceProperties: testAbsolutePath(env.AFTERMATH_TEST_ADB_SOURCE_PROPERTIES),

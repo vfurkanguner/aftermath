@@ -1,8 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
+import { SuiteRuns } from "../test-support/fake-suite.js";
 import { runSuite, type SuiteOutcome } from "./test-run.js";
 
 /*
@@ -11,10 +10,11 @@ import { runSuite, type SuiteOutcome } from "./test-run.js";
  * them in the report but never counts them as the card's failures.
  */
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
+const runs = new SuiteRuns();
+// Passed, failed or timed out: no fake suite outlives its test (hotfix 2026-12-09).
+afterEach(async () => {
+  expect(await runs.cleanup()).toEqual([]);
+}, 30_000);
 
 const result = (title: string, status: string, preExistingOnMain?: boolean) => ({
   titlePath: [title],
@@ -26,20 +26,20 @@ const result = (title: string, status: string, preExistingOnMain?: boolean) => (
 
 /** Runs a fake suite that writes `doc` as its report and exits `code`. */
 const suiteWith = (doc: unknown, code: number): Promise<SuiteOutcome> => {
-  const root = mkdtempSync(join(tmpdir(), "preexisting-"));
-  dirs.push(root);
+  const root = runs.root("preexisting-");
   const worktree = join(root, "wt");
   mkdirSync(worktree, { recursive: true });
   const script = join(root, "suite.cjs");
   writeFileSync(
     script,
-    `const fs = require("node:fs"); const path = require("node:path");
+    `${runs.guard()}
+const fs = require("node:fs"); const path = require("node:path");
 const out = process.argv[process.argv.indexOf("--output") + 1];
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, "report.json"), ${JSON.stringify(JSON.stringify(doc))});
 process.exit(${code});`,
   );
-  return Effect.runPromise(
+  return runs.run(
     runSuite({
       cwd: worktree,
       command: `'${process.execPath}' '${script}'`,
