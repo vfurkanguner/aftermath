@@ -2,6 +2,7 @@ import {
   PREVIOUS_FINDING_STATUSES,
   type PreviousFindingCheck,
   type PreviousFindingStatus,
+  REVIEW_FINDING_ORIGINS,
   REVIEW_FINDINGS_MAX,
   REVIEW_SERVER_NAME,
   REVIEW_SEVERITIES,
@@ -197,11 +198,17 @@ const parseFindingFields = (item: Record<string, unknown>, i: number): ReviewFin
   if (file.length > REVIEW_TEXT_MAX) return findingInvalid(i, "file is too long.");
   const line = positiveLine(item.line);
   if (line === null) return findingInvalid(i, "line must be a positive whole number.");
+  const origin = item.origin === undefined || item.origin === null ? undefined : item.origin;
+  if (origin !== undefined && !(REVIEW_FINDING_ORIGINS as ReadonlyArray<unknown>).includes(origin)) {
+    return findingInvalid(i, `origin must be one of ${REVIEW_FINDING_ORIGINS.join(", ")} (or left out).`);
+  }
   return {
     ...(file === "" ? {} : { file }),
     ...(line === undefined ? {} : { line }),
     severity,
     text,
+    // Only "older" is kept: a finding without one is about code the change introduced.
+    ...(origin === "older" ? { origin: "older" as const } : {}),
   };
 };
 
@@ -356,7 +363,7 @@ export const reviewToolServer = (
         { name: "summary", description: `What you checked and why you decided so (at most ${REVIEW_TEXT_MAX} characters).`, required: true },
         {
           name: "findings",
-          description: `A JSON array string of new findings (never repeat a previous one: check it in previous), each {"file"?: string, "line"?: positive integer, "severity": one of ${SEVERITY_LIST}, "text": string with a concrete failure scenario, "kind"?: "${FINDING_KIND_EVIDENCE}"}; at most ${REVIEW_FINDINGS_MAX}. Default []. Judge the diff: a missing e2e run, test run or runtime evidence is never a blocker or major finding (the Test stage runs the suite right after an approve); a finding that only asks for a run is kind "${FINDING_KIND_EVIDENCE}" and becomes a test instruction, or put it in testInstructions.`,
+          description: `A JSON array string of new findings (never repeat a previous one: check it in previous), each {"file"?: string, "line"?: positive integer, "severity": one of ${SEVERITY_LIST}, "text": string with a concrete failure scenario, "origin"?: "older" for code this change did not write, "kind"?: "${FINDING_KIND_EVIDENCE}"}; at most ${REVIEW_FINDINGS_MAX}. Default []. Judge the diff: a missing e2e run, test run or runtime evidence is never a blocker or major finding (the Test stage runs the suite right after an approve); a finding that only asks for a run is kind "${FINDING_KIND_EVIDENCE}" and becomes a test instruction, or put it in testInstructions.`,
           required: false,
         },
         {

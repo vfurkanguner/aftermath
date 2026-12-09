@@ -814,7 +814,10 @@ test("minors-guard-scrollbar-drag-stays", async () => {
  * A chat in flow (below the virtualization switch) followed at its bottom, then another tab and
  * back: it shows at its bottom from the first frame it has a layout, never animated down from the top.
  */
-test("minors-reshow-flow-stays-at-bottom", async () => {
+// `@perf`: it samples every frame's layout for 90 frames, so a loaded parallel lane can paint a
+// frame before the list's pin runs (seen 393 px off in the functional lane); it runs in the
+// serial perf lane, behind the load gate, like every frame-sampling test.
+test("minors-reshow-flow-stays-at-bottom", { tag: PERF_TAG }, async () => {
   test.setTimeout(SEEDED_TEST_TIMEOUT_MS);
   const t = "minors-reshow-flow-stays-at-bottom";
   const { page, panel, threadId } = await openSeeded(BELOW_SWITCH_TURNS);

@@ -407,12 +407,22 @@ export const REVIEW_FINDINGS_MAX = 50;
 /** The longest summary or finding text, in characters. */
 export const REVIEW_TEXT_MAX = 4_000;
 
+/**
+ * 2026-12-08 (follow-ups of follow-ups): whether a finding is about code the card's change
+ * introduced (`introduced`) or about older code it only touches or sits beside (`older`). Absent:
+ * introduced. On a follow-up card, an approve's introduced minor and nit findings go back to the
+ * same card's fix run; older ones are recorded as out of scope and dropped.
+ */
+export const REVIEW_FINDING_ORIGINS = ["introduced", "older"] as const;
+export type ReviewFindingOrigin = (typeof REVIEW_FINDING_ORIGINS)[number];
+
 /** One finding of an agent review. `file`/`line` point at the code; `text` is agent output: render as text only. */
 export const ReviewFinding = Schema.Struct({
   file: Schema.optionalKey(Schema.String),
   line: Schema.optionalKey(PositiveInt),
   severity: Schema.Literals(REVIEW_SEVERITIES),
   text: Schema.String,
+  origin: Schema.optionalKey(Schema.Literals(REVIEW_FINDING_ORIGINS)),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
@@ -730,10 +740,22 @@ export const MERGE_PAUSED_KEY_PREFIX = "merge.paused";
 export const BoardAutoPull = Schema.Struct({ projectId: Schema.String, autoPull: Schema.Boolean });
 export type BoardAutoPull = typeof BoardAutoPull.Type;
 
+/**
+ * 2026-12-08: what a harness-made card is (`cards.kind`). `follow-up`: the minor and nit findings of
+ * an approved review of an ordinary card (Backlog, never auto-pulled, collected weekly);
+ * `follow-up-batch`: the weekly card that collects them ("Follow-ups week …", in To do). Neither
+ * kind's review opens a new follow-up card. Null: an ordinary card.
+ */
+export const CARD_KINDS = ["follow-up", "follow-up-batch"] as const;
+export type CardKind = (typeof CARD_KINDS)[number];
+export const CardKindSchema = Schema.Literals(CARD_KINDS);
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
   column: BoardColumn,
+  /** `cards.kind` (2026-12-08); absent for an ordinary card. */
+  kind: Schema.optionalKey(CardKindSchema),
   /** A fractional-index key; cards sort by it within a column. */
   rank: Schema.String,
   title: Schema.String,

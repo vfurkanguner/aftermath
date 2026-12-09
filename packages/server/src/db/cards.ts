@@ -7,6 +7,8 @@ import {
   BOARD_COLUMNS,
   BoardColumn,
   CardAttention,
+  CardKindSchema,
+  type CardKind,
   MERGE_STATES,
   MergeQueuedBy,
   MergeState,
@@ -81,6 +83,14 @@ export const CardRow = Schema.Struct({
   harnessCount: Schema.Int,
   /** How many tests the last passing merge check skipped in the sandbox (`sandbox_skips.count`; 0: none). */
   sandboxSkipCount: Schema.Int,
+  /**
+   * Follow-up kinds (0053): `follow-up` / `follow-up-batch` for the harness's follow-up cards
+   * (null: an ordinary card); the keys of the findings a follow-up card holds (`followUpKey`, for
+   * dedupe); an archived follow-up card's weekly card.
+   */
+  kind: Schema.NullOr(CardKindSchema),
+  followUpKeys: Schema.fromJsonString(Schema.Array(Schema.String)),
+  followUpOf: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -115,6 +125,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   harness_reason AS harnessReason, harness_count AS harnessCount,
   CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
     THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
+  kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
   created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
@@ -237,6 +248,9 @@ export const insert = (c: {
   readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
   /** Scheduled tasks: see `CardRow.createdByLabel` / `createdByTaskRun`. */
   readonly createdByTask?: { readonly label: string; readonly runId: string };
+  /** 2026-12-08: a harness follow-up card's kind and its findings' keys. */
+  readonly kind?: CardKind;
+  readonly followUpKeys?: ReadonlyArray<string>;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -244,9 +258,12 @@ export const insert = (c: {
     const by = c.createdBy;
     const task = c.createdByTask;
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
-        created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, created_at, updated_at)
+        created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
+        created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
-        ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null}, ${now}, ${now})`;
+        ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
+        ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
+        ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 
@@ -578,6 +595,20 @@ export const openByTitle = (projectId: string, title: string) =>
  * Sets the cards this card depends on (`dependsOn`; the caller has checked them with
  * `checkDependsOn` under the project lock). An empty list clears it.
  */
+/** 2026-12-08: a follow-up card's finding keys (dedupe), replaced whole. */
+export const setFollowUpKeys = (id: string, keys: ReadonlyArray<string>) =>
+  write((sql) => sql`UPDATE cards SET follow_up_keys = ${keys.length === 0 ? null : JSON.stringify(keys)} WHERE id = ${id}`);
+
+/**
+ * 2026-12-08: the weekly batch archives a Backlog follow-up card (the `cancelled` attention, with
+ * `message`) and links it to the weekly card that collected it.
+ */
+export const archiveIntoBatch = (id: string, batchId: string, message: string) =>
+  write((sql, now) =>
+    sql`UPDATE cards SET attention = 'cancelled', last_error = ${message}, follow_up_of = ${batchId}, updated_at = ${now}
+      WHERE id = ${id} AND column_id = 'backlog'`,
+  );
+
 export const setNonOwnerAuthor = (cardId: string, accountId: string) =>
   write((sql) => sql`UPDATE cards SET non_owner_author = ${accountId} WHERE id = ${cardId}`);
 
