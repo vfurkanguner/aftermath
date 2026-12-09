@@ -11,38 +11,62 @@ import {
   type ScmTarget,
   type ScmUndoEntry,
 } from "@aftermath/contracts";
+import {
+  CheckIcon,
+  CircleCheckIcon,
+  CircleXIcon,
+  FolderXIcon,
+  GitCommitHorizontalIcon,
+  LockIcon,
+  ShieldAlertIcon,
+  SparklesIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import { type KeyboardEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Icon } from "@/components/ui/icon";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import { ListItem } from "@/components/ui/list-item";
+import { CollapsibleSection } from "@/components/ui/section";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useBoard } from "@/data/board";
 import { call } from "@/data/connection";
+import { refreshProjectGit } from "@/data/project-git";
+import { fileIconOf } from "./file-icon";
 import { PrCard } from "./pr-card";
+import { ScmBranchMenu } from "./scm-branch-menu";
 import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
+import { ScmGroupSection } from "./scm-file-row";
 import { ScmHistory } from "./scm-history";
 import { conflictCardText, landDraft } from "./scm-part2-view";
+import { ScmSyncLine } from "./scm-sync-line";
+import { scmKeyAction, ScmToolbar } from "./scm-toolbar";
 import {
   agoText,
   discardConfirmText,
   errorText,
   groupsOf,
-  headerText,
-  pathsOf,
-  pushLabel,
-  rowKey,
-  type ScmGroup,
-  type ScmRow,
+  splitPath,
   stagedCount,
   switchConfirmText,
 } from "./scm-view";
 
 /*
- * Git panel §8: the Source Control panel. Header (target, branch, Fetch / Pull / Push), commit box,
- * the groups with per-row and per-group actions, the selected file's diff, and the Undo stack
- * ("Recent"). Re-reads on open, on window focus, every `SCM_POLL_MS` while visible and after every
- * action. Every write's refusal comes back as the server's own words.
+ * Git panel §8, redesigned by UI 2 (2026-12-08): the Source Control panel, opened from the
+ * sidebar. A toolbar (branch picker, ahead/behind, Fetch / Pull / Push, Undo), the project's sync
+ * line, then Changes · History · Pull request. Changes: the commit card, the groups as sections of
+ * file rows, the selected file's diff beside them (below them when the panel is narrow), and the
+ * Undo stack ("Recent"). Re-reads on open, on window focus, every `SCM_POLL_MS` while visible and
+ * after every action. Every write's refusal comes back as the server's own words.
  */
 
-const BTN =
-  "h-6 shrink-0 rounded border border-border px-2 text-[12px] text-text hover:bg-surface-2 disabled:cursor-default disabled:opacity-50";
-const ROW_BTN = "h-5 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface-2 hover:text-text";
 const PROJECT: ScmTarget = { kind: "project" };
 
 type Selected = { readonly path: string; readonly side: "staged" | "unstaged" };
@@ -51,6 +75,7 @@ type LinesRequest = { readonly action: SelectionAction; readonly selection: Line
 /** Part 2 §S8: the merge editor is its own chunk, loaded when a conflict is opened. */
 const ConflictEditor = lazy(() => import("./conflict-editor"));
 type Notice = { readonly kind: "ok" | "error"; readonly text: string };
+type View = "changes" | "history" | "pr";
 
 const targetValue = (t: ScmTarget): string => (t.kind === "project" ? "project" : `card:${t.cardId}`);
 const targetOf = (value: string): ScmTarget => (value.startsWith("card:") ? { kind: "card", cardId: value.slice(5) } : PROJECT);
@@ -62,7 +87,8 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const [undo, setUndo] = useState<ReadonlyArray<ScmUndoEntry>>([]);
   const [selected, setSelected] = useState<Selected | null>(null);
   const [diff, setDiff] = useState<ScmFileDiffResult | null>(null);
-  const [view, setView] = useState<"changes" | "history">("changes");
+  const [view, setView] = useState<View>("changes");
+  const [recentOpen, setRecentOpen] = useState(false);
   const [discardLines, setDiscardLines] = useState<LinesRequest | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [pendingDraft, setPendingDraft] = useState<string | null>(null);
@@ -203,9 +229,11 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         // Busy until the panel shows the state after the action (the Undo list included).
         await refresh();
         setBusy(null);
+        // The sidebar's git line follows at once.
+        void refreshProjectGit(projectId);
       }
     },
-    [refresh],
+    [refresh, projectId],
   );
 
   const stage = (paths: ReadonlyArray<string>) => act("stage", () => call((c) => c.ScmStage({ projectId, target, paths: [...paths] })));
@@ -224,7 +252,15 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       if (done) setMessage("");
     });
   const undoEntry = (id: number) => act("undo", () => call((c) => c.ScmUndo({ projectId, target, id })), () => "Undone");
-  const fetchNow = () => act("fetch", () => call((c) => c.ScmFetch({ projectId, target })), (r) => r.message);
+  // The board header's "Fetch now" (C2 §5) lives here now: on a branch tracking a remote, Fetch is
+  // the app's own sync fetch (clears a paused background fetch, fast-forwards a clean checkout).
+  const boardGit = useBoard(projectId, visible && target.kind === "project").git;
+  const syncFetch =
+    boardGit !== null && boardGit.status.state === "branch" && boardGit.status.remote !== null && boardGit.status.remote !== ".";
+  const fetchNow = () =>
+    syncFetch
+      ? act("fetch", () => call((c) => c.FetchProjectNow({ projectId })), () => "Fetched")
+      : act("fetch", () => call((c) => c.ScmFetch({ projectId, target })), (r) => r.message);
   const pull = () => act("pull", () => call((c) => c.ScmPull({ projectId, target })), (r) => r.message);
   const push = () =>
     act("push", () => call((c) => c.ScmPush({ projectId, target })), (r) => r.message).then(() => {
@@ -312,7 +348,30 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
     }
   };
 
-  const newestOpen = undo.find((u) => !u.undone)?.id ?? null;
+
+  const newestOpen = undo.find((u) => !u.undone) ?? null;
+  const project = target.kind === "project";
+  const shownView: View = view === "pr" && !project ? "changes" : view;
+
+  /** ⌥⌘F / ⌥⌘↓ / ⌥⌘↑ while focus is inside the panel (the toolbar's tooltips name them). */
+  const onPanelKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const action = scmKeyAction(e);
+    if (action === null || ok === null || !project) return;
+    e.preventDefault();
+    if (action === "fetch" && busy === null) void fetchNow();
+    if (action === "pull" && !readOnly) void pull();
+    if (action === "push" && !readOnly && ok.header.branch !== null && ok.header.oid !== null) void push();
+  };
+
+  const selectRow = (row: (typeof groups)[number]["rows"][number]) => {
+    if (row.group === "conflicts") {
+      void openConflict(row.entry.path);
+      return;
+    }
+    setConflictSides(null);
+    setSelected({ path: row.entry.path, side: row.side });
+  };
+  const detailOpen = (selected !== null && diff !== null) || conflictSides !== null;
 
   return (
     <div
@@ -320,113 +379,63 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       data-project-id={projectId}
       data-state={status === null ? "loading" : status.state}
       data-busy={busy ?? undefined}
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-bg text-[13px] text-text"
+      onKeyDown={onPanelKey}
+      className="@container flex h-full min-h-0 flex-col overflow-hidden bg-bg text-ui-base text-text"
     >
+      {/* The panel's own heading: its sections' and cards' titles (h3) sit under it. */}
+      <h2 className="sr-only">Source Control</h2>
       {/* Header */}
-      <div className="flex flex-col gap-2 border-b border-border px-3 py-2">
-        <div className="flex items-center gap-2">
-          <select
-            data-testid="scm-target"
-            aria-label="Repository"
-            value={targetValue(target)}
-            onChange={(e) => setTarget(targetOf(e.target.value))}
-            className="h-6 min-w-0 max-w-[60%] truncate rounded border border-border bg-surface px-1 text-[12px]"
-          >
-            <option value="project">Project checkout</option>
-            {targets.map((t) => (
-              <option key={t.cardId} value={`card:${t.cardId}`}>
-                Card: {t.title} ({t.column}){t.running ? " · running" : ""}
-              </option>
-            ))}
-          </select>
-          {ok !== null ? (
-            <span data-testid="scm-header" className="min-w-0 truncate font-mono text-[12px] text-text-muted" title={headerText(ok.header)}>
-              {headerText(ok.header)}
-            </span>
-          ) : null}
-        </div>
-        {ok !== null && target.kind === "project" ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" data-testid="scm-branch-button" className={BTN} disabled={busy !== null} onClick={() => void openBranches()}>
-              Branch: {ok.header.branch ?? "detached"}
-            </button>
-            <button type="button" data-testid="scm-fetch" className={BTN} disabled={busy !== null} onClick={() => void fetchNow()}>
-              {busy === "fetch" ? "Fetching…" : "Fetch"}
-            </button>
-            <button type="button" data-testid="scm-pull" className={BTN} disabled={readOnly} onClick={() => void pull()}>
-              {busy === "pull" ? "Pulling…" : ok.header.behind > 0 ? `Pull ↓${ok.header.behind}` : "Pull"}
-            </button>
-            <button
-              type="button"
-              data-testid="scm-push"
-              className={BTN}
-              disabled={readOnly || ok.header.branch === null || ok.header.oid === null}
-              onClick={() => void push()}
-            >
-              {busy === "push" ? "Pushing…" : ok.header.ahead > 0 ? `${pushLabel(ok.header)} ↑${ok.header.ahead}` : pushLabel(ok.header)}
-            </button>
+      <div className="flex flex-col border-b border-border">
+        {targets.length > 0 ? (
+          <div className="px-3 pt-2">
+            <Select value={targetValue(target)} onValueChange={(v) => setTarget(targetOf(v))}>
+              <SelectTrigger data-testid="scm-target" aria-label="Repository" size="sm" className="w-full max-w-sm text-ui-base">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="project">Project checkout</SelectItem>
+                {targets.map((t) => (
+                  <SelectItem key={t.cardId} value={`card:${t.cardId}`}>
+                    Card: {t.title} ({t.column}){t.running ? " · running" : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         ) : null}
-        {ok !== null && target.kind === "project" ? <PrCard projectId={projectId} visible={visible} nonce={prNonce} readOnly={readOnly} /> : null}
         {ok !== null ? (
-          <div role="tablist" className="flex gap-1 text-[12px]">
-            {(["changes", "history"] as const).map((v) => (
-              <button
-                key={v}
-                type="button"
-                role="tab"
-                data-testid={`scm-tab-${v}`}
-                aria-selected={view === v}
-                onClick={() => setView(v)}
-                className={`h-6 rounded px-2 ${view === v ? "bg-surface-2 text-text" : "text-text-muted hover:text-text"}`}
-              >
-                {v === "changes" ? "Changes" : "History"}
-              </button>
-            ))}
-          </div>
+          <ScmToolbar
+            header={ok.header}
+            project={project}
+            busy={busy}
+            readOnly={readOnly}
+            branchOpen={branchesOpen}
+            undoLabel={newestOpen?.label ?? null}
+            onBranch={() => void openBranches()}
+            onFetch={() => void fetchNow()}
+            onPull={() => void pull()}
+            onPush={() => void push()}
+            onUndo={() => newestOpen !== null && void undoEntry(newestOpen.id)}
+          />
         ) : null}
-        {branchesOpen && target.kind === "project" ? (
-          <div data-testid="scm-branch-menu" className="flex max-h-48 flex-col gap-1 overflow-auto rounded border border-border bg-surface p-1">
-            <div className="flex items-center gap-1">
-              <input
-                data-testid="scm-branch-new"
-                aria-label="New branch name"
-                placeholder="New branch name"
-                value={newBranch}
-                onChange={(e) => setNewBranch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newBranch.trim() !== "") requestSwitch(newBranch.trim(), true);
-                }}
-                className="h-6 min-w-0 flex-1 rounded border border-border bg-bg px-1 text-[12px]"
-              />
-              <button
-                type="button"
-                data-testid="scm-branch-create"
-                className={BTN}
-                disabled={busy !== null || newBranch.trim() === ""}
-                onClick={() => requestSwitch(newBranch.trim(), true)}
-              >
-                Create
-              </button>
-            </div>
-            {branches.map((b) => (
-              <button
-                key={b.name}
-                type="button"
-                data-testid="scm-branch-item"
-                data-branch={b.name}
-                data-current={b.current || undefined}
-                disabled={b.current || busy !== null}
-                onClick={() => requestSwitch(b.name, false)}
-                className="flex items-center justify-between rounded px-1.5 py-0.5 text-left text-[12px] hover:bg-surface-2 disabled:opacity-70"
-              >
-                <span className="truncate font-mono">
-                  {b.current ? "● " : ""}
-                  {b.name}
-                </span>
-                <span className="shrink-0 text-text-muted">{b.upstream ?? ""}</span>
-              </button>
-            ))}
+        {ok !== null && project ? <ScmSyncLine projectId={projectId} git={boardGit} onUndone={() => void refresh()} /> : null}
+        {branchesOpen && project && ok !== null ? <ScmBranchMenu branches={branches} busy={busy !== null} onSwitch={requestSwitch} /> : null}
+        {ok !== null ? (
+          <div className="px-3 pb-3">
+            <SegmentedControl aria-label="View" value={shownView} onValueChange={(v) => setView(v as View)} className="w-full">
+              <SegmentedControlItem value="changes" data-testid="scm-tab-changes">
+                Changes
+                {ok.entries.length > 0 ? <span className="tabular-nums text-text-muted">{ok.entries.length}</span> : null}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="history" data-testid="scm-tab-history">
+                History
+              </SegmentedControlItem>
+              {project ? (
+                <SegmentedControlItem value="pr" data-testid="scm-tab-pr">
+                  Pull request
+                </SegmentedControlItem>
+              ) : null}
+            </SegmentedControl>
           </div>
         ) : null}
         {notice !== null ? (
@@ -434,124 +443,232 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
             data-testid="scm-notice"
             data-kind={notice.kind}
             role="status"
-            className={`whitespace-pre-wrap break-words text-[12px] ${notice.kind === "error" ? "text-danger" : "text-text-muted"}`}
+            className={`flex items-start gap-2 px-3 pb-3 text-ui-sm ${notice.kind === "error" ? "text-status-danger" : "text-text-muted"}`}
           >
-            {notice.text}
+            <Icon icon={notice.kind === "error" ? CircleXIcon : CheckIcon} size="sm" className="mt-0.5" />
+            <span className="min-w-0 whitespace-pre-wrap break-words">{notice.text}</span>
           </div>
         ) : null}
       </div>
 
-      {view === "history" && ok !== null ? <ScmHistory projectId={projectId} target={target} nonce={historyNonce} /> : null}
-      <div className={`min-h-0 flex-1 overflow-auto ${view === "history" && ok !== null ? "hidden" : ""}`}>
-        {status === null ? <div className="px-3 py-3 text-text-muted">Loading…</div> : null}
-        {status !== null && status.state !== "ok" ? (
-          <div data-testid="scm-unavailable" className="px-3 py-3 text-text-muted">
-            {status.state === "missing"
-              ? "The folder is gone."
+      {status === null ? (
+        <div className="flex flex-1 items-center justify-center text-text-muted">
+          <Spinner />
+        </div>
+      ) : null}
+      {status !== null && status.state !== "ok" ? (
+        <EmptyState
+          data-testid="scm-unavailable"
+          className="flex-1"
+          icon={status.state === "unsafe-repo" ? ShieldAlertIcon : FolderXIcon}
+          title={status.state === "missing" ? "The folder is gone" : status.state === "unsafe-repo" ? "This repository is not trusted" : "Not a git repository"}
+          description={
+            status.state === "missing"
+              ? "The project's folder is no longer on disk."
               : status.state === "unsafe-repo"
-                ? "This repository's .git is not in a shape the app trusts."
-                : "Not a git repository."}
-          </div>
-        ) : null}
-        {ok !== null ? (
-          <>
+                ? "Its .git is not in a shape the app trusts, so no git command runs here."
+                : "Run git init in the project's folder to track its changes here."
+          }
+        />
+      ) : null}
+
+      {shownView === "history" && ok !== null ? <ScmHistory projectId={projectId} target={target} nonce={historyNonce} /> : null}
+      {shownView === "pr" && ok !== null ? (
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          <PrCard projectId={projectId} visible={visible} nonce={prNonce} readOnly={readOnly} />
+        </div>
+      ) : null}
+      {ok !== null && shownView === "changes" ? (
+        // Changes: the list and the diff side by side when the panel is wide, one scroll when narrow.
+        <div className="min-h-0 flex-1 overflow-auto @2xl:flex @2xl:overflow-hidden">
+          <div
+            className={`flex flex-col gap-6 p-3 @2xl:min-h-0 @2xl:overflow-auto ${detailOpen ? "@2xl:w-96 @2xl:shrink-0 @2xl:border-r @2xl:border-border" : "@2xl:flex-1"}`}
+          >
             {ok.writeBlock !== null ? (
-              <div data-testid="scm-write-block" role="status" className="border-b border-border px-3 py-2 text-[12px] text-warn">
-                {ok.writeBlock}
+              <div
+                data-testid="scm-write-block"
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-status-warning-border bg-status-warning-bg px-3 py-2 text-ui-sm text-status-warning"
+              >
+                <Icon icon={LockIcon} size="sm" className="mt-0.5" />
+                <span>{ok.writeBlock}</span>
               </div>
             ) : null}
-            {/* Commit box */}
-            <div className="flex flex-col gap-1.5 border-b border-border px-3 py-2">
-              <textarea
+
+            {/* Commit card */}
+            <Card data-testid="scm-commit-card" className="gap-2 p-3">
+              <Textarea
                 data-testid="scm-message"
                 aria-label="Commit message"
-                placeholder={staged > 0 ? `Message (⌘↩ to commit ${staged} file${staged === 1 ? "" : "s"})` : "Message"}
+                placeholder={staged > 0 ? `Message for ${staged} staged file${staged === 1 ? "" : "s"}` : "Message"}
                 value={message}
                 disabled={ok.writeBlock !== null}
                 onChange={(e) => setMessage(e.target.value)}
                 onKeyDown={onMessageKey}
                 rows={2}
-                className="min-h-[44px] resize-y rounded border border-border bg-surface px-2 py-1 text-[12px] outline-none focus:border-text-muted"
+                className="max-h-48 min-h-16 resize-none bg-bg text-ui-base"
               />
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="scm-draft"
-                  className={BTN}
-                  disabled={ok.writeBlock !== null || staged === 0 || drafting || busy !== null}
-                  title={staged === 0 ? "Stage some changes first" : "Draft a message from the staged changes"}
-                  onClick={() => void draft()}
-                >
-                  {drafting ? "Drafting…" : "✨ Draft"}
-                </button>
-                <button
-                  type="button"
-                  data-testid="scm-commit"
-                  className={BTN}
-                  disabled={readOnly || staged === 0 || message.trim() === ""}
-                  title={staged === 0 ? "Stage some changes first" : undefined}
-                  onClick={() => void commit()}
-                >
-                  {busy === "commit" ? "Committing…" : staged > 0 ? `Commit ${staged}` : "Commit"}
-                </button>
-                <span className="text-[11px] text-text-muted">
-                  {ok.hooks === "off" ? "Git hooks don't run in card worktrees." : null}
-                </span>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-testid="scm-draft"
+                      disabled={ok.writeBlock !== null || staged === 0 || drafting || busy !== null}
+                      onClick={() => void draft()}
+                    >
+                      {drafting ? <Spinner className="size-icon-sm" /> : <Icon icon={SparklesIcon} size="sm" />}
+                      {drafting ? "Drafting…" : "Draft"}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{staged === 0 ? "Stage some changes first" : "Draft a message from the staged changes"}</TooltipContent>
+                </Tooltip>
+                {ok.hooks === "off" ? <span className="min-w-0 truncate text-ui-sm text-text-muted">Git hooks don't run in card worktrees.</span> : null}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="scm-commit"
+                      className="ml-auto"
+                      disabled={readOnly || staged === 0 || message.trim() === ""}
+                      onClick={() => void commit()}
+                    >
+                      {busy === "commit" ? <Spinner className="size-icon-sm" /> : <Icon icon={GitCommitHorizontalIcon} size="sm" />}
+                      {busy === "commit" ? "Committing…" : staged > 0 ? `Commit ${staged}` : "Commit"}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent className="flex items-center gap-2">
+                    {staged === 0 ? "Stage some changes first" : "Commit the staged changes"}
+                    <KbdGroup>
+                      <Kbd>⌘</Kbd>
+                      <Kbd>↩</Kbd>
+                    </KbdGroup>
+                  </TooltipContent>
+                </Tooltip>
               </div>
-            </div>
+            </Card>
+
             {conflicts !== null && conflicts.files.length > 0 ? (
-              <div data-testid="scm-conflict-banner" className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[12px]">
-                <span className="min-w-0 flex-1 truncate text-warn">
-                  {conflicts.operation === null ? "Conflicts" : `${conflicts.operation[0]?.toUpperCase()}${conflicts.operation.slice(1)}`}
-                  {conflicts.otherLabel !== null ? `: ${conflicts.otherLabel}` : ""} · {conflicts.files.length} conflicted file
-                  {conflicts.files.length === 1 ? "" : "s"}
-                </span>
-                <button type="button" data-testid="scm-ask-agent" className={BTN} disabled={busy !== null} onClick={askAgent}>
+              <div
+                data-testid="scm-conflict-banner"
+                role="alert"
+                className="flex flex-col gap-2 rounded-xl border border-status-danger-border bg-status-danger-bg p-3"
+              >
+                <div className="flex items-center gap-2 text-ui-base font-medium text-status-danger">
+                  <Icon icon={TriangleAlertIcon} />
+                  <span className="min-w-0 flex-1">
+                    {conflicts.operation === null ? "Conflicts" : `${conflicts.operation[0]?.toUpperCase()}${conflicts.operation.slice(1)}`}
+                    {conflicts.otherLabel !== null ? `: ${conflicts.otherLabel}` : ""} · {conflicts.files.length} conflicted file
+                    {conflicts.files.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <ul className="flex flex-col">
+                  {conflicts.files.map((f) => {
+                    const { dir, name } = splitPath(f.path);
+                    return (
+                      <li key={f.path} className="flex items-center gap-2">
+                        <ListItem
+                          className="px-0 py-1"
+                          icon={<Icon icon={fileIconOf(f.path)} />}
+                          title={
+                            <span title={f.path}>
+                              <span className="font-medium">{name}</span>
+                              {dir !== "" ? <span className="pl-1.5 text-ui-sm text-text-muted">{dir}</span> : null}
+                            </span>
+                          }
+                          trailing={
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="secondary"
+                              data-testid="scm-conflict-resolve"
+                              data-path={f.path}
+                              disabled={busy !== null}
+                              onClick={() => void openConflict(f.path)}
+                            >
+                              Resolve
+                            </Button>
+                          }
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+                <Button type="button" size="xs" variant="ghost" data-testid="scm-ask-agent" className="self-start" disabled={busy !== null} onClick={askAgent}>
+                  <Icon icon={SparklesIcon} size="sm" />
                   Ask an agent to resolve
-                </button>
+                </Button>
               </div>
             ) : null}
-            {ok.truncated ? <div className="px-3 py-1 text-[11px] text-warn">Too many changes: only the first ones are listed.</div> : null}
+
+            {ok.truncated ? <p className="text-ui-sm text-status-warning">Too many changes: only the first ones are listed.</p> : null}
             {groups.length === 0 ? (
-              <div data-testid="scm-clean" className="px-3 py-3 text-text-muted">
-                No changes.
-              </div>
+              <EmptyState
+                data-testid="scm-clean"
+                icon={CircleCheckIcon}
+                title="No changes"
+                description={`The working tree matches ${ok.header.branch ?? "HEAD"}.`}
+                className="py-6"
+              />
             ) : null}
             {groups.map((g) => (
-              <GroupView
+              <ScmGroupSection
                 key={g.id}
                 group={g}
                 readOnly={readOnly}
                 selected={selected}
-                onSelect={(row) => {
-                  if (row.group === "conflicts") {
-                    void openConflict(row.entry.path);
-                    return;
-                  }
-                  setConflictSides(null);
-                  setSelected({ path: row.entry.path, side: row.side });
-                }}
+                onSelect={selectRow}
                 onStage={(paths) => void stage(paths)}
                 onUnstage={(paths) => void unstage(paths)}
                 onDiscard={(paths) => setDiscarding(paths)}
               />
             ))}
-            {selected !== null && diff !== null ? (
-              <div data-testid="scm-diff" data-path={diff.file.path} className="border-t border-border">
-                <div className="sticky top-0 z-10 bg-bg px-3 py-1 font-mono text-[12px] text-text-muted">
-                  {diff.file.path} · {selected.side}
-                </div>
-                <ScmDiffView
-                  file={diff.file}
-                  side={selected.side}
-                  untracked={ok.entries.some((e) => e.path === selected.path && e.kind === "untracked")}
-                  readOnly={readOnly}
-                  onAction={onLinesAction}
-                />
-              </div>
+
+            {undo.length > 0 ? (
+              <CollapsibleSection data-testid="scm-recent" title={`Recent (${undo.length})`} open={recentOpen} onOpenChange={setRecentOpen}>
+                <ul className="flex max-h-48 flex-col overflow-auto p-1">
+                  {undo.map((u) => (
+                    <li key={u.id} data-testid="scm-undo-item" data-kind={u.kind} data-undone={u.undone || undefined}>
+                      <ListItem
+                        className="py-1.5"
+                        title={<span className={u.undone ? "text-text-muted line-through" : undefined}>{u.label}</span>}
+                        trailing={agoText(u.at, now)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </CollapsibleSection>
             ) : null}
-            {conflictSides !== null ? (
-              <Suspense fallback={<div className="px-3 py-2 text-text-muted">Loading the merge editor…</div>}>
+          </div>
+
+          {selected !== null && diff !== null ? (
+            <div data-testid="scm-diff" data-path={diff.file.path} className="border-t border-border @2xl:min-h-0 @2xl:flex-1 @2xl:overflow-auto @2xl:border-t-0">
+              <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-bg px-3 py-2 text-ui-sm">
+                <Icon icon={fileIconOf(diff.file.path)} size="sm" className="text-text-muted" />
+                <span className="min-w-0 truncate font-mono text-text">{diff.file.path}</span>
+                <span className="shrink-0 text-text-muted">{selected.side === "staged" ? "Staged" : "Working tree"}</span>
+              </div>
+              <ScmDiffView
+                file={diff.file}
+                side={selected.side}
+                untracked={ok.entries.some((e) => e.path === selected.path && e.kind === "untracked")}
+                readOnly={readOnly}
+                onAction={onLinesAction}
+              />
+            </div>
+          ) : null}
+          {conflictSides !== null ? (
+            <div className="border-t border-border @2xl:min-h-0 @2xl:flex-1 @2xl:overflow-auto @2xl:border-t-0">
+              <Suspense
+                fallback={
+                  <div className="flex justify-center p-6 text-text-muted">
+                    <Spinner />
+                  </div>
+                }
+              >
                 <ConflictEditor
                   sides={conflictSides}
                   operation={conflicts?.operation ?? null}
@@ -560,29 +677,9 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                   onClose={() => setConflictSides(null)}
                 />
               </Suspense>
-            ) : null}
-          </>
-        ) : null}
-      </div>
-
-      {/* Undo stack */}
-      {undo.length > 0 ? (
-        <details data-testid="scm-recent" className="border-t border-border px-3 py-1.5" open>
-          <summary className="cursor-pointer text-[12px] text-text-muted">Recent</summary>
-          <ul className="mt-1 flex max-h-40 flex-col gap-0.5 overflow-auto">
-            {undo.map((u) => (
-              <li key={u.id} data-testid="scm-undo-item" data-kind={u.kind} data-undone={u.undone || undefined} className="flex items-center gap-2 text-[12px]">
-                <span className={`min-w-0 flex-1 truncate ${u.undone ? "text-text-muted line-through" : ""}`}>{u.label}</span>
-                <span className="shrink-0 text-[11px] text-text-muted">{agoText(u.at, now)}</span>
-                {u.id === newestOpen ? (
-                  <button type="button" data-testid="scm-undo" className={BTN} disabled={readOnly} onClick={() => void undoEntry(u.id)}>
-                    Undo
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </details>
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       <ConfirmDialog
@@ -633,92 +730,5 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         onCancel={() => setSwitching(null)}
       />
     </div>
-  );
-}
-
-function GroupView({
-  group,
-  readOnly,
-  selected,
-  onSelect,
-  onStage,
-  onUnstage,
-  onDiscard,
-}: {
-  group: ScmGroup;
-  readOnly: boolean;
-  selected: Selected | null;
-  onSelect: (row: ScmRow) => void;
-  onStage: (paths: ReadonlyArray<string>) => void;
-  onUnstage: (paths: ReadonlyArray<string>) => void;
-  onDiscard: (paths: ReadonlyArray<string>) => void;
-}) {
-  const all = group.rows.flatMap(pathsOf);
-  const canStage = group.id === "changes" || group.id === "untracked" || group.id === "conflicts";
-  const canDiscard = group.id === "changes" || group.id === "untracked";
-  return (
-    <section data-testid={`scm-group-${group.id}`} className="py-1">
-      <div className="flex items-center gap-2 px-3 py-1">
-        <span className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
-          {group.title} <span className="tabular-nums">{group.rows.length}</span>
-        </span>
-        <span className="ml-auto flex gap-1">
-          {group.id === "staged" ? (
-            <button type="button" data-testid="scm-group-unstage" className={ROW_BTN} disabled={readOnly} onClick={() => onUnstage(all)}>
-              Unstage all
-            </button>
-          ) : null}
-          {canStage ? (
-            <button type="button" data-testid="scm-group-stage" className={ROW_BTN} disabled={readOnly} onClick={() => onStage(all)}>
-              Stage all
-            </button>
-          ) : null}
-          {canDiscard ? (
-            <button type="button" data-testid="scm-group-discard" className={ROW_BTN} disabled={readOnly} onClick={() => onDiscard(all)}>
-              Discard all
-            </button>
-          ) : null}
-        </span>
-      </div>
-      <ul>
-        {group.rows.map((row) => {
-          const isSelected = selected?.path === row.entry.path && selected.side === row.side;
-          return (
-            <li
-              key={rowKey(row)}
-              data-testid="scm-row"
-              data-path={row.entry.path}
-              data-group={group.id}
-              aria-selected={isSelected}
-              className={`group flex items-center gap-2 px-3 py-0.5 hover:bg-surface-2 ${isSelected ? "bg-surface-2" : ""}`}
-            >
-              <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => onSelect(row)}>
-                <span className="w-3 shrink-0 text-center font-mono text-[11px] text-text-muted">{row.letter}</span>
-                <span className="min-w-0 truncate font-mono text-[12px]" title={row.entry.path}>
-                  {row.entry.origPath !== undefined && row.group === "staged" ? `${row.entry.origPath} → ${row.entry.path}` : row.entry.path}
-                </span>
-              </button>
-              <span className="flex shrink-0 gap-0.5 opacity-60 group-hover:opacity-100">
-                {group.id === "staged" ? (
-                  <button type="button" data-testid="scm-row-unstage" className={ROW_BTN} disabled={readOnly} onClick={() => onUnstage(pathsOf(row))}>
-                    Unstage
-                  </button>
-                ) : null}
-                {canStage ? (
-                  <button type="button" data-testid="scm-row-stage" className={ROW_BTN} disabled={readOnly} onClick={() => onStage(pathsOf(row))}>
-                    Stage
-                  </button>
-                ) : null}
-                {canDiscard ? (
-                  <button type="button" data-testid="scm-row-discard" className={ROW_BTN} disabled={readOnly} onClick={() => onDiscard(pathsOf(row))}>
-                    Discard
-                  </button>
-                ) : null}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
   );
 }

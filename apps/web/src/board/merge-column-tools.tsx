@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
-import { setMergeQueuePaused, useBoardMergeAuto, useBoardMergePaused } from "@/data/board";
-import { MERGE_PASSED_THROUGH, MERGE_QUEUE_PAUSED, PAUSE_MERGE_QUEUE, RESUME_MERGE_QUEUE } from "./merge-view";
+import { setMergeQueuePaused, useBoardMergeAuto, useBoardMergePaused, useBoardMergeQueue } from "@/data/board";
+import { MERGE_PASSED_THROUGH, MERGE_QUEUE_PAUSED, mergeQueueText, PAUSE_MERGE_QUEUE, RESUME_MERGE_QUEUE } from "./merge-view";
 
 const BUTTON_CLASS =
   "h-6 shrink-0 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50";
@@ -14,6 +14,8 @@ const BUTTON_CLASS =
 export function MergeColumnTools({ projectId }: { projectId: string }) {
   const paused = useBoardMergePaused(projectId);
   const auto = useBoardMergeAuto(projectId);
+  // UI 2: the queue's length moved here from the board header's git line (gone with Source Control).
+  const queue = mergeQueueText(useBoardMergeQueue(projectId));
   const [pausing, setPausing] = useState(false);
   const onPause = useCallback(() => {
     setPausing(true);
@@ -21,6 +23,11 @@ export function MergeColumnTools({ projectId }: { projectId: string }) {
   }, [projectId, paused]);
   return (
     <span data-testid="board-merge-tools" className="ml-auto flex items-center gap-2 text-[11px]">
+      {queue !== null ? (
+        <span data-testid="board-merge-queue" className="text-text-muted tabular-nums">
+          {queue}
+        </span>
+      ) : null}
       {paused ? (
         <span data-testid="board-merge-paused" className="text-warn">
           {MERGE_QUEUE_PAUSED}
