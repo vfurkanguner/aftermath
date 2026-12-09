@@ -1,5 +1,10 @@
 // node scripts/board-e2e.mjs --output <dir> [--base <ref>] [--max <n>] [--no-build] [--dry-run]
-//   [--no-main-check]
+//   [--no-main-check] [--no-retry]
+//
+// Flaky-test policy (owner 2026-12-09, scripts/board-e2e/retry.mjs): when a run fails, its failed
+// tests are first re-run once on this branch (same worktree, slot and settings, a fresh Playwright
+// process). One that passes then is flaky: listed apart, it does not fail the run. Only those that
+// fail twice go on to the main check below (`--no-retry`: off).
 //
 // When a whole-suite run fails, its failed tests are run again at the base's head (a clean
 // detached worktree; scripts/board-e2e/main-check.mjs). Those that fail there too are "pre-existing
@@ -61,10 +66,6 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  annotateFailures,
-  failedTests,
-  mainCheckNote,
-  markPreExisting,
   noLaneReportCopy,
   RESULTS_DIR,
   toHtml,
@@ -76,14 +77,18 @@ import {
   failuresOnMain,
   MAIN_CHECK_MIN_MS,
   mainCheckStep,
+  rerunPlan,
   sweepMainChecks,
-  tooLateFor,
 } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
+import { judgeFailures } from "./board-e2e/judge.mjs";
+import { signalPids, treeOf } from "./board-e2e/tree.mjs";
+import { RETRY_RESERVE_MS, retriedOutcomes, suiteCommand } from "./board-e2e/retry.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
   grepOf,
   isRelevantPath,
+  isSerialSpec,
   MAX_SPECS,
   selectionNotes,
   selectSpecs,
@@ -99,7 +104,6 @@ import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
-const PERF_GREP_INVERT = "@perf(?![\\w-])";
 const EXIT_PASSED = 0;
 const EXIT_FAILED = 1;
 const EXIT_ERROR = 2;
@@ -116,7 +120,7 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { output: null, base: "main", max: MAX_SPECS, build: true, dryRun: false, mainCheck: true };
+  const opts = { output: null, base: "main", max: MAX_SPECS, build: true, dryRun: false, mainCheck: true, retry: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--output") opts.output = argv[++i] ?? null;
@@ -125,6 +129,7 @@ function parseArgs(argv) {
     else if (a === "--no-build") opts.build = false;
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--no-main-check") opts.mainCheck = false;
+    else if (a === "--no-retry") opts.retry = false;
     else fail(`unknown argument ${a}`);
   }
   if (!Number.isInteger(opts.max) || opts.max < 1) fail("--max must be a positive integer");
@@ -226,9 +231,13 @@ const helperFiles = () =>
  * it could not start or died by a signal. Asynchronous, so a SIGTERM to this process is handled
  * while it runs.
  */
-function run(command, args, env = {}) {
+function run(command, args, env = {}, { limitMs = null } = {}) {
   console.log(`\n$ ${[command, ...args].join(" ")}`);
   return new Promise((done) => {
+    // Every step stays in this run's process group, so the board's stop (SIGTERM, then SIGKILL, to
+    // the group) reaches its whole tree even if this script is killed first. A limited step (the
+    // retry) whose time is up has its tree (e2e/run.mjs, Playwright, Electron) stopped by pid.
+    const limited = limitMs !== null;
     const child = spawn(command, args, {
       cwd: root,
       stdio: "inherit",
@@ -236,9 +245,19 @@ function run(command, args, env = {}) {
     });
     const closed = new Promise((settle) => child.on("close", settle));
     current = closed;
+    const timer = limited
+      ? setTimeout(() => {
+          console.log(`board-e2e: the step ran out of its ${Math.round(limitMs / 60_000)} min; stopping it`);
+          // One snapshot: the SIGKILL goes to the same pids, re-parented or not.
+          const tree = treeOf(child.pid);
+          signalPids(tree, "SIGTERM");
+          setTimeout(() => signalPids(tree, "SIGKILL"), STOP_WAIT_MS).unref();
+        }, Math.max(0, limitMs))
+      : null;
     child.on("error", () => done(null));
     child.on("close", (code) => done(code));
     void closed.then(() => {
+      if (timer !== null) clearTimeout(timer);
       if (current === closed) current = null;
     });
   });
@@ -355,6 +374,11 @@ const { selection, notes: askedNotes, repeatEach } = applyInstructions(
 const grep = grepOf(selection);
 const notes = [...selectionNotes(selection), ...askedNotes];
 if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
+// Flaky-test policy: a failure is retried once on this branch, unless the run repeats its tests
+// on request ("run X 5×"): that run is the flakiness check itself, so a failed repeat counts.
+const retryFailures = opts.retry && repeatEach === 1;
+if (opts.retry && !retryFailures)
+  notes.push(`Failures are not retried on this branch: the tests run ${repeatEach} times on request, so any failed repeat counts.`);
 if (sharedWorkers !== null && process.env.E2E_PLAN_FILE === undefined)
   notes.push(
     `Ran on ${sharedWorkers} worker(s) (of ${LONE_RUN_WORKERS}): ${parallelRuns} board test runs were running when it started.`,
@@ -416,9 +440,10 @@ const go = await awaitSlot(
     // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
     tests: testCount(selection) * repeatEach,
     suiteTests,
-    // The main check's budget, reserved by the board up front (a failed whole-suite run re-runs its
-    // failures at main's head; it needs this much of the run's time left).
-    reserveMs: wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0,
+    // Reserved by the board up front: the retry of the failures on this branch (any run that
+    // retries), and the main check after it (a failed whole-suite run re-runs what failed twice
+    // at main's head).
+    reserveMs: (retryFailures ? RETRY_RESERVE_MS : 0) + (wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0),
   },
   { onWait: () => console.log("board-e2e: waiting for the whole-suite slot (another whole-suite run holds it)") },
 );
@@ -465,13 +490,37 @@ if (needsWebFixture(selection.run.map((s) => specSources.get(s.name) ?? ""))) {
   if (missing !== null) fail(`the e2e-web fixture is not ready: ${missing}`);
 }
 
-guardArtifacts();
-let stopping = false;
-cleanUp = ({ stopped = false } = {}) => {
-  cleanUp = () => {};
-  releaseArtifacts({ stopped });
-  rmSync(jsonDir, { recursive: true, force: true });
+/**
+ * Guards e2e/artifacts for one run of the suite (the first, or the retry) writing its lanes'
+ * reports to `dir`: what a stop or the run's end undoes.
+ */
+function guardFor(dir) {
+  guardArtifacts();
+  cleanUp = ({ stopped = false } = {}) => {
+    cleanUp = () => {};
+    releaseArtifacts({ stopped });
+    rmSync(dir, { recursive: true, force: true });
+  };
+}
+
+/**
+ * Runs the suite on `specs` (narrowed by `testGrep`), its lanes' reports in `dir`: the first
+ * attempt and the retry share `suiteCommand`, so the retry never runs with other settings.
+ */
+const runSuite = (specs, testGrep, dir, limits) => {
+  const { args, env } = suiteCommand({
+    runMjs: join(E2E_DIR, "run.mjs"),
+    specs,
+    grep: testGrep,
+    jsonDir: dir,
+    workersEnv,
+    extraArgs: repeatArgs(repeatEach),
+  });
+  return run(process.execPath, args, env, limits);
 };
+
+guardFor(jsonDir);
+let stopping = false;
 // The board stops a run with SIGTERM to its process group (then SIGKILL after a grace period).
 for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
   process.on(signal, () => {
@@ -499,19 +548,10 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
   });
 }
 
-const runExit = await run(
-  process.execPath,
-  [
-    join(E2E_DIR, "run.mjs"),
-    "--all",
-    ...selection.run.map((s) => s.name),
-    // Only the selected tests of each spec (on top of each lane's own grep).
-    ...(grep === null ? [] : ["--grep", grep]),
-    "--grep-invert",
-    PERF_GREP_INVERT,
-    ...repeatArgs(repeatEach),
-  ],
-  { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir, ...workersEnv },
+const runExit = await runSuite(
+  selection.run.map((s) => s.name),
+  grep,
+  jsonDir,
 );
 let doc;
 try {
@@ -520,43 +560,57 @@ try {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
 }
-
-// A failed whole-suite run: are its failures main's? Only the failed tests, at main's head.
 const failedBefore = doc.run.summary.failed;
-if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
-  const tests = failedTests(doc);
-  const deadline = runDeadline;
-  const late = tooLateFor(Number.isFinite(deadline) && deadline > 0 ? deadline - Date.now() : null);
-  console.log(`\nboard-e2e: ${tests.length} failed test(s); running them at ${opts.base}'s head to see which are main's`);
-  const onMain =
-    tests.length === 0
-      ? { error: "no failed test can be run by name" }
-      : late !== null
-        ? { error: late }
-        : await failuresOnMain({ root, base: opts.base, tests, env: workersEnv });
-  if ("error" in onMain) {
-    console.log(`board-e2e: not checked against ${opts.base}: ${onMain.error}`);
-    doc = { ...doc, notes: [`Not checked against ${opts.base}: ${onMain.error}. Every failure counts.`, ...(doc.notes ?? [])] };
-    doc = annotateFailures(doc, `not checked against ${opts.base}: ${onMain.error}`);
-  } else {
-    const marked = markPreExisting(doc, onMain.onMain, onMain.sha);
-    doc = marked.doc;
-    const short = onMain.sha.slice(0, 10);
-    console.log(`board-e2e: checked against ${opts.base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
-    if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, opts.base, short), ...(doc.notes ?? [])] };
-    doc = annotateFailures(doc, `checked against ${opts.base} ${short}: passes there, so this change's`);
+
+/**
+ * Re-runs `tests` once on this branch (retry.mjs): their `retriedOutcomes`, or `{ why }` when the
+ * retry produced nothing to judge by. Its own lanes' dir; e2e/artifacts guarded as for the first run.
+ */
+async function retryOnBranch(tests, limitMs) {
+  const plan = rerunPlan(
+    tests,
+    (file) => existsSync(join(E2E_DIR, file)),
+    (file) => isSerialSpec(readFileSync(join(E2E_DIR, file), "utf8")),
+  );
+  if (plan.specs.length === 0) return { why: "no failed test's spec is in the tree" };
+  const retryDir = join(output, "playwright-retry");
+  rmSync(retryDir, { recursive: true, force: true });
+  guardFor(retryDir);
+  try {
+    await runSuite(plan.specs, plan.grep, retryDir, { limitMs });
+    const lanes = readLaneReports(retryDir);
+    if (lanes.length === 0) return { why: "the retry wrote no report" };
+    return { outcomes: retriedOutcomes(lanes) };
+  } finally {
+    cleanUp();
   }
-  writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
-  writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
 }
+
+// Flaky-test policy, then the main check (scripts/board-e2e/judge.mjs): a failure that passes on
+// its retry here is flaky; only one that fails twice, on a whole-suite run, is checked at main.
+const judged = await judgeFailures(doc, {
+  retry: retryFailures,
+  mainCheck: selection.whole.length > 0 && opts.mainCheck,
+  base: opts.base,
+  sha: git(["rev-parse", "HEAD"])?.trim() || null,
+  remainingMs: () => (Number.isFinite(runDeadline) && runDeadline > 0 ? runDeadline - Date.now() : null),
+  rerun: retryOnBranch,
+  onMain: (tests) => failuresOnMain({ root, base: opts.base, tests, env: workersEnv }),
+  log: (line) => console.log(`\nboard-e2e: ${line}`),
+  write: (next) => {
+    writeFileSync(join(output, "report.json"), `${JSON.stringify(next, null, 2)}\n`);
+    writeFileSync(join(output, "report.html"), toHtml(next, { selected: selection.run }));
+  },
+});
+doc = judged.doc;
 
 const { summary } = doc.run;
 console.log(
   `\nboard-e2e: ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky; report in ${output}`,
 );
 for (const n of doc.notes ?? notes) console.log(`  note: ${n}`);
-if (summary.failed > 0) process.exit(EXIT_FAILED);
-// Every failure was main's: run.mjs's own failing exit is theirs, not this change's.
+if (judged.exit === EXIT_FAILED) process.exit(EXIT_FAILED);
+// Every failure was flaky (passed on retry) or main's: run.mjs's failing exit is theirs, not this change's.
 if (failedBefore > 0) process.exit(EXIT_PASSED);
 // Every test passed, yet run.mjs failed: the host slept, or the index failed. Not evidence.
 if (runExit !== 0)
