@@ -1,5 +1,6 @@
 import { type DiffFile, hunkSelection, type LineSelection, parsePatch, selectionSize } from "@aftermath/contracts";
 import { useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { FileDiffBody, rendersDiff } from "@/review/file-diff";
 import { linesLabel, linesOfRange, type RenderedRange } from "./scm-part2-view";
 
@@ -11,8 +12,6 @@ import { linesLabel, linesOfRange, type RenderedRange } from "./scm-part2-view";
  */
 
 export type SelectionAction = "stage" | "unstage" | "discard";
-
-const ROW_BTN = "h-5 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface-2 hover:text-text disabled:opacity-50";
 
 export function ScmDiffView({
   file,
@@ -44,17 +43,18 @@ export function ScmDiffView({
   return (
     <div data-testid="scm-diff-view">
       {selectable ? (
-        <div className="flex flex-col gap-0.5 border-b border-border px-3 py-1">
-          <div data-testid="scm-lines-bar" className="flex items-center gap-1 text-[11px] text-text-muted">
+        <div className="flex flex-col gap-1 border-b border-border px-3 py-2">
+          <div data-testid="scm-lines-bar" className="flex min-h-6 items-center gap-1 text-ui-sm text-text-muted">
             {pickedCount > 0 && picked !== null ? (
               <>
                 <span data-testid="scm-lines-count">{linesLabel(picked)} selected</span>
                 {actions.map((a) => (
-                  <button
+                  <Button
                     key={a}
                     type="button"
+                    variant="ghost"
+                    size="xs"
                     data-testid={`scm-lines-${a}`}
-                    className={ROW_BTN}
                     disabled={readOnly}
                     onClick={() => {
                       onAction(a, picked, linesLabel(picked));
@@ -62,33 +62,34 @@ export function ScmDiffView({
                     }}
                   >
                     {label(a)} lines
-                  </button>
+                  </Button>
                 ))}
-                <button type="button" className={ROW_BTN} onClick={() => setRange(null)}>
+                <Button type="button" variant="ghost" size="xs" onClick={() => setRange(null)}>
                   Clear
-                </button>
+                </Button>
               </>
             ) : (
               <span>Drag across lines in the diff to pick them.</span>
             )}
           </div>
           {parsed.hunks.map((h, i) => (
-            <div key={`${h.oldStart}:${h.newStart}`} data-testid="scm-hunk" data-index={i} className="flex items-center gap-1 text-[11px]">
+            <div key={`${h.oldStart}:${h.newStart}`} data-testid="scm-hunk" data-index={i} className="flex min-h-6 items-center gap-1 text-ui-sm">
               <span className="min-w-0 truncate font-mono text-text-muted">
                 @@ -{h.oldStart},{h.oldCount} +{h.newStart},{h.newCount} @@{h.section}
               </span>
               <span className="ml-auto flex shrink-0 gap-0.5">
                 {actions.map((a) => (
-                  <button
+                  <Button
                     key={a}
                     type="button"
+                    variant="ghost"
+                    size="xs"
                     data-testid={`scm-hunk-${a}`}
-                    className={ROW_BTN}
                     disabled={readOnly}
                     onClick={() => onAction(a, hunkSelection(parsed, i), "hunk")}
                   >
                     {label(a)} hunk
-                  </button>
+                  </Button>
                 ))}
               </span>
             </div>

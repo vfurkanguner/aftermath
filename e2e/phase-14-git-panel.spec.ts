@@ -1,5 +1,5 @@
 // Git panel (spec 2026-12-06-git-panel-design.md), on the real built app: the owner's Source
-// Control panel opened from the board's git line, on a project cloned from a local bare remote
+// Control panel opened from the sidebar's git line, on a project cloned from a local bare remote
 // (allowed only by the e2e switch `AFTERMATH_TEST_GIT_FILE_REMOTE`).
 //
 // How this can fail (written before the code):
@@ -60,9 +60,10 @@ test.afterEach(async ({}, info) => {
 });
 test.afterAll(() => writeReport());
 
-/** Opens the panel from the board's git line; waits for its status. */
+/** Opens the panel from the sidebar's git line; waits for its status. */
 async function openPanel(page: Page) {
-  await page.getByTestId("board-git-scm").click({ timeout: UI_MS });
+  // UI 2: Source Control opens from the sidebar's git line (the only project's).
+  await page.getByTestId("project-git").first().click({ timeout: UI_MS });
   const panel = page.getByTestId("scm-panel");
   await expect(panel).toHaveAttribute("data-state", "ok", { timeout: UI_MS });
   return panel;

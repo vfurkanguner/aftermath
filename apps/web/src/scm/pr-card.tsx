@@ -1,19 +1,43 @@
 import { SCM_PR_POLL_MS, type ScmPr } from "@aftermath/contracts";
+import {
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleMinusIcon,
+  CircleXIcon,
+  ExternalLinkIcon,
+  GitPullRequestCreateIcon,
+  GitPullRequestIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardBody, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Field } from "@/components/ui/field";
+import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { ListItem } from "@/components/ui/list-item";
+import { Spinner } from "@/components/ui/spinner";
+import { StatusBadge } from "@/components/ui/status";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { errorText } from "./scm-view";
-import { canCreatePr, checksSummary, checksText, prStateText } from "./scm-part2-view";
+import { canCreatePr, type CheckOutcome, checkOutcome, checksSummary, checksText, prStateText, prStateTone } from "./scm-part2-view";
 
 /*
- * Git panel part 2 §S5: the current branch's pull request through `gh` (project checkout only).
- * Re-read every SCM_PR_POLL_MS while the panel is visible and whenever `nonce` changes (after a
- * push). A missing or signed-out `gh` is a quiet hint; nothing else in the panel waits for it.
+ * Git panel part 2 §S5, UI 2: the current branch's pull request through `gh` (project checkout
+ * only), the panel's "Pull request" view. A `Card` with the PR's state, its checks as a list with
+ * status icons, and Open on GitHub. Re-read every SCM_PR_POLL_MS while shown and whenever `nonce`
+ * changes (after a push). A missing or signed-out `gh` is a quiet hint; nothing else waits for it.
  */
 
-const BTN =
-  "h-6 shrink-0 rounded border border-border px-2 text-[12px] text-text hover:bg-surface-2 disabled:cursor-default disabled:opacity-50";
-
-const BUCKET_DOT: Record<string, string> = { pass: "bg-ok", success: "bg-ok", fail: "bg-danger", cancel: "bg-danger", pending: "bg-warn" };
+const CHECK_ICON: Readonly<Record<CheckOutcome, { readonly icon: LucideIcon; readonly className: string; readonly label: string }>> = {
+  pass: { icon: CircleCheckIcon, className: "text-status-success", label: "Passed" },
+  fail: { icon: CircleXIcon, className: "text-status-danger", label: "Failed" },
+  pending: { icon: CircleDashedIcon, className: "text-status-warning", label: "Running" },
+  skipped: { icon: CircleMinusIcon, className: "text-status-neutral", label: "Skipped" },
+};
 
 export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: string; visible: boolean; nonce: number; readOnly: boolean }) {
   const [pr, setPr] = useState<ScmPr | null>(null);
@@ -54,109 +78,179 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
     } else setError(errorText(r.error));
   };
 
-  if (pr === null || pr.state === "no-branch") return null;
-  return (
-    <div data-testid="scm-pr" data-state={pr.state} className="flex flex-col gap-1 rounded border border-border bg-surface px-2 py-1.5 text-[12px]">
-      {pr.state === "unavailable" ? (
-        <span data-testid="scm-pr-hint" className="text-text-muted">
-          {pr.hint}
-        </span>
-      ) : null}
-      {pr.state === "none" ? (
-        form === null ? (
-          <div className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-text-muted">
-              {pr.isBase ? `No pull request (${pr.branch} is the base branch)` : pr.pushed ? `No pull request for ${pr.branch}` : `Push ${pr.branch} to open a pull request`}
-            </span>
-            {!pr.isBase ? (
-              <button type="button" data-testid="scm-pr-new" className={BTN} disabled={busy || readOnly || !pr.pushed} onClick={() => void openForm()}>
-                Create pull request
-              </button>
-            ) : null}
+  const errorLine =
+    error !== null ? (
+      <p data-testid="scm-pr-error" role="alert" className="whitespace-pre-wrap text-ui-sm text-status-danger">
+        {error}
+      </p>
+    ) : null;
+
+  if (pr === null) {
+    return (
+      <div data-testid="scm-pr" data-state="loading" className="flex justify-center p-6 text-text-muted">
+        <Spinner />
+      </div>
+    );
+  }
+  if (pr.state === "no-branch") {
+    return (
+      <EmptyState
+        data-testid="scm-pr"
+        data-state={pr.state}
+        icon={GitPullRequestIcon}
+        title="No branch checked out"
+        description="Switch to a branch to see or open its pull request."
+      />
+    );
+  }
+  if (pr.state === "unavailable") {
+    return (
+      <EmptyState
+        data-testid="scm-pr"
+        data-state={pr.state}
+        icon={GitPullRequestIcon}
+        title="Pull requests are unavailable"
+        description={<span data-testid="scm-pr-hint">{pr.hint}</span>}
+      />
+    );
+  }
+  if (pr.state === "none") {
+    if (form === null) {
+      return (
+        <div data-testid="scm-pr" data-state={pr.state}>
+          <EmptyState
+            icon={GitPullRequestCreateIcon}
+            title={pr.isBase ? "No pull request" : `No pull request for ${pr.branch}`}
+            description={
+              pr.isBase ? `${pr.branch} is the base branch.` : pr.pushed ? `Open one into ${pr.base}.` : `Push ${pr.branch} to open a pull request.`
+            }
+            action={
+              !pr.isBase ? (
+                <Button type="button" size="sm" data-testid="scm-pr-new" disabled={busy || readOnly || !pr.pushed} onClick={() => void openForm()}>
+                  <Icon icon={GitPullRequestCreateIcon} size="sm" />
+                  Create pull request
+                </Button>
+              ) : undefined
+            }
+          />
+          {errorLine}
+        </div>
+      );
+    }
+    return (
+      <Card data-testid="scm-pr" data-state={pr.state}>
+        <CardHeader>
+          <Icon icon={GitPullRequestCreateIcon} className="mt-0.5 text-text-muted" />
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <CardTitle>New pull request</CardTitle>
+            <CardDescription>
+              {pr.branch} into {form.base || pr.base}
+            </CardDescription>
           </div>
-        ) : (
-          <div data-testid="scm-pr-form" className="flex flex-col gap-1">
-            <input
-              data-testid="scm-pr-title"
-              aria-label="Pull request title"
-              value={form.title}
-              onChange={(e) => setForm({ ...form, title: e.target.value })}
-              className="h-6 rounded border border-border bg-bg px-1 text-[12px]"
-            />
-            <textarea
+        </CardHeader>
+        <CardBody data-testid="scm-pr-form">
+          <Field label="Title">
+            <Input data-testid="scm-pr-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="h-8 text-ui-base" />
+          </Field>
+          <Field label="Description">
+            <Textarea
               data-testid="scm-pr-body"
-              aria-label="Pull request description"
               value={form.body}
-              rows={5}
+              rows={6}
               onChange={(e) => setForm({ ...form, body: e.target.value })}
-              className="resize-y rounded border border-border bg-bg px-1 py-0.5 font-mono text-[11px]"
+              className="font-mono text-ui-sm"
             />
-            <div className="flex items-center gap-2">
-              <label className="flex items-center gap-1 text-text-muted">
-                into
-                <input
-                  aria-label="Base branch"
-                  value={form.base}
-                  onChange={(e) => setForm({ ...form, base: e.target.value })}
-                  className="h-5 w-24 rounded border border-border bg-bg px-1 font-mono text-[11px]"
-                />
-              </label>
-              <label className="flex items-center gap-1 text-text-muted">
-                <input type="checkbox" checked={form.draft} onChange={(e) => setForm({ ...form, draft: e.target.checked })} />
-                Draft
-              </label>
-              <span className="ml-auto flex gap-1">
-                <button type="button" className={BTN} disabled={busy} onClick={() => setForm(null)}>
-                  Cancel
-                </button>
-                <button type="button" data-testid="scm-pr-create" className={BTN} disabled={!canCreatePr({ busy, readOnly, title: form.title })}
-                  title={readOnly ? "The panel is read-only right now" : undefined}
-                  onClick={() => void create()}
-                >
-                  {busy ? "Creating…" : "Create"}
-                </button>
-              </span>
-            </div>
+          </Field>
+          <div className="flex items-end gap-4">
+            <Field label="Base branch" className="flex-1">
+              <Input value={form.base} onChange={(e) => setForm({ ...form, base: e.target.value })} className="h-8 font-mono text-ui-base" />
+            </Field>
+            <label className="flex h-8 items-center gap-2 text-ui-base text-text">
+              <Switch checked={form.draft} onCheckedChange={(draft) => setForm({ ...form, draft })} aria-label="Draft" />
+              Draft
+            </label>
           </div>
-        )
-      ) : null}
-      {pr.state === "pr" ? (
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <a data-testid="scm-pr-link" href={pr.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
+          {errorLine}
+        </CardBody>
+        <CardFooter>
+          <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setForm(null)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="scm-pr-create"
+            disabled={!canCreatePr({ busy, readOnly, title: form.title })}
+            title={readOnly ? "The panel is read-only right now" : undefined}
+            onClick={() => void create()}
+          >
+            {busy ? "Creating…" : "Create"}
+          </Button>
+        </CardFooter>
+      </Card>
+    );
+  }
+
+  const summary = checksSummary(pr);
+  return (
+    <Card data-testid="scm-pr" data-state={pr.state}>
+      <CardHeader>
+        <Icon icon={GitPullRequestIcon} className="mt-0.5 text-text-muted" />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <CardTitle className="truncate">
+            <a data-testid="scm-pr-link" href={pr.url} target="_blank" rel="noreferrer" className="hover:underline">
               #{pr.number} {pr.title}
             </a>
-            <span data-testid="scm-pr-state" className="shrink-0 text-text-muted">
-              {prStateText(pr)}
-            </span>
-            <span data-testid="scm-pr-checks" className="shrink-0 text-text-muted">
-              {checksText(checksSummary(pr))}
-            </span>
-          </div>
-          {pr.checks.length > 0 ? (
-            <ul className="flex flex-col gap-0.5">
-              {pr.checks.map((c) => (
-                <li key={`${c.workflow}/${c.name}`} data-testid="scm-pr-check" data-bucket={c.bucket} className="flex items-center gap-1.5 text-[11px]">
-                  <span className={`size-1.5 shrink-0 rounded-full ${BUCKET_DOT[c.bucket] ?? "bg-text-muted"}`} />
+          </CardTitle>
+          <CardDescription className="truncate font-mono">
+            {pr.branch} → {pr.baseRefName}
+          </CardDescription>
+        </div>
+        <CardAction>
+          <StatusBadge data-testid="scm-pr-state" tone={prStateTone(pr)}>
+            {prStateText(pr)}
+          </StatusBadge>
+        </CardAction>
+      </CardHeader>
+      <CardBody>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-ui-sm font-medium text-text">Checks</span>
+          <span
+            data-testid="scm-pr-checks"
+            className={summary.fail > 0 ? "text-ui-sm text-status-danger" : summary.pending > 0 ? "text-ui-sm text-status-warning" : "text-ui-sm text-text-muted"}
+          >
+            {checksText(summary)}
+          </span>
+        </div>
+        {pr.checks.length > 0 ? (
+          <ul className="-mx-3 flex flex-col">
+            {pr.checks.map((c) => {
+              const outcome = CHECK_ICON[checkOutcome(c.bucket)];
+              const name = `${c.workflow !== "" ? `${c.workflow} / ` : ""}${c.name}`;
+              const icon = <Icon icon={outcome.icon} label={outcome.label} className={outcome.className} />;
+              return (
+                <li key={`${c.workflow}/${c.name}`} data-testid="scm-pr-check" data-bucket={c.bucket}>
                   {c.link !== "" ? (
-                    <a href={c.link} target="_blank" rel="noreferrer" className="min-w-0 truncate hover:underline">
-                      {c.workflow !== "" ? `${c.workflow} / ` : ""}
-                      {c.name}
-                    </a>
+                    <ListItem asChild icon={icon} title={name} trailing={<Icon icon={ExternalLinkIcon} size="sm" />} className="py-1.5">
+                      <a href={c.link} target="_blank" rel="noreferrer" />
+                    </ListItem>
                   ) : (
-                    <span className="min-w-0 truncate">{c.name}</span>
+                    <ListItem icon={icon} title={name} className="py-1.5" />
                   )}
                 </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
-      {error !== null ? (
-        <span data-testid="scm-pr-error" className="whitespace-pre-wrap text-danger">
-          {error}
-        </span>
-      ) : null}
-    </div>
+              );
+            })}
+          </ul>
+        ) : null}
+      </CardBody>
+      <CardFooter>
+        <Button asChild size="sm" variant="secondary">
+          <a data-testid="scm-pr-open" href={pr.url} target="_blank" rel="noreferrer">
+            <Icon icon={ExternalLinkIcon} size="sm" />
+            Open on GitHub
+          </a>
+        </Button>
+      </CardFooter>
+    </Card>
   );
 }
