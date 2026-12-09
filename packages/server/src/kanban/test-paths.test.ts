@@ -12,6 +12,8 @@ describe("isTestPath", () => {
     "x.spec.tsx",
     "e2e/phase-1.spec.ts",
     "e2e/helpers/board.ts",
+    // The quarantine list (scripts/board-e2e/quarantine.mjs): a change to it is a test-file change.
+    "e2e/quarantine.json",
     "src/__tests__/a.ts",
     "tests/card.e2e.ts",
     "apps/web/tests/login.e2e.tsx",
