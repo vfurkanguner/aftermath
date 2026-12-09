@@ -82,7 +82,7 @@ import {
 } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
 import { judgeFailures } from "./board-e2e/judge.mjs";
-import { signalTree } from "./board-e2e/tree.mjs";
+import { signalPids, treeOf } from "./board-e2e/tree.mjs";
 import { RETRY_RESERVE_MS, retriedOutcomes, suiteCommand } from "./board-e2e/retry.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
@@ -247,8 +247,10 @@ function run(command, args, env = {}, { limitMs = null } = {}) {
     const timer = limited
       ? setTimeout(() => {
           console.log(`board-e2e: the step ran out of its ${Math.round(limitMs / 60_000)} min; stopping it`);
-          signalTree(child.pid, "SIGTERM");
-          setTimeout(() => signalTree(child.pid, "SIGKILL"), STOP_WAIT_MS).unref();
+          // One snapshot: the SIGKILL goes to the same pids, re-parented or not.
+          const tree = treeOf(child.pid);
+          signalPids(tree, "SIGTERM");
+          setTimeout(() => signalPids(tree, "SIGKILL"), STOP_WAIT_MS).unref();
         }, Math.max(0, limitMs))
       : null;
     child.on("error", () => done(null));

@@ -26,11 +26,19 @@ export function descendantsOf(pid, pairs) {
   return out;
 }
 
-/** Signals `pid` and every process under it (best effort: any may be gone). */
-export function signalTree(pid, signal) {
-  if (pid === undefined || pid === null) return;
+/** `pid` and every process under it now, deepest first (one `ps` snapshot). */
+export function treeOf(pid) {
+  if (pid === undefined || pid === null) return [];
   const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
-  for (const p of [...descendantsOf(pid, parsePs(ps.stdout)), pid]) {
+  return [...descendantsOf(pid, parsePs(ps.stdout)), pid];
+}
+
+/**
+ * Signals these pids (best effort: any may be gone). Pass the list taken when the stop began: a
+ * later snapshot misses a child its dead parent left to pid 1 (an Electron that ignored SIGTERM).
+ */
+export function signalPids(pids, signal) {
+  for (const p of pids) {
     try {
       process.kill(p, signal);
     } catch {

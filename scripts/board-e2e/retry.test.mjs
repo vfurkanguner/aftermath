@@ -4,6 +4,7 @@
 // card (or main) is blamed. A fake suite plays each attempt: the first run, the retry on the
 // branch, the run at main's head; each writes Playwright JSON like the real lanes do.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { EXIT_FAILED, EXIT_PASSED, judgeFailures } from "./judge.mjs";
 import { MAIN_CHECK_MIN_MS } from "./main-check.mjs";
@@ -17,7 +18,7 @@ import {
   retryBudget,
   suiteCommand,
 } from "./retry.mjs";
-import { descendantsOf, parsePs } from "./tree.mjs";
+import { descendantsOf, parsePs, signalPids, treeOf } from "./tree.mjs";
 
 const SPEC = "phase-5-review.spec.ts";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -256,4 +257,20 @@ test("the retry's time-up stops its whole tree by pid (no process group of its o
   const pairs = parsePs("  10     1\n  11    10\n  12    11\n  13    11\n  20     1\n garbage\n");
   assert.deepEqual(descendantsOf(10, pairs), [12, 13, 11]);
   assert.deepEqual(descendantsOf(20, pairs), []);
+});
+
+test("the stop lists the tree once; the SIGKILL goes to that same list, gone pids included", async () => {
+  // The root comes last, so children are stopped first (`ps` may list nothing in a sandbox).
+  assert.equal(treeOf(process.pid).at(-1), process.pid);
+  assert.deepEqual(treeOf(null), []);
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const closed = new Promise((r) => child.once("close", r));
+  try {
+    await new Promise((r) => child.once("spawn", r));
+    signalPids([child.pid], "SIGKILL");
+    await closed;
+    assert.doesNotThrow(() => signalPids([child.pid], "SIGKILL"), "a pid already gone is skipped");
+  } finally {
+    child.kill("SIGKILL");
+  }
 });
