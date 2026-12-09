@@ -80,6 +80,7 @@ import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
 import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
+import { onTestRunEnded } from "./kanban/run-ended.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { transientMergeWait } from "./kanban/merge-queue.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
@@ -158,6 +159,8 @@ export interface StartServerOptions {
   readonly testDeviceHelper?: string | undefined;
   /** E2E only: a pass-through xcrun wrapper (see `discovery.ts`). */
   readonly testXcrun?: string | undefined;
+  /** E2E only: the idle simulator reaper's idle time and interval (see `ServerConfig.testSimReapMs`). */
+  readonly testSimReapMs?: number | undefined;
   /** E2E only: the device liveness check's forced `ps` failure file. */
   readonly testPsFailFile?: string | undefined;
   /** E2E only: while this file exists, the device service has no adb. */
@@ -580,6 +583,7 @@ export const startServer = (
         testDeviceSet: opts.testDeviceSet,
         testDeviceHelper: opts.testDeviceHelper,
         testXcrun: opts.testXcrun,
+        testSimReapMs: opts.testSimReapMs,
         testPsFailFile: opts.testPsFailFile,
         testNoAdbFile: opts.testNoAdbFile,
         testAdbSourceProperties: opts.testAdbSourceProperties,
@@ -594,6 +598,12 @@ export const startServer = (
     // Claude's device tools (Task 4): `aftermath-device` on each turn while "Let Claude use the
     // device" is on; each call acts on the calling chat's own device only.
     const appSettings = Context.get(engine, SettingsService);
+    // Hotfix 2026-12-09 (review round 2): a chat with a live turn owns its device; the idle
+    // simulator reaper never ends that session, however long the turn goes without a device tool.
+    Context.get(devices, DeviceService).setChatLive((chatKey) => chatService.turnActivity(chatKey) !== null);
+    // Review round 3: a card's test run that ended shuts down the simulators booted for its chat.
+    const offRunEnded = onTestRunEnded((threadId) => void Context.get(devices, DeviceService).releaseChat(threadId));
+    yield* Scope.addFinalizer(scope, Effect.sync(offRunEnded));
     chatService.addTurnTools(
       deviceToolsProvider({
         devices: Context.get(devices, DeviceService),

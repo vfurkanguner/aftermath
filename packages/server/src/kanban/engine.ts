@@ -140,6 +140,8 @@ import {
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
+import { setLiveWorktrees } from "../agents/orphan-suites.js";
+import { testRunEnded } from "./run-ended.js";
 import {
   accountRateLimit,
   classifyFailure,
@@ -1521,6 +1523,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const dataDir = opts.dataDir;
       yield* Effect.promise(() => openSuitePids(dataDir));
     }
+    // Hotfix 2026-12-09: the server's orphan sweep (`orphan-suites.ts`) kills an orphaned process
+    // in an existing card worktree only when it is one of THIS server's card worktrees (review
+    // round 3: another Aftermath, an e2e instance or a second dev server, knows nothing of the
+    // owner's runs) and no live run of this server uses it; unknown (a failed read) kills none.
+    setLiveWorktrees(() =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const all = yield* Worktrees.listCardWorktrees().pipe(withDb);
+          const liveCards = new Set([...runs.values()].map((r) => r.cardId));
+          return {
+            known: new Set(all.map((w) => w.path)) as ReadonlySet<string>,
+            live: new Set(all.filter((w) => w.cardId !== null && liveCards.has(w.cardId)).map((w) => w.path)) as ReadonlySet<string>,
+          };
+        }).pipe(Effect.catchCause(() => Effect.succeed(null))),
+      ),
+    );
     const projectLocks = new Map<string, Semaphore.Semaphore>();
     const gitLocks = new Map<string, Semaphore.Semaphore>();
     const promoteLock = yield* Semaphore.make(1);
@@ -1713,6 +1731,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
         if (run.threadId !== null && reviewThreads.get(run.threadId) === run.id) reviewThreads.delete(run.threadId);
         if (run.phase !== "suite") releaseTest(run);
+        // Hotfix 2026-12-09: a test run that ended closes what it opened (its chat's simulators).
+        if (run.kind === "test" && run.threadId !== null) testRunEnded(run.threadId);
         return window === undefined
           ? Effect.void
           : PubSub.publish(agentStartHub, { ...window, undoRemainingMs: 0, closed: true }).pipe(Effect.asVoid);
