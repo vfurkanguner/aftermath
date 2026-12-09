@@ -59,7 +59,8 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 async function openPanel(page: Page) {
-  await page.getByTestId("board-git-scm").click({ timeout: UI_MS });
+  // UI 2: Source Control opens from the sidebar's git line (the only project's).
+  await page.getByTestId("project-git").first().click({ timeout: UI_MS });
   const panel = page.getByTestId("scm-panel");
   await expect(panel).toHaveAttribute("data-state", "ok", { timeout: UI_MS });
   return panel;
@@ -264,6 +265,8 @@ esac
   const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
   const page = e.page;
   await openPanel(page);
+  // UI 2: the PR is the panel's "Pull request" view.
+  await page.getByTestId("scm-tab-pr").click();
   const card = page.getByTestId("scm-pr");
   await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
   await expect(card.getByTestId("scm-pr-checks")).toHaveText("Checks unavailable");
@@ -299,6 +302,8 @@ esac
   });
   const page = e.page;
   await openPanel(page);
+  // UI 2: the PR is the panel's "Pull request" view.
+  await page.getByTestId("scm-tab-pr").click();
   const card = page.getByTestId("scm-pr");
   await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
   await expect(card.getByTestId("scm-pr-link")).toHaveText("#9 Feature X");
@@ -321,12 +326,15 @@ esac
   const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
   const page = e.page;
   await openPanel(page);
+  // UI 2: the PR is the panel's "Pull request" view.
+  await page.getByTestId("scm-tab-pr").click();
   const card = page.getByTestId("scm-pr");
   await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
   await expect(card.getByTestId("scm-pr-link")).toHaveText("#7 Panel PR");
   await expect(card.getByTestId("scm-pr-checks")).toHaveText("1 failing");
   await expect(card.getByTestId("scm-pr-check")).toHaveCount(2);
   // The rest of the panel works alongside it.
+  await page.getByTestId("scm-tab-changes").click();
   writeFileSync(join(e.repo, "x.txt"), "x\n");
   await expect(row(page, "untracked", "x.txt")).toBeVisible({ timeout: UI_MS });
 });

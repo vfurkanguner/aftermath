@@ -20,7 +20,7 @@ export type ScmRow = {
 export type ScmGroup = { readonly id: GroupId; readonly title: string; readonly rows: ReadonlyArray<ScmRow> };
 
 export const GROUP_TITLE: Readonly<Record<GroupId, string>> = {
-  conflicts: "Conflicts",
+  conflicts: "Merge changes",
   staged: "Staged",
   changes: "Changes",
   untracked: "Untracked",
@@ -46,6 +46,41 @@ export const groupsOf = (entries: ReadonlyArray<ScmEntry>): ReadonlyArray<ScmGro
   }));
 };
 
+/** A row's status badge: one letter, its tone and the word a screen reader hears. */
+export type RowBadge = { readonly letter: string; readonly tone: "success" | "warning" | "danger" | "info" | "neutral"; readonly label: string };
+
+const LETTER_BADGE: Readonly<Record<string, Omit<RowBadge, "letter">>> = {
+  M: { tone: "warning", label: "Modified" },
+  T: { tone: "warning", label: "Type changed" },
+  A: { tone: "success", label: "Added" },
+  D: { tone: "danger", label: "Deleted" },
+  R: { tone: "info", label: "Renamed" },
+  C: { tone: "info", label: "Copied" },
+};
+
+/** UI 2: M/A/D/R as git says them; an untracked file is U (new), a conflicted one ! (needs a merge). */
+export const rowBadge = (row: ScmRow): RowBadge => {
+  if (row.group === "untracked") return { letter: "U", tone: "success", label: "Untracked" };
+  if (row.group === "conflicts") return { letter: "!", tone: "danger", label: "Conflict" };
+  return { letter: row.letter, ...(LETTER_BADGE[row.letter] ?? { tone: "neutral", label: "Changed" }) };
+};
+
+/** A path split for display: the folder (dimmed, with its trailing slash) and the file's name. */
+export const splitPath = (path: string): { readonly dir: string; readonly name: string } => {
+  const i = path.lastIndexOf("/", path.endsWith("/") ? path.length - 2 : path.length);
+  return i < 0 ? { dir: "", name: path } : { dir: path.slice(0, i + 1), name: path.slice(i + 1) };
+};
+
+/** The single uppercase initial of an author's name (the history's avatar). */
+export const initialOf = (name: string): string => (name.trim().match(/\p{L}|\p{N}/u)?.[0] ?? "?").toUpperCase();
+
+/** A stable avatar colour (`--avatar-1..7`) for an author. */
+export const avatarIndex = (name: string): number => {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+  return (h % 7) + 1;
+};
+
 export const stagedCount = (entries: ReadonlyArray<ScmEntry>): number =>
   entries.filter((e) => e.kind !== "untracked" && e.kind !== "unmerged" && e.x !== ".").length;
 
@@ -69,7 +104,7 @@ export const headerText = (h: ScmBranchHeader): string => {
 export const pushLabel = (h: ScmBranchHeader): string => (h.upstream === null || h.upstreamGone ? "Publish" : "Push");
 
 export const discardConfirmText = (n: number): string =>
-  n === 1 ? "Discard the changes to this file? You can undo this from Recent." : `Discard the changes to ${n} files? You can undo this from Recent.`;
+  n === 1 ? "Discard the changes to this file? You can undo this from the toolbar." : `Discard the changes to ${n} files? You can undo this from the toolbar.`;
 
 export const switchConfirmText = (queued: number, from: string): string =>
   `${queued} card${queued === 1 ? " is" : "s are"} queued to land on ${from}. They will wait until you switch back.`;

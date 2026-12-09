@@ -557,6 +557,12 @@ export const useBoardMergePaused = (projectId: string): boolean => {
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergePaused ?? false);
 };
 
+/** C3 §4: cards in the project's merge queue (the Merge column's "merge queue 2"). */
+export const useBoardMergeQueue = (projectId: string): number => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergeQueue ?? 0);
+};
+
 /** Owner 2026-12-09: the Test column's flaky badge (tests that passed only on retry, last 7 days). */
 export const useBoardFlakyTests = (projectId: string): number => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);

@@ -350,6 +350,9 @@ test("subchat-row-board-words", async () => {
   const errId = await cardIdByTitle(e, "echo testerr child");
   const errThread = await threadOf(e, errId);
   await waitTurnEnd(e.dataDir, errThread, undefined, TURN_MS);
+  // The run outlives its turn by a moment (it ends the run and moves the card to Review): a move
+  // in between is refused as CardBusy, which a loaded machine hit. Move once the card has left.
+  await expect.poll(async () => (await cardDetail(e.page, errId)).card.column, { timeout: TURN_MS, ...POLL }).not.toBe("in_progress");
   await rpcMove(e.page, errId, "test", 0);
   const errRow = rowOf(e, errThread);
   await expect(errRow).toHaveAttribute("data-badge", "test-error", { timeout: TURN_MS });

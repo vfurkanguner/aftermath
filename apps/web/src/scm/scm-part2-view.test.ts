@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   appendLogPage,
   canCreatePr,
+  checkOutcome,
   checksSummary,
   checksText,
   conflictCardText,
@@ -14,6 +15,7 @@ import {
   linesOfRange,
   parseConflicts,
   prStateText,
+  prStateTone,
   refChips,
   resolveSegments,
   segmentPaths,
@@ -167,6 +169,21 @@ describe("PR copy", () => {
     expect(checksText(checksSummary({ ...pr, checks: [] }))).toBe("No checks");
     expect(checksText(checksSummary({ ...pr, checks: [], checksUnavailable: true }))).toBe("Checks unavailable");
   });
+  it("UI 2: the state badge's tone and each check's outcome", () => {
+    expect(prStateTone(pr)).toBe("info");
+    expect(prStateTone({ ...pr, prState: "MERGED" })).toBe("success");
+    expect(prStateTone({ ...pr, prState: "CLOSED" })).toBe("danger");
+    expect(prStateTone({ ...pr, isDraft: true })).toBe("neutral");
+    expect(prStateTone({ ...pr, reviewDecision: "CHANGES_REQUESTED" })).toBe("warning");
+    expect(["pass", "success", "fail", "cancel", "pending", "skipping"].map(checkOutcome)).toEqual([
+      "pass",
+      "pass",
+      "fail",
+      "fail",
+      "pending",
+      "skipped",
+    ]);
+  });
   it("Create is off while busy, read-only or untitled", () => {
     expect(canCreatePr({ busy: false, readOnly: false, title: "T" })).toBe(true);
     expect(canCreatePr({ busy: false, readOnly: true, title: "T" })).toBe(false);
@@ -178,8 +195,8 @@ describe("PR copy", () => {
 describe("graph rows", () => {
   it("draws straight and curved segments", () => {
     const paths = segmentPaths([{ from: 0, to: 0, color: 0 }], [{ from: 0, to: 1, color: 1 }]);
-    expect(paths[0]?.d).toBe("M6 0V13");
-    expect(paths[1]?.d).toMatch(/^M6 13C/);
+    expect(paths[0]?.d).toBe("M6 0V16");
+    expect(paths[1]?.d).toMatch(/^M6 16C/);
   });
   it("turns %D into chips", () => {
     expect(refChips("HEAD -> main, origin/main, origin/HEAD, tag: v1")).toEqual([

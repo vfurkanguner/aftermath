@@ -209,6 +209,25 @@ export const prStateText = (pr: Extract<ScmPr, { state: "pr" }>): string => {
   return "Open";
 };
 
+/** UI 2: the PR state badge's tone. */
+export const prStateTone = (pr: Extract<ScmPr, { state: "pr" }>): "success" | "danger" | "neutral" | "info" | "warning" => {
+  if (pr.prState === "MERGED") return "success";
+  if (pr.prState === "CLOSED") return "danger";
+  if (pr.isDraft) return "neutral";
+  if (pr.reviewDecision === "APPROVED") return "success";
+  if (pr.reviewDecision === "CHANGES_REQUESTED") return "warning";
+  return "info";
+};
+
+/** UI 2: one check's outcome by `gh`'s bucket (its icon and tone in the list). */
+export type CheckOutcome = "pass" | "fail" | "pending" | "skipped";
+export const checkOutcome = (bucket: string): CheckOutcome => {
+  if (bucket === "pass" || bucket === "success") return "pass";
+  if (bucket === "fail" || bucket === "cancel" || bucket === "failure") return "fail";
+  if (bucket === "pending") return "pending";
+  return "skipped";
+};
+
 /**
  * Where a ✨ draft lands, given the box as it is when the draft arrives (not when ✨ was clicked:
  * the model takes seconds and the owner may type meanwhile). Typed text is replaced only on confirm.
@@ -295,7 +314,8 @@ export class LogPager<R extends { readonly sha: string }> {
 }
 
 export const LANE_W = 12;
-export const ROW_H = 26;
+/** UI 2: one history row, on the 4 px grid with room for the author's avatar. */
+export const ROW_H = 32;
 
 const x = (lane: number) => lane * LANE_W + LANE_W / 2;
 

@@ -717,7 +717,8 @@ test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", asy
 
   await expect(mergeBadge(e.page, "merge one card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
   await expect(mergeBadge(e.page, "merge two card")).toHaveText("Queued for merge (2nd)", { timeout: UI_MS });
-  await expect(e.page.getByTestId("board-git-line")).toContainText("merge queue 2", { timeout: UI_MS });
+  // UI 2: the queue's length is on the Merge column's header (the board's git line is gone).
+  await expect(e.page.getByTestId("board-merge-queue")).toHaveText("merge queue 2", { timeout: UI_MS });
   await expect(e.page.getByTestId("board-merge-paused")).toHaveText("Merge queue paused");
   const pause = e.page.getByTestId("board-merge-pause");
   await expect(pause).toHaveText("Resume merge queue");
@@ -756,7 +757,7 @@ test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", asy
   // Merged: both moved from Merge into Done (on main).
   await expect(column(e.page, "done").getByText("merge one card", { exact: true })).toBeVisible({ timeout: UI_MS });
   await expect(column(e.page, "done").getByText("merge two card", { exact: true })).toBeVisible({ timeout: UI_MS });
-  await expect(e.page.getByTestId("board-git-line")).not.toContainText("merge queue", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-merge-queue")).toHaveCount(0, { timeout: UI_MS });
   // Merged cards offer Revert, not Merge.
   await expect(card(e.page, "merge one card").getByTestId("card-revert")).toBeVisible();
   await expect(card(e.page, "merge one card").getByTestId("card-merge")).toHaveCount(0);
@@ -858,7 +859,7 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   await expect(mergeBadge(e.page, "merge button card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
   await expect(merge).toHaveCount(0);
   expect(brief((await mergeOf(e.page, e.projectId)).get("merge button card"))).toBe("queued:owner:1");
-  await expect(e.page.getByTestId("board-git-line")).toContainText("merge queue 1", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-merge-queue")).toHaveText("merge queue 1", { timeout: UI_MS });
 
   // Pause and resume from the Merge column's header; the snapshot carries it.
   const pause = e.page.getByTestId("board-merge-pause");
