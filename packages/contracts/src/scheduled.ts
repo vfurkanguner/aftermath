@@ -20,6 +20,19 @@ export type ScheduleTarget = (typeof SCHEDULE_TARGETS)[number];
 export const SCHEDULE_CARD_COLUMNS = ["todo", "backlog"] as const;
 export type ScheduleCardColumn = (typeof SCHEDULE_CARD_COLUMNS)[number];
 
+/**
+ * 2026-12-08: a task whose run is a harness action, not an agent turn. `follow-ups`: collects the
+ * project's open follow-up cards into one "Follow-ups week <date>" card in To do and archives them
+ * (seeded once per project, Mondays 09:00; the owner can edit, turn off or delete it). Its prompt
+ * is only a description; agent and model are what the collected card runs with.
+ */
+export const SCHEDULE_ACTIONS = ["follow-ups"] as const;
+export type ScheduleAction = (typeof SCHEDULE_ACTIONS)[number];
+export const FOLLOW_UPS_TASK_TITLE = "Collect follow-ups";
+export const FOLLOW_UPS_TASK_SCHEDULE = "every monday at 09:00";
+export const FOLLOW_UPS_TASK_PROMPT =
+  "Collects this project's open follow-up cards (minor and nit review findings) into one card in To do and archives them. No agent turn runs for the collecting.";
+
 export const SCHEDULED_RUN_TRIGGERS = ["schedule", "catch-up", "manual"] as const;
 export type ScheduledRunTrigger = (typeof SCHEDULED_RUN_TRIGGERS)[number];
 
@@ -115,6 +128,8 @@ export const ScheduledTask = Schema.Struct({
   timezone: Schema.String,
   target: Schema.Literals(SCHEDULE_TARGETS),
   cardColumn: Schema.Literals(SCHEDULE_CARD_COLUMNS),
+  /** A harness action instead of a prompt (`SCHEDULE_ACTIONS`); absent: an agent task. Never changed by a save. */
+  action: Schema.optionalKey(Schema.Literals(SCHEDULE_ACTIONS)),
   agent: AgentId,
   model: Schema.String,
   accountId: Schema.NullOr(Schema.String),

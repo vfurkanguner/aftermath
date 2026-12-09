@@ -346,6 +346,8 @@ function TaskDialog({ projectId, task, onClose }: { readonly projectId: string; 
   const accounts = (useAccounts() ?? []).filter((a) => a.kind === agent?.id);
   const [title, setTitle] = useState(task?.title ?? "");
   const [prompt, setPrompt] = useState(task?.prompt ?? "");
+  /** 2026-12-08: a harness action task: its prompt is a description, its target fixed. */
+  const isAction = task?.action !== undefined;
   const [trigger, setTrigger] = useState<ScheduleTrigger>(task?.trigger ?? "cron");
   const [scheduleText, setScheduleText] = useState(task?.scheduleText ?? task?.cron ?? "every weekday at 9:00");
   const [runAtText, setRunAtText] = useState(() =>
@@ -455,21 +457,28 @@ function TaskDialog({ projectId, task, onClose }: { readonly projectId: string; 
             <input data-testid="scheduled-title" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} className={inputClass} placeholder="Daily report" />
             <FieldError text={errors.title} testId="scheduled-title-error" />
           </label>
-          <label className="flex flex-col gap-1 text-ui-sm text-text-muted">
-            Prompt
-            <textarea
-              data-testid="scheduled-prompt"
-              value={prompt}
-              rows={4}
-              onChange={(e) => setPrompt(e.target.value)}
-              className={cn(inputClass, "resize-y")}
-              placeholder="Summarise yesterday's commits on {{date}}…"
-            />
-            <span className="text-ui-xs">
-              Placeholders: {"{{date}}"}, {"{{time}}"}, {"{{lastRunAt}}"}, {"{{project}}"}.
-            </span>
-            <FieldError text={errors.prompt} testId="scheduled-prompt-error" />
-          </label>
+          {isAction ? (
+            // 2026-12-08: a harness action (the weekly follow-ups batch): no prompt, no agent turn.
+            <p data-testid="scheduled-action" className="rounded-md bg-surface-2 px-2 py-1.5 text-ui-sm text-text-muted">
+              {task?.prompt}
+            </p>
+          ) : (
+            <label className="flex flex-col gap-1 text-ui-sm text-text-muted">
+              Prompt
+              <textarea
+                data-testid="scheduled-prompt"
+                value={prompt}
+                rows={4}
+                onChange={(e) => setPrompt(e.target.value)}
+                className={cn(inputClass, "resize-y")}
+                placeholder="Summarise yesterday's commits on {{date}}…"
+              />
+              <span className="text-ui-xs">
+                Placeholders: {"{{date}}"}, {"{{time}}"}, {"{{lastRunAt}}"}, {"{{project}}"}.
+              </span>
+              <FieldError text={errors.prompt} testId="scheduled-prompt-error" />
+            </label>
+          )}
 
           <div className="flex flex-col gap-1.5 text-ui-sm text-text-muted">
             When
@@ -538,23 +547,25 @@ function TaskDialog({ projectId, task, onClose }: { readonly projectId: string; 
             <FieldError text={errors.schedule ?? errors.runAt} testId="scheduled-schedule-error" />
           </div>
 
-          <div className="flex flex-col gap-1.5 text-ui-sm text-text-muted">
-            Each run
-            <Segmented value={target} options={TARGETS} onChange={setTarget} testId="scheduled-target" label="Each run" />
-            <span className="text-ui-xs">{TARGETS.find((t) => t.id === target)?.hint}</span>
-            {target === "card" ? (
-              <Segmented
-                value={cardColumn}
-                options={[
-                  { id: "todo", label: "To do" },
-                  { id: "backlog", label: "Backlog" },
-                ]}
-                onChange={setCardColumn}
-                testId="scheduled-card-column"
-                label="Card column"
-              />
-            ) : null}
-          </div>
+          {isAction ? null : (
+            <div className="flex flex-col gap-1.5 text-ui-sm text-text-muted">
+              Each run
+              <Segmented value={target} options={TARGETS} onChange={setTarget} testId="scheduled-target" label="Each run" />
+              <span className="text-ui-xs">{TARGETS.find((t) => t.id === target)?.hint}</span>
+              {target === "card" ? (
+                <Segmented
+                  value={cardColumn}
+                  options={[
+                    { id: "todo", label: "To do" },
+                    { id: "backlog", label: "Backlog" },
+                  ]}
+                  onChange={setCardColumn}
+                  testId="scheduled-card-column"
+                  label="Card column"
+                />
+              ) : null}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             {accounts.length > 1 ? (

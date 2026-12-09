@@ -38,19 +38,11 @@ const bootBefore0046 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlC
 const seed = (dataDir: string, id: string, column: "done" | "in_progress", rank: string, state: MergeState | null) =>
   Effect.gen(function* () {
     const project = yield* Projects.insertOrGet({ name: "p", path: join(dataDir, "proj") });
-    yield* Cards.insert({
-      id,
-      projectId: project.id,
-      column,
-      rank,
-      title: id,
-      description: "",
-      agent: "claude",
-      model: "m",
-      permissionMode: "auto",
-      accountId: "claude-default",
-    });
     const sql = yield* SqlClient.SqlClient;
+    // Raw SQL: `Cards.insert` reads back columns later migrations add (0053's).
+    const now = new Date().toISOString();
+    yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
+      VALUES (${id}, ${project.id}, ${column}, ${rank}, ${id}, '', 'claude', 'm', 'auto', 'claude-default', ${now}, ${now})`;
     if (state !== null) {
       yield* sql`UPDATE cards SET merge_state = ${state}, merge_reason = ${`r-${id}`}, merge_queued_at = 5,
         merge_queued_by = 'pipeline', merged_sha = ${state === "merged" || state === "reverted" ? "s".repeat(40) : null}

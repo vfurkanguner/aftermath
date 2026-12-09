@@ -80,6 +80,19 @@ export interface SchedulerDeps {
       readonly accountId: string | undefined;
       readonly createdByTask: { readonly label: string; readonly runId: string };
     }) => Effect.Effect<{ readonly id: string }, unknown>;
+    /**
+     * 2026-12-08: the weekly follow-ups batch (`action: "follow-ups"`): collects the project's open
+     * follow-up cards into one card in To do. Null: nothing to collect. No agent turn.
+     */
+    readonly batchFollowUps: (p: {
+      readonly projectId: string;
+      readonly date: string;
+      readonly agent: AgentId;
+      readonly model: string;
+      readonly permissionMode: ScheduledTask["permissionMode"];
+      readonly accountId: string;
+      readonly createdByTask: { readonly label: string; readonly runId: string };
+    }) => Effect.Effect<{ readonly id: string; readonly collected: number } | null, unknown>;
   };
   readonly engine: {
     readonly acquireSlot: (key: string) => Effect.Effect<boolean>;
@@ -189,6 +202,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           timezone: t.timezone,
           target: t.target,
           cardColumn: t.cardColumn,
+          ...(t.action === null ? {} : { action: t.action }),
           agent: t.agent,
           model: t.model,
           accountId: t.accountId,
@@ -247,6 +261,42 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           yield* finish(run.id, task.projectId, { status: "done", cardId: created.success.id, error: null });
         } else {
           yield* finish(run.id, task.projectId, { status: "failed", error: `The card could not be made: ${errorText(created.failure)}` });
+        }
+      });
+
+    /** 2026-12-08: the weekly follow-ups batch: a harness action, no slot and no agent turn. */
+    const startFollowUps = (run: Store.RunRow, task: Store.TaskRow) =>
+      Effect.gen(function* () {
+        const made = yield* Cards.byTaskRun(run.id).pipe(withDb);
+        if (made._tag === "Some") {
+          yield* finish(run.id, task.projectId, { status: "done", cardId: made.value.id, waitingFor: null });
+          return;
+        }
+        const account = yield* deps.resolveAccount(task.agent, task.accountId ?? undefined).pipe(Effect.result);
+        if (account._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The task's account cannot run it: ${errorText(account.failure)}` });
+          return;
+        }
+        const nowMs = deps.now();
+        yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
+        yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        const batch = yield* deps.board
+          .batchFollowUps({
+            projectId: task.projectId,
+            date: dateIn(nowMs, task.timezone),
+            agent: task.agent,
+            model: task.model,
+            permissionMode: task.permissionMode,
+            accountId: account.success,
+            createdByTask: { label: `scheduled task “${task.title}”`, runId: run.id },
+          })
+          .pipe(Effect.result);
+        if (batch._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The follow-ups could not be collected: ${errorText(batch.failure)}` });
+        } else if (batch.success === null) {
+          yield* finish(run.id, task.projectId, { status: "done", error: null });
+        } else {
+          yield* finish(run.id, task.projectId, { status: "done", cardId: batch.success.id, error: null });
         }
       });
 
@@ -324,7 +374,12 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         if (task === null) continue;
         const project = yield* Projects.get(task.projectId).pipe(withDb);
         const name = project._tag === "Some" ? project.value.name : "";
-        yield* (task.target === "card" ? startCard(run, task, name) : startChat(run, task, name)).pipe(
+        yield* (task.action === "follow-ups"
+          ? startFollowUps(run, task)
+          : task.target === "card"
+            ? startCard(run, task, name)
+            : startChat(run, task, name)
+        ).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(cause)
@@ -379,7 +434,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         if (run.status !== "running") continue;
         const task = yield* Store.getTask(run.taskId).pipe(withDb);
         if (task?.target === "card") {
-          // Making the card is not a turn: try again (`startCard` finds a card it already made).
+          // Making the card is not a turn: try again (`startCard` finds a card it already made; the
+          // follow-ups batch is one transaction, so it either made its card or nothing).
           yield* Store.patchRun(run.id, { status: "claimed" }).pipe(withDb);
         } else {
           yield* Store.patchRun(run.id, { status: "failed", error: RESTART_COPY, endedAt: deps.now() }).pipe(withDb);
@@ -444,8 +500,10 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             scheduleText,
             runAt,
             timezone: input.timezone,
-            target: input.target,
-            cardColumn: input.cardColumn ?? "todo",
+            // An action task (the weekly follow-ups batch) keeps its action and makes a To do card.
+            target: (previous?.action ?? null) !== null ? "card" : input.target,
+            cardColumn: (previous?.action ?? null) !== null ? "todo" : (input.cardColumn ?? "todo"),
+            action: previous?.action ?? null,
             agent: input.agent,
             model: input.model,
             accountId,

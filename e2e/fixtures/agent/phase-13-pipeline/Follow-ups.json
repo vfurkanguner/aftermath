@@ -1,0 +1,33 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/polish.ts" },
+      "output": "Wrote src/polish.ts",
+      "apply": [{ "op": "write", "path": "src/polish.ts", "text": "export const polish = 1;\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "approve",
+        "summary": "Good; one small thing in this change, one in older code.",
+        "findings": "[{\"file\":\"src/polish.ts\",\"line\":1,\"severity\":\"minor\",\"text\":\"POLISH-MINOR: the name is vague\"},{\"file\":\"src/old.ts\",\"severity\":\"nit\",\"text\":\"POLISH-OLDER: an older typo\",\"origin\":\"older\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "approve",
+        "summary": "The small thing is still there.",
+        "findings": "[]",
+        "previous": "[{\"finding\":1,\"status\":\"not-fixed\"}]"
+      }
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}
