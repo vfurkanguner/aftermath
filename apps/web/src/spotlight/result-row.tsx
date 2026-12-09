@@ -75,7 +75,8 @@ export function ResultRow({
           ) : null}
         </div>
         {snippet !== undefined && snippet.length > 0 ? (
-          <div className="truncate text-xs text-text-muted">
+          // The whole snippet on hover: the line is cut with an ellipsis when it is long.
+          <div className="truncate text-xs text-text-muted" title={snippet.map((s) => s.text).join("")}>
             {snippet.map((segment, i) =>
               segment.hit ? (
                 <mark key={i} className="rounded-[2px] bg-transparent font-medium text-text">

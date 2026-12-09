@@ -569,6 +569,12 @@ export const useBoardMergePaused = (projectId: string): boolean => {
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergePaused ?? false);
 };
 
+/** C3 §4: cards in the project's merge queue (the Merge column's "merge queue 2"). */
+export const useBoardMergeQueue = (projectId: string): number => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergeQueue ?? 0);
+};
+
 /** "Needs you": the board's automatic rounds per card (a card's `2/3`). */
 export const useBoardAutoRounds = (projectId: string): number => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
