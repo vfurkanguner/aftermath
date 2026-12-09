@@ -148,5 +148,7 @@ export default defineConfig({
     // whole suite on a loaded machine, where those took over the default 5s and failed one run after
     // another (sync, merge-revert, thread-move; 2026-12-08). A hang still fails, just later.
     testTimeout: 30_000,
+    // A bare `git` in a test runs the developer dir's git, not the 3-exec `/usr/bin/git` shim.
+    setupFiles: ["./src/test-support/direct-git.ts"],
   },
 });

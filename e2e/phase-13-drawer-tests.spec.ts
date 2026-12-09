@@ -21,7 +21,8 @@
 // the scripted one (never a paid model). Evidence holds ids, states, counts and booleans only.
 import { expect, test } from "@playwright/test";
 import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { card, cardDetail, git, rpcCard, rpcMove, startToast } from "./helpers/board";
@@ -216,6 +217,46 @@ function makeFlakyReportRepo(): string {
   return repo;
 }
 
+/**
+ * Quarantine (owner 2026-12-09, scripts/board-e2e/quarantine.mjs): a stand-in suite whose report is
+ * built by the adapter's own code, not written by hand: `toReportDocument` with one known-flaky
+ * test left out ("quarantined (not run)", as a card run lists it) and, as the nightly runs them, one
+ * quarantined test that failed, marked apart by `markQuarantined`. The board must read that report,
+ * count neither, and pass the run: a quarantined test never fails a card.
+ */
+const BOARD_E2E_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "board-e2e");
+const QUARANTINED_REPORT = `// Quarantine stand-in suite (written by the spec): the adapter's own report code.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const { toReportDocument, toHtml } = await import(${JSON.stringify(pathToFileURL(join(BOARD_E2E_DIR, "report.mjs")).href)});
+const { markQuarantined, quarantineNote } = await import(${JSON.stringify(pathToFileURL(join(BOARD_E2E_DIR, "quarantine.mjs")).href)});
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+const file = "tests/quarantine.e2e.ts";
+const spec = (title, status, error) => ({ title, file, tests: [{ status, results: [{ status: error ? "failed" : "passed", ...(error ? { error: { message: error } } : {}) }] }] });
+const lane = { stats: { duration: 2345 }, errors: [], suites: [{ title: file, file, specs: [
+  spec("the page opens", "expected"),
+  spec("the drag lands", "unexpected", "rpc GetCard: no Exit within 5000 ms"),
+] }] };
+const q = (title) => ({ spec: "quarantine.e2e.ts", title, reason: "flaky in card runs", since: "2026-12-08", link: "card:x" });
+const notRun = [q("the toast shows")];
+const { doc } = toReportDocument([{ lane: "functional", report: lane }], { quarantined: notRun, notes: [quarantineNote(notRun)] });
+const marked = markQuarantined(doc, [q("the drag lands"), ...notRun]);
+writeFileSync(join(output, "report.json"), JSON.stringify(marked));
+writeFileSync(join(output, "report.html"), toHtml(marked));
+process.exit(0);
+`;
+
+function makeQuarantinedReportRepo(): string {
+  const repo = makeE2eRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "quarantined-report.mjs"), QUARANTINED_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "quarantined report");
+  return repo;
+}
+
 /** The flaky ledger's rows (read only). */
 function flakeRows(dataDir: string): Array<{ name: string; message: string; sha: string | null; card_id: string | null }> {
   const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
@@ -326,6 +367,43 @@ test("drawer-tests-flaky", async () => {
   await expect(badge).toHaveAttribute("title", "1 test passed only on retry in the last 7 days");
   await screenshot(e.page, "drawer-tests-flaky", "drawer");
   evidence("drawer-tests-flaky", { column: "done", passed: report.passed, failed: report.failed, flaky: report.flaky?.length ?? 0, ledgerRows: 1 });
+});
+
+test("drawer-tests-quarantined", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), makeQuarantinedReportRepo);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/quarantined-report.mjs" });
+  const c = await rpcCard(e.page, e.projectId, "echo quarantined report");
+  await rpcMove(e.page, c.id, "test", 0);
+  // The quarantined failure (run apart) and the quarantined test left out count for nothing: Done.
+  await waitColumn(e.page, "echo quarantined report", "done", TEST_RUN_MS);
+  const detail = await detailOf(e, c.id);
+  const report = detail.testReport! as TestReportView & { flaky?: unknown[]; skipped?: unknown[] };
+  expect(report).toMatchObject({ passed: 1, failed: 0 });
+  expect(report.failures).toEqual([]);
+  // Neither is listed as flaky (no ledger row) nor as a skip of this run.
+  expect(report.flaky ?? []).toEqual([]);
+  expect(report.skipped ?? []).toEqual([]);
+  expect(flakeRows(e.dataDir)).toEqual([]);
+
+  const d = await openDrawer(e, "echo quarantined report");
+  const tests = d.getByTestId("drawer-tests");
+  await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
+  await expect(tests.getByTestId("drawer-tests-result")).toHaveText(COPY_TESTS_PASSED);
+  await expect(tests.getByTestId("drawer-tests-counts")).toContainText("1 passed");
+  await expect(tests.getByTestId("drawer-tests-counts")).toContainText("0 failed");
+  await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
+  await expect(tests).not.toContainText("the drag lands");
+  await expect(tests.getByTestId("drawer-test-flaky")).toHaveCount(0);
+  // The adapter's HTML report keeps both, apart: the board keeps it as written (the drawer's report).
+  expect(report.reportPath?.endsWith("report.html")).toBe(true);
+  const html = readFileSync(report.reportPath!, "utf8");
+  expect(html).toContain("Quarantined (not run; known flaky, e2e/quarantine.json)");
+  expect(html).toContain("Quarantined (run apart; never counted)");
+  expect(html).toMatch(/Quarantined \(not run\): 1 known-flaky test/);
+  await screenshot(e.page, "drawer-tests-quarantined", "drawer");
+  evidence("drawer-tests-quarantined", { column: "done", passed: report.passed, failed: report.failed, flaky: 0, ledgerRows: 0, quarantinedListed: 2 });
 });
 
 test("drawer-tests-fail", async () => {

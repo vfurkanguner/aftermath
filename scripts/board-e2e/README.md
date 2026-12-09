@@ -17,9 +17,34 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 ## How tests are selected
 
-`scripts/board-e2e/select.mjs` maps the change to tests: a changed spec runs the tests its diff touches; a source file's test ids, exported names and changed copy strings select the tests that name them (directly or through the spec's own helper functions). A name used by a hook, a serial spec, or a changed helper runs the spec whole. A name that more than 3 specs use, or that a shared `e2e/helpers/*` file uses, is too common and never selects on its own. Nothing maps: the smoke set (`phase-1.spec.ts`). `node scripts/board-e2e.mjs --dry-run` prints the selection, each test with why. At most 8 specs run (`--max`); the rest are listed in the report as over the cap.
+`scripts/board-e2e/select.mjs` maps the change to tests: a changed spec runs the tests its diff touches; a source file's test ids, exported names and changed copy strings select the tests that name them (directly or through the spec's own helper functions). A name used by a hook, a serial spec, or a changed helper runs the spec whole. A name that more than 3 specs use, or that a shared `e2e/helpers/*` file uses, is too common and never selects on its own. Nothing maps: the smoke set (`phase-1.spec.ts`). `node scripts/board-e2e.mjs --dry-run` prints the selection, each test with why.
 
-Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a reason the selection states (`wholeSuiteReasons`): the change touches the e2e harness (`e2e/run.mjs`, the Playwright config, global setup/teardown, `helpers/launch.ts`, `helpers/target.ts`), a helper 20 or more specs import, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). The report's first note says which: "Ran the whole suite: …" or "Ran only the tests this change affects …".
+Owner decision 2026-12-09: affected tests only; the whole suite is the nightly's.
+
+- **A changed e2e helper** runs the specs that import it (whole), however many there are.
+- **A changed shared UI component** (`apps/web/src/components/ui/**`) runs the screens that render it, plus the UI audit (`phase-10-audit.spec.ts`). The screens are found like this (`renderSites`):
+  - every web app file that imports the component, or a ui component that wraps it, is scanned for `<Name …>` elements;
+  - the test ids on those elements select the tests that name them.
+
+  For example, a `button.tsx` change runs about 210 of the suite's tests. A `badge.tsx` change runs 2.
+- **A changed design token** (a `--name:` line in the web app's CSS) runs the UI audit.
+
+A spec pinned by structure always runs: a changed spec, a helper's importers, a shared component's screens, the audit. Specs picked by name only fill the run up to 8 specs (`--max`). The rest are listed in the report as over the cap.
+
+Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a true global input, and the selection states it (`wholeSuiteReasons`): `e2e/run.mjs`, the Playwright config, global setup/teardown, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). A helper is never global, not even `helpers/launch.ts`.
+
+The report's first note measures the run: "Ran the whole suite (N tests): …", or "Ran only the tests this change affects: N of the suite's M tests (P %) …". The notes then give each spec or test with its reason. A selection over 60 % of the suite runs as selected, and the report says so. It also takes the whole-suite slot, because it loads the Mac like a whole run.
+
+## Quarantined tests
+
+Owner decision 2026-12-09. `e2e/quarantine.json` lists known-flaky tests, filled from the flaky ledger (below). Each entry has the spec, the title, the reason, the date it was added (`since`) and a link. The link points at the "Flaky tests" card once the ledger opens one; until then it is the card that added the test. `scripts/board-e2e/quarantine.mjs` reads the list.
+
+- **Card runs skip them.** A spec run by test drops them from its list. A spec run whole gets a `--grep-invert` that is pinned to the spec and the exact title. The report lists them as "quarantined (not run)": in a note, in the results with `quarantined: true, selected: false`, and in the HTML report.
+- **The nightly runs them.** `node scripts/board-e2e.mjs --nightly --output <dir>` runs the whole suite, quarantined tests included, with no main check. Their results are reported apart: `selected: false`, `summary.quarantined`, a note and their own HTML list. A quarantined test's failure never fails the night and is never retried.
+- **Release after 5 clean nights.** After each night, a quarantined test that passed adds one to its clean-run count. A failure or a flaky pass resets it to 0. A night that didn't run it leaves the count as it was. At 5 in a row the test is removed from `e2e/quarantine.json` (only its line changes; commit it). The counts are kept in `board-e2e-quarantine-runs.json` in the repo's git dir, shared by every worktree (`--quarantine-state <file>` to override).
+- **Changing the list is a test-file change.** It sits under the repo-root `e2e/`, so a test turn's change to it is guarded like any other test file (C0-4, `isTestPath`).
+
+The nightly's scheduling, and opening a card when it is red, is the "Nightly" card's job.
 
 ## What the review asks for
 
@@ -95,4 +120,4 @@ A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). 
 
 ## Tests
 
-`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`), the flaky retry with a fake suite (flaky, failed twice and this change's, failed twice and main's, the deadline; `retry.test.mjs`), the iOS simulator rig's per-checkout DerivedData, `.xctestrun` pick and stale-log sweep (`ios-devices.test.mjs`).
+`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`), the flaky retry with a fake suite (flaky, failed twice and this change's, failed twice and main's, the deadline; `retry.test.mjs`), the iOS simulator rig's per-checkout DerivedData, `.xctestrun` pick and stale-log sweep (`ios-devices.test.mjs`), the quarantine (skipped in card runs, run apart in the nightly, released after 5 clean nights, the checked-in list valid) and the narrower selection (a `components/ui/button.tsx` change → its screens plus the audit; a helper → its importers; global inputs → the whole suite; the 60 % note) (`quarantine.test.mjs`).

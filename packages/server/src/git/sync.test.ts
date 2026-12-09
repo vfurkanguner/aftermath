@@ -6,6 +6,7 @@ import type { ProjectGitStatus } from "@aftermath/contracts";
 import { Duration, Effect, Option, Semaphore } from "effect";
 import { afterAll, beforeAll, beforeEach, expect } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
+import { sandboxSkip } from "../test-support/sandbox-skip.js";
 import { resetFetchRecords } from "./remote.js";
 import { createWorktree, repoFacts } from "./worktree.js";
 import {
@@ -514,7 +515,11 @@ test("a ref lock the owner's git holds: busy, and the tree is not half-moved (no
   }
 });
 
-test("a sync racing a card's worktree create: the card branches from the old or the new HEAD, never a half-moved tree", async () => {
+// Six rounds of a whole sync racing a worktree create (~150 git execs): 56 s of its 60 s at load
+// ~460 even run alone, past it in the merge check's full parallel run (2026-12-09). Skips there,
+// with the marker; Review and Test still run it.
+const RACE = "a sync racing a card's worktree create: the card branches from the old or the new HEAD, never a half-moved tree";
+sandboxSkip(test, RACE, "six whole syncs racing worktree creates, past 60 s on the loaded merge-check Mac")(RACE, async () => {
   for (let i = 0; i < 6; i += 1) {
     const p = behindProject();
     const h = harness({ p: p.path });
