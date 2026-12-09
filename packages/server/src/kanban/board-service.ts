@@ -99,6 +99,7 @@ import { decorateWithCardStates } from "./card-states-stream.js";
 import { currentProjectScope } from "../remote/caller.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
+import { flakyCount } from "./flaky-tests.js";
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -551,6 +552,8 @@ export const boardServiceLayer = (
         // build of a project asks for it, and its arrival signals the boards again.
         const git = engine.gitOf(projectId);
         if (git === undefined && askGit) yield* engine.refreshGit(projectId);
+        // Owner 2026-12-09: the Test column's badge (distinct tests flaky in the window).
+        const flakyTests = yield* flakyCount(projectId).pipe(withDb);
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
@@ -560,6 +563,7 @@ export const boardServiceLayer = (
           mergePaused,
           mergeAuto,
           autoRounds: engine.agentSettings().autoRounds,
+          ...(flakyTests > 0 ? { flakyTests } : {}),
           cards: cards.map((c) =>
             toBoardCard(
               c,

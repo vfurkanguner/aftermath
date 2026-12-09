@@ -139,6 +139,7 @@ test("reviewToolServer: one tool, parse errors never reach submit", async () => 
     ["verdict", true],
     ["summary", true],
     ["findings", false],
+    ["testInstructions", false],
     ["previous", false],
   ]);
   expect(tool.params[0]!.values).toEqual(["approve", "changes"]);
