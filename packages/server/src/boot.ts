@@ -1,6 +1,7 @@
 import { DATA_KEY_BYTES, type GoogleClient, type McpSecrets, SERVER_READY } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Logger, Schema, Scope } from "effect";
 import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
+import { startOrphanSuiteSweep } from "./agents/orphan-suites.js";
 import { followGoogleClient, type GoogleClientHolder, makeGoogleClientHolder } from "./auth/google-client.js";
 import { makeSealer, type Sealer } from "./auth/sealed.js";
 import { checkDataDir, type Launch, readConfig, SELF_UPDATE_ENV, ServerStartError } from "./config.js";
@@ -103,6 +104,8 @@ export const boot = (
     // Before the first turn: a previous server's orphaned `claude` children (recorded, checked by
     // start time, never found by name) go, and this server's children are recorded from here on.
     yield* Effect.promise(() => openAgentPids(config.dataDir));
+    // The floor under leaked harness fake suites (orphaned `whole-suite-*/suite.cjs`, temp dir gone).
+    startOrphanSuiteSweep();
     const { port, close } = yield* startServer({
       token,
       dataDir: config.dataDir,

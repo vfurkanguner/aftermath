@@ -274,7 +274,9 @@ class ProcessTree {
   private scanning: Promise<void> | null = null;
   private readonly timer: NodeJS.Timeout;
   private readonly rootPid: number | undefined;
+  private readonly child: ChildProcess;
   constructor(child: ChildProcess) {
+    this.child = child;
     this.rootPid = child.pid;
     this.timer = setInterval(() => void this.scan(), SCAN_MS);
     void this.scan();
@@ -339,25 +341,46 @@ class ProcessTree {
     return alive;
   }
 
+  /**
+   * Whether the root child is still unreaped: its pid (and so its group, which `spawnGroup` made
+   * it lead) can be no one else's. Hotfix 2026-12-09: where `ps` is refused (a sandboxed card
+   * thread running the server's tests), nothing is ever recorded, and a timed-out or stopped suite
+   * used to be left running forever; its own group is now signalled directly.
+   */
+  private rootUnreaped(): boolean {
+    return this.rootPid !== undefined && this.child.exitCode === null && this.child.signalCode === null;
+  }
+
+  private signalRootGroup(sig: NodeJS.Signals): void {
+    if (!this.rootUnreaped()) return;
+    try {
+      process.kill(-(this.rootPid as number), sig);
+    } catch {
+      // Gone already.
+    }
+  }
+
   private async waitGone(ms: number): Promise<boolean> {
     const deadline = Date.now() + ms;
     for (;;) {
-      if ((await this.living()).length === 0) return true;
+      if ((await this.living()).length === 0 && !this.rootUnreaped()) return true;
       if (Date.now() >= deadline) return false;
       await sleep(POLL_MS);
     }
   }
 
-  /** SIGTERM every recorded group, SIGKILL after the grace; resolves once all are gone. */
+  /** SIGTERM every recorded group (and the root's), SIGKILL after the grace; resolves once all are gone. */
   async kill(): Promise<void> {
     clearInterval(this.timer);
     await this.scan();
     const first = await this.living();
-    if (first.length === 0) return;
+    if (first.length === 0 && !this.rootUnreaped()) return;
     signalProcs(first, "SIGTERM");
+    this.signalRootGroup("SIGTERM");
     if (await this.waitGone(KILL_GRACE_MS)) return;
     await this.scan();
     signalProcs(await this.living(), "SIGKILL");
+    this.signalRootGroup("SIGKILL");
     await this.waitGone(KILL_WAIT_MS);
   }
 }
