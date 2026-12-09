@@ -487,16 +487,36 @@ export const PreviousFindingCheck = Schema.Struct({
 });
 export type PreviousFindingCheck = typeof PreviousFindingCheck.Type;
 
+/** At most this many test instructions on one review (`ReviewReport.testInstructions`). */
+export const TEST_INSTRUCTIONS_MAX = 8;
+/** The owner's time budget: a test instruction repeats the run at most this many times. */
+export const TEST_REPEAT_MAX = 5;
+
+/**
+ * What a review asks the Test stage to run on top of its own selection (owner 2026-12-09: a review
+ * judges the diff; asking for runs is the Test stage's job, which runs right after an approve).
+ * `spec`: an e2e spec to include (worktree-relative); `repeat`: run the selection this many times
+ * (`--repeat-each`, at most `TEST_REPEAT_MAX`); `note`: what to verify, for the test-writing turn.
+ */
+export const TestInstruction = Schema.Struct({
+  spec: Schema.optionalKey(Schema.String),
+  repeat: Schema.optionalKey(PositiveInt),
+  note: Schema.optionalKey(Schema.String),
+});
+export type TestInstruction = typeof TestInstruction.Type;
+
 /**
  * A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`).
  * After an anchored re-review, `findings` holds its new findings followed by every previous finding
  * it checked `not-fixed` (as stored), and `previous` the check of each previous finding.
+ * `testInstructions`: what the Test stage runs after this approve (never on a `changes` verdict).
  */
 export const ReviewReport = Schema.Struct({
   verdict: Schema.Literals(["approve", "changes"]),
   summary: Schema.String,
   findings: Schema.Array(ReviewFinding),
   previous: Schema.optionalKey(Schema.Array(PreviousFindingCheck)),
+  testInstructions: Schema.optionalKey(Schema.Array(TestInstruction)),
 });
 export type ReviewReport = typeof ReviewReport.Type;
 

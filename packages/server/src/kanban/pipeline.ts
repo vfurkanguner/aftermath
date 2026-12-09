@@ -16,6 +16,7 @@ import {
   ROUNDS_EXHAUSTED_COPY,
   type ReviewFinding,
   type ReviewReport,
+  type TestInstruction,
   TESTS_FAILED_COPY,
   TITLE_MAX,
 } from "@aftermath/contracts";
@@ -33,7 +34,7 @@ import {
 } from "./diff-gates.js";
 import { classifySecretHits } from "./harness-failures.js";
 import type { HarnessFailure } from "./harness-write.js";
-import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
+import { BLOCKING_SEVERITIES, isEvidenceClaim, REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 import { productChangesSince } from "./test-paths.js";
 
 /*
@@ -244,6 +245,13 @@ export const reviewAnchorOf = (last: LastVerdict | null, followUp = false): Revi
 export const priorFindingsOf = (anchor: ReviewAnchor | null): ReadonlyArray<ReviewFinding> => anchor?.report.findings ?? [];
 
 /**
+ * Owner 2026-12-09: the test instructions the card's approving review handed the Test stage, or
+ * none (no verdict yet, or the last one asked for changes).
+ */
+export const testInstructionsOf = (last: Pick<LastVerdict, "report"> | null): ReadonlyArray<TestInstruction> =>
+  last === null || last.report.verdict !== "approve" ? [] : (last.report.testInstructions ?? []);
+
+/**
  * Same content, same review: the `changes` verdict a review that is about to start reuses instead
  * of running, or null to run it. Only a pipeline review (`eligible`: never the owner's Retry
  * review, which asks for a fresh look), only when the card's last verdict asked for changes and
@@ -258,6 +266,9 @@ export const reusedVerdict = (p: {
   const { last, fingerprint } = p;
   if (!p.eligible || last === null || last.report.verdict !== "changes") return null;
   if (last.fingerprint === null || fingerprint === null) return null;
+  // Owner 2026-12-09: a verdict that only asked for e2e runs or evidence is never reused (the
+  // implementer cannot fix it): the review runs again and hands that ask to the Test stage.
+  if (!last.report.findings.some((f) => BLOCKING_SEVERITIES.includes(f.severity) && !isEvidenceClaim(f))) return null;
   return last.fingerprint.head === fingerprint.head && last.fingerprint.treeSha256 === fingerprint.treeSha256
     ? last.report
     : null;
