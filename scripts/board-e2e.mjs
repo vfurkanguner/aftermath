@@ -1,5 +1,16 @@
 // node scripts/board-e2e.mjs --output <dir> [--base <ref>] [--max <n>] [--no-build] [--dry-run]
-//   [--no-main-check]
+//   [--no-main-check] [--no-retry] [--nightly [--quarantine-state <file>]]
+//
+// Quarantine (owner 2026-12-09, scripts/board-e2e/quarantine.mjs): the known-flaky tests listed in
+// e2e/quarantine.json are skipped by a card's run (listed in the report as "quarantined (not
+// run)"). `--nightly` runs the whole suite, the quarantined tests too: their results are reported
+// apart and never fail the night; one that passed 5 nightly runs in a row leaves the list (the
+// file is rewritten; the counts live in `--quarantine-state`, by default in the repo's git dir).
+//
+// Flaky-test policy (owner 2026-12-09, scripts/board-e2e/retry.mjs): when a run fails, its failed
+// tests are first re-run once on this branch (same worktree, slot and settings, a fresh Playwright
+// process). One that passes then is flaky: listed apart, it does not fail the run. Only those that
+// fail twice go on to the main check below (`--no-retry`: off).
 //
 // When a whole-suite run fails, its failed tests are run again at the base's head (a clean
 // detached worktree; scripts/board-e2e/main-check.mjs). Those that fail there too are "pre-existing
@@ -61,10 +72,6 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  annotateFailures,
-  failedTests,
-  mainCheckNote,
-  markPreExisting,
   noLaneReportCopy,
   RESULTS_DIR,
   toHtml,
@@ -76,21 +83,38 @@ import {
   failuresOnMain,
   MAIN_CHECK_MIN_MS,
   mainCheckStep,
+  rerunPlan,
   sweepMainChecks,
-  tooLateFor,
 } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
+import { judgeFailures } from "./board-e2e/judge.mjs";
+import { signalPids, treeOf } from "./board-e2e/tree.mjs";
+import { RETRY_RESERVE_MS, retriedOutcomes, suiteCommand } from "./board-e2e/retry.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
   grepOf,
   isRelevantPath,
+  isSerialSpec,
+  isUiComponentPath,
   MAX_SPECS,
+  overShare,
   selectionNotes,
   selectSpecs,
+  SMOKE_SPECS,
+  suiteShare,
   testBlocksOf,
   testCount,
   unrunnableReason,
 } from "./board-e2e/select.mjs";
+import {
+  applyQuarantine,
+  formatQuarantine,
+  markQuarantined,
+  nightlyRelease,
+  parseQuarantine,
+  QUARANTINE_FILE,
+  quarantineNote,
+} from "./board-e2e/quarantine.mjs";
 import { applyInstructions, readInstructions, repeatArgs } from "./board-e2e/instructions.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
@@ -99,7 +123,6 @@ import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
-const PERF_GREP_INVERT = "@perf(?![\\w-])";
 const EXIT_PASSED = 0;
 const EXIT_FAILED = 1;
 const EXIT_ERROR = 2;
@@ -116,15 +139,28 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { output: null, base: "main", max: MAX_SPECS, build: true, dryRun: false, mainCheck: true };
+  const opts = {
+    output: null,
+    base: "main",
+    max: MAX_SPECS,
+    build: true,
+    dryRun: false,
+    mainCheck: true,
+    retry: true,
+    nightly: false,
+    quarantineState: null,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--output") opts.output = argv[++i] ?? null;
+    else if (a === "--nightly") opts.nightly = true;
+    else if (a === "--quarantine-state") opts.quarantineState = argv[++i] ?? null;
     else if (a === "--base") opts.base = argv[++i] ?? opts.base;
     else if (a === "--max") opts.max = Number.parseInt(argv[++i] ?? "", 10);
     else if (a === "--no-build") opts.build = false;
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--no-main-check") opts.mainCheck = false;
+    else if (a === "--no-retry") opts.retry = false;
     else fail(`unknown argument ${a}`);
   }
   if (!Number.isInteger(opts.max) || opts.max < 1) fail("--max must be a positive integer");
@@ -219,6 +255,41 @@ const helperFiles = () =>
     .sort()
     .map((name) => ({ name, source: readFileSync(join(E2E_DIR, "helpers", name), "utf8") }));
 
+/** The web app's sources (`apps/web/src/**`): where a changed shared UI component is rendered. */
+function webSources() {
+  const out = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+      const path = `${rel}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name !== "node_modules" && e.name !== "dist") walk(path);
+      } else if (/\.(tsx?|mts)$/.test(e.name) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(e.name)) {
+        out.push({ path, source: readFileSync(join(root, path), "utf8") });
+      }
+    }
+  };
+  if (existsSync(join(root, "apps/web/src"))) walk("apps/web/src");
+  return out;
+}
+
+/** e2e/quarantine.json (none: nothing quarantined); a malformed list stops the run. */
+function readQuarantineFile() {
+  const file = join(root, QUARANTINE_FILE);
+  if (!existsSync(file)) return { doc: { tests: [] }, tests: [], releaseAfter: undefined };
+  try {
+    return parseQuarantine(readFileSync(file, "utf8"));
+  } catch (e) {
+    fail(`could not read ${QUARANTINE_FILE}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** Where the nightly keeps each quarantined test's clean-run count: the repo's git dir (every worktree's). */
+function quarantineStateFile(opt) {
+  if (opt !== null) return resolve(process.cwd(), opt);
+  const common = git(["rev-parse", "--git-common-dir"])?.trim();
+  return join(common ? resolve(root, common) : join(root, ".git"), "board-e2e-quarantine-runs.json");
+}
+
 // ---------------------------------------------------------------- run
 
 /**
@@ -226,9 +297,13 @@ const helperFiles = () =>
  * it could not start or died by a signal. Asynchronous, so a SIGTERM to this process is handled
  * while it runs.
  */
-function run(command, args, env = {}) {
+function run(command, args, env = {}, { limitMs = null } = {}) {
   console.log(`\n$ ${[command, ...args].join(" ")}`);
   return new Promise((done) => {
+    // Every step stays in this run's process group, so the board's stop (SIGTERM, then SIGKILL, to
+    // the group) reaches its whole tree even if this script is killed first. A limited step (the
+    // retry) whose time is up has its tree (e2e/run.mjs, Playwright, Electron) stopped by pid.
+    const limited = limitMs !== null;
     const child = spawn(command, args, {
       cwd: root,
       stdio: "inherit",
@@ -236,9 +311,19 @@ function run(command, args, env = {}) {
     });
     const closed = new Promise((settle) => child.on("close", settle));
     current = closed;
+    const timer = limited
+      ? setTimeout(() => {
+          console.log(`board-e2e: the step ran out of its ${Math.round(limitMs / 60_000)} min; stopping it`);
+          // One snapshot: the SIGKILL goes to the same pids, re-parented or not.
+          const tree = treeOf(child.pid);
+          signalPids(tree, "SIGTERM");
+          setTimeout(() => signalPids(tree, "SIGKILL"), STOP_WAIT_MS).unref();
+        }, Math.max(0, limitMs))
+      : null;
     child.on("error", () => done(null));
     child.on("close", (code) => done(code));
     void closed.then(() => {
+      if (timer !== null) clearTimeout(timer);
       if (current === closed) current = null;
     });
   });
@@ -305,6 +390,7 @@ function writeReport(jsonDir, output, selection, notes, runExit, checks) {
   const own = ownScreenshots();
   const translated = toReportDocument(lanes, {
     skipped: selection.skipped,
+    quarantined: selection.quarantined ?? [],
     notes,
     checks: laneless,
     screenshotOf: (file, title) => own.get(`${file.split("/").pop()}\u0000${title}`) ?? null,
@@ -331,7 +417,8 @@ let workersEnv = shared.env;
 const parallelRuns = process.env[PARALLEL_RUNS_ENV];
 
 const opts = parseArgs(process.argv.slice(2));
-const { mergeBase, changed } = changedFiles(opts.base);
+// The nightly runs everything: what changed does not matter.
+const { mergeBase, changed } = opts.nightly ? { mergeBase: null, changed: [] } : changedFiles(opts.base);
 const specs = specFiles();
 const specSources = new Map(specs.map((s) => [s.name, s.source]));
 const captureBrowserInstalled = existsSync(join(E2E_DIR, ".browsers"));
@@ -341,20 +428,41 @@ const suiteTests = specs
   .reduce((n, s) => n + testBlocksOf(s.source).blocks.length, 0);
 // The approving review's extra specs and repeat count (scripts/board-e2e/instructions.mjs), the
 // repeat kept within the owner's time budget.
-const { selection, notes: askedNotes, repeatEach } = applyInstructions(
+const asked = applyInstructions(
   selectSpecs({
     changed,
     specs,
     helpers: helperFiles(),
+    // Only read when a shared UI component changed: its screens are found through the web app.
+    sources: changed.some((c) => isUiComponentPath(c.path)) ? webSources() : [],
     captureBrowserInstalled,
     max: opts.max,
+    nightly: opts.nightly,
   }),
   readInstructions(process.env),
   { specs, captureBrowserInstalled, suiteTests },
 );
+const { notes: askedNotes, repeatEach } = asked;
+// Known-flaky tests (e2e/quarantine.json): a card run leaves them out; the nightly runs them.
+const quarantine = readQuarantineFile();
+const titlesOf = (name) => testBlocksOf(specSources.get(name) ?? "").blocks.map((b) => b.title);
+const smokeName = SMOKE_SPECS.find((n) => specSources.has(n));
+const { selection, grepInvert } = opts.nightly
+  ? { selection: { ...asked.selection, quarantined: [] }, grepInvert: null }
+  : applyQuarantine(asked.selection, quarantine.tests, {
+      titlesOf,
+      smoke: smokeName === undefined ? null : { name: smokeName, count: titlesOf(smokeName).length },
+    });
 const grep = grepOf(selection);
 const notes = [...selectionNotes(selection), ...askedNotes];
-if (mergeBase === null) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
+const qNote = quarantineNote(selection.quarantined);
+if (qNote !== null) notes.push(qNote);
+if (mergeBase === null && !opts.nightly) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
+// Flaky-test policy: a failure is retried once on this branch, unless the run repeats its tests
+// on request ("run X 5×"): that run is the flakiness check itself, so a failed repeat counts.
+const retryFailures = opts.retry && repeatEach === 1;
+if (opts.retry && !retryFailures)
+  notes.push(`Failures are not retried on this branch: the tests run ${repeatEach} times on request, so any failed repeat counts.`);
 if (sharedWorkers !== null && process.env.E2E_PLAN_FILE === undefined)
   notes.push(
     `Ran on ${sharedWorkers} worker(s) (of ${LONE_RUN_WORKERS}): ${parallelRuns} board test runs were running when it started.`,
@@ -363,9 +471,12 @@ const packagingBecause = packagingTriggers(changed.map((c) => c.path));
 if (packagingBecause.length > 0)
   console.log(`  check packaging externals  (changed: ${packagingBecause.join(", ")})`);
 
+const share = suiteShare(selection);
 console.log(
-  `board-e2e: ${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)${repeatEach > 1 ? `, each run ${repeatEach} times` : ""}`,
+  `board-e2e: ${opts.nightly ? "nightly run" : `${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}`}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)${share === null ? "" : ` of the suite's ${selection.suite.tests} (${Math.round(share * 100)} %)`}${repeatEach > 1 ? `, each run ${repeatEach} times` : ""}`,
 );
+if (overShare(selection)) console.log("  over 60 % of the suite: runs as selected, in the whole-suite slot");
+for (const q of selection.quarantined) console.log(`  quarantined (not run)  ${q.spec} › ${q.title}  (${q.reason})`);
 for (const n of askedNotes) console.log(`  asked ${n}`);
 for (const s of selection.run) {
   if (s.tests === null) console.log(`  run   ${s.name} whole, ${s.count} test(s)  (${s.why.join("; ")})`);
@@ -393,6 +504,7 @@ if (opts.dryRun) {
         tests: testCount(selection),
         repeatEach,
         grep,
+        grepInvert,
         packagingCheck: packagingBecause,
         ...selection,
         notes,
@@ -408,17 +520,21 @@ if (selection.run.length === 0) fail("no spec to run (not even the smoke set)");
 // The board's slot (scripts/board-e2e/slot.mjs): a whole-suite run waits for the one whole-suite
 // slot before it installs, builds or runs anything; the go says its workers and its deadline.
 const wholeSuite = selection.whole.length > 0;
+// The main check (main's failures) is the whole suite's; the main check is off for the nightly (it
+// runs at main). A selection over 60 % of the suite loads the Mac like one: it takes that slot too.
+const mainCheck = wholeSuite && opts.mainCheck && !opts.nightly;
 const go = await awaitSlot(
   process.env,
   {
-    wholeSuite,
+    wholeSuite: wholeSuite || overShare(selection),
     // Repeats count as tests: the board's budget grows with them, never past the whole suite's
     // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
     tests: testCount(selection) * repeatEach,
     suiteTests,
-    // The main check's budget, reserved by the board up front (a failed whole-suite run re-runs its
-    // failures at main's head; it needs this much of the run's time left).
-    reserveMs: wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0,
+    // Reserved by the board up front: the retry of the failures on this branch (any run that
+    // retries), and the main check after it (a failed whole-suite run re-runs what failed twice
+    // at main's head).
+    reserveMs: (retryFailures ? RETRY_RESERVE_MS : 0) + (mainCheck ? MAIN_CHECK_MIN_MS : 0),
   },
   { onWait: () => console.log("board-e2e: waiting for the whole-suite slot (another whole-suite run holds it)") },
 );
@@ -465,13 +581,38 @@ if (needsWebFixture(selection.run.map((s) => specSources.get(s.name) ?? ""))) {
   if (missing !== null) fail(`the e2e-web fixture is not ready: ${missing}`);
 }
 
-guardArtifacts();
-let stopping = false;
-cleanUp = ({ stopped = false } = {}) => {
-  cleanUp = () => {};
-  releaseArtifacts({ stopped });
-  rmSync(jsonDir, { recursive: true, force: true });
+/**
+ * Guards e2e/artifacts for one run of the suite (the first, or the retry) writing its lanes'
+ * reports to `dir`: what a stop or the run's end undoes.
+ */
+function guardFor(dir) {
+  guardArtifacts();
+  cleanUp = ({ stopped = false } = {}) => {
+    cleanUp = () => {};
+    releaseArtifacts({ stopped });
+    rmSync(dir, { recursive: true, force: true });
+  };
+}
+
+/**
+ * Runs the suite on `specs` (narrowed by `testGrep`), its lanes' reports in `dir`: the first
+ * attempt and the retry share `suiteCommand`, so the retry never runs with other settings.
+ */
+const runSuite = (specs, testGrep, dir, limits) => {
+  const { args, env } = suiteCommand({
+    runMjs: join(E2E_DIR, "run.mjs"),
+    specs,
+    grep: testGrep,
+    jsonDir: dir,
+    workersEnv,
+    extraArgs: repeatArgs(repeatEach),
+    grepInvert,
+  });
+  return run(process.execPath, args, env, limits);
 };
+
+guardFor(jsonDir);
+let stopping = false;
 // The board stops a run with SIGTERM to its process group (then SIGKILL after a grace period).
 for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
   process.on(signal, () => {
@@ -499,19 +640,10 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
   });
 }
 
-const runExit = await run(
-  process.execPath,
-  [
-    join(E2E_DIR, "run.mjs"),
-    "--all",
-    ...selection.run.map((s) => s.name),
-    // Only the selected tests of each spec (on top of each lane's own grep).
-    ...(grep === null ? [] : ["--grep", grep]),
-    "--grep-invert",
-    PERF_GREP_INVERT,
-    ...repeatArgs(repeatEach),
-  ],
-  { AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: jsonDir, ...workersEnv },
+const runExit = await runSuite(
+  selection.run.map((s) => s.name),
+  grep,
+  jsonDir,
 );
 let doc;
 try {
@@ -520,34 +652,82 @@ try {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
 }
-
-// A failed whole-suite run: are its failures main's? Only the failed tests, at main's head.
+/** Writes the report (json and html) as it stands. */
+const writeDoc = (next) => {
+  writeFileSync(join(output, "report.json"), `${JSON.stringify(next, null, 2)}\n`);
+  writeFileSync(join(output, "report.html"), toHtml(next, { selected: selection.run }));
+};
+// The nightly's quarantined tests are reported apart, before the retry or the main check: their
+// failures never count, so they are neither retried nor blamed (quarantine.mjs).
+if (opts.nightly && quarantine.tests.length > 0) {
+  doc = markQuarantined(doc, quarantine.tests);
+  writeDoc(doc);
+}
+const quarantinedFailed = doc.run.summary.quarantined?.failed ?? 0;
 const failedBefore = doc.run.summary.failed;
-if (failedBefore > 0 && selection.whole.length > 0 && opts.mainCheck) {
-  const tests = failedTests(doc);
-  const deadline = runDeadline;
-  const late = tooLateFor(Number.isFinite(deadline) && deadline > 0 ? deadline - Date.now() : null);
-  console.log(`\nboard-e2e: ${tests.length} failed test(s); running them at ${opts.base}'s head to see which are main's`);
-  const onMain =
-    tests.length === 0
-      ? { error: "no failed test can be run by name" }
-      : late !== null
-        ? { error: late }
-        : await failuresOnMain({ root, base: opts.base, tests, env: workersEnv });
-  if ("error" in onMain) {
-    console.log(`board-e2e: not checked against ${opts.base}: ${onMain.error}`);
-    doc = { ...doc, notes: [`Not checked against ${opts.base}: ${onMain.error}. Every failure counts.`, ...(doc.notes ?? [])] };
-    doc = annotateFailures(doc, `not checked against ${opts.base}: ${onMain.error}`);
-  } else {
-    const marked = markPreExisting(doc, onMain.onMain, onMain.sha);
-    doc = marked.doc;
-    const short = onMain.sha.slice(0, 10);
-    console.log(`board-e2e: checked against ${opts.base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
-    if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, opts.base, short), ...(doc.notes ?? [])] };
-    doc = annotateFailures(doc, `checked against ${opts.base} ${short}: passes there, so this change's`);
+
+/**
+ * Re-runs `tests` once on this branch (retry.mjs): their `retriedOutcomes`, or `{ why }` when the
+ * retry produced nothing to judge by. Its own lanes' dir; e2e/artifacts guarded as for the first run.
+ */
+async function retryOnBranch(tests, limitMs) {
+  const plan = rerunPlan(
+    tests,
+    (file) => existsSync(join(E2E_DIR, file)),
+    (file) => isSerialSpec(readFileSync(join(E2E_DIR, file), "utf8")),
+  );
+  if (plan.specs.length === 0) return { why: "no failed test's spec is in the tree" };
+  const retryDir = join(output, "playwright-retry");
+  rmSync(retryDir, { recursive: true, force: true });
+  guardFor(retryDir);
+  try {
+    await runSuite(plan.specs, plan.grep, retryDir, { limitMs });
+    const lanes = readLaneReports(retryDir);
+    if (lanes.length === 0) return { why: "the retry wrote no report" };
+    return { outcomes: retriedOutcomes(lanes) };
+  } finally {
+    cleanUp();
   }
-  writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
-  writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
+}
+
+// Flaky-test policy, then the main check (scripts/board-e2e/judge.mjs): a failure that passes on
+// its retry here is flaky; only one that fails twice, on a whole-suite run, is checked at main.
+const judged = await judgeFailures(doc, {
+  retry: retryFailures,
+  mainCheck,
+  base: opts.base,
+  sha: git(["rev-parse", "HEAD"])?.trim() || null,
+  remainingMs: () => (Number.isFinite(runDeadline) && runDeadline > 0 ? runDeadline - Date.now() : null),
+  rerun: retryOnBranch,
+  onMain: (tests) => failuresOnMain({ root, base: opts.base, tests, env: workersEnv }),
+  log: (line) => console.log(`\nboard-e2e: ${line}`),
+  write: writeDoc,
+});
+doc = judged.doc;
+
+// The nightly: each quarantined test's clean-run count, and the tests that leave the list.
+if (opts.nightly && quarantine.tests.length > 0) {
+  const stateFile = quarantineStateFile(opts.quarantineState);
+  let state = {};
+  try {
+    state = JSON.parse(readFileSync(stateFile, "utf8"));
+  } catch {
+    // No counts yet (the first night), or a torn file: every test starts at 0.
+  }
+  const released = nightlyRelease(quarantine.tests, state, doc.run.results, { releaseAfter: quarantine.releaseAfter });
+  writeFileSync(stateFile, `${JSON.stringify(released.state, null, 2)}\n`);
+  if (released.released.length > 0)
+    writeFileSync(join(root, QUARANTINE_FILE), formatQuarantine(quarantine.doc, released.tests));
+  const counts = released.tests.map((t) => `${t.spec} › ${t.title} ${released.state[`${t.spec} › ${t.title}`]?.clean ?? 0}/${quarantine.releaseAfter}`);
+  doc = {
+    ...doc,
+    notes: [
+      ...(doc.notes ?? []),
+      ...released.notes,
+      ...(counts.length > 0 ? [`Clean nightly runs in a row (released at ${quarantine.releaseAfter}): ${counts.join("; ")}.`] : []),
+    ],
+  };
+  writeDoc(doc);
 }
 
 const { summary } = doc.run;
@@ -555,9 +735,10 @@ console.log(
   `\nboard-e2e: ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky; report in ${output}`,
 );
 for (const n of doc.notes ?? notes) console.log(`  note: ${n}`);
-if (summary.failed > 0) process.exit(EXIT_FAILED);
-// Every failure was main's: run.mjs's own failing exit is theirs, not this change's.
-if (failedBefore > 0) process.exit(EXIT_PASSED);
+if (judged.exit === EXIT_FAILED) process.exit(EXIT_FAILED);
+// Every failure was flaky (passed on retry) or main's: run.mjs's failing exit is theirs, not this change's.
+// So were the nightly's quarantined failures (reported apart).
+if (failedBefore > 0 || quarantinedFailed > 0) process.exit(EXIT_PASSED);
 // Every test passed, yet run.mjs failed: the host slept, or the index failed. Not evidence.
 if (runExit !== 0)
   fail(`e2e/run.mjs exited ${runExit ?? "by signal"} though no test failed (see its output above)`);

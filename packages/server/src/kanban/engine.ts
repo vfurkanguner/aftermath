@@ -282,6 +282,7 @@ import {
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
+import { flakyLedgerWrite } from "./flaky-tests.js";
 import { approveFindingsWrite, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
 
 /*
@@ -2720,12 +2721,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const decided: { step: PipelineStep | null; done: boolean } = { step: null, done: false };
+        const decided: { step: PipelineStep | null; done: boolean; flakyCard: string | null } = {
+          step: null,
+          done: false,
+          flakyCard: null,
+        };
         const stored = yield* sql
           .withTransaction(
             Effect.gen(function* () {
               decided.step = null;
               decided.done = false;
+              decided.flakyCard = null;
               const endedAt = now();
               const error = outcome.kind === "passed" ? null : outcome.kind === "failed" ? TESTS_FAILED_COPY : outcome.message;
               const ok = yield* CardRuns.setState(run.id, "running", outcome.kind === "passed" ? "completed" : "failed", {
@@ -2735,6 +2741,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (!ok) return false;
               if (outcome.kind !== "error") yield* CardRuns.setTestReport(run.id, outcome.report);
               const current = yield* Cards.get(run.cardId);
+              // Owner 2026-12-09: the run's flaky tests (passed on their retry) go into the flaky
+              // ledger, whatever the outcome; enough of them open the "Flaky tests" Todo card.
+              decided.flakyCard =
+                outcome.kind !== "error" && Option.isSome(current)
+                  ? yield* flakyLedgerWrite(current.value, run.id, outcome.report)
+                  : null;
               const card =
                 Option.isSome(current) && current.value.column === "test" && (!retry || liveRunOf(run.cardId) === undefined)
                   ? current.value
@@ -2801,6 +2813,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           )
           .pipe(Effect.orDie);
         if (decided.step !== null) onStep(decided.step);
+        // A "Flaky tests" card opened or joined in Todo: the dispatcher may pull it.
+        if (decided.flakyCard !== null) yield* Effect.suspend(() => requestDispatch());
         // Card sub-chats: its agents end with the work (forked; re-checked under the lock).
         if (decided.done) yield* cardThreads.doneCard(run.cardId);
         // Final review A-M2: a report this run will never store (the run had already ended, or the

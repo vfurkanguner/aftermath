@@ -1167,7 +1167,29 @@ const projectMcpServersMigration = Effect.gen(function* () {
 });
 
 /**
- * 0052 follow-up kinds (owner decision 2026-12-08): `cards.kind` (NULL: an ordinary card;
+ * 0052 flaky-test policy (owner 2026-12-09): the flaky ledger, append-only. One row per test that
+ * failed, then passed on its retry on the same branch, in a card's test run: `name` (spec › title),
+ * the first attempt's `message`, the branch's `sha` (null: the suite did not say), `at`. A deleted
+ * card or run leaves its rows (the evidence outlives the card).
+ */
+const testFlakesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS test_flakes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    card_id TEXT,
+    card_title TEXT NOT NULL,
+    run_id TEXT,
+    name TEXT NOT NULL,
+    message TEXT NOT NULL,
+    sha TEXT,
+    at TEXT NOT NULL
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS test_flakes_project_at ON test_flakes (project_id, at)`;
+});
+
+/**
+ * 0053 follow-up kinds (owner decision 2026-12-08): `cards.kind` (NULL: an ordinary card;
  * `follow-up`: an approve's minor and nit findings, `follow-up-batch`: the weekly card collecting
  * them), `cards.follow_up_keys` (JSON array: the keys of the findings a follow-up card holds, for
  * dedupe; NULL: none), `cards.follow_up_of` (an archived follow-up card: the weekly card that
@@ -1242,5 +1264,6 @@ export const migrations = {
   "0049_card_main_conflict": cardMainConflictMigration,
   "0050_thread_move_follow_ups": threadMoveFollowUpsMigration,
   "0051_project_mcp_servers": projectMcpServersMigration,
-  "0052_follow_up_kinds": followUpKindsMigration,
+  "0052_test_flakes": testFlakesMigration,
+  "0053_follow_up_kinds": followUpKindsMigration,
 };

@@ -1,7 +1,13 @@
-import { BOARD_COLUMN_LABELS, type BoardColumn as BoardColumnId } from "@aftermath/contracts";
+import {
+  BOARD_COLUMN_LABELS,
+  type BoardColumn as BoardColumnId,
+  flakyBadgeCopy,
+  flakyBadgeTitle,
+} from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useEffect, useState } from "react";
-import { useColumnIds, useDropIndicator } from "@/data/board";
+import { Badge } from "@/components/ui/badge";
+import { useBoardFlakyTests, useColumnIds, useDropIndicator } from "@/data/board";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
@@ -42,6 +48,20 @@ function useMountedCount(total: number): number {
 /** Where a dragged card would land: a line that takes no space (its margins cancel the gap). */
 function DropLine() {
   return <div data-testid="board-drop-indicator" aria-hidden="true" className="board-drop-indicator" />;
+}
+
+/**
+ * Owner 2026-12-09: the Test column's count of tests that passed only on their retry in the last 7
+ * days (the flaky ledger). Nothing when there are none.
+ */
+function FlakyBadge({ projectId }: { projectId: string }) {
+  const count = useBoardFlakyTests(projectId);
+  if (count === 0) return null;
+  return (
+    <Badge data-testid="board-column-flaky" variant="outline" title={flakyBadgeTitle(count)} className="text-text-muted">
+      {flakyBadgeCopy(count)}
+    </Badge>
+  );
 }
 
 /**
@@ -92,6 +112,7 @@ export const BoardColumn = memo(function BoardColumn({
           <NewCard projectId={projectId} column={column} label={label} />
         ) : null}
         {column === "merge" ? <MergeColumnTools projectId={projectId} /> : null}
+        {column === "test" ? <FlakyBadge projectId={projectId} /> : null}
       </header>
       <div
         ref={ref}

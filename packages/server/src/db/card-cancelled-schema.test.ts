@@ -38,7 +38,7 @@ const bootBefore0045 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlC
 const seedCard = (dataDir: string, column: "merge" | "done" | "backlog", id = "card-1") =>
   Effect.gen(function* () {
     const project = yield* Projects.insertOrGet({ name: "p", path: join(dataDir, "proj") });
-    // Raw SQL: `Cards.insert` reads back columns later migrations add (0052's).
+    // Raw SQL: `Cards.insert` reads back columns later migrations add (0053's).
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
