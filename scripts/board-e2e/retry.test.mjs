@@ -1,0 +1,206 @@
+// node --test scripts/board-e2e/retry.test.mjs
+//
+// The flaky-test policy (owner 2026-12-09): a failed test is re-run once on the branch before the
+// card (or main) is blamed. A fake suite plays each attempt: the first run, the retry on the
+// branch, the run at main's head; each writes Playwright JSON like the real lanes do.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { EXIT_FAILED, EXIT_PASSED, judgeFailures } from "./judge.mjs";
+import { MAIN_CHECK_MIN_MS } from "./main-check.mjs";
+import { failedKeys, toHtml, toReportDocument } from "./report.mjs";
+import { markRetried, RETRY_MAX_TESTS, RETRY_MIN_MS, retriedOutcomes, retryBudget, suiteCommand } from "./retry.mjs";
+
+const SPEC = "phase-5-review.spec.ts";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const MAIN_SHA = "fedcba9876543210fedcba9876543210fedcba98";
+
+/** One lane's Playwright JSON: `outcomes` maps a title to "pass" or a failure's message. */
+const lane = (outcomes) => ({
+  lane: "functional",
+  report: {
+    stats: { duration: 1 },
+    suites: [
+      {
+        title: SPEC,
+        file: SPEC,
+        specs: Object.entries(outcomes).map(([title, outcome]) => ({
+          title,
+          file: SPEC,
+          tests: [
+            {
+              status: outcome === "pass" ? "expected" : "unexpected",
+              results: [outcome === "pass" ? { status: "passed" } : { status: "failed", error: { message: outcome } }],
+            },
+          ],
+        })),
+      },
+    ],
+  },
+});
+
+/**
+ * A fake suite: `attempts` is what each test does on the first run, on the retry and at main
+ * (`[first, retry, main]`, each "pass" or a message). Records what was re-run where.
+ */
+function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry = true } = {}) {
+  const pick = (i, only) =>
+    Object.fromEntries(
+      Object.entries(attempts)
+        .filter(([title]) => only === undefined || only.includes(title))
+        .map(([title, steps]) => [title, steps[i] ?? "pass"]),
+    );
+  const calls = { rerun: [], onMain: [] };
+  const first = toReportDocument([lane(pick(0))]).doc;
+  const run = () =>
+    judgeFailures(first, {
+      retry,
+      mainCheck,
+      base: "main",
+      sha: SHA,
+      remainingMs,
+      rerun: async (tests, limitMs) => {
+        const titles = tests.map((t) => t.titlePath.at(-1));
+        calls.rerun.push({ titles, limitMs });
+        return { outcomes: retriedOutcomes([lane(pick(1, titles))]) };
+      },
+      onMain: async (tests) => {
+        const titles = tests.map((t) => t.titlePath.at(-1));
+        calls.onMain.push(titles);
+        return { sha: MAIN_SHA, onMain: failedKeys([lane(pick(2, titles))]) };
+      },
+    });
+  return { first, calls, run };
+}
+
+const byTitle = (doc, title) => doc.run.results.find((r) => r.titlePath.at(-1) === title);
+
+test("fails, then passes on the retry: flaky, listed apart, the run passes (no round), main never asked", async () => {
+  const suite = fakeSuite({ ok: ["pass"], wobbly: ["rpc GetCard: no Exit within 5000 ms", "pass"] });
+  const { doc, exit, flaky } = await suite.run();
+  assert.equal(exit, EXIT_PASSED);
+  assert.deepEqual(suite.calls.rerun.map((c) => c.titles), [["wobbly"]]);
+  assert.deepEqual(suite.calls.onMain, [], "a flaky test never goes to the main check");
+  assert.deepEqual(flaky, [`${SPEC} › wobbly`]);
+  const r = byTitle(doc, "wobbly");
+  assert.equal(r.status, "flaky");
+  assert.equal(r.flakyOnRetry, true);
+  assert.equal(r.attempts[0].error.message, "rpc GetCard: no Exit within 5000 ms", "the first attempt's message is kept");
+  assert.deepEqual(doc.run.summary, { selected: 2, passed: 1, failed: 0, flaky: 1 });
+  assert.equal(doc.commit, SHA, "the branch's sha, for the board's flaky ledger");
+  assert.match(doc.notes[0], /^Flaky \(passed on retry \(0123456789\)\): 1 test\(s\).*wobbly/);
+  const html = toHtml(doc);
+  assert.match(html, /<h2>Flaky \(passed on retry\)<\/h2><ul><li><b>phase-5-review\.spec\.ts › wobbly<\/b><pre>rpc GetCard/);
+  assert.doesNotMatch(html.split("<h2>Passed</h2>")[1] ?? "", /wobbly/, "a flaky test is not listed as passed");
+});
+
+test("fails twice and passes on main: a real failure, this change's", async () => {
+  const suite = fakeSuite({ broken: ["expect(x).toBe(1)", "expect(x).toBe(1)", "pass"] });
+  const { doc, exit, flaky } = await suite.run();
+  assert.equal(exit, EXIT_FAILED);
+  assert.deepEqual(flaky, []);
+  assert.deepEqual(suite.calls.onMain, [["broken"]], "only after failing twice is main asked");
+  const r = byTitle(doc, "broken");
+  assert.equal(r.status, "failed");
+  assert.equal(r.preExistingOnMain, undefined);
+  assert.match(r.attempts.at(-1).error.message, /\[failed again when re-run on this branch\]/);
+  assert.match(r.attempts.at(-1).error.message, /\[checked against main fedcba9876: passes there, so this change's\]/);
+  assert.equal(doc.run.summary.failed, 1);
+  assert.ok(doc.notes.some((n) => n.startsWith("Failed twice on this branch")));
+});
+
+test("fails twice and fails on main the same way: pre-existing on main, the run passes", async () => {
+  const suite = fakeSuite({ mains: ["Locator: x\nTimeout 30000ms", "Locator: x\nTimeout 30000ms", "Locator: x\nTimeout 30000ms"] });
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_PASSED);
+  const r = byTitle(doc, "mains");
+  assert.equal(r.status, "failed", "still listed as failed");
+  assert.equal(r.preExistingOnMain, true);
+  assert.equal(doc.run.summary.failed, 0);
+  assert.equal(doc.run.summary.preExistingOnMain, 1);
+});
+
+test("a mix: the flaky one is listed, the twice-failed one still counts; only it goes to main", async () => {
+  const suite = fakeSuite({
+    wobbly: ["Test timeout of 30000ms exceeded.", "pass"],
+    broken: ["expect(x).toBe(1)", "expect(x).toBe(1)", "pass"],
+  });
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_FAILED);
+  assert.deepEqual(suite.calls.onMain, [["broken"]]);
+  assert.equal(byTitle(doc, "wobbly").status, "flaky");
+  assert.equal(byTitle(doc, "broken").status, "failed");
+  assert.deepEqual(doc.run.summary, { selected: 2, passed: 0, failed: 1, flaky: 1 });
+  assert.ok(doc.notes.some((n) => n.startsWith("Flaky (passed on retry")), "the report always lists the flaky ones");
+});
+
+test("an affected-tests run (no main check): retried on the branch all the same", async () => {
+  const suite = fakeSuite({ broken: ["boom", "boom"], wobbly: ["boom", "pass"] }, { mainCheck: false });
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_FAILED);
+  assert.deepEqual(suite.calls.rerun.map((c) => c.titles.sort()), [["broken", "wobbly"]]);
+  assert.deepEqual(suite.calls.onMain, []);
+  assert.equal(doc.run.summary.flaky, 1);
+});
+
+test("a test the retry did not report keeps its failure (never hidden)", () => {
+  const first = toReportDocument([lane({ gone: "boom" })]).doc;
+  const { doc, flaky } = markRetried(first, new Map(), { sha: SHA });
+  assert.deepEqual(flaky, []);
+  assert.equal(doc.run.summary.failed, 1);
+  assert.match(byTitle(doc, "gone").attempts[0].error.message, /not re-run on this branch: the retry did not report it/);
+});
+
+test("a retry that could not run: every failure counts, and the report says why", () => {
+  const first = toReportDocument([lane({ a: "boom" })]).doc;
+  const { doc } = markRetried(first, null, { sha: SHA, why: "the retry wrote no report" });
+  assert.equal(doc.run.summary.failed, 1);
+  assert.match(doc.notes[0], /^Not re-run on this branch: the retry wrote no report\. Every failure counts\./);
+});
+
+test("the retry fits the deadline: it leaves the main check its time, or does not start", async () => {
+  // 30 min left: the retry may take what the main check (15) does not need.
+  const ample = fakeSuite({ broken: ["boom", "boom", "pass"] }, { remainingMs: () => 30 * 60_000 });
+  await ample.run();
+  assert.equal(ample.calls.rerun[0].limitMs, 30 * 60_000 - MAIN_CHECK_MIN_MS);
+
+  // 16 min left on a whole-suite run: the retry would eat the main check's time, so it is skipped.
+  const tight = fakeSuite({ broken: ["boom", "boom", "pass"] }, { remainingMs: () => 16 * 60_000 });
+  const { doc, exit } = await tight.run();
+  assert.deepEqual(tight.calls.rerun, []);
+  assert.equal(exit, EXIT_FAILED);
+  assert.match(doc.notes.find((n) => n.startsWith("Not re-run")) ?? "", /only 16 min of the run's time left/);
+
+  // No main check (an affected run): the whole remainder is the retry's.
+  const affected = fakeSuite({ wobbly: ["boom", "pass"] }, { remainingMs: () => 5 * 60_000, mainCheck: false });
+  const passed = await affected.run();
+  assert.equal(affected.calls.rerun[0].limitMs, 5 * 60_000);
+  assert.equal(passed.exit, EXIT_PASSED);
+});
+
+test("retryBudget: no deadline, too many failures, too little time", () => {
+  assert.deepEqual(retryBudget({ remainingMs: null, failures: 1 }), { limitMs: null });
+  assert.match(retryBudget({ remainingMs: null, failures: RETRY_MAX_TESTS + 1 }).skip, /not flakiness/);
+  assert.equal(retryBudget({ remainingMs: RETRY_MIN_MS, failures: 1 }).limitMs, RETRY_MIN_MS);
+  assert.ok("skip" in retryBudget({ remainingMs: RETRY_MIN_MS - 1, failures: 1 }));
+});
+
+test("--no-retry: failures go straight to the main check, as before", async () => {
+  const suite = fakeSuite({ broken: ["boom", "pass", "pass"] }, { retry: false });
+  const { exit } = await suite.run();
+  assert.deepEqual(suite.calls.rerun, []);
+  assert.deepEqual(suite.calls.onMain, [["broken"]]);
+  assert.equal(exit, EXIT_FAILED);
+});
+
+test("the retry runs with the first attempt's settings: only the specs, the grep and the report dir differ", () => {
+  const workersEnv = { AFTERMATH_E2E_WORKERS: "2" };
+  const a = suiteCommand({ runMjs: "e2e/run.mjs", specs: ["a.spec.ts", "b.spec.ts"], grep: "x", jsonDir: "/o/playwright", workersEnv });
+  const b = suiteCommand({ runMjs: "e2e/run.mjs", specs: ["b.spec.ts"], grep: "y", jsonDir: "/o/playwright-retry", workersEnv });
+  const strip = (c) => ({
+    args: c.args.filter((x) => !x.endsWith(".spec.ts") && x !== "x" && x !== "y"),
+    env: { ...c.env, AFTERMATH_E2E_JSON_DIR: undefined },
+  });
+  assert.deepEqual(strip(a), strip(b));
+  assert.ok(a.args.includes("--grep-invert"));
+  assert.equal(b.env.AFTERMATH_E2E_WORKERS, "2");
+});

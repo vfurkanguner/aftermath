@@ -21,9 +21,21 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a reason the selection states (`wholeSuiteReasons`): the change touches the e2e harness (`e2e/run.mjs`, the Playwright config, global setup/teardown, `helpers/launch.ts`, `helpers/target.ts`), a helper 20 or more specs import, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). The report's first note says which: "Ran the whole suite: …" or "Ran only the tests this change affects …".
 
+## Flaky tests: retried once on the branch first
+
+Owner decision 2026-12-09. When a run fails, each failed test is first run once more on the same branch (`scripts/board-e2e/retry.mjs`, `judge.mjs`). The retry uses the same worktree and slot and a fresh Playwright process, so it gets fresh workers. It uses the same settings as the first attempt: one `suiteCommand` builds both, and only the specs, the `--grep` and the report dir differ. A failed test in a serial spec is re-run with its whole spec.
+
+- **Passes on the retry: flaky.** The report marks it `status: "flaky"` with `flakyOnRetry` and keeps the first attempt's message. It lists it under "Flaky (passed on retry)" and in the notes. It leaves `summary.failed`, so it doesn't fail the run and doesn't spend a round.
+- **Fails again: a real failure on this branch.** Only these go on to the main check below.
+- **Not re-run** (the retry was cut short, wrote no report, or didn't report the test): the failure keeps counting, and its message says why.
+
+The retry has its own budget inside the run's deadline. The plan reserves `RETRY_RESERVE_MS` (10 min) for every run, plus the main check's 15 min for a whole-suite run. The retry starts only if at least 2 min would be left after the main check's need, and it is stopped when that time runs out. With more than 20 failures it is skipped, because that many is not flakiness. `--no-retry` turns it off.
+
+The board keeps each flaky test (spec › title, the message, the branch's sha, the date) in its append-only flaky ledger (`test_flakes`). A test that is flaky 3 or more times in 7 days opens the project's one "Flaky tests: <names>" Todo card, or is added to it while it waits in Backlog or Todo, with the evidence. The Test column's header shows how many tests were flaky in the last 7 days ("2 flaky").
+
 ## Failures already on main
 
-A card whose change runs the whole suite (the harness, the boot path) inherits main's failures in specs that main's own affected-only runs never selected. So when a whole-suite run fails, the adapter runs only the failed tests again at the base's head (`--base`, default `main`), in a clean detached worktree of it (install, build, the same isolated run; `scripts/board-e2e/main-check.mjs`). A test that fails there too is **pre-existing on main**:
+A card whose change runs the whole suite (the harness, the boot path) inherits main's failures in specs that main's own affected-only runs never selected. So when a whole-suite run fails, the adapter runs only the tests that failed twice (above) again at the base's head (`--base`, default `main`), in a clean detached worktree of it (install, build, the same isolated run; `scripts/board-e2e/main-check.mjs`). A test that fails there too is **pre-existing on main**:
 - the report keeps it as failed, marks it `preExistingOnMain`, and lists it under "Pre-existing on main" with main's sha;
 - it does not count against the card. When every failure is main's, the run passes.
 
@@ -74,4 +86,4 @@ A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). 
 
 ## Tests
 
-`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`), the iOS simulator rig's per-checkout DerivedData, `.xctestrun` pick and stale-log sweep (`ios-devices.test.mjs`).
+`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`), the flaky retry with a fake suite (flaky, failed twice and this change's, failed twice and main's, the deadline; `retry.test.mjs`), the iOS simulator rig's per-checkout DerivedData, `.xctestrun` pick and stale-log sweep (`ios-devices.test.mjs`).

@@ -86,6 +86,8 @@ export interface BoardMeta {
    * left out of the shown Backlog list and gathered in its closed "Archived (N)" group.
    */
   readonly archived: readonly string[];
+  /** Owner 2026-12-09: tests that passed only on retry in the last 7 days (the Test column's badge). */
+  readonly flakyTests: number;
 }
 
 
@@ -115,6 +117,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   needsYou: EMPTY_IDS,
   autoRounds: AUTO_ROUNDS_DEFAULT,
   archived: EMPTY_IDS,
+  flakyTests: 0,
 });
 const MISSING_TAG = "NotFound";
 
@@ -375,6 +378,7 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     sameIds(prev.needsYou, next.needsYou) &&
     sameIds(prev.archived, next.archived) &&
     prev.autoRounds === next.autoRounds &&
+    prev.flakyTests === next.flakyTests &&
     sameGit(prev.git, next.git)
   ) {
     return;
@@ -440,6 +444,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     needsYou,
     autoRounds,
     archived,
+    flakyTests: board.flakyTests ?? 0,
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -550,6 +555,12 @@ export const useBoardGitBranch = (projectId: string): string | null => {
 export const useBoardMergePaused = (projectId: string): boolean => {
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.mergePaused ?? false);
+};
+
+/** Owner 2026-12-09: the Test column's flaky badge (tests that passed only on retry, last 7 days). */
+export const useBoardFlakyTests = (projectId: string): number => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.flakyTests ?? 0);
 };
 
 /** "Needs you": the board's automatic rounds per card (a card's `2/3`). */

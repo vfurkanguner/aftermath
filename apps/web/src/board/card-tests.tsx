@@ -41,7 +41,11 @@ const COPY = {
   showAll: "Show all",
   showLess: "Show less",
   setUpBusy: "Asking the agent…",
+  flaky: "Flaky (passed on retry)",
 } as const;
+
+/** A flaky test's first failure, in one line (the whole message is in the report). */
+const firstLine = (message: string): string => message.split("\n").find((l) => l.trim() !== "")?.trim() ?? message;
 
 /**
  * What a project without an e2e setup lacks (no config file, no E2E command), read from its test
@@ -206,6 +210,16 @@ export function CardTests({
         <p data-testid="drawer-test-omitted" className="text-[12px] text-text-muted">
           {`And ${report.failuresOmitted} more failing ${report.failuresOmitted === 1 ? "test" : "tests"} in the report.`}
         </p>
+      ) : null}
+      {report !== null && !errored && (report.flaky ?? []).length > 0 ? (
+        <div data-testid="drawer-test-flaky" className="flex flex-col gap-0.5">
+          <p className="text-[12px] text-text">{COPY.flaky}</p>
+          <SkipList
+            testId="drawer-test-flaky-list"
+            tests={(report.flaky ?? []).map((f) => ({ name: f.name, reason: firstLine(f.message) }))}
+            more={report.flakyOmitted ?? 0}
+          />
+        </div>
       ) : null}
       {report !== null && reportSkips > 0 ? (
         <SkipList testId="drawer-test-skips" tests={report.skipped ?? []} more={report.skippedOmitted ?? 0} />

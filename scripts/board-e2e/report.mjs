@@ -169,10 +169,11 @@ export function withoutLaneReports(lanes, checks, runExit) {
 // longer counts against the card (summary.failed); the notes say so and name main's sha.
 
 const FAILING = new Set(["failed", "timed-out"]);
-const keyOf = (file, titlePath) => `${String(file ?? "").split("/").pop()}\u0000${titlePath.join(" › ")}`;
+/** What names one test across runs: its spec file's name and its title path. */
+export const keyOf = (file, titlePath) => `${String(file ?? "").split("/").pop()}\u0000${titlePath.join(" › ")}`;
 
 /** Whether a result is a failure of a test that can be re-run by name (not a lane error or a check). */
-const rerunnable = (r) =>
+export const rerunnable = (r) =>
   r.selected !== false && FAILING.has(r.status) && r.check !== true && typeof r.file === "string" && r.file !== "";
 
 /**
@@ -309,6 +310,7 @@ export function toHtml(doc, { selected = [] } = {}) {
   const failed = results.filter((r) => r.status === "failed" || r.status === "timed-out");
   const failing = failed.filter((r) => r.preExistingOnMain !== true);
   const preExisting = failed.filter((r) => r.preExistingOnMain === true);
+  const flaky = results.filter((r) => r.status === "flaky");
   const row = (r) =>
     `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>` +
     (r.attempts?.[0]?.error ? `<pre>${escapeHtml(r.attempts[0].error.message)}</pre>` : "") +
@@ -336,7 +338,8 @@ export function toHtml(doc, { selected = [] } = {}) {
     ),
     list("Failures", failing.map(row)),
     list("Pre-existing on main (also fail at main's head; not this change's)", preExisting.map(row)),
-    list("Passed", results.filter((r) => r.status === "passed" || r.status === "flaky").map(row)),
+    list("Flaky (passed on retry)", flaky.map(row)),
+    list("Passed", results.filter((r) => r.status === "passed").map(row)),
     "</body></html>",
     "",
   ].join("\n");
