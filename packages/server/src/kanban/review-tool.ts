@@ -91,14 +91,25 @@ export const EVIDENCE_NOT_A_BLOCKER = (i: number) =>
 const EVIDENCE_CARRIED_NOTE = "carried from the last review";
 
 /**
- * Phrases that claim only that something was not run, verified or evidenced. A finding anchored
+ * What a test run is called: every evidence pattern names one, so a code claim about a missing
+ * check ("the webhook signature is never verified", "token verification is missing", "no cleanup
+ * runs") is never read as asking for a test run.
+ */
+const TEST_RUN_WORDS = String.raw`(?:e2e|end-to-end|test|tests|suite|playwright|ci|runtime)`;
+/**
+ * Phrases that claim only that tests were not run or their evidence is missing. A finding anchored
  * at a line points at code, so it is never read as one.
  */
 const EVIDENCE_PATTERNS: ReadonlyArray<RegExp> = [
-  /\b(no|missing|without|lacks?|lacking|absent)\b[^.;]{0,40}\b(runs?|evidence|verification|proof|test results?|e2e results?)\b/i,
-  /\b(not|never)\s+(been\s+|yet\s+)?(verified|re-?run|run\s+(on|at|against|in)\s+(this|the)\s+(head|commit|branch|change))\b/i,
-  /\b(unverified|untested\s+at\s+runtime)\b/i,
-  /\b(evidence|verification|proof)\b[^.;]{0,30}\b(is\s+|are\s+)?(missing|absent|lacking|required|needed)\b/i,
+  // "no e2e run exists", "missing test results", "without runtime evidence".
+  new RegExp(String.raw`\b(no|missing|without|lacks?|lacking|absent)\b[^.;]{0,30}\b${TEST_RUN_WORDS}\s+(runs?|results?|evidence|verification|proof|pass(es)?)\b`, "i"),
+  // "e2e evidence is missing", "test verification is required".
+  new RegExp(String.raw`\b${TEST_RUN_WORDS}\s+(evidence|verification|proof|results?|runs?)\b[^.;]{0,30}\b(missing|absent|lacking|required|needed)\b`, "i"),
+  // "the required 5× verification is missing" (a repeat count names a test run).
+  /\b\d+\s*[x×]\s*(verification|runs?|repeats?)\b[^.;]{0,30}\b(missing|absent|lacking|required|needed|not)\b/i,
+  // "has not been run on this HEAD", "never ran against the branch".
+  /\b(not|never)\s+(been\s+|yet\s+)?(run|ran|executed|tested)\s+(on|at|against)\s+(this|the)\s+(head|commit|branch)\b/i,
+  /\buntested\s+at\s+runtime\b/i,
 ];
 
 /** Whether a finding's only claim is that a run, a verification or runtime evidence is missing. */
@@ -288,7 +299,8 @@ export const parseReviewInput = (
     for (const check of checks) {
       if (check.status !== "not-fixed") continue;
       const carried = prior[check.finding - 1]!;
-      if (isEvidenceClaim(carried)) {
+      // Only a blocking one: a minor or nit carried finding stays a finding (the follow-up card).
+      if (BLOCKING_SEVERITIES.includes(carried.severity) && isEvidenceClaim(carried)) {
         instructions.push(evidenceInstruction(carried, true));
         evidenceOut = true;
       } else findings.push(carried);

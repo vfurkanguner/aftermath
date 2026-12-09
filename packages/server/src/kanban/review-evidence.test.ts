@@ -43,9 +43,10 @@ test("an unmarked blocker or major whose only claim is a missing run is refused 
   for (const text of [
     "No e2e run exists on this HEAD.",
     "The required 5× verification is missing.",
-    "This change is unverified: run the drag spec first.",
-    "Evidence is missing that the suite passes.",
-    "Has not been verified.",
+    "E2e evidence is missing for the drag fix.",
+    "The change has not been run on this HEAD.",
+    "Missing test results: nothing shows the suite passes.",
+    "Without runtime evidence this cannot be approved.",
   ]) {
     for (const severity of ["blocker", "major"]) {
       const got = parseReviewInput({ verdict: "changes", summary: "s", findings: findings([{ severity, text }]) });
@@ -77,13 +78,38 @@ test("real code blockers still block, also beside an evidence finding", () => {
   expect(isEvidenceClaim(anchored as ReviewFinding)).toBe(false);
   expect((parseReviewInput({ verdict: "changes", summary: "s", findings: findings([anchored]) }) as ReviewReport).verdict).toBe("changes");
   // Ordinary code findings never read as evidence claims.
+  // Code claims about a missing check, with no line (often there is no honest single line for
+  // missing code): never read as asking for a test run, so never refused or converted.
   for (const text of [
     "The migration runs twice when the app restarts.",
     "Missing null check: the handler throws on an empty body.",
     "The test asserts the wrong column.",
+    "Missing input validation: the server runs the command unescaped",
+    "The webhook signature is never verified, so anyone can post events",
+    "Token verification is missing in auth middleware: any token passes",
+    "No cleanup runs when the turn is aborted, leaking the worktree",
+    "Without a lock, the migration runs twice",
+    "docs: verification step is missing from README",
   ]) {
     expect(isEvidenceClaim({ text }), text).toBe(false);
+    const blocker = parseReviewInput({ verdict: "changes", summary: "s", findings: findings([{ file: "src/a.ts", severity: "blocker", text }]) });
+    expect((blocker as ReviewReport).verdict, text).toBe("changes");
   }
+});
+
+test("a carried code blocker stays open, even worded about verification; a carried nit stays a finding", () => {
+  const prior: ReadonlyArray<ReviewFinding> = [
+    { file: "src/hook.ts", severity: "blocker", text: "The webhook signature is never verified, so anyone can post events" },
+    { severity: "nit", text: "no e2e run exists for the docs change" },
+  ];
+  const previous = JSON.stringify([
+    { finding: 1, status: "not-fixed" },
+    { finding: 2, status: "not-fixed" },
+  ]);
+  const got = parseReviewInput({ verdict: "changes", summary: "Still open.", findings: "[]", previous }, prior) as ReviewReport;
+  expect(got.verdict).toBe("changes");
+  expect(got.findings).toEqual(prior);
+  expect(got.testInstructions).toBeUndefined();
 });
 
 test("changes with no finding at all is still refused (evidence is what turns it into an approve)", () => {

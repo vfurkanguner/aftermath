@@ -4,7 +4,9 @@
 // `suiteInstructions`). This adds the specs to the selection (whole, within `--max` unless the whole
 // suite runs) and runs the selection `repeatEach` times (`--repeat-each`), at most `REPEAT_MAX`.
 // The board's time limit stays the owner's: the plan counts the repeats, and the board's budget
-// never grows past the whole suite's.
+// never grows past the whole suite's. So the repeat is kept within it (`repeatWithinBudget`): a
+// whole-suite run is never repeated, an affected run at most until it reaches the suite's size;
+// the report's notes say when the repeat was cut and why.
 
 import { testBlocksOf, unrunnableReason } from "./select.mjs";
 
@@ -36,7 +38,7 @@ const specNameOf = (path) => path.replace(/^\.\//, "").replace(/^e2e\//, "");
  * The selection with the requested specs added (each runs whole), the notes saying what was added
  * or not and why, and the repeat count. `instructions` null: the selection as it was.
  */
-export function applyInstructions(selection, instructions, { specs, captureBrowserInstalled }) {
+export function applyInstructions(selection, instructions, { specs, captureBrowserInstalled, suiteTests = null }) {
   if (instructions === null) return { selection, notes: [], repeatEach: 1 };
   const known = new Map(specs.map((s) => [s.name, s]));
   const run = selection.run.map((r) => ({ ...r, why: [...r.why] }));
@@ -66,8 +68,31 @@ export function applyInstructions(selection, instructions, { specs, captureBrows
     }
     notes.push(`Ran ${name} whole: the review asked for it.`);
   }
-  if (instructions.repeatEach > 1) notes.push(`Ran every selected test ${instructions.repeatEach} times: the review asked for it.`);
-  return { selection: { ...selection, run }, notes, repeatEach: instructions.repeatEach };
+  const repeatEach = repeatWithinBudget({ asked: instructions.repeatEach, whole: selection.whole.length > 0, tests: testCountOf(run), suiteTests });
+  if (repeatEach > 1) notes.push(`Ran every selected test ${repeatEach} times: the review asked for it.`);
+  if (repeatEach < instructions.repeatEach) {
+    notes.push(
+      selection.whole.length > 0
+        ? `The review asked to run the tests ${instructions.repeatEach} times; not repeated: this run is the whole suite, and repeating it would pass the owner's time budget for one test run.`
+        : `The review asked to run the tests ${instructions.repeatEach} times; ran them ${repeatEach} times: more would pass the owner's time budget for one test run (the whole suite's ${suiteTests} tests).`,
+    );
+  }
+  return { selection: { ...selection, run }, notes, repeatEach };
+}
+
+const testCountOf = (run) => run.reduce((n, r) => n + r.count, 0);
+
+/**
+ * The repeat count the owner's time budget allows: the board's limit grows with the selection's
+ * share of the suite, never past one whole-suite run (packages/server/src/kanban/test-slots.ts,
+ * `suiteBudgetMs`). So a whole-suite run is never repeated, and an affected run is repeated at most
+ * as often as its tests × repeats stay within the suite's size. `suiteTests` unknown (null): as asked.
+ */
+export function repeatWithinBudget({ asked, whole, tests, suiteTests }) {
+  if (asked <= 1) return 1;
+  if (whole) return 1;
+  if (suiteTests === null || suiteTests === undefined || tests <= 0) return asked;
+  return Math.max(1, Math.min(asked, Math.floor(suiteTests / tests)));
 }
 
 /** The Playwright args of a repeat count. */

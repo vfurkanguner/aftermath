@@ -23,7 +23,7 @@ Every board test run takes this path, the "suite only" one (no test-writing turn
 
 ## What the review asks for
 
-A review judges the diff; it never blocks on a missing e2e run (its sandbox cannot launch Electron, and this stage runs right after an approve). When a card asks for specific verification ("run X 5×"), the approving review records it as test instructions, and the board passes them to the suite as `E2E_TEST_INSTRUCTIONS` (`{"specs":["e2e/x.spec.ts"],"repeatEach":5}`). `scripts/board-e2e/instructions.mjs` adds each spec whole (within `--max`, unless the whole suite runs) and passes `--repeat-each` (at most 5). The plan counts the repeats, so the board's time limit grows with them, never past the whole suite's. The report's notes say what was added, and what was not and why.
+A review judges the diff; it never blocks on a missing e2e run (its sandbox cannot launch Electron, and this stage runs right after an approve). When a card asks for specific verification ("run X 5×"), the approving review records it as test instructions, and the board passes them to the suite as `E2E_TEST_INSTRUCTIONS` (`{"specs":["e2e/x.spec.ts"],"repeatEach":5}`). `scripts/board-e2e/instructions.mjs` adds each spec whole (within `--max`, unless the whole suite runs) and passes `--repeat-each` (at most 5). The plan counts the repeats, so the board's time limit grows with them, never past the whole suite's. So the repeat stays inside that budget: a whole-suite run is never repeated, and an affected run is repeated at most until its tests × repeats reach the suite's size. The report's notes say what was added, and what was not and why.
 
 ## Failures already on main
 

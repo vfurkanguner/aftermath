@@ -335,7 +335,12 @@ const { mergeBase, changed } = changedFiles(opts.base);
 const specs = specFiles();
 const specSources = new Map(specs.map((s) => [s.name, s.source]));
 const captureBrowserInstalled = existsSync(join(E2E_DIR, ".browsers"));
-// The approving review's extra specs and repeat count (scripts/board-e2e/instructions.mjs).
+/** Every test the dev build can run here: the plan's suite size, and the repeat's budget. */
+const suiteTests = specs
+  .filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null)
+  .reduce((n, s) => n + testBlocksOf(s.source).blocks.length, 0);
+// The approving review's extra specs and repeat count (scripts/board-e2e/instructions.mjs), the
+// repeat kept within the owner's time budget.
 const { selection, notes: askedNotes, repeatEach } = applyInstructions(
   selectSpecs({
     changed,
@@ -345,7 +350,7 @@ const { selection, notes: askedNotes, repeatEach } = applyInstructions(
     max: opts.max,
   }),
   readInstructions(process.env),
-  { specs, captureBrowserInstalled },
+  { specs, captureBrowserInstalled, suiteTests },
 );
 const grep = grepOf(selection);
 const notes = [...selectionNotes(selection), ...askedNotes];
@@ -407,11 +412,10 @@ const go = await awaitSlot(
   process.env,
   {
     wholeSuite,
-    // Repeats count as tests: the board's budget grows with them, never past the whole suite's.
+    // Repeats count as tests: the board's budget grows with them, never past the whole suite's
+    // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
     tests: testCount(selection) * repeatEach,
-    suiteTests: specs
-      .filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null)
-      .reduce((n, s) => n + testBlocksOf(s.source).blocks.length, 0),
+    suiteTests,
     // The main check's budget, reserved by the board up front (a failed whole-suite run re-runs its
     // failures at main's head; it needs this much of the run's time left).
     reserveMs: wholeSuite && opts.mainCheck ? MAIN_CHECK_MIN_MS : 0,
