@@ -50,6 +50,8 @@ export const runStatusLabel = (run: ScheduledRun): string => {
       return "Skipped: daily cap reached";
     case "missed":
       return "Missed: the Mac was off or asleep";
+    case "skipped-unchanged":
+      return "Skipped: main has not changed since its last green run";
   }
 };
 
@@ -68,6 +70,7 @@ export const runStatusWord = (run: ScheduledRun): string => {
       return "Failed";
     case "skipped-overlap":
     case "skipped-cap":
+    case "skipped-unchanged":
       return "Skipped";
     case "missed":
       return "Missed";

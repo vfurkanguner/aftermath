@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, join, sep } from "node:path";
 import {
@@ -57,6 +57,7 @@ import {
   type TurnFailureReason,
   type WatchdogLimits,
   E2E_FOLDER_OUTSIDE_COPY,
+  E2E_NIGHTLY_ENV,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
   MAX_RUNNING_MAX,
@@ -290,6 +291,7 @@ import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { approveFindingsWrite, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
+import { type MainRedInput, mainRedWrite } from "./main-red.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -416,6 +418,11 @@ const NEVER_SENT_REV = -1;
 const SUITE_OUTPUT_DIR = ".aftermath/e2e";
 /** Without a data dir (never in the app): kept reports stay under the output dir. */
 const KEPT_FALLBACK_DIR = "kept";
+/** 2026-12-10: the nightly's kept reports (`<dataDir>/test-reports/main-nightly-<runId>`), newest few kept. */
+export const MAIN_REPORT_PREFIX = "main-nightly-";
+const MAIN_REPORTS_KEPT = 7;
+export const MAIN_SUITE_SANDBOXED_COPY =
+  "The nightly runs the suite only outside the sandbox: turn on “Run the test suite outside the sandbox” (Board → Tests).";
 const MS_PER_MINUTE = 60_000;
 /** Ruling K-R13: the test-writing turn's sandbox policy is not known, so the suite does not run. */
 const SUITE_SANDBOX_UNKNOWN_COPY = "The test run's sandbox could not be set up.";
@@ -542,6 +549,25 @@ export const TEST_REPORTS_KEPT_PER_CARD = 5;
  * `queued` in the DB). `running`: a turn is in flight (`running` in the DB). `suite`: a `test`
  * run's suite runs (`running` in the DB; no agent slot).
  */
+/**
+ * What holds a test slot, an App URL key or the whole-suite slot (`test-slots.ts`): a card's test
+ * run (`LiveRun`), or (2026-12-10) the nightly's suite on main (`MainSuiteHolder`).
+ */
+export interface SuiteHolder {
+  readonly id: string;
+  readonly projectId: string;
+  workers?: number;
+  wholeWait?: () => void;
+}
+
+/** 2026-12-10: the nightly's suite on main while it waits for or holds its slots (`runMainSuite`). */
+interface MainSuiteHolder extends SuiteHolder {
+  readonly kind: "main";
+  readonly appKey: string | null;
+  /** Set while it waits for a test slot: called once one is taken for it (`grantMainWaiting`). */
+  slotGo?: () => void;
+}
+
 export interface LiveRun {
   readonly id: string;
   readonly cardId: string;
@@ -916,6 +942,24 @@ export interface KanbanEngineShape {
     readonly accountId: string;
     readonly createdByTask: { readonly label: string; readonly runId: string };
   }) => Effect.Effect<{ readonly id: string; readonly collected: number } | null>;
+  /**
+   * 2026-12-10: a red nightly on main (a scheduled `main-e2e` run, no agent turn), under the
+   * project lock: opens or updates the project's one "main is red" card (`mainRedWrite`). Null:
+   * the board is full.
+   */
+  readonly reportMainRed: (p: MainRedInput) => Effect.Effect<{ readonly id: string; readonly opened: boolean } | null>;
+  /**
+   * 2026-12-10: the nightly's whole suite on main, in `dir` (a clean detached worktree the caller
+   * made and removes): the project's e2e settings, the suite told `E2E_NIGHTLY_ENV`, on the same
+   * test slots, App URL key and whole-suite slot as a card's run. `onWaiting(true)` while it waits
+   * for a test slot, `(false)` once it has one. Interrupting it kills the suite's process tree.
+   */
+  readonly runMainSuite: (p: {
+    readonly projectId: string;
+    readonly id: string;
+    readonly dir: string;
+    readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+  }) => Effect.Effect<SuiteOutcome>;
   /**
    * 2026-12-07: a stop made for the owner from their own chat (`board_stop_card` with no column).
    * The owner's Stop, plus: a run still waiting (its undo window, or queued for any reason) is
@@ -1410,6 +1454,23 @@ const staysInside = async (root: string, dir: string): Promise<boolean> => {
   }
 };
 
+/**
+ * 2026-12-10: the nightly's kept reports beyond the newest `keep` are deleted (no card run stores
+ * them, so the reports' own pruning never sees them). Best effort.
+ */
+const pruneMainReports = async (reportsRoot: string, keep: number): Promise<void> => {
+  try {
+    const names = (await readdir(reportsRoot)).filter((n) => n.startsWith(MAIN_REPORT_PREFIX));
+    const dated = await Promise.all(
+      names.map(async (name) => ({ name, at: await lstat(join(reportsRoot, name)).then((s) => s.mtimeMs, () => 0) })),
+    );
+    dated.sort((a, b) => b.at - a.at);
+    await Promise.all(dated.slice(Math.max(0, keep)).map((d) => rm(join(reportsRoot, d.name), { recursive: true, force: true })));
+  } catch {
+    // No reports folder yet.
+  }
+};
+
 /** Whether anything (even a dangling symlink) is at `path`. */
 const pathExists = (path: string) =>
   Effect.promise(() =>
@@ -1486,19 +1547,39 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * suite's own isolation); what can truly run only once (a device) is the suite's own named
      * lock, not a whole-run slot.
      */
-    const activeTests = new TestSlots<LiveRun>(
+    const activeTests = new TestSlots<SuiteHolder>(
       parseMaxTestRuns(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb))),
     );
     const testSlotFree = () => activeTests.free();
     /** Review finding 1: a project's one App URL serves one test run at a time. */
-    const testKeys = new ExclusiveKeys<LiveRun>();
+    const testKeys = new ExclusiveKeys<SuiteHolder>();
     const appKeyHeld = (run: LiveRun) =>
       run.appKey !== undefined && run.appKey !== null && testKeys.heldByOther(run.appKey, run);
     /**
      * Owner 2026-12-08: at most one whole-suite run at a time, across every project (`test-slots.ts`).
      * A run learns it is one from its suite's plan (`requestSuiteSlot`).
      */
-    const wholeSuite = new WholeSuiteSlot<LiveRun>();
+    const wholeSuite = new WholeSuiteSlot<SuiteHolder>();
+    /**
+     * 2026-12-10: the nightly's suites on main (`runMainSuite`), by id: they hold the same test
+     * slots, App URL keys and whole-suite slot as card runs. `mainWaiting`: those waiting for a test
+     * slot, first come first served, granted before any queued card run is claimed.
+     */
+    const mainSuites = new Map<string, MainSuiteHolder>();
+    const mainWaiting: MainSuiteHolder[] = [];
+    const takeMainSlot = (h: MainSuiteHolder): boolean => {
+      if (h.appKey !== null && testKeys.heldByOther(h.appKey, h)) return false;
+      if (!activeTests.take(h)) return false;
+      if (h.appKey !== null) testKeys.take(h.appKey, h);
+      return true;
+    };
+    const grantMainWaiting = () => {
+      for (const h of [...mainWaiting]) {
+        if (!takeMainSlot(h)) continue;
+        mainWaiting.splice(mainWaiting.indexOf(h), 1);
+        h.slotGo?.();
+      }
+    };
     /**
      * Gives the free whole-suite slot to the earliest waiting run, with a test slot (it gave its own
      * back while it waited), and lets its suite go. Before any queued test run is claimed, and
@@ -2436,7 +2517,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * selection's size and the workers, with the main check's reserve (`suiteBudgetMs`); the limit
      * starts at the go, so queue time never counts.
      */
-    const requestSuiteSlot = (run: LiveRun, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
+    const requestSuiteSlot = (run: SuiteHolder, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
       Effect.runPromise(
         CardRuns.wholeSuiteReports(run.projectId, SUITE_HISTORY_RUNS * 2).pipe(
           withDb,
@@ -2447,7 +2528,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       ).then((history) => grantSuiteSlot(run, plan, baseMs, history));
 
     const grantSuiteSlot = (
-      run: LiveRun,
+      run: SuiteHolder,
       plan: SuitePlan,
       baseMs: number,
       history: ReadonlyArray<SuiteRunSample>,
@@ -2458,6 +2539,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           for (const r of runs.values()) {
             if (r !== run && r.kind === "test" && r.phase === "suite" && activeTests.has(r)) othersWorkers += r.workers ?? 0;
           }
+          for (const h of mainSuites.values()) if (h !== run && activeTests.has(h)) othersWorkers += h.workers ?? 0;
           const workers = suiteWorkers({
             cpus: availableParallelism(),
             othersWorkers,
@@ -2480,10 +2562,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           });
         };
         // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
-        if (runs.get(run.id) !== run || !plan.wholeSuite || wholeSuite.request(run)) return go();
+        const alive = runs.get(run.id) === run || mainSuites.get(run.id) === run;
+        if (!alive || !plan.wholeSuite || wholeSuite.request(run)) return go();
         run.wholeWait = go;
         activeTests.release(run);
-        Effect.runFork(log(`card run ${run.id} waits for the whole-suite slot`).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote)));
+        Effect.runFork(log(`suite run ${run.id} waits for the whole-suite slot`).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote)));
       });
 
     /**
@@ -3400,6 +3483,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A test run's claim needs a test slot, not an agent slot (its suite takes none): full
         // agent slots stop only the agent queue.
         if (dispatchHeld) return;
+        // 2026-12-10: the nightly's suite on main waits only for a test slot (no agent, no card).
+        grantMainWaiting();
         const agentFull = usedSlots() >= maxRunning;
         if (agentFull && !testSlotFree()) return;
         // Something to claim: any queued run while an agent slot is free; with every agent slot
@@ -5285,6 +5370,103 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return made;
       });
 
+    const reportMainRed: KanbanEngineShape["reportMainRed"] = (p) =>
+      Effect.gen(function* () {
+        const made = yield* withProject(
+          p.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql.withTransaction(mainRedWrite(p)).pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        if (made !== null) yield* changed(p.projectId);
+        return made;
+      });
+
+    /** The nightly's suite gives back every slot and key it holds (its tree is dead, or it never ran). */
+    const releaseMain = (h: MainSuiteHolder) => {
+      const at = mainWaiting.indexOf(h);
+      if (at !== -1) mainWaiting.splice(at, 1);
+      h.slotGo = undefined;
+      if (mainSuites.get(h.id) === h) mainSuites.delete(h.id);
+      activeTests.release(h);
+      testKeys.release(h);
+      wholeSuite.release(h);
+      h.wholeWait = undefined;
+      grantWholeSuite();
+    };
+
+    const runMainSuite: KanbanEngineShape["runMainSuite"] = (p) =>
+      Effect.gen(function* () {
+        const error = (message: string): SuiteOutcome => ({ kind: "error", message });
+        const settings = yield* readTestSettings(p.projectId).pipe(withDb);
+        const folder = safeProjectFolder(settings.projectFolder);
+        if (folder === null) return error(E2E_FOLDER_OUTSIDE_COPY);
+        const dir = folder === "" ? p.dir : join(p.dir, folder);
+        if (!(yield* Effect.promise(() => staysInside(p.dir, dir)))) return error(E2E_FOLDER_OUTSIDE_COPY);
+        const configFile = yield* detectConfig(dir);
+        if (configFile === null && settings.e2eCommand === "") return error(SET_UP_E2E_COPY);
+        // No agent turn, so no turn's sandbox to run the suite under: only a suite the owner let
+        // run outside the sandbox runs (main's code, already reviewed and merged).
+        if (!settings.suiteUnsandboxed) return error(MAIN_SUITE_SANDBOXED_COPY);
+        yield* Effect.promise(loginPathReady);
+        const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+        const app =
+          settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
+        const baseMs = opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE;
+        const holder: MainSuiteHolder = { kind: "main", id: p.id, projectId: p.projectId, appKey: appKeyOf(app) };
+        mainSuites.set(p.id, holder);
+        return yield* Effect.gen(function* () {
+          // A test slot like any card's run (and its App URL's key), or wait in line for one.
+          if (dispatchHeld || !takeMainSlot(holder)) {
+            yield* p.onWaiting(true);
+            yield* changed(ALL_PROJECTS);
+            yield* Effect.callback<void>((resume) => {
+              holder.slotGo = () => {
+                holder.slotGo = undefined;
+                resume(Effect.void);
+              };
+              mainWaiting.push(holder);
+              return Effect.sync(() => {
+                const at = mainWaiting.indexOf(holder);
+                if (at !== -1) mainWaiting.splice(at, 1);
+              });
+            });
+            yield* p.onWaiting(false);
+          }
+          yield* changed(ALL_PROJECTS);
+          yield* log(`nightly suite ${p.id} runs on main (project ${p.projectId})`);
+          if (reportsRoot !== null) {
+            const root = reportsRoot;
+            yield* Effect.promise(() => pruneMainReports(root, MAIN_REPORTS_KEPT - 1));
+          }
+          let parallelSuites = 1;
+          for (const r of runs.values()) if (r.kind === "test" && r.phase === "suite") parallelSuites += 1;
+          for (const h of mainSuites.values()) if (h !== holder && activeTests.has(h)) parallelSuites += 1;
+          holder.workers = suiteWorkersFor(parallelSuites);
+          return yield* runSuite({
+            cwd: dir,
+            command,
+            outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
+            reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
+            timeoutMs: suiteTimeoutOf(baseMs, parallelSuites, true),
+            app,
+            sandbox: null,
+            extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), [E2E_NIGHTLY_ENV]: "1" },
+            workers: holder.workers,
+            // The whole suite: its plan takes the one whole-suite slot (or waits for it).
+            plan: (plan: SuitePlan) => requestSuiteSlot(holder, plan, baseMs),
+          });
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => releaseMain(holder)).pipe(
+              Effect.andThen(changed(ALL_PROJECTS)),
+              Effect.andThen(Effect.forkIn(promote, scope)),
+            ),
+          ),
+        );
+      });
+
     const stopForOwner: KanbanEngineShape["stopForOwner"] = (cardId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
@@ -6322,6 +6504,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       stop,
       archive,
       batchFollowUps,
+      reportMainRed,
+      runMainSuite,
       stopForOwner,
       resumeNow,
       resumeAllPaused,

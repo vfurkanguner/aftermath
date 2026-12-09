@@ -158,6 +158,8 @@ function parseArgs(argv) {
     nightly: false,
     quarantineState: null,
   };
+  // The board's nightly on main tells its suite `E2E_NIGHTLY=1` (it appends only `--output`).
+  if (process.env.E2E_NIGHTLY === "1") opts.nightly = true;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--output") opts.output = argv[++i] ?? null;
