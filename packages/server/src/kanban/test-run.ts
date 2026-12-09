@@ -9,7 +9,9 @@ import {
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
+  TEST_REPEAT_MAX,
   TEST_SKIPS_KEPT_MAX,
+  type TestInstruction,
   type TestSkip,
   type TestFailure,
   type TestReport,
@@ -118,7 +120,30 @@ export interface SuiteSpec {
   readonly plan?: (plan: SuitePlan) => Promise<SuiteGrant>;
   /** The workers this suite was told to share as it started (`E2E_PARALLEL_RUNS`), recorded in an unplanned run's report. */
   readonly workers?: number;
+  /**
+   * What the approving review asked the Test stage to run (owner 2026-12-09), told to the suite as
+   * `E2E_TEST_INSTRUCTIONS_ENV` (`suiteInstructions`), sandboxed or not. Absent or empty: not set.
+   */
+  readonly testInstructions?: ReadonlyArray<TestInstruction>;
 }
+
+/**
+ * The review's test instructions for the suite, as JSON `{"specs":[…],"repeatEach":n}`: the
+ * specs to run on top of its own selection, and how many times to run the selection (`--repeat-each`
+ * for a Playwright-based suite). The suite applies them within its own caps (Aftermath's:
+ * `scripts/board-e2e/instructions.mjs`, at most `--max` specs); the board's time limit stays the
+ * owner's (the plan's budget never passes the whole suite's).
+ */
+export const E2E_TEST_INSTRUCTIONS_ENV = "E2E_TEST_INSTRUCTIONS";
+
+/** The suite's view of `instructions`, or null when they ask for no spec and no repeat. */
+export const suiteInstructions = (
+  instructions: ReadonlyArray<TestInstruction>,
+): { readonly specs: ReadonlyArray<string>; readonly repeatEach: number } | null => {
+  const specs = [...new Set(instructions.flatMap((t) => (t.spec === undefined ? [] : [t.spec])))];
+  const repeatEach = Math.min(TEST_REPEAT_MAX, Math.max(1, ...instructions.map((t) => t.repeat ?? 1)));
+  return specs.length === 0 && repeatEach === 1 ? null : { specs, repeatEach };
+};
 
 /** What a suite says about its selection before it runs (`<output>/board-plan.json`). */
 export interface SuitePlan {
@@ -838,7 +863,12 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         });
       }, PLAN_POLL_MS);
     };
-    const appEnv: Record<string, string> = { ...shareEnv, ...(spec.app === null ? {} : { APP_URL: spec.app.url }) };
+    const asked = suiteInstructions(spec.testInstructions ?? []);
+    const appEnv: Record<string, string> = {
+      ...shareEnv,
+      ...(spec.app === null ? {} : { APP_URL: spec.app.url }),
+      ...(asked === null ? {} : { [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify(asked) }),
+    };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
     const sandboxProfile = spec.sandbox === null ? undefined : seatbeltProfile(spec.sandbox.policy);

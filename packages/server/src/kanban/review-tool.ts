@@ -10,6 +10,9 @@ import {
   type ReviewFinding,
   type ReviewReport,
   type ReviewSeverity,
+  TEST_INSTRUCTIONS_MAX,
+  TEST_REPEAT_MAX,
+  type TestInstruction,
   type TurnToolResult,
   type TurnToolServer,
 } from "@aftermath/contracts";
@@ -72,15 +75,103 @@ export const REVIEW_NOT_RECORDED_COPY = "The verdict could not be recorded; call
 /** Another turn on the review's thread (not the run's own). */
 export const NOT_THIS_TURN_COPY = "Only the review run's own turn can submit its verdict.";
 
+/**
+ * Owner 2026-12-09 (the `dragCard` hotfix deadlock): a missing e2e run or missing runtime evidence
+ * is never a blocker or major finding by itself. Review sandboxes cannot launch the app, and the
+ * Test stage, which runs the suite, starts only after an approve: such a finding can never be
+ * fixed by the implementer, so the card loops until its rounds run out. A review judges the diff;
+ * what it wants run goes to the Test stage as `testInstructions`.
+ */
+export const FINDING_KIND_EVIDENCE = "evidence";
+const TEST_INSTRUCTIONS_HINT =
+  'put what you want run in testInstructions (e.g. [{"spec":"e2e/a.spec.ts","repeat":5,"note":"…"}]) and approve: the Test stage runs right after an approve and applies them.';
+export const EVIDENCE_NOT_A_BLOCKER = (i: number) =>
+  `findings[${i}]: a missing e2e run, test run or runtime evidence is never a blocker or major finding: the review judges the diff, and running tests is the Test stage's job. Drop it and ${TEST_INSTRUCTIONS_HINT} If it is a claim about the code, say what in the code fails and anchor it with file and line.`;
+/** A not-fixed previous finding that only asked for evidence: closed into a test instruction. */
+const EVIDENCE_CARRIED_NOTE = "carried from the last review";
+
+/**
+ * Phrases that claim only that something was not run, verified or evidenced. A finding anchored
+ * at a line points at code, so it is never read as one.
+ */
+const EVIDENCE_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(no|missing|without|lacks?|lacking|absent)\b[^.;]{0,40}\b(runs?|evidence|verification|proof|test results?|e2e results?)\b/i,
+  /\b(not|never)\s+(been\s+|yet\s+)?(verified|re-?run|run\s+(on|at|against|in)\s+(this|the)\s+(head|commit|branch|change))\b/i,
+  /\b(unverified|untested\s+at\s+runtime)\b/i,
+  /\b(evidence|verification|proof)\b[^.;]{0,30}\b(is\s+|are\s+)?(missing|absent|lacking|required|needed)\b/i,
+];
+
+/** Whether a finding's only claim is that a run, a verification or runtime evidence is missing. */
+export const isEvidenceClaim = (f: Pick<ReviewFinding, "text" | "line">): boolean =>
+  f.line === undefined && EVIDENCE_PATTERNS.some((p) => p.test(f.text));
+
+const TEST_INSTRUCTIONS_NOT_JSON = `testInstructions must be a JSON array string, e.g. [{"spec":"e2e/a.spec.ts","repeat":3,"note":"…"}].`;
+const TEST_INSTRUCTIONS_TOO_MANY = `testInstructions has too many items: at most ${TEST_INSTRUCTIONS_MAX}.`;
+const instructionInvalid = (i: number, why: string) => `testInstructions[${i}]: ${why}`;
+
+const parseInstruction = (raw: unknown, i: number): TestInstruction | string => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return instructionInvalid(i, "must be an object.");
+  const item = raw as Record<string, unknown>;
+  if (item.spec !== undefined && item.spec !== null && typeof item.spec !== "string") return instructionInvalid(i, "spec must be a path string.");
+  const spec = typeof item.spec === "string" ? item.spec.trim() : "";
+  if (spec.length > REVIEW_TEXT_MAX) return instructionInvalid(i, "spec is too long.");
+  if (spec !== "" && (spec.startsWith("/") || spec.split(/[\\/]/).includes(".."))) {
+    return instructionInvalid(i, "spec must be a path inside the worktree (relative, no ..).");
+  }
+  const repeat = positiveLine(item.repeat);
+  if (repeat === null) return instructionInvalid(i, "repeat must be a positive whole number.");
+  if (repeat !== undefined && repeat > TEST_REPEAT_MAX) {
+    return instructionInvalid(i, `repeat is at most ${TEST_REPEAT_MAX} (the owner's time budget for one test run).`);
+  }
+  const note = typeof item.note === "string" ? item.note.trim() : "";
+  if (note.length > REVIEW_TEXT_MAX) return instructionInvalid(i, `note is too long: at most ${REVIEW_TEXT_MAX} characters.`);
+  if (spec === "" && repeat === undefined && note === "") return instructionInvalid(i, "give a spec, a repeat or a note.");
+  return { ...(spec === "" ? {} : { spec }), ...(repeat === undefined ? {} : { repeat }), ...(note === "" ? {} : { note }) };
+};
+
+const parseInstructions = (raw: unknown): TestInstruction[] | string => {
+  const list = jsonList(raw);
+  if (list === null || !Array.isArray(list)) return TEST_INSTRUCTIONS_NOT_JSON;
+  if (list.length > TEST_INSTRUCTIONS_MAX) return TEST_INSTRUCTIONS_TOO_MANY;
+  const out: TestInstruction[] = [];
+  for (const [i, item] of list.entries()) {
+    const parsed = parseInstruction(item, i);
+    if (typeof parsed === "string") return parsed;
+    out.push(parsed);
+  }
+  return out;
+};
+
+/** An evidence finding as a test instruction: its text is what the Test stage should verify. */
+const evidenceInstruction = (f: ReviewFinding, carried = false): TestInstruction => ({
+  ...(f.file !== undefined && isSpecPath(f.file) ? { spec: f.file } : {}),
+  note: (carried ? `${f.text} (${EVIDENCE_CARRIED_NOTE})` : f.text).slice(0, REVIEW_TEXT_MAX),
+});
+const isSpecPath = (path: string): boolean => /\.(spec|e2e|test)\.[^/]+$/i.test(path) && !path.startsWith("/") && !path.split("/").includes("..");
+
 const positiveLine = (raw: unknown): number | null | undefined => {
   if (raw === undefined || raw === null) return undefined;
   const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
   return Number.isInteger(n) && n > 0 ? n : null;
 };
 
-const parseFinding = (raw: unknown, i: number): ReviewFinding | string => {
+/** A parsed finding; `evidence`: marked `kind: "evidence"` (it asks for a run, not a code change). */
+interface ParsedFinding {
+  readonly finding: ReviewFinding;
+  readonly evidence: boolean;
+}
+
+const parseFinding = (raw: unknown, i: number): ParsedFinding | string => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return findingInvalid(i, "must be an object.");
   const item = raw as Record<string, unknown>;
+  if (item.kind !== undefined && item.kind !== null && item.kind !== FINDING_KIND_EVIDENCE) {
+    return findingInvalid(i, `kind, when given, must be "${FINDING_KIND_EVIDENCE}" (the finding only asks for a run or runtime evidence).`);
+  }
+  const parsed = parseFindingFields(item, i);
+  return typeof parsed === "string" ? parsed : { finding: parsed, evidence: item.kind === FINDING_KIND_EVIDENCE };
+};
+
+const parseFindingFields = (item: Record<string, unknown>, i: number): ReviewFinding | string => {
   const text = typeof item.text === "string" ? item.text.trim() : "";
   if (text === "") return findingInvalid(i, "text is required.");
   if (text.length > REVIEW_TEXT_MAX) return findingInvalid(i, `text is too long: at most ${REVIEW_TEXT_MAX} characters.`);
@@ -152,6 +243,13 @@ const parsePrevious = (raw: unknown, prior: ReadonlyArray<ReviewFinding>): Reado
  *
  * Verdict policy (C0 §4, convergence): `changes` only with an open blocker or major finding;
  * `approve` never with one. Minor and nit findings alone approve.
+ *
+ * Evidence (owner 2026-12-09): a finding marked `kind: "evidence"` is not a finding: it becomes a
+ * test instruction, whatever its severity. A blocker or major finding whose only claim reads as
+ * "no run / not verified / evidence missing" (`isEvidenceClaim`) is refused with what to do
+ * instead. A previous finding of that kind checked `not-fixed` is closed into a test instruction
+ * (cards reviewed before this rule). A `changes` verdict left with no blocking finding once its
+ * evidence findings are out is an approve with their test instructions.
  */
 export const parseReviewInput = (
   input: Readonly<Record<string, unknown>>,
@@ -166,11 +264,21 @@ export const parseReviewInput = (
   if (list === null) return FINDINGS_NOT_JSON;
   if (!Array.isArray(list)) return FINDINGS_NOT_ARRAY;
   if (list.length > REVIEW_FINDINGS_MAX) return FINDINGS_TOO_MANY;
+  const asked = parseInstructions(input.testInstructions);
+  if (typeof asked === "string") return asked;
+  const instructions: TestInstruction[] = [...asked];
   const findings: ReviewFinding[] = [];
+  let evidenceOut = false;
   for (const [i, raw] of list.entries()) {
-    const finding = parseFinding(raw, i);
-    if (typeof finding === "string") return finding;
-    findings.push(finding);
+    const parsed = parseFinding(raw, i);
+    if (typeof parsed === "string") return parsed;
+    if (parsed.evidence) {
+      instructions.push(evidenceInstruction(parsed.finding));
+      evidenceOut = true;
+      continue;
+    }
+    if (BLOCKING_SEVERITIES.includes(parsed.finding.severity) && isEvidenceClaim(parsed.finding)) return EVIDENCE_NOT_A_BLOCKER(i);
+    findings.push(parsed.finding);
   }
   let previous: ReadonlyArray<PreviousFindingCheck> | undefined;
   if (prior.length > 0) {
@@ -178,15 +286,30 @@ export const parseReviewInput = (
     if (typeof checks === "string") return checks;
     previous = checks;
     for (const check of checks) {
-      if (check.status === "not-fixed") findings.push(prior[check.finding - 1]!);
+      if (check.status !== "not-fixed") continue;
+      const carried = prior[check.finding - 1]!;
+      if (isEvidenceClaim(carried)) {
+        instructions.push(evidenceInstruction(carried, true));
+        evidenceOut = true;
+      } else findings.push(carried);
     }
     if (findings.length > REVIEW_FINDINGS_MAX) return OPEN_TOO_MANY;
   }
+  if (instructions.length > TEST_INSTRUCTIONS_MAX) return TEST_INSTRUCTIONS_TOO_MANY;
   // C0 §4: the verdict must agree with what is still open.
   const blocking = hasBlocking(findings);
   if (verdict === "approve" && blocking) return VERDICT_APPROVE_WITH_BLOCKERS;
-  if (verdict === "changes" && !blocking) return VERDICT_CHANGES_WITHOUT_BLOCKERS;
-  return { verdict: verdict as ReviewReport["verdict"], summary, findings, ...(previous === undefined ? {} : { previous }) };
+  // Only evidence asked for: the Test stage's job, so the review approves and hands it over.
+  const effective: ReviewReport["verdict"] = verdict === "changes" && !blocking && evidenceOut ? "approve" : (verdict as ReviewReport["verdict"]);
+  if (effective === "changes" && !blocking) return VERDICT_CHANGES_WITHOUT_BLOCKERS;
+  return {
+    verdict: effective,
+    summary,
+    findings,
+    ...(previous === undefined ? {} : { previous }),
+    // Instructions are for the Test stage, which only an approve reaches.
+    ...(effective === "approve" && instructions.length > 0 ? { testInstructions: instructions } : {}),
+  };
 };
 
 /**
@@ -221,7 +344,12 @@ export const reviewToolServer = (
         { name: "summary", description: `What you checked and why you decided so (at most ${REVIEW_TEXT_MAX} characters).`, required: true },
         {
           name: "findings",
-          description: `A JSON array string of new findings (never repeat a previous one: check it in previous), each {"file"?: string, "line"?: positive integer, "severity": one of ${SEVERITY_LIST}, "text": string with a concrete failure scenario}; at most ${REVIEW_FINDINGS_MAX}. Default [].`,
+          description: `A JSON array string of new findings (never repeat a previous one: check it in previous), each {"file"?: string, "line"?: positive integer, "severity": one of ${SEVERITY_LIST}, "text": string with a concrete failure scenario, "kind"?: "${FINDING_KIND_EVIDENCE}"}; at most ${REVIEW_FINDINGS_MAX}. Default []. Judge the diff: a missing e2e run, test run or runtime evidence is never a blocker or major finding (the Test stage runs the suite right after an approve); a finding that only asks for a run is kind "${FINDING_KIND_EVIDENCE}" and becomes a test instruction, or put it in testInstructions.`,
+          required: false,
+        },
+        {
+          name: "testInstructions",
+          description: `Only with "approve": a JSON array string of what the Test stage should run on top of its own selection, each {"spec"?: worktree-relative e2e spec path, "repeat"?: 1 to ${TEST_REPEAT_MAX} (runs the selection that many times), "note"?: what to verify}; at most ${TEST_INSTRUCTIONS_MAX}. Use it when the card asks for specific verification (e.g. "run X 5×"). Default [].`,
           required: false,
         },
         {

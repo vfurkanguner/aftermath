@@ -21,6 +21,10 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a reason the selection states (`wholeSuiteReasons`): the change touches the e2e harness (`e2e/run.mjs`, the Playwright config, global setup/teardown, `helpers/launch.ts`, `helpers/target.ts`), a helper 20 or more specs import, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). The report's first note says which: "Ran the whole suite: …" or "Ran only the tests this change affects …".
 
+## What the review asks for
+
+A review judges the diff; it never blocks on a missing e2e run (its sandbox cannot launch Electron, and this stage runs right after an approve). When a card asks for specific verification ("run X 5×"), the approving review records it as test instructions, and the board passes them to the suite as `E2E_TEST_INSTRUCTIONS` (`{"specs":["e2e/x.spec.ts"],"repeatEach":5}`). `scripts/board-e2e/instructions.mjs` adds each spec whole (within `--max`, unless the whole suite runs) and passes `--repeat-each` (at most 5). The plan counts the repeats, so the board's time limit grows with them, never past the whole suite's. The report's notes say what was added, and what was not and why.
+
 ## Failures already on main
 
 A card whose change runs the whole suite (the harness, the boot path) inherits main's failures in specs that main's own affected-only runs never selected. So when a whole-suite run fails, the adapter runs only the failed tests again at the base's head (`--base`, default `main`), in a clean detached worktree of it (install, build, the same isolated run; `scripts/board-e2e/main-check.mjs`). A test that fails there too is **pre-existing on main**:
