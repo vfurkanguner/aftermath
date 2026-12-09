@@ -534,7 +534,9 @@ export async function dragCard(
   // never on a drop into the right column the board then refuses or asks to confirm.
   if (opts.beforeDrop === undefined && !retried && label !== "") {
     const said = await dropAnnouncement(page, title, before);
-    if (said !== null && missedDrop(said, title, label)) return dragCard(page, title, toColumn, toIndex, opts, true);
+    // A drop the board asks to confirm holds the board behind its dialog: no second drag under it.
+    const confirming = await page.getByTestId("confirm-dialog").isVisible().catch(() => false);
+    if (said !== null && !confirming && missedDrop(said, title, label)) return dragCard(page, title, toColumn, toIndex, opts, true);
   }
   return droppedAt;
 }
