@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { MergeState } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { sandboxSkip } from "../test-support/sandbox-skip.js";
 import type { RefMove, RefMoveLog } from "../git/sync.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import {
@@ -234,7 +235,10 @@ test("the target moved during the checks: the revert is made again on the new ta
   expect(f.moves).toHaveLength(1);
 });
 
-test("refusals change nothing: not merged, checkout on another branch, merge no longer on the target, card changed", async () => {
+// Four fixture repos and four reverts through real git: past its 30 s in the merge check's full
+// parallel run at load ~500 (2026-12-09). Skips there, with the marker; Review and Test run it.
+const REFUSALS = "refusals change nothing: not merged, checkout on another branch, merge no longer on the target, card changed";
+sandboxSkip(test, REFUSALS, "four fixture repos through real git, past 30 s on the loaded merge-check Mac")(REFUSALS, async () => {
   const notMerged = fixture();
   notMerged.card.mergeState = "queued";
   expect(await run(depsOf(notMerged), notMerged.card.id)).toEqual({ kind: "refused", reason: NOT_MERGED_REASON });

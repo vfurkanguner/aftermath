@@ -6,7 +6,8 @@
  *
  *   1. each `git` on the owner's login-shell PATH (`../login-path.ts`, which also gives that PATH
  *      to every child of the server);
- *   2. `/usr/bin/git`, only when it is a real git and not the stub.
+ *   2. `/usr/bin/git`, only when it is a real git and not the stub. A `/usr/bin/git` (either way)
+ *      resolves to the active developer dir's git itself, never the shim (`developerGit`).
  *
  * Among the real ones, the first with worktree support (>= WORKTREE_MIN) wins; failing that, the
  * first real one (diffs work with older git; worktree calls then fail closed as `git-too-old`).
@@ -65,21 +66,31 @@ const isExecutable = (path: string): boolean => {
 /**
  * `/usr/bin/git` is a shim that runs the active developer dir's git. Without Xcode or the CLT
  * there is none and the shim would open the installer, so it counts only when that git exists.
+ * That git is what runs, not the shim: each call through the shim is three execs (shim, xcrun,
+ * git), which on a loaded Mac (a merge check beside other card runs) made every git call 3× slower
+ * (2026-12-09: ~250 ms each, a thread move of ~60 calls past its tests' 10 s). Same git, same
+ * exec path and config; the shim only adds compiler env (SDKROOT, CPATH) no git call here uses.
  */
-const systemGitIsReal = async (signal: AbortSignal): Promise<boolean> => {
-  const dir = (await run(XCODE_SELECT, ["-p"], PROBE_TIMEOUT_MS, signal))?.trim();
-  return dir !== undefined && dir !== "" && existsSync(join(dir, "usr", "bin", "git"));
+const developerGit = async (signal: AbortSignal): Promise<string | null> =>
+  developerDirGit((await run(XCODE_SELECT, ["-p"], PROBE_TIMEOUT_MS, signal))?.trim());
+
+/** The git inside a developer dir (`xcode-select -p`'s answer: Xcode's or the CLT's), if it has one. */
+export const developerDirGit = (dir: string | undefined): string | null => {
+  if (dir === undefined || dir === "") return null;
+  const git = join(dir, "usr", "bin", "git");
+  return existsSync(git) && isExecutable(git) ? git : null;
 };
 
-const probe = async (path: string, signal: AbortSignal): Promise<Found | null> => {
-  if (!isExecutable(path)) return null;
+const probe = async (candidate: string, signal: AbortSignal): Promise<Found | null> => {
+  if (!isExecutable(candidate)) return null;
   let real: string;
   try {
-    real = realpathSync(path);
+    real = realpathSync(candidate);
   } catch {
     return null;
   }
-  if (real === SYSTEM_GIT && !(await systemGitIsReal(signal))) return null;
+  const path = real === SYSTEM_GIT ? await developerGit(signal) : candidate;
+  if (path === null) return null;
   const out = await run(path, ["--version"], PROBE_TIMEOUT_MS, signal);
   const m = out === null ? null : VERSION_PATTERN.exec(out);
   return m === null ? null : { path, version: [Number(m[1]), Number(m[2])] };
@@ -122,6 +133,8 @@ const RESOLVE_DEADLINE_MS = 10_000;
 const RETRY_AFTER_MS = 30_000;
 
 let resolving: Promise<string> | undefined;
+/** The settled resolution's path (undefined while one runs). */
+let resolved: string | undefined;
 /**
  * When the memoised resolution must be redone: it came back with no git (`NO_GIT`), or with a git
  * found while the login shell failed (A-I4). Undefined while the result is final.
@@ -224,12 +237,28 @@ const resolveOnce = (): Promise<string> => {
  * Logs the version and worktree support, never the path.
  */
 export const resolveGitBinary = (): Promise<string> => {
-  if (resolving === undefined || (failedAt !== undefined && Date.now() - failedAt >= RETRY_AFTER_MS)) {
+  if (
+    resolving === undefined ||
+    (failedAt !== undefined && Date.now() - failedAt >= RETRY_AFTER_MS) ||
+    resolvedGone(resolved)
+  ) {
     failedAt = undefined;
-    resolving = resolveOnce();
+    resolved = undefined;
+    resolving = resolveOnce().then((path) => {
+      resolved = path;
+      return path;
+    });
   }
   return resolving;
 };
+
+/**
+ * A resolved git that is no longer there (the developer dir's git after `xcode-select -s` to the
+ * CLT and Xcode removed, a Homebrew git uninstalled) is resolved again by the next call, instead of
+ * every call failing with ENOENT until a restart. `NO_GIT` is never "gone": its retry is the backoff.
+ */
+export const resolvedGone = (path: string | undefined): boolean =>
+  path !== undefined && path !== NO_GIT && !existsSync(path);
 
 /**
  * The resolved git, or null when it is not known within `ms` (the caller then answers as for no

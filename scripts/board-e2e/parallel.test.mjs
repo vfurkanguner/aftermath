@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { selectionNotes, selectSpecs, SHARED_HELPER_SPECS, wholeSuiteReasons } from "./select.mjs";
+import { selectionNotes, selectSpecs, wholeSuiteReasons } from "./select.mjs";
 import { testWaits, waitSummary } from "../board-test-wait.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -96,10 +96,15 @@ test("an ordinary change runs only its tests, never the whole suite, and the rep
     s.run.map((r) => r.name),
     ["phase-2.spec.ts"],
   );
-  assert.match(selectionNotes(s)[0], /^Ran only the tests this change affects \(1 spec\(s\), at most 8\)\.$/);
+  // The measure: the selection against the suite (3 runnable tests here).
+  assert.match(
+    selectionNotes(s)[0],
+    /^Ran only the tests this change affects: 1 of the suite's 3 tests \(33 %\), in 1 spec\(s\); specs picked by name only: at most 8\.$/,
+  );
+  assert.deepEqual(s.suite, { specs: 3, tests: 3 });
 });
 
-test("the whole suite only for a stated reason: the harness, the boot path or a shared helper", () => {
+test("the whole suite only for a stated reason: a global input (the harness) or the boot path", () => {
   for (const [path, why] of [
     ["e2e/run.mjs", /e2e\/run\.mjs changed: the e2e runner/],
     ["e2e/playwright.config.ts", /the Playwright config/],
@@ -124,25 +129,36 @@ test("the whole suite only for a stated reason: the harness, the boot path or a 
       ["phase-12-device.spec.ts"],
     );
     const notes = selectionNotes(s);
-    assert.match(notes[0], /^Ran the whole suite: /);
+    assert.match(notes[0], /^Ran the whole suite \(3 tests\): /);
     assert.ok(notes.some((n) => /^Not run: phase-12-device\.spec\.ts: boots real simulators/.test(n)));
   }
-  // A helper most specs import counts; one a few import does not.
-  const many = Array.from({ length: SHARED_HELPER_SPECS }, (_, i) => ({
+  // Global setup and teardown too.
+  for (const path of ["e2e/helpers/global-setup.ts", "e2e/helpers/global-teardown.ts"])
+    assert.match(wholeSuiteReasons([change(path)])[0] ?? "", /a global input of every test/);
+  // A helper is never a global input, however many specs import it (owner 2026-12-09): its importers.
+  const many = Array.from({ length: 30 }, (_, i) => ({
     name: `phase-x${i}.spec.ts`,
     source: `import { b } from "./helpers/board";\ntest("t", () => {});`,
   }));
-  assert.match(wholeSuiteReasons([change("e2e/helpers/board.ts")], many)[0] ?? "", /a helper 20 specs import/);
-  assert.equal(wholeSuiteReasons([change("e2e/helpers/board.ts")], many.slice(1)).length, 0);
-  assert.equal(wholeSuiteReasons([change("e2e/helpers/phase13.ts")], many).length, 0);
+  assert.deepEqual(wholeSuiteReasons([change("e2e/helpers/board.ts")], many), []);
+  for (const path of ["e2e/helpers/launch.ts", "e2e/helpers/target.ts"])
+    assert.deepEqual(wholeSuiteReasons([change(path)]), [], path);
 });
 
-test("the cap, when hit, is in the report", () => {
+test("the cap, when hit, is in the report (specs picked by name only)", () => {
   const specs = Array.from({ length: 4 }, (_, i) => ({
     name: `phase-${i + 1}.spec.ts`,
-    source: `import { y } from "./helpers/phase13";\ntest("t${i}", () => {});`,
+    source: `test("t${i}", () => { getByTestId("composer-thing"); });`,
   }));
-  const s = selectSpecs({ changed: [change("e2e/helpers/phase13.ts")], specs, captureBrowserInstalled: true, max: 2 });
+  // Named by 4 specs would be generic (> 3): two names, two specs each.
+  specs[2].source = specs[2].source.replace("composer-thing", "composer-other");
+  specs[3].source = specs[3].source.replace("composer-thing", "composer-other");
+  const s = selectSpecs({
+    changed: [change("apps/web/src/x.tsx", '<a data-testid="composer-thing" /><b data-testid="composer-other" />')],
+    specs,
+    captureBrowserInstalled: true,
+    max: 2,
+  });
   assert.equal(s.run.length, 2);
   assert.equal(s.dropped.length, 2);
   assert.ok(selectionNotes(s).some((n) => /^Not run \(over the 2-spec cap\): /.test(n)));
@@ -160,7 +176,9 @@ test("the board's command selects (the 'suite only' path runs this same command)
   assert.ok(Array.isArray(json.whole), "the selection says whether (and why) the whole suite runs");
   assert.ok(Array.isArray(json.notes) && json.notes.length > 0);
   assert.match(json.notes.find((n) => /^(Ran |No test maps|Every affected)/.test(n)) ?? "", /^(Ran |No test maps|Every affected)/);
-  if (json.whole.length === 0) assert.ok(json.run.length <= json.max, "capped");
+  if (json.whole.length === 0) assert.ok(json.dropped.length === 0 || json.run.length >= json.max, "capped");
+  assert.ok(json.suite.tests > 0, "the selection is measured against the suite");
+  assert.ok(Array.isArray(json.quarantined), "quarantined tests are listed");
 });
 
 test("a stale lock is taken over by exactly one of the runs that saw its dead owner", async () => {

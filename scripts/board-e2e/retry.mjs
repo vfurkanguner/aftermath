@@ -57,15 +57,17 @@ const PERF_GREP_INVERT = "@perf(?![\\w-])";
  * so the retry never runs with other settings (target, workers, `--grep-invert`, the env). Only the
  * specs, the `--grep` and the lanes' report dir differ.
  */
-export const suiteCommand = ({ runMjs, specs, grep, jsonDir, workersEnv = {}, extraArgs = [] }) => ({
+export const suiteCommand = ({ runMjs, specs, grep, jsonDir, workersEnv = {}, extraArgs = [], grepInvert = null }) => ({
   args: [
     runMjs,
     "--all",
     ...specs,
     // Only the selected tests of each spec (on top of each lane's own grep).
     ...(grep === null ? [] : ["--grep", grep]),
+    // `@perf` tests, and the quarantined (known-flaky) tests of a card run (quarantine.mjs): one
+    // pattern, as Playwright takes one `--grep-invert`.
     "--grep-invert",
-    PERF_GREP_INVERT,
+    grepInvert === null ? PERF_GREP_INVERT : `${PERF_GREP_INVERT}|${grepInvert}`,
     // The run's own settings (the review's repeat count, `instructions.mjs`), the same each attempt.
     ...extraArgs,
   ],

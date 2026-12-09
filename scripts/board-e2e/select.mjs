@@ -6,6 +6,11 @@
 //   every test (imports, helpers, hooks), or a spec with no diff (new, untracked), runs it whole;
 // - a changed e2e helper (`e2e/helpers/<x>.ts`) runs the specs that import it, whole;
 // - a changed e2e fixture runs the tests that name its file;
+// - a changed shared UI component (`apps/web/src/components/ui/**`) runs the tests of the screens
+//   that render it: every file of the web app that imports it (or a ui component wrapping it)
+//   renders `<Name …>` somewhere, and the test ids on those elements select the tests that name
+//   them (`renderSites`); plus the UI audit spec (`AUDIT_SPEC`), whole. A changed design token
+//   (a `--name:` line of the web app's CSS) runs the UI audit;
 // - a changed source file (apps/*, packages/*) runs the tests that name one of its test ids
 //   (`data-testid="…"`, `testId="…"`), exported names (components, copy constants) or, on its
 //   changed lines, copy strings. For CSS only the changed lines count: a stylesheet names every
@@ -16,16 +21,20 @@
 // whole (its tests build on each other).
 // A name that more than `GENERIC_SPECS` specs name, or that a shared helper names, is generic: it
 // says nothing about this change and never selects on its own.
-// The runnable specs are ranked (changed spec, then helpers, then the most names) and capped at
-// `max`; the rest are listed as dropped. Specs the dev build cannot run (packaged app, devices,
-// perf budgets, the live Claude spec, the capture browser when absent) are never run: each is
-// listed with its reason. Nothing mapped: the smoke set, whole.
+// The runnable specs are ranked (changed spec, then helpers, then shared components, then the
+// most names). A spec the change pins by structure (a changed spec, a helper it imports, a shared
+// component it renders, the UI audit) always runs; the ones picked by name only fill the run up to
+// `max` specs, and the rest are listed as dropped. Specs the dev build cannot run (packaged app,
+// devices, perf budgets, the live Claude spec, the capture browser when absent) are never run: each
+// is listed with its reason. Nothing mapped: the smoke set, whole. The report says how many tests
+// of the suite run (`suite`), and when that is over `OVER_SHARE` (60 %) of it, says so.
 //
-// The whole suite runs only for a stated reason (`wholeSuiteReasons`): the change touches the e2e
-// harness itself (`e2e/run.mjs`, the Playwright config, global setup and teardown, the launch
-// helpers), a helper most specs import, or the app's boot path (the desktop main process and
-// preload, the server's entry and boot). Then every runnable spec runs whole, with no cap, and
-// the reasons are the report's first note. Specs the dev build cannot run stay skipped.
+// The whole suite runs only for a stated reason (`wholeSuiteReasons`): a true global input, which
+// every test runs through: the e2e runner (`e2e/run.mjs`), the Playwright config, the global setup
+// and teardown, or the app's boot path (the desktop main process and preload, the server's entry
+// and boot). Then every runnable spec runs whole, with no cap, and the reasons are the report's
+// first note. Specs the dev build cannot run stay skipped. A helper, however many specs import it,
+// runs its importers (owner 2026-12-09: affected tests only; the whole suite is the nightly's).
 
 /** At most this many specs run for one card. */
 export const MAX_SPECS = 8;
@@ -39,16 +48,23 @@ const EXPORT_MIN = 6;
 const COPY_MIN = 12;
 /** How many levels of a spec's own helpers a name is followed through to its tests. */
 const NAME_DEPTH = 3;
-/** A helper imported by at least this many specs is shared by the suite: a change to it runs all. */
-export const SHARED_HELPER_SPECS = 20;
+/** A selection over this share of the suite's tests runs, and the report says so. */
+export const OVER_SHARE = 0.6;
+/** The UI audit: every screen at three sizes, against the accepted findings. */
+export const AUDIT_SPEC = "phase-10-audit.spec.ts";
+/** The web app's sources, the shared UI components among them. */
+const WEB_SRC = "apps/web/src/";
+const UI_DIR = `${WEB_SRC}components/ui/`;
+const UI_COMPONENT = /^apps\/web\/src\/components\/ui\/.+\.(tsx?|mts)$/;
+const WEB_CSS = /^apps\/web\/src\/.+\.css$/;
+/** A design token's declaration (`--color-x: …`) on a changed line of the web app's CSS. */
+const TOKEN_LINE = /^\s*(--[A-Za-z][\w-]*)\s*:/;
 /** The e2e harness itself: every test runs through these. */
 const HARNESS_FILES = new Map([
   ["e2e/run.mjs", "the e2e runner (e2e/run.mjs)"],
   ["e2e/playwright.config.ts", "the Playwright config"],
   ["e2e/helpers/global-setup.ts", "the suite's global setup"],
   ["e2e/helpers/global-teardown.ts", "the suite's global teardown"],
-  ["e2e/helpers/launch.ts", "the app launch helper every spec uses"],
-  ["e2e/helpers/target.ts", "the launch target helper every spec uses"],
 ]);
 /** The app's boot path: every test starts the app through it. */
 const BOOT_FILES = new Map([
@@ -65,29 +81,131 @@ const BOOT_FILES = new Map([
  * Why the change needs the whole suite (empty: it does not). Each reason names the file and what
  * it is; the caller puts them in the report.
  */
-export function wholeSuiteReasons(changed, specs) {
+export function wholeSuiteReasons(changed) {
   const reasons = [];
   for (const { path } of changed) {
     const harness = HARNESS_FILES.get(path);
     if (harness !== undefined) {
-      reasons.push(`${path} changed: ${harness}`);
+      reasons.push(`${path} changed: ${harness}, a global input of every test`);
       continue;
     }
     const boot = BOOT_FILES.get(path);
-    if (boot !== undefined) {
-      reasons.push(`${path} changed: ${boot}, the app's boot path`);
-      continue;
-    }
-    const helper = HELPER_FILE.exec(path);
-    if (helper !== null) {
-      const re = new RegExp(`helpers/${escapeRegExp(helper[1])}["'.]`);
-      const importers = specs.filter((s) => re.test(s.source)).length;
-      if (importers >= SHARED_HELPER_SPECS)
-        reasons.push(`${path} changed: a helper ${importers} specs import`);
-    }
+    if (boot !== undefined) reasons.push(`${path} changed: ${boot}, the app's boot path`);
   }
   return reasons;
 }
+
+// ---------------------------------------------------------------- shared UI components
+
+const IMPORT_FROM = /\b(?:import|export)\s[^;'"]*?\bfrom\s*["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/g;
+const MODULE_EXTENSIONS = ["", ".ts", ".tsx", ".mts", "/index.ts", "/index.tsx"];
+
+/** `a/b/../c` → `a/c` (posix, no leading slash). */
+function normalizePath(path) {
+  const out = [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+}
+
+/** The web app file an import names (`@/…` is `apps/web/src/…`), or null for a package. */
+function resolveImport(from, spec, paths) {
+  let base;
+  if (spec.startsWith("@/")) base = `${WEB_SRC}${spec.slice(2)}`;
+  else if (spec.startsWith("./") || spec.startsWith("../"))
+    base = normalizePath(`${from.slice(0, from.lastIndexOf("/") + 1)}${spec}`);
+  else return null;
+  for (const ext of MODULE_EXTENSIONS) if (paths.has(base + ext)) return base + ext;
+  return null;
+}
+
+/** The component names a module exports (capitalised): `export function X`, `export { X, Y as Z }`. */
+function componentNamesOf(source) {
+  const names = matchAll(EXPORTED, source);
+  for (const m of source.matchAll(/\bexport\s*\{([^}]*)\}/g))
+    for (const part of m[1].split(",")) names.push(part.trim().split(/\s+as\s+/).pop() ?? "");
+  return [...new Set(names.filter((n) => /^[A-Z]\w*$/.test(n)))];
+}
+
+/** The opening tag (`<Name …>`, attributes included) that starts at `at`. */
+function openingTagAt(source, at) {
+  const limit = Math.min(source.length, at + 4000);
+  let depth = 0;
+  for (let i = at + 1; i < limit; i++) {
+    const c = source[i];
+    if (c === '"' || c === "'" || c === "`") i = skipString(source, i, c) - 1;
+    else if (c === "{") depth++;
+    else if (c === "}") depth--;
+    else if (c === ">" && depth === 0) return source.slice(at, i + 1);
+  }
+  return source.slice(at, limit);
+}
+
+/**
+ * Where the web app renders a shared UI component: `{ id, name, file }` for each test id on a
+ * `<Name …>` element (`name` one of its exports) in a file that imports it. A ui component that
+ * wraps it (another file of `components/ui/` importing it) counts as it: its render sites too.
+ * `sources`: the web app's files (`apps/web/src/**`); `path`/`source`: the changed component.
+ */
+export function renderSites(path, source, sources) {
+  const byPath = new Map(sources.map((s) => [s.path, s.source]));
+  if (source !== null) byPath.set(path, source);
+  const paths = new Set(byPath.keys());
+  const importsOf = new Map();
+  for (const [p, src] of byPath) {
+    const set = new Set();
+    for (const m of src.matchAll(IMPORT_FROM)) {
+      const to = resolveImport(p, m[1] ?? m[2], paths);
+      if (to !== null) set.add(to);
+    }
+    importsOf.set(p, set);
+  }
+  // The component and the ui components wrapping it, however deep.
+  const components = new Set([path]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [p, imports] of importsOf) {
+      if (components.has(p) || !p.startsWith(UI_DIR)) continue;
+      if ([...imports].some((i) => components.has(i))) {
+        components.add(p);
+        grew = true;
+      }
+    }
+  }
+  const sites = [];
+  const seen = new Set();
+  for (const [p, src] of byPath) {
+    const used = [...importsOf.get(p)].filter((i) => components.has(i));
+    if (used.length === 0) continue;
+    const names = new Set(used.flatMap((i) => componentNamesOf(byPath.get(i) ?? "")));
+    for (const name of names) {
+      for (const m of src.matchAll(new RegExp(`<${escapeRegExp(name)}(?![\\w$.-])`, "g"))) {
+        for (const id of matchAll(TEST_ID, openingTagAt(src, m.index))) {
+          if (id.length < TOKEN_MIN || seen.has(id)) continue;
+          seen.add(id);
+          sites.push({ id, name, file: p });
+        }
+      }
+    }
+  }
+  return sites;
+}
+
+/** The design tokens (`--name`) a CSS diff declares on its changed lines. */
+export function changedTokens(patch) {
+  const out = [];
+  for (const line of changedLines(patch ?? "").split("\n")) {
+    const m = TOKEN_LINE.exec(line);
+    if (m !== null && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+}
+
+/** Whether a changed path is a shared UI component (its screens are found by `renderSites`). */
+export const isUiComponentPath = (path) => UI_COMPONENT.test(path) && !UNIT_TEST.test(path);
 
 /** When nothing maps: one quick spec that launches the dev app and checks it connects. */
 export const SMOKE_SPECS = ["phase-1.spec.ts"];
@@ -431,27 +549,38 @@ function testsUsing({ blocks, outside }, seeds) {
  *   `patch`: the diff against the base (with `-U0`, or any context) when the caller has one
  * @param {Array<{name: string, source: string}>} input.specs every `e2e/*.spec.ts`, by file name
  * @param {Array<{name: string, source: string}>} [input.helpers] the shared e2e helpers
+ * @param {Array<{path: string, source: string}>} [input.sources] the web app's files
+ *   (`apps/web/src/**`), where a changed shared UI component's render sites are looked up; the
+ *   caller reads them only when a ui component changed
  * @param {boolean} input.captureBrowserInstalled
  * @param {number} [input.max]
+ * @param {boolean} [input.nightly] the nightly run: the whole suite, whatever changed
  */
 export function selectSpecs({
   changed,
   specs,
   helpers = [],
+  sources = [],
   captureBrowserInstalled,
   max = MAX_SPECS,
+  nightly = false,
 }) {
   const known = new Map(specs.map((s) => [s.name, s]));
-  const whole = wholeSuiteReasons(changed, specs);
+  const whole = nightly
+    ? ["the nightly run: every runnable test, the quarantined ones too"]
+    : wholeSuiteReasons(changed);
   const parsed = new Map();
   const blocksOf = (name) => {
     if (!parsed.has(name)) parsed.set(name, testBlocksOf(known.get(name)?.source ?? ""));
     return parsed.get(name);
   };
-  /** spec name → { score, reasons, whole, tests: Map<title, reasons> } */
+  /**
+   * spec name → { score, reasons, whole, pinned, tests: Map<title, reasons> }. `pinned`: the change
+   * points at it by structure (a changed spec, a helper, a shared component), never dropped by `max`.
+   */
   const hits = new Map();
   const entry = (name) => {
-    const h = hits.get(name) ?? { score: 0, reasons: [], whole: false, tests: new Map() };
+    const h = hits.get(name) ?? { score: 0, reasons: [], whole: false, pinned: false, tests: new Map() };
     hits.set(name, h);
     return h;
   };
@@ -459,16 +588,18 @@ export function selectSpecs({
     if (!list.includes(reason)) list.push(reason);
   };
   /** The whole spec runs. */
-  const hitWhole = (name, score, reason) => {
+  const hitWhole = (name, score, reason, pinned = false) => {
     const h = entry(name);
     h.score += score;
     h.whole = true;
+    h.pinned ||= pinned;
     addReason(h.reasons, reason);
   };
   /** These tests of the spec run. */
-  const hitTests = (name, score, titles, reason) => {
+  const hitTests = (name, score, titles, reason, pinned = false) => {
     const h = entry(name);
     h.score += score;
+    h.pinned ||= pinned;
     addReason(h.reasons, reason);
     for (const t of titles) {
       const why = h.tests.get(t) ?? [];
@@ -492,7 +623,7 @@ export function selectSpecs({
    * spec's own; a hook or other top-level statement naming it runs the spec whole. A token too
    * common to point at a change selects nothing.
    */
-  const selectByToken = (token, score, label) => {
+  const selectByToken = (token, score, label, pinned = false) => {
     const re = wordOf(token);
     const named = specs.filter((s) => re.test(s.source)).map((s) => s.name);
     const tooCommon = genericReason(token, named);
@@ -507,9 +638,13 @@ export function selectSpecs({
       // Named only where nothing runs it (a comment, a function no test or hook calls).
       if (!whole && titles.size === 0) continue;
       if (whole || serial)
-        hitWhole(name, score, serial ? `${reason} (serial spec)` : reason);
-      else hitTests(name, score, titles, reason);
+        hitWhole(name, score, serial ? `${reason} (serial spec)` : reason, pinned);
+      else hitTests(name, score, titles, reason, pinned);
     }
+  };
+  /** The UI audit, whole: a shared component or a design token changed. */
+  const hitAudit = (reason) => {
+    if (known.has(AUDIT_SPEC)) hitWhole(AUDIT_SPEC, 50, reason, true);
   };
 
   for (const file of changed) {
@@ -520,7 +655,7 @@ export function selectSpecs({
       const { blocks, serial } = blocksOf(name);
       const lines = file.patch === null ? null : changedLineNumbers(file.patch);
       if (lines === null || lines.size === 0 || serial) {
-        hitWhole(name, 1000, "spec changed");
+        hitWhole(name, 1000, "spec changed", true);
         continue;
       }
       const titles = new Set();
@@ -547,22 +682,34 @@ export function selectSpecs({
       // when a hook does); one no test uses changes nothing that runs.
       const using = declared.size === 0 ? null : testsUsing(blocksOf(name), [...declared]);
       if (outsideTests || using?.whole === true) {
-        hitWhole(name, 1000, "spec changed outside its tests");
+        hitWhole(name, 1000, "spec changed outside its tests", true);
         continue;
       }
-      if (titles.size > 0) hitTests(name, 1000, titles, "test changed");
+      if (titles.size > 0) hitTests(name, 1000, titles, "test changed", true);
       for (const d of declared) {
         const { titles: users } = testsUsing(blocksOf(name), [d]);
-        if (users.size > 0) hitTests(name, 1000, users, `uses changed ${d}`);
+        if (users.size > 0) hitTests(name, 1000, users, `uses changed ${d}`, true);
       }
-      if (!hits.has(name)) hitWhole(name, 1000, "spec changed outside its tests");
+      if (!hits.has(name)) hitWhole(name, 1000, "spec changed outside its tests", true);
       continue;
     }
     const helper = HELPER_FILE.exec(file.path);
     if (helper !== null) {
       const re = new RegExp(`helpers/${escapeRegExp(helper[1])}["'.]`);
-      for (const s of specs) if (re.test(s.source)) hitWhole(s.name, 100, `imports helpers/${helper[1]}`);
+      for (const s of specs) if (re.test(s.source)) hitWhole(s.name, 100, `imports helpers/${helper[1]}`, true);
       continue;
+    }
+    if (isUiComponentPath(file.path)) {
+      // The screens that render it (by the test ids on its elements there), and the UI audit.
+      const short = file.path.slice(WEB_SRC.length);
+      for (const site of renderSites(file.path, file.source, sources))
+        selectByToken(site.id, 50, `renders <${site.name}> (${short} changed) in ${site.file.slice(WEB_SRC.length)} as`, true);
+      hitAudit(`the UI audit: shared UI component ${short} changed`);
+    }
+    if (WEB_CSS.test(file.path)) {
+      const tokens = changedTokens(file.patch);
+      if (tokens.length > 0)
+        hitAudit(`the UI audit: design token(s) ${tokens.slice(0, 6).join(", ")}${tokens.length > 6 ? ", …" : ""} changed in ${file.path.slice(WEB_SRC.length)}`);
     }
     const fixture = FIXTURE_FILE.exec(file.path);
     if (fixture !== null) {
@@ -600,9 +747,13 @@ export function selectSpecs({
       ? null
       : [...h.tests.entries()].map(([title, why]) => ({ title, why }));
     if (reason !== null) skipped.push({ name, reason, why: h.reasons });
-    else if (run.length < cap) run.push({ name, why: h.reasons, tests, count: countOf(name, tests) });
+    // A spec the change pins by structure always runs; one picked by name fills up to the cap.
+    else if (h.pinned || run.length < cap) run.push({ name, why: h.reasons, tests, count: countOf(name, tests) });
     else dropped.push({ name, why: h.reasons });
   }
+  /** Every test the dev build can run here: what the selection's share is measured against. */
+  const runnable = specs.filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null);
+  const suite = { specs: runnable.length, tests: runnable.reduce((n, s) => n + blocksOf(s.name).blocks.length, 0) };
   const smoke = run.length === 0;
   if (smoke) {
     for (const name of SMOKE_SPECS)
@@ -614,7 +765,7 @@ export function selectSpecs({
           count: countOf(name, null),
         });
   }
-  return { run, skipped, dropped, smoke, generic, ignored, max, whole };
+  return { run, skipped, dropped, smoke, generic, ignored, max, whole, suite };
 
   function countOf(name, tests) {
     return tests === null ? blocksOf(name).blocks.length : tests.length;
@@ -640,15 +791,36 @@ export function grepOf(selection) {
   return parts.join("|");
 }
 
-/** Human notes for the report: what runs and why, what was not run, and why. */
+/** The selection's share of the suite's runnable tests (0–1), or null when the suite is unknown. */
+export function suiteShare(selection) {
+  const total = selection.suite?.tests ?? 0;
+  return total > 0 ? testCount(selection) / total : null;
+}
+
+/** Whether an affected-tests selection is over `OVER_SHARE` of the suite (it runs; the report says so). */
+export const overShare = (selection) =>
+  (selection.whole ?? []).length === 0 && (suiteShare(selection) ?? 0) > OVER_SHARE;
+
+const percent = (share) => `${Math.round(share * 100)} %`;
+/** How many generic names the notes list before "and N more". */
+const GENERIC_LISTED = 20;
+
+/** Human notes for the report: what runs and why (selected vs the suite), what was not run, and why. */
 export function selectionNotes(selection) {
   const notes = [];
+  const share = suiteShare(selection);
+  const ofSuite =
+    share === null ? "" : `: ${testCount(selection)} of the suite's ${selection.suite.tests} tests (${percent(share)})`;
   if ((selection.whole ?? []).length > 0) {
-    notes.push(`Ran the whole suite: ${selection.whole.join("; ")}.`);
+    notes.push(`Ran the whole suite${share === null ? "" : ` (${testCount(selection)} tests)`}: ${selection.whole.join("; ")}.`);
   } else if (!selection.smoke) {
     notes.push(
-      `Ran only the tests this change affects (${selection.run.length} spec(s), at most ${selection.max}).`,
+      `Ran only the tests this change affects${ofSuite}, in ${selection.run.length} spec(s); specs picked by name only: at most ${selection.max}.`,
     );
+    if (overShare(selection))
+      notes.push(
+        `This selection is over ${percent(OVER_SHARE)} of the suite (${percent(share)}): it runs as selected, and takes the whole-suite slot.`,
+      );
   }
   if (selection.smoke) {
     notes.push(
@@ -669,8 +841,10 @@ export function selectionNotes(selection) {
     );
   }
   if (selection.generic.length > 0) {
+    const listed = selection.generic.slice(0, GENERIC_LISTED);
+    const more = selection.generic.length - listed.length;
     notes.push(
-      `Too common to select by: ${selection.generic.map((g) => `${g.token} (${g.why})`).join(", ")}.`,
+      `Too common to select by: ${listed.map((g) => `${g.token} (${g.why})`).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
     );
   }
   return notes;

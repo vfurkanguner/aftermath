@@ -73,6 +73,8 @@ const teardownNote = (message) => {
  * @param {Array<{lane: string, report: any}>} lanes Playwright JSON reports, in lane order
  * @param {object} [extra]
  * @param {Array<{name: string, reason: string}>} [extra.skipped] specs not run, and why
+ * @param {Array<{spec: string, title: string, reason: string, since: string}>} [extra.quarantined]
+ *   known-flaky tests the run left out (quarantine.mjs)
  * @param {string[]} [extra.notes] shown in the report
  * @param {Array<object>} [extra.checks] `report-1` results of checks run beside the suite (the
  *   packaging externals check): counted like tests, so a failed one fails the run
@@ -82,7 +84,7 @@ const teardownNote = (message) => {
  */
 export function toReportDocument(
   lanes,
-  { skipped = [], notes = [], checks = [], screenshotOf: ownShot = () => null } = {},
+  { skipped = [], quarantined = [], notes = [], checks = [], screenshotOf: ownShot = () => null } = {},
 ) {
   const results = [];
   const copies = [];
@@ -159,6 +161,17 @@ export function toReportDocument(
       attempts: [],
     });
   }
+  // Known-flaky tests a card run leaves out (scripts/board-e2e/quarantine.mjs): listed, not run.
+  for (const q of quarantined) {
+    results.push({
+      titlePath: [q.title],
+      file: q.spec,
+      selected: false,
+      status: "skipped",
+      quarantined: true,
+      attempts: [{ error: { message: `quarantined (not run): ${q.reason}, since ${q.since}` } }],
+    });
+  }
   return {
     doc: {
       schemaVersion: SCHEMA_VERSION,
@@ -201,7 +214,13 @@ export const keyOf = (file, titlePath) => `${String(file ?? "").split("/").pop()
 
 /** Whether a result is a failure of a test that can be re-run by name (not a lane error or a check). */
 export const rerunnable = (r) =>
-  r.selected !== false && FAILING.has(r.status) && r.check !== true && typeof r.file === "string" && r.file !== "";
+  r.selected !== false &&
+  FAILING.has(r.status) &&
+  r.check !== true &&
+  // A quarantined test's nightly failure is reported apart (quarantine.mjs): never retried or blamed.
+  r.quarantined !== true &&
+  typeof r.file === "string" &&
+  r.file !== "";
 
 /**
  * What identifies a failure across two runs (follow-ups B): its message's first line and its
@@ -334,10 +353,13 @@ const escapeHtml = (s) =>
 /** A static HTML page of the report (no scripts, no links, nothing loaded): the board's "Open report". */
 export function toHtml(doc, { selected = [] } = {}) {
   const { summary, results, durationMs } = doc.run;
-  const failed = results.filter((r) => r.status === "failed" || r.status === "timed-out");
+  const failed = results.filter((r) => (r.status === "failed" || r.status === "timed-out") && r.quarantined !== true);
   const failing = failed.filter((r) => r.preExistingOnMain !== true);
   const preExisting = failed.filter((r) => r.preExistingOnMain === true);
-  const flaky = results.filter((r) => r.status === "flaky");
+  const flaky = results.filter((r) => r.status === "flaky" && r.quarantined !== true);
+  // Known-flaky tests (quarantine.mjs): a card run lists them unrun; the nightly runs them apart.
+  const quarantinedOut = results.filter((r) => r.quarantined === true && r.status === "skipped");
+  const quarantinedRan = results.filter((r) => r.quarantined === true && r.status !== "skipped");
   const row = (r) =>
     `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>` +
     (r.attempts?.[0]?.error ? `<pre>${escapeHtml(r.attempts[0].error.message)}</pre>` : "") +
@@ -366,7 +388,14 @@ export function toHtml(doc, { selected = [] } = {}) {
     list("Failures", failing.map(row)),
     list("Pre-existing on main (also fail at main's head; not this change's)", preExisting.map(row)),
     list("Flaky (passed on retry)", flaky.map(row)),
-    list("Passed", results.filter((r) => r.status === "passed").map(row)),
+    list("Quarantined (not run; known flaky, e2e/quarantine.json)", quarantinedOut.map(row)),
+    list(
+      "Quarantined (run apart; never counted)",
+      quarantinedRan.map(
+        (r) => `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>: ${escapeHtml(r.status)}</li>`,
+      ),
+    ),
+    list("Passed", results.filter((r) => r.status === "passed" && r.quarantined !== true).map(row)),
     "</body></html>",
     "",
   ].join("\n");
