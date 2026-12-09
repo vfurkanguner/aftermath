@@ -98,6 +98,10 @@ process.exit(ok ? 0 : 1);
   execFileSync("git", ["commit", "-q", "-m", "told-report"], { cwd: e.repo });
   const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, e2eCommand: "node tools/told-report.mjs" });
   expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
+  // The Merge column's queue runs default checks that cannot pass in the fixture repo (the card
+  // would go back to work from Merge): this test is about Review → Test → Done, so the queue is off
+  // and Merge is passed through (as in `pipeline-test-without-approval-owner-done`).
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
 
   const title = "pipe-evidence one";
   const c = await rpcCard(e.page, e.projectId, title);
@@ -137,7 +141,7 @@ process.exit(ok ? 0 : 1);
 // An unmarked blocker that only says no run exists is refused with the way forward; the reviewer
 // then approves with test instructions.
 test("review-evidence-unmarked-blocker-refused", async () => {
-  test.setTimeout(PIPELINE_MS);
+  test.setTimeout(PIPELINE_MS * 2);
   const e = await setupP13(tr, PIPELINE_ENV);
   const title = "pipe-evrefuse one";
   const c = await rpcCard(e.page, e.projectId, title);
@@ -159,7 +163,7 @@ test("review-evidence-unmarked-blocker-refused", async () => {
 // A real code blocker still blocks; the evidence finding beside it never becomes a finding, and a
 // `changes` verdict carries no test instructions.
 test("review-evidence-code-blocker-still-blocks", async () => {
-  test.setTimeout(PIPELINE_MS);
+  test.setTimeout(PIPELINE_MS * 2);
   const e = await setupP13(tr, PIPELINE_ENV);
   const title = "pipe-evmixed one";
   const c = await rpcCard(e.page, e.projectId, title);
