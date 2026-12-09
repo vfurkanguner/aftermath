@@ -160,12 +160,22 @@ test("ui1-from-terminal-grouped", async () => {
   write(a.cwd, "6a000000-0000-4000-8000-000000000001", "Alpha old work", 300);
   write(a.cwd, "6a000000-0000-4000-8000-000000000002", "Alpha newer work", 120);
   write(b.cwd, "6b000000-0000-4000-8000-000000000001", "Beta fresh work", 60);
-  // The lists are read when each project is added and then every 30 s: a read still in flight
-  // while the files were written may have seen some of them only. A reload reads them all again.
-  await page.reload();
-  await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
-
-  await expect(page.getByTestId("from-terminal-count")).toHaveText("3", { timeout: UI_MS });
+  // The lists were first read when the projects were added (before these files), the server keeps
+  // a project's list for 10 s (`LIST_CACHE_MS`) and the sidebar reads again every 30 s: reload until
+  // a read past the cache sees all three.
+  const count = page.getByTestId("from-terminal-count");
+  await expect
+    .poll(
+      async () => {
+        if ((await count.textContent({ timeout: 1_000 }).catch(() => null)) === "3") return "3";
+        await page.reload();
+        await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
+        return (await count.textContent({ timeout: 2_000 }).catch(() => null)) ?? "none";
+      },
+      { timeout: 40_000, intervals: [3_000] },
+    )
+    .toBe("3");
+  await expect(count).toHaveText("3", { timeout: UI_MS });
   await page.getByTestId("open-from-terminal").click();
   const panel = page.getByTestId("from-terminal-panel");
   const groups = panel.getByTestId("from-terminal-group");
