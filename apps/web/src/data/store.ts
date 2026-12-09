@@ -114,6 +114,10 @@ const findThread = (workspace: Workspace, threadId: string): Thread | undefined 
 export const getThreadMeta = (threadId: string): Thread | undefined =>
   state.workspace === null ? undefined : findThread(state.workspace, threadId);
 
+/** Whether the workspace has this project right now, outside React (false before it loads). */
+export const hasProject = (projectId: string): boolean =>
+  state.workspace !== null && state.workspace.projects.some((e) => e.project.id === projectId);
+
 /** Calls `listener` with the workspace whenever the store changes and holds one; returns the unsubscribe. */
 export const onWorkspace = (listener: (workspace: Workspace) => void): (() => void) =>
   subscribe(() => {

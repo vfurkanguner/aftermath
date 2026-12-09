@@ -3,6 +3,7 @@ import { EllipsisIcon, type LucideIcon, XIcon } from "lucide-react";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { ContextMenu, ContextMenuTrigger, isContextMenuKey } from "@/components/ui/context-menu";
 import { Icon } from "@/components/ui/icon";
+import { useDockLayoutVersion } from "./tab-actions";
 import { TabMenuContent } from "./tab-menu";
 
 const MIDDLE_BUTTON = 1;
@@ -58,15 +59,14 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
 
   // The focused element is dockview's tab around this component, so its keys arrive there: the
   // menu keys open the menu at the tab, as ContextMenuTrigger does on a focusable trigger.
+  // dockview builds a new `.dv-tab` around this component on every move (Move left/right, a pin,
+  // Move to group, a drag) without remounting it: the host is looked up on each key, never kept.
   useEffect(() => {
-    const root = rootRef.current;
-    const host = root?.closest<HTMLElement>(DV_TAB_SELECTOR);
-    if (root === null || host === null || host === undefined) return;
-    host.setAttribute("aria-haspopup", "menu");
-    host.setAttribute("aria-keyshortcuts", MENU_KEYS);
     const onKeyDown = (e: KeyboardEvent): void => {
-      // Only the key on dockview's tab itself: the copy sent below bubbles through here too.
-      if (e.target !== host || !isContextMenuKey(e)) return;
+      const root = rootRef.current;
+      const host = root?.closest<HTMLElement>(DV_TAB_SELECTOR);
+      // Only the key on dockview's tab itself: the copy sent below has the root as its target.
+      if (root === null || host === null || host === undefined || e.target !== host || !isContextMenuKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       byKey.current = true;
@@ -74,13 +74,22 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
       // first item) and at the tab, exactly as on any focusable ContextMenuTrigger.
       root.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, code: e.code, shiftKey: e.shiftKey, bubbles: true, cancelable: true }));
     };
-    host.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => document.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, []);
+
+  // The host's menu attributes, set again on the new host after every layout change (a move).
+  const layoutVersion = useDockLayoutVersion();
+  useEffect(() => {
+    const host = rootRef.current?.closest<HTMLElement>(DV_TAB_SELECTOR);
+    if (host === null || host === undefined) return;
+    host.setAttribute("aria-haspopup", "menu");
+    host.setAttribute("aria-keyshortcuts", MENU_KEYS);
     return () => {
-      host.removeEventListener("keydown", onKeyDown);
       host.removeAttribute("aria-haspopup");
       host.removeAttribute("aria-keyshortcuts");
     };
-  }, []);
+  }, [layoutVersion]);
 
   const close = (e: MouseEvent): void => {
     e.preventDefault();

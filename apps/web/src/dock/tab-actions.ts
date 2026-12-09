@@ -1,7 +1,7 @@
 import type { DockPanelParams } from "@aftermath/contracts";
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
-import { getThreadMeta } from "@/data/store";
+import { getThreadMeta, hasProject } from "@/data/store";
 import { closeTerminal } from "@/terminal/terminal-client";
 import { clearTerminalView } from "@/terminal/xterm-view";
 import {
@@ -218,10 +218,13 @@ const reopenable = (panel: IDockviewPanel, place: { groupId: string; index: numb
   }
 };
 
-/** Whether a closed tab can still come back: a deleted thread cannot. */
-/** Whether a closed tab can still come back: a deleted thread cannot, nor a terminal of one. */
+/**
+ * Whether a closed tab can still come back: not when its project was removed, its chat deleted,
+ * or (a terminal) the chat it belonged to deleted.
+ */
 const stillThere = (tab: ClosedTab): boolean => {
   const p = tab.params;
+  if ("projectId" in p && !hasProject(p.projectId)) return false;
   if (p.kind === "thread") return getThreadMeta(p.threadId) !== undefined;
   if (p.kind === "terminal" && p.threadId !== undefined) return getThreadMeta(p.threadId) !== undefined;
   return true;
@@ -260,7 +263,9 @@ const subscribeClosed = (cb: () => void): (() => void) => {
   return () => closedListeners.delete(cb);
 };
 /** How many closed tabs "Reopen closed tab" could bring back (deleted threads included). */
-export const useClosedTabCount = (): number => useSyncExternalStore(subscribeClosed, () => closed.length);
+/** Only those `reopenClosedTab` would still bring back (read when a menu opens). */
+const reopenableCount = (): number => closed.filter(stillThere).length;
+export const useClosedTabCount = (): number => useSyncExternalStore(subscribeClosed, reopenableCount);
 
 /**
  * Bumped on every change of the dock's layout (order, groups, params such as a pin): an open menu
@@ -277,7 +282,7 @@ const subscribeLayout = (cb: () => void): (() => void) => {
   return () => layoutListeners.delete(cb);
 };
 export const useDockLayoutVersion = (): number => useSyncExternalStore(subscribeLayout, () => layoutVersion);
-export const closedTabCount = (): number => closed.length;
+export const closedTabCount = (): number => reopenableCount();
 
 /**
  * Remembers each closed tab (and where it was), and keeps every group pinned-first after adds and

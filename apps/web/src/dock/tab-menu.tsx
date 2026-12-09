@@ -37,7 +37,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { useAccounts } from "@/data/accounts";
 import { getThreadMeta, rename, setThreadAccount, useFirstProjectId, useThreadMeta } from "@/data/store";
 import { revealInSidebar } from "@/shell/sidebar-reveal";
-import { isTerminalExited } from "@/terminal/terminal-client";
+import { useTerminalExited } from "@/terminal/terminal-client";
 import { getDockApi, newChatInGroup, panelParams } from "./dock-store";
 import { type ShortcutId, formatShortcut } from "./shortcuts";
 import {
@@ -329,9 +329,10 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
   );
 }
 
-/** Kind items for a terminal: Rename, Clear, Kill. */
-function TerminalItems({ panelId, live }: { panelId: string; live: "live" | "opening" | "exited" }) {
-  const reason = live === "exited" ? REASON.exited : live === "opening" ? REASON.opening : null;
+/** Kind items for a terminal: Rename, Clear, Kill. A shell that ends while the menu is open greys them. */
+function TerminalItems({ panelId, opening }: { panelId: string; opening: boolean }) {
+  const exited = useTerminalExited(panelId);
+  const reason = exited ? REASON.exited : opening ? REASON.opening : null;
   return (
     <>
       <Entry testId="tab-menu-rename" icon={PencilIcon} label="Rename…" onSelect={() => setRenaming(panelId)} />
@@ -354,12 +355,7 @@ function kindItems(panelId: string, p: DockPanelParams | null): ReactNode {
     case "thread":
       return <ChatItems panelId={panelId} threadId={p.threadId} />;
     case "terminal":
-      return (
-        <TerminalItems
-          panelId={panelId}
-          live={p.terminalId === undefined ? "opening" : isTerminalExited(panelId) ? "exited" : "live"}
-        />
-      );
+      return <TerminalItems panelId={panelId} opening={p.terminalId === undefined} />;
     case "board":
       return (
         <Entry testId="tab-menu-reveal" icon={LocateFixedIcon} label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "board", projectId: p.projectId })} />
@@ -406,7 +402,7 @@ function TabMenuItems({ panelId }: { panelId: string }) {
   const kind = kindItems(panelId, p);
   return (
     <>
-      <Entry testId="tab-menu-close"icon={XIcon} label="Close" shortcut="close-tab" onSelect={() => closeTab(panelId)} />
+      <Entry testId="tab-menu-close" icon={XIcon} label="Close" shortcut="close-tab" onSelect={() => closeTab(panelId)} />
       <Entry testId="tab-menu-close-others" icon={XIcon} label="Close others" disabledReason={none("others") ? REASON.noOthers : null} onSelect={() => closeTabs(panelId, "others")} />
       <Entry testId="tab-menu-close-right" icon={XIcon} label="Close tabs to the right" disabledReason={none("right") ? REASON.noRight : null} onSelect={() => closeTabs(panelId, "right")} />
       <Entry testId="tab-menu-close-all" icon={XIcon} label="Close all in this group" disabledReason={none("all") ? REASON.allPinned : null} onSelect={() => closeTabs(panelId, "all")} />

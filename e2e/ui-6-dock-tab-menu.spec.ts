@@ -209,7 +209,19 @@ test("tab-menu-keyboard", async () => {
   await expect(menu(page)).toBeVisible();
   await expect(host).toHaveAttribute("aria-haspopup", "menu");
   await page.keyboard.press("Escape");
-  evidence("tab-menu-keyboard", { shiftF10: true, menuKey: true, more: true });
+  // After a move dockview wraps the tab in a new element: the keys and the attributes follow it.
+  const [a] = ids as [string, string];
+  await tabOfThread(page, b).click();
+  await page.keyboard.press("Meta+Alt+ArrowLeft");
+  await expect.poll(() => threadOrder(page)).toEqual([b, a]);
+  const moved = page.locator(".dv-tab", { has: tabOfThread(page, b) });
+  await expect(moved).toHaveAttribute("aria-haspopup", "menu");
+  await moved.focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(menu(page)).toBeVisible();
+  await expect(menu(page)).toHaveAttribute("data-panel-id", (await tabOfThread(page, b).getAttribute("data-panel-id"))!);
+  await page.keyboard.press("Escape");
+  evidence("tab-menu-keyboard", { shiftF10: true, menuKey: true, more: true, afterMove: true });
 });
 
 test("tab-menu-kinds", async () => {
