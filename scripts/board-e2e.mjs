@@ -82,6 +82,7 @@ import {
 } from "./board-e2e/main-check.mjs";
 import { artifactGuard } from "./board-e2e/artifacts.mjs";
 import { judgeFailures } from "./board-e2e/judge.mjs";
+import { signalTree } from "./board-e2e/tree.mjs";
 import { RETRY_RESERVE_MS, retriedOutcomes, suiteCommand } from "./board-e2e/retry.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
@@ -232,23 +233,22 @@ const helperFiles = () =>
 function run(command, args, env = {}, { limitMs = null } = {}) {
   console.log(`\n$ ${[command, ...args].join(" ")}`);
   return new Promise((done) => {
-    // A limited step (the retry) gets its own process group, so its whole tree (e2e/run.mjs,
-    // Playwright, Electron) can be stopped when its time is up; a stop of this run forwards to it.
+    // Every step stays in this run's process group, so the board's stop (SIGTERM, then SIGKILL, to
+    // the group) reaches its whole tree even if this script is killed first. A limited step (the
+    // retry) whose time is up has its tree (e2e/run.mjs, Playwright, Electron) stopped by pid.
     const limited = limitMs !== null;
     const child = spawn(command, args, {
       cwd: root,
       stdio: "inherit",
       env: { ...process.env, ...env },
-      ...(limited ? { detached: true } : {}),
     });
     const closed = new Promise((settle) => child.on("close", settle));
     current = closed;
-    if (limited) currentGroup = child.pid ?? null;
     const timer = limited
       ? setTimeout(() => {
           console.log(`board-e2e: the step ran out of its ${Math.round(limitMs / 60_000)} min; stopping it`);
-          signalGroup(child.pid, "SIGTERM");
-          setTimeout(() => signalGroup(child.pid, "SIGKILL"), STOP_WAIT_MS).unref();
+          signalTree(child.pid, "SIGTERM");
+          setTimeout(() => signalTree(child.pid, "SIGKILL"), STOP_WAIT_MS).unref();
         }, Math.max(0, limitMs))
       : null;
     child.on("error", () => done(null));
@@ -256,25 +256,12 @@ function run(command, args, env = {}, { limitMs = null } = {}) {
     void closed.then(() => {
       if (timer !== null) clearTimeout(timer);
       if (current === closed) current = null;
-      if (currentGroup === child.pid) currentGroup = null;
     });
   });
 }
 
-/** Signals a process group (best effort: it may be gone). */
-function signalGroup(pid, signal) {
-  if (pid === undefined || pid === null) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // Already gone.
-  }
-}
-
 /** The running child's close, while one runs: a stop waits for it before restoring the artifacts. */
 let current = null;
-/** The limited step's own process group (the retry), while it runs: a stop of this run reaches it too. */
-let currentGroup = null;
 /** How long a stop waits for the child's own teardown (well inside the board's 5 s kill grace). */
 const STOP_WAIT_MS = 2_000;
 
@@ -518,8 +505,6 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
     // may still write into e2e/artifacts, so restore once the child closed (or the wait ran out),
     // and keep the record: the next run restores again before it starts. A SIGKILL mid-restore
     // loses nothing either (the restore is staged, then swapped in; the record stays until checked).
-    // The retry runs in its own process group: the signal reaches it only from here.
-    if (currentGroup !== null) signalGroup(currentGroup, signal);
     // The suite's child, or the main check's running step (its install, build or re-run).
     const child = current ?? mainCheckStep();
     const wait =

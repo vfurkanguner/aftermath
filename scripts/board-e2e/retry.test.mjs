@@ -8,7 +8,16 @@ import { test } from "node:test";
 import { EXIT_FAILED, EXIT_PASSED, judgeFailures } from "./judge.mjs";
 import { MAIN_CHECK_MIN_MS } from "./main-check.mjs";
 import { failedKeys, toHtml, toReportDocument } from "./report.mjs";
-import { markRetried, RETRY_MAX_TESTS, RETRY_MIN_MS, retriedOutcomes, retryBudget, suiteCommand } from "./retry.mjs";
+import {
+  markRetried,
+  RETRY_MARGIN_MS,
+  RETRY_MAX_TESTS,
+  RETRY_MIN_MS,
+  retriedOutcomes,
+  retryBudget,
+  suiteCommand,
+} from "./retry.mjs";
+import { descendantsOf, parsePs } from "./tree.mjs";
 
 const SPEC = "phase-5-review.spec.ts";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -28,8 +37,14 @@ const lane = (outcomes) => ({
           file: SPEC,
           tests: [
             {
-              status: outcome === "pass" ? "expected" : "unexpected",
-              results: [outcome === "pass" ? { status: "passed" } : { status: "failed", error: { message: outcome } }],
+              status: outcome === "pass" ? "expected" : outcome === "skip" ? "skipped" : "unexpected",
+              results: [
+                outcome === "pass"
+                  ? { status: "passed" }
+                  : outcome === "skip"
+                    ? { status: "skipped" }
+                    : { status: "failed", error: { message: outcome } },
+              ],
             },
           ],
         })),
@@ -42,7 +57,7 @@ const lane = (outcomes) => ({
  * A fake suite: `attempts` is what each test does on the first run, on the retry and at main
  * (`[first, retry, main]`, each "pass" or a message). Records what was re-run where.
  */
-function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry = true } = {}) {
+function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry = true, serial = false } = {}) {
   const pick = (i, only) =>
     Object.fromEntries(
       Object.entries(attempts)
@@ -61,7 +76,8 @@ function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry
       rerun: async (tests, limitMs) => {
         const titles = tests.map((t) => t.titlePath.at(-1));
         calls.rerun.push({ titles, limitMs });
-        return { outcomes: retriedOutcomes([lane(pick(1, titles))]) };
+        // A serial spec is re-run whole (rerunPlan): every test of it runs again.
+        return { outcomes: retriedOutcomes([lane(pick(1, serial ? undefined : titles))]) };
       },
       onMain: async (tests) => {
         const titles = tests.map((t) => t.titlePath.at(-1));
@@ -161,7 +177,7 @@ test("the retry fits the deadline: it leaves the main check its time, or does no
   // 30 min left: the retry may take what the main check (15) does not need.
   const ample = fakeSuite({ broken: ["boom", "boom", "pass"] }, { remainingMs: () => 30 * 60_000 });
   await ample.run();
-  assert.equal(ample.calls.rerun[0].limitMs, 30 * 60_000 - MAIN_CHECK_MIN_MS);
+  assert.equal(ample.calls.rerun[0].limitMs, 30 * 60_000 - MAIN_CHECK_MIN_MS - RETRY_MARGIN_MS);
 
   // 16 min left on a whole-suite run: the retry would eat the main check's time, so it is skipped.
   const tight = fakeSuite({ broken: ["boom", "boom", "pass"] }, { remainingMs: () => 16 * 60_000 });
@@ -173,15 +189,17 @@ test("the retry fits the deadline: it leaves the main check its time, or does no
   // No main check (an affected run): the whole remainder is the retry's.
   const affected = fakeSuite({ wobbly: ["boom", "pass"] }, { remainingMs: () => 5 * 60_000, mainCheck: false });
   const passed = await affected.run();
-  assert.equal(affected.calls.rerun[0].limitMs, 5 * 60_000);
+  // No main check (an affected run): the remainder less the margin, so the retry stops before the
+  // board's own deadline and the report is still written.
+  assert.equal(affected.calls.rerun[0].limitMs, 5 * 60_000 - RETRY_MARGIN_MS);
   assert.equal(passed.exit, EXIT_PASSED);
 });
 
 test("retryBudget: no deadline, too many failures, too little time", () => {
   assert.deepEqual(retryBudget({ remainingMs: null, failures: 1 }), { limitMs: null });
   assert.match(retryBudget({ remainingMs: null, failures: RETRY_MAX_TESTS + 1 }).skip, /not flakiness/);
-  assert.equal(retryBudget({ remainingMs: RETRY_MIN_MS, failures: 1 }).limitMs, RETRY_MIN_MS);
-  assert.ok("skip" in retryBudget({ remainingMs: RETRY_MIN_MS - 1, failures: 1 }));
+  assert.equal(retryBudget({ remainingMs: RETRY_MIN_MS + RETRY_MARGIN_MS, failures: 1 }).limitMs, RETRY_MIN_MS);
+  assert.ok("skip" in retryBudget({ remainingMs: RETRY_MIN_MS + RETRY_MARGIN_MS - 1, failures: 1 }));
 });
 
 test("--no-retry: failures go straight to the main check, as before", async () => {
@@ -203,4 +221,39 @@ test("the retry runs with the first attempt's settings: only the specs, the grep
   assert.deepEqual(strip(a), strip(b));
   assert.ok(a.args.includes("--grep-invert"));
   assert.equal(b.env.AFTERMATH_E2E_WORKERS, "2");
+});
+
+test("a serial spec: A flakes, B (skipped after it) fails on the retry: B counts, the run fails", async () => {
+  // First attempt: A fails, so Playwright skips B and C. The retry runs the spec whole: A passes,
+  // B fails, C is skipped after it.
+  const suite = fakeSuite(
+    { A: ["Timeout 30000ms", "pass"], B: ["skip", "expect(b).toBe(1)"], C: ["skip", "skip"] },
+    { serial: true },
+  );
+  const { doc, exit, flaky } = await suite.run();
+  assert.equal(exit, EXIT_FAILED, "B never passed in either attempt: a flaky A must not hide it");
+  assert.deepEqual(flaky, [`${SPEC} › A`]);
+  const b = byTitle(doc, "B");
+  assert.equal(b.status, "failed");
+  assert.equal(b.failedOnRetry, true);
+  assert.match(b.attempts.at(-1).error.message, /^expect\(b\)\.toBe\(1\)/);
+  assert.match(b.attempts.at(-1).error.message, /skipped on the first attempt .*failed when re-run on this branch/);
+  assert.equal(byTitle(doc, "C").status, "skipped", "still skipped: it never ran");
+  assert.deepEqual(doc.run.summary, { selected: 2, passed: 0, failed: 1, flaky: 1 });
+  assert.equal(doc.run.results.filter((r) => r.titlePath.at(-1) === "B").length, 1, "B replaces its skip, not listed twice");
+  assert.ok(doc.notes.some((n) => n.startsWith("Failed on the retry after a skip")));
+  assert.deepEqual(suite.calls.onMain, [["B"]], "B goes on to the main check like any real failure");
+});
+
+test("a test that passed on the first attempt and fails on the retry is not counted (it passed once)", async () => {
+  const suite = fakeSuite({ A: ["boom", "pass"], B: ["pass", "boom"] }, { serial: true, mainCheck: false });
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_PASSED);
+  assert.equal(byTitle(doc, "B").status, "passed");
+});
+
+test("the retry's time-up stops its whole tree by pid (no process group of its own)", () => {
+  const pairs = parsePs("  10     1\n  11    10\n  12    11\n  13    11\n  20     1\n garbage\n");
+  assert.deepEqual(descendantsOf(10, pairs), [12, 13, 11]);
+  assert.deepEqual(descendantsOf(20, pairs), []);
 });
