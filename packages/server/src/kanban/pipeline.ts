@@ -180,6 +180,42 @@ export const FOLLOW_UPS_OPENED_LINE = "Opened by the harness: minor and nit find
 export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
   report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor" || f.severity === "nit");
 
+/*
+ * No follow-ups of follow-ups (owner decision 2026-12-08): a follow-up card's approve that left
+ * minor and nit findings open opens no new card. The ones its change introduced go back to its own
+ * fix run (a round, as a `changes` verdict's would); the ones about older code are recorded on the
+ * card as out of scope and dropped. Once the rounds are used up the card approves and records the
+ * rest.
+ */
+
+/** A follow-up card's open minor and nit findings, by origin (absent origin: introduced). */
+export const polishSplit = (
+  findings: ReadonlyArray<ReviewFinding>,
+): { readonly introduced: ReadonlyArray<ReviewFinding>; readonly older: ReadonlyArray<ReviewFinding> } => ({
+  introduced: findings.filter((f) => f.origin !== "older"),
+  older: findings.filter((f) => f.origin === "older"),
+});
+
+/** A recorded finding's text in its activity line is cut to this many characters. */
+export const RECORDED_FINDING_MAX = 300;
+const findingLabel = (f: ReviewFinding): string => {
+  const place = f.file === undefined ? "" : f.line === undefined ? `${f.file}: ` : `${f.file}:${f.line}: `;
+  const text = f.text.replace(/\s+/g, " ").trim();
+  return `(${f.severity}) ${place}${text.length > RECORDED_FINDING_MAX ? `${text.slice(0, RECORDED_FINDING_MAX)}…` : text}`;
+};
+/** Card activity of a finding about older code on a follow-up card (exact copy prefix). */
+export const OUT_OF_SCOPE_PREFIX = "Not fixed, out of scope:";
+export const outOfScopeLine = (f: ReviewFinding): string => `${OUT_OF_SCOPE_PREFIX} ${findingLabel(f)}`;
+/** Card activity of an introduced finding left once no round (or no pipeline) is left (exact copy prefix). */
+export const NOT_FIXED_PREFIX = "Not fixed, no automatic round left:";
+export const notFixedLine = (f: ReviewFinding): string => `${NOT_FIXED_PREFIX} ${findingLabel(f)}`;
+/** Card activity of a follow-up card's polish round (exact copy). */
+export const polishFixRunLine = (round: number, limit: number): string =>
+  `Review approved with minor/nit findings in this change → fix run ${round}/${limit}`;
+/** The activity line of a review's automatic fix run: a polish round when the review approved. */
+export const reviewFixLine = (report: ReviewReport, round: number, limit: number): string =>
+  report.verdict === "approve" ? polishFixRunLine(round, limit) : fixRunLine("review", round, limit);
+
 /**
  * Whether a run of `kind` gets the card's last `changes` verdict after its own prompt
  * (`withCarriedFindings`): every implement-thread run that is not the automatic fix (which is
@@ -188,11 +224,22 @@ export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFind
  */
 export const carriesLastVerdict = (kind: CardRunKind): boolean => kind === "first" || kind === "continue" || kind === "resume";
 
-/** The last verdict as a re-review's anchor: only a `changes` one with findings. */
-export const reviewAnchorOf = (last: LastVerdict | null): ReviewAnchor | null =>
-  last === null || last.report.verdict !== "changes" || last.report.findings.length === 0
-    ? null
-    : { report: last.report, sinceHead: last.fingerprint?.head ?? null };
+/**
+ * The last verdict as a re-review's anchor: a `changes` one with findings. 2026-12-08: on a
+ * follow-up card (`followUp`), also an `approve` that left minor or nit findings in its own change
+ * (they went to its own fix run): the re-review checks those first (only those; older-code ones
+ * were dropped), so a polish round is never spent finding them anew.
+ */
+export const reviewAnchorOf = (last: LastVerdict | null, followUp = false): ReviewAnchor | null => {
+  if (last === null) return null;
+  const sinceHead = last.fingerprint?.head ?? null;
+  if (last.report.verdict === "changes") {
+    return last.report.findings.length === 0 ? null : { report: last.report, sinceHead };
+  }
+  if (!followUp) return null;
+  const { introduced } = polishSplit(followUpFindings(last.report));
+  return introduced.length === 0 ? null : { report: { ...last.report, findings: introduced }, sinceHead };
+};
 
 /** The findings a re-review must check (`board_submit_review`'s `previous`): the anchor's. */
 export const priorFindingsOf = (anchor: ReviewAnchor | null): ReadonlyArray<ReviewFinding> => anchor?.report.findings ?? [];

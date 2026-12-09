@@ -1746,6 +1746,10 @@ const partialSize = (dataDir: string): number => {
 };
 
 test("attachment-multi-chunk", async () => {
+  // A launch, a multi-chunk upload, a stopped and resumed server and several UI_TIMEOUT_MS polls:
+  // more than the 30 s default in a loaded parallel lane (seen timing out). It checks bytes and
+  // cleanup, not speed.
+  test.setTimeout(120_000);
   const { launched, page } = await chatWithProject();
   const dir = mkdtempSync(join(tmpdir(), "aftermath-chunks-"));
   tempDirs.push(dir);
