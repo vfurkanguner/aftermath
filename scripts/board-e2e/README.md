@@ -32,6 +32,8 @@ Owner decision 2026-12-09. When a run fails, each failed test is first run once 
 
 The retry has its own budget inside the run's deadline. The plan reserves `RETRY_RESERVE_MS` (10 min) for every run, plus the main check's 15 min for a whole-suite run. The retry may use what is left after the main check's need and a 2-minute margin, so it stops before the board's own deadline and the report still gets written. It starts only if at least 2 min would be left for it, and is stopped when its time runs out. It stays in the run's process group, so the board's stop reaches it even if this script is killed first; its own time-up stops its process tree by pid. With more than 20 failures it is skipped, because that many is not flakiness. `--no-retry` turns it off.
 
+A worker whose teardown runs out of time ("Worker teardown timeout of 30000ms exceeded", seen on a heavily loaded Mac) in a lane where every test passed is reported as a note, not a failure. Playwright itself passes such a run (exit 0). The same error in a lane with a failing test, and every other lane error, still fails the run.
+
 The board keeps each flaky test (spec › title, the message, the branch's sha, the date) in its append-only flaky ledger (`test_flakes`). A test that is flaky 3 or more times in 7 days opens the project's one "Flaky tests: <names>" Todo card, or is added to it while it waits in Backlog or Todo, with the evidence. The Test column's header shows how many tests were flaky in the last 7 days ("2 flaky").
 
 ## Failures already on main

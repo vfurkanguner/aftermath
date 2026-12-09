@@ -53,6 +53,19 @@ const extensionOf = (path) => {
   return m === null ? ".png" : `.${m[1].toLowerCase()}`;
 };
 
+/** Playwright's "Worker teardown timeout of 30000ms exceeded." (after the worker's tests ended). */
+const TEARDOWN_TIMEOUT = /^Worker teardown timeout of \d+ms exceeded\./;
+export const isTeardownTimeout = (message) => TEARDOWN_TIMEOUT.test(String(message).trim());
+/** The note for one: its first line, and the tests the worker ran (all passed). */
+const teardownNote = (message) => {
+  const lines = String(message)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+  const tests = lines.filter((l) => /\.spec\.ts:\d+:\d+ › /.test(l)).map((l) => l.split(" › ").slice(1).join(" › "));
+  return `${lines[0]} Not counted: every test of the lane passed (${tests.length > 0 ? tests.join(", ") : "the worker's tests"}), and Playwright passes such a run; the machine was likely overloaded.`;
+};
+
 /**
  * @param {Array<{lane: string, report: any}>} lanes Playwright JSON reports, in lane order
  * @param {object} [extra]
@@ -78,8 +91,10 @@ export function toReportDocument(
     if (check.status === "passed") summary.passed += 1;
     else summary.failed += 1;
   }
+  const allNotes = [...notes];
   for (const { lane, report } of lanes) {
     durationMs += Math.max(0, Number(report?.stats?.duration) || 0);
+    const failedBefore = summary.failed;
     for (const fileSuite of report?.suites ?? []) {
       for (const { spec, titles } of specsOf(fileSuite, [])) {
         for (const test of spec.tests ?? []) {
@@ -113,11 +128,20 @@ export function toReportDocument(
       }
     }
     // Errors outside any test (global setup, a spec that does not load): a failure of the run.
+    // Except a worker's teardown that ran out of time in a lane where no test failed (owner
+    // 2026-12-09, a loaded Mac): Playwright itself passes that run (exit 0), every test it ran
+    // passed, so it is noted, not counted. With any failing test in the lane it still counts.
+    const laneFailed = summary.failed > failedBefore;
     for (const error of report?.errors ?? []) {
+      const message = plain(error?.message ?? error?.value ?? "error");
+      if (!laneFailed && isTeardownTimeout(message)) {
+        allNotes.push(`${lane} lane: ${teardownNote(message)}`);
+        continue;
+      }
       results.push({
         titlePath: [`${lane} lane error`],
         status: "failed",
-        attempts: [{ error: { message: plain(error?.message ?? error?.value ?? "error") } }],
+        attempts: [{ error: { message } }],
       });
       summary.selected += 1;
       summary.failed += 1;
@@ -135,7 +159,7 @@ export function toReportDocument(
   return {
     doc: {
       schemaVersion: SCHEMA_VERSION,
-      notes,
+      notes: allNotes,
       run: { durationMs: Math.round(durationMs), results, summary },
     },
     copies,

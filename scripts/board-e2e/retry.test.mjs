@@ -259,6 +259,27 @@ test("the retry's time-up stops its whole tree by pid (no process group of its o
   assert.deepEqual(descendantsOf(20, pairs), []);
 });
 
+test("a worker's teardown timeout in a lane where every test passed is a note, not a failure", () => {
+  const TEARDOWN = `Worker teardown timeout of 30000ms exceeded.\n\nFailed worker ran 2 tests:\ne2e/${SPEC}:10:1 › ok\ne2e/${SPEC}:20:1 › also ok`;
+  const withErrors = (outcomes, errors) => {
+    const l = lane(outcomes);
+    return { ...l, report: { ...l.report, errors: errors.map((message) => ({ message })) } };
+  };
+  // Every test passed (Playwright itself exits 0): noted, the run passes.
+  const quiet = toReportDocument([withErrors({ ok: "pass", "also ok": "pass" }, [TEARDOWN])], { notes: ["n"] }).doc;
+  assert.equal(quiet.run.summary.failed, 0);
+  assert.equal(quiet.run.results.some((r) => r.titlePath[0] === "functional lane error"), false);
+  assert.equal(quiet.notes[0], "n");
+  assert.match(quiet.notes[1], /^functional lane: Worker teardown timeout of 30000ms exceeded\. Not counted: .*ok, also ok/);
+  // A test of the lane failed: the teardown error still counts, never hidden.
+  const red = toReportDocument([withErrors({ ok: "pass", broken: "boom" }, [TEARDOWN])]).doc;
+  assert.equal(red.run.summary.failed, 2);
+  // Any other lane error counts as before.
+  const setup = toReportDocument([withErrors({ ok: "pass" }, ["Error in global setup"])]).doc;
+  assert.equal(setup.run.summary.failed, 1);
+  assert.equal(setup.run.results.at(-1).titlePath[0], "functional lane error");
+});
+
 test("the stop lists the tree once; the SIGKILL goes to that same list, gone pids included", async () => {
   // The root comes last, so children are stopped first (`ps` may list nothing in a sandbox).
   assert.equal(treeOf(process.pid).at(-1), process.pid);
