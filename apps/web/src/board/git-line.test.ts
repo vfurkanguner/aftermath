@@ -1,6 +1,6 @@
 import type { BoardGit, ProjectGitStatus } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { ago, baseBehindText, gitLineView, undoSyncText } from "./git-line";
+import { ago, baseBehindText, fetchedText, gitLineView, undoSyncText } from "./git-line";
 
 const NOW = 1_000_000_000;
 const branch = (over: Partial<Extract<ProjectGitStatus, { state: "branch" }>> = {}): ProjectGitStatus => ({
@@ -76,5 +76,17 @@ describe("git-line: the board header's git status line (C2 §5)", () => {
     expect(baseBehindText(12, "main")).toBe("Base is 12 commits behind main");
     expect(baseBehindText(1, "main")).toBe("Base is 1 commit behind main");
     expect(baseBehindText(2, null)).toBe("Base is 2 commits behind the checkout");
+  });
+});
+
+describe("fetchedText: the Source Control panel's sync line (UI 2)", () => {
+  test("the last fetch of a branch with a remote upstream", () => {
+    expect(fetchedText(git(branch()), NOW)).toBe("fetched 2 min ago");
+    expect(fetchedText(git(branch({ lastFetchAt: null })), NOW)).toBe("never fetched");
+  });
+  test("nothing for a local upstream, no upstream remote, or no branch", () => {
+    expect(fetchedText(git(branch({ remote: "." })), NOW)).toBeNull();
+    expect(fetchedText(git(branch({ remote: null, upstream: null })), NOW)).toBeNull();
+    expect(fetchedText(git({ state: "unborn", branch: "main", dirty: 0 }), NOW)).toBeNull();
   });
 });

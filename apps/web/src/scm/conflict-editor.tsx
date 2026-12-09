@@ -1,5 +1,12 @@
 import type { ScmConflictSides, ScmResolution } from "@aftermath/contracts";
 import { useEffect, useMemo, useState } from "react";
+import { XIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Icon } from "@/components/ui/icon";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Textarea } from "@/components/ui/textarea";
+import { fileIconOf } from "./file-icon";
 import { type ConflictChoice, conflictCount, conflictSideLabels, hasMarkers, parseConflicts, resolveSegments } from "./scm-part2-view";
 
 /*
@@ -8,10 +15,6 @@ import { type ConflictChoice, conflictCount, conflictSideLabels, hasMarkers, par
  * be saved and stays editable. Whole-file Take ours / Take theirs skip the editor.
  * (A CodeMirror merge view can replace the regions later behind the same `onResolve`.)
  */
-
-const BTN =
-  "h-6 shrink-0 rounded border border-border px-2 text-[12px] text-text hover:bg-surface-2 disabled:cursor-default disabled:opacity-50";
-const PICK = "h-5 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface-2 hover:text-text aria-pressed:bg-surface-2 aria-pressed:text-text";
 
 export default function ConflictEditor({
   sides,
@@ -52,21 +55,22 @@ export default function ConflictEditor({
   let k = -1;
 
   return (
-    <div data-testid="scm-conflict-editor" data-path={sides.path} className="flex flex-col gap-2 border-t border-border px-3 py-2">
+    <div data-testid="scm-conflict-editor" data-path={sides.path} className="flex flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{sides.path}</span>
-        <button type="button" data-testid="scm-conflict-ours" className={BTN} disabled={readOnly} onClick={() => onResolve({ kind: "ours" })}>
+        <Icon icon={fileIconOf(sides.path)} className="text-text-muted" />
+        <span className="min-w-0 flex-1 truncate font-mono text-ui-base text-text">{sides.path}</span>
+        <Button type="button" size="xs" variant="secondary" data-testid="scm-conflict-ours" disabled={readOnly} onClick={() => onResolve({ kind: "ours" })}>
           {labels.takeOurs}
-        </button>
-        <button type="button" data-testid="scm-conflict-theirs" className={BTN} disabled={readOnly} onClick={() => onResolve({ kind: "theirs" })}>
+        </Button>
+        <Button type="button" size="xs" variant="secondary" data-testid="scm-conflict-theirs" disabled={readOnly} onClick={() => onResolve({ kind: "theirs" })}>
           {labels.takeTheirs}
-        </button>
-        <button type="button" className={BTN} onClick={onClose}>
-          Close
-        </button>
+        </Button>
+        <Button type="button" size="icon-xs" variant="ghost" aria-label="Close the merge editor" onClick={onClose}>
+          <Icon icon={XIcon} size="sm" />
+        </Button>
       </div>
       {!textual ? (
-        <div className="text-[12px] text-text-muted">
+        <div className="text-ui-sm text-text-muted">
           {sides.binary ? "Binary file: take one side." : sides.tooLarge ? "Too large to edit here: take one side." : "The file is not on disk: take one side."}
         </div>
       ) : (
@@ -77,24 +81,29 @@ export default function ConflictEditor({
             const index = k;
             const choice = choices[index] ?? null;
             return (
-              <div key={i} data-testid="scm-conflict-region" data-index={index} className="flex flex-col gap-1 rounded border border-border">
-                <div className="flex items-center gap-1 border-b border-border px-2 py-0.5 text-[11px] text-text-muted">
-                  <span className="flex-1">Conflict {index + 1}</span>
-                  {(["ours", "theirs", "both"] as const).map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      data-testid={`scm-region-${c}`}
-                      aria-pressed={choice === c}
-                      className={PICK}
-                      disabled={readOnly}
-                      onClick={() => choose(index, c)}
-                    >
-                      {c === "ours" ? labels.ours : c === "theirs" ? labels.theirs : "Both"}
-                    </button>
-                  ))}
+              <Card key={i} data-testid="scm-conflict-region" data-index={index} className="overflow-hidden">
+                <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-ui-sm text-text-muted">
+                  <span className="flex-1 font-medium text-text">Conflict {index + 1}</span>
+                  <SegmentedControl
+                    aria-label={`Conflict ${index + 1}: keep`}
+                    value={choice ?? ""}
+                    onValueChange={(v) => choose(index, v as ConflictChoice)}
+                  >
+                    {(["ours", "theirs", "both"] as const).map((c) => (
+                      <SegmentedControlItem
+                        key={c}
+                        value={c}
+                        data-testid={`scm-region-${c}`}
+                        disabled={readOnly}
+                        // Nothing picked yet: the first option is the group's tab stop.
+                        {...(choice === null && c === "ours" ? { tabIndex: 0 } : {})}
+                      >
+                        {c === "ours" ? labels.ours : c === "theirs" ? labels.theirs : "Both"}
+                      </SegmentedControlItem>
+                    ))}
+                  </SegmentedControl>
                 </div>
-                <div className="grid grid-cols-2 gap-px bg-border font-mono text-[11px]">
+                <div className="grid grid-cols-2 gap-px bg-border font-mono text-ui-xs">
                   <pre className="overflow-auto whitespace-pre bg-bg px-2 py-1">
                     <span className="text-text-muted">{labels.ours.toLowerCase()} {s.oursLabel}</span>
                     {"\n"}
@@ -106,12 +115,12 @@ export default function ConflictEditor({
                     {s.theirs.join("\n")}
                   </pre>
                 </div>
-              </div>
+              </Card>
             );
           })}
-          <label className="flex flex-col gap-1 text-[11px] text-text-muted">
+          <label className="flex flex-col gap-1.5 text-ui-sm font-medium text-text">
             Result{edited ? " (edited)" : ""}
-            <textarea
+            <Textarea
               data-testid="scm-conflict-result"
               aria-label="Merged result"
               value={result}
@@ -122,21 +131,21 @@ export default function ConflictEditor({
                 setResult(e.target.value);
                 setEdited(true);
               }}
-              className="resize-y rounded border border-border bg-surface px-2 py-1 font-mono text-[12px] text-text"
+              className="field-sizing-fixed resize-y bg-surface font-mono text-ui-sm text-text"
             />
           </label>
           <div className="flex items-center gap-2">
-            <button
+            <Button
               type="button"
+              size="sm"
               data-testid="scm-conflict-save"
-              className={BTN}
               disabled={readOnly || markers}
               title={markers ? "Pick a side for every conflict (or edit the markers out) first" : undefined}
               onClick={() => onResolve({ kind: "content", content: result })}
             >
               Save and mark resolved
-            </button>
-            {markers ? <span className="text-[11px] text-warn">Conflict markers remain</span> : null}
+            </Button>
+            {markers ? <span className="text-ui-sm text-status-warning">Conflict markers remain</span> : null}
           </div>
         </>
       )}

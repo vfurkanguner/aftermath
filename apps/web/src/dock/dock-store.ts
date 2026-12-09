@@ -1058,7 +1058,7 @@ export const openBoard = (projectId: string): void => {
   );
 };
 
-/** The board's Source Control button and ⇧⌘G: activates the project's Source Control panel, or adds it. */
+/** The sidebar's git line and the project menu's Source Control (UI 2): activates the project's Source Control panel, or adds it. */
 export const openScm = (projectId: string): void => {
   const api = dockApi;
   if (api === null) return;
