@@ -44,7 +44,12 @@ Owner decision 2026-12-09. `e2e/quarantine.json` lists known-flaky tests, filled
 - **Release after 5 clean nights.** After each night, a quarantined test that passed adds one to its clean-run count. A failure or a flaky pass resets it to 0. A night that didn't run it leaves the count as it was. At 5 in a row the test is removed from `e2e/quarantine.json` (only its line changes; commit it). The counts are kept in `board-e2e-quarantine-runs.json` in the repo's git dir, shared by every worktree (`--quarantine-state <file>` to override).
 - **Changing the list is a test-file change.** It sits under the repo-root `e2e/`, so a test turn's change to it is guarded like any other test file (C0-4, `isTestPath`).
 
-The nightly's scheduling, and opening a card when it is red, is the "Nightly" card's job.
+The board schedules it (2026-12-10). In the Scheduled panel, **Nightly e2e** adds the project's one "Nightly e2e on main" task (owner only; default: every day at 03:00; a night missed while the Mac slept runs once on wake, within 12 h). The task has no agent turn. It runs this project's E2E command at main's head, in a clean detached worktree (`.aftermath/nightly/<projectId>`, made fresh and removed after the run). It tells the suite `E2E_NIGHTLY=1`, which this script reads as `--nightly`. It goes through the same test slots, App URL key and whole-suite slot as card runs, and it needs "Run the test suite outside the sandbox" on.
+
+- **Skipped** when main hasn't moved since the last green run. Run now always runs.
+- **Green:** main's sha is recorded as the last green. No card.
+- **Red:** one To do card "main is red: <specs>" opens, or the open one is updated (never a second). It lists each failing test with its message, main's sha, the kept HTML report (`<dataDir>/test-reports/main-nightly-<runId>`, the newest 7 kept), and the merges since the last green sha. It waits in Needs you (`tests-failed`) until you start it.
+- A run that stops early (time budget, harness error) records nothing and opens no card. Its error shows in the task's run history.
 
 ## What the review asks for
 

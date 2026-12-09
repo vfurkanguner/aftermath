@@ -11,6 +11,9 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import * as Cards from "../db/cards.js";
 import { followUpsBatchWrite, followUpsWrite } from "../kanban/follow-ups.js";
+import { MAIN_RED_PREFIX, mainRedWrite } from "../kanban/main-red.js";
+import * as CardActivity from "../db/card-activity.js";
+import type { MainSuiteResult } from "./main-e2e.js";
 import { makeScheduler, type TurnEnded } from "./scheduler.js";
 import * as Store from "./store.js";
 
@@ -51,6 +54,15 @@ const rig = Effect.gen(function* () {
   const cards: Array<{ title: string; description: string; label: string; column: string }> = [];
   const slots = { used: 0, max: 2, held: new Set<string>() };
   const blocks = new Map<string, { kind: "login" } | { kind: "rate-limit"; untilMs: number }>();
+  const main = {
+    sha: "a".repeat(40),
+    results: [] as MainSuiteResult[],
+    suites: [] as Array<{ sha: string; runId: string }>,
+    merges: [] as ReadonlyArray<{ sha: string; subject: string }>,
+    mergeAsks: [] as Array<{ from: string; to: string }>,
+    slotBusy: false,
+    waited: [] as string[],
+  };
   let n = 0;
   const scheduler = yield* makeScheduler({
     db,
@@ -92,6 +104,28 @@ const rig = Effect.gen(function* () {
         }),
       // The real weekly batch on the test DB (2026-12-08).
       batchFollowUps: (p) => followUpsBatchWrite(p).pipe(Effect.provideContext(db)),
+      // The real "main is red" card write on the test DB (2026-12-10).
+      reportMainRed: (p) => mainRedWrite(p).pipe(Effect.provideContext(db)),
+    },
+    // 2026-12-10: a fake main and a fake suite (no git, no processes).
+    mainE2e: {
+      head: () => Effect.sync(() => ({ sha: main.sha, branch: "main" })),
+      merges: (_projectId, from, to) =>
+        Effect.sync(() => {
+          main.mergeAsks.push({ from, to });
+          return main.merges;
+        }),
+      runSuite: (p) =>
+        Effect.gen(function* () {
+          main.suites.push({ sha: p.sha, runId: p.runId });
+          if (main.slotBusy) {
+            yield* p.onWaiting(true);
+            main.waited.push(p.runId);
+            while (main.slotBusy) yield* Effect.sleep(5);
+            yield* p.onWaiting(false);
+          }
+          return main.results.shift() ?? { kind: "passed" };
+        }),
     },
     engine: {
       acquireSlot: (key) =>
@@ -132,7 +166,7 @@ const rig = Effect.gen(function* () {
     ...over,
   });
   const runsOf = (taskId: string) => Store.listRuns(taskId, 100);
-  return { scheduler, clock, sent, threads, cards, slots, blocks, end, input, runsOf, project };
+  return { scheduler, clock, sent, threads, cards, slots, blocks, end, input, runsOf, project, main };
 });
 
 test("saves plain words with the next 3 runs, and refuses words it cannot read", async () => {
@@ -427,6 +461,149 @@ test("the seeded weekly follow-ups task collects the open follow-up cards on Mon
       // Run now with nothing to collect: done, no card.
       const manual = yield* r.scheduler.runNow(task!.id);
       expect(manual).toMatchObject({ status: "done", cardId: null });
+    }),
+  );
+});
+
+// 2026-12-10: the nightly on main (`action: "main-e2e"`): the whole suite at main's head, no agent
+// turn. A fake main and a fake suite on the fake clock: green → no card; red → one card; red again
+// → the same card updated; main unchanged since its last green run → skipped.
+test("the nightly e2e on main: green records main, red opens one card and updates it, unchanged main is skipped", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const A = "a".repeat(40);
+      const B = "b".repeat(40);
+      const C = "c".repeat(40);
+      const task = yield* r.scheduler.save(
+        r.input({ title: "Nightly e2e on main", prompt: "", scheduleText: "every day at 03:00", target: "chat", action: "main-e2e" }),
+      );
+      expect(task).toMatchObject({ action: "main-e2e", target: "card", cardColumn: "todo", words: "Every day at 03:00" });
+      // One per project.
+      const again = yield* r.scheduler.save(r.input({ title: "Another", action: "main-e2e" })).pipe(Effect.flip);
+      expect(again).toMatchObject({ _tag: "ScheduleInvalid", field: "title" });
+
+      const redCards = () =>
+        Cards.listByProject(r.project.id).pipe(Effect.map((cs) => cs.filter((c) => c.title.startsWith(MAIN_RED_PREFIX))));
+      /** The night `day` (December) at 03:00 Istanbul, 10 s in; returns that night's run once it has ended. */
+      const night = (day: number) =>
+        Effect.gen(function* () {
+          r.clock.now = Date.parse(`2026-12-${String(day).padStart(2, "0")}T00:00:10Z`);
+          yield* r.scheduler.tick;
+          yield* eventually(
+            () => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0] !== undefined && runs[0].endedAt !== null && runs[0].scheduledFor <= r.clock.now)),
+            `the run of night ${day}`,
+          );
+          return (yield* r.runsOf(task.id))[0]!;
+        });
+
+      // Night 1 (Tue 8th): main at A, green. No card, no agent turn; A is main's last green.
+      r.main.sha = A;
+      const n1 = yield* night(8);
+      expect(n1).toMatchObject({ status: "done", cardId: null, error: null });
+      expect(r.main.suites).toEqual([{ sha: A, runId: n1.id }]);
+      expect(yield* Store.mainGreen(r.project.id)).toBe(A);
+      expect(yield* redCards()).toEqual([]);
+      expect(r.sent).toEqual([]);
+      expect(r.threads).toEqual([]);
+      expect(r.slots.used).toBe(0);
+
+      // Night 2: main has not moved since its green run: skipped, no suite.
+      const n2 = yield* night(9);
+      expect(n2.status).toBe("skipped-unchanged");
+      expect(r.main.suites).toHaveLength(1);
+
+      // Night 3: main moved to B and is red. One To do card, waiting in Needs you, with the
+      // failures, main's sha, the report and the merges since A.
+      r.main.sha = B;
+      r.main.merges = [{ sha: "d".repeat(40), subject: "Merge aftermath/badges: Badges" }];
+      r.main.results.push({
+        kind: "failed",
+        failures: [
+          { name: "e2e/badges.spec.ts › board › badge shows", message: "Error: expect(locator).toBeVisible()\n  at …" },
+          { name: "e2e/mcp-apps.spec.ts › opens an app", message: "Timeout 30000ms exceeded." },
+        ],
+        failuresOmitted: 0,
+        reportPath: "/data/test-reports/main-nightly-x/report.html",
+      });
+      const n3 = yield* night(10);
+      expect(r.main.mergeAsks).toEqual([{ from: A, to: B }]);
+      const [card] = yield* redCards();
+      expect(card).toMatchObject({
+        column: "todo",
+        title: "main is red: e2e/badges.spec.ts, e2e/mcp-apps.spec.ts",
+        attention: "tests-failed",
+        createdByTaskRun: n3.id,
+      });
+      expect(card!.description).toContain(B);
+      expect(card!.description).toContain("e2e/badges.spec.ts › board › badge shows · Error: expect(locator).toBeVisible()");
+      expect(card!.description).toContain("file:///data/test-reports/main-nightly-x/report.html");
+      expect(card!.description).toContain(`- ${"d".repeat(10)} Merge aftermath/badges: Badges`);
+      expect(card!.lastError).toContain(B.slice(0, 10));
+      expect(n3).toMatchObject({ status: "failed", cardId: card!.id });
+      expect(yield* Store.mainGreen(r.project.id)).toBe(A);
+
+      // Night 4: main at C, still red (another spec): the same card, updated; never a second one.
+      r.main.sha = C;
+      r.main.results.push({
+        kind: "failed",
+        failures: [{ name: "e2e/usage.spec.ts › scans usage", message: "boom" }],
+        failuresOmitted: 2,
+        reportPath: null,
+      });
+      const n4 = yield* night(11);
+      const after = yield* redCards();
+      expect(after).toHaveLength(1);
+      expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
+      expect(after[0]!.description).toContain(C);
+      expect(after[0]!.description).toContain("and 2 more");
+      expect(n4.cardId).toBe(card!.id);
+      const lines = (yield* CardActivity.list(card!.id, 20)).map((l) => l.text);
+      expect(lines.filter((l) => l.startsWith("Main is red at"))).toEqual([
+        `Main is red at ${B.slice(0, 10)}: 2 tests fail in the nightly e2e run`,
+        `Main is red at ${C.slice(0, 10)}: 3 tests fail in the nightly e2e run`,
+      ]);
+
+      // Night 5: C is green again: recorded, no new card. Night 6: unchanged, skipped.
+      const n5 = yield* night(12);
+      expect(n5.status).toBe("done");
+      expect(yield* Store.mainGreen(r.project.id)).toBe(C);
+      const n6 = yield* night(13);
+      expect(n6.status).toBe("skipped-unchanged");
+      expect(r.main.suites).toHaveLength(4);
+      expect(yield* redCards()).toHaveLength(1);
+
+      // Run now always runs, main unchanged or not.
+      yield* r.scheduler.runNow(task.id);
+      yield* eventually(() => Effect.succeed(r.main.suites.length === 5), "the manual run's suite");
+      expect(r.sent).toEqual([]);
+    }),
+  );
+});
+
+test("the nightly waits for a test slot like any run, and a suite that cannot finish records no green", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const task = yield* r.scheduler.save(r.input({ title: "Nightly", prompt: "", scheduleText: "every day at 03:00", action: "main-e2e" }));
+      r.main.slotBusy = true;
+      r.main.results.push({ kind: "error", message: "The test run timed out after 2 h." });
+      r.clock.now = Date.parse("2026-12-08T00:00:10Z");
+      yield* r.scheduler.tick;
+      yield* eventually(
+        () => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.status === "waiting" && runs[0].waitingFor === "slot")),
+        "the run waiting for a slot",
+      );
+      // Its run still goes: the next slot would be skipped as an overlap, not run twice.
+      yield* r.scheduler.tick;
+      expect(r.main.suites).toHaveLength(1);
+      r.main.slotBusy = false;
+      yield* eventually(() => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.status === "failed")), "the run's end");
+      const [run] = yield* r.runsOf(task.id);
+      expect(run?.error).toBe("The suite did not finish: The test run timed out after 2 h.");
+      expect(run?.cardId).toBeNull();
+      expect(yield* Store.mainGreen(r.project.id)).toBeNull();
+      expect(r.main.waited).toEqual([run!.id]);
     }),
   );
 });

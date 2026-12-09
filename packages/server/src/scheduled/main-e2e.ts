@@ -1,0 +1,171 @@
+import { mkdir, realpath, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { TestFailure } from "@aftermath/contracts";
+import { Context, Effect } from "effect";
+import type { SqlClient } from "effect/sql";
+import * as Projects from "../db/projects.js";
+import { harnessGit, type HarnessGit } from "../git/worktree.js";
+import type { MainRedMerge } from "../kanban/main-red.js";
+import type { SuiteOutcome } from "../kanban/test-run.js";
+
+/*
+ * The nightly (2026-12-10): the seams of a scheduled `main-e2e` run. Main's head and the merges
+ * into it are read with the harness's git (hooks off); the suite runs in a clean detached worktree
+ * of main's head (`.aftermath/nightly/<projectId>`, made fresh each run and removed after it) on
+ * the board's slots (`KanbanEngine.runMainSuite`). The scheduler (`scheduler.ts`) decides what a
+ * result means: the last green sha, the "main is red" card.
+ */
+
+/** What a nightly suite came to, as the scheduler sees it. */
+export type MainSuiteResult =
+  | { readonly kind: "passed" }
+  | {
+      readonly kind: "failed";
+      readonly failures: ReadonlyArray<TestFailure>;
+      readonly failuresOmitted: number;
+      readonly reportPath: string | null;
+    }
+  /** The suite could not run, or stopped before its end (a harness failure, not main's). */
+  | { readonly kind: "error"; readonly message: string };
+
+export interface MainE2eDeps {
+  /** Main's head (`main`, else `master`); fails with why it cannot be read. */
+  readonly head: (projectId: string) => Effect.Effect<{ readonly sha: string; readonly branch: string }, string>;
+  /** The first-parent merges into main in `from..to`, newest first (empty when `from` is not under `to`). */
+  readonly merges: (projectId: string, from: string, to: string) => Effect.Effect<ReadonlyArray<MainRedMerge>>;
+  /** The whole suite at `sha`, in a fresh detached worktree, on the board's slots. */
+  readonly runSuite: (p: {
+    readonly projectId: string;
+    readonly runId: string;
+    readonly sha: string;
+    readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+  }) => Effect.Effect<MainSuiteResult>;
+}
+
+/** The nightly's own folder under the project's `.aftermath/` (never a card's). */
+export const NIGHTLY_DIR = ".aftermath/nightly";
+const SAFE_ID = /^[A-Za-z0-9_-]+$/;
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const GIT_TIMEOUT_MS = 120_000;
+const MAIN_BRANCHES = ["main", "master"] as const;
+const MERGES_MAX = 200;
+
+/** A suite's outcome as a nightly result: an incomplete run is the harness's, never main's. */
+export const mainSuiteResultOf = (outcome: SuiteOutcome): MainSuiteResult => {
+  switch (outcome.kind) {
+    case "passed":
+      return { kind: "passed" };
+    case "failed": {
+      const r = outcome.report;
+      // A failed run whose report lists nothing failed is still red (a lane error the report counted).
+      return { kind: "failed", failures: r.failures, failuresOmitted: r.failuresOmitted ?? 0, reportPath: r.reportPath ?? null };
+    }
+    case "incomplete":
+      return { kind: "error", message: outcome.message };
+    case "error":
+      return { kind: "error", message: outcome.message };
+  }
+};
+
+const shaOf = (out: string): string | null => {
+  const s = out.trim();
+  return FULL_SHA.test(s) ? s : null;
+};
+
+const message = (e: unknown): string => {
+  if (typeof e === "object" && e !== null) {
+    const m = (e as { message?: unknown }).message;
+    if (typeof m === "string" && m !== "") return m;
+    const tag = (e as { _tag?: unknown })._tag;
+    if (typeof tag === "string") return tag;
+  }
+  return String(e);
+};
+
+/** The real seams: the project's repo, and the engine's slots and suite runner. */
+export const makeMainE2e = (p: {
+  readonly db: Context.Context<SqlClient.SqlClient>;
+  readonly runMainSuite: (q: {
+    readonly projectId: string;
+    readonly id: string;
+    readonly dir: string;
+    readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+  }) => Effect.Effect<SuiteOutcome>;
+}): MainE2eDeps => {
+  const gitOf = (projectId: string): Effect.Effect<HarnessGit, string> =>
+    Projects.get(projectId).pipe(
+      Effect.provideContext(p.db),
+      Effect.flatMap((project) =>
+        project._tag === "Some" ? harnessGit(project.value.path).pipe(Effect.mapError(message)) : Effect.fail("the project is gone"),
+      ),
+    );
+
+  const head: MainE2eDeps["head"] = (projectId) =>
+    Effect.gen(function* () {
+      const git = yield* gitOf(projectId);
+      for (const branch of MAIN_BRANCHES) {
+        const out = yield* git
+          .run(git.realRoot, ["rev-parse", "-q", "--verify", `refs/heads/${branch}^{commit}`], { readOnly: true })
+          .pipe(Effect.orElseSucceed(() => ""));
+        const sha = shaOf(out);
+        if (sha !== null) return { sha, branch };
+      }
+      return yield* Effect.fail("the repository has no main (or master) branch");
+    });
+
+  const merges: MainE2eDeps["merges"] = (projectId, from, to) =>
+    Effect.gen(function* () {
+      const git = yield* gitOf(projectId);
+      const under = yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", from, to]);
+      if (!under.ok) return [];
+      const out = yield* git.run(
+        git.realRoot,
+        ["log", "--first-parent", "--merges", `--max-count=${MERGES_MAX}`, "--format=%H%x09%s", `${from}..${to}`],
+        { readOnly: true },
+      );
+      return out
+        .split("\n")
+        .filter((l) => l !== "")
+        .flatMap((l) => {
+          const tab = l.indexOf("\t");
+          const sha = tab === -1 ? null : shaOf(l.slice(0, tab));
+          return sha === null ? [] : [{ sha, subject: l.slice(tab + 1) }];
+        });
+    }).pipe(Effect.orElseSucceed((): ReadonlyArray<MainRedMerge> => []));
+
+  /** A fresh detached worktree of `sha` at `.aftermath/nightly/<projectId>` (whatever was there is deleted first). */
+  const prepare = (git: HarnessGit, projectId: string, sha: string) =>
+    Effect.gen(function* () {
+      if (!SAFE_ID.test(projectId)) return yield* Effect.fail("unsafe project id");
+      const parent = join(git.realRoot, NIGHTLY_DIR);
+      yield* Effect.promise(() => mkdir(parent, { recursive: true }));
+      // No symlink on the way: the folder is exactly where it should be.
+      const real = yield* Effect.promise(() => realpath(parent).catch(() => null));
+      if (real !== parent) return yield* Effect.fail("the nightly folder is not where it should be");
+      const path = join(parent, projectId);
+      yield* Effect.promise(() => rm(path, { recursive: true, force: true }));
+      yield* git.run(git.realRoot, ["worktree", "prune"]).pipe(Effect.mapError(message));
+      yield* git
+        .run(git.realRoot, ["worktree", "add", "--detach", "--force", "-q", path, sha], { timeoutMs: GIT_TIMEOUT_MS })
+        .pipe(Effect.mapError(message));
+      return path;
+    });
+
+  const remove = (git: HarnessGit, path: string) =>
+    Effect.promise(() => rm(path, { recursive: true, force: true })).pipe(
+      Effect.andThen(git.run(git.realRoot, ["worktree", "prune"])),
+      Effect.ignore,
+    );
+
+  const runSuite: MainE2eDeps["runSuite"] = (q) =>
+    Effect.gen(function* () {
+      const git = yield* gitOf(q.projectId);
+      return yield* Effect.acquireUseRelease(
+        prepare(git, q.projectId, q.sha),
+        (dir) => p.runMainSuite({ projectId: q.projectId, id: q.runId, dir, onWaiting: q.onWaiting }).pipe(Effect.map(mainSuiteResultOf)),
+        (dir) => remove(git, dir),
+      );
+    }).pipe(Effect.catch((e: string) => Effect.succeed<MainSuiteResult>({ kind: "error", message: `The worktree of main could not be made: ${e}` })));
+
+  return { head, merges, runSuite };
+};

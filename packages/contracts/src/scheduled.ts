@@ -26,12 +26,27 @@ export type ScheduleCardColumn = (typeof SCHEDULE_CARD_COLUMNS)[number];
  * (seeded once per project, Mondays 09:00; the owner can edit, turn off or delete it). Its prompt
  * is only a description; agent and model are what the collected card runs with.
  */
-export const SCHEDULE_ACTIONS = ["follow-ups"] as const;
+export const SCHEDULE_ACTIONS = ["follow-ups", "main-e2e"] as const;
 export type ScheduleAction = (typeof SCHEDULE_ACTIONS)[number];
 export const FOLLOW_UPS_TASK_TITLE = "Collect follow-ups";
 export const FOLLOW_UPS_TASK_SCHEDULE = "every monday at 09:00";
 export const FOLLOW_UPS_TASK_PROMPT =
   "Collects this project's open follow-up cards (minor and nit review findings) into one card in To do and archives them. No agent turn runs for the collecting.";
+
+/**
+ * 2026-12-10 (the "Nightly" card): `main-e2e` runs the project's whole e2e suite at main's head in
+ * a clean detached worktree, on the board's test slots and its whole-suite slot like a card's run
+ * (the suite is told `E2E_NIGHTLY_ENV`). No agent turn. A scheduled slot is skipped when main has
+ * not moved since its last green run (`skipped-unchanged`); Run now always runs. Green: main's sha
+ * is recorded. Red: one To do card "main is red: <specs>" is opened, or updated (never a second),
+ * and it waits in Needs you. Only the owner adds one (one per project).
+ */
+export const MAIN_E2E_TASK_TITLE = "Nightly e2e on main";
+export const MAIN_E2E_TASK_SCHEDULE = "every day at 03:00";
+export const MAIN_E2E_TASK_PROMPT =
+  "Runs the whole e2e suite at main's head in a clean worktree, on the board's test slots. Skipped when main has not moved since the last green run. Green: nothing else happens. Red: one To do card “main is red: …” with the failures and the merges since the last green run. No agent turn runs for the suite.";
+/** Told to the nightly's suite (`1`): run the whole suite, whatever changed (scripts/board-e2e: `--nightly`). */
+export const E2E_NIGHTLY_ENV = "E2E_NIGHTLY";
 
 export const SCHEDULED_RUN_TRIGGERS = ["schedule", "catch-up", "manual"] as const;
 export type ScheduledRunTrigger = (typeof SCHEDULED_RUN_TRIGGERS)[number];
@@ -45,6 +60,8 @@ export const SCHEDULED_RUN_STATUSES = [
   "skipped-overlap",
   "skipped-cap",
   "missed",
+  /** 2026-12-10: a `main-e2e` slot with main where its last green run left it. */
+  "skipped-unchanged",
 ] as const;
 export type ScheduledRunStatus = (typeof SCHEDULED_RUN_STATUSES)[number];
 
@@ -92,6 +109,11 @@ export const ScheduledTaskInput = Schema.Struct({
   maxTurns: Schema.optionalKey(Schema.NullOr(PositiveInt)),
   dailyCap: Schema.optionalKey(PositiveInt),
   enabled: Schema.optionalKey(Schema.Boolean),
+  /**
+   * 2026-12-10: a new task only: the owner's `main-e2e` (the nightly). Ignored on an edit (a task
+   * keeps the action it was made with); `follow-ups` is seeded, never made here.
+   */
+  action: Schema.optionalKey(Schema.Literal("main-e2e")),
 });
 export type ScheduledTaskInput = typeof ScheduledTaskInput.Type;
 

@@ -78,6 +78,7 @@ import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
 import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
+import { makeMainE2e } from "./scheduled/main-e2e.js";
 import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { onTestRunEnded } from "./kanban/run-ended.js";
@@ -846,7 +847,13 @@ export const startServer = (
           send: (threadId, text) => chatService.sendScheduled(threadId, text),
           turnEnds: chatService.activity.pipe(Stream.filter((a) => a.type === "turn-ended")),
         },
-        board: { createCard: (p) => boardService.create(p), batchFollowUps: (p) => board.batchFollowUps(p) },
+        board: {
+          createCard: (p) => boardService.create(p),
+          batchFollowUps: (p) => board.batchFollowUps(p),
+          reportMainRed: (p) => board.reportMainRed(p),
+        },
+        // 2026-12-10: the nightly on main (`main-e2e`): main's head in a clean worktree, on the board's slots.
+        mainE2e: makeMainE2e({ db, runMainSuite: (p) => board.runMainSuite(p) }),
         engine: {
           acquireSlot: board.acquireExternalSlot,
           releaseSlot: board.releaseExternalSlot,

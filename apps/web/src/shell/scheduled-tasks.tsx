@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClockIcon, PlayIcon, PlusIcon } from "lucide-react";
+import { CalendarClockIcon, MoonIcon, PlayIcon, PlusIcon } from "lucide-react";
 import {
   accountLabel,
   instantToLocalDateTime,
   localDateTimeToInstant,
+  MAIN_E2E_TASK_PROMPT,
+  MAIN_E2E_TASK_SCHEDULE,
+  MAIN_E2E_TASK_TITLE,
   minIntervalMinutes,
   nextRuns,
   type PermissionMode,
@@ -100,10 +103,27 @@ interface ProjectRef {
   readonly name: string;
 }
 
-/** "New task": straight to the form with one project, else a menu that asks which project. */
-function NewTaskButton({ projects, onPick }: { readonly projects: ReadonlyArray<ProjectRef>; readonly onPick: (projectId: string) => void }) {
+/**
+ * "New task": straight to the form with one project, else a menu that asks which project.
+ * 2026-12-10: the same for "Nightly e2e" (the owner's nightly whole-suite run on main).
+ */
+function NewTaskButton({
+  projects,
+  onPick,
+  nightly = false,
+}: {
+  readonly projects: ReadonlyArray<ProjectRef>;
+  readonly onPick: (projectId: string) => void;
+  readonly nightly?: boolean;
+}) {
   const only = projects.length === 1 ? projects[0] : undefined;
-  const label = (
+  const testId = nightly ? "scheduled-new-nightly" : "scheduled-new";
+  const label = nightly ? (
+    <>
+      <Icon icon={MoonIcon} />
+      Nightly e2e
+    </>
+  ) : (
     <>
       <Icon icon={PlusIcon} />
       New task
@@ -111,7 +131,14 @@ function NewTaskButton({ projects, onPick }: { readonly projects: ReadonlyArray<
   );
   if (projects.length <= 1) {
     return (
-      <Button data-testid="scheduled-new" variant="outline" size="sm" disabled={only === undefined} onClick={() => only !== undefined && onPick(only.id)}>
+      <Button
+        data-testid={testId}
+        variant={nightly ? "ghost" : "outline"}
+        size="sm"
+        disabled={only === undefined}
+        title={nightly ? "Run the whole e2e suite on main every night; a red night opens one card" : undefined}
+        onClick={() => only !== undefined && onPick(only.id)}
+      >
         {label}
       </Button>
     );
@@ -119,7 +146,7 @@ function NewTaskButton({ projects, onPick }: { readonly projects: ReadonlyArray<
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button data-testid="scheduled-new" variant="outline" size="sm">
+        <Button data-testid={testId} variant={nightly ? "ghost" : "outline"} size="sm">
           {label}
         </Button>
       </DropdownMenuTrigger>
@@ -209,7 +236,12 @@ export function ScheduledPanel() {
     useMemo(() => projects.map((p) => p.id), [projects]),
     true,
   );
-  const [editing, setEditing] = useState<{ readonly projectId: string; readonly task: ScheduledTask | null } | null>(null);
+  const [editing, setEditing] = useState<{
+    readonly projectId: string;
+    readonly task: ScheduledTask | null;
+    /** A new task of this action (the nightly), else an agent task. */
+    readonly action?: "main-e2e";
+  } | null>(null);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const now = useNow();
 
@@ -224,6 +256,7 @@ export function ScheduledPanel() {
       <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-6">
         <header className="flex items-center gap-3">
           <h2 className="min-w-0 flex-1 truncate text-ui-lg font-semibold text-text">Scheduled tasks</h2>
+          <NewTaskButton nightly projects={projects} onPick={(projectId) => setEditing({ projectId, task: null, action: "main-e2e" })} />
           {newTask}
         </header>
         {groups.length === 0 ? (
@@ -272,6 +305,7 @@ export function ScheduledPanel() {
           projectId={editing.projectId}
           // The live copy, so the run history follows the task's runs while the form is open.
           task={editing.task === null ? null : (lists.get(editing.projectId)?.items?.find((t) => t.id === editing.task?.id) ?? editing.task)}
+          {...(editing.action === undefined ? {} : { newAction: editing.action })}
           onClose={() => setEditing(null)}
         />
       ) : null}
@@ -339,17 +373,31 @@ function FieldError({ text, testId }: { readonly text: string | undefined; reado
   );
 }
 
-function TaskDialog({ projectId, task, onClose }: { readonly projectId: string; readonly task: ScheduledTask | null; readonly onClose: () => void }) {
+function TaskDialog({
+  projectId,
+  task,
+  newAction,
+  onClose,
+}: {
+  readonly projectId: string;
+  readonly task: ScheduledTask | null;
+  /** 2026-12-10: a new task of this action (the nightly e2e on main). */
+  readonly newAction?: "main-e2e";
+  readonly onClose: () => void;
+}) {
   const tz = task?.timezone ?? localTimeZone();
   const agents = useAgents();
   const agent = agents.find((a) => a.id === task?.agent) ?? agents[0];
   const accounts = (useAccounts() ?? []).filter((a) => a.kind === agent?.id);
-  const [title, setTitle] = useState(task?.title ?? "");
-  const [prompt, setPrompt] = useState(task?.prompt ?? "");
+  const nightly = task === null && newAction === "main-e2e";
+  const [title, setTitle] = useState(task?.title ?? (nightly ? MAIN_E2E_TASK_TITLE : ""));
+  const [prompt, setPrompt] = useState(task?.prompt ?? (nightly ? MAIN_E2E_TASK_PROMPT : ""));
   /** 2026-12-08: a harness action task: its prompt is a description, its target fixed. */
-  const isAction = task?.action !== undefined;
+  const isAction = task?.action !== undefined || nightly;
   const [trigger, setTrigger] = useState<ScheduleTrigger>(task?.trigger ?? "cron");
-  const [scheduleText, setScheduleText] = useState(task?.scheduleText ?? task?.cron ?? "every weekday at 9:00");
+  const [scheduleText, setScheduleText] = useState(
+    task?.scheduleText ?? task?.cron ?? (nightly ? MAIN_E2E_TASK_SCHEDULE : "every weekday at 9:00"),
+  );
   const [runAtText, setRunAtText] = useState(() =>
     instantToLocalDateTime(task?.runAt ?? Math.ceil((Date.now() + 60 * MINUTE_MS) / (15 * MINUTE_MS)) * 15 * MINUTE_MS, tz),
   );
@@ -419,6 +467,7 @@ function TaskDialog({ projectId, task, onClose }: { readonly projectId: string; 
       permissionMode: mode,
       maxTurns: turns,
       dailyCap: cap,
+      ...(nightly ? { action: "main-e2e" as const } : {}),
     };
     setBusy(true);
     const r = await call((c) => c.SaveScheduledTask({ task: input }));
@@ -432,7 +481,7 @@ function TaskDialog({ projectId, task, onClose }: { readonly projectId: string; 
     } else {
       setErrors({ form: tagOf(r.error) === "NotFound" ? "That model or project is gone." : "Could not save the task." });
     }
-  }, [title, prompt, preview, trigger, maxTurns, dailyCap, agent, task, projectId, scheduleText, tz, target, cardColumn, model, account, mode, onClose]);
+  }, [title, prompt, preview, trigger, maxTurns, dailyCap, agent, task, projectId, scheduleText, tz, target, cardColumn, model, account, mode, nightly, onClose]);
 
   const remove = async () => {
     if (task === null) return;
@@ -460,7 +509,7 @@ function TaskDialog({ projectId, task, onClose }: { readonly projectId: string; 
           {isAction ? (
             // 2026-12-08: a harness action (the weekly follow-ups batch): no prompt, no agent turn.
             <p data-testid="scheduled-action" className="rounded-md bg-surface-2 px-2 py-1.5 text-ui-sm text-text-muted">
-              {task?.prompt}
+              {task?.prompt ?? prompt}
             </p>
           ) : (
             <label className="flex flex-col gap-1 text-ui-sm text-text-muted">
