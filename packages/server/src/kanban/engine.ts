@@ -138,6 +138,7 @@ import {
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
+import { setLiveWorktrees } from "../agents/orphan-suites.js";
 import {
   accountRateLimit,
   classifyFailure,
@@ -1498,6 +1499,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const dataDir = opts.dataDir;
       yield* Effect.promise(() => openSuitePids(dataDir));
     }
+    // Hotfix 2026-12-09: the server's orphan sweep (`orphan-suites.ts`) kills an orphaned process
+    // in a card worktree only when no live run uses that worktree; unknown (a failed read) kills none.
+    setLiveWorktrees(() =>
+      Effect.runPromise(
+        Effect.forEach([...new Set([...runs.values()].map((r) => r.cardId))], (cardId) =>
+          Worktrees.byCard(cardId).pipe(withDb, Effect.map(Option.getOrNull)),
+        ).pipe(
+          Effect.map((rows): ReadonlySet<string> | null => new Set(rows.flatMap((w) => (w === null ? [] : [w.path])))),
+          Effect.catchCause(() => Effect.succeed(null)),
+        ),
+      ),
+    );
     const projectLocks = new Map<string, Semaphore.Semaphore>();
     const gitLocks = new Map<string, Semaphore.Semaphore>();
     const promoteLock = yield* Semaphore.make(1);

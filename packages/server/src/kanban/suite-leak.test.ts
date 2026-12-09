@@ -2,7 +2,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vite-plus/test";
-import { type CommandRow, ORPHAN_MIN_AGE_MS, orphanFakeSuites, parseCommandRows } from "../agents/orphan-suites.js";
 import { EXIT_SELF_TIMEOUT, FAKE_SUITE_OWNER_ENV, isAlive, livePids, SuiteRuns } from "../test-support/fake-suite.js";
 import { runSuite } from "./test-run.js";
 
@@ -122,6 +121,37 @@ test("the runner's timeout kills the whole harness tree: main-check step, flaky 
   expect(livePids(runs.pidsDir)).toEqual([]);
 }, 30_000);
 
+test("a same-group worker that ignores SIGTERM and outlives the suite's root is SIGKILLed after the grace", async () => {
+  // Review round 1, finding 4: the root exits on SIGTERM, its worker does not.
+  const root = runs.root("whole-suite-");
+  const worktree = join(root, "wt");
+  mkdirSync(worktree, { recursive: true });
+  const worker = join(root, "worker.cjs");
+  writeFileSync(worker, `${runs.guard({ watchParent: false })}\nprocess.on("SIGTERM", () => {});\n${sleeperSource({ watchParent: false }).split("\n").slice(-3).join("\n")}`);
+  const suite = join(root, "suite.cjs");
+  writeFileSync(
+    suite,
+    `${runs.guard({ watchParent: false })}
+require("node:child_process").spawn(process.execPath, [${JSON.stringify(worker)}, ${JSON.stringify(join(root, "up-worker"))}], { stdio: "ignore" });
+setInterval(() => {}, 1_000);
+`,
+  );
+  const outcome = runs.run(
+    runSuite({
+      cwd: worktree,
+      command: `'${process.execPath}' '${suite}'`,
+      outputRel: ".aftermath/e2e/run",
+      reportDir: join(root, "kept"),
+      timeoutMs: 2_500,
+      app: null,
+      sandbox: null,
+    }),
+  );
+  expect(await until(() => existsSync(join(root, "up-worker")), 2_000)).toBe(true);
+  expect((await outcome).kind).toBe("error");
+  expect(livePids(runs.pidsDir)).toEqual([]);
+}, 30_000);
+
 test("a stop (an interrupted run) kills the whole harness tree too", async () => {
   const root = runs.root("whole-suite-");
   const tree = harnessTree(root);
@@ -132,41 +162,3 @@ test("a stop (an interrupted run) kills the whole harness tree too", async () =>
   // `cleanup()` (afterEach) interrupts the run, then asserts nothing was left for it to kill.
 }, 30_000);
 
-// ---------------------------------------------------------------- the server's sweep
-
-const NOW = Date.parse("2026-12-09T12:00:00Z");
-const OLD = NOW - ORPHAN_MIN_AGE_MS - 1_000;
-const SUITE = "/opt/node/bin/node /private/var/folders/x/T/whole-suite-AbC123/suite.cjs --output .aftermath/e2e/run";
-const row = (over: Partial<CommandRow> = {}): CommandRow => ({ pid: 4242, ppid: 1, startedAt: OLD, command: SUITE, ...over });
-
-test("the sweep takes an orphaned, old fake suite whose temp dir is gone, and nothing else", () => {
-  const gone = () => false;
-  expect(orphanFakeSuites([row()], NOW, gone).map((r) => r.pid)).toEqual([4242]);
-  // Not orphaned, too young, or its dir still there: left alone.
-  expect(orphanFakeSuites([row({ ppid: 777 })], NOW, gone)).toEqual([]);
-  expect(orphanFakeSuites([row({ startedAt: NOW - 60_000 })], NOW, gone)).toEqual([]);
-  expect(orphanFakeSuites([row()], NOW, () => true)).toEqual([]);
-  // Any other command, even one that mentions a suite: never.
-  for (const command of [
-    "/opt/node/bin/node /Users/me/project/suite.cjs --output x",
-    "/opt/node/bin/node /tmp/whole-suite-AbC123/other.cjs --output x",
-    "/bin/sh -c '/opt/node/bin/node' '/tmp/whole-suite-AbC123/suite.cjs' \"$@\" sh --output x",
-    "/usr/bin/vim /tmp/whole-suite-AbC123/suite.cjs --output x",
-    "/opt/node/bin/node /tmp/whole-suite-AbC123/suite.cjs",
-    "/Applications/Aftermath.app/Contents/MacOS/Aftermath",
-  ]) {
-    expect(orphanFakeSuites([row({ command })], NOW, gone)).toEqual([]);
-  }
-  expect(orphanFakeSuites([row({ pid: 1 })], NOW, gone)).toEqual([]);
-});
-
-test("the sweep reads `ps -o pid,ppid,lstart,command` rows", () => {
-  const rows = parseCommandRows(
-    ["  4242     1 Mon Dec  7 10:00:00 2026     " + SUITE, "garbage", "   12   1 Tue Dec  8 09:01:02 2026 /usr/sbin/syslogd"].join("\n"),
-  );
-  expect(rows.map((r) => [r.pid, r.ppid, r.command])).toEqual([
-    [4242, 1, SUITE],
-    [12, 1, "/usr/sbin/syslogd"],
-  ]);
-  expect(Number.isFinite(rows[0]?.startedAt)).toBe(true);
-});

@@ -376,8 +376,25 @@ class ProcessTree {
     return this.rootPid !== undefined && this.child.exitCode === null && this.child.signalCode === null;
   }
 
+  /**
+   * Whether the root's group still has a member. Review round 1, finding 4: members that outlive
+   * the root (a same-group worker that ignored SIGTERM) are still ours. A group id is never
+   * reused while the group has a member, and this is asked only during this kill, seconds after
+   * the root went, so `-rootPid` is still our group.
+   */
+  private rootGroupAlive(): boolean {
+    if (this.rootPid === undefined) return false;
+    if (this.rootUnreaped()) return true;
+    try {
+      process.kill(-this.rootPid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private signalRootGroup(sig: NodeJS.Signals): void {
-    if (!this.rootUnreaped()) return;
+    if (!this.rootGroupAlive()) return;
     try {
       process.kill(-(this.rootPid as number), sig);
     } catch {
@@ -388,7 +405,7 @@ class ProcessTree {
   private async waitGone(ms: number): Promise<boolean> {
     const deadline = Date.now() + ms;
     for (;;) {
-      if ((await this.living()).length === 0 && !this.rootUnreaped()) return true;
+      if ((await this.living()).length === 0 && !this.rootGroupAlive()) return true;
       if (Date.now() >= deadline) return false;
       await sleep(POLL_MS);
     }
@@ -399,7 +416,7 @@ class ProcessTree {
     clearInterval(this.timer);
     await this.scan();
     const first = await this.living();
-    if (first.length === 0 && !this.rootUnreaped()) return;
+    if (first.length === 0 && !this.rootGroupAlive()) return;
     signalProcs(first, "SIGTERM");
     this.signalRootGroup("SIGTERM");
     if (await this.waitGone(KILL_GRACE_MS)) return;
