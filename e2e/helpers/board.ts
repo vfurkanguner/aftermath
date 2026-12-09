@@ -39,6 +39,12 @@ const SLOT_AIM_FRACTION = 0.25;
 const SLOT_BEFORE_FRACTIONS = [SLOT_AIM_FRACTION, 0.1, 0.4] as const;
 /** For the end slot after the first attempt (below the last card): below the last card's middle. */
 const SLOT_AFTER_FRACTIONS = [0.75, 0.9] as const;
+/** `@dnd-kit`'s AutoScroller edge zone (its default `threshold`, 0.2 of the strip's width). */
+const AUTOSCROLL_ZONE = 0.2;
+/** How deep into that zone the pointer sits while auto-scrolling: shallow, so the strip scrolls slowly. */
+const AUTOSCROLL_DEPTH = 0.15;
+const AUTOSCROLL_POLL_MS = 50;
+const AUTOSCROLL_TRIES = 120;
 /** Presses on the source handle before giving up, and how long each may take to start a drag. */
 const PRESS_TRIES = 3;
 const PRESS_ACTIVATE_MS = 3_000;
@@ -505,56 +511,89 @@ function dropIndicator(page: Page): Promise<{ column: string | null; index: numb
 }
 
 /**
- * Scrolls the strip so `toColumn` sits in its middle, and `toColumn`'s body so the point
- * `slotPoint` aims at sits in the body's middle (its end, for a slot below the last card), as an
- * owner scrolls with the trackpad while holding a card. The browser clamps both at the scroll
- * ends. Why the middle: `@dnd-kit`'s AutoScroller scrolls a container while the pointer is within
- * 20 % of its width (or height) of an edge it can still scroll towards (its default `threshold`,
- * 0.2). A drop point in that zone keeps moving under a held pointer, so the drop lands one or two
- * columns past the target; how far depends on the window and sidebar widths and on load. The
- * middle 60 % (or a container scrolled to its end on that side) never scrolls.
+ * Before the press (nothing is dragging yet), as an owner arranges the board before a drag:
+ * scrolls the strip so the source and `toColumn` both sit in its middle 60 % when they fit, else
+ * so the source's column sits in the middle; scrolls the source's column body so the card sits in
+ * its middle, and `toColumn`'s body so the point `slotPoint` aims at does (its end, for a slot
+ * below the last card). The browser clamps every scroll at its ends. Why the middle: `@dnd-kit`'s
+ * AutoScroller scrolls a container while the pointer is within 20 % of its width (or height) of an
+ * edge it can still scroll towards (its default `threshold`, 0.2); the middle 60 % never scrolls.
+ *
+ * The strip is never scrolled by code during a drag: a column scrolled in that way (`scrollLeft`
+ * while holding a card) showed the board's drop line at the column's end while the pointer held
+ * still on the card at slot 0, eight tries running. A column that does not fit beside the source
+ * is brought in by the board's own auto-scroll instead (`autoScrollToMiddle`), as an owner does.
  */
-async function centreTarget(page: Page, title: string, toColumn: string, toIndex: number): Promise<void> {
-  await column(page, toColumn).evaluate(
-    (col, { title, toIndex, fraction }) => {
-      const strip = col.closest('[data-testid="board-columns"]');
-      const body = col.querySelector('[data-testid="board-column-body"]');
-      if (strip === null || body === null) return;
-      const s = strip.getBoundingClientRect();
-      const c = col.getBoundingClientRect();
-      strip.scrollLeft += c.left + c.width / 2 - (s.left + s.width / 2);
-      const others = [...body.querySelectorAll('[data-testid="board-card"]')].filter(
-        (el) => el.querySelector('[data-testid="card-title"]')?.textContent?.trim() !== title,
+async function centreForPress(page: Page, title: string, toColumn: string, toIndex: number): Promise<void> {
+  await card(page, title).evaluate(
+    (el, { toColumn, title, toIndex, fraction }) => {
+      const strip = el.closest('[data-testid="board-columns"]');
+      const col = el.closest('[data-testid="board-column"]');
+      const body = el.closest('[data-testid="board-column-body"]');
+      const target = strip?.querySelector(`[data-testid="board-column"][data-column="${toColumn}"]`) ?? null;
+      if (strip !== null && col !== null) {
+        const s = strip.getBoundingClientRect();
+        const c = col.getBoundingClientRect();
+        const sx = c.left + c.width / 2;
+        const t = target?.getBoundingClientRect();
+        const tx = t === undefined ? sx : t.left + t.width / 2;
+        // Both centres inside the middle 60 % once the midpoint is centred?
+        const fits = Math.abs(tx - sx) / 2 <= s.width * 0.3;
+        strip.scrollLeft += (fits ? (sx + tx) / 2 : sx) - (s.left + s.width / 2);
+      }
+      if (body !== null) {
+        const b = body.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        body.scrollTop += r.top + r.height / 2 - (b.top + b.height / 2);
+      }
+      const tBody = target?.querySelector('[data-testid="board-column-body"]') ?? null;
+      if (tBody === null || tBody === body) return;
+      const others = [...tBody.querySelectorAll('[data-testid="board-card"]')].filter(
+        (c) => c.querySelector('[data-testid="card-title"]')?.textContent?.trim() !== title,
       );
       if (toIndex >= others.length) {
-        body.scrollTop = body.scrollHeight;
+        tBody.scrollTop = tBody.scrollHeight;
         return;
       }
       const r = others[toIndex]!.getBoundingClientRect();
-      const b = body.getBoundingClientRect();
-      body.scrollTop += r.top + r.height * fraction - (b.top + b.height / 2);
+      const b = tBody.getBoundingClientRect();
+      tBody.scrollTop += r.top + r.height * fraction - (b.top + b.height / 2);
     },
-    { title, toIndex, fraction: SLOT_AIM_FRACTION },
+    { toColumn, title, toIndex, fraction: SLOT_AIM_FRACTION },
   );
 }
 
-/** Scrolls the strip so `title`'s column sits in its middle, and that column's body so the card sits in the body's middle. */
-async function centreSource(page: Page, title: string): Promise<void> {
-  await card(page, title).evaluate((el) => {
-    const strip = el.closest('[data-testid="board-columns"]');
-    const col = el.closest('[data-testid="board-column"]');
-    const body = el.closest('[data-testid="board-column-body"]');
-    if (strip !== null && col !== null) {
+/**
+ * During a drag: brings `toColumn`'s centre into the strip's middle band (30-70 % of its width)
+ * with the board's own auto-scroll, the pointer held just inside the edge zone on that side (slow,
+ * so it stops near the band), then parks the pointer back in the strip's middle, where nothing
+ * scrolls. True when the column is in the band, or the strip can scroll no further that way.
+ */
+async function autoScrollToMiddle(page: Page, toColumn: string, park: () => Promise<void>): Promise<boolean> {
+  for (let i = 0; i < AUTOSCROLL_TRIES; i++) {
+    const st = await column(page, toColumn).evaluate((col) => {
+      const strip = col.closest('[data-testid="board-columns"]');
+      if (strip === null) return null;
       const s = strip.getBoundingClientRect();
       const c = col.getBoundingClientRect();
-      strip.scrollLeft += c.left + c.width / 2 - (s.left + s.width / 2);
+      const cx = c.left + c.width / 2;
+      const canLeft = strip.scrollLeft > 0;
+      const canRight = strip.scrollLeft < strip.scrollWidth - strip.clientWidth - 1;
+      const dir = cx < s.left + s.width * 0.3 && canLeft ? -1 : cx > s.right - s.width * 0.3 && canRight ? 1 : 0;
+      return { dir, x: s.left, y: s.top, w: s.width, h: s.height };
+    });
+    if (st === null) return false;
+    if (st.dir === 0) {
+      if (i > 0) await park();
+      return true;
     }
-    if (body !== null) {
-      const b = body.getBoundingClientRect();
-      const r = el.getBoundingClientRect();
-      body.scrollTop += r.top + r.height / 2 - (b.top + b.height / 2);
-    }
-  });
+    const zone = st.w * AUTOSCROLL_ZONE;
+    const x = st.dir > 0 ? st.x + st.w - zone * (1 - AUTOSCROLL_DEPTH) : st.x + zone * (1 - AUTOSCROLL_DEPTH);
+    await page.mouse.move(x, st.y + st.h / 2, { steps: 3 });
+    await page.waitForTimeout(AUTOSCROLL_POLL_MS);
+  }
+  await park();
+  return false;
 }
 
 /**
@@ -608,9 +647,11 @@ function columnAt(page: Page, at: { x: number; y: number }): Promise<string | nu
 }
 
 /**
- * A real pointer drag: press on the card's handle and move past the 4 px activation; park the
- * pointer in the strip's middle (out of every auto-scroll zone); scroll the target column and its
- * slot into the strip's calm middle (`centreTarget`) and wait until nothing moves; move onto the
+ * A real pointer drag: arrange the strip before the press (`centreForPress`: source and target in
+ * its middle when they fit); press on the card's handle and move past the 4 px activation; park
+ * the pointer in the strip's middle (out of every auto-scroll zone); bring the target column to
+ * the strip's middle with the board's own auto-scroll (`autoScrollToMiddle`, only when it is not
+ * there already) and wait until nothing moves; move onto the
  * slot in `DRAG_STEPS` steps; then, before releasing, check that nothing moves any more, that the
  * slot is still where the pointer is, and that the column under the pointer is `toColumn`, else
  * aim again (`AIM_TRIES`). Independent of the window and sidebar widths and of where the strip
@@ -635,8 +676,8 @@ export async function dragCard(
   const cardId = await card(page, title).getAttribute("data-card-id", { timeout: UI_TIMEOUT_MS });
   const fromColumn = await card(page, title).getAttribute("data-column", { timeout: UI_TIMEOUT_MS });
   if (cardId === null || fromColumn === null) throw new Error(`dragCard: ${title} has no id or column`);
-  // Press in the strip's calm middle, on the handle itself: the source card is scrolled to the
-  // middle of the strip and of its column (as the target is below), nothing may move, and the
+  // Press in the strip's calm middle, on the handle itself: the strip and the source's column are
+  // scrolled before the press (`centreForPress`), nothing may move, and the
   // element under the press point must be this card's handle. `scrollIntoViewIfNeeded` alone
   // could leave the handle clipped at the strip's edge after an earlier drag scrolled it away, and
   // the press then started no drag (no overlay). A press that starts no drag is released off the
@@ -644,7 +685,7 @@ export async function dragCard(
   let start: { x: number; y: number } | null = null;
   const pressMisses: string[] = [];
   for (let i = 0; start === null && i < PRESS_TRIES; i++) {
-    await centreSource(page, title);
+    await centreForPress(page, title, toColumn, toIndex);
     if (!(await holdsStill(page, fromColumn))) {
       pressMisses.push("the strip kept moving before the press");
       continue;
@@ -705,9 +746,12 @@ export async function dragCard(
   /** Tries where the pointer held still over toColumn, the dragged card's centre sat in the zone that means slot toIndex, and the board still showed another drop. */
   let boardDisagreed = 0;
   for (let i = 0; aimed === null && i < AIM_TRIES; i++) {
-    // Out of every auto-scroll zone first, so nothing scrolls while the target is brought in.
+    // Out of every auto-scroll zone first; then the board's own auto-scroll brings the target in.
     await park(4);
-    await centreTarget(page, title, toColumn, toIndex);
+    if (!(await autoScrollToMiddle(page, toColumn, () => park(4)))) {
+      misses.push(`the board's auto-scroll did not bring ${toColumn} to the strip's middle`);
+      continue;
+    }
     if (!(await holdsStill(page, toColumn))) {
       misses.push("the strip kept scrolling with the pointer parked in its middle");
       continue;
