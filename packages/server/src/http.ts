@@ -80,6 +80,7 @@ import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
 import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/scheduler.js";
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
+import { onTestRunEnded } from "./kanban/run-ended.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { transientMergeWait } from "./kanban/merge-queue.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
@@ -600,6 +601,9 @@ export const startServer = (
     // Hotfix 2026-12-09 (review round 2): a chat with a live turn owns its device; the idle
     // simulator reaper never ends that session, however long the turn goes without a device tool.
     Context.get(devices, DeviceService).setChatLive((chatKey) => chatService.turnActivity(chatKey) !== null);
+    // Review round 3: a card's test run that ended shuts down the simulators booted for its chat.
+    const offRunEnded = onTestRunEnded((threadId) => void Context.get(devices, DeviceService).releaseChat(threadId));
+    yield* Scope.addFinalizer(scope, Effect.sync(offRunEnded));
     chatService.addTurnTools(
       deviceToolsProvider({
         devices: Context.get(devices, DeviceService),

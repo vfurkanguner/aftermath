@@ -15,8 +15,10 @@ import { existsSync } from "node:fs";
  *   - a harness fake suite, `<node> <dir>/whole-suite-XXXXXX/suite.cjs --output …`: its dir is gone;
  *   - an e2e temp dir `<tmp>/ae2e-…` (the main-check checkout): the dir is gone;
  *   - a test run's output dir `<worktree>/.aftermath/e2e/<run>`: the dir is gone;
- *   - a card worktree `<root>/.aftermath/worktrees/<slug>`: the worktree is gone, or (when the
- *     engine says which worktrees have a live run) no live run uses it.
+ *   - a card worktree `<root>/.aftermath/worktrees/<slug>`: the worktree is gone, or it is one of
+ *     THIS server's card worktrees (its own database) and no live run of this server uses it.
+ *     A worktree this server does not know (another Aftermath's, an e2e instance's) is never
+ *     judged idle here: only its owner knows its runs (review round 3).
  * Only that pid is signalled (never its group): no other process is ever touched.
  */
 
@@ -60,10 +62,18 @@ export const parseCommandRows = (stdout: string): CommandRow[] => {
   return rows;
 };
 
+export interface OwnWorktrees {
+  readonly known: ReadonlySet<string>;
+  readonly live: ReadonlySet<string>;
+}
+
 export interface SweepWorld {
   readonly dirExists: (dir: string) => boolean;
-  /** The card worktrees a live run uses now; null: unknown (only a gone worktree counts then). */
-  readonly liveWorktrees: ReadonlySet<string> | null;
+  /**
+   * This server's own card worktrees (`known`) and those a live run of it uses (`live`); null:
+   * unknown (only a gone worktree counts then).
+   */
+  readonly worktrees: OwnWorktrees | null;
 }
 
 /** Why `command` is a leftover, or null when it is not one (see the rules above). */
@@ -78,7 +88,8 @@ export const leftoverReason = (command: string, world: SweepWorld): string | nul
   if (tree !== null) {
     const dir = tree[1] as string;
     if (!world.dirExists(dir)) return "worktree-gone";
-    if (world.liveWorktrees !== null && !world.liveWorktrees.has(dir)) return "worktree-idle";
+    const own = world.worktrees;
+    if (own !== null && own.known.has(dir) && !own.live.has(dir)) return "worktree-idle";
   }
   return null;
 };
@@ -87,7 +98,7 @@ export const leftoverReason = (command: string, world: SweepWorld): string | nul
 export const orphanLeftovers = (
   rows: ReadonlyArray<CommandRow>,
   now: number,
-  world: SweepWorld = { dirExists: existsSync, liveWorktrees: null },
+  world: SweepWorld = { dirExists: existsSync, worktrees: null },
 ): CommandRow[] =>
   rows.filter((r) => {
     if (r.ppid !== LAUNCHD_PID || r.pid <= LAUNCHD_PID || r.pid === process.pid) return false;
@@ -111,9 +122,9 @@ const commandTable = (): Promise<CommandRow[] | null> =>
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 
-/** Set by the board engine: the card worktrees a live run uses now (null when it cannot say). */
-let liveWorktreesOf: (() => Promise<ReadonlySet<string> | null>) | null = null;
-export const setLiveWorktrees = (read: (() => Promise<ReadonlySet<string> | null>) | null): void => {
+/** Set by the board engine: its own card worktrees and the live ones (null when it cannot say). */
+let liveWorktreesOf: (() => Promise<OwnWorktrees | null>) | null = null;
+export const setLiveWorktrees = (read: (() => Promise<OwnWorktrees | null>) | null): void => {
   liveWorktreesOf = read;
 };
 
@@ -126,7 +137,7 @@ export const sweepOrphanSuites = async (): Promise<number> => {
   }
   const live = liveWorktreesOf === null ? null : await liveWorktreesOf().catch(() => null);
   let killed = 0;
-  for (const r of orphanLeftovers(rows, Date.now(), { dirExists: existsSync, liveWorktrees: live })) {
+  for (const r of orphanLeftovers(rows, Date.now(), { dirExists: existsSync, worktrees: live })) {
     try {
       process.kill(r.pid, "SIGKILL");
       killed += 1;

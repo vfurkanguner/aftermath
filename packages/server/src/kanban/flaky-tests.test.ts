@@ -19,6 +19,7 @@ import {
   flakyLedgerWrite,
   flakyRunLine,
 } from "./flaky-tests.js";
+import { SuiteRuns } from "../test-support/fake-suite.js";
 import { testFailurePrompt } from "./prompt.js";
 import { runSuite, type SuiteOutcome } from "./test-run.js";
 
@@ -29,9 +30,12 @@ import { runSuite, type SuiteOutcome } from "./test-run.js";
  */
 
 const dirs: string[] = [];
-afterEach(() => {
+const runs = new SuiteRuns();
+// Passed, failed or timed out: no fake suite outlives its test (hotfix 2026-12-09).
+afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
+  expect(await runs.cleanup()).toEqual([]);
+}, 30_000);
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const WOBBLY = "phase-5-review.spec.ts › drag › drops the card";
@@ -41,20 +45,20 @@ const OTHER = "phase-6.spec.ts › scroll keeps its place";
 
 /** Runs a fake suite that writes `doc` as its report and exits `code`. */
 const suiteWith = (doc: unknown, code: number): Promise<SuiteOutcome> => {
-  const root = mkdtempSync(join(tmpdir(), "flaky-"));
-  dirs.push(root);
+  const root = runs.root("flaky-");
   const worktree = join(root, "wt");
   mkdirSync(worktree, { recursive: true });
   const script = join(root, "suite.cjs");
   writeFileSync(
     script,
-    `const fs = require("node:fs"); const path = require("node:path");
+    `${runs.guard()}
+const fs = require("node:fs"); const path = require("node:path");
 const out = process.argv[process.argv.indexOf("--output") + 1];
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, "report.json"), ${JSON.stringify(JSON.stringify(doc))});
 process.exit(${code});`,
   );
-  return Effect.runPromise(
+  return runs.run(
     runSuite({
       cwd: worktree,
       command: `'${process.execPath}' '${script}'`,

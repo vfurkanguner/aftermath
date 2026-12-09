@@ -153,6 +153,22 @@ export const listOrphans = (projectId: string) =>
     Effect.orDie,
   );
 
+const cardRows = SqlSchema.findAll({
+  Request: Schema.Void,
+  Result: StoredRow,
+  execute: () =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql.unsafe(`SELECT ${COLUMNS} FROM worktrees WHERE card_id IS NOT NULL AND state <> 'removed'`),
+    ),
+});
+
+/** Every card worktree of every project this server knows that may still be on disk (the orphan sweep's own set). */
+export const listCardWorktrees = () =>
+  cardRows(undefined).pipe(
+    Effect.map((rows) => rows.map(toRow)),
+    Effect.orDie,
+  );
+
 const unsettledRows = SqlSchema.findAll({
   Request: Schema.Void,
   Result: StoredRow,

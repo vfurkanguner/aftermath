@@ -330,6 +330,31 @@ export class DeviceManager {
   /** Whether a chat has a live turn (set by the chat wiring); none known: never live. */
   private chatLive: (chatKey: string) => boolean = () => false;
 
+  /**
+   * Review round 3 (owner rule: a finished test closes everything it started): `chatKey`'s test
+   * run ended. Its simulator sessions end, and the simulators this server booted for them are shut
+   * down now (through their guards), not after the idle time. A chat with a live turn (the owner
+   * typing in the card's chat) keeps its device; one Aftermath did not boot is left to the reaper.
+   * Resolves how many were shut down.
+   */
+  releaseChat(chatKey: string): number {
+    if (this.stopping || this.chatLive(chatKey)) return 0;
+    let released = 0;
+    for (const session of [...this.sessions.values()]) {
+      if (session.platform !== "ios" || session.ended || session.chatKey !== chatKey) continue;
+      const key = deviceKey("ios", session.deviceId);
+      this.endSession(session, "closed");
+      const entry = this.started.get(key);
+      if (entry === undefined || entry.kind !== "ios" || this.opening.has(key) || this.booting.has(key)) continue;
+      this.started.delete(key);
+      this.unownedSince.delete(key);
+      entry.guard.release();
+      released += 1;
+    }
+    if (released > 0) log(`device: a test run ended; shut down ${released} simulator(s) it booted`);
+    return released;
+  }
+
   /** The chat service says which chats have a live turn: their sessions are never reaped. */
   setChatLive(live: (chatKey: string) => boolean): void {
     this.chatLive = live;

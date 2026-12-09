@@ -93,6 +93,11 @@ test("the device service shuts down an idle booted simulator of its own set, and
     // Every call names Aftermath's set; the only shutdown is the idle booted one.
     for (const line of lines) expect(line.startsWith(`simctl --set ${set} `)).toBe(true);
     expect(lines.filter((l) => l.includes(" shutdown "))).toEqual([`simctl --set ${set} shutdown U1`]);
+    // Review round 3: an ended test run of a chat that holds nothing releases nothing; a chat with
+    // a live turn is never released.
+    expect(manager.releaseChat("thread-without-device")).toBe(0);
+    manager.setChatLive(() => true);
+    expect(manager.releaseChat("thread-without-device")).toBe(0);
   } finally {
     await manager.stop();
   }
