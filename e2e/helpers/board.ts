@@ -500,6 +500,8 @@ export async function dragCard(
   toColumn: string,
   toIndex: number,
   opts: { beforeDrop?: () => Promise<void> } = {},
+  /** This is the one retry of a drop that missed its column (below). */
+  retried = false,
 ): Promise<number> {
   // A drop's overlay animates back before the next drag can start: wait for it to go.
   await expect(page.getByTestId("board-card-overlay")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
@@ -565,12 +567,61 @@ export async function dragCard(
     aimed = again;
   }
   if (opts.beforeDrop !== undefined) await opts.beforeDrop();
+  const label = ((await column(page, toColumn).getByRole("heading").first().textContent()) ?? "").trim();
+  // Every board appends its own live region and an earlier board's stays in the document, so the
+  // drop's line is the one that changed, not the last region's.
+  const before = await announcementTexts(page);
   await page.mouse.up();
   const droppedAt = Date.now();
   // The board ignores a click this soon after a drop (its drag-click guard, 250 ms).
   await page.waitForTimeout(DRAG_CLICK_GUARD_MS);
+  // The pointer missed: the board announces a drop into another column than the one aimed at
+  // (seen under a loaded whole-suite run: "Dropped “hang d” in To do", its own column). An owner
+  // would drag again; so does this, once. Never after `beforeDrop` (it may cancel on purpose), and
+  // never on a drop into the right column the board then refuses or asks to confirm.
+  if (opts.beforeDrop === undefined && !retried && label !== "") {
+    const said = await dropAnnouncement(page, title, before);
+    // A drop the board asks to confirm holds the board behind its dialog: no second drag under it.
+    const confirming = await page.getByTestId("confirm-dialog").isVisible().catch(() => false);
+    if (said !== null && !confirming && missedDrop(said, title, label)) return dragCard(page, title, toColumn, toIndex, opts, true);
+  }
   return droppedAt;
 }
+
+/** The text of every drag-and-drop live region, by its id. */
+const announcementTexts = (page: Page): Promise<Record<string, string>> =>
+  page.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll('[id^="dnd-kit-announcement"]')].map((el) => [el.id, (el.textContent ?? "").trim()]),
+    ),
+  );
+
+/** How long the board may take to announce a drop (the library schedules the live region's update). */
+const DROP_ANNOUNCE_MS = 1_500;
+
+/**
+ * This drop's announcement: a live region whose text changed since `before` to a line about
+ * `title` ("Dropped “…” in …" or "Cancelled. …"), or null when none came in time.
+ */
+async function dropAnnouncement(page: Page, title: string, before: Record<string, string>): Promise<string | null> {
+  const until = Date.now() + DROP_ANNOUNCE_MS;
+  for (;;) {
+    const now = await announcementTexts(page);
+    const said = Object.entries(now).find(
+      ([id, text]) => text !== before[id] && (text.startsWith(`Dropped “${title}” in `) || text.startsWith("Cancelled.")),
+    );
+    if (said !== undefined) return said[1];
+    if (Date.now() >= until) return null;
+    await page.waitForTimeout(100);
+  }
+}
+
+/**
+ * A "Dropped “<title>” in <column>…" announcement of this card naming another column than `label`
+ * (another card's line is an earlier drag's, not yet replaced: no miss).
+ */
+export const missedDrop = (announced: string, title: string, label: string): boolean =>
+  announced.startsWith(`Dropped “${title}” in `) && !announced.includes(` in ${label}, `) && !announced.endsWith(` in ${label}.`);
 
 /** Focuses the card's handle and presses `keys` one by one. */
 export async function keyboardMove(page: Page, title: string, keys: readonly string[]): Promise<void> {

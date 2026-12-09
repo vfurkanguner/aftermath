@@ -12,6 +12,37 @@ export const electronBinary = stockElectron;
 /** Every launched app keeps its window hidden and unfocused: runs never take over the screen. */
 export const E2E_HIDDEN_ENV = { AFTERMATH_E2E_HIDDEN: "1" } as const;
 
+/**
+ * How long a test's cleanup waits for the app to quit before killing it. Under a loaded
+ * whole-suite run (load average 60-110, 2026-12-09) a quit (the server stopping its suites and
+ * agents first) took long enough that tests which had passed failed in their `afterEach`, and
+ * workers in their 30 s teardown. How the app quits is tested where it is the subject
+ * (phase-1 `server-gone-after-quit`); a test's cleanup only has to free the machine.
+ */
+const CLEANUP_CLOSE_MS = 20_000;
+
+/** Closes `app`, or kills its process when the quit takes longer than `ms`. Never throws. */
+export async function closeWithin(app: ElectronApplication, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const closed = app.close().then(
+    () => true,
+    () => true,
+  );
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  const done = await Promise.race([closed, late]);
+  clearTimeout(timer);
+  if (done) return;
+  try {
+    app.process().kill("SIGKILL");
+  } catch {
+    // Already gone.
+  }
+  // The killed process ends Playwright's own close; it no longer waits on the quit.
+  await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+}
+
 export type Launched = {
   app: ElectronApplication;
   page: Page;
@@ -232,7 +263,7 @@ export async function launchApp(
   app.process().stdout?.on("data", collect);
   app.process().stderr?.on("data", collect);
   const cleanup = async () => {
-    await app.close().catch(() => undefined);
+    await closeWithin(app, CLEANUP_CLOSE_MS);
     removeTemp();
   };
   let page: Page;

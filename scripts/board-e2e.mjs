@@ -117,6 +117,14 @@ import {
 } from "./board-e2e/quarantine.mjs";
 import { applyInstructions, readInstructions, repeatArgs } from "./board-e2e/instructions.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
+import {
+  budgetSkippedLanes,
+  budgetStopped,
+  incompleteNote,
+  markIncomplete,
+  STOP_AT_ENV,
+  stopAtOf,
+} from "./board-e2e/budget.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
 import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
@@ -380,12 +388,23 @@ function ownScreenshots() {
   return shots;
 }
 
+/** e2e/run.mjs's lane record (`e2e/test-results/lanes.json`) when this run wrote it, else null. */
+function readRunLanes(since) {
+  const path = join(E2E_DIR, "test-results", "lanes.json");
+  try {
+    if (statSync(path).mtimeMs < since) return null;
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
-function writeReport(jsonDir, output, selection, notes, runExit, checks) {
-  const lanes = readLaneReports(jsonDir);
+function writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut = false } = {}) {
   // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
   // the report keeps that failure (the packaging externals check), with the missing report as one.
-  const laneless = withoutLaneReports(lanes, checks, runExit);
+  // A run the time budget cut before any lane started reports what it has (marked incomplete).
+  const laneless = budgetCut && lanes.length === 0 ? checks : withoutLaneReports(lanes, checks, runExit);
   if (laneless === null) fail(noLaneReportCopy(runExit));
   const own = ownScreenshots();
   const translated = toReportDocument(lanes, {
@@ -523,6 +542,10 @@ const wholeSuite = selection.whole.length > 0;
 // The main check (main's failures) is the whole suite's; the main check is off for the nightly (it
 // runs at main). A selection over 60 % of the suite loads the Mac like one: it takes that slot too.
 const mainCheck = wholeSuite && opts.mainCheck && !opts.nightly;
+// Reserved by the board up front: the retry of the failures on this branch (any run that retries),
+// and the main check after it (a failed whole-suite run re-runs what failed twice at main's head).
+// The tests stop starting before it (`stopAt`), so the checks after them keep their time.
+const planReserveMs = (retryFailures ? RETRY_RESERVE_MS : 0) + (mainCheck ? MAIN_CHECK_MIN_MS : 0);
 const go = await awaitSlot(
   process.env,
   {
@@ -534,7 +557,7 @@ const go = await awaitSlot(
     // Reserved by the board up front: the retry of the failures on this branch (any run that
     // retries), and the main check after it (a failed whole-suite run re-runs what failed twice
     // at main's head).
-    reserveMs: (retryFailures ? RETRY_RESERVE_MS : 0) + (mainCheck ? MAIN_CHECK_MIN_MS : 0),
+    reserveMs: planReserveMs,
   },
   { onWait: () => console.log("board-e2e: waiting for the whole-suite slot (another whole-suite run holds it)") },
 );
@@ -545,6 +568,12 @@ if (go !== null) {
 }
 /** The run's deadline (epoch ms): the go's (it starts after any slot wait), else the board's env. */
 const runDeadline = go?.deadlineMs ?? Number(process.env.E2E_DEADLINE_MS ?? "");
+/**
+ * When the tests stop starting (scripts/board-e2e/budget.mjs): the deadline less the plan's reserve
+ * (the retry, and a whole-suite run's main check) and the report's margin. Null: no deadline (a
+ * run by hand).
+ */
+const stopAt = stopAtOf({ deadline: runDeadline, reserveMs: planReserveMs });
 
 const output = resolve(process.cwd(), opts.output);
 const jsonDir = join(output, "playwright");
@@ -598,7 +627,7 @@ function guardFor(dir) {
  * Runs the suite on `specs` (narrowed by `testGrep`), its lanes' reports in `dir`: the first
  * attempt and the retry share `suiteCommand`, so the retry never runs with other settings.
  */
-const runSuite = (specs, testGrep, dir, limits) => {
+const runSuite = (specs, testGrep, dir, limits, extraEnv = {}) => {
   const { args, env } = suiteCommand({
     runMjs: join(E2E_DIR, "run.mjs"),
     specs,
@@ -608,7 +637,7 @@ const runSuite = (specs, testGrep, dir, limits) => {
     extraArgs: repeatArgs(repeatEach),
     grepInvert,
   });
-  return run(process.execPath, args, env, limits);
+  return run(process.execPath, args, { ...env, ...extraEnv }, limits);
 };
 
 guardFor(jsonDir);
@@ -640,18 +669,44 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
   });
 }
 
+/** When e2e/run.mjs starts: an older lanes.json is not this run's. */
+const suiteStartedAt = Date.now();
+// Only the first run stops at the stop time: the retry runs inside the reserve after it.
 const runExit = await runSuite(
   selection.run.map((s) => s.name),
   grep,
   jsonDir,
+  {},
+  stopAt === null ? {} : { [STOP_AT_ENV]: String(stopAt) },
 );
+const lanes = readLaneReports(jsonDir);
+// The lanes e2e/run.mjs did not start past the stop time (its lanes.json, written by this run).
+const budgetSkipped = stopAt === null ? [] : budgetSkippedLanes(readRunLanes(suiteStartedAt));
+const budgetCut = stopAt !== null && (budgetStopped(lanes) || budgetSkipped.length > 0);
 let doc;
 try {
-  doc = writeReport(jsonDir, output, selection, notes, runExit, checks);
+  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut });
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
 }
+
+// Stopped near the deadline (Playwright's globalTimeout, or a lane run.mjs did not start): the
+// report it has, marked incomplete. No main check (there is no time for it, and an incomplete run
+// is the harness's, not the card's).
+if (budgetCut) {
+  doc = markIncomplete(doc, lanes, budgetSkipped);
+  writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
+  writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
+  const { summary } = doc.run;
+  console.log(
+    `\nboard-e2e: ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky before the time budget ran out; report in ${output}`,
+  );
+  // Exit 2 with the report: this board keeps it as incomplete; an older one shows a test error.
+  console.error(`ERROR board-e2e: ${incompleteNote(doc.run.incomplete.notRun, budgetSkipped)}`);
+  process.exit(EXIT_ERROR);
+}
+
 /** Writes the report (json and html) as it stands. */
 const writeDoc = (next) => {
   writeFileSync(join(output, "report.json"), `${JSON.stringify(next, null, 2)}\n`);
@@ -692,6 +747,7 @@ async function retryOnBranch(tests, limitMs) {
 
 // Flaky-test policy, then the main check (scripts/board-e2e/judge.mjs): a failure that passes on
 // its retry here is flaky; only one that fails twice, on a whole-suite run, is checked at main.
+const judgeStartedAt = Date.now();
 const judged = await judgeFailures(doc, {
   retry: retryFailures,
   mainCheck,
@@ -704,6 +760,12 @@ const judged = await judgeFailures(doc, {
   write: writeDoc,
 });
 doc = judged.doc;
+// The checks after the tests (the flaky retry and the main check): the board takes them out of the
+// run's time when it learns a whole-suite run's duration.
+if (failedBefore > 0) {
+  doc = { ...doc, run: { ...doc.run, mainCheckMs: Date.now() - judgeStartedAt } };
+  writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
+}
 
 // The nightly: each quarantined test's clean-run count, and the tests that leave the list.
 if (opts.nightly && quarantine.tests.length > 0) {

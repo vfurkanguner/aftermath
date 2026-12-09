@@ -2,13 +2,26 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { SuiteRuns } from "../test-support/fake-suite.js";
-import { parsePlan, runSuite, type SuiteGrant, type SuiteOutcome, type SuitePlan } from "./test-run.js";
+import {
+  incompleteTimeBudgetCopy,
+  parsePlan,
+  runSuite,
+  type SuiteGrant,
+  type SuiteOutcome,
+  type SuitePlan,
+} from "./test-run.js";
 import {
   grantWaitingWholeSuite,
+  historyWholeSuiteMs,
   LONE_RUN_WORKERS,
+  percentile,
   RESERVE_MAX_MS,
+  SUITE_CEILING_MS,
   suiteBudgetMs,
+  suiteRunSampleOf,
+  type SuiteRunSample,
   suiteWorkers,
+  WHOLE_SUITE_FLOOR_MS,
   TestSlots,
   WholeSuiteSlot,
   workerBudget,
@@ -139,24 +152,87 @@ describe("workers under load", () => {
 });
 
 describe("the time budget", () => {
-  const base = 40 * 60_000;
-  test("never below the owner's timeout; grows with the selection and with fewer workers", () => {
-    expect(suiteBudgetMs({ baseMs: base, workers: 4, tests: 300, suiteTests: 300, reserveMs: 0 })).toBe(base);
-    expect(suiteBudgetMs({ baseMs: base, workers: 1, tests: 10, suiteTests: 300, reserveMs: 0 })).toBe(base);
-    const whole2 = suiteBudgetMs({ baseMs: base, workers: 2, tests: 300, suiteTests: 300, reserveMs: 0 });
-    const half2 = suiteBudgetMs({ baseMs: base, workers: 2, tests: 150, suiteTests: 300, reserveMs: 0 });
+  const MIN = 60_000;
+  const base = 40 * MIN;
+  const RESERVE = 15 * MIN;
+  const affected = (p: { workers: number; tests: number | null; suiteTests: number | null; history?: SuiteRunSample[] }) =>
+    suiteBudgetMs({ baseMs: base, wholeSuite: false, reserveMs: 0, history: [], ...p });
+  const whole = (p: { workers: number; history: SuiteRunSample[]; reserveMs?: number; baseMs?: number }) =>
+    suiteBudgetMs({ baseMs: base, wholeSuite: true, tests: 600, suiteTests: 600, reserveMs: RESERVE, ...p });
+  /** The 2026-12-08 run: ~42 min on 4 workers, three times. */
+  const measured42 = [42, 40, 41].map((m) => ({ workers: 4, ms: m * MIN }));
+
+  test("an affected run without history: never below the owner's timeout; grows with the selection and fewer workers", () => {
+    expect(affected({ workers: 4, tests: 300, suiteTests: 300 })).toBe(base);
+    expect(affected({ workers: 1, tests: 10, suiteTests: 300 })).toBe(base);
+    const whole2 = affected({ workers: 2, tests: 300, suiteTests: 300 });
     expect(whole2).toBe(base * 1.75);
-    expect(half2).toBe(base);
-    expect(suiteBudgetMs({ baseMs: base, workers: 1, tests: 300, suiteTests: 300, reserveMs: 0 })).toBe(base * 3.25);
+    expect(affected({ workers: 2, tests: 150, suiteTests: 300 })).toBe(base);
+    // 1 worker: 3.25× the owner's 40 min is 130 min, over the 120 min ceiling.
+    expect(affected({ workers: 1, tests: 300, suiteTests: 300 })).toBe(SUITE_CEILING_MS);
+    expect(suiteBudgetMs({ baseMs: 20 * MIN, wholeSuite: false, workers: 1, tests: 1, suiteTests: 1, reserveMs: 0, history: [] })).toBe(
+      20 * MIN * 3.25,
+    );
     // Size unknown: the whole suite's.
-    expect(suiteBudgetMs({ baseMs: base, workers: 2, tests: null, suiteTests: null, reserveMs: 0 })).toBe(whole2);
+    expect(affected({ workers: 2, tests: null, suiteTests: null })).toBe(whole2);
   });
 
-  test("the main check's budget is reserved up front, capped", () => {
-    expect(suiteBudgetMs({ baseMs: base, workers: 4, tests: 1, suiteTests: 1, reserveMs: 15 * 60_000 })).toBe(base + 15 * 60_000);
-    expect(suiteBudgetMs({ baseMs: base, workers: 4, tests: 1, suiteTests: 1, reserveMs: 10 * RESERVE_MAX_MS })).toBe(
-      base + RESERVE_MAX_MS,
-    );
+  test("the whole suite's limit comes from history: p90 of the runs at the same workers × 1.3, plus the main check's reserve", () => {
+    // p90 of [40, 41, 42] is 42: 42 × 1.3 = 54.6 min, + 15 = 69.6 min (was 45 on 2026-12-08).
+    expect(whole({ workers: 4, history: measured42 })).toBe(Math.round(42 * 1.3 * MIN + RESERVE));
+    // The p90 of ten runs ignores one outlier; only the newest `SUITE_HISTORY_RUNS` count.
+    const ten = [30, 30, 30, 30, 30, 30, 30, 30, 30, 90].map((m) => ({ workers: 4, ms: m * MIN }));
+    expect(historyWholeSuiteMs(ten, 4)).toBeCloseTo(30 * 1.3 * MIN, 0);
+    expect(historyWholeSuiteMs([...ten, ...measured42], 4)).toBeCloseTo(30 * 1.3 * MIN, 0);
+    // Too few runs at these workers: every run, scaled to them (4 → 2 workers: twice as long).
+    expect(historyWholeSuiteMs(measured42, 2)).toBeCloseTo(84 * 1.3 * MIN, 0);
+    // Runs at the same workers win over the scaled others.
+    const mixed = [...[50, 50, 50].map((m) => ({ workers: 2, ms: m * MIN })), ...measured42];
+    expect(historyWholeSuiteMs(mixed, 2)).toBeCloseTo(50 * 1.3 * MIN, 0);
+    // Too few runs at all: no history.
+    expect(historyWholeSuiteMs(measured42.slice(0, 2), 4)).toBeNull();
+    expect(percentile([], 0.9)).toBeNull();
+  });
+
+  test("floor and ceiling: a whole-suite run gets between 60 and 120 min", () => {
+    const fast = [10, 10, 10].map((m) => ({ workers: 4, ms: m * MIN }));
+    expect(whole({ workers: 4, history: fast })).toBe(WHOLE_SUITE_FLOOR_MS);
+    const slow = [100, 100, 100].map((m) => ({ workers: 4, ms: m * MIN }));
+    expect(whole({ workers: 4, history: slow })).toBe(SUITE_CEILING_MS);
+    // Nothing measured yet: the ceiling, so the run is measured whole.
+    expect(whole({ workers: 4, history: [] })).toBe(SUITE_CEILING_MS);
+    // The ceiling never cuts below the owner's own timeout.
+    expect(whole({ workers: 4, history: slow, baseMs: 150 * MIN })).toBe(150 * MIN);
+  });
+
+  test("the main check's reserve is honoured on top of history, capped", () => {
+    const mid = [50, 50, 50].map((m) => ({ workers: 4, ms: m * MIN }));
+    const without = whole({ workers: 4, history: mid, reserveMs: 0 });
+    expect(whole({ workers: 4, history: mid, reserveMs: RESERVE }) - without).toBe(RESERVE);
+    expect(whole({ workers: 4, history: mid, reserveMs: RESERVE })).toBe(Math.round(50 * 1.3 * MIN + RESERVE));
+    expect(
+      suiteBudgetMs({ baseMs: base, wholeSuite: false, workers: 4, tests: 1, suiteTests: 1, reserveMs: 10 * RESERVE_MAX_MS, history: [] }),
+    ).toBe(Math.min(SUITE_CEILING_MS, base + RESERVE_MAX_MS));
+  });
+
+  test("affected runs scale the history by their share of the suite's tests", () => {
+    const long = [80, 80, 80].map((m) => ({ workers: 4, ms: m * MIN }));
+    // 80 × 1.3 = 104 min for the whole suite; half the tests: the setup quarter + half of the rest.
+    expect(affected({ workers: 4, tests: 300, suiteTests: 600, history: long })).toBe(Math.round(104 * MIN * (0.25 + 0.75 * 0.5)));
+    // A small selection never drops below the owner's timeout.
+    expect(affected({ workers: 4, tests: 5, suiteTests: 600, history: long })).toBe(base);
+  });
+
+  test("history samples: whole-suite reports with their run time, less the main check; a budget stop counts as a lower bound", () => {
+    expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 50 * MIN, mainCheckMs: 8 * MIN })).toEqual({ workers: 4, ms: 42 * MIN });
+    expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 42 * MIN })).toEqual({ workers: 4, ms: 42 * MIN });
+    expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 42 * MIN, incomplete: "time-budget" })).toEqual({
+      workers: 4,
+      ms: 42 * MIN,
+    });
+    expect(suiteRunSampleOf({ slot: "test", workers: 4, runMs: 42 * MIN })).toBeNull();
+    expect(suiteRunSampleOf({ slot: "whole-suite", runMs: 42 * MIN })).toBeNull();
+    expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4 })).toBeNull();
   });
 
   test("a plan's values are read strictly; anything else is an affected run of unknown size", () => {
@@ -192,7 +268,13 @@ describe("the plan handshake (runSuite)", () => {
    * A fake suite: writes `plan` to the board's plan file, waits for the go, records it beside the
    * report, then runs for `runMs` and passes.
    */
-  const planned = (plan: SuitePlan, answer: (plan: SuitePlan) => Promise<SuiteGrant>, timeoutMs: number, runMs: number) => {
+  const planned = (
+    plan: SuitePlan,
+    answer: (plan: SuitePlan) => Promise<SuiteGrant>,
+    timeoutMs: number,
+    runMs: number,
+    end: { readonly report: unknown; readonly exit: number } = { report: REPORT, exit: 0 },
+  ) => {
     const root = runs.root("whole-suite-");
     const worktree = join(root, "wt");
     mkdirSync(worktree, { recursive: true });
@@ -213,8 +295,8 @@ const wait = () => {
   fs.writeFileSync(${JSON.stringify(seen)}, fs.readFileSync(goFile));
   setTimeout(() => {
     fs.mkdirSync(out, { recursive: true });
-    fs.writeFileSync(path.join(out, "report.json"), ${JSON.stringify(JSON.stringify(REPORT))});
-    process.exit(0);
+    fs.writeFileSync(path.join(out, "report.json"), ${JSON.stringify(JSON.stringify(end.report))});
+    process.exit(${end.exit});
   }, ${runMs});
 };
 wait();`,
@@ -251,6 +333,48 @@ wait();`,
     expect(go["slot"]).toBe("whole-suite");
     // The deadline the suite is told starts at the go.
     expect(Number(go["deadlineMs"])).toBeGreaterThan(Date.now() - 5_000);
+    // The run's own time is recorded, from the go: its 300 ms run, not the 2.5 s wait.
+    expect(outcome.report.runMs).toBeGreaterThanOrEqual(250);
+    expect(outcome.report.runMs).toBeLessThan(2_400);
+  }, 15_000);
+
+  test("a run stopped on its time budget keeps its report as incomplete, failures included", async () => {
+    const plan: SuitePlan = { wholeSuite: true, tests: 3, suiteTests: 3, reserveMs: 0 };
+    const report = {
+      schemaVersion: "report-1",
+      notes: ["Incomplete: time budget."],
+      run: {
+        durationMs: 1_000,
+        mainCheckMs: 0,
+        incomplete: { reason: "time-budget", notRun: 2 },
+        results: [
+          { titlePath: ["ran and failed"], file: "a.spec.ts", status: "failed", attempts: [{ error: { message: "boom" } }] },
+          { titlePath: ["not run"], file: "a.spec.ts", status: "skipped", attempts: [{}] },
+        ],
+        summary: { selected: 1, passed: 0, failed: 1 },
+      },
+    };
+    // The adapter exits 2 (an older board shows a test error); this one reads the report.
+    const run = planned(plan, () => Promise.resolve({ slot: "whole-suite", workers: 4, timeoutMs: 60_000 }), 60_000, 50, {
+      report,
+      exit: 2,
+    });
+    const outcome = await run.outcome;
+    expect(outcome.kind).toBe("incomplete");
+    if (outcome.kind !== "incomplete") return;
+    expect(outcome.message).toBe(incompleteTimeBudgetCopy(2));
+    expect(outcome.message).toContain("2 tests not run");
+    expect(outcome.report).toMatchObject({ incomplete: "time-budget", slot: "whole-suite", workers: 4, failed: 1, mainCheckMs: 0 });
+    expect(outcome.report.runMs).toBeGreaterThanOrEqual(0);
+  }, 15_000);
+
+  test("exit 2 without an incomplete report is still an error", async () => {
+    const plan: SuitePlan = { wholeSuite: false, tests: 1, suiteTests: 1, reserveMs: 0 };
+    const run = planned(plan, () => Promise.resolve({ slot: "test", workers: 4, timeoutMs: 60_000 }), 60_000, 50, {
+      report: REPORT,
+      exit: 2,
+    });
+    expect((await run.outcome).kind).toBe("error");
   }, 15_000);
 
   test("the grant's limit still ends a suite that runs too long after its go", async () => {

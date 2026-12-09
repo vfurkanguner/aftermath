@@ -832,10 +832,11 @@ export const suiteProductFinding = (p: {
  * Where a card still in Test (e2e) goes when its suite settles: a passed suite stopped by a diff
  * gate goes where the gate says (`gateStopWrite`); else a product finding (`suiteProductFinding`)
  * sends it to Code Review whatever the suite said (passing tests do not make unreviewed code
- * reviewed); else Done on a pass, In progress on a failure, and it stays in Test on an error.
+ * reviewed); else Done on a pass, In progress on a failure, and it stays in Test on an error or an
+ * incomplete run (stopped on its time budget: the harness's, not the card's).
  */
 export const suiteSettleColumn = (p: {
-  readonly outcome: "passed" | "failed" | "error";
+  readonly outcome: "passed" | "failed" | "incomplete" | "error";
   /** A passed suite's diff gate stopped it (a secret or a rule file). */
   readonly gateStop: boolean;
   readonly productFinding: string | null;
