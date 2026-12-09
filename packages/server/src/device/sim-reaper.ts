@@ -5,8 +5,8 @@
  *
  * The device service now reaps, every `SIM_REAP_EVERY_MS`, in Aftermath's own simctl set only
  * (never the owner's default set):
- * - a session no Device tab watches (no stream attached) and no tool or input used for
- *   `SIM_IDLE_MS` ends (a live run's agent uses its device; a run that ended does not);
+ * - a session whose chat has no live turn, that no Device tab watches (no stream attached) and
+ *   that no tool or input used for `SIM_IDLE_MS` (counted from the turn's end) ends;
  * - a booted simulator that no live session owns (and that is not opening, booting or being
  *   deleted) for `SIM_IDLE_MS` is shut down: through its shutdown guard when this server booted it,
  *   else with `simctl --set <Aftermath's set> shutdown`.
@@ -59,6 +59,13 @@ export const simsToShutDown = (
   return out;
 };
 
-/** Whether a session has sat unused: no Device tab attached, no tool or input for `idleMs`. */
-export const sessionIdle = (watched: boolean, lastActive: number, now: number, idleMs: number = SIM_IDLE_MS): boolean =>
-  !watched && now - lastActive >= idleMs;
+/**
+ * Whether a session has sat unused: its chat has no live turn (review round 2: a turn owns its
+ * device however long it goes without a device tool), no Device tab is attached, and no tool or
+ * input touched it for `idleMs`.
+ */
+export const sessionIdle = (
+  s: { readonly live: boolean; readonly watched: boolean; readonly lastActive: number },
+  now: number,
+  idleMs: number = SIM_IDLE_MS,
+): boolean => !s.live && !s.watched && now - s.lastActive >= idleMs;

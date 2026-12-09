@@ -323,6 +323,13 @@ export class DeviceManager {
   private readonly unownedSince = new Map<string, number>();
   private readonly reaper: NodeJS.Timeout | null;
   private reaping = false;
+  /** Whether a chat has a live turn (set by the chat wiring); none known: never live. */
+  private chatLive: (chatKey: string) => boolean = () => false;
+
+  /** The chat service says which chats have a live turn: their sessions are never reaped. */
+  setChatLive(live: (chatKey: string) => boolean): void {
+    this.chatLive = live;
+  }
 
   constructor(private readonly opts: DeviceManagerOptions) {
     // Review M2: picture-file dirs a server that died left behind go at start, not at its next stream.
@@ -680,7 +687,11 @@ export class DeviceManager {
     try {
       for (const session of [...this.sessions.values()]) {
         if (session.platform !== "ios" || session.ended) continue;
-        if (!sessionIdle(session.subscriber !== null, session.lastActive, now)) continue;
+        // Review round 2, finding 1: a chat with a live turn owns its device however long it goes
+        // without a device tool (a 12-minute build); its idle time counts from the turn's end.
+        const live = this.chatLive(session.chatKey);
+        if (live) session.lastActive = now;
+        if (!sessionIdle({ live, watched: session.subscriber !== null, lastActive: session.lastActive }, now)) continue;
         log("device reaper: ended a simulator session no tab or tool used");
         const key = deviceKey("ios", session.deviceId);
         this.endSession(session, "closed");

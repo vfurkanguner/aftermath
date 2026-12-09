@@ -44,10 +44,13 @@ test("an owned or down simulator restarts its clock; a deleted one is forgotten"
   expect(since.size).toBe(0);
 });
 
-test("a session is idle only with no tab watching and no use for the idle time", () => {
-  expect(sessionIdle(false, 0, SIM_IDLE_MS)).toBe(true);
-  expect(sessionIdle(false, 1, SIM_IDLE_MS)).toBe(false);
-  expect(sessionIdle(true, 0, SIM_IDLE_MS * 10)).toBe(false);
+test("a session is idle only with no live turn, no tab watching and no use for the idle time", () => {
+  const s = { live: false, watched: false, lastActive: 0 };
+  expect(sessionIdle(s, SIM_IDLE_MS)).toBe(true);
+  expect(sessionIdle({ ...s, lastActive: 1 }, SIM_IDLE_MS)).toBe(false);
+  expect(sessionIdle({ ...s, watched: true }, SIM_IDLE_MS * 10)).toBe(false);
+  // Review round 2: a live turn (a 12-minute build without a device tool) keeps its device.
+  expect(sessionIdle({ ...s, live: true }, SIM_IDLE_MS * 10)).toBe(false);
 });
 
 test("the device service shuts down an idle booted simulator of its own set, and only that", async () => {

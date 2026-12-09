@@ -594,6 +594,9 @@ export const startServer = (
     // Claude's device tools (Task 4): `aftermath-device` on each turn while "Let Claude use the
     // device" is on; each call acts on the calling chat's own device only.
     const appSettings = Context.get(engine, SettingsService);
+    // Hotfix 2026-12-09 (review round 2): a chat with a live turn owns its device; the idle
+    // simulator reaper never ends that session, however long the turn goes without a device tool.
+    Context.get(devices, DeviceService).setChatLive((chatKey) => chatService.turnActivity(chatKey) !== null);
     chatService.addTurnTools(
       deviceToolsProvider({
         devices: Context.get(devices, DeviceService),
