@@ -35,6 +35,9 @@
 // and boot). Then every runnable spec runs whole, with no cap, and the reasons are the report's
 // first note. Specs the dev build cannot run stay skipped. A helper, however many specs import it,
 // runs its importers (owner 2026-12-09: affected tests only; the whole suite is the nightly's).
+// A change to e2e/quarantine.json runs the tests it puts on or takes off the list.
+
+import { QUARANTINE_FILE } from "./quarantine.mjs";
 
 /** At most this many specs run for one card. */
 export const MAX_SPECS = 8;
@@ -225,7 +228,45 @@ const isSourcePath = (path) =>
  * untracked tree or a pile of deleted artifacts costs nothing.
  */
 export const isRelevantPath = (path) =>
-  SPEC_FILE.test(path) || HELPER_FILE.test(path) || FIXTURE_FILE.test(path) || isSourcePath(path);
+  path === QUARANTINE_FILE || SPEC_FILE.test(path) || HELPER_FILE.test(path) || FIXTURE_FILE.test(path) || isSourcePath(path);
+
+const ENTRY_SPEC = /"spec"\s*:\s*("(?:[^"\\]|\\.)*")/;
+const ENTRY_TITLE = /"title"\s*:\s*("(?:[^"\\]|\\.)*")/;
+
+/** The quarantine entries (spec › title) on these lines of e2e/quarantine.json (one entry per line). */
+function entriesOn(lines) {
+  const keys = new Map();
+  for (const line of lines) {
+    const spec = ENTRY_SPEC.exec(line);
+    const title = ENTRY_TITLE.exec(line);
+    if (spec === null || title === null) continue;
+    try {
+      const e = { spec: JSON.parse(spec[1]), title: JSON.parse(title[1]) };
+      keys.set(`${e.spec} › ${e.title}`, e);
+    } catch {
+      // Not a JSON string after all: not an entry.
+    }
+  }
+  return keys;
+}
+
+/**
+ * The tests a change to e2e/quarantine.json adds to or removes from the list (review of
+ * 2026-12-10: such a change selected nothing, so a test taken off the list by hand went back into
+ * card runs unchecked). From its diff: an entry on a removed line and not on an added one (or the
+ * other way); an entry only edited (its reason, its link) is neither. No diff (a new file): every
+ * entry of the file now.
+ */
+export function quarantineChanges(patch, source) {
+  if (patch === null) return [...entriesOn(String(source ?? "").split("\n")).values()];
+  const lines = patch.split("\n").filter((l) => !l.startsWith("+++") && !l.startsWith("---"));
+  const added = entriesOn(lines.filter((l) => l.startsWith("+")));
+  const removed = entriesOn(lines.filter((l) => l.startsWith("-")));
+  return [
+    ...[...added].filter(([k]) => !removed.has(k)).map(([, e]) => e),
+    ...[...removed].filter(([k]) => !added.has(k)).map(([, e]) => e),
+  ];
+}
 
 const TEST_ID = /\btest[Ii]d\s*[=:]\s*\{?\s*["'`]([A-Za-z][\w:.-]*)["'`]/g;
 const EXPORTED =
@@ -648,6 +689,17 @@ export function selectSpecs({
   };
 
   for (const file of changed) {
+    if (file.path === QUARANTINE_FILE) {
+      // The tests it puts on or takes off the list (one put on is then listed as quarantined).
+      for (const e of quarantineChanges(file.patch, file.source)) {
+        if (!known.has(e.spec)) continue;
+        const block = blocksOf(e.spec);
+        if (!block.blocks.some((b) => b.title === e.title)) continue;
+        if (block.serial) hitWhole(e.spec, 1000, "quarantine list changed (serial spec)", true);
+        else hitTests(e.spec, 1000, [e.title], "quarantine list changed", true);
+      }
+      continue;
+    }
     const spec = SPEC_FILE.exec(file.path);
     if (spec !== null) {
       const name = spec[1];

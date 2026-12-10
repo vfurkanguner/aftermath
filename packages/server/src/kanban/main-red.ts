@@ -110,10 +110,25 @@ export const mainRedDescription = (p: Pick<MainRedInput, "sha" | "branch" | "las
   return out;
 };
 
-/** The project's open "main is red" card (not Done, not archived), if any. */
+/**
+ * Whether a card may be the project's open "main is red" card: not Done, not archived, and made by
+ * a scheduled task's run. Its title is not what names it (review of 2026-12-10): the owner or the
+ * fixing run may rename it, and an owner's own card may start with the prefix. `mainRedWrite`
+ * then requires the marker line only this file writes (`MAIN_RED_OPENED_LINE`).
+ */
 export const isOpenMainRedCard = (c: CardRow): boolean =>
-  c.title.startsWith(MAIN_RED_PREFIX) && c.column !== "done" && c.attention !== "cancelled";
+  c.createdByTaskRun !== null && c.column !== "done" && c.attention !== "cancelled";
 const waiting = (c: CardRow) => c.column === "backlog" || c.column === "todo";
+
+/** The project's open "main is red" cards: made by a scheduled run, with the nightly's opening line. */
+const openMainRedCards = (projectId: string) =>
+  Effect.gen(function* () {
+    const out: CardRow[] = [];
+    for (const c of (yield* Cards.listByProject(projectId)).filter(isOpenMainRedCard)) {
+      if (yield* CardActivity.hasLine(c.id, MAIN_RED_OPENED_LINE)) out.push(c);
+    }
+    return out;
+  });
 
 /**
  * A red night's card write (in a transaction, under the project lock): the open "main is red"
@@ -126,7 +141,7 @@ export const mainRedWrite = (p: MainRedInput) =>
     const count = p.failures.length + p.failuresOmitted;
     const title = mainRedTitle(p.failures);
     const description = mainRedDescription(p);
-    const open = (yield* Cards.listByProject(p.projectId)).filter(isOpenMainRedCard);
+    const open = yield* openMainRedCards(p.projectId);
     const existing = open.find(waiting) ?? open[0];
     if (existing !== undefined) {
       if (waiting(existing)) {

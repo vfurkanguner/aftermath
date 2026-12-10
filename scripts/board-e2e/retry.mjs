@@ -33,15 +33,16 @@ export const RETRY_MARGIN_MS = 2 * 60_000;
 export const RETRY_MAX_TESTS = 20;
 
 /**
- * Whether the retry may run, and for how long: `{ limitMs }` (null: no deadline known, no limit) or
- * `{ skip }` (why not). `remainingMs`: the run's time left (null: unknown); `afterMs`: what must stay
+ * Whether the retry may run, and for how long: `{ limitMs }` or `{ skip }` (why not). `remainingMs`:
+ * the run's time left (null: unknown, a run with no deadline: the retry is capped at
+ * `RETRY_RESERVE_MS`, so hung tests cannot hold the slot indefinitely); `afterMs`: what must stay
  * free after it (the main check's need when it may follow).
  */
 export function retryBudget({ remainingMs, afterMs = 0, failures }) {
   if (failures === 0) return { skip: "no failed test can be run by name" };
   if (failures > RETRY_MAX_TESTS)
     return { skip: `${failures} tests failed (more than ${RETRY_MAX_TESTS}: not flakiness)` };
-  if (remainingMs === null) return { limitMs: null };
+  if (remainingMs === null) return { limitMs: RETRY_RESERVE_MS };
   const limitMs = remainingMs - afterMs - RETRY_MARGIN_MS;
   if (limitMs < RETRY_MIN_MS)
     return {
@@ -92,6 +93,16 @@ const FAILING = new Set(["failed", "timed-out"]);
 
 const nameOf = (r) => [String(r.file).split("/").pop(), ...r.titlePath].join(" › ");
 
+/**
+ * A retry result without its screenshots: their paths index the retry's own copies, which are never
+ * kept (its dir is removed), so in the merged report they would point at another test's first-attempt
+ * screenshot under `results/`.
+ */
+const withoutArtifacts = (r) => ({
+  ...r,
+  attempts: (r.attempts ?? []).map(({ artifacts: _dropped, ...attempt }) => attempt),
+});
+
 const withMessage = (r, text) => {
   const attempts = r.attempts ?? [];
   const last = attempts.at(-1) ?? {};
@@ -136,7 +147,7 @@ export function markRetried(doc, outcomes, { sha = null, why = null } = {}) {
     if (first !== undefined && first !== "skipped") continue;
     failedOnRetry.push(nameOf(r));
     added.set(key, {
-      ...withMessage(r, "skipped on the first attempt (its serial spec stopped at an earlier failure); failed when re-run on this branch"),
+      ...withMessage(withoutArtifacts(r), "skipped on the first attempt (its serial spec stopped at an earlier failure); failed when re-run on this branch"),
       failedOnRetry: true,
     });
   }

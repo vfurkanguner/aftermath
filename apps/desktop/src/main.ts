@@ -163,7 +163,8 @@ let browserPanes: BrowserPanes | undefined;
 const onShellMessage = (m: SERVER_TO_SHELL): void => {
   // MCP servers (Settings): the managed servers' secrets, kept in the Keychain (never logged).
   if (m.type === "mcp-secrets") {
-    writeMcpSecrets(m.values);
+    // Follow-ups batch 4: whether the Keychain saved them goes back, so a failed save shows.
+    server?.post({ type: "mcp-secrets-kept", kept: writeMcpSecrets(m.values) });
     return;
   }
   if (m.type !== "browser-command") {

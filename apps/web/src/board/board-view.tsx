@@ -34,6 +34,7 @@ import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
 import { BoardToolbar } from "./board-toolbar";
+import { getBoardFilter, revealPlan, setBoardFilter } from "./board-ui-store";
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -382,11 +383,26 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   }, [focusCard]);
 
   const openDrawer = useCallback((cardId: string) => setDrawerCardId(cardId), []);
-  const reveal = useCallback((cardId: string, focus: boolean) => {
-    const el = cardElement(rootRef.current, cardId);
-    revealInBoard(rootRef.current, el);
-    if (focus) el?.focus({ preventScroll: true });
-  }, []);
+  const reveal = useCallback(
+    (cardId: string, focus: boolean) => {
+      const show = (): void => {
+        const el = cardElement(rootRef.current, cardId);
+        revealInBoard(rootRef.current, el);
+        if (focus) el?.focus({ preventScroll: true });
+      };
+      // A card the filter hides is `display: none`: scrolling to it or focusing it does nothing.
+      const plan = revealPlan(getBoardCard(projectId, cardId)?.title ?? "", getBoardFilter(projectId), focus);
+      if (plan === "skip") return;
+      if (plan === "show") {
+        show();
+        return;
+      }
+      setBoardFilter(projectId, "");
+      // After the cards the filter hid are back on screen.
+      requestAnimationFrame(show);
+    },
+    [projectId],
+  );
   const closeDrawer = useCallback(() => {
     const id = drawerCardId;
     setDrawerCardId(null);
@@ -414,6 +430,9 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       const cardId = sourceId(event);
       if (cardId === null) return;
       drag.current?.release();
+      // Filter-hidden cards still hold their slots: a drop index (and a keyboard drag's arrows)
+      // would count cards the owner cannot see. A drag shows the whole board.
+      setBoardFilter(projectId, "");
       const from = shownPosition(projectId, cardId);
       drag.current = { cardId, from, release: holdLists(projectId) };
       setDropIndicator(projectId, from === null ? null : { cardId, column: from.column, index: from.index });

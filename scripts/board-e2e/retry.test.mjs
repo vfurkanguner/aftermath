@@ -4,8 +4,8 @@
 // card (or main) is blamed. A fake suite plays each attempt: the first run, the retry on the
 // branch, the run at main's head; each writes Playwright JSON like the real lanes do.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { test } from "node:test";
+import { spawn as rawSpawn } from "node:child_process";
+import { afterEach, test } from "node:test";
 import { EXIT_FAILED, EXIT_PASSED, judgeFailures } from "./judge.mjs";
 import { MAIN_CHECK_MIN_MS } from "./main-check.mjs";
 import { failedKeys, toHtml, toReportDocument } from "./report.mjs";
@@ -14,11 +14,31 @@ import {
   RETRY_MARGIN_MS,
   RETRY_MAX_TESTS,
   RETRY_MIN_MS,
+  RETRY_RESERVE_MS,
   retriedOutcomes,
   retryBudget,
   suiteCommand,
 } from "./retry.mjs";
 import { descendantsOf, parsePs, signalPids, treeOf } from "./tree.mjs";
+
+// Every child a test starts runs in its own process group, killed whole after the test (the
+// parallel.test.mjs pattern): nothing it spawned outlives the test.
+const live = new Set();
+const spawn = (file, args, opts = {}) => {
+  const c = rawSpawn(file, args, { ...opts, detached: true });
+  live.add(c);
+  return c;
+};
+afterEach(() => {
+  for (const c of live) {
+    try {
+      process.kill(-c.pid, "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
+  live.clear();
+});
 
 const SPEC = "phase-5-review.spec.ts";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -196,8 +216,33 @@ test("the retry fits the deadline: it leaves the main check its time, or does no
   assert.equal(passed.exit, EXIT_PASSED);
 });
 
+test("a retry that hangs and uses its whole limit (plus the kill's wait) still leaves the main check its time", async () => {
+  let left = 30 * 60_000;
+  const first = toReportDocument([lane({ broken: "boom" })]).doc;
+  const onMain = [];
+  const { exit } = await judgeFailures(first, {
+    retry: true,
+    mainCheck: true,
+    base: "main",
+    sha: SHA,
+    remainingMs: () => left,
+    rerun: async (tests, limitMs) => {
+      // Stopped at its limit, then the SIGKILL's 2 s and a slow report read.
+      left -= limitMs + 2_000 + 30_000;
+      return { outcomes: retriedOutcomes([lane({ broken: "boom" })]) };
+    },
+    onMain: async (tests) => {
+      onMain.push(tests.map((t) => t.titlePath.at(-1)));
+      return { sha: MAIN_SHA, onMain: failedKeys([lane({ broken: "boom" })]) };
+    },
+  });
+  assert.deepEqual(onMain, [["broken"]], "the main check is not skipped as too late");
+  assert.equal(exit, EXIT_PASSED, "pre-existing on main: not the card's");
+});
+
 test("retryBudget: no deadline, too many failures, too little time", () => {
-  assert.deepEqual(retryBudget({ remainingMs: null, failures: 1 }), { limitMs: null });
+  // No deadline (a run by hand): capped all the same, so hung tests cannot hold the slot forever.
+  assert.deepEqual(retryBudget({ remainingMs: null, failures: 1 }), { limitMs: RETRY_RESERVE_MS });
   assert.match(retryBudget({ remainingMs: null, failures: RETRY_MAX_TESTS + 1 }).skip, /not flakiness/);
   assert.equal(retryBudget({ remainingMs: RETRY_MIN_MS + RETRY_MARGIN_MS, failures: 1 }).limitMs, RETRY_MIN_MS);
   assert.ok("skip" in retryBudget({ remainingMs: RETRY_MIN_MS + RETRY_MARGIN_MS - 1, failures: 1 }));
@@ -268,12 +313,14 @@ test("a worker's teardown timeout in a lane where every test passed is a note, n
     const l = lane(outcomes);
     return { ...l, report: { ...l.report, errors: errors.map((message) => ({ message })) } };
   };
-  // Every test passed (Playwright itself exits 0): noted, the run passes.
+  // Every test passed: noted, not a test failure. Playwright still exits non-zero for it, so the
+  // run ends as a harness error (board-e2e.mjs), and the note says so.
   const quiet = toReportDocument([withErrors({ ok: "pass", "also ok": "pass" }, [TEARDOWN])], { notes: ["n"] }).doc;
   assert.equal(quiet.run.summary.failed, 0);
   assert.equal(quiet.run.results.some((r) => r.titlePath[0] === "functional lane error"), false);
   assert.equal(quiet.notes[0], "n");
-  assert.match(quiet.notes[1], /^functional lane: Worker teardown timeout of 30000ms exceeded\. Not counted: .*ok, also ok/);
+  assert.match(quiet.notes[1], /^functional lane: Worker teardown timeout of 30000ms exceeded\. Not counted as a test failure: .*ok, also ok/);
+  assert.match(quiet.notes[1], /ends as a harness error, not a pass/);
   // A test of the lane failed: the teardown error still counts, never hidden.
   const red = toReportDocument([withErrors({ ok: "pass", broken: "boom" }, [TEARDOWN])]).doc;
   assert.equal(red.run.summary.failed, 2);
@@ -287,14 +334,44 @@ test("the stop lists the tree once; the SIGKILL goes to that same list, gone pid
   // The root comes last, so children are stopped first (`ps` may list nothing in a sandbox).
   assert.equal(treeOf(process.pid).at(-1), process.pid);
   assert.deepEqual(treeOf(null), []);
+  // Detached, its group killed in `afterEach`.
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   const closed = new Promise((r) => child.once("close", r));
-  try {
-    await new Promise((r) => child.once("spawn", r));
-    signalPids([child.pid], "SIGKILL");
-    await closed;
-    assert.doesNotThrow(() => signalPids([child.pid], "SIGKILL"), "a pid already gone is skipped");
-  } finally {
-    child.kill("SIGKILL");
-  }
+  await new Promise((r) => child.once("spawn", r));
+  signalPids([child.pid], "SIGKILL");
+  await closed;
+  assert.doesNotThrow(() => signalPids([child.pid], "SIGKILL"), "a pid already gone is skipped");
+});
+
+test("where ps lists nothing, the tree is walked with pgrep -P, deepest first", () => {
+  const children = { 10: "11\n", 11: "12\n13\n", 12: "", 13: "" };
+  const asked = [];
+  const pgrep = (pid) => {
+    asked.push(pid);
+    return children[pid] ?? "";
+  };
+  assert.deepEqual(treeOf(10, { ps: () => "", pgrep }), [12, 13, 11, 10]);
+  assert.deepEqual(asked.sort(), [10, 11, 12, 13]);
+  // ps lists the pid: its snapshot is used, pgrep is not asked.
+  let used = false;
+  const tree = treeOf(10, { ps: () => "10 1\n11 10\n", pgrep: () => ((used = true), "") });
+  assert.deepEqual(tree, [11, 10]);
+  assert.equal(used, false);
+  // Neither lists anything: the root alone, still signalled.
+  assert.deepEqual(treeOf(10, { ps: () => "", pgrep: () => "" }), [10]);
+});
+
+test("a test that failed only on the retry carries no screenshot (the retry's copies are not kept)", () => {
+  const first = toReportDocument([lane({ A: "boom", B: "skip" })]).doc;
+  const retried = new Map(retriedOutcomes([lane({ A: "pass", B: "expect(b)" })]));
+  // B's retry result points at the retry's own copy (index 0), which the first run's results/
+  // holds as A's first-attempt screenshot.
+  const key = [...retried.keys()].find((k) => k.includes("B"));
+  const b = retried.get(key);
+  retried.set(key, { ...b, attempts: b.attempts.map((a) => ({ ...a, artifacts: [{ kind: "screenshot", path: "0.png" }] })) });
+  const { doc } = markRetried(first, retried, { sha: SHA });
+  const r = byTitle(doc, "B");
+  assert.equal(r.failedOnRetry, true);
+  assert.ok(r.attempts.every((a) => a.artifacts === undefined), "no path into the first run's results/");
+  assert.match(r.attempts.at(-1).error.message, /^expect\(b\)/);
 });

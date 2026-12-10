@@ -1,6 +1,16 @@
 import type { CardRunSummary } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { defaultTab, drawerStatus, elapsedText, primaryAction, secondaryActions, type DrawerActionSet } from "./drawer-status";
+import {
+  defaultTab,
+  drawerStatus,
+  elapsedText,
+  openingTab,
+  primaryAction,
+  reviewCountTone,
+  RUN_STATE_LABEL,
+  secondaryActions,
+  type DrawerActionSet,
+} from "./drawer-status";
 
 const NOW = Date.parse("2026-12-10T12:00:00.000Z");
 const run = (state: CardRunSummary["state"], startedAt: string | null): CardRunSummary => ({
@@ -87,5 +97,30 @@ describe("drawer-status: one primary action, the rest in the menu", () => {
   test("nothing to do: no primary action", () => {
     expect(primaryAction(none)).toBeNull();
     expect(secondaryActions(none)).toEqual([]);
+  });
+});
+
+describe("drawer-status: UI 5 follow-ups", () => {
+  test("the opening tab is picked once the card and its detail are read, then fixed", () => {
+    const todo = { column: "todo" as const, badge: null };
+    expect(openingTab(undefined, null, true)).toBeNull();
+    expect(openingTab(todo, null, false)).toBeNull();
+    expect(openingTab(todo, null, true)).toBe("overview");
+    // A read that failed still settles it.
+    expect(openingTab({ column: "test", badge: null }, null, true)).toBe("tests");
+  });
+
+  test("the Review tab's count warns only for a changes verdict", () => {
+    expect(reviewCountTone("changes")).toBe("warning");
+    expect(reviewCountTone("approve")).toBe("neutral");
+    expect(reviewCountTone(null)).toBe("neutral");
+    expect(reviewCountTone(undefined)).toBe("neutral");
+  });
+
+  test("every run state reads in words, capitalised", () => {
+    for (const [state, label] of Object.entries(RUN_STATE_LABEL)) {
+      expect(label, state).toMatch(/^[A-Z][a-z]+$/);
+      expect(label.toLowerCase(), state).toBe(state);
+    }
   });
 });

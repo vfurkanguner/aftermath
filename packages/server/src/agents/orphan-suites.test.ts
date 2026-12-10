@@ -1,5 +1,44 @@
 import { expect, test } from "vite-plus/test";
-import { type CommandRow, leftoverReason, ORPHAN_MIN_AGE_MS, orphanLeftovers, parseCommandRows, type SweepWorld } from "./orphan-suites.js";
+import {
+  type CommandRow,
+  leftoverReason,
+  liveWorktreesSet,
+  ORPHAN_MIN_AGE_MS,
+  orphanLeftovers,
+  ownWorktrees,
+  parseCommandRows,
+  setLiveWorktrees,
+  type SweepWorld,
+} from "./orphan-suites.js";
+
+test("a card worktree whose card's chat has a live turn is live, as one a run uses is", () => {
+  // Follow-ups batch 4: the owner asks a Human Review card's chat to start the dev server; the turn
+  // is not an engine run, but its backgrounded `pnpm dev` must survive while the turn is live.
+  const rows = [
+    { path: "/p/.aftermath/worktrees/run", cardId: "c-run", chats: ["t-run", null] },
+    { path: "/p/.aftermath/worktrees/chat", cardId: "c-chat", chats: ["t-chat", null] },
+    { path: "/p/.aftermath/worktrees/own-thread", cardId: "c-own", chats: [null, "t-own"] },
+    { path: "/p/.aftermath/worktrees/idle", cardId: "c-idle", chats: ["t-idle", null] },
+  ];
+  const live = new Set(["t-chat", "t-own"]);
+  const got = ownWorktrees(rows, new Set(["c-run"]), (t) => live.has(t));
+  expect([...got.known].sort()).toEqual(["/p/.aftermath/worktrees/chat", "/p/.aftermath/worktrees/idle", "/p/.aftermath/worktrees/own-thread", "/p/.aftermath/worktrees/run"]);
+  expect([...got.live].sort()).toEqual(["/p/.aftermath/worktrees/chat", "/p/.aftermath/worktrees/own-thread", "/p/.aftermath/worktrees/run"]);
+  // The idle one is still judged: an orphan in it is taken.
+  const world: SweepWorld = { dirExists: () => true, worktrees: got };
+  expect(leftoverReason("node /p/.aftermath/worktrees/chat/node_modules/.bin/vite", world)).toBeNull();
+  expect(leftoverReason("node /p/.aftermath/worktrees/idle/node_modules/.bin/vite", world)).not.toBeNull();
+});
+
+test("the engine's reader is cleared by its scope's finalizer, never a newer engine's", () => {
+  const clearOld = setLiveWorktrees(() => Promise.resolve(null));
+  const clearNew = setLiveWorktrees(() => Promise.resolve(null));
+  // The old engine's teardown, after a new engine set its own: the new one stays.
+  clearOld();
+  expect(liveWorktreesSet()).toBe(true);
+  clearNew();
+  expect(liveWorktreesSet()).toBe(false);
+});
 
 /*
  * Hotfix 2026-12-09: the server's periodic sweep kills only orphaned (ppid 1), old processes that

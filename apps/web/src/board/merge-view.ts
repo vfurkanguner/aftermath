@@ -104,6 +104,20 @@ export const canMerge = (column: BoardCard["column"], merge: CardMerge | null, a
     ? merge === null || merge.state === "failed" || merge.state === "conflict"
     : column === "done" && merge === null && auto === false;
 
+/**
+ * The toolbar's "Merge now": the first card of the Merge column the owner can merge, else null.
+ * Read through `useBoardSelect`, so a card's merge state changing re-reads it.
+ */
+export const nextMergeableId = (
+  mergeIds: readonly string[],
+  card: (id: string) => Pick<BoardCard, "column" | "merge"> | undefined,
+  auto: boolean | null,
+): string | null =>
+  mergeIds.find((id) => {
+    const c = card(id);
+    return c !== undefined && canMerge(c.column, c.merge, auto);
+  }) ?? null;
+
 /** Revert (owner): a merged card whose revert has not already fallen to a fix card. */
 export const canRevert = (merge: CardMerge | null): boolean =>
   merge !== null && merge.state === "merged" && merge.reason !== REVERT_NEEDS_CARD;

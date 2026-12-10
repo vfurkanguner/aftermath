@@ -122,11 +122,46 @@ const commandTable = (): Promise<CommandRow[] | null> =>
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 
+/** A card worktree as the sweep weighs it: its card, and the chats whose live turn may use it. */
+export interface CardWorktreeView {
+  readonly path: string;
+  readonly cardId: string | null;
+  /** The card's chat and the worktree's own thread (null when there is none). */
+  readonly chats: ReadonlyArray<string | null>;
+}
+
+/**
+ * This server's card worktrees and the live ones: a live run of its card uses it, or (follow-ups
+ * batch 4) a chat turn of its card's chat is live. An owner's chat turn is not a run: one that
+ * backgrounds `pnpm dev` in a card in Human Review must keep it while the turn is live.
+ */
+export const ownWorktrees = (
+  rows: ReadonlyArray<CardWorktreeView>,
+  liveCards: ReadonlySet<string>,
+  chatLive: (threadId: string) => boolean,
+): OwnWorktrees => ({
+  known: new Set(rows.map((w) => w.path)),
+  live: new Set(
+    rows
+      .filter((w) => (w.cardId !== null && liveCards.has(w.cardId)) || w.chats.some((t) => t !== null && chatLive(t)))
+      .map((w) => w.path),
+  ),
+});
+
 /** Set by the board engine: its own card worktrees and the live ones (null when it cannot say). */
 let liveWorktreesOf: (() => Promise<OwnWorktrees | null>) | null = null;
-export const setLiveWorktrees = (read: (() => Promise<OwnWorktrees | null>) | null): void => {
+/**
+ * Sets the reader; returns its clear, for the engine's scope finalizer (a torn-down engine's
+ * closure over its closed database is never called again). The clear leaves a newer reader alone.
+ */
+export const setLiveWorktrees = (read: (() => Promise<OwnWorktrees | null>) | null): (() => void) => {
   liveWorktreesOf = read;
+  return () => {
+    if (liveWorktreesOf === read) liveWorktreesOf = null;
+  };
 };
+/** Whether an engine's reader is set (tests). */
+export const liveWorktreesSet = (): boolean => liveWorktreesOf !== null;
 
 /** One sweep: SIGKILLs every leftover; logs (every time) and resolves the count killed. */
 export const sweepOrphanSuites = async (): Promise<number> => {

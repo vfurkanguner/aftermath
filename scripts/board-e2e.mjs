@@ -305,9 +305,9 @@ function quarantineStateFile(opt) {
 /**
  * Runs a command with the output streamed (the board keeps its tail); its exit status, null when
  * it could not start or died by a signal. Asynchronous, so a SIGTERM to this process is handled
- * while it runs.
+ * while it runs. `onTimeUp`: called when `limitMs` ran out and the step's tree was signalled.
  */
-function run(command, args, env = {}, { limitMs = null } = {}) {
+function run(command, args, env = {}, { limitMs = null, onTimeUp = () => {} } = {}) {
   console.log(`\n$ ${[command, ...args].join(" ")}`);
   return new Promise((done) => {
     // Every step stays in this run's process group, so the board's stop (SIGTERM, then SIGKILL, to
@@ -328,6 +328,7 @@ function run(command, args, env = {}, { limitMs = null } = {}) {
           const tree = treeOf(child.pid);
           signalPids(tree, "SIGTERM");
           setTimeout(() => signalPids(tree, "SIGKILL"), STOP_WAIT_MS).unref();
+          onTimeUp();
         }, Math.max(0, limitMs))
       : null;
     child.on("error", () => done(null));
@@ -737,13 +738,16 @@ async function retryOnBranch(tests, limitMs) {
   const retryDir = join(output, "playwright-retry");
   rmSync(retryDir, { recursive: true, force: true });
   guardFor(retryDir);
+  // Stopped at its time limit: a child that ignored the SIGTERM may still write into e2e/artifacts
+  // until the SIGKILL, so the record stays and the next run restores again first.
+  let timedOut = false;
   try {
-    await runSuite(plan.specs, plan.grep, retryDir, { limitMs });
+    await runSuite(plan.specs, plan.grep, retryDir, { limitMs, onTimeUp: () => (timedOut = true) });
     const lanes = readLaneReports(retryDir);
     if (lanes.length === 0) return { why: "the retry wrote no report" };
     return { outcomes: retriedOutcomes(lanes) };
   } finally {
-    cleanUp();
+    cleanUp({ stopped: timedOut });
   }
 }
 
@@ -763,7 +767,8 @@ const judged = await judgeFailures(doc, {
 });
 doc = judged.doc;
 // The checks after the tests (the flaky retry and the main check): the board takes them out of the
-// run's time when it learns a whole-suite run's duration.
+// run's time when it learns a whole-suite run's duration. Stored as `mainCheckMs` (its contract
+// says so): the retry's time is in it too, not the main check's alone.
 if (failedBefore > 0) {
   doc = { ...doc, run: { ...doc.run, mainCheckMs: Date.now() - judgeStartedAt } };
   writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
@@ -803,7 +808,12 @@ if (judged.exit === EXIT_FAILED) process.exit(EXIT_FAILED);
 // Every failure was flaky (passed on retry) or main's: run.mjs's failing exit is theirs, not this change's.
 // So were the nightly's quarantined failures (reported apart).
 if (failedBefore > 0 || quarantinedFailed > 0) process.exit(EXIT_PASSED);
-// Every test passed, yet run.mjs failed: the host slept, or the index failed. Not evidence.
-if (runExit !== 0)
-  fail(`e2e/run.mjs exited ${runExit ?? "by signal"} though no test failed (see its output above)`);
+// Every test passed, yet run.mjs failed: the host slept, the index failed, or a worker's teardown
+// ran out of time (noted by report.mjs; Playwright fails the run for it). Not evidence either way.
+if (runExit !== 0) {
+  const teardown = (doc.notes ?? []).some((n) => / lane: Worker teardown timeout of \d+ms exceeded\./.test(n));
+  fail(
+    `e2e/run.mjs exited ${runExit ?? "by signal"} though no test failed (${teardown ? "a worker's teardown timed out, see the report's notes" : "see its output above"})`,
+  );
+}
 process.exit(EXIT_PASSED);

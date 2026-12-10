@@ -413,7 +413,12 @@ export const TestReport = Schema.Struct({
    * whole-suite time limit is derived from it).
    */
   runMs: Schema.optionalKey(NonNegativeInt),
-  /** The part of `runMs` the adapter spent re-running failures at main's head. */
+  /**
+   * The part of `runMs` the adapter spent on its checks after the tests: the flaky retry of the
+   * failures on the branch and, for a whole-suite run, their re-run at main's head. Not main-check
+   * time alone: an affected run (no main check) that retried records it too. Kept under this name
+   * because stored reports carry it (the whole-suite history subtracts it).
+   */
   mainCheckMs: Schema.optionalKey(NonNegativeInt),
   /**
    * The run stopped starting tests near its time limit and ended with what it had (`time-budget`):

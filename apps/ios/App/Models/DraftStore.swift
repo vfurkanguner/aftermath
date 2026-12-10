@@ -23,11 +23,37 @@ enum DraftStore {
         defaults.removeObject(forKey: chatKey(hostId))
     }
 
-    static func card(_ hostId: String, projectId: String) -> NewCardDraft? { read(cardKey(hostId, projectId)) }
+    static func card(_ hostId: String, projectId: String) -> NewCardDraft? {
+        migrateLegacyCard(hostId)
+        return read(cardKey(hostId, projectId))
+    }
+
+    /// The host's last column and agent/model choice: a project with no draft starts from it.
+    static func cardSeed(_ hostId: String) -> NewCardDraft? {
+        migrateLegacyCard(hostId)
+        return read(NewCardDraft.seedStoreKey(hostId: hostId))
+    }
 
     static func saveCard(_ draft: NewCardDraft, hostId: String) {
         guard let projectId = draft.projectId else { return }
         write(draft, cardKey(hostId, projectId))
+        write(draft.seed, NewCardDraft.seedStoreKey(hostId: hostId))
+    }
+
+    /// Once per host: the draft kept under the old one-per-host key moves to its project's key (a
+    /// half-written card survives the update) and seeds the column and choice; then the old key goes.
+    private static func migrateLegacyCard(_ hostId: String) {
+        let legacyKey = NewCardDraft.legacyStoreKey(hostId: hostId)
+        guard defaults.object(forKey: legacyKey) != nil else { return }
+        defer { defaults.removeObject(forKey: legacyKey) }
+        guard let legacy: NewCardDraft = read(legacyKey) else { return }
+        let (move, seed) = NewCardDraft.migrate(legacy: legacy) { projectId in
+            defaults.object(forKey: cardKey(hostId, projectId)) != nil
+        }
+        if let move, let projectId = move.projectId { write(move, cardKey(hostId, projectId)) }
+        if defaults.object(forKey: NewCardDraft.seedStoreKey(hostId: hostId)) == nil {
+            write(seed, NewCardDraft.seedStoreKey(hostId: hostId))
+        }
     }
 
     static func clearCard(_ hostId: String, projectId: String) { defaults.removeObject(forKey: cardKey(hostId, projectId)) }

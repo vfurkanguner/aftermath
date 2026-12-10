@@ -275,6 +275,32 @@ public struct NewCardDraft: Codable, Equatable, Sendable {
     public static func storeKey(hostId: String, projectId: String) -> String {
         "draft.newCard.\(hostId).\(projectId)"
     }
+
+    /// Where a card draft was kept before it was one per project: one per host. Read once, then removed.
+    public static func legacyStoreKey(hostId: String) -> String {
+        "draft.newCard.\(hostId)"
+    }
+
+    /// The host's last column and agent/model choice (no text): what a project with no draft starts from.
+    public static func seedStoreKey(hostId: String) -> String {
+        "draft.newCardSeed.\(hostId)"
+    }
+
+    /// This draft's column and choice only, as the seed for another project's first draft.
+    public var seed: NewCardDraft { NewCardDraft(column: column, choice: choice) }
+
+    /// A project's first draft: empty text, the column and choice of `seed` (the host's last draft).
+    public static func fresh(projectId: String, seed: NewCardDraft?) -> NewCardDraft {
+        NewCardDraft(projectId: projectId, column: seed?.column ?? .backlog, choice: seed?.choice)
+    }
+
+    /// What a legacy one-per-host draft becomes: `move` goes to its project's key when it holds text
+    /// and that project has no draft of its own yet (never overwriting a newer one); `seed` keeps its
+    /// column and choice for projects without a draft.
+    public static func migrate(legacy: NewCardDraft, projectHasDraft: (String) -> Bool) -> (move: NewCardDraft?, seed: NewCardDraft) {
+        guard let projectId = legacy.projectId, !legacy.isEmpty, !projectHasDraft(projectId) else { return (nil, legacy.seed) }
+        return (legacy, legacy.seed)
+    }
 }
 
 // MARK: calls

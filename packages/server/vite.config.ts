@@ -149,6 +149,8 @@ export default defineConfig({
     // another (sync, merge-revert, thread-move; 2026-12-08). A hang still fails, just later.
     testTimeout: 30_000,
     // A bare `git` in a test runs the developer dir's git, not the 3-exec `/usr/bin/git` shim.
+    // Resolved once per run (globalSetup) and inherited by the workers; the per-file setup reads it.
+    globalSetup: ["./src/test-support/direct-git-global.ts"],
     setupFiles: ["./src/test-support/direct-git.ts"],
   },
 });

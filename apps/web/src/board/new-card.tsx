@@ -5,7 +5,7 @@ import { useAccounts } from "@/data/accounts";
 import { createCard } from "@/data/board";
 import { useAgents } from "@/data/store";
 import { Icon } from "@/components/ui/icon";
-import { useNewCardRequest } from "./board-ui-store";
+import { unfilterFor, useNewCardRequest } from "./board-ui-store";
 
 /**
  * `+` in the Backlog and To Do headers: an inline title input. Enter creates the card at the top
@@ -56,8 +56,11 @@ export function NewCard({
     setBusy(true);
     const r = await createCard(projectId, column, trimmed, account?.id);
     setBusy(false);
-    if (r.ok) close();
-    else setError(r.error);
+    if (r.ok) {
+      // A new card the filter would hide looks lost: the filter goes, so the card shows.
+      unfilterFor(projectId, r.card.title);
+      close();
+    } else setError(r.error);
   }, [title, projectId, column, account, close]);
 
   const onKeyDown = useCallback(

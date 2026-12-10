@@ -195,6 +195,11 @@ export const SHELL_TO_SERVER = Schema.Union([
   Schema.Struct({ type: Schema.Literal("google-client-cleared") }),
   /** C1 §5: Electron `powerMonitor`: the Mac is going to sleep, or woke up. */
   Schema.Struct({ type: Schema.Literal("power"), event: Schema.Literals(["suspend", "resume"]) }),
+  /**
+   * The main's answer to `mcp-secrets`: whether the Keychain saved them. `false` (the Keychain is
+   * locked or refused): the values last only until the server stops, and Settings says so.
+   */
+  Schema.Struct({ type: Schema.Literal("mcp-secrets-kept"), kept: Schema.Boolean }),
   /** The browser pane: the answer to the `browser-command` of `id` (`ok: false`: `text` says why). */
   Schema.Struct({
     type: Schema.Literal("browser-result"),

@@ -526,6 +526,8 @@ export const notifierLayer = (params: NotifierParams) =>
               case "power":
               // The browser pane's answers are the browser tools' (`browser/shell-browser.ts`).
               case "browser-result":
+              // The Keychain's answer to an MCP secrets save is the secret store's (`mcp-servers/secrets.ts`).
+              case "mcp-secrets-kept":
                 return Effect.void;
             }
           }),

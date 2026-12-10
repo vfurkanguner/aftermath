@@ -7,6 +7,7 @@ import {
   mergeBadgeText,
   mergeQueueText,
   mergeTone,
+  nextMergeableId,
   ordinal,
   REVERT_NEEDS_CARD,
 } from "./merge-view";
@@ -83,6 +84,23 @@ describe("merge buttons and the header count", () => {
     expect(canMerge("done", m({ state: "merged" }), false)).toBe(false);
     expect(canMerge("done", m({ state: "reverted" }), false)).toBe(false);
     expect(canMerge("review", null, false)).toBe(false);
+  });
+
+  test("Merge now: the first Merge card the owner can merge, from the cards as they are now", () => {
+    const cards = new Map<string, { column: "merge"; merge: CardMerge | null }>([
+      ["a", { column: "merge", merge: m({ state: "queued" }) }],
+      ["b", { column: "merge", merge: m({ state: "merging" }) }],
+    ]);
+    const read = (id: string) => cards.get(id);
+    expect(nextMergeableId(["a", "b"], read, true)).toBeNull();
+    // The queue count did not change, only b's merge state: the selector sees it.
+    cards.set("b", { column: "merge", merge: m({ state: "conflict" }) });
+    expect(nextMergeableId(["a", "b"], read, true)).toBe("b");
+    cards.set("a", { column: "merge", merge: null });
+    expect(nextMergeableId(["a", "b"], read, true)).toBe("a");
+    // An id with no card (gone) is skipped; an empty column has none.
+    expect(nextMergeableId(["gone", "b"], read, true)).toBe("b");
+    expect(nextMergeableId([], read, true)).toBeNull();
   });
 
   test("Revert: merged cards only, not once it fell to a fix card", () => {

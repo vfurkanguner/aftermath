@@ -7,7 +7,7 @@ import { makeSealer, type Sealer } from "./auth/sealed.js";
 import { checkDataDir, type Launch, readConfig, SELF_UPDATE_ENV, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
-import { makeMcpSecretStore, type McpSecretStore } from "./mcp-servers/secrets.js";
+import { followMcpSecretsKept, makeMcpSecretStore, type McpSecretStore } from "./mcp-servers/secrets.js";
 import type { ShellPortShape } from "./notify/shell-port.js";
 import { logUnhandledRejections } from "./rejections.js";
 
@@ -166,6 +166,10 @@ export const boot = (
       // After the notifier subscribed (inside startServer): the shell port hands its early messages
       // to its first listener only, and the main sends a Google client only after ready.
       Effect.tap(() => followGoogleClient(secrets.googleClient, shellPort.messages).pipe(Effect.forkIn(followers))),
+      // The Keychain's answer to each MCP secrets save (follow-ups batch 4: a failed save shows).
+      Effect.tap(() =>
+        secrets.mcpSecrets === undefined ? Effect.void : followMcpSecretsKept(secrets.mcpSecrets, shellPort.messages).pipe(Effect.forkIn(followers)),
+      ),
     );
     return {
       result: { type: "ready" as const, port },

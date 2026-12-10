@@ -36,6 +36,7 @@ import { ScmGroupSection } from "./scm-file-row";
 import { ScmHistory } from "./scm-history";
 import { conflictCardText, landDraft } from "./scm-part2-view";
 import { ScmSyncLine } from "./scm-sync-line";
+import { diffOfSelected, type ScmSelected } from "./selected-diff";
 import { scmKeyAction, ScmToolbar } from "./scm-toolbar";
 import {
   agoText,
@@ -58,7 +59,7 @@ import {
 
 const PROJECT: ScmTarget = { kind: "project" };
 
-type Selected = { readonly path: string; readonly side: "staged" | "unstaged" };
+type Selected = ScmSelected;
 type LinesRequest = { readonly action: SelectionAction; readonly selection: LineSelection; readonly what: string };
 
 /** Part 2 §S8: the merge editor is its own chunk, loaded when a conflict is opened. */
@@ -75,15 +76,9 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const [targets, setTargets] = useState<ReadonlyArray<ScmCardTarget>>([]);
   const [undo, setUndo] = useState<ReadonlyArray<ScmUndoEntry>>([]);
   const [selected, setSelected] = useState<Selected | null>(null);
-  // The last diff read, with the row it was read for. Only a diff of the selected row is shown or
-  // acted on: right after the owner selects another row (a file's Staged row after its Changes
-  // row), the old diff is still here until the new one arrives, and its hunk buttons would carry
-  // the new side with the old patch's hash and lines (the server refuses: "changed on disk").
+  // The last diff read, with the row it was read for (`diffOfSelected`).
   const [loadedDiff, setLoadedDiff] = useState<{ readonly for: Selected; readonly result: ScmFileDiffResult } | null>(null);
-  const diff =
-    loadedDiff !== null && selected !== null && loadedDiff.for.path === selected.path && loadedDiff.for.side === selected.side
-      ? loadedDiff.result
-      : null;
+  const diff = diffOfSelected(loadedDiff, selected);
   const [view, setView] = useState<View>("changes");
   const [recentOpen, setRecentOpen] = useState(false);
   const [discardLines, setDiscardLines] = useState<LinesRequest | null>(null);

@@ -59,21 +59,39 @@ const linkDir = (target: string): string => {
   return dir;
 };
 
-export const useDirectGit = (): void => {
-  if (process.platform !== "darwin") return;
+/** The dir of a working `git` link to the developer dir's git, or null when PATH is left as it is. */
+export const resolveDirectGitDir = (): string | null => {
+  if (process.platform !== "darwin") return null;
   const onPath = firstOnPath("git");
-  if (onPath === null || realOf(onPath) !== SHIM) return;
+  if (onPath === null || realOf(onPath) !== SHIM) return null;
   const selected = spawnSync("/usr/bin/xcode-select", ["-p"], { encoding: "utf8", timeout: 10_000 });
   const target = developerDirGit(selected.status === 0 ? selected.stdout.trim() : undefined);
-  if (target === null) return;
+  if (target === null) return null;
   let dir: string;
   try {
     dir = linkDir(target);
   } catch {
-    return;
+    return null;
   }
-  if (spawnSync(join(dir, "git"), ["--version"], { stdio: "ignore", timeout: 10_000 }).status !== 0) return;
-  process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
+  if (spawnSync(join(dir, "git"), ["--version"], { stdio: "ignore", timeout: 10_000 }).status !== 0) return null;
+  return dir;
+};
+
+/**
+ * Where the answer is kept for the run: set by the global setup (`direct-git-global.ts`, once, in
+ * the main process) and inherited by every worker, so each test file's setup reads it instead of
+ * spawning xcode-select and `git --version` again (two execs per file at ~500 files). Empty: none.
+ */
+export const DIRECT_GIT_ENV = "AFTERMATH_TEST_DIRECT_GIT_DIR";
+
+export const useDirectGit = (resolve: () => string | null = resolveDirectGitDir): void => {
+  const cached = process.env[DIRECT_GIT_ENV];
+  const dir = cached === undefined ? resolve() : cached === "" ? null : cached;
+  process.env[DIRECT_GIT_ENV] = dir ?? "";
+  if (dir === null) return;
+  const path = process.env.PATH ?? "";
+  if (path.split(delimiter)[0] === dir) return;
+  process.env.PATH = `${dir}${delimiter}${path}`;
 };
 
 useDirectGit();

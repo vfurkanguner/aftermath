@@ -99,7 +99,7 @@ import { decorateWithCardStates } from "./card-states-stream.js";
 import { currentProjectScope } from "../remote/caller.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
-import { flakyCount } from "./flaky-tests.js";
+import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
 
 /*
@@ -113,6 +113,8 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 
 /** One pending wake-up is all a watcher needs: the snapshot that follows reads current state. */
 const WAKE_CAPACITY = 1;
+/** The longest a board stream waits before it looks again for the flaky badge's next change. */
+const FLAKY_BADGE_RECHECK_MS = 60 * 60_000;
 const DEFAULT_PERMISSION_MODE: PermissionMode = "auto";
 
 const utf8Bytes = (s: string) => Buffer.byteLength(s, "utf8");
@@ -628,6 +630,22 @@ export const boardServiceLayer = (
           // A thread status flip (running / needs-approval / idle) changes a card's badge.
           yield* Effect.forkScoped(
             hub.watchWorkspace(Effect.void).pipe(Stream.drop(1), Stream.runForEach(() => poke)),
+          );
+          // The Test column's flaky badge counts the last 7 days: when the oldest flake leaves the
+          // window it changes with nothing else changing, so the board is re-read then (checked at
+          // least hourly: a newer flake's expiry is learnt then). Unchanged boards send nothing.
+          yield* Effect.forkScoped(
+            Effect.forever(
+              flakyBadgeExpiresInMs(projectId).pipe(
+                withDb,
+                Effect.orElseSucceed(() => null),
+                Effect.flatMap((ms) =>
+                  ms === null || ms > FLAKY_BADGE_RECHECK_MS
+                    ? Effect.sleep(Duration.millis(FLAKY_BADGE_RECHECK_MS))
+                    : Effect.sleep(Duration.millis(ms + 1_000)).pipe(Effect.andThen(poke)),
+                ),
+              ),
+            ),
           );
           let last = "";
           const emitIfChanged = (built: { board: Board; encoded: string }) =>

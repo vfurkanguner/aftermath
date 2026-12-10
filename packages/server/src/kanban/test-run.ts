@@ -240,10 +240,12 @@ export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
  * had (`report.incomplete`): kept, but a harness failure, never the card's (no round spent).
  */
 export type SuiteOutcome =
-  | { readonly kind: "passed"; readonly report: TestReport }
-  | { readonly kind: "failed"; readonly report: TestReport }
-  | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string }
+  | { readonly kind: "passed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
+  | { readonly kind: "failed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
+  | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string; readonly flakyAll?: ReadonlyArray<TestFailure> }
   | { readonly kind: "error"; readonly message: string };
+// `flakyAll`: every flaky test of the run (`reportFlakyAll`; the report keeps at most
+// `TEST_FAILURES_KEPT_MAX`): the flaky ledger's input. Absent: the report's list.
 
 /** The env of every child: the server's (its login PATH merged), no `AFTERMATH_*`, telemetry off. */
 export const childEnv = (extra: Readonly<Record<string, string>> = {}): Record<string, string> => {
@@ -789,17 +791,24 @@ const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
 /**
  * Owner 2026-12-09 (flaky-test policy): the tests that failed, then passed (status `flaky`: the
- * adapter's retry on the branch, or the runner's own retries), each with its first attempt's
- * message, at most `TEST_FAILURES_KEPT_MAX`, and how many more.
+ * adapter's retry on the branch, or the runner's own retries: both are flakiness, and the copy
+ * says "a retry" for either; see flaky-tests.ts), each with its first attempt's message, at most
+ * `TEST_FAILURES_KEPT_MAX`, and how many more.
  */
 export const reportFlaky = (doc: ReportDocument): { readonly flaky: ReadonlyArray<TestFailure>; readonly omitted: number } => {
-  const results = doc.run.results.filter((r) => r.selected !== false && r.status === "flaky");
-  const flaky = results.slice(0, TEST_FAILURES_KEPT_MAX).map((result) => ({
-    name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
-    message: clip(result.attempts?.find((a) => a.error?.message !== undefined)?.error?.message ?? "flaky", MESSAGE_MAX),
-  }));
-  return { flaky, omitted: results.length - flaky.length };
+  const all = reportFlakyAll(doc);
+  const flaky = all.slice(0, TEST_FAILURES_KEPT_MAX);
+  return { flaky, omitted: all.length - flaky.length };
 };
+
+/** Every flaky test of the report, uncapped (the flaky ledger records each; the kept report lists `reportFlaky`'s). */
+export const reportFlakyAll = (doc: ReportDocument): ReadonlyArray<TestFailure> =>
+  doc.run.results
+    .filter((r) => r.selected !== false && r.status === "flaky")
+    .map((result) => ({
+      name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
+      message: clip(result.attempts?.find((a) => a.error?.message !== undefined)?.error?.message ?? "flaky", MESSAGE_MAX),
+    }));
 
 /**
  * UI 5: the failures the adapter saw at main's head too, each with its last attempt's message (no
@@ -1014,14 +1023,20 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       // error): kept, and never the card's failure, whatever the tests that ran said.
       if (Option.isSome(doc) && doc.value.run.incomplete?.reason === TIME_BUDGET && code !== null && code <= EXIT_ERROR) {
         const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
-        return { kind: "incomplete", report, message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null) };
+        return {
+          kind: "incomplete",
+          report,
+          message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null),
+          flakyAll: reportFlakyAll(doc.value),
+        };
       }
       if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
         const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
         if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
         const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
-        if (failing || report.failed > 0) return { kind: "failed", report };
-        return { kind: "passed", report };
+        const flakyAll = reportFlakyAll(doc.value);
+        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll };
+        return { kind: "passed", report, flakyAll };
       }
       return { kind: "error", message: exitedCopy(code, errorLine(tail)) };
     };

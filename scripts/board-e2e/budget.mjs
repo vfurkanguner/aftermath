@@ -12,6 +12,7 @@
 // Pure: no I/O.
 
 import { globalTimeoutOf, STOP_AT_ENV, TIME_BUDGET_REASON } from "../../e2e/helpers/stop-at.mjs";
+import { decidingResultOf } from "./report.mjs";
 
 // The env e2e/playwright.config.ts and e2e/run.mjs read: when to stop starting tests (epoch ms).
 // run.mjs also starts no lane (nor its load gate or device-lock wait) past it.
@@ -67,7 +68,8 @@ export function notRunOf(lanes) {
   for (const { report } of lanes) {
     for (const file of report?.suites ?? []) {
       for (const test of testsOf(file)) {
-        const interrupted = test.results?.at(-1)?.status === "interrupted";
+        // Interrupted after a failed attempt is a failure (report.mjs's `decidingResultOf`), not unrun.
+        const interrupted = decidingResultOf(test)?.status === "interrupted";
         if (interrupted || (test.status === "skipped" && test.expectedStatus !== "skipped")) n += 1;
       }
     }

@@ -11,6 +11,7 @@ import {
   type SuitePlan,
 } from "./test-run.js";
 import {
+  grantBudget,
   grantWaitingWholeSuite,
   historyWholeSuiteMs,
   LONE_RUN_WORKERS,
@@ -208,14 +209,28 @@ describe("the time budget", () => {
     const ten = [30, 30, 30, 30, 30, 30, 30, 30, 30, 90].map((m) => ({ workers: 4, ms: m * MIN }));
     expect(historyWholeSuiteMs(ten, 4)).toBeCloseTo(30 * 1.3 * MIN, 0);
     expect(historyWholeSuiteMs([...ten, ...measured42], 4)).toBeCloseTo(30 * 1.3 * MIN, 0);
-    // Too few runs at these workers: every run, scaled to them (4 → 2 workers: twice as long).
-    expect(historyWholeSuiteMs(measured42, 2)).toBeCloseTo(84 * 1.3 * MIN, 0);
+    // Too few runs at these workers: every run, scaled to them (4 → 2 workers: the tests take twice
+    // as long, the set-up quarter the same): 42 × (0.25 + 0.75 × 2) = 73.5 min.
+    expect(historyWholeSuiteMs(measured42, 2)).toBeCloseTo(42 * 1.75 * 1.3 * MIN, 0);
+    // And 2 → 4 workers never halves the set-up: 40 × (0.25 + 0.75 / 2) = 25 min, not 20.
+    const two40 = [40, 40, 40].map((m) => ({ workers: 2, ms: m * MIN }));
+    expect(historyWholeSuiteMs(two40, 4)).toBeCloseTo(25 * 1.3 * MIN, 0);
     // Runs at the same workers win over the scaled others.
     const mixed = [...[50, 50, 50].map((m) => ({ workers: 2, ms: m * MIN })), ...measured42];
     expect(historyWholeSuiteMs(mixed, 2)).toBeCloseTo(50 * 1.3 * MIN, 0);
     // Too few runs at all: no history.
     expect(historyWholeSuiteMs(measured42.slice(0, 2), 4)).toBeNull();
     expect(percentile([], 0.9)).toBeNull();
+  });
+
+  test("a budget stop newer than every finished run is a lower bound the p90 cannot ignore", () => {
+    const forty = Array.from({ length: 10 }, () => ({ workers: 4, ms: 40 * MIN }));
+    const stopped = { workers: 4, ms: 52 * MIN, incomplete: true as const };
+    // Ten 40-min runs, then the suite grows and a run stops on its budget at 52 min: as the max of
+    // ten samples the p90 would drop it and keep the limit at 40 × 1.3; it is at least 52 × 1.3.
+    expect(historyWholeSuiteMs([stopped, ...forty.slice(0, 9)], 4)).toBeCloseTo(52 * 1.3 * MIN, 0);
+    // A finished run newer than the stop: the suite fits again, the p90 alone.
+    expect(historyWholeSuiteMs([{ workers: 4, ms: 41 * MIN }, stopped, ...forty.slice(0, 8)], 4)).toBeCloseTo(41 * 1.3 * MIN, 0);
   });
 
   test("floor and ceiling: a whole-suite run gets between 60 and 120 min", () => {
@@ -253,6 +268,7 @@ describe("the time budget", () => {
     expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 42 * MIN, incomplete: "time-budget" })).toEqual({
       workers: 4,
       ms: 42 * MIN,
+      incomplete: true,
     });
     expect(suiteRunSampleOf({ slot: "test", workers: 4, runMs: 42 * MIN })).toBeNull();
     expect(suiteRunSampleOf({ slot: "whole-suite", runMs: 42 * MIN })).toBeNull();
@@ -273,6 +289,24 @@ describe("the time budget", () => {
       reserveMs: 0,
     });
     expect(parsePlan("not json")).toEqual({ wholeSuite: false, tests: null, suiteTests: null, reserveMs: 0 });
+  });
+});
+
+describe("the grant's budget (grantBudget)", () => {
+  const plan = { baseMs: 45 * 60_000, workers: 4, wholeSuite: true, tests: null, suiteTests: null, reserveMs: 0 };
+  const measured: ReadonlyArray<SuiteRunSample> = Array.from({ length: 3 }, () => ({ workers: 4, ms: 30 * 60_000 }));
+
+  test("measured history sets the limit; too little says it got the ceiling", async () => {
+    const got = await grantBudget(async () => measured, plan);
+    expect(got).toEqual({ timeoutMs: suiteBudgetMs({ ...plan, history: measured }), unmeasured: false });
+    expect(await grantBudget(async () => [], plan)).toEqual({ timeoutMs: SUITE_CEILING_MS, unmeasured: true });
+  });
+
+  test("a failed read or a history the budget cannot use still settles, as no history", async () => {
+    expect(await grantBudget(() => Promise.reject(new Error("db closed")), plan)).toEqual({ timeoutMs: SUITE_CEILING_MS, unmeasured: true });
+    // A sample whose shape makes the budget throw (review of batch 4: the go must still resolve).
+    const bad = [{ get workers(): number { throw new Error("bad row"); }, ms: 1 }] as unknown as ReadonlyArray<SuiteRunSample>;
+    expect(await grantBudget(async () => bad, plan)).toEqual({ timeoutMs: SUITE_CEILING_MS, unmeasured: true });
   });
 });
 

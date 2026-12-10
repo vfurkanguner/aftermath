@@ -2,6 +2,7 @@
 // The approving review's test instructions (owner 2026-12-09): extra specs and a repeat count.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyInstructions, INSTRUCTIONS_ENV, readInstructions, REPEAT_MAX, repeatArgs } from "./instructions.mjs";
 import { grepOf, testCount } from "./select.mjs";
@@ -90,4 +91,12 @@ test("an extra spec never passes --max, unless the whole suite runs", () => {
   assert.ok(capped.notes.some((n) => n.includes("--max")));
   const whole = applyInstructions({ ...full, whole: ["harness"] }, { specs: ["e2e/phase-13-other.spec.ts"], repeatEach: 1 }, opts);
   assert.equal(whole.selection.run.length, 2);
+});
+
+test("REPEAT_MAX is contracts' TEST_REPEAT_MAX (the owner's budget is one number)", () => {
+  // The script cannot import the TypeScript contracts, so it reads the constant from source.
+  const source = readFileSync(new URL("../../packages/contracts/src/board.ts", import.meta.url), "utf8");
+  const match = /export const TEST_REPEAT_MAX = (\d+);/.exec(source);
+  assert.ok(match, "TEST_REPEAT_MAX not found in packages/contracts/src/board.ts");
+  assert.equal(REPEAT_MAX, Number(match[1]));
 });

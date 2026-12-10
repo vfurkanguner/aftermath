@@ -433,7 +433,9 @@ moveTest("a download answered 200 with no bytes backs off instead of looping", a
   // The 1.5 s wait plus the backoff's next step (1 s, 2 s, 4 s…) before the commit: past the 5 s default.
 }, 30_000);
 
-moveTest("a target without the project refuses after the transfer; the source unfreezes", async () => {
+// A plain test (follow-ups batch 4): it stops before the import and commit, and it was not among
+// the merge check's observed timeouts, so the merge check keeps the refusal and unfreeze path.
+test("a target without the project refuses after the transfer; the source unfreezes", async () => {
   const { threadId } = await worktreeChat("noproj-a");
   // B forgets the project for this one move.
   await Effect.runPromise(B.sql`UPDATE projects SET path = ${join(base, "elsewhere")} WHERE id = ${B.projectId}`);

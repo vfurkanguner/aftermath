@@ -373,8 +373,10 @@ export const readMcpSecrets = (): McpSecrets => {
  * file. A server that started without the file's values (the Keychain did not work at its launch)
  * sends only what it knows: the file is read first and its other values kept, and while the
  * Keychain still does not work nothing is written, so no stored value is ever lost to that state.
+ * Returns whether they were saved: the main tells the server (`mcp-secrets-kept`), so a save the
+ * Keychain refused shows in Settings instead of being lost silently at the next start.
  */
-export const writeMcpSecrets = (values: McpSecrets): void => {
+export const writeMcpSecrets = (values: McpSecrets): boolean => {
   const s = current();
   ensureDir(s.dir);
   const file = path.join(s.dir, MCP_SECRETS_FILE);
@@ -382,7 +384,7 @@ export const writeMcpSecrets = (values: McpSecrets): void => {
     const opened = openMcpSecrets(s, file);
     if (opened === "unavailable") {
       console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the MCP secrets are not saved, the file is left as it is`);
-      return;
+      return false;
     }
     s.mcpSecretsUnseen = opened === "unreadable" ? {} : opened;
   }
@@ -395,9 +397,11 @@ export const writeMcpSecrets = (values: McpSecrets): void => {
     if (Object.keys(next).length === 0) rmSync(file, { force: true });
     else writePrivate(file, s.cipher.encrypt(JSON.stringify(next)));
     s.mcpSecrets = next;
+    return true;
   } catch {
     // The server still holds them for this run; they are lost at the next start.
     console.error("[desktop] keychain: the MCP secrets could not be saved");
+    return false;
   }
 };
 

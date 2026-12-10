@@ -144,6 +144,32 @@ final class NewChatTests: XCTestCase {
         XCTAssertNotEqual(a, NewCardDraft.storeKey(hostId: "h", projectId: "pB"))
         XCTAssertNotEqual(a, NewCardDraft.storeKey(hostId: "h2", projectId: "pA"))
         XCTAssertEqual(a, NewCardDraft.storeKey(hostId: "h", projectId: "pA"))
+        XCTAssertNotEqual(NewCardDraft.legacyStoreKey(hostId: "h"), a)
+        XCTAssertNotEqual(NewCardDraft.seedStoreKey(hostId: "h"), NewCardDraft.legacyStoreKey(hostId: "h"))
+    }
+
+    /// Follow-ups batch 4: a card half-written under the old one-per-host key survives the update,
+    /// and a project with no draft keeps the host's last column and agent/model choice.
+    func testLegacyCardDraftMovesToItsProjectAndSeedsTheChoice() {
+        let choice = ChatChoice(agent: "claude", model: "claude-opus-5-5", accountId: "a1", mode: .ask)
+        let legacy = NewCardDraft(projectId: "pA", column: .todo, title: "Half", description: "written", choice: choice)
+
+        let moved = NewCardDraft.migrate(legacy: legacy) { _ in false }
+        XCTAssertEqual(moved.move, legacy)
+        XCTAssertEqual(moved.seed, NewCardDraft(column: .todo, choice: choice))
+
+        // A newer draft of that project is never overwritten; the seed still carries over.
+        let kept = NewCardDraft.migrate(legacy: legacy) { $0 == "pA" }
+        XCTAssertNil(kept.move)
+        XCTAssertEqual(kept.seed.column, .todo)
+
+        // An empty legacy draft only seeds.
+        XCTAssertNil(NewCardDraft.migrate(legacy: NewCardDraft(projectId: "pA", column: .todo)) { _ in false }.move)
+
+        // Project B, never drafted: To do + Opus, not the defaults; no text from A.
+        let fresh = NewCardDraft.fresh(projectId: "pB", seed: moved.seed)
+        XCTAssertEqual(fresh, NewCardDraft(projectId: "pB", column: .todo, choice: choice))
+        XCTAssertEqual(NewCardDraft.fresh(projectId: "pB", seed: nil), NewCardDraft(projectId: "pB"))
     }
 
     // MARK: errors

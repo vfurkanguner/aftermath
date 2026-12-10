@@ -23,6 +23,7 @@ import {
   USAGE_PANEL_ID,
   SCHEDULED_COMPONENT,
   FROM_TERMINAL_COMPONENT,
+  asRestore,
   boardPanelId,
   scmPanelId,
   closeSilently,
@@ -315,13 +316,19 @@ export const restoreLayoutDetailed = async (
   if (api.panels.length > 0) return UNSAVED("skipped");
   // No version check here: `GetLayout` decodes the `LAYOUT_VERSION` literal, and the server
   // answers a stored row of another version with `null`.
-  try {
-    api.fromJSON(layout.dockview as unknown as SerializedDockview);
-  } catch (e) {
-    // The panels it had added were never the owner's: none of them goes on the reopen stack.
-    for (const panel of api.panels) markPruned(panel.id);
-    api.clear();
-    console.warn("[aftermath] layout discarded:", errorName(e));
+  // A layout that half-loads and is discarded closes nothing of the owner's (no ⇧⌘T entries):
+  // dockview's own revert and the `clear` both run inside the restore guard.
+  const failure = asRestore((): { readonly error: unknown } | null => {
+    try {
+      api.fromJSON(layout.dockview as unknown as SerializedDockview);
+      return null;
+    } catch (error) {
+      api.clear();
+      return { error };
+    }
+  });
+  if (failure !== null) {
+    console.warn("[aftermath] layout discarded:", errorName(failure.error));
     return UNSAVED("discarded");
   }
   const pruned = prune(api, workspace, fetched.liveTerminals);

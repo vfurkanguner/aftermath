@@ -101,6 +101,33 @@ export const defaultTab = (
   return "overview";
 };
 
+/**
+ * The tab the drawer settles on when it opens, picked once: null while the card or its detail is
+ * still being read (`loaded`: the detail came, or failed to). After that a state change (a run ends
+ * with failed tests, the card moves to Review) never switches tabs under the owner's typing.
+ */
+export const openingTab = (
+  card: Pick<BoardCard, "column" | "badge"> | undefined,
+  detail: Pick<CardDetail, "review" | "testReport"> | null,
+  loaded: boolean,
+): DrawerTab | null => (card === undefined || !loaded ? null : defaultTab(card, detail));
+
+/** The Review tab's count chip: an approved review's findings are nits, not a warning. */
+export const reviewCountTone = (verdict: "approve" | "changes" | null | undefined): StatusTone =>
+  verdict === "changes" ? "warning" : "neutral";
+
+/** The Runs list's state badge, in the drawer's own words. */
+export const RUN_STATE_LABEL: Readonly<Record<CardRunSummary["state"], string>> = {
+  pending: "Pending",
+  queued: "Queued",
+  running: "Running",
+  completed: "Completed",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  stopped: "Stopped",
+  cancelled: "Cancelled",
+};
+
 /** The actions the drawer can offer now (`useCardDrawer`'s, plus Merge). */
 export interface DrawerActionSet {
   readonly canResumeNow: boolean;
