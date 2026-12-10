@@ -1,7 +1,7 @@
 import { getThreadMeta } from "@/data/store";
 import { getSideLayout, toggleRight } from "../side-layout-store";
-import { activateTab, appendBackgroundTab, onTabClosed, tabOfKind } from "../side-tabs-store";
-import { dropEditorTab, ensureEditorTab, openFile } from "./editor-store";
+import { activateTab, appendBackgroundTab, onBeforeTabClose, onTabClosed, tabOfKind } from "../side-tabs-store";
+import { dropEditorTab, editorTabSnapshot, ensureEditorTab, openFile } from "./editor-store";
 
 /*
  * Open from chat (2026-12-10): a `path:line` in a chat message, a review finding or a test failure
@@ -24,11 +24,17 @@ export const openInEditor = (opts: { readonly threadId: string; readonly path: s
 };
 
 let installed = false;
-/** A closed Editor side tab drops its state (open files, watch). Idempotent. */
+/** A closed Editor side tab drops its state (open files, watch); one with unsaved files asks first. Idempotent. */
 export const installEditorTabCleanup = (): void => {
   if (installed) return;
   installed = true;
   onTabClosed((tab) => {
     if (tab.kind === "editor") dropEditorTab(tab.id);
+  });
+  // Closing an Editor tab with unsaved files asks first (its buffers go with it).
+  onBeforeTabClose((tab) => {
+    if (tab.kind !== "editor") return true;
+    const dirty = editorTabSnapshot(tab.id)?.docs.filter((d) => d.dirty).length ?? 0;
+    return dirty === 0 || window.confirm(`Close the Editor and discard unsaved changes in ${dirty === 1 ? "1 file" : `${dirty} files`}?`);
   });
 };

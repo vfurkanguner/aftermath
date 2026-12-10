@@ -121,12 +121,21 @@ const announceClosed = (key: string, tab: SideTab): void => {
   for (const l of closedListeners) l(tab, key);
 };
 
+const closeGuards = new Set<(tab: SideTab) => boolean>();
+
+/** A guard asked before a tab is closed by the owner (the Editor: unsaved files); false keeps it open. */
+export const onBeforeTabClose = (guard: (tab: SideTab) => boolean): (() => void) => {
+  closeGuards.add(guard);
+  return () => closeGuards.delete(guard);
+};
+
 /** Closes a tab; the neighbour to its left (else right) becomes active when it was the active one. */
 export const closeTab = (key: string, tabId: string): void => {
   const cur = sets.get(key);
   const index = cur?.tabs.findIndex((t) => t.id === tabId) ?? -1;
   if (cur === undefined || index < 0) return;
   const closed = cur.tabs[index]!;
+  for (const guard of closeGuards) if (!guard(closed)) return;
   const tabs = cur.tabs.filter((t) => t.id !== tabId);
   const activeId =
     cur.activeId !== tabId ? cur.activeId : (tabs[Math.max(0, index - 1)]?.id ?? null);
