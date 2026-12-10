@@ -1,7 +1,7 @@
 import {
   type AgentInfo,
   type AttachmentRejectedReason,
-  type MediaKind,
+  type AttachmentKind,
   type ApprovalDecision,
   type QuestionAnswers,
   type PermissionMode,
@@ -190,8 +190,8 @@ const tagOf = (error: unknown): string =>
     : "Error";
 const fail = (what: string, error: unknown, threadId?: string): void => {
   if (threadId !== undefined && tagOf(error) === "AttachmentRejected") {
-    const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: MediaKind | null };
-    rejections.set(threadId, { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind });
+    const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: AttachmentKind | null; maxBytes?: number };
+    rejections.set(threadId, { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind, maxBytes: e.maxBytes });
   }
   set({ error: `${what}: ${accountErrorCopy(error) ?? ownerOnlyCopy(error) ?? tagOf(error)}` });
 };
@@ -199,7 +199,8 @@ const fail = (what: string, error: unknown, threadId?: string): void => {
 export interface SendRejection {
   reason: AttachmentRejectedReason;
   attachmentId: string | undefined;
-  kind: MediaKind | null;
+  kind: AttachmentKind | null;
+  maxBytes?: number | undefined;
 }
 /** The attachment the server refused on a thread's last failed send, so its composer can mark it. */
 const rejections = new Map<string, SendRejection>();
@@ -259,7 +260,7 @@ export const takeUnsentAttachments = (threadId: string): string[] => {
 };
 /** What the tray knew of an unsent attachment, so a refill can show it as it was. */
 export interface UnsentAttachmentMeta {
-  readonly kind: MediaKind | null;
+  readonly kind: AttachmentKind | null;
   readonly name: string;
 }
 /** Their kinds and names, by the same index; taken (and forgotten) alongside. */

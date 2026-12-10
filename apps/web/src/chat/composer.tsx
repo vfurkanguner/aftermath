@@ -64,7 +64,8 @@ import {
 import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags";
 import { HistoryBanner } from "./history-banner";
 import { AttachmentTag, AttachmentTray } from "./attachment-tray";
-import { useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
+import { fileIconOf } from "./attachment-kind";
+import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
@@ -320,7 +321,6 @@ const QUEUE_HINT = "Queue: sent when the current turn completes";
 const NO_QUEUE: ReadonlyArray<QueuedMessage> = [];
 /** How long a queued message that left the queue may take to show as the thread's user message. */
 const QUEUED_SEND_LANDS_MS = 10_000;
-const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 /** The toggle's round: Auto → Ask → Plan → Auto. */
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : m === "ask" ? "plan" : "auto");
 /** What each permission mode means, on hover. */
@@ -400,6 +400,7 @@ function MentionMenu({
             onChoose(item);
           }}
         >
+          <Icon name={fileIconOf(item.kind, item.name)} size="sm" className="shrink-0" aria-hidden="true" />
           <AttachmentTag tag={item.tag} />
           <span className="min-w-0 truncate">{item.name}</span>
         </div>
@@ -552,6 +553,14 @@ export function Composer({
     setText(removed.text);
     setMention(null);
   };
+  /** The ready items whose text looks like it holds a secret, and the set the owner was warned of. */
+  const secretItems = tray.items.filter((i) => i.state === "ready" && i.secrets.length > 0);
+  const secretKey = secretItems.map((i) => i.localId).join(" ");
+  const [secretAsked, setSecretAsked] = useState<string | null>(null);
+  const secretNotice =
+    secretKey !== "" && secretAsked === secretKey
+      ? `${secretItems.map(secretWarning).join("; ")}. Send again to send it anyway, or remove it.`
+      : null;
   const addFilesRef = useRef(addFiles);
   addFilesRef.current = addFiles;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -823,6 +832,13 @@ export function Composer({
     const body = text.trim();
     // A running turn no longer blocks: the message is queued instead (below).
     if ((body === "" && tray.readyIds.length === 0) || tray.blocking || noProject) return;
+    // A text file that will be inlined and looks like it holds a secret: the first send only warns,
+    // the next one (with the same files) sends it.
+    if (secretKey !== "" && secretAsked !== secretKey) {
+      setSecretAsked(secretKey);
+      return;
+    }
+    setSecretAsked(null);
     // Nothing blocks, so every item is ready and `readyIds` is the tray's order: the tags are
     // renumbered to it, which is all a sent (or queued) message needs to show them again.
     const compacted = compactTags(body, tray.items);
@@ -1055,7 +1071,7 @@ export function Composer({
         >
           {tray.items.length > 0 || tray.trayError !== null ? (
             <PromptInputHeader className="p-0">
-              <AttachmentTray tray={tray} onRemove={removeAttachment} />
+              <AttachmentTray tray={tray} onRemove={removeAttachment} notice={secretNotice} />
             </PromptInputHeader>
           ) : null}
           <PromptInputBody>
@@ -1145,7 +1161,6 @@ export function Composer({
                 multiple
                 hidden
                 data-testid="attach-input"
-                accept={ATTACH_ACCEPT}
                 onChange={(e) => {
                   addFiles([...(e.currentTarget.files ?? [])]);
                   // The same file picked again must fire change again.
@@ -1157,7 +1172,7 @@ export function Composer({
                 variant="ghost"
                 size="icon-sm"
                 data-testid="attach-button"
-                aria-label="Attach images or videos"
+                aria-label="Attach files"
                 disabled={starting}
                 className="shrink-0"
                 onClick={() => fileInput.current?.click()}

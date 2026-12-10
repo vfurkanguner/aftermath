@@ -4,6 +4,7 @@ import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
 import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
 import { DbError } from "./errors.js";
+import { ATTACHMENT_DEFAULTS, AttachmentPrefs } from "./media.js";
 import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
 
 /*
@@ -174,6 +175,8 @@ export const AppSettings = Schema.Struct({
   browser: BrowserPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<BrowserPrefs>(BROWSER_DEFAULTS))),
   /** Absent from an older host: its keep-awake was the app's whole life ("always"). */
   power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
+  /** Attachment size caps (owner request 2026-12-10); absent from an older host: the defaults. */
+  attachments: AttachmentPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<AttachmentPrefs>(ATTACHMENT_DEFAULTS))),
   /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
   keepingAwake: Schema.optionalKey(Schema.Boolean),
   /** Absent from an older host: self-update off. */
@@ -218,6 +221,7 @@ export const SettingsRpcs = RpcGroup.make(
       browser: Schema.optionalKey(BrowserPrefs),
       power: Schema.optionalKey(PowerPrefs),
       selfUpdate: Schema.optionalKey(SelfUpdatePrefs),
+      attachments: Schema.optionalKey(AttachmentPrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),

@@ -12,6 +12,11 @@ import { openAccountTerminal } from "@/dock/panel-openers";
 import { ApprovalCard } from "./approval-card";
 import { sentTags, splitTags } from "./attachment-tags";
 import { AttachmentTag } from "./attachment-tray";
+import { fileIconOf, formatBytes } from "./attachment-kind";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { call } from "@/data/connection";
+import { isRemoteWindow } from "@/remote/remote-config";
 import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
@@ -67,6 +72,90 @@ function UserAttachment({ attachment }: { attachment: StoredAttachmentRef }) {
       className="flex h-16 min-w-16 items-center justify-center rounded-md bg-surface px-2 text-xs text-text-muted"
     >
       {grant.state === "unavailable" ? attachment.name : null}
+    </div>
+  );
+}
+
+const PREVIEW_LABEL = "Preview";
+const HIDE_PREVIEW_LABEL = "Hide preview";
+const PREVIEW_FAILED_COPY = "The preview could not be loaded.";
+
+/**
+ * A sent attachment that is not an image or a video (owner request 2026-12-10): its kind's icon,
+ * name and size; Open and Show in Finder on this Mac (the file is stored on the host, so a remote
+ * window gets neither); a text file's first lines on demand.
+ */
+function FileCard({ attachment, tag }: { attachment: StoredAttachmentRef; tag: string }) {
+  const [preview, setPreview] = useState<{ text: string; truncated: boolean } | "loading" | "failed" | null>(null);
+  const local = !isRemoteWindow();
+  const open = (reveal: boolean): void => {
+    void call((c) => c.OpenAttachment({ attachmentId: attachment.id, reveal }));
+  };
+  const togglePreview = (): void => {
+    if (preview !== null) {
+      setPreview(null);
+      return;
+    }
+    setPreview("loading");
+    void call((c) => c.PreviewAttachment({ attachmentId: attachment.id })).then((r) => setPreview(r.ok ? r.value : "failed"));
+  };
+  const icon = fileIconOf(attachment.kind, attachment.name);
+  return (
+    <div
+      data-testid="message-file"
+      data-kind={attachment.kind}
+      className="col-span-2 flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-surface p-2 text-xs"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <span data-icon={icon} className="flex size-9 shrink-0 items-center justify-center rounded-md bg-surface-2 text-text-muted">
+          <Icon name={icon} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+          <span className="flex min-w-0 max-w-full items-center gap-1.5">
+            <AttachmentTag tag={tag} />
+            <span data-testid="message-file-name" className="truncate text-text" title={attachment.name}>
+              {attachment.name}
+            </span>
+          </span>
+          <span data-testid="message-file-size" className="text-text-muted">
+            {formatBytes(attachment.size)}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center">
+          {attachment.kind === "text" ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              data-testid="message-file-preview"
+              aria-label={preview === null ? PREVIEW_LABEL : HIDE_PREVIEW_LABEL}
+              aria-expanded={preview !== null}
+              title={preview === null ? PREVIEW_LABEL : HIDE_PREVIEW_LABEL}
+              onClick={togglePreview}
+            >
+              <Icon name="preview" />
+            </Button>
+          ) : null}
+          {local ? (
+            <>
+              <Button type="button" variant="ghost" size="icon-sm" data-testid="message-file-open" aria-label={`Open ${attachment.name}`} title="Open" onClick={() => open(false)}>
+                <Icon name="external" />
+              </Button>
+              <Button type="button" variant="ghost" size="icon-sm" data-testid="message-file-reveal" aria-label={`Show ${attachment.name} in Finder`} title="Show in Finder" onClick={() => open(true)}>
+                <Icon name="folderOpen" />
+              </Button>
+            </>
+          ) : null}
+        </span>
+      </div>
+      {preview === null || preview === "loading" ? null : (
+        <pre
+          data-testid="message-file-preview-text"
+          className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-2 p-2 font-mono text-[11px] leading-4 text-text"
+        >
+          {preview === "failed" ? PREVIEW_FAILED_COPY : `${preview.text}${preview.truncated ? "\n…" : ""}`}
+        </pre>
+      )}
     </div>
   );
 }
@@ -352,12 +441,16 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
         <MessageContent className="group-[.is-user]:bg-surface-2">
           {turn.userAttachments.length > 0 ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
-              {turn.userAttachments.map((a, i) => (
-                <div key={a.id} className="relative min-w-0">
-                  <UserAttachment attachment={a} />
-                  <AttachmentTag tag={tags[i] ?? ""} className="pointer-events-none absolute left-1.5 top-1.5" />
-                </div>
-              ))}
+              {turn.userAttachments.map((a, i) =>
+                a.kind === "image" || a.kind === "video" ? (
+                  <div key={a.id} className="relative min-w-0">
+                    <UserAttachment attachment={a} />
+                    <AttachmentTag tag={tags[i] ?? ""} className="pointer-events-none absolute left-1.5 top-1.5" />
+                  </div>
+                ) : (
+                  <FileCard key={a.id} attachment={a} tag={tags[i] ?? ""} />
+                ),
+              )}
             </div>
           ) : null}
           {turn.userText === "" ? null : (

@@ -48,6 +48,154 @@ export const maxBytesFor = (kind: MediaKind): number =>
   kind === "image" ? IMAGE_MAX_BYTES : VIDEO_MAX_BYTES;
 
 /**
+ * Any file the owner attaches (owner request 2026-12-10), judged by its content at commit:
+ * `image`/`video` are the media allow-list above (unchanged); `pdf` goes to the agent as a document
+ * block; `text` (UTF-8 without NULs, whatever its extension) is inlined as a fenced block up to the
+ * inline cap; `file` is anything else (archives, office files, binaries), handed over as a path.
+ */
+export const AttachmentKind = Schema.Literals(["image", "video", "pdf", "text", "file"]);
+export type AttachmentKind = typeof AttachmentKind.Type;
+
+export const isMediaKind = (kind: AttachmentKind | null): kind is MediaKind => kind === "image" || kind === "video";
+
+/** Settings (`attachments`): the size caps per kind the owner may change. Bytes. */
+export const ATTACHMENTS_SETTINGS_KEY = "attachments";
+export const AttachmentPrefs = Schema.Struct({
+  /** The largest PDF accepted. */
+  pdfMaxBytes: NonNegativeInt,
+  /** The largest text file inlined into the prompt; a larger one goes to the agent as a path. */
+  textInlineMaxBytes: NonNegativeInt,
+  /** The largest text or other file accepted. */
+  fileMaxBytes: NonNegativeInt,
+});
+export type AttachmentPrefs = typeof AttachmentPrefs.Type;
+export const ATTACHMENT_DEFAULTS: AttachmentPrefs = {
+  pdfMaxBytes: 26_214_400,
+  textInlineMaxBytes: 2_097_152,
+  fileMaxBytes: 104_857_600,
+};
+/** No cap may be set above this (1 GiB, the server's whole in-progress budget). */
+export const ATTACHMENT_CAP_CEILING = 1_073_741_824;
+/** Nor below this, so a cap can never refuse every file. */
+export const ATTACHMENT_CAP_FLOOR = 1_024;
+/** Inline text is capped lower: a prompt is not a file store. */
+export const TEXT_INLINE_CEILING = 10_485_760;
+
+/**
+ * PDFs sent as document blocks (the Messages API reads them natively, text and page images): each
+ * at most this size and page count, and a turn's documents together at most `PDF_DOCUMENT_TURN_BYTES`
+ * (the API's request limit is 32 MB, base64 adds a third). A PDF past any of them goes as a path.
+ */
+export const PDF_DOCUMENT_MAX_BYTES = 16_777_216;
+export const PDF_DOCUMENT_MAX_PAGES = 100;
+export const PDF_DOCUMENT_TURN_BYTES = 20_971_520;
+
+/** The upload cap for a kind: images and videos fixed, the rest from the owner's settings. */
+export const attachmentMaxBytes = (kind: AttachmentKind, prefs: AttachmentPrefs): number => {
+  switch (kind) {
+    case "image":
+      return IMAGE_MAX_BYTES;
+    case "video":
+      return VIDEO_MAX_BYTES;
+    case "pdf":
+      return prefs.pdfMaxBytes;
+    default:
+      return prefs.fileMaxBytes;
+  }
+};
+
+const extensionOf = (name: string): string => {
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 || dot === name.length - 1 ? "" : name.slice(dot + 1).toLowerCase();
+};
+
+/** Extensions that name a text file, with the fence language for each ("" for none). */
+const TEXT_EXTENSIONS: Readonly<Record<string, string>> = {
+  txt: "", text: "", log: "", md: "markdown", markdown: "markdown", mdx: "mdx", rst: "rst", adoc: "asciidoc",
+  json: "json", jsonc: "jsonc", json5: "json5", ndjson: "json", jsonl: "json", geojson: "json",
+  csv: "csv", tsv: "tsv", yaml: "yaml", yml: "yaml", toml: "toml", ini: "ini", cfg: "ini", conf: "",
+  env: "dotenv", properties: "properties", xml: "xml", plist: "xml", svg: "svg", html: "html", htm: "html",
+  css: "css", scss: "scss", sass: "sass", less: "less",
+  js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "jsx", ts: "typescript", mts: "typescript",
+  cts: "typescript", tsx: "tsx", vue: "vue", svelte: "svelte", astro: "astro",
+  py: "python", pyi: "python", rb: "ruby", php: "php", pl: "perl", lua: "lua", r: "r", jl: "julia",
+  go: "go", rs: "rust", swift: "swift", kt: "kotlin", kts: "kotlin", java: "java", scala: "scala",
+  groovy: "groovy", gradle: "groovy", c: "c", h: "c", cc: "cpp", cpp: "cpp", cxx: "cpp", hpp: "cpp",
+  hh: "cpp", m: "objectivec", mm: "objectivec", cs: "csharp", fs: "fsharp", dart: "dart", ex: "elixir",
+  exs: "elixir", erl: "erlang", hs: "haskell", ml: "ocaml", clj: "clojure", zig: "zig", nim: "nim",
+  sh: "bash", bash: "bash", zsh: "zsh", fish: "fish", ps1: "powershell", bat: "batch",
+  sql: "sql", graphql: "graphql", gql: "graphql", proto: "protobuf", prisma: "prisma", tf: "hcl", hcl: "hcl",
+  dockerfile: "dockerfile", makefile: "makefile", cmake: "cmake", diff: "diff", patch: "diff",
+  tex: "latex", bib: "bibtex", srt: "srt", vtt: "vtt", ics: "", gitignore: "", lock: "",
+};
+/** Whole file names that are text (no useful extension). */
+const TEXT_NAMES: Readonly<Record<string, string>> = {
+  dockerfile: "dockerfile", makefile: "makefile", gemfile: "ruby", rakefile: "ruby", procfile: "",
+  license: "", readme: "", changelog: "", ".gitignore": "", ".env": "dotenv", ".editorconfig": "ini",
+};
+
+/** The code fence language for a text file's name ("" when none fits). */
+export const textLanguageOf = (name: string): string => {
+  const lower = name.toLowerCase();
+  if (Object.hasOwn(TEXT_NAMES, lower)) return TEXT_NAMES[lower] as string;
+  const ext = extensionOf(name);
+  return Object.hasOwn(TEXT_EXTENSIONS, ext) ? (TEXT_EXTENSIONS[ext] as string) : "";
+};
+
+/** Whether the name looks like a text file's; the server still decides by the bytes. */
+export const isTextName = (name: string): boolean =>
+  Object.hasOwn(TEXT_NAMES, name.toLowerCase()) || Object.hasOwn(TEXT_EXTENSIONS, extensionOf(name));
+
+const TEXT_MIMES = new Set([
+  "application/json", "application/ld+json", "application/xml", "application/javascript",
+  "application/x-javascript", "application/typescript", "application/x-sh", "application/x-yaml",
+  "application/yaml", "application/toml", "application/sql", "application/graphql", "application/x-ndjson",
+]);
+
+/**
+ * The kind a file is declared as, before its bytes are seen (the client's `File.type` and name):
+ * an allowed media mime is image or video; a PDF by mime or name; text by mime or name; else file.
+ * It picks the size cap at Begin; the commit judges again by the bytes.
+ */
+export const declaredKindOf = (mime: string, name: string): AttachmentKind => {
+  const media = Object.hasOwn(MEDIA_TYPES, mime) ? mediaKindOf(mime) : null;
+  if (media !== null) return media;
+  if (mime === "application/pdf" || extensionOf(name) === "pdf") return "pdf";
+  if (mime.startsWith("text/") || TEXT_MIMES.has(mime) || isTextName(name)) return "text";
+  return "file";
+};
+
+/**
+ * How a sent attachment reaches the agent: an image block, a document block, a fenced text block,
+ * or its path on disk (videos, other files, and a PDF or text file past its inline limits).
+ */
+export type AttachmentDelivery = "image" | "document" | "inline" | "path";
+
+/**
+ * Each attachment's delivery, in order. `inline` is the server's judgment at bind (a text file
+ * within the owner's inline cap; a PDF within the document size and page limits); the documents
+ * of one turn also share `PDF_DOCUMENT_TURN_BYTES`, first come first served.
+ */
+export const planAttachmentDelivery = (
+  attachments: ReadonlyArray<{ readonly kind: AttachmentKind; readonly size: number; readonly inline: boolean }>,
+): ReadonlyArray<AttachmentDelivery> => {
+  let documentBytes = 0;
+  return attachments.map((a): AttachmentDelivery => {
+    if (a.kind === "image") return "image";
+    if (a.kind === "text") return a.inline ? "inline" : "path";
+    if (a.kind === "pdf" && a.inline && documentBytes + a.size <= PDF_DOCUMENT_TURN_BYTES) {
+      documentBytes += a.size;
+      return "document";
+    }
+    return "path";
+  });
+};
+
+/** One secret the scanner found in an inlined text attachment: its kind and a masked form only. */
+export const AttachmentSecretHit = Schema.Struct({ kind: Schema.String, masked: Schema.String });
+export type AttachmentSecretHit = typeof AttachmentSecretHit.Type;
+
+/**
  * The longest attachment name the server stores, in UTF-16 code units. The server also
  * strips NUL and other control characters; a longer name is cut, never rejected.
  */
@@ -55,6 +203,9 @@ export const ATTACHMENT_NAME_MAX = 255;
 
 /** File extensions an agent-mentioned path may carry to be treated as media. */
 export const MEDIA_PATH_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "mp4", "webm"] as const;
+
+/** How much of a text attachment `PreviewAttachment` returns. */
+export const ATTACHMENT_PREVIEW_BYTES = 65_536;
 
 /** The token-free route that serves granted media bytes. */
 export const FILES_PATH = "/files";
@@ -65,9 +216,15 @@ export const FILE_CAP_PARAM = "cap";
 export const AttachmentRef = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  mime: MediaMime,
-  kind: MediaKind,
+  /** The sniffed type: a `MEDIA_TYPES` key for media, else what the bytes (or, for text, the name) say. */
+  mime: Schema.String,
+  kind: AttachmentKind,
   size: NonNegativeInt,
+  /**
+   * `CommitAttachment` only: secrets the scanner found in a text file that will be inlined. The
+   * composer warns before such a file is sent; never stored.
+   */
+  secrets: Schema.optionalKey(Schema.Array(AttachmentSecretHit)),
 });
 export type AttachmentRef = typeof AttachmentRef.Type;
 
@@ -76,8 +233,12 @@ export type AttachmentRef = typeof AttachmentRef.Type;
  * stored rows keep decoding if the allow-list ever changes; only new uploads are checked.
  */
 export const StoredAttachmentRef = Schema.Struct({
-  ...AttachmentRef.fields,
+  id: Schema.String,
+  name: Schema.String,
   mime: Schema.String,
+  /** A plain string, like `mime`: a kind added later still decodes on an older client. */
+  kind: Schema.String,
+  size: NonNegativeInt,
 });
 export type StoredAttachmentRef = typeof StoredAttachmentRef.Type;
 
@@ -124,7 +285,9 @@ export class AttachmentRejected extends Schema.TaggedError<AttachmentRejected>()
   {
     reason: AttachmentRejectedReason,
     attachmentId: Schema.optionalKey(Schema.String),
-    kind: Schema.NullOr(MediaKind),
+    kind: Schema.NullOr(AttachmentKind),
+    /** `too-large`: the cap that was passed, in bytes, so the copy can name it. */
+    maxBytes: Schema.optionalKey(NonNegativeInt),
   },
 ) {}
 
@@ -185,6 +348,23 @@ export const MediaRpcs = RpcGroup.make(
    * `not-found` for a path (or a stored attachment file) that does not exist,
    * `outside-roots` and `not-media` as named.
    */
+  /**
+   * The start of a text attachment (at most `ATTACHMENT_PREVIEW_BYTES`, decoded as UTF-8), for the
+   * transcript's quick preview. `MediaUnavailable` `not-media` for a non-text attachment.
+   */
+  Rpc.make("PreviewAttachment", {
+    payload: { attachmentId: Schema.String },
+    success: Schema.Struct({ text: Schema.String, truncated: Schema.Boolean }),
+    error: Schema.Union([MediaUnavailable, NotFound, DbError]),
+  }),
+  /**
+   * Opens a sent attachment's stored file in its default app (`open`), or shows it in Finder
+   * (`reveal`), on this Mac. Refused (`NotFound`) to a remote caller: the file is on the host.
+   */
+  Rpc.make("OpenAttachment", {
+    payload: { attachmentId: Schema.String, reveal: Schema.Boolean },
+    error: Schema.Union([MediaUnavailable, NotFound, DbError]),
+  }),
   Rpc.make("GrantMedia", {
     payload: { source: MediaSource },
     success: MediaGrant,

@@ -914,9 +914,10 @@ test("media-sniff-real-bytes", async () => {
     { fixture: "clip.webm", bytes: readFileSync(media("clip.webm")), name: "clip.webm", declared: "video/webm", expect: "video/webm" },
     { fixture: "clip.webm", bytes: readFileSync(media("clip.webm")), name: "clip.mp4", declared: "video/mp4", expect: "video/webm" },
     { fixture: "clip.mov", bytes: readFileSync(media("clip.mov")), name: "clip.mp4", declared: "video/mp4", expect: "commit:unsupported-type" },
-    { fixture: "clip.mov", bytes: readFileSync(media("clip.mov")), name: "clip.mov", declared: "video/quicktime", expect: "begin:unsupported-type" },
+    // Any file attaches (owner request 2026-12-10): a type outside the media list is a file (or text), never media.
+    { fixture: "clip.mov", bytes: readFileSync(media("clip.mov")), name: "clip.mov", declared: "video/quicktime", expect: "video/quicktime" },
     { fixture: "vector.svg", bytes: readFileSync(media("vector.svg")), name: "vector.png", declared: "image/png", expect: "commit:unsupported-type" },
-    { fixture: "vector.svg", bytes: readFileSync(media("vector.svg")), name: "vector.svg", declared: "image/svg+xml", expect: "begin:unsupported-type" },
+    { fixture: "vector.svg", bytes: readFileSync(media("vector.svg")), name: "vector.svg", declared: "image/svg+xml", expect: "image/svg+xml" },
     { fixture: "fake.png (text)", bytes: Buffer.from(FAKE_PNG_TEXT), name: "fake.png", declared: "image/png", expect: "commit:unsupported-type" },
     { fixture: "clip.mp4", bytes: readFileSync(media("clip.mp4")), name: "clip.png", declared: "image/png", expect: "commit:type-mismatch" },
     { fixture: "red.png", bytes: readFileSync(media("red.png")), name: "red.mp4", declared: "video/mp4", expect: "commit:type-mismatch" },
@@ -929,7 +930,7 @@ test("media-sniff-real-bytes", async () => {
   }
   evidence("media-sniff-real-bytes", results);
   for (const [i, c] of cases.entries()) expect(results[i]!.result, `${c.fixture} as ${c.declared}`).toBe(c.expect);
-  // Every rejected upload left nothing behind; only the six accepted ones are stored.
+  // Every rejected upload left nothing behind; only the accepted ones are stored.
   const files = attachmentFiles(launched.dataDir);
   expect(files.filter((f) => f.startsWith(".partial/"))).toEqual([]);
   expect(files).toHaveLength(cases.filter((c) => !c.expect.includes(":")).length);

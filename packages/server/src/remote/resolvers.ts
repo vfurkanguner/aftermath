@@ -84,6 +84,17 @@ export const resolveProject = (
     if (key === undefined) return Effect.fail(missing);
     return Effect.mapError(chat(key), () => missing).pipe(Effect.map((r) => ({ ...r, denial: missing })));
   };
+  /** An attachment: sent in a chat or an image of a card, that project's; still pending, its uploader's only. */
+  const attachment = (id: string): Effect.Effect<Resolution, NotFound> =>
+    Effect.gen(function* () {
+      const row = yield* withSql(attachmentOwner(id));
+      if (row === undefined) return yield* notFound("attachment", id);
+      const missing = () => notFound("attachment", id);
+      if (row.threadId !== null) return { ...(yield* Effect.mapError(thread(row.threadId), missing)), denial: missing() };
+      if (row.cardId !== null) return { ...(yield* Effect.mapError(card(row.cardId), missing)), denial: missing() };
+      if (row.accountId === caller.accountId) return { projectId: null, denial: missing(), secondary: Effect.void };
+      return yield* notFound("attachment", id);
+    });
   switch (resolver) {
     case "project":
       return Effect.gen(function* () {
@@ -131,20 +142,12 @@ export const resolveProject = (
             return yield* thread(field(source, "threadId"));
           case "test-screenshot":
             return yield* card(field(source, "cardId"));
-          default: {
-            const id = field(source, "attachmentId");
-            const row = yield* withSql(attachmentOwner(id));
-            if (row === undefined) return yield* notFound("attachment", id);
-            // Sent in a chat, or an image of a card: that chat's (card's) project decides.
-            const missing = () => notFound("attachment", id);
-            if (row.threadId !== null) return { ...(yield* Effect.mapError(thread(row.threadId), missing)), denial: missing() };
-            if (row.cardId !== null) return { ...(yield* Effect.mapError(card(row.cardId), missing)), denial: missing() };
-            // Still pending and no card's: only its uploader may see it.
-            if (row.accountId === caller.accountId) return { projectId: null, denial: missing(), secondary: Effect.void };
-            return yield* notFound("attachment", id);
-          }
+          default:
+            return yield* attachment(field(source, "attachmentId"));
         }
       });
+    case "attachment":
+      return attachment(field(payload, "attachmentId"));
     case "chat-key":
       return chat(field(payload, "chatKey"));
     case "device-session": {
