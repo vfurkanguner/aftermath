@@ -200,7 +200,13 @@ function BoardMenu({ projectId, maxRunning }: { projectId: string; maxRunning: n
           },
         }}
       >
-        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">Agents at once, every project</DropdownMenuLabel>
+        {/* The value is in the label: a menu's group holds menu items only (axe aria-required-children). */}
+        <DropdownMenuLabel className="flex items-center gap-2 text-ui-xs font-normal text-text-muted">
+          <span>Agents at once, every project</span>
+          <span data-testid="board-settings-value" aria-live="polite" className="ml-auto text-ui-base text-text tabular-nums">
+            {maxRunning}
+          </span>
+        </DropdownMenuLabel>
         <div data-testid="board-settings" role="group" aria-label="Agents running at once" className="flex items-center gap-1 px-2 pb-1">
           <DropdownMenuItem
             data-testid="board-settings-dec"
@@ -211,9 +217,6 @@ function BoardMenu({ projectId, maxRunning }: { projectId: string; maxRunning: n
           >
             <Icon name="minus" size="sm" aria-hidden="true" />
           </DropdownMenuItem>
-          <span data-testid="board-settings-value" aria-live="polite" className="min-w-6 text-center text-ui-base text-text tabular-nums">
-            {maxRunning}
-          </span>
           <DropdownMenuItem
             data-testid="board-settings-inc"
             aria-label="More agents at once"
@@ -271,7 +274,7 @@ export function BoardToolbar({
           <span
             data-testid="board-running"
             title="Agents running now, of the most allowed at once"
-            className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-2xl:sr-only"
+            className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-3xl:sr-only"
           >
             {`Running ${meta.runningAll} of ${meta.maxRunning}`}
           </span>
@@ -299,7 +302,7 @@ export function BoardToolbar({
             className="h-7 px-2.5"
           >
             <Icon name="add" aria-hidden="true" />
-            <span className="@max-2xl:sr-only">{NEW_CARD}</span>
+            <span className="@max-3xl:sr-only">{NEW_CARD}</span>
           </Button>
           <AutoPullToggle projectId={projectId} meta={meta} />
           <MergeQueueChip projectId={projectId} />

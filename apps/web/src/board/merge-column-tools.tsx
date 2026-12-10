@@ -63,22 +63,21 @@ export function MergeQueueChip({ projectId }: { projectId: string }) {
         )}
       >
         <Icon name="merge" size="sm" aria-hidden="true" />
-        {paused ? (
-          <span data-testid="board-merge-paused">{MERGE_QUEUE_PAUSED}</span>
-        ) : auto === false ? (
+        {/* Paused and auto merge off are two facts: both are said when both hold. */}
+        {paused ? <span data-testid="board-merge-paused">{MERGE_QUEUE_PAUSED}</span> : null}
+        {auto === false ? (
           <span data-testid="board-merge-passed-through" title={MERGE_PASSED_THROUGH}>
-            {AUTO_MERGE_OFF}
+            {paused ? `· ${AUTO_MERGE_OFF}` : AUTO_MERGE_OFF}
           </span>
-        ) : (
-          <span className="@max-3xl:sr-only">Merge queue</span>
-        )}
+        ) : null}
+        {!paused && auto !== false ? <span className="@max-3xl:sr-only">Merge queue</span> : null}
         {queue !== null ? (
           <span data-testid="board-merge-queue" className="tabular-nums">
             {`· ${count}`}
           </span>
         ) : null}
       </PopoverTrigger>
-      <PopoverContent align="end" data-testid="board-merge-tools" className="flex w-64 flex-col gap-2 p-3">
+      <PopoverContent align="end" data-testid="board-merge-tools" aria-label="Merge queue" className="flex w-64 flex-col gap-2 p-3">
         <div className="flex items-center gap-2 text-ui-sm text-text">
           <StatusDot tone={paused ? "warning" : count > 0 ? "running" : "neutral"} />
           <span>{paused ? MERGE_QUEUE_PAUSED : count > 0 ? `${count} waiting to merge` : "Nothing waiting to merge"}</span>
