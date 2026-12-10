@@ -343,6 +343,8 @@ export const useDiff = (
     if (st.base !== base) {
       // Another base is another listing: nothing of the old one is shown as this one's.
       st.base = base;
+      // A read of the old base still in flight is older than anything shown from now on.
+      st.published = st.started;
       st.listing = null;
       st.patches = new Map();
       st.since = new Map();
@@ -414,7 +416,8 @@ export const useDiff = (
       void call((c) => c.GetDiff({ threadId, paths: batch, ...baseArg })).then((r) => {
         for (const p of batch) st.inflight.delete(p);
         st.batches -= 1;
-        if (!st.alive) return;
+        // A batch of another base (the owner switched meanwhile) is not this listing's.
+        if (!st.alive || st.base !== base) return;
         // Whatever waited behind the cap goes now.
         if (st.wanted.size > 0) queueFlush();
         if (since < st.published) {
@@ -462,7 +465,7 @@ export const useDiff = (
       const asked = [...st.wanted].slice(0, DIFF_MAX_FILES);
       setLoading(true);
       const r = await call((c) => c.GetDiff({ threadId, paths: asked, ...baseArg }));
-      if (!st.alive || mine <= st.published) return;
+      if (!st.alive || mine <= st.published || st.base !== base) return;
       st.published = mine;
       if (mine === st.started) setLoading(false);
       if (!r.ok) {

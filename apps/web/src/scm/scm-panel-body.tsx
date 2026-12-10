@@ -181,13 +181,16 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       if (r === null) return;
       setView("changes");
       setTarget((cur) => (targetValue(cur) === targetValue(r.target) ? cur : r.target));
+      // Selected only from a status read after the request: the file may have changed just now.
+      statusFor.current = null;
       setReveal(r);
+      void refresh();
     };
     take();
     return onScmReveal((id) => {
       if (id === projectId) take();
     });
-  }, [projectId]);
+  }, [projectId, refresh]);
   useEffect(() => {
     if (reveal === null || ok === null || statusFor.current !== targetValue(reveal.target) || targetValue(target) !== targetValue(reveal.target)) return;
     const rows = groups.flatMap((g) => g.rows).filter((r) => r.entry.path === reveal.path);
