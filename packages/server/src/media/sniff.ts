@@ -70,10 +70,28 @@ export const safeExtension = (name: string): string => {
   return /^[a-z0-9]{1,10}$/.test(ext) ? ext : "";
 };
 
+/**
+ * Extensions a stored file may keep: inert types that `open` hands to a viewer or editor, never to
+ * something that runs it (no `.terminal`, `.command`, `.html`, `.sh`, `.jar`, `.pkg`, `.webloc`,
+ * macro-capable office formats…). Anything else is stored as `.txt` (text) or `.bin` (a file); the
+ * agent still gets the original name in its prompt.
+ */
+const STORED_EXTENSIONS = new Set([
+  "txt", "log", "md", "json", "jsonl", "ndjson", "csv", "tsv", "yaml", "yml", "toml", "xml", "ini",
+  "zip", "gz", "tgz", "tar", "bz2", "xz", "7z", "zst",
+  "docx", "xlsx", "pptx", "rtf", "odt", "ods", "odp", "key", "numbers", "pages",
+  "heic", "heif", "tif", "tiff", "bmp", "avif", "mov", "mkv", "mp3", "wav", "m4a", "flac", "ogg",
+  "sqlite", "db", "parquet",
+]);
+
+/** The extension a file is stored with: its own when allow-listed, else the kind's neutral one. */
+export const storedExtension = (ext: string, fallback: "txt" | "bin"): string =>
+  STORED_EXTENSIONS.has(ext) ? ext : fallback;
+
 export interface Classified {
   readonly kind: AttachmentKind;
   readonly mime: string;
-  /** The stored file's extension (no dot); the agent opens the file by it. */
+  /** The stored file's extension (no dot), allow-listed (`storedExtension`): `open` must never run it. */
   readonly ext: string;
 }
 
@@ -94,14 +112,14 @@ export const classifyHead = async (head: Uint8Array, name: string, cut: boolean)
     if (found.mime === "application/pdf") return { kind: "pdf", mime: found.mime, ext: "pdf" };
     // An XML-family type the sniffer names is still text to the agent.
     if (!(found.mime.endsWith("xml") && looksLikeText(head, cut))) {
-      return { kind: "file", mime: found.mime, ext: found.ext };
+      return { kind: "file", mime: found.mime, ext: storedExtension(found.ext, "bin") };
     }
   }
   if (looksLikeText(head, cut)) {
     const mime = (Object.hasOwn(TEXT_MIME_BY_EXT, ext) ? TEXT_MIME_BY_EXT[ext] : undefined) ?? "text/plain";
-    return { kind: "text", mime, ext: ext === "" ? "txt" : ext };
+    return { kind: "text", mime, ext: storedExtension(ext, "txt") };
   }
-  return { kind: "file", mime: "application/octet-stream", ext: ext === "" ? "bin" : ext };
+  return { kind: "file", mime: "application/octet-stream", ext: storedExtension(ext, "bin") };
 };
 
 /**

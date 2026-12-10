@@ -33,8 +33,16 @@ describe("classifyHead", () => {
   it("calls archives and binaries files", async () => {
     expect((await classifyHead(ZIP, "a.zip", false)).kind).toBe("file");
     const binary = await classifyHead(Buffer.from([0, 1, 2, 3, 255, 0, 7]), "blob.weird", false);
-    expect(binary).toEqual({ kind: "file", mime: "application/octet-stream", ext: "weird" });
+    expect(binary).toEqual({ kind: "file", mime: "application/octet-stream", ext: "bin" });
     expect((await classifyHead(Buffer.from([0, 1, 2]), "noext", false)).ext).toBe("bin");
+  });
+  it("stores only inert extensions, so Open never runs a file", async () => {
+    expect((await classifyHead(Buffer.from("echo hi\n"), "run.command", false)).ext).toBe("txt");
+    expect((await classifyHead(Buffer.from("<html></html>"), "page.html", false)).ext).toBe("txt");
+    expect((await classifyHead(Buffer.from("<plist/>"), "x.terminal", false)).ext).toBe("txt");
+    expect((await classifyHead(Buffer.from([0, 1, 2]), "x.jar", false)).ext).toBe("bin");
+    expect((await classifyHead(ZIP, "a.zip", false)).ext).toBe("zip");
+    expect((await classifyHead(Buffer.from("a,b\n"), "t.csv", false)).ext).toBe("csv");
   });
   it("never trusts a name's extension with path characters", () => {
     expect(safeExtension("a.tar.gz")).toBe("gz");
