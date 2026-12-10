@@ -1,4 +1,5 @@
 import type { MediaSource, QueuedAttachment, QueuedMessage, QueuePauseReason } from "@aftermath/contracts";
+import { fileIconOf } from "./attachment-kind";
 import { useMemo } from "react";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { cn } from "@/lib/utils";
@@ -27,7 +28,7 @@ const THUMB_CLASS = "size-6 shrink-0 overflow-hidden rounded-[5px] ring-1 ring-i
 
 /**
  * One attachment of a queued message, at row height: an image as its thumbnail (granted like any
- * attachment: a pending one is its uploader's), a video as an icon tile. Until the grant arrives,
+ * attachment: a pending one is its uploader's), a video or any other file as its kind's icon tile. Until the grant arrives,
  * or if it never does, the tile shows the kind's icon.
  */
 function QueuedThumb({ attachment }: { attachment: QueuedAttachment }) {
@@ -50,7 +51,7 @@ function QueuedThumb({ attachment }: { attachment: QueuedAttachment }) {
       />
     );
   }
-  const glyph = isImage ? "image" : "video";
+  const glyph = isImage ? "image" : attachment.kind === "video" ? "video" : fileIconOf(attachment.kind, attachment.name);
   return (
     <span
       data-testid="queued-message-thumb"

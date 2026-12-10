@@ -14,6 +14,7 @@ import {
   primaryModel,
   PROGRESS_HEADING,
   PROGRESS_LAST_FAILED,
+  planAttachmentDelivery,
 } from "@aftermath/contracts";
 import type {
   AgentAdapter,
@@ -342,23 +343,30 @@ const NO_ATTACHMENTS = "none";
 const ATTACHMENT_SEPARATOR = "; ";
 const SHA_PREFIX_HEX = 12;
 
-/** `<name> <mime> <size>B sha256:<12 hex>`: the hash is of the stored bytes, read now. */
+/**
+ * `<name> <mime> <size>B sha256:<12 hex>`: the hash is of the stored bytes, read now. Any kind but
+ * an image or a video adds ` as:<delivery>` (`planAttachmentDelivery`: document, inline or path),
+ * the form the Claude adapter would hand it over in.
+ */
 const describeAttachments = (
   attachments: TurnContext["input"]["attachments"],
-): Effect.Effect<string, AgentError> =>
-  attachments.length === 0
+): Effect.Effect<string, AgentError> => {
+  const plan = planAttachmentDelivery(attachments);
+  return attachments.length === 0
     ? Effect.succeed(NO_ATTACHMENTS)
-    : Effect.forEach(attachments, (a) =>
+    : Effect.forEach(attachments, (a, i) =>
         Effect.tryPromise({
           try: () => readFile(a.path),
           catch: () => new AgentError({ message: `Could not read attachment ${a.name}` }),
         }).pipe(
           Effect.map((bytes) => {
             const sha = createHash("sha256").update(bytes).digest("hex").slice(0, SHA_PREFIX_HEX);
-            return `${a.name} ${a.mime} ${a.size}B sha256:${sha}`;
+            const as = a.kind === "image" || a.kind === "video" ? "" : ` as:${plan[i] ?? "path"}`;
+            return `${a.name} ${a.mime} ${a.size}B sha256:${sha}${as}`;
           }),
         ),
       ).pipe(Effect.map((parts) => parts.join(ATTACHMENT_SEPARATOR)));
+};
 
 const chunk = (text: string, size: number): ReadonlyArray<string> => {
   const points = Array.from(text);

@@ -561,7 +561,11 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       // files sit flat in it as `<fileName>` with the thread kept only in the DB, so this thread's
       // set needs a query of every earlier turn's rows, and this turn's own files are bound to the
       // thread (`bindForTurn`) after the policy is built. One read rule per file would also grow
-      // the seatbelt profile every turn. The dir holds only media the owner attached, no credentials.
+      // the seatbelt profile every turn. Since any file attaches (2026-12-10) the dir may hold what the
+      // owner attached anywhere, a `.env` included: a sandboxed agent of any project can read (and
+      // list) every attachment, never anything else of the data dir. Accepted for now (every
+      // upload comes from this Mac's owner or an account they paired); scoping this to the thread's
+      // own files (per-thread folders) is a follow-up card.
       join(input.dataDir, ATTACHMENTS_DIR),
     ]),
     ...(turnDir === null ? [] : projectFolderReads(turnDir, [input.cwd, ...input.projectRoots])),

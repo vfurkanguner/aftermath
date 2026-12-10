@@ -13,6 +13,7 @@ import { DictationSection } from "./dictation-section";
 import { McpServersSection } from "./mcp-servers-section";
 import { NotificationsSection } from "./notifications-section";
 import { PowerSection } from "./power-section";
+import { AttachmentsSection } from "./attachments-section";
 import { SelfUpdateSection } from "./self-update-section";
 import { RemoteAccessSection } from "./remote-access-section";
 import { SandboxSection } from "./sandbox-section";
@@ -104,6 +105,8 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
       ) : (
         <>
           <NotificationsSection notify={settings.notify} />
+          {/* The host's upload caps: set on the host itself. */}
+          {remote ? null : <AttachmentsSection attachments={settings.attachments} />}
           {/* This Mac's sleep: a host's window does not keep the host awake from here. */}
           {remote ? null : <PowerSection power={settings.power} keepingAwake={settings.keepingAwake} />}
           {/* This Mac's own app: a host's window does not update the host from here. */}

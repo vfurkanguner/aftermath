@@ -40,6 +40,8 @@ export const RESOLVER_IDS = [
   "approval",
   /** `GrantMedia`'s source: an attachment (its thread, card or uploader), a thread path or a card's report. */
   "media-source",
+  /** `attachmentId`: as `media-source`'s attachment (its thread, card or uploader). */
+  "attachment",
   /**
    * Task 12, the device panel: `chatKey`, a thread of the project (a draft chat has no project yet,
    * so it is the owner's only).
@@ -224,6 +226,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CommitAttachment: OPEN,
   DiscardAttachment: OPEN,
   GrantMedia: project("media-source"),
+  PreviewAttachment: project("attachment"),
+  // Opens the file in an app on the host: nothing a paired device could see.
+  OpenAttachment: HOST_ONLY,
   // HTML render: a thread's own files and blocks
   GrantHtmlRender: project("thread"),
   GrantHtmlBlock: project("thread"),

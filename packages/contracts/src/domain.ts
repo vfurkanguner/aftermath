@@ -96,7 +96,8 @@ export const QueuedAttachment = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   mime: Schema.String,
-  kind: Schema.Literals(["image", "video"]),
+  /** An `AttachmentKind`, as a plain string so a kind added later still decodes. */
+  kind: Schema.String,
   size: NonNegativeInt,
 });
 export type QueuedAttachment = typeof QueuedAttachment.Type;

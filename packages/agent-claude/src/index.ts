@@ -15,7 +15,6 @@ import {
   type DraftTextRequest,
   type PlanUsageReport,
   type SubagentSignal,
-  type TurnAttachment,
   type TurnContext,
   type TurnInput,
 } from "@aftermath/contracts";
@@ -33,11 +32,11 @@ import type {
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { Effect, Exit, Stream, type Schema } from "effect";
+import { type LoadedAttachment, loadAttachments, promptContent } from "./attachment-content.js";
 import {
   childEnvFor,
   childEnvOptionsFor,
@@ -223,67 +222,16 @@ const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 
-/** A client-supplied name made safe for a one-line, quoted prompt entry. */
-// eslint-disable-next-line no-control-regex
-const safeName = (name: string): string => name.replace(/["\u0000-\u001f\u007f]/g, "");
-
-/** An image attachment with its bytes read (base64), ready to become an image block. */
-interface LoadedImage {
-  readonly mime: Extract<TurnAttachment["mime"], `image/${string}`>;
-  readonly data: string;
-}
-
 /**
- * Reads every image attachment's stored bytes at turn start. A failure names the
- * attachment, never its path.
+ * The turn's prompt: its content blocks (`promptContent`: images, documents, the text with path
+ * lines, inlined files). `uuid`: the turn's own, which the result that answers it names.
  */
-const IMAGE_MIMES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
-const isImageMime = (mime: string): mime is LoadedImage["mime"] =>
-  (IMAGE_MIMES as ReadonlyArray<string>).includes(mime);
-
-const loadImages = (input: TurnInput): Effect.Effect<ReadonlyArray<LoadedImage>, AgentError> =>
-  Effect.forEach(
-    input.attachments.filter((a) => a.kind === "image"),
-    (a) =>
-      Effect.tryPromise({
-        try: async (): Promise<LoadedImage> => {
-          if (!isImageMime(a.mime)) throw new Error("not an image type");
-          return { mime: a.mime, data: (await readFile(a.path)).toString("base64") };
-        },
-        catch: () => new AgentError({ message: `Could not read attachment ${a.name}` }),
-      }),
-  );
-
-/**
- * Images first (the Messages API recommendation), then one text block with the
- * message text and a path line per video (Claude has no video block). Never an empty
- * text block: the API rejects it. `uuid`: the turn's own, which the result that answers it names.
- */
-const promptFor = (input: TurnInput, images: ReadonlyArray<LoadedImage>, uuid: string): SDKUserMessage => {
-  const content: Array<
-    | { type: "text"; text: string }
-    | {
-        type: "image";
-        source: { type: "base64"; media_type: LoadedImage["mime"]; data: string };
-      }
-  > = images.map((i) => ({
-    type: "image",
-    source: { type: "base64", media_type: i.mime, data: i.data },
-  }));
-  const lines = [
-    ...(input.text === "" ? [] : [input.text]),
-    ...input.attachments
-      .filter((a) => a.kind === "video")
-      .map((a) => `[Attached video "${safeName(a.name)}": ${a.path}]`),
-  ];
-  if (lines.length > 0) content.push({ type: "text", text: lines.join("\n") });
-  return {
-    type: "user",
-    message: { role: "user", content },
-    parent_tool_use_id: null,
-    uuid: uuid as SDKUserMessage["uuid"] & string,
-  };
-};
+const promptFor = (input: TurnInput, loaded: ReadonlyArray<LoadedAttachment>, uuid: string): SDKUserMessage => ({
+  type: "user",
+  message: { role: "user", content: promptContent(input.text, loaded) },
+  parent_tool_use_id: null,
+  uuid: uuid as SDKUserMessage["uuid"] & string,
+});
 
 /**
  * Asks the running turn's gate. `live` is that turn's context, or undefined between turns: a
@@ -966,7 +914,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         if (ctx.unprompted !== true && ctx.input.text === "" && ctx.input.attachments.length === 0) {
           return yield* Effect.fail(new AgentError({ message: "Nothing to send" }));
         }
-        const images = yield* loadImages(ctx.input);
+        const images = yield* loadAttachments(ctx.input);
         // Asked on every attempt (the stale-resume retry is a new `startTurn`): an edit to
         // `~/.claude.json` reaches the next attempt.
         // Plus this turn's own servers (a Test card's `e2e mcp`), for this turn only.
@@ -982,7 +930,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   const runTurn = (
     query: QueryFn,
     ctx: TurnContext,
-    images: ReadonlyArray<LoadedImage>,
+    images: ReadonlyArray<LoadedAttachment>,
     plainMcp: McpOption,
     sdk: SdkModule | undefined,
   ): Stream.Stream<AgentEvent, AgentError> =>
