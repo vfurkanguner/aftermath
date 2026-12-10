@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Switch } from "@/components/ui/switch";
@@ -200,17 +200,21 @@ function BoardMenu({ projectId, maxRunning }: { projectId: string; maxRunning: n
           },
         }}
       >
-        {/* The value is in the label: a menu's group holds menu items only (axe aria-required-children). */}
+        {/*
+          A menu owns only menu items, groups and separators: no child here carries an ARIA
+          attribute of its own (axe aria-required-children), so the value is plain text in the
+          label, and each stepper item says it in its name.
+        */}
         <DropdownMenuLabel className="flex items-center gap-2 text-ui-xs font-normal text-text-muted">
           <span>Agents at once, every project</span>
-          <span data-testid="board-settings-value" aria-live="polite" className="ml-auto text-ui-base text-text tabular-nums">
+          <span data-testid="board-settings-value" className="ml-auto text-ui-base text-text tabular-nums">
             {maxRunning}
           </span>
         </DropdownMenuLabel>
-        <div data-testid="board-settings" role="group" aria-label="Agents running at once" className="flex items-center gap-1 px-2 pb-1">
+        <DropdownMenuGroup data-testid="board-settings" aria-label="Agents running at once" className="flex items-center gap-1 px-2 pb-1">
           <DropdownMenuItem
             data-testid="board-settings-dec"
-            aria-label="Fewer agents at once"
+            aria-label={`Fewer agents at once (now ${maxRunning})`}
             disabled={busy || maxRunning <= MAX_RUNNING_MIN}
             onSelect={(e) => step(e, maxRunning - 1)}
             className="size-7 justify-center p-0"
@@ -219,14 +223,14 @@ function BoardMenu({ projectId, maxRunning }: { projectId: string; maxRunning: n
           </DropdownMenuItem>
           <DropdownMenuItem
             data-testid="board-settings-inc"
-            aria-label="More agents at once"
+            aria-label={`More agents at once (now ${maxRunning})`}
             disabled={busy || maxRunning >= MAX_RUNNING_MAX}
             onSelect={(e) => step(e, maxRunning + 1)}
             className="size-7 justify-center p-0"
           >
             <Icon name="add" size="sm" aria-hidden="true" />
           </DropdownMenuItem>
-        </div>
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
         {DIALOG_ITEMS.map((item) => (
           <DropdownMenuItem
