@@ -1,7 +1,7 @@
 import { REVIEW_THREAD_TITLE_PREFIX, TITLE_MAX } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { authMigration } from "./auth-schema.js";
+import { authMethodsMigration, authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
 import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
@@ -1266,4 +1266,5 @@ export const migrations = {
   "0051_project_mcp_servers": projectMcpServersMigration,
   "0052_test_flakes": testFlakesMigration,
   "0053_follow_up_kinds": followUpKindsMigration,
+  "0054_auth_methods": authMethodsMigration,
 };

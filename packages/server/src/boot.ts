@@ -1,8 +1,16 @@
-import { DATA_KEY_BYTES, type GoogleClient, type McpSecrets, SERVER_READY } from "@aftermath/contracts";
+import { type AppleClient, DATA_KEY_BYTES, type EmailSender, type GoogleClient, type McpSecrets, SERVER_READY } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Logger, Schema, Scope } from "effect";
 import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
 import { startOrphanSuiteSweep } from "./agents/orphan-suites.js";
-import { followGoogleClient, type GoogleClientHolder, makeGoogleClientHolder } from "./auth/google-client.js";
+import {
+  type AppleClientHolder,
+  type EmailSenderHolder,
+  followSignInSecrets,
+  type GoogleClientHolder,
+  makeAppleClientHolder,
+  makeEmailSenderHolder,
+  makeGoogleClientHolder,
+} from "./auth/google-client.js";
 import { makeSealer, type Sealer } from "./auth/sealed.js";
 import { checkDataDir, type Launch, readConfig, SELF_UPDATE_ENV, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
@@ -37,6 +45,9 @@ export interface LaunchSecrets {
   /** `DATA_KEY_BYTES` bytes, base64. */
   readonly dataKey?: string;
   readonly googleClient?: GoogleClient;
+  /** Sign in with Apple's client and the magic links' Cloudflare sender (amendment 2026-12-10). */
+  readonly appleClient?: AppleClient;
+  readonly emailSender?: EmailSender;
   /** MCP servers: the managed servers' secret values, from the Keychain. */
   readonly mcpSecrets?: McpSecrets;
 }
@@ -45,6 +56,9 @@ export interface LaunchSecrets {
 export interface BootSecrets {
   readonly sealer: Sealer | undefined;
   readonly googleClient: GoogleClientHolder;
+  /** Sign in with Apple's client and the magic links' sender (absent: none, as for the standalone server). */
+  readonly appleClient?: AppleClientHolder;
+  readonly emailSender?: EmailSenderHolder;
   /** MCP servers: the managed servers' secrets (in memory; each change goes back to the Keychain). */
   readonly mcpSecrets?: McpSecretStore;
 }
@@ -93,6 +107,8 @@ export const boot = (
     const secrets: BootSecrets = {
       sealer: yield* sealerOf(launch.dataKey),
       googleClient: makeGoogleClientHolder(launch.googleClient ?? null),
+      appleClient: makeAppleClientHolder(launch.appleClient ?? null),
+      emailSender: makeEmailSenderHolder(launch.emailSender ?? null),
       // Without the desktop main there is no Keychain: the values last until this server stops.
       mcpSecrets: makeMcpSecretStore(launch.mcpSecrets, shellPort.connected ? shellPort.post : null),
     };
@@ -137,6 +153,7 @@ export const boot = (
       testAdbSourceProperties: config.testAdbSourceProperties,
       testAdbEmuScan: config.testAdbEmuScan,
       testOidcDiscovery: config.testOidcDiscovery,
+      testEmailApi: config.testEmailApi,
       testAuthAttemptTtlMs: config.testAuthAttemptTtlMs,
       testFailPasskeyInsertFile: config.testFailPasskeyInsertFile,
       testRemoteBind: config.testRemoteBind,
@@ -165,7 +182,12 @@ export const boot = (
     }).pipe(
       // After the notifier subscribed (inside startServer): the shell port hands its early messages
       // to its first listener only, and the main sends a Google client only after ready.
-      Effect.tap(() => followGoogleClient(secrets.googleClient, shellPort.messages).pipe(Effect.forkIn(followers))),
+      Effect.tap(() =>
+        followSignInSecrets(
+          { google: secrets.googleClient, ...(secrets.appleClient === undefined ? {} : { apple: secrets.appleClient }), ...(secrets.emailSender === undefined ? {} : { email: secrets.emailSender }) },
+          shellPort.messages,
+        ).pipe(Effect.forkIn(followers)),
+      ),
       // The Keychain's answer to each MCP secrets save (follow-ups batch 4: a failed save shows).
       Effect.tap(() =>
         secrets.mcpSecrets === undefined ? Effect.void : followMcpSecretsKept(secrets.mcpSecrets, shellPort.messages).pipe(Effect.forkIn(followers)),

@@ -1,8 +1,12 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createPrivateKey, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  AppleClient,
+  checkAppleClient,
+  checkEmailSender,
   DATA_KEY_BYTES,
+  EmailSender,
   GOOGLE_CLIENT_FIELD_MAX,
   GoogleClient,
   KEYCHAIN_DIR,
@@ -12,7 +16,14 @@ import {
 } from "@aftermath/contracts";
 import { Schema } from "effect";
 import { app, type BrowserWindow, type IpcMainInvokeEvent, safeStorage } from "electron";
-import { GOOGLE_CLIENT_CONFIGURED_CHANNEL, SET_GOOGLE_CLIENT_CHANNEL } from "./ipc.js";
+import {
+  APPLE_CLIENT_CONFIGURED_CHANNEL,
+  EMAIL_SENDER_CONFIGURED_CHANNEL,
+  GOOGLE_CLIENT_CONFIGURED_CHANNEL,
+  SET_APPLE_CLIENT_CHANNEL,
+  SET_EMAIL_SENDER_CHANNEL,
+  SET_GOOGLE_CLIENT_CHANNEL,
+} from "./ipc.js";
 import { e2eHidden, isAppPage } from "./window.js";
 
 /*
@@ -48,6 +59,10 @@ const KEYCHAIN_READ_FAILED_MESSAGE = `${KEYCHAIN_READ_FAILED}: Aftermath could n
 const PROBE_BYTES = 16;
 export const DATA_KEY_FILE = "data-key.bin";
 export const GOOGLE_CLIENT_FILE = "google-client.bin";
+/** Sign in with Apple's client, `.p8` key included (amendment 2026-12-10). */
+export const APPLE_CLIENT_FILE = "apple-client.bin";
+/** The magic links' Cloudflare sender, API token included (amendment 2026-12-10). */
+export const EMAIL_SENDER_FILE = "email-sender.bin";
 /** MCP servers (Settings, per project): the managed servers' secret values, one Keychain-encrypted JSON map. */
 export const MCP_SECRETS_FILE = "mcp-secrets.bin";
 /** The stand-in's own AES key, in the stand-in dir (a named dir keeps it out of the data dir; the hidden fallback does not). */
@@ -172,6 +187,9 @@ interface KeychainState {
   googleClient?: GoogleClient | null;
   /** Like `googleClient`: `undefined` until read (or after a Keychain that did not work). */
   mcpSecrets?: McpSecrets;
+  /** Like `googleClient` (amendment 2026-12-10). */
+  appleClient?: AppleClient | null;
+  emailSender?: EmailSender | null;
   /**
    * Values in the file that the running server was never told (its launch read hit a Keychain that
    * did not work, so it started with none): kept under every write until a server starts with them.
@@ -329,6 +347,66 @@ export const writeGoogleClient = (v: GoogleClient | null): void => {
   s.googleClient = next;
 };
 
+/**
+ * One Keychain-held settings item (`slot` in the state, `file` under `keychain/`), read and written
+ * the way the Google client is: read once and kept; a file a working Keychain cannot open is `null`
+ * and logged once by `label` (never its content); a Keychain that does not work is tried again.
+ */
+const sealedItem = <T extends object>(slot: "appleClient" | "emailSender", file: string, is: (u: unknown) => u is T, label: string) => ({
+  read: (): T | null => {
+    const s = current();
+    const held = s[slot] as T | null | undefined;
+    if (held !== undefined) return held;
+    const where = path.join(s.dir, file);
+    if (!existsSync(where)) {
+      (s[slot] as T | null) = null;
+      return null;
+    }
+    let sealed: Buffer;
+    try {
+      sealed = readFileSync(where);
+    } catch {
+      console.error(`[desktop] keychain: ${label} could not be read`);
+      return null;
+    }
+    try {
+      const parsed: unknown = JSON.parse(s.cipher.decrypt(sealed));
+      if (is(parsed)) {
+        (s[slot] as T | null) = { ...parsed };
+        return s[slot] as T;
+      }
+    } catch {
+      // Judged below without the content.
+    }
+    if (!cipherWorks(s.cipher)) {
+      console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; ${label} is not read this time`);
+      return null;
+    }
+    console.error(`[desktop] keychain: ${label} does not open`);
+    (s[slot] as T | null) = null;
+    return null;
+  },
+  write: (v: T | null): void => {
+    const s = current();
+    ensureDir(s.dir);
+    const where = path.join(s.dir, file);
+    if (v === null) {
+      rmSync(where, { force: true });
+      (s[slot] as T | null) = null;
+      return;
+    }
+    writePrivate(where, s.cipher.encrypt(JSON.stringify(v)));
+    (s[slot] as T | null) = { ...v };
+  },
+});
+
+const appleItem = sealedItem("appleClient", APPLE_CLIENT_FILE, Schema.is(AppleClient), "the Apple client");
+const emailItem = sealedItem("emailSender", EMAIL_SENDER_FILE, Schema.is(EmailSender), "the email sender");
+export const readAppleClient = appleItem.read;
+export const writeAppleClient = appleItem.write;
+export const readEmailSender = emailItem.read;
+export const writeEmailSender = emailItem.write;
+
 const isMcpSecrets = Schema.is(McpSecrets);
 
 /**
@@ -406,14 +484,18 @@ export const writeMcpSecrets = (values: McpSecrets): boolean => {
 };
 
 /** What every server child is told at start: the data key and, when saved, the Google client and the MCP secrets. */
-export const launchSecrets = (): Pick<SERVER_CONFIG, "dataKey" | "googleClient" | "mcpSecrets"> => {
+export const launchSecrets = (): Pick<SERVER_CONFIG, "dataKey" | "googleClient" | "appleClient" | "emailSender" | "mcpSecrets"> => {
   const googleClient = readGoogleClient();
+  const appleClient = readAppleClient();
+  const emailSender = readEmailSender();
   const mcpSecrets = readMcpSecrets();
   // A server told the whole map knows every value: nothing is unseen any more.
   if (current().mcpSecrets !== undefined) current().mcpSecretsUnseen = undefined;
   return {
     dataKey: dataKey().toString(DATA_KEY_ENCODING),
     ...(googleClient === null ? {} : { googleClient }),
+    ...(appleClient === null ? {} : { appleClient }),
+    ...(emailSender === null ? {} : { emailSender }),
     ...(Object.keys(mcpSecrets).length === 0 ? {} : { mcpSecrets }),
   };
 };
@@ -433,6 +515,29 @@ const decodeInput = (raw: unknown): GoogleClient | null | undefined => {
   const id = field(clientId);
   const secret = field(clientSecret);
   return id === null || secret === null ? undefined : { clientId: id, clientSecret: secret };
+};
+
+/** The renderer's Apple form, checked again here (and the key must import as P-256), or `undefined`. `null` clears. */
+const decodeApple = (raw: unknown): AppleClient | null | undefined => {
+  if (raw === null) return null;
+  if (typeof raw !== "object") return undefined;
+  const { value, errors } = checkAppleClient(raw as Record<string, unknown>);
+  if (Object.keys(errors).length > 0) return undefined;
+  try {
+    const key = createPrivateKey({ key: value.privateKey, format: "pem" });
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return undefined;
+  } catch {
+    return undefined;
+  }
+  return value;
+};
+
+/** The renderer's email form, checked again here, or `undefined`. `null` clears. */
+const decodeEmail = (raw: unknown): EmailSender | null | undefined => {
+  if (raw === null) return null;
+  if (typeof raw !== "object") return undefined;
+  const { value, errors } = checkEmailSender(raw as Record<string, unknown>);
+  return Object.keys(errors).length > 0 ? undefined : value;
 };
 
 /** Only the window's own main frame, showing the app's page, may reach the Keychain handlers. */
@@ -457,4 +562,21 @@ export const installSecretsIpc = (win: BrowserWindow, post: (m: SHELL_TO_SERVER)
     if (!fromAppPage(event)) return false;
     return readGoogleClient() !== null;
   });
+  // Amendment 2026-12-10: Sign in with Apple's client and the magic links' sender, the same way.
+  win.webContents.ipc.handle(SET_APPLE_CLIENT_CHANNEL, (event, raw: unknown): void => {
+    if (!fromAppPage(event)) throw new Error("refused");
+    const next = decodeApple(raw);
+    if (next === undefined) throw new Error("invalid Apple client");
+    writeAppleClient(next);
+    post(next === null ? { type: "apple-client-cleared" } : { type: "apple-client", client: next });
+  });
+  win.webContents.ipc.handle(APPLE_CLIENT_CONFIGURED_CHANNEL, (event): boolean => fromAppPage(event) && readAppleClient() !== null);
+  win.webContents.ipc.handle(SET_EMAIL_SENDER_CHANNEL, (event, raw: unknown): void => {
+    if (!fromAppPage(event)) throw new Error("refused");
+    const next = decodeEmail(raw);
+    if (next === undefined) throw new Error("invalid email sender");
+    writeEmailSender(next);
+    post(next === null ? { type: "email-sender-cleared" } : { type: "email-sender", sender: next });
+  });
+  win.webContents.ipc.handle(EMAIL_SENDER_CONFIGURED_CHANNEL, (event): boolean => fromAppPage(event) && readEmailSender() !== null);
 };

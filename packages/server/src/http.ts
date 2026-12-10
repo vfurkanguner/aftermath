@@ -3,7 +3,7 @@ import { type Server, createServer } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
+import { APPLE_DISCOVERY_URL, BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
 import { REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -172,6 +172,8 @@ export interface StartServerOptions {
   readonly testAdbEmuScan?: boolean | undefined;
   /** E2E only: the fake issuer's discovery URL Google sign-in uses instead of Google's. */
   readonly testOidcDiscovery?: string | undefined;
+  /** E2E only: the fake Cloudflare API base for magic links and test mails. */
+  readonly testEmailApi?: string | undefined;
   /** E2E only: a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs?: number | undefined;
   /** E2E only: while this file exists, storing a passkey fails. */
@@ -409,6 +411,10 @@ export const startServer = (
         dataDir: opts.dataDir,
         secrets: opts.secrets,
         discoveryUrl: opts.testOidcDiscovery ?? GOOGLE_DISCOVERY_URL,
+        // E2E: the fake issuer stands in for Apple too, reached directly (no relay, `query` mode).
+        appleDiscoveryUrl: opts.testOidcDiscovery ?? APPLE_DISCOVERY_URL,
+        appleDirect: opts.testOidcDiscovery !== undefined,
+        emailApiBase: opts.testEmailApi,
         attemptTtlMs: opts.testAuthAttemptTtlMs,
         failPasskeyInsertFile: opts.testFailPasskeyInsertFile,
       }),

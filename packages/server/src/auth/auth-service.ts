@@ -2,6 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  APPLE_AUTHORIZE_PREFIX,
+  APPLE_PROVIDER_ID,
+  APPLE_RELAY_START_PATH,
   AUTH_ATTEMPT_PARAM,
   AUTH_BEGIN_PATH,
   AUTH_CEREMONY_SCRIPT_PATH,
@@ -12,18 +15,28 @@ import {
   type AuthState,
   AuthUnavailable,
   DB_FILE,
+  EmailSendFailed,
   GOOGLE_PROVIDER_ID,
+  isEmailAddress,
+  MAGIC_LINK_TTL_S,
+  MAGIC_LINK_VERIFY_PATH,
+  maskEmail,
   PASSKEY_API_PREFIX,
   PASSKEY_EMAIL_MAX,
   PASSKEY_NAME_MAX,
   PasskeyDeleteRefused,
   type PasskeyInfo,
   type SignInOptions,
+  VERIFY_EMAIL_PATH,
 } from "@aftermath/contracts";
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
 import { Context, Data, Deferred, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
+import { appleSecretCache } from "./apple-secret.js";
+import { type EmailLimiter, magicLinkMessage, makeEmailLimiter, sendEmail, testMessage, verifyEmailMessage } from "./cloudflare-email.js";
 import {
+  APPLE_CALLBACK_PATH,
+  APPLE_CORE_CALLBACK_PATH,
   AUTH_TABLES,
   type AuthHooks,
   type BetterAuthInstance,
@@ -82,9 +95,17 @@ export const ATTEMPT_COOKIE = "aftermath_auth_attempt";
  */
 const PASSKEY_ATTEMPT_COOKIE = "aftermath_auth_passkey";
 const DONE_ATTEMPT_COOKIE = "aftermath_auth_done";
-const ATTEMPT_COOKIES: Readonly<Record<"google" | "passkey" | "done", { name: string; path: string }>> = {
+/** Amendment 2026-12-10: Apple's callback, the magic-link verify route and Aftermath's own verify-email route. */
+const APPLE_ATTEMPT_COOKIE = "aftermath_auth_apple";
+const MAGIC_ATTEMPT_COOKIE = "aftermath_auth_magic";
+const VERIFY_ATTEMPT_COOKIE = "aftermath_auth_verify";
+type CookieSlot = AuthMethod | "verify" | "done";
+const ATTEMPT_COOKIES: Readonly<Record<CookieSlot, { name: string; path: string }>> = {
   google: { name: ATTEMPT_COOKIE, path: GOOGLE_CALLBACK_PATH },
   passkey: { name: PASSKEY_ATTEMPT_COOKIE, path: PASSKEY_API_PREFIX },
+  apple: { name: APPLE_ATTEMPT_COOKIE, path: APPLE_CALLBACK_PATH },
+  "magic-link": { name: MAGIC_ATTEMPT_COOKIE, path: MAGIC_LINK_VERIFY_PATH },
+  verify: { name: VERIFY_ATTEMPT_COOKIE, path: VERIFY_EMAIL_PATH },
   done: { name: DONE_ATTEMPT_COOKIE, path: AUTH_DONE_PATH },
 };
 const OUR_COOKIE = /^aftermath_auth_/;
@@ -128,6 +149,16 @@ const ATTEMPT_DEAD = "attempt_not_live";
  */
 const ACCOUNT_NOT_LINKED = "account_not_linked";
 const REFUSED_CODES: ReadonlySet<string> = new Set([NOT_OWNER, ACCOUNT_NOT_LINKED]);
+/** No owner yet and "Allow sign-up" is off (Apple, magic link). */
+const SIGN_UP_OFF = "sign_up_off";
+/** A magic link that was used, expired, or belongs to no live attempt of this browser. */
+const LINK_INVALID = "link_invalid";
+/** Better Auth's magic-link verify answers these for a used or unknown token. */
+const LINK_INVALID_CODES: ReadonlySet<string> = new Set([LINK_INVALID, "INVALID_TOKEN"]);
+/** `auth_meta` key of "Allow sign-up" ("1" on; absent or anything else off). */
+const ALLOW_SIGN_UP_KEY = "allow_sign_up";
+/** Aftermath's own verify-email token. */
+const VERIFY_TOKEN_BYTES = 32;
 const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method: null };
 
 export interface Owner {
@@ -135,6 +166,8 @@ export interface Owner {
   readonly name: string;
   readonly email: string;
   readonly googleSub: string | null;
+  readonly appleSub: string | null;
+  readonly emailVerified: boolean;
 }
 
 /** The signed-in account has no Google account here (or Google is not set up): no fresh ID token. */
@@ -167,7 +200,11 @@ export interface AuthServiceShape {
   readonly googleVerification: Effect.Effect<{ readonly discoveryUrl: string; readonly clientId: string | undefined }>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
-  readonly start: (method: AuthMethod, purpose: AuthPurpose) => Effect.Effect<{ url: string }, AuthUnavailable>;
+  readonly start: (method: AuthMethod, purpose: AuthPurpose, email?: string) => Effect.Effect<{ url: string }, AuthUnavailable>;
+  /** "Allow sign-up" (amendment 2026-12-10). */
+  readonly setAllowSignUp: (allow: boolean) => Effect.Effect<void>;
+  /** Settings → Sign-in → Email: one test mail, rate-limited like links. */
+  readonly sendTestEmail: (to: string) => Effect.Effect<void, EmailSendFailed>;
   readonly cancel: Effect.Effect<void>;
   readonly options: Effect.Effect<SignInOptions>;
   readonly signOut: Effect.Effect<void>;
@@ -197,6 +234,14 @@ export interface AuthServiceConfig {
   readonly attemptTtlMs: number | undefined;
   /** E2E only: while this file exists, storing a passkey fails. */
   readonly failPasskeyInsertFile?: string | undefined;
+  /** Apple's discovery URL, or the fake issuer's in a dev-profile test. */
+  readonly appleDiscoveryUrl?: string | undefined;
+  /** E2E only: Apple's callback comes straight back to this server (no relay, `query` mode). */
+  readonly appleDirect?: boolean | undefined;
+  /** E2E only: the fake Cloudflare API base. */
+  readonly emailApiBase?: string | undefined;
+  /** Unit tests: the sender's `fetch`. */
+  readonly emailFetch?: ((input: string, init: RequestInit) => Promise<Response>) | undefined;
 }
 
 const parseCookies = (header: string | null): Map<string, string> => {
@@ -212,8 +257,16 @@ const parseCookies = (header: string | null): Map<string, string> => {
 /** The attempt cookie's value on a Better Auth route (the passkey routes' or the callback's): the ceremony key `/auth/begin` minted. */
 const attemptKeyOf = (cookie: string | null): string | undefined => {
   const cookies = parseCookies(cookie);
-  return cookies.get(PASSKEY_ATTEMPT_COOKIE) ?? cookies.get(ATTEMPT_COOKIE);
+  return (
+    cookies.get(PASSKEY_ATTEMPT_COOKIE) ??
+    cookies.get(ATTEMPT_COOKIE) ??
+    cookies.get(APPLE_ATTEMPT_COOKIE) ??
+    cookies.get(MAGIC_ATTEMPT_COOKIE) ??
+    cookies.get(VERIFY_ATTEMPT_COOKIE)
+  );
 };
+
+const sha256 = (value: string): string => createHash("sha256").update(value).digest("base64url");
 
 /** The WebAuthn challenge a passkey response signed (its `clientDataJSON`), if it parses. */
 const challengeOf = (body: unknown): string | undefined => {
@@ -309,6 +362,12 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
       );
       const sealer = config.secrets?.sealer;
       const googleClient = config.secrets?.googleClient;
+      const appleClient = config.secrets?.appleClient;
+      const emailSender = config.secrets?.emailSender;
+      const appleSecret = appleSecretCache();
+      const limiter: EmailLimiter = makeEmailLimiter();
+      /** The address a magic-link sign-up attempt was started for (by attempt id; only the newest is kept). */
+      let attemptEmail: { id: string; email: string } | undefined;
 
       // The Better Auth secret: random per install, sealed with the data key. Without a data key
       // (the standalone server) it lives for this process only.
@@ -330,19 +389,30 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return fresh;
       })();
 
+      /**
+       * The owner: the first account with a way to sign in (a passkey, a provider account, or, for
+       * a magic-link sign-up, a verified email it signed in with: `auth_meta` `magic_owner`).
+       */
       const readOwner = (): Owner | undefined => {
         const row = db
           .prepare(
-            `SELECT u.id AS userId, u.name AS name, u.email AS email,
-               (SELECT a.accountId FROM ${AUTH_TABLES.account} a WHERE a.userId = u.id AND a.providerId = ? ORDER BY a.rowid LIMIT 1) AS googleSub
+            `SELECT u.id AS userId, u.name AS name, u.email AS email, u.emailVerified AS emailVerified,
+               (SELECT a.accountId FROM ${AUTH_TABLES.account} a WHERE a.userId = u.id AND a.providerId = ? ORDER BY a.rowid LIMIT 1) AS googleSub,
+               (SELECT a.accountId FROM ${AUTH_TABLES.account} a WHERE a.userId = u.id AND a.providerId = ? ORDER BY a.rowid LIMIT 1) AS appleSub
              FROM ${AUTH_TABLES.user} u
              WHERE EXISTS (SELECT 1 FROM ${AUTH_TABLES.passkey} p WHERE p.userId = u.id)
                 OR EXISTS (SELECT 1 FROM ${AUTH_TABLES.account} a WHERE a.userId = u.id)
+                OR EXISTS (SELECT 1 FROM auth_meta m WHERE m.key = 'magic_owner' AND m.value = u.id)
              ORDER BY u.rowid LIMIT 1`,
           )
-          .get(GOOGLE_PROVIDER_ID) as { userId: string; name: string; email: string; googleSub: string | null } | undefined;
-        return row === undefined ? undefined : { ...row };
+          .get(GOOGLE_PROVIDER_ID, APPLE_PROVIDER_ID) as
+          | { userId: string; name: string; email: string; emailVerified: number; googleSub: string | null; appleSub: string | null }
+          | undefined;
+        return row === undefined ? undefined : { ...row, emailVerified: Number(row.emailVerified) === 1 };
       };
+
+      const allowSignUp = (): boolean =>
+        (db.prepare(`SELECT value FROM auth_meta WHERE key = ?`).get(ALLOW_SIGN_UP_KEY) as { value: string } | undefined)?.value === "1";
 
       const readState = (): AuthState => {
         const row = db
@@ -384,24 +454,33 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return (googleClient?.get() ?? null) === null ? "register" : undefined;
       };
 
-      const googleSubOf = (userId: string): string | undefined =>
+      const subOf = (userId: string, providerId: string): string | undefined =>
         (
-          db.prepare(`SELECT accountId FROM ${AUTH_TABLES.account} WHERE userId = ? AND providerId = ? LIMIT 1`).get(userId, GOOGLE_PROVIDER_ID) as
+          db.prepare(`SELECT accountId FROM ${AUTH_TABLES.account} WHERE userId = ? AND providerId = ? LIMIT 1`).get(userId, providerId) as
             | { accountId: string }
             | undefined
         )?.accountId;
+      const googleSubOf = (userId: string): string | undefined => subOf(userId, GOOGLE_PROVIDER_ID);
+
+      const appleSet = (): boolean => (appleClient?.get() ?? null) !== null;
+      const emailSet = (): boolean => (emailSender?.get() ?? null) !== null;
 
       /**
-       * Who may link Google now (spec: "Google stays available as recovery when configured"): the
-       * owner, signed in here, with no Google account yet, while a Google client is saved.
+       * Who may link a provider now (spec: "Google stays available as recovery when configured";
+       * amendment 2026-12-10 for Apple): the owner, signed in here, with no account of that
+       * provider yet, while the provider is set up. Starting it signed in is the owner's confirmation.
        */
-      const linkTarget = (): { userId: string; email: string } | undefined => {
+      const linkTarget = (providerId: string = GOOGLE_PROVIDER_ID): { userId: string; email: string } | undefined => {
         const me = readSignedInUser();
         const owner = readOwner();
         if (me === undefined || owner === undefined || me.userId !== owner.userId) return undefined;
-        if (googleSubOf(me.userId) !== undefined || (googleClient?.get() ?? null) === null) return undefined;
+        if (subOf(me.userId, providerId) !== undefined) return undefined;
+        const configured = providerId === GOOGLE_PROVIDER_ID ? (googleClient?.get() ?? null) !== null : providerId === APPLE_PROVIDER_ID ? appleSet() : false;
+        if (!configured) return undefined;
         return { userId: me.userId, email: me.email };
       };
+      const linkProviderOf = (purpose: AttemptPurpose): string | undefined =>
+        purpose === "link-google" ? GOOGLE_PROVIDER_ID : purpose === "link-apple" ? APPLE_PROVIDER_ID : undefined;
 
       const userIdsNow = (): Set<string> =>
         new Set((db.prepare(`SELECT id FROM ${AUTH_TABLES.user}`).all() as { id: string }[]).map((r) => r.id));
@@ -471,33 +550,48 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         validate: ({ action, providerId, sub, userId, proof }) => {
           const attempt = liveFor(proof);
           if (attempt === undefined) return ATTEMPT_DEAD;
-          // Review R2: a link happens only in the explicit link-google flow, for the signed-in owner.
+          // Review R2: a link happens only in the explicit link flow of that provider, for the signed-in owner.
           if (action === "link-account") {
-            const target = linkTarget();
-            return attempt.purpose === "link-google" && providerId === GOOGLE_PROVIDER_ID && target !== undefined && userId === target.userId
-              ? undefined
-              : NOT_OWNER;
+            const linking = linkProviderOf(attempt.purpose);
+            const target = linking === undefined ? undefined : linkTarget(linking);
+            return linking !== undefined && providerId === linking && target !== undefined && userId === target.userId ? undefined : NOT_OWNER;
           }
           if (attempt.purpose !== "sign-in") return NOT_OWNER;
           const owner = readOwner();
-          if (owner === undefined) return undefined;
-          if (providerId !== GOOGLE_PROVIDER_ID) return NOT_OWNER;
-          if (owner.googleSub !== null) return sub === owner.googleSub ? undefined : NOT_OWNER;
-          // A passkey-only owner's Google account is linked from Settings (link-google), never here.
+          if (owner === undefined) {
+            // Amendment 2026-12-10: Apple and magic link make the first owner only with "Allow sign-up" on.
+            if ((attempt.method === "apple" || attempt.method === "magic-link") && !allowSignUp()) return SIGN_UP_OFF;
+            return undefined;
+          }
+          if (providerId === GOOGLE_PROVIDER_ID && owner.googleSub !== null) return sub === owner.googleSub ? undefined : NOT_OWNER;
+          if (providerId === APPLE_PROVIDER_ID && owner.appleSub !== null) return sub === owner.appleSub ? undefined : NOT_OWNER;
+          // A provider not linked to the owner is linked from Settings, never here (not by email either);
+          // a magic link never makes a second account.
           return NOT_OWNER;
         },
         accountLinked: (account, proof) => {
           const attempt = liveFor(proof);
-          if (attempt?.purpose !== "link-google" || account.providerId !== GOOGLE_PROVIDER_ID) return;
+          const linking = attempt === undefined ? undefined : linkProviderOf(attempt.purpose);
+          if (attempt === undefined || linking === undefined || account.providerId !== linking) return;
           attempts.bind(attempt.id);
         },
         // Adding a passkey never signs anyone in: only a sign-in attempt makes a session.
         mayCreateSession: (proof) => liveFor(proof)?.purpose === "sign-in",
         sessionCreated: (session, proof) => {
           const attempt = liveFor(proof);
-          if (attempt === undefined || attempt.purpose !== "sign-in") {
+          const owner = readOwner();
+          // The owner rule, once more: a session for any other account (a magic link that found
+          // another row by email, say) never binds.
+          const ownerOk = owner === undefined || owner.userId === session.userId;
+          if (attempt === undefined || attempt.purpose !== "sign-in" || !ownerOk) {
             db.prepare(`DELETE FROM ${AUTH_TABLES.session} WHERE id = ?`).run(session.id);
             return;
+          }
+          // A magic-link sign-up's account has no passkey or provider row: mark it as the owner.
+          if (attempt.method === "magic-link" && owner === undefined) {
+            db.prepare(`INSERT INTO auth_meta (key, value) VALUES ('magic_owner', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(
+              session.userId,
+            );
           }
           // One signed-in session per Mac: this one replaces any earlier.
           inSavepoint(db, () => {
@@ -516,11 +610,31 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
       let port: number | undefined;
       let localhostTaken = false;
       let built: { key: string; auth: BetterAuthInstance } | undefined;
+      /** The magic-link attempt `send` belongs to (set around the in-process call that sends). */
+      let sendingFor: Attempt | undefined;
+      const magicLinkConfig = {
+        send: async ({ email, url, token }: { email: string; url: string; token: string }): Promise<void> => {
+          const attempt = sendingFor;
+          const sender = emailSender?.get() ?? null;
+          if (attempt === undefined || sender === null) throw new Error("no magic-link attempt");
+          // This attempt's flow is now this token: the verify request must carry exactly it.
+          attempts.setState(attempt.id, token);
+          const result = await sendEmail(sender, magicLinkMessage(email, url, MAGIC_LINK_TTL_S / 60), { apiBase: config.emailApiBase, fetch: config.emailFetch });
+          if (!result.ok) {
+            console.error(`[auth] magic link to ${maskEmail(email)} not sent (${result.reason}${result.detail === null ? "" : `: ${result.detail}`})`);
+            throw new Error("send failed");
+          }
+        },
+      };
       const authInstance = (): BetterAuthInstance | undefined => {
         if (port === undefined) return undefined;
         const client = googleClient?.get() ?? null;
+        const apple = appleClient?.get() ?? null;
+        const appleJwt = apple === null ? null : appleSecret(apple);
+        const magic = emailSet();
         const origin = `http://localhost:${port}`;
-        const key = JSON.stringify([origin, client?.clientId ?? null, client?.clientSecret ?? null]);
+        const appleRedirect = apple === null ? null : config.appleDirect === true ? `${origin}${APPLE_CALLBACK_PATH}` : apple.returnUrl;
+        const key = JSON.stringify([origin, client?.clientId ?? null, client?.clientSecret ?? null, apple?.servicesId ?? null, appleJwt, appleRedirect, magic]);
         if (built?.key !== key) {
           built = {
             key,
@@ -530,6 +644,17 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
               db,
               googleClient: client,
               discoveryUrl: config.discoveryUrl,
+              apple:
+                apple === null || appleJwt === null || appleRedirect === null
+                  ? null
+                  : {
+                      servicesId: apple.servicesId,
+                      clientSecret: appleJwt,
+                      discoveryUrl: config.appleDiscoveryUrl ?? config.discoveryUrl,
+                      redirectURI: appleRedirect,
+                      responseMode: config.appleDirect === true ? "query" : "form_post",
+                    },
+              magicLink: magic ? magicLinkConfig : null,
               hooks,
               failPasskeyInsertFile: config.failPasskeyInsertFile,
             }),
@@ -540,7 +665,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
 
       const attemptCookies = (attempt: Attempt, sameSite: "Lax" | "Strict"): [string, string][] => {
         const ttlS = Math.max(1, Math.ceil((attempt.expiresAt - Date.now()) / MS_PER_SECOND));
-        return [ATTEMPT_COOKIES[attempt.method], ATTEMPT_COOKIES.done].map(({ name, path }) => [
+        const slot: CookieSlot = attempt.purpose === "verify-email" ? "verify" : attempt.method;
+        return [ATTEMPT_COOKIES[slot], ATTEMPT_COOKIES.done].map(({ name, path }) => [
           "set-cookie",
           `${name}=${attempt.key ?? ""}; Path=${path}; Max-Age=${ttlS}; HttpOnly; SameSite=${sameSite}`,
         ]);
@@ -641,30 +767,99 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return new Response(null, { status: HTTP_FOUND, headers });
       };
 
+      /** The address a magic-link attempt mails: the owner's, or (no owner yet) the one typed for sign-up. */
+      const magicAddressOf = (attempt: Attempt): string | undefined => {
+        if (attempt.purpose === "verify-email") return readSignedInUser()?.email;
+        const owner = readOwner();
+        if (owner !== undefined) return owner.emailVerified ? owner.email : undefined;
+        return attemptEmail?.id === attempt.id ? attemptEmail.email : undefined;
+      };
+
+      /** `/auth/begin` for a magic link or a verify-email round: send the mail, then "check your inbox". */
+      const beginEmail = async (attempt: Attempt): Promise<Response> => {
+        const address = magicAddressOf(attempt);
+        const sender = emailSender?.get() ?? null;
+        const auth = authInstance();
+        if (address === undefined || sender === null || auth === undefined || port === undefined) {
+          attempts.fail(attempt.id);
+          return page(HTTP_GONE, ceremonyPage(PAGE_COPY.unavailable, PAGE_COPY.didntFinishNote));
+        }
+        const allowed = limiter.take(address);
+        if (!allowed.ok) {
+          attempts.fail(attempt.id);
+          const minutes = Math.max(1, Math.ceil(allowed.retryInMs / 60_000));
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.tooManyLinks, PAGE_COPY.tooManyLinksNote(minutes)));
+        }
+        let sent: boolean;
+        if (attempt.purpose === "verify-email") {
+          // Aftermath's own link: only its hash is kept, as the attempt's flow.
+          const token = randomBytes(VERIFY_TOKEN_BYTES).toString("base64url");
+          attempts.setState(attempt.id, sha256(token));
+          const link = `http://localhost:${port}${VERIFY_EMAIL_PATH}?token=${token}`;
+          const result = await sendEmail(sender, verifyEmailMessage(address, link, MAGIC_LINK_TTL_S / 60), { apiBase: config.emailApiBase, fetch: config.emailFetch });
+          if (!result.ok) console.error(`[auth] verify-email to ${maskEmail(address)} not sent (${result.reason})`);
+          sent = result.ok;
+        } else {
+          sendingFor = attempt;
+          const answer = await auth.api
+            .signInMagicLink({ body: { email: address, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH }, headers: new Headers(), asResponse: true })
+            .catch(() => null)
+            .finally(() => {
+              sendingFor = undefined;
+            });
+          sent = answer !== null && answer.ok && attempt.state !== undefined;
+        }
+        if (!sent) {
+          attempts.fail(attempt.id);
+          return page(HTTP_GONE, ceremonyPage(PAGE_COPY.linkNotSent, PAGE_COPY.didntFinishNote));
+        }
+        // The link opens from a mail app: a cross-site top-level navigation, which `Lax` lets carry the cookie.
+        return page(HTTP_OK, ceremonyPage(PAGE_COPY.checkInbox, PAGE_COPY.checkInboxNote(maskEmail(address), MAGIC_LINK_TTL_S / 60)), attemptCookies(attempt, "Lax"));
+      };
+
+      /** Apple's authorize URL goes through the owner's relay (Apple refuses localhost return URLs). */
+      const viaRelay = (target: string): string | undefined => {
+        if (config.appleDirect === true) return target;
+        const apple = appleClient?.get() ?? null;
+        if (apple === null || port === undefined || !target.startsWith(APPLE_AUTHORIZE_PREFIX)) return undefined;
+        const relay = new URL(APPLE_RELAY_START_PATH, new URL(apple.returnUrl).origin);
+        relay.searchParams.set("port", String(port));
+        relay.searchParams.set("to", target);
+        return relay.toString();
+      };
+
       const begin = async (url: URL): Promise<Response> => {
         const attempt = attempts.begin(url.searchParams.get(AUTH_ATTEMPT_PARAM) ?? "");
         if (attempt === undefined) return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
         if (attempt.purpose === "pair") return beginPair(attempt);
         if (attempt.method === "passkey") return beginPasskey(attempt);
+        if (attempt.method === "magic-link") return beginEmail(attempt);
         const auth = authInstance();
-        if (attempt.method !== "google" || auth === undefined || (googleClient?.get() ?? null) === null) {
+        const providerId = attempt.method === "apple" ? APPLE_PROVIDER_ID : GOOGLE_PROVIDER_ID;
+        const configured = attempt.method === "apple" ? appleSet() : (googleClient?.get() ?? null) !== null;
+        if (auth === undefined || !configured) {
           attempts.fail(attempt.id);
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.unavailable, PAGE_COPY.didntFinishNote));
         }
         // In-process: no Better Auth route but the callback is reachable over HTTP (`handleApi`).
         let started: Response | null;
-        if (attempt.purpose === "link-google") {
+        const linking = linkProviderOf(attempt.purpose);
+        if (linking !== undefined && linking === providerId) {
           // Review R2: the explicit link, for the signed-in owner only (checked again at the callback).
-          const target = linkTarget();
-          const link = (auth.api as unknown as Record<string, (args: unknown) => Promise<Response>>).aftermathLinkGoogle;
+          const target = linkTarget(linking);
+          const link = (auth.api as unknown as Record<string, (args: unknown) => Promise<Response>>).aftermathLinkProvider;
           started =
             target === undefined || link === undefined
               ? null
-              : await link({ body: { ...target, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH }, headers: new Headers(), asResponse: true }).catch(() => null);
+              : await link({
+                  body: { providerId: linking, ...target, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH },
+                  headers: new Headers(),
+                  asResponse: true,
+                }).catch(() => null);
         } else if (attempt.purpose === "sign-in") {
           started = await auth.api
             .signInSocial({
-              body: { provider: GOOGLE_PROVIDER_ID, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH, disableRedirect: true },
+              body: { provider: providerId, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH, disableRedirect: true },
               headers: new Headers(),
               asResponse: true,
             })
@@ -674,14 +869,15 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         }
         const body = started === null ? null : ((await started.json().catch(() => null)) as { url?: unknown } | null);
         const state = typeof body?.url === "string" ? stateOfUrl(body.url) : undefined;
-        if (started === null || !started.ok || typeof body?.url !== "string" || state === undefined) {
+        const location = typeof body?.url !== "string" ? undefined : attempt.method === "apple" ? viaRelay(body.url) : body.url;
+        if (started === null || !started.ok || location === undefined || state === undefined) {
           attempts.fail(attempt.id);
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
         }
         // The flow this attempt began: its callback must carry exactly this state.
         attempts.setState(attempt.id, state);
         const headers = new Headers(CEREMONY_HEADERS);
-        headers.set("location", body.url);
+        headers.set("location", location);
         for (const cookie of started.headers.getSetCookie()) headers.append("set-cookie", cookie);
         // The issuer's redirect back is a cross-site top-level navigation: `Lax` lets it carry the cookie.
         for (const [name, value] of attemptCookies(attempt, "Lax")) headers.append(name, value);
@@ -706,14 +902,29 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         if (attempt?.status === "bound" && attempt.purpose === "link-google") {
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.googleLinked, PAGE_COPY.googleLinkedNote), clear);
         }
+        if (attempt?.status === "bound" && attempt.purpose === "link-apple") {
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.appleLinked, PAGE_COPY.appleLinkedNote), clear);
+        }
+        if (attempt?.status === "bound" && attempt.purpose === "verify-email") {
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.emailVerified, PAGE_COPY.emailVerifiedNote), clear);
+        }
         if (attempt?.status === "bound") {
           const state = SubscriptionRef.getUnsafe(stateRef);
           const who = state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : undefined;
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.signedIn, PAGE_COPY.signedInNote, who), clear);
         }
-        if (REFUSED_CODES.has(url.searchParams.get("error") ?? "") && attempt !== undefined && attempt.status === "pending") {
+        const error = url.searchParams.get("error") ?? "";
+        if (REFUSED_CODES.has(error) && attempt !== undefined && attempt.status === "pending") {
           attempts.refuse(attempt.id);
-          return page(HTTP_OK, ceremonyPage(PAGE_COPY.refused, PAGE_COPY.refusedNote), clear);
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.refused, attempt.method === "apple" ? PAGE_COPY.refusedLinkNote : PAGE_COPY.refusedNote), clear);
+        }
+        if (error === SIGN_UP_OFF && attempt !== undefined && attempt.status === "pending") {
+          attempts.refuse(attempt.id);
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.signUpOff, PAGE_COPY.signUpOffNote), clear);
+        }
+        if (LINK_INVALID_CODES.has(error)) {
+          if (attempt !== undefined && attempt.status === "pending") attempts.fail(attempt.id);
+          return page(HTTP_GONE, ceremonyPage(PAGE_COPY.linkInvalid, PAGE_COPY.linkInvalidNote), clear);
         }
         if (attempt !== undefined && attempt.status === "pending") attempts.fail(attempt.id);
         return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote), clear);
@@ -791,6 +1002,60 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return new Response(JSON.stringify({ ok: true }), { status: HTTP_OK, headers: out });
       };
 
+      const redirectToDone = (error?: string): Response => {
+        const headers = new Headers(CEREMONY_HEADERS);
+        headers.set("location", error === undefined ? AUTH_DONE_PATH : `${AUTH_DONE_PATH}?error=${error}`);
+        return new Response(null, { status: HTTP_FOUND, headers });
+      };
+
+      /**
+       * The magic-link verify route (opened on purpose, amendment 2026-12-10): only with a live
+       * magic-link sign-in attempt's cookie AND the very token that attempt sent. A used, expired
+       * or foreign link lands on "This link was used or has expired". Better Auth's session cookie
+       * never reaches the browser.
+       */
+      const magicLinkApi = async (request: Request, url: URL): Promise<Response> => {
+        if (request.method !== "GET") return notFound();
+        const token = url.searchParams.get("token") ?? "";
+        const attempt = token === "" ? undefined : attempts.liveFor(attemptKeyOf(request.headers.get("cookie")), token);
+        if (attempt === undefined || attempt.method !== "magic-link" || attempt.purpose !== "sign-in") return redirectToDone(LINK_INVALID);
+        const auth = authInstance();
+        if (auth === undefined) return redirectToDone(CALLBACK_FAILED);
+        // Only the token goes on, and the callbacks are always `/auth/done`.
+        const forward = new URL(MAGIC_LINK_VERIFY_PATH, url);
+        forward.searchParams.set("token", token);
+        forward.searchParams.set("callbackURL", AUTH_DONE_PATH);
+        forward.searchParams.set("errorCallbackURL", AUTH_DONE_PATH);
+        const headers = withoutFlow(request.headers);
+        headers.set(FLOW_HEADER, token);
+        const before = userIdsNow();
+        const answer = await auth.handler(new Request(forward, { method: "GET", headers })).catch(() => null);
+        // An account made by a verify that did not bind (a refusal, a failure) leaves nothing behind.
+        if (attempt.status !== "bound") dropAccountsWithoutCredential(before);
+        const location = answer?.headers.get("location") ?? null;
+        if (answer === null || answer.status !== HTTP_FOUND || location === null || new URL(location, url).pathname !== AUTH_DONE_PATH) {
+          return redirectToDone(CALLBACK_FAILED);
+        }
+        const out = new Headers(CEREMONY_HEADERS);
+        out.set("location", location);
+        for (const cookie of answer.headers.getSetCookie()) if (!SESSION_COOKIE.test(cookie)) out.append("set-cookie", cookie);
+        return new Response(null, { status: HTTP_FOUND, headers: out });
+      };
+
+      /** Aftermath's own verify-email link: the signed-in owner's email becomes verified. */
+      const verifyEmail = (request: Request, url: URL): Response => {
+        const token = url.searchParams.get("token") ?? "";
+        const attempt = token === "" ? undefined : attempts.liveFor(attemptKeyOf(request.headers.get("cookie")), sha256(token));
+        const me = readSignedInUser();
+        const owner = readOwner();
+        if (attempt === undefined || attempt.purpose !== "verify-email" || me === undefined || owner === undefined || me.userId !== owner.userId) {
+          return redirectToDone(LINK_INVALID);
+        }
+        db.prepare(`UPDATE ${AUTH_TABLES.user} SET emailVerified = 1 WHERE id = ?`).run(me.userId);
+        attempts.bind(attempt.id);
+        return redirectToDone();
+      };
+
       return {
         state: SubscriptionRef.changes(stateRef),
         attempt: SubscriptionRef.changes(attemptRef),
@@ -828,18 +1093,41 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           }),
         googleVerification: Effect.sync(() => ({ discoveryUrl: config.discoveryUrl, clientId: googleClient?.get()?.clientId })),
         onSignOut: Stream.fromPubSub(signOuts),
-        start: (method, purpose) =>
+        start: (method, purpose, email) =>
           Effect.suspend(() => {
             const unavailable = (reason: AuthUnavailable["reason"]) => Effect.fail(new AuthUnavailable({ reason }));
             const googleSet = (googleClient?.get() ?? null) !== null;
-            if (method === "google") {
-              if (purpose === "add-passkey") return unavailable("method-unavailable");
+            let signUpEmail: string | undefined;
+            if (method === "apple") {
+              if (purpose !== "sign-in" && purpose !== "link-apple") return unavailable("method-unavailable");
+              if (!appleSet()) return unavailable("apple-not-set-up");
+              if (purpose === "link-apple" && readSignedInUser() === undefined) return unavailable("not-signed-in");
+              if (purpose === "link-apple" && linkTarget(APPLE_PROVIDER_ID) === undefined) return unavailable("method-unavailable");
+              if (purpose === "sign-in" && readOwner() === undefined && !allowSignUp()) return unavailable("sign-up-off");
+            } else if (method === "magic-link") {
+              if (purpose !== "sign-in" && purpose !== "verify-email") return unavailable("method-unavailable");
+              if (!emailSet()) return unavailable("email-not-set-up");
+              const owner = readOwner();
+              if (purpose === "verify-email") {
+                const me = readSignedInUser();
+                if (me === undefined) return unavailable("not-signed-in");
+                if (owner === undefined || owner.userId !== me.userId || owner.emailVerified) return unavailable("method-unavailable");
+              } else if (owner !== undefined) {
+                if (!owner.emailVerified) return unavailable("email-not-verified");
+              } else {
+                if (!allowSignUp()) return unavailable("sign-up-off");
+                const typed = (email ?? "").trim();
+                if (!isEmailAddress(typed)) return unavailable("email-invalid");
+                signUpEmail = typed;
+              }
+            } else if (method === "google") {
+              if (purpose !== "sign-in" && purpose !== "link-google") return unavailable("method-unavailable");
               if (!googleSet) return unavailable("google-not-set-up");
               // Linking is for the signed-in owner with no Google account yet (`/auth/begin` and the callback check again).
               if (purpose === "link-google" && readSignedInUser() === undefined) return unavailable("not-signed-in");
               if (purpose === "link-google" && linkTarget() === undefined) return unavailable("method-unavailable");
             } else {
-              if (purpose === "link-google") return unavailable("method-unavailable");
+              if (purpose !== "sign-in" && purpose !== "add-passkey") return unavailable("method-unavailable");
               // A passkey is added only to the account signed in here (`/auth/begin` checks again).
               if (purpose === "add-passkey" && readSignedInUser() === undefined) return unavailable("not-signed-in");
               // Passkey-first sign-up only while Google is not set up (spec Goal 1).
@@ -848,15 +1136,43 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
             if (port === undefined) return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
             if (localhostTaken) return Effect.fail(new AuthUnavailable({ reason: "localhost-taken" }));
             const attempt = openAttempt(method, purpose);
+            attemptEmail = signUpEmail === undefined ? undefined : { id: attempt.id, email: signUpEmail };
             return Effect.succeed({ url: `http://localhost:${port}${AUTH_BEGIN_PATH}?${AUTH_ATTEMPT_PARAM}=${attempt.id}` });
+          }),
+        setAllowSignUp: (allow) =>
+          Effect.sync(() => {
+            if (allow) {
+              db.prepare(`INSERT INTO auth_meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(ALLOW_SIGN_UP_KEY);
+            } else {
+              db.prepare(`DELETE FROM auth_meta WHERE key = ?`).run(ALLOW_SIGN_UP_KEY);
+            }
+          }),
+        sendTestEmail: (to) =>
+          Effect.suspend(() => {
+            const fail = (reason: EmailSendFailed["reason"], detail: string | null = null) => Effect.fail(new EmailSendFailed({ reason, detail }));
+            const sender = emailSender?.get() ?? null;
+            if (sender === null) return fail("not-set-up");
+            const address = to.trim();
+            if (!isEmailAddress(address)) return fail("invalid-address");
+            const allowed = limiter.take(address);
+            if (!allowed.ok) return fail("rate-limited", `try again in ${Math.max(1, Math.ceil(allowed.retryInMs / 60_000))} min`);
+            return Effect.promise(() => sendEmail(sender, testMessage(address), { apiBase: config.emailApiBase, fetch: config.emailFetch })).pipe(
+              Effect.flatMap((result) => (result.ok ? Effect.void : fail(result.reason, result.detail))),
+            );
           }),
         cancel: Effect.sync(() => attempts.cancel()),
         options: Effect.sync(() => {
           const me = readSignedInUser();
+          const owner = readOwner();
           return {
             google: (googleClient?.get() ?? null) !== null,
-            ownerExists: readOwner() !== undefined,
+            ownerExists: owner !== undefined,
             accountHasGoogle: me !== undefined && googleSubOf(me.userId) !== undefined,
+            apple: appleSet(),
+            magicLink: emailSet(),
+            allowSignUp: allowSignUp(),
+            accountHasApple: me !== undefined && subOf(me.userId, APPLE_PROVIDER_ID) !== undefined,
+            ownerEmailVerified: owner?.emailVerified ?? false,
           };
         }),
         listPasskeys: Effect.sync(() => {
@@ -907,13 +1223,16 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         handleApi: async (request) => {
           const url = new URL(request.url);
           if (PASSKEY_ROUTES[url.pathname] !== undefined) return passkeyApi(request, url);
-          if (request.method !== "GET" || url.pathname !== GOOGLE_CALLBACK_PATH) return new Response(null, { status: HTTP_NOT_FOUND });
+          if (url.pathname === MAGIC_LINK_VERIFY_PATH && emailSet()) return magicLinkApi(request, url);
+          const isGoogle = url.pathname === GOOGLE_CALLBACK_PATH;
+          const isApple = url.pathname === APPLE_CALLBACK_PATH && appleSet();
+          if (request.method !== "GET" || (!isGoogle && !isApple)) return new Response(null, { status: HTTP_NOT_FOUND });
           // A pairing round's callback (its attempt cookie AND its own state): handled here, never by Better Auth.
-          const pairing = attempts.liveFor(attemptKeyOf(request.headers.get("cookie")), url.searchParams.get("state") ?? undefined);
+          const pairing = isGoogle ? attempts.liveFor(attemptKeyOf(request.headers.get("cookie")), url.searchParams.get("state") ?? undefined) : undefined;
           if (pairing?.purpose === "pair") return pairCallback(pairing, url);
           const auth = authInstance();
           if (auth === undefined) return new Response(null, { status: HTTP_GONE });
-          url.pathname = CORE_CALLBACK_PATH;
+          url.pathname = isGoogle ? CORE_CALLBACK_PATH : APPLE_CORE_CALLBACK_PATH;
           const response = await auth.handler(new Request(url, { method: "GET", headers: withoutFlow(request.headers) })).catch(() => null);
           // Success and the errors Better Auth knows to send back land on `/auth/done`; anything
           // else (its own error page, a 5xx, a thrown SQLITE_BUSY) is sent there too, where the
@@ -931,6 +1250,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           if (request.method !== "GET") return new Response(null, { status: HTTP_METHOD_NOT_ALLOWED });
           if (url.pathname === AUTH_BEGIN_PATH) return begin(url);
           if (url.pathname === AUTH_DONE_PATH) return done(request, url);
+          if (url.pathname === VERIFY_EMAIL_PATH) return verifyEmail(request, url);
           if (url.pathname === AUTH_CEREMONY_SCRIPT_PATH) return new Response(ceremonyScript, { status: HTTP_OK, headers: SCRIPT_HEADERS });
           return new Response(null, { status: HTTP_NOT_FOUND });
         },

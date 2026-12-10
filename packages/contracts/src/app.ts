@@ -119,6 +119,23 @@ export type McpSecrets = typeof McpSecrets.Type;
 /** The longest client id or secret Settings → Sign-in accepts (Google's are far shorter). */
 export const GOOGLE_CLIENT_FIELD_MAX = 512;
 export type GoogleClient = typeof GoogleClient.Type;
+/**
+ * Sign in with Apple (amendment 2026-12-10): the Services ID, Team ID, Key ID, the `.p8` key (PKCS#8
+ * PEM) and the owner's relay return URL (`https://…/apple/callback`). Keychain-held; memory only.
+ */
+export const AppleClient = Schema.Struct({
+  servicesId: Schema.String,
+  teamId: Schema.String,
+  keyId: Schema.String,
+  privateKey: Schema.String,
+  returnUrl: Schema.String,
+});
+export type AppleClient = typeof AppleClient.Type;
+/** The longest `.p8` key Settings accepts (a P-256 PKCS#8 PEM is about 250 characters). */
+export const APPLE_KEY_MAX = 4096;
+/** Email magic links (amendment 2026-12-10): Cloudflare Email Sending. The token is Keychain-held; memory only. */
+export const EmailSender = Schema.Struct({ accountId: Schema.String, apiToken: Schema.String, from: Schema.String });
+export type EmailSender = typeof EmailSender.Type;
 
 /**
  * First message the desktop main sends a utilityProcess server over `parentPort`.
@@ -136,6 +153,10 @@ export const SERVER_CONFIG = Schema.Struct({
   dataKey: Schema.optionalKey(Schema.String),
   /** Remote access: the owner's Google OAuth client, from the Keychain; the server keeps it in memory only. */
   googleClient: Schema.optionalKey(GoogleClient),
+  /** Sign in with Apple's client, from the Keychain; memory only. */
+  appleClient: Schema.optionalKey(AppleClient),
+  /** Magic links' Cloudflare sender, from the Keychain; memory only. */
+  emailSender: Schema.optionalKey(EmailSender),
   /** MCP servers (Settings, per project): the managed servers' secret values, from the Keychain; memory only. */
   mcpSecrets: Schema.optionalKey(McpSecrets),
 });
@@ -193,6 +214,12 @@ export const SHELL_TO_SERVER = Schema.Union([
   }),
   /** The owner cleared it. */
   Schema.Struct({ type: Schema.Literal("google-client-cleared") }),
+  /** The owner saved (or cleared) Sign in with Apple's client. */
+  Schema.Struct({ type: Schema.Literal("apple-client"), client: AppleClient }),
+  Schema.Struct({ type: Schema.Literal("apple-client-cleared") }),
+  /** The owner saved (or cleared) the magic links' Cloudflare sender. */
+  Schema.Struct({ type: Schema.Literal("email-sender"), sender: EmailSender }),
+  Schema.Struct({ type: Schema.Literal("email-sender-cleared") }),
   /** C1 §5: Electron `powerMonitor`: the Mac is going to sleep, or woke up. */
   Schema.Struct({ type: Schema.Literal("power"), event: Schema.Literals(["suspend", "resume"]) }),
   /**
