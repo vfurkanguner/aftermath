@@ -139,19 +139,34 @@ describe("multiple accounts", () => {
     expect(a?.overage?.left).toBe(60);
   });
 
-  test("the sidebar chip names the account with the least weekly share left", () => {
-    expect(planChip(limits, NOW)).toEqual({ accountId: "a", text: "Weekly 62% left", tone: "success" });
+  test("the sidebar chip reads only the given account, never another's", () => {
+    // b has only a 5-hour window; a's weekly windows never stand in for it.
+    expect(planChip(limits, "b", NOW)).toMatchObject({ accountId: "b", window: "five_hour", text: "5-hour 13% left", tone: "danger" });
+    // c has no rows: no chip, even though a and b have data.
+    expect(planChip(limits, "c", NOW)).toBeNull();
+    // The removed account's rows are its own: only read when that account is asked for.
+    expect(planChip(limits, "removed", NOW)?.text).toBe("Weekly 95% left");
   });
 
-  test("without a weekly window the chip falls back to the least 5-hour share", () => {
-    const fiveOnly = limits.filter((l) => l.window === "five_hour");
-    expect(planChip(fiveOnly, NOW)).toEqual({ accountId: "b", text: "5-hour 13% left", tone: "danger" });
+  test("weekly by default; the most constraining window once one is under 20 % left", () => {
+    const fine = limits.filter((l) => l.accountId === "a" && l.window !== "seven_day_opus");
+    expect(planChip(fine, "a", NOW)).toMatchObject({ window: "seven_day", text: "Weekly 62% left", tone: "success" });
+    // Opus at 15 % left: under the line, so it is shown instead of weekly.
+    expect(planChip(limits, "a", NOW)).toMatchObject({ window: "seven_day_opus", text: "Weekly · Opus 15% left", tone: "danger" });
+    // Exactly 20 % left is not under the line.
+    const twenty = [limit({ window: "seven_day", usedPct: 50 }), limit({ window: "five_hour", usedPct: 80 })];
+    expect(planChip(twenty, "a", NOW)?.window).toBe("seven_day");
   });
 
-  test("a removed account's rows never set the chip", () => {
-    const fiveOnly = limits.filter((l) => l.window === "five_hour");
-    expect(planChip(fiveOnly, NOW, new Set(["a"]))?.accountId).toBe("a");
-    expect(planChip(limits, NOW, new Set())).toBeNull();
+  test("the chip carries the account's current windows for its tooltip, weekly first, no overage", () => {
+    const chip = planChip(limits, "a", NOW);
+    expect(chip?.windows.map((w) => [w.window, w.left])).toEqual([
+      ["seven_day", 62],
+      ["seven_day_opus", 15],
+      ["seven_day_sonnet", 90],
+      ["five_hour", 79],
+    ]);
+    expect(chip?.windows.every((w) => w.reset !== null)).toBe(true);
   });
 
   test("next reset is the earliest still ahead", () => {
@@ -161,14 +176,19 @@ describe("multiple accounts", () => {
 
 describe("no data", () => {
   test("no windows: no chip, no data", () => {
-    expect(planChip([], NOW)).toBeNull();
+    expect(planChip([], "a", NOW)).toBeNull();
     expect(nextReset([], NOW)).toBeNull();
     const [v] = planAccounts(["a"], [], [], NOW);
     expect(v && hasPlanData(v)).toBe(false);
   });
 
   test("only passed windows: no chip", () => {
-    expect(planChip([limit({ resetsAt: iso(NOW - MIN) })], NOW)).toBeNull();
+    expect(planChip([limit({ resetsAt: iso(NOW - MIN) })], "a", NOW)).toBeNull();
+  });
+
+  test("a passed window drops out; the rest still count", () => {
+    const mixed = [limit({ resetsAt: iso(NOW - MIN) }), limit({ window: "five_hour", usedPct: 30, resetsAt: iso(NOW + HOUR) })];
+    expect(planChip(mixed, "a", NOW)).toMatchObject({ window: "five_hour", text: "5-hour 70% left" });
   });
 });
 

@@ -170,32 +170,33 @@ export const extraLeft = (extra: ExtraUsage | null): number | null =>
 
 export interface PlanChip {
   readonly accountId: string;
+  /** The window the chip reads (`seven_day` unless another is under `LEFT_LOW_BELOW`). */
+  readonly window: string;
   readonly text: string;
   readonly tone: StatusTone;
+  /** The account's current windows for the tooltip: weekly, weekly per model, the 5-hour window last. */
+  readonly windows: ReadonlyArray<PlanWindowView>;
 }
 
 /**
- * The sidebar's one-line summary: the account with the least weekly share left (`Weekly 62% left`),
- * else the least 5-hour share. `null` with nothing current to show.
+ * The sidebar's one-line summary of ONE account's plan (the selected account; never another's):
+ * its weekly share left (`Weekly 62% left`), or, when a window has less than `LEFT_LOW_BELOW`
+ * left, the one with the least (`Weekly · Opus 15% left`); with no weekly window, the one with the
+ * least. Only current windows count (one past its reset says nothing about now; extra usage is
+ * not a plan window). `null`: nothing current to show for that account.
  */
-export const planChip = (
-  limits: ReadonlyArray<RateLimitStatus>,
-  now: number,
-  /** The live Claude accounts: a removed account's rows (kept until their reset) never count. */
-  live?: ReadonlySet<string>,
-): PlanChip | null => {
-  const pick = (window: string): PlanChip | null => {
-    let best: { accountId: string; view: PlanWindowView } | null = null;
-    for (const l of limits) {
-      if (l.window !== window) continue;
-      if (live !== undefined && !live.has(l.accountId)) continue;
-      const view = windowView(l, now);
-      if (view.left === null) continue;
-      if (best === null || view.left < (best.view.left ?? PCT_MAX)) best = { accountId: l.accountId, view };
-    }
-    return best === null ? null : { accountId: best.accountId, text: `${best.view.label} ${best.view.left}% left`, tone: best.view.tone };
-  };
-  return pick("seven_day") ?? pick("five_hour");
+export const planChip = (limits: ReadonlyArray<RateLimitStatus>, accountId: string, now: number): PlanChip | null => {
+  const windows = limits
+    .filter((l) => l.accountId === accountId && l.window !== "overage")
+    .map((l) => windowView(l, now))
+    .filter((v) => v.left !== null)
+    .sort((a, b) => rank(a.window) - rank(b.window) || a.label.localeCompare(b.label));
+  if (windows.length === 0) return null;
+  let least = windows[0]!;
+  for (const v of windows) if ((v.left ?? PCT_MAX) < (least.left ?? PCT_MAX)) least = v;
+  const weekly = windows.find((v) => v.window === "seven_day");
+  const shown = weekly === undefined || (least.left ?? PCT_MAX) < LEFT_LOW_BELOW ? least : weekly;
+  return { accountId, window: shown.window, text: `${shown.label} ${shown.left}% left`, tone: shown.tone, windows };
 };
 
 /** The earliest reset still ahead of `now`, so a chip can re-render when a window resets. */

@@ -2272,8 +2272,12 @@ test("usage-per-account", async () => {
   await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("79% left");
   await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
-  // The sidebar chip names the account with the least left (no weekly window here: the 5-hour one).
-  await expect(page.getByTestId("usage-plan-chip")).toHaveText("5-hour 13% left");
+  // The sidebar chip shows the SELECTED account (the default, which ran no turn here): "—", never
+  // A's or B's numbers. Selecting B shows B's (no weekly window: the 5-hour one).
+  await expect(page.getByTestId("usage-plan-chip")).toHaveText("—");
+  await expect(page.getByTestId("usage-plan-chip")).toHaveAttribute("data-account-id", DEFAULT_ACCOUNT_ID);
+  await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: b.id });
+  await expect(page.getByTestId("usage-plan-chip")).toHaveText("5-hour 13% left", { timeout: UI_MS });
   await expect(page.getByTestId("usage-plan-chip")).toHaveAttribute("data-account-id", b.id);
   await shot(page, t, "all-accounts");
   await page.getByTestId("usage-account-filter").click();

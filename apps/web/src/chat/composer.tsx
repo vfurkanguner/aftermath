@@ -34,7 +34,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useAccounts } from "@/data/accounts";
+import { selectAccount, useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
 import {
   QUIET_FOCUS_ATTR,
@@ -1241,7 +1241,10 @@ export function Composer({
                   accounts={accounts}
                   agent={target.draft.agent}
                   current={resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)}
-                  onChange={(accountId) => target.onDraft({ ...target.draft, accountId })}
+                  onChange={(accountId) => {
+                    target.onDraft({ ...target.draft, accountId });
+                    selectAccount(accountId);
+                  }}
                 />
               ) : target.accountId !== undefined && accounts !== null ? (
                 // A thread's account: switching moves the chat to it from the next turn. In a card's
@@ -1255,7 +1258,11 @@ export function Composer({
                   disabledHint={ACCOUNT_BUSY_HINT}
                   onChange={(accountId) => {
                     setSwitchingAccount(true);
-                    void setThreadAccount(target.threadId, accountId).finally(() => setSwitchingAccount(false));
+                    void setThreadAccount(target.threadId, accountId)
+                      .then((moved) => {
+                        if (moved) selectAccount(accountId);
+                      })
+                      .finally(() => setSwitchingAccount(false));
                   }}
                 />
               ) : null}

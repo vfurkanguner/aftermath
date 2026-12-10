@@ -113,6 +113,20 @@ export const refreshAccounts = async (): Promise<void> => {
   publish(accounts, shareAccounts(accounts.value, r.value.value));
 };
 
+/**
+ * The owner picked `accountId` (the composer's account picker, a draft's or a chat's): it becomes
+ * its kind's default account, the one global "last selected account" (persisted server-side as
+ * `accounts.default.<kind>`, the same value Settings → Accounts' "Default" sets). New chats start
+ * on it and the sidebar's Usage chip shows its plan. Already the default: nothing is sent. A
+ * refusal (a paired device may not change it) leaves the default as it was, silently: the pick
+ * itself still applies to that chat.
+ */
+export const selectAccount = (accountId: string): void => {
+  const account = accounts.value?.find((a) => a.id === accountId);
+  if (account === undefined || account.isDefault) return;
+  void call((c) => c.SetDefaultAccount({ kind: account.kind, accountId }));
+};
+
 /** Every non-removed account; `null` until the first snapshot arrives. */
 export const useAccounts = (): ReadonlyArray<Account> | null =>
   useSyncExternalStore(subscribeAccounts, accountsSnapshot);
