@@ -135,6 +135,21 @@
   /* A whole sheet tinted by a status, barely (the pending-approvals tray). */
   --status-warning-wash: color-mix(in oklab, var(--surface) 96%, var(--warn));
 
+  /*
+   * The side panel Editor's syntax colours (CodeMirror), built from the theme's own text tones:
+   * each one is a status `fg`, which reads at 4.5:1 on `--surface` in every theme (the test
+   * measures it), and the editor draws on `--bg`, darker/lighter still.
+   */
+  --code-keyword: var(--status-running-fg);
+  --code-string: var(--status-success-fg);
+  --code-number: var(--status-warning-fg);
+  --code-function: var(--status-info-fg);
+  --code-type: var(--status-danger-fg);
+  --code-comment: var(--text-muted);
+  --code-meta: var(--text-muted);
+  --code-active-line: color-mix(in srgb, var(--surface-2) 55%, transparent);
+  --code-match: var(--status-warning-bg);
+
   /* Shadows the primitives share: a lifted sheet's top edge, a switch's knob. */
   --sheet-shadow: 0 -8px 24px -12px rgb(0 0 0 / 0.35);
   --knob-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 0 0 0.5px rgb(0 0 0 / 0.06);

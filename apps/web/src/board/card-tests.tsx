@@ -15,8 +15,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
-import { openTestReport, setUpE2e } from "@/data/board";
+import { openCardThread, openTestReport, setUpE2e } from "@/data/board";
 import { call } from "@/data/connection";
+import { pathLinesIn } from "@/side/editor/editor-view";
+import { openInEditorLater } from "@/side/editor/open-later";
 import { cn } from "@/lib/utils";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { formatDuration, skippedCount } from "./test-counts";
@@ -126,15 +128,20 @@ function TestName({ name }: { name: string }) {
 
 function FailureCard({
   cardId,
+  threadId,
+  projectId,
   failure,
   preExisting = false,
 }: {
   cardId: string;
+  threadId: string | null;
+  projectId: string;
   failure: TestFailure;
   preExisting?: boolean;
 }) {
   const [all, setAll] = useState(false);
   const long = messageIsLong(failure.message);
+  const refs = threadId === null ? [] : pathLinesIn(failure.message);
   return (
     <Card
       data-testid={preExisting ? "drawer-test-preexisting" : "drawer-test-failure"}
@@ -173,6 +180,25 @@ function FailureCard({
             <Icon name={all ? "chevronUp" : "chevronDown"} size="sm" aria-hidden="true" />
             {all ? COPY.showLess : COPY.showAll}
           </Button>
+        ) : null}
+        {threadId !== null && refs.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {refs.map((r) => (
+              <button
+                key={`${r.path}:${r.line}`}
+                type="button"
+                data-testid="drawer-test-loc"
+                title={`Open ${r.path}:${r.line} in the Editor`}
+                onClick={() => {
+                  openCardThread(threadId, projectId);
+                  openInEditorLater({ threadId, path: r.path, line: r.line });
+                }}
+                className="min-h-6 w-fit max-w-full rounded-md border border-border bg-surface-2 px-2 py-0.5 text-left font-mono text-ui-sm break-all text-text hover:bg-control-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              >
+                {`${r.path}:${r.line}`}
+              </button>
+            ))}
+          </div>
         ) : null}
         {failure.screenshot !== undefined ? <FailureShot cardId={cardId} path={failure.screenshot} name={failure.name} /> : null}
       </div>
@@ -354,7 +380,7 @@ export function CardTests({
           <ol data-testid="drawer-test-failures" className="flex flex-col gap-2">
             {shown.failures.map((failure, i) => (
               <li key={i}>
-                <FailureCard cardId={card.id} failure={failure} />
+                <FailureCard cardId={card.id} threadId={card.threadId} projectId={card.projectId} failure={failure} />
               </li>
             ))}
           </ol>
@@ -371,7 +397,7 @@ export function CardTests({
           <ol className="flex flex-col gap-2">
             {preExisting.map((failure, i) => (
               <li key={i}>
-                <FailureCard cardId={card.id} failure={failure} preExisting />
+                <FailureCard cardId={card.id} threadId={card.threadId} projectId={card.projectId} failure={failure} preExisting />
               </li>
             ))}
           </ol>

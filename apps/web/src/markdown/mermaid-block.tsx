@@ -8,6 +8,8 @@ import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
 import { commandLines, isShellLanguage, terminalInput } from "./run-command";
 import { HtmlRenderToggle } from "@/frames/html-render";
 import { Icon } from "@/components/ui/icon";
+import { parsePathLine } from "@aftermath/contracts";
+import { openInEditorLater } from "@/side/editor/open-later";
 
 /*
  * ```mermaid fences, through Streamdown's `components.code` (spike S2: its DiagramPlugin path
@@ -379,10 +381,34 @@ function StableCodeBlock(props: CodeProps) {
 /** Fence languages HTML render previews. */
 const HTML_LANGUAGES = new Set(["html", "htm"]);
 
+/**
+ * Inline code. In a chat, a `path:line` reference (`apps/web/src/x.tsx:120`) is a link that opens
+ * the file in the chat's Editor tab at that line (side panel, 2026-12-10).
+ */
+function InlineCode(props: CodeProps) {
+  const threadId = useContext(CodeRunThreadContext);
+  const text = typeof props.children === "string" ? props.children : null;
+  const ref = threadId === null || text === null ? null : parsePathLine(text);
+  if (threadId === null || ref === null) return createElement(DefaultCode, props);
+  return (
+    <button
+      type="button"
+      data-testid="code-path-link"
+      data-path={ref.path}
+      data-line={ref.line}
+      title={`Open ${ref.path} at line ${ref.line} in the Editor`}
+      className="cursor-pointer rounded-sm text-link underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      onClick={() => openInEditorLater({ threadId, path: ref.path, line: ref.line, column: ref.column })}
+    >
+      {createElement(DefaultCode, props)}
+    </button>
+  );
+}
+
 /** Streamdown `components.code`: mermaid fences go to MermaidCode, other fences to StableCodeBlock. */
 export function MarkdownCode(props: CodeProps) {
   const live = useContext(StreamdownContext);
-  if (!("data-block" in props)) return createElement(DefaultCode, props);
+  if (!("data-block" in props)) return <InlineCode {...props} />;
   const language = props.className?.match(LANGUAGE_CLASS)?.[1] ?? "";
   if (language === "mermaid") return <MermaidCode {...props} />;
   // A raw language is drawn by Streamdown's own raw renderer.
