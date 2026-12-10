@@ -75,7 +75,15 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const [targets, setTargets] = useState<ReadonlyArray<ScmCardTarget>>([]);
   const [undo, setUndo] = useState<ReadonlyArray<ScmUndoEntry>>([]);
   const [selected, setSelected] = useState<Selected | null>(null);
-  const [diff, setDiff] = useState<ScmFileDiffResult | null>(null);
+  // The last diff read, with the row it was read for. Only a diff of the selected row is shown or
+  // acted on: right after the owner selects another row (a file's Staged row after its Changes
+  // row), the old diff is still here until the new one arrives, and its hunk buttons would carry
+  // the new side with the old patch's hash and lines (the server refuses: "changed on disk").
+  const [loadedDiff, setLoadedDiff] = useState<{ readonly for: Selected; readonly result: ScmFileDiffResult } | null>(null);
+  const diff =
+    loadedDiff !== null && selected !== null && loadedDiff.for.path === selected.path && loadedDiff.for.side === selected.side
+      ? loadedDiff.result
+      : null;
   const [view, setView] = useState<View>("changes");
   const [recentOpen, setRecentOpen] = useState(false);
   const [discardLines, setDiscardLines] = useState<LinesRequest | null>(null);
@@ -144,7 +152,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   useEffect(() => {
     setStatus(null);
     setSelected(null);
-    setDiff(null);
+    setLoadedDiff(null);
     setConflictSides(null);
     void refresh();
   }, [refresh, target]);
@@ -188,14 +196,15 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
     selected !== null && groups.some((g) => g.rows.some((r) => r.entry.path === selected.path && r.side === selected.side));
   useEffect(() => {
     if (selected === null || !selectedStillListed) {
-      setDiff(null);
+      setLoadedDiff(null);
       return;
     }
     let alive = true;
-    void call((c) => c.ScmFileDiff({ projectId, target, path: selected.path, side: selected.side })).then((r) => {
+    const asked = selected;
+    void call((c) => c.ScmFileDiff({ projectId, target, path: asked.path, side: asked.side })).then((r) => {
       if (!alive) return;
-      if (r.ok) setDiff(r.value);
-      else setDiff(null);
+      if (r.ok) setLoadedDiff({ for: asked, result: r.value });
+      else setLoadedDiff(null);
     });
     return () => {
       alive = false;
