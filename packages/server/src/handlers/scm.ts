@@ -41,7 +41,7 @@ import { dbBoundary } from "./chat.js";
  * in a card worktree (commit, discard, undo) the card's review runs again.
  */
 
-const AGENT_RUNNING = "An agent is running on this card — stop it to edit";
+export const AGENT_RUNNING = "An agent is running on this card — stop it to edit";
 const QUEUE_STATES = ["queued", "merging", "waiting"] as const;
 
 type Resolved =
@@ -103,6 +103,30 @@ const registryDrafter = Effect.gen(function* () {
     });
   return drafter;
 });
+
+/**
+ * Decisions §Git panel: an owner edit in a card worktree (a commit, a discard, an Editor save) has
+ * the card reviewed again: a card in Review re-runs it; one in Test, or in Merge/Done not yet
+ * merged, goes back to Review.
+ */
+export const reviewAgainAfterOwnerEdit = (engine: Pick<KanbanEngineShape, "resume" | "move">, cardId: string) =>
+  Effect.gen(function* () {
+    const card = yield* Cards.get(cardId);
+    if (Option.isNone(card)) return;
+    const [actor, remote] = yield* Effect.all([currentActor, currentRemote]);
+    const caller = callerOf(actor, remote?.isOwner === true);
+    const column = card.value.column;
+    if (column === "review") {
+      yield* engine.resume(card.value.id, caller, actor?.accountId).pipe(Effect.ignore);
+    } else if (
+      column === "test" ||
+      ((column === "merge" || column === "done") && card.value.mergeState !== "merged" && card.value.mergeState !== "merging")
+    ) {
+      yield* engine
+        .move({ cardId: card.value.id, toColumn: "review", toIndex: 0, confirmInterrupt: false, actor, actorIsOwner: remote?.isOwner === true })
+        .pipe(Effect.ignore);
+    }
+  });
 
 export const makeScmHandlers = (opts: ScmOptions = {}) =>
   ScmRpcs.toLayer(
@@ -217,22 +241,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
           }
           yield* engine.changed(r.repo.projectId);
           if (!contentChanged || r.card === null) return;
-          // Decisions §Git panel: an owner edit in a card worktree has the card reviewed again.
-          const card = yield* Cards.get(r.card.id).pipe(withSql);
-          if (Option.isNone(card)) return;
-          const [actor, remote] = yield* Effect.all([currentActor, currentRemote]);
-          const caller = callerOf(actor, remote?.isOwner === true);
-          const column = card.value.column;
-          if (column === "review") {
-            yield* engine.resume(card.value.id, caller, actor?.accountId).pipe(Effect.ignore);
-          } else if (
-            column === "test" ||
-            ((column === "merge" || column === "done") && card.value.mergeState !== "merged" && card.value.mergeState !== "merging")
-          ) {
-            yield* engine
-              .move({ cardId: card.value.id, toColumn: "review", toIndex: 0, confirmInterrupt: false, actor, actorIsOwner: remote?.isOwner === true })
-              .pipe(Effect.ignore);
-          }
+          yield* reviewAgainAfterOwnerEdit(engine, r.card.id).pipe(withSql);
         }).pipe(
           Effect.catchCause(() => Effect.logWarning("git panel: refresh after a write failed")),
         );
