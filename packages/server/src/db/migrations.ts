@@ -1212,6 +1212,19 @@ const followUpKindsMigration = Effect.gen(function* () {
                  WHERE text = 'Opened by the harness: minor and nit findings of an approved review')`;
 });
 
+/**
+ * 0055 goal cards (owner decision 2026-12-11): `cards.kind` may be `goal`, and `cards.parent_id`
+ * points a child card at its goal (NULL: no goal). Exactly two levels, checked by the server
+ * (`kanban/goals.ts`). No foreign key (a column with one cannot be dropped again): a deleted goal
+ * clears its children's link itself (`Cards.remove`), leaving them ordinary cards. Idempotent.
+ */
+const goalCardsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cardColumns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!cardColumns.some((c) => c.name === "parent_id")) yield* sql`ALTER TABLE cards ADD COLUMN parent_id TEXT`;
+  yield* sql`CREATE INDEX IF NOT EXISTS cards_parent ON cards (parent_id) WHERE parent_id IS NOT NULL`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1267,4 +1280,5 @@ export const migrations = {
   "0052_test_flakes": testFlakesMigration,
   "0053_follow_up_kinds": followUpKindsMigration,
   "0054_auth_methods": authMethodsMigration,
+  "0055_goal_cards": goalCardsMigration,
 };

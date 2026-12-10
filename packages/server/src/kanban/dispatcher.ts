@@ -11,10 +11,11 @@ import type { CardAttention, CardKind } from "@aftermath/contracts";
 /**
  * 2026-12-08: whether the dispatcher may pull this card from To do. A follow-up card
  * (`kind: "follow-up"`) never is, even when moved into To do: the weekly batch collects it. The
- * weekly card itself (`follow-up-batch`) is.
+ * weekly card itself (`follow-up-batch`) is. Goals (2026-12-11): a goal never is either (it holds
+ * no code; it is kept in Backlog, so this only guards against a stray row).
  */
 export const autoPullable = (card: { readonly column: string; readonly kind?: CardKind | null | undefined }): boolean =>
-  card.column === "todo" && card.kind !== "follow-up";
+  card.column === "todo" && card.kind !== "follow-up" && card.kind !== "goal";
 
 /** `CardRow.nonOwnerAuthor` for a non-owner whose account is not known (never expected): still a non-owner. */
 export const UNKNOWN_NON_OWNER = "remote";

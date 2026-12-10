@@ -52,8 +52,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** Task 4's own fixtures: `Continue` here moves its own card to Test (e2e), so it lives apart. */
 const TOOLS_FIXTURES_DIR = resolve(here, "fixtures/agent/phase-13-tools");
 const BOARD_SERVER = "aftermath-board";
-/** 2026-12-07 "Needs you": `board_card_status`, read-only, listed right after the listing. */
-const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_create_card", "board_move_card", "board_update_card"];
+/** 2026-12-07 "Needs you": `board_card_status`, read-only, listed right after the listing; Goals 1: `board_goal_status` after it. */
+const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_goal_status", "board_create_card", "board_move_card", "board_update_card"];
 /** C1 §7: every card turn's progress note tool, on the same server. */
 const PROGRESS_TOOL_NAME = "board_set_progress";
 /** 2026-12-07: the owner's own chat's tools, listed after the card tools (refused elsewhere). */

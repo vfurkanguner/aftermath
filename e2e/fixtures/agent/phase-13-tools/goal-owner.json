@@ -1,0 +1,64 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "Ship goals", "kind": "goal" },
+      "saveAs": "g"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "goal child a", "column": "backlog", "parentId": "{{saved.g.card.id}}" },
+      "saveAs": "a"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "goal child b",
+        "column": "todo",
+        "parentId": "{{saved.g.card.id}}",
+        "dependsOn": "{{saved.a.card.id}}"
+      },
+      "saveAs": "b"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_goal_status",
+      "input": { "goalId": "{{saved.g.card.id}}" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_list_cards",
+      "input": {}
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": { "cardId": "{{saved.g.card.id}}", "column": "done", "fromColumn": "backlog" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "goal nested", "kind": "goal", "parentId": "{{saved.g.card.id}}" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "under a child", "column": "backlog", "parentId": "{{saved.a.card.id}}" }
+    },
+    {
+      "type": "text",
+      "text": "Goal planned."
+    }
+  ]
+}
