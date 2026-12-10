@@ -26,7 +26,9 @@ import { languageLoaderOf } from "./languages";
  * (⌘F, ⌥⌘F), drawn with the app's tokens; ⌘S saves through `onSave`.
  */
 
-const baseExtensions = (onSave: () => void): Extension[] => [
+const baseExtensions = (path: string, onSave: () => void): Extension[] => [
+  // The editable region's accessible name (it is a multi-line textbox): the file it edits.
+  EditorView.contentAttributes.of({ "aria-label": `Edit ${path}` }),
   lineNumbers(),
   highlightActiveLineGutter(),
   highlightSpecialChars(),
@@ -92,7 +94,7 @@ export function CodeView({ tabId, doc, onSave }: { tabId: string; doc: EditorDoc
     });
     // Our extensions, set on the stored state: a reconfigure keeps the text, the selection and the
     // history field (the same field across mounts, so Undo reaches edits made before).
-    view.dispatch({ effects: StateEffect.reconfigure.of([baseExtensions(() => saveRef.current()), language.of([])]) });
+    view.dispatch({ effects: StateEffect.reconfigure.of([baseExtensions(path, () => saveRef.current()), language.of([])]) });
     viewRef.current = view;
     registerView(tabId, path, view);
     let live = true;
