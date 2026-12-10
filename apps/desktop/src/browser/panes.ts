@@ -86,6 +86,8 @@ const isWeb = (url: string): boolean => {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+const hasPageUrl = (url: string): boolean => url !== "" && url !== "about:blank";
+
 /** One agent op in flight on a tab: its allowlist, a navigation that allowlist stopped, tabs the page opened. */
 interface AgentOp {
   readonly allowlist: ReadonlyArray<string>;
@@ -298,6 +300,8 @@ export class BrowserPanes {
     wc.on("did-stop-loading", tell);
     wc.on("did-navigate", () => {
       if (!current()) return;
+      // The view has a page of its own now: what it was restored from no longer stands in.
+      tab.saved = NO_PAGE;
       tab.error = null;
       tab.favicon = null;
       tab.faviconUrl = null;
@@ -364,9 +368,26 @@ export class BrowserPanes {
       const response = await view.webContents.session.fetch(url, { signal: controller.signal });
       const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       const length = Number(response.headers.get("content-length") ?? "0");
-      if (!response.ok || !FAVICON_TYPES.has(type) || length > FAVICON_MAX_BYTES) return;
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length === 0 || bytes.length > FAVICON_MAX_BYTES || tab.view !== view || tab.faviconUrl !== url) return;
+      if (!response.ok || !FAVICON_TYPES.has(type) || length > FAVICON_MAX_BYTES || response.body === null) {
+        await response.body?.cancel().catch(() => undefined);
+        return;
+      }
+      // Read with a running count: a body without a length is cut off at the cap, never buffered whole.
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > FAVICON_MAX_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          return;
+        }
+        chunks.push(value);
+      }
+      const bytes = Buffer.concat(chunks);
+      if (bytes.length === 0 || tab.view !== view || tab.faviconUrl !== url) return;
       tab.favicon = `data:${type};base64,${bytes.toString("base64")}`;
       this.tell(tab);
     } catch {
@@ -600,14 +621,22 @@ export class BrowserPanes {
 
   // ------------------------------------------------------------ the agent's ops
 
-  /** One line per tab for the agent: id, selection, title (untrusted), URL. */
-  private listing(chat: Chat | undefined): string {
+  /**
+   * One line per tab for the agent: id, selection, title (untrusted), URL. A tab whose page is off
+   * the allowlist shows neither: the agent never reads such a page, its address or its title.
+   */
+  private listing(chat: Chat | undefined, allowlist: ReadonlyArray<string>): string {
     if (chat === undefined || chat.tabs.length === 0) return BROWSER_COPY.noTabs;
     const selected = this.selectedTab(chat);
     const lines = chat.tabs.map((tab) => {
       const s = this.stateOf(tab);
       const marks = [tab === selected ? "selected" : null, s.discarded ? "unloaded: it loads again when used" : null].filter((m) => m !== null);
-      return `- ${tab.id}${marks.length > 0 ? ` (${marks.join("; ")})` : ""}: ${s.url || "about:blank"} — title ${JSON.stringify(s.title)}`;
+      const page = !hasPageUrl(s.url)
+        ? "about:blank"
+        : urlAllowed(s.url, allowlist)
+          ? `${s.url} — title ${JSON.stringify(s.title)}`
+          : "a page outside the owner's browser allowlist";
+      return `- ${tab.id}${marks.length > 0 ? ` (${marks.join("; ")})` : ""}: ${page}`;
     });
     return `${chat.tabs.length} of at most ${this.cap} browser tabs:\n${lines.join("\n")}`;
   }
@@ -627,20 +656,21 @@ export class BrowserPanes {
     const args = command.args;
 
     // The chat's tabs themselves.
-    if (command.op === "tabs") return answer(true, this.listing(this.chats.get(chatKey)));
+    if (command.op === "tabs") return answer(true, this.listing(this.chats.get(chatKey), command.allowlist));
     if (command.op === "select_tab" || command.op === "close_tab") {
       const id = args["id"] ?? "";
       const tab = this.find(chatKey, id);
-      if (tab === undefined) return answer(false, `${BROWSER_COPY.noTab(id)}\n${this.listing(this.chats.get(chatKey))}`);
+      // No listing here: a refusal's text is not marked untrusted, and the list holds page titles.
+      if (tab === undefined) return answer(false, BROWSER_COPY.noTab(id));
       if (command.op === "select_tab") {
         this.chatOf(chatKey).selected = id;
         tab.lastUsed = Date.now();
         this.send({ type: "selected", chatKey, tabId: id });
-        return answer(true, `Selected browser tab ${id}.\n${this.listing(this.chats.get(chatKey))}`);
+        return answer(true, `Selected browser tab ${id}.\n${this.listing(this.chats.get(chatKey), command.allowlist)}`);
       }
       this.close(chatKey, id);
       this.send({ type: "tab-closed", chatKey, tabId: id });
-      return answer(true, `Closed browser tab ${id}.\n${this.listing(this.chats.get(chatKey))}`);
+      return answer(true, `Closed browser tab ${id}.\n${this.listing(this.chats.get(chatKey), command.allowlist)}`);
     }
 
     const chat = this.chatOf(chatKey);

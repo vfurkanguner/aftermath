@@ -412,6 +412,13 @@ test("browser-agent-tabs", async () => {
   expect(list).toContain(`${secondId} (selected)`);
   expect(list).toContain('"Second"');
 
+  // A tab off the allowlist is listed without its address or title.
+  await rpcUpdate(page, { browser: { claudeUsesBrowser: true, agentAllowlist: ["example.invalid"] } });
+  const hidden = (await turn(launched, thread.id, "blist"))[0]!.output;
+  expect(hidden).toContain("outside the owner's browser allowlist");
+  expect(hidden).not.toContain(siteUrl("/second"));
+  await rpcUpdate(page, { browser: { claudeUsesBrowser: true, agentAllowlist: [] } });
+
   // Selecting the first: the next tool reads its page.
   const selected = await turn(launched, thread.id, `bselect ${firstId}`);
   expect(selected[0]!.isError, selected[0]!.output).toBe(false);
@@ -484,8 +491,12 @@ test("browser-discard-reload-persist", async () => {
     [a!.id, "Second"],
     [b!.id, "Typed"],
   ]);
+  hits.length = 0;
   await selectTab(again.page, b!.id);
+  await expect(again.page.getByTestId("browser-tab")).toHaveAttribute("data-shown", "true", { timeout: UI_MS });
   await expect(again.page.getByTestId("browser-title")).toHaveText("Typed", { timeout: UI_MS });
+  // Shown, it loaded its page again (the title alone could be the saved one).
+  await expect.poll(() => hits, { timeout: UI_MS }).toContain("/typed");
 });
 
 test("browser-views-end-with-chat", async () => {
