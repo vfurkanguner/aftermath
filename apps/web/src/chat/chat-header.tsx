@@ -41,7 +41,7 @@ export function DiffCounts({
     <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
       {approximate ? <span title="Some line counts are unknown">~</span> : null}
       <span className={muted ? undefined : "text-ok"}>{`+${additions}`}</span>{" "}
-      <span className={muted ? undefined : "text-danger"}>{`\u2212${deletions}`}</span>
+      <span className={muted ? undefined : "text-danger-text"}>{`\u2212${deletions}`}</span>
     </span>
   );
 }

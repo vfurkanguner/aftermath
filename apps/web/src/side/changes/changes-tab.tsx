@@ -442,7 +442,9 @@ function ChangesBody({
                   />
                 ) : null}
               </div>
-              <div className="min-h-0 flex-1 overflow-auto">
+              {/* The diff's code box takes focus inside its shadow root; the host (what the page sees
+                  as focused) draws the ring, so keyboard focus is always visible. */}
+              <div className="min-h-0 flex-1 overflow-auto [&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text">
                 <FileDiffBody file={selected} diffStyle={diffStyle} />
               </div>
             </section>
