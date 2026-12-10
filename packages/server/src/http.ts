@@ -88,6 +88,7 @@ import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { makeScmHandlers } from "./handlers/scm.js";
+import { makeEditorHandlers } from "./handlers/editor.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
@@ -897,6 +898,11 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(kanban)),
         // Part 2 §S6: the ✨ draft runs on the default account through the agent registry.
         Layer.provide(Layer.succeedContext(engine)),
+      ),
+      // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder.
+      makeEditorHandlers(process.env.AFTERMATH_TEST_SCRIPTED_AGENT ? { onOpen: () => undefined } : {}).pipe(
+        Layer.provide(Layer.succeedContext(db)),
+        Layer.provide(Layer.succeedContext(kanban)),
       ),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode, Suspense } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
 import { BROWSER_KIND_TITLE, BrowserTab } from "./browser/browser-tab";
 import { DEVICE_KIND_TITLE, DeviceTab } from "./device/device-tab";
@@ -12,9 +12,13 @@ import { type IconName } from "@/components/ui/icon";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor";
 
 export const NEW_TAB_TITLE = "New tab";
+
+/** The Editor (CodeMirror) loads with its first tab, not with the app. */
+const EDITOR_KIND_TITLE = "Editor";
+const EditorTab = lazy(() => import("./editor/editor-tab").then((m) => ({ default: m.EditorTab })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
 
 export interface SideKind {
@@ -60,6 +64,19 @@ export const SIDE_KINDS: readonly SideKind[] = [
     enabled: () => window.aftermathShell?.browser !== undefined,
     disabledNote: "Available in this Mac's own window",
     render: ({ chat, tab }) => <BrowserTab chat={chat} tab={tab} />,
+  },
+  {
+    id: "editor",
+    title: EDITOR_KIND_TITLE,
+    icon: "code",
+    // A worktree draft has no checkout yet: its files would be the wrong ones.
+    enabled: (chat) => !chat.worktreePending,
+    disabledNote: WORKTREE_PENDING_NOTE,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <EditorTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
   },
 ];
 

@@ -140,6 +140,37 @@ async function openDemoScm(ctx: AuditContext): Promise<Locator> {
   return panel;
 }
 
+/** The Editor audit's chat (one, reused by every theme's screen). */
+const editorChat: { threadId: string | null } = { threadId: null };
+
+/**
+ * Side panel Editor (2026-12-10): beacon-api's files in a chat's Editor tab, the tree open on
+ * `src/`, `src/server.ts` open in CodeMirror (the token-built theme), its git dot showing.
+ */
+async function openDemoEditor(ctx: AuditContext): Promise<void> {
+  const { page, seed } = ctx;
+  const repo = seed.repos.beacon!;
+  writeFileSync(join(repo, "src/server.ts"), "export const port = 8081;\n");
+  const threadId = editorChat.threadId ?? (await createThread(page, seed.projectIds.beacon!, "Editor audit", { permissionMode: "auto" })).id;
+  editorChat.threadId = threadId;
+  await expect(threadRow(page, threadId)).toBeVisible({ timeout: UI_MS });
+  await openThreadById(page, threadId);
+  if ((await page.getByTestId("side-panel").getAttribute("data-open")) !== "true") await page.getByTestId("toggle-side-panel").click();
+  const editor = page.getByTestId("editor-tab");
+  if ((await editor.count()) === 0) {
+    const tab = page.locator('[data-testid="side-tab"][data-kind="editor"]');
+    if ((await tab.count()) > 0) await tab.first().click();
+    else await page.locator('[data-testid="side-kind-card"][data-kind="editor"]').click();
+  }
+  await expect(editor).toBeVisible({ timeout: UI_MS });
+  const src = page.locator('[data-testid="editor-tree-row"][data-path="src"]');
+  await expect(src).toBeVisible({ timeout: UI_MS });
+  if ((await src.getAttribute("aria-expanded")) !== "true") await src.click();
+  await page.locator('[data-testid="editor-tree-row"][data-path="src/server.ts"]').click();
+  await expect(page.getByTestId("editor-code")).toHaveAttribute("data-path", "src/server.ts", { timeout: UI_MS });
+  await expect(page.locator(".cm-content")).toContainText("8081", { timeout: UI_MS });
+}
+
 const streaming: { threadId: string | null } = { threadId: null };
 /** The theme a design-system screen replaced, restored by its `leave`. */
 const dsPrevious: { theme: { id: string; scheme: string } | null } = { theme: null };
@@ -637,6 +668,27 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         const tab = page.locator('[data-testid="dock-tab"][data-kind="scm"]');
         for (let i = await tab.count(); i > 0; i--) await tab.first().getByTestId("dock-tab-close").dispatchEvent("click");
         await expect(page.getByTestId("scm-panel")).toHaveCount(0, { timeout: UI_MS });
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
+  // The side panel's Editor in every theme (its CodeMirror theme is built from the tokens), at the
+  // default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `editor-${theme.id}`,
+      viewports: ["default"],
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await openDemoEditor(ctx);
+      },
+      leave: async ({ page }) => {
+        await resetScreen(page);
+        // The column closed, so the next screens see the dock as before.
+        if ((await page.getByTestId("side-panel").getAttribute("data-open")) === "true") await page.getByTestId("toggle-side-panel").click();
         const back = dsPrevious.theme;
         dsPrevious.theme = null;
         if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
