@@ -19,12 +19,6 @@ import { Icon } from "./icon";
 export const isContextMenuKey = (e: Pick<KeyboardEvent, "key" | "shiftKey">): boolean =>
   e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 
-/*
- * Whether the trigger opened the menu from the keyboard. Radix decides between "focus the menu"
- * and "focus its first item" from a document-wide flag that any pointer event clears, so a stray
- * pointer event between the key and the open moved the starting point (and every arrow press after
- * it) by one item. A keyboard open always starts on the first item, as the WAI-ARIA menu pattern says.
- */
 /**
  * Whether a keyboard open is still pending once the trigger's `contextmenu` handler has run (Radix
  * opens after it). A real right click or long press (a trusted event) is a pointer open. A disabled
@@ -36,7 +30,13 @@ export const keyboardOpenPending = (
   e: { trusted: boolean; disabled: boolean; defaultPrevented: boolean },
 ): boolean => pending && !e.trusted && !e.disabled && !e.defaultPrevented;
 
-const KeyboardOpenContext =React.createContext<React.MutableRefObject<boolean> | null>(null);
+/*
+ * Whether the trigger opened the menu from the keyboard. Radix decides between "focus the menu"
+ * and "focus its first item" from a document-wide flag that any pointer event clears, so a stray
+ * pointer event between the key and the open moved the starting point (and every arrow press after
+ * it) by one item. A keyboard open always starts on the first item, as the WAI-ARIA menu pattern says.
+ */
+const KeyboardOpenContext = React.createContext<React.MutableRefObject<boolean> | null>(null);
 
 function ContextMenu({ onOpenChange, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
   const keyboardOpen = React.useRef(false);

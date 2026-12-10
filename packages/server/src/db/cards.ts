@@ -619,7 +619,7 @@ export const clearFollowUp = (id: string) =>
       sql`UPDATE cards SET kind = NULL, follow_up_keys = NULL, follow_up_of = NULL, updated_at = ${now} WHERE id = ${id}`,
   );
 
-export const setNonOwnerAuthor =(cardId: string, accountId: string) =>
+export const setNonOwnerAuthor = (cardId: string, accountId: string) =>
   write((sql) => sql`UPDATE cards SET non_owner_author = ${accountId} WHERE id = ${cardId}`);
 
 export const setDependsOn = (cardId: string, ids: ReadonlyArray<string>) =>
