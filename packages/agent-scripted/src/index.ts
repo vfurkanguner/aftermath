@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -28,6 +28,9 @@ import { DEFAULT_CHUNK_MS, DEFAULT_CHUNK_SIZE, Fixture } from "./fixture.js";
 import type { FileOp, FixtureCumulativeUsage, FixtureUsage, Step } from "./fixture.js";
 import { echoOptionsFrames, failWithFrames, type EchoOptionsView } from "./sdk-frames.js";
 import { resolveCommand, resultText, runMcpApp } from "./mcp-app-step.js";
+
+/** E2E: a config-dir file that sets an account's scripted plan windows (see `planUsage`). */
+export const PLAN_USAGE_OVERRIDE_FILE = ".scripted-plan-usage.json";
 
 export { ECHO_OPTIONS_PREFIX, echoOptionsText, type EchoOptionsView } from "./sdk-frames.js";
 
@@ -897,19 +900,27 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
 
   /**
    * UI 3 stand-in for the no-turn usage check: fixed percentages, resets relative to now, extra
-   * usage on with a spend, so e2e can check "Check now" and the cards without a CLI.
+   * usage on with a spend, so e2e can check "Check now" and the cards without a CLI. An account
+   * whose config dir has `PLAN_USAGE_OVERRIDE_FILE` (`{ "<window>": <used %>, ... }`) reports
+   * those windows instead, so two accounts can differ.
    */
-  const planUsage: NonNullable<AgentAdapter["planUsage"]> = () =>
+  const planUsage: NonNullable<AgentAdapter["planUsage"]> = (account) =>
     Effect.sync(() => {
       const at = (ms: number) => new Date(Date.now() + ms).toISOString();
       const hour = 3_600_000;
+      const resets: Readonly<Record<string, number>> = { five_hour: 2 * hour + 10 * 60_000 };
+      const override = account.configDir === null ? null : join(account.configDir, PLAN_USAGE_OVERRIDE_FILE);
+      const used: Readonly<Record<string, number>> =
+        override !== null && existsSync(override)
+          ? (JSON.parse(readFileSync(override, "utf8")) as Record<string, number>)
+          : { five_hour: 30, seven_day: 38, seven_day_opus: 85 };
       return {
         available: true,
-        windows: [
-          { window: "five_hour", usedPct: 30, resetsAt: at(2 * hour + 10 * 60_000) },
-          { window: "seven_day", usedPct: 38, resetsAt: at(3 * 24 * hour) },
-          { window: "seven_day_opus", usedPct: 85, resetsAt: at(3 * 24 * hour) },
-        ],
+        windows: Object.entries(used).map(([window, usedPct]) => ({
+          window,
+          usedPct,
+          resetsAt: at(resets[window] ?? 3 * 24 * hour),
+        })),
         extraUsage: { enabled: true, spent: 12.5, limit: 50, currency: "USD" },
       };
     });

@@ -893,9 +893,11 @@ test("rate-limit-status", async () => {
   await openUsageFromSidebar(fresh.page);
   await expect(fresh.page.getByText(NO_LIMITS_NOTE)).toBeVisible();
   await expect(fresh.page.getByTestId("usage-rate-limit")).toHaveCount(0);
-  // UI 3: the "Plan left" section stays, its card in the no-data state; no chip.
+  // UI 3: the "Plan left" section stays, its card in the no-data state; the chip reads "—"
+  // (the selected account has no data yet), never another account's numbers.
   await expect(fresh.page.getByTestId("usage-plan-empty")).toBeVisible();
-  await expect(fresh.page.getByTestId("usage-plan-chip")).toHaveCount(0);
+  await expect(fresh.page.getByTestId("usage-plan-chip")).toHaveText("—");
+  await expect(fresh.page.getByTestId("usage-plan-chip")).toHaveAttribute("data-has-data", "false");
   await screenshot(fresh.page, "rate-limit-status", "fresh-data-dir");
 
   evidence("rate-limit-status", {
