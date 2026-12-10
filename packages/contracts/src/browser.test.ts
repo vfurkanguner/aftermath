@@ -1,5 +1,29 @@
+import { Schema } from "effect";
 import { describe, expect, test } from "vite-plus/test";
-import { isHtmlPath, isWebUrl, normaliseTypedUrl, parseAllowlistEntry, urlAllowed } from "./browser.js";
+import {
+  BROWSER_TAB_CAP_DEFAULT,
+  BrowserPrefs,
+  clampBrowserTabCap,
+  isHtmlPath,
+  isWebUrl,
+  normaliseTypedUrl,
+  parseAllowlistEntry,
+  urlAllowed,
+} from "./browser.js";
+
+describe("browser tab cap", () => {
+  test("prefs stored before the cap existed decode with the default", () => {
+    const decoded = Schema.decodeUnknownSync(BrowserPrefs)({ claudeUsesBrowser: true, agentAllowlist: [] });
+    expect(decoded.tabCap).toBe(BROWSER_TAB_CAP_DEFAULT);
+  });
+  test("clamped to a whole number in range; junk is the default", () => {
+    expect(clampBrowserTabCap(0)).toBe(1);
+    expect(clampBrowserTabCap(3.4)).toBe(3);
+    expect(clampBrowserTabCap(1000)).toBe(32);
+    expect(clampBrowserTabCap(Number.NaN)).toBe(BROWSER_TAB_CAP_DEFAULT);
+    expect(clampBrowserTabCap(undefined)).toBe(BROWSER_TAB_CAP_DEFAULT);
+  });
+});
 
 describe("parseAllowlistEntry", () => {
   test("host, wildcard and port", () => {

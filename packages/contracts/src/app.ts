@@ -180,7 +180,8 @@ export const SERVER_TO_SHELL = Schema.Union([
   /**
    * The browser pane (spec 2026-12-07): an `aftermath-browser` tool call for the chat `chatKey`'s
    * browser; the main answers with one `browser-result` of the same `id`. `allowlist`: the agent
-   * allowlist as it is now (a click that navigates off it is undone and refused).
+   * allowlist as it is now (a click that navigates off it is undone and refused). `tabCap`: the
+   * most browser tabs the chat may hold.
    */
   Schema.Struct({
     type: Schema.Literal("browser-command"),
@@ -190,6 +191,7 @@ export const SERVER_TO_SHELL = Schema.Union([
     op: Schema.Literals(BROWSER_OPS),
     args: Schema.Record(Schema.String, Schema.String),
     allowlist: Schema.Array(Schema.String),
+    tabCap: Schema.Number,
   }),
   /** MCP servers: the managed servers' secrets changed; the main keeps all of them in the Keychain. */
   Schema.Struct({ type: Schema.Literal("mcp-secrets"), values: McpSecrets }),

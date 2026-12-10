@@ -10,7 +10,8 @@ import { Icon } from "@/components/ui/icon";
 
 /*
  * The Browser side-panel kind (spec 2026-12-07 §1): a toolbar (back, forward, reload or stop, the
- * address, DevTools) over a placeholder the desktop main draws the chat's browser view on. A native
+ * address, DevTools) over a placeholder the desktop main draws this tab's browser view on (one view
+ * per Browser tab: its own page, history and title). A native
  * view always draws above the page's HTML, so it is taken off the window whenever the placeholder
  * cannot be seen: the tab unmounted, the window hidden, or a dialog or menu open anywhere.
  */
@@ -68,7 +69,7 @@ const hasPage = (url: string | undefined): boolean => url !== undefined && url !
 
 export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const b = bridge();
-  const state = useBrowserState(chat.key);
+  const state = useBrowserState(chat.key, tab.id);
   const covered = useOverlayOpen();
   const windowShown = useWindowShown();
   const host = useRef<HTMLDivElement>(null);
@@ -76,7 +77,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const [editing, setEditing] = useState(false);
   const [refused, setRefused] = useState(false);
 
-  useEffect(() => refreshBrowserState(chat.key), [chat.key]);
+  useEffect(() => refreshBrowserState(chat.key, tab.id), [chat.key, tab.id]);
   // The field follows the page unless the owner is typing in it.
   useEffect(() => {
     if (!editing) setAddress(hasPage(state?.url) ? (state?.url ?? "") : "");
@@ -89,7 +90,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     const el = host.current;
     if (b === undefined || el === null) return;
     if (!visible) {
-      b.hide(chat.key);
+      b.hide(chat.key, tab.id);
       return;
     }
     let last = "";
@@ -99,8 +100,8 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       const key = `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
       if (key === last) return;
       last = key;
-      if (rect.width < 2 || rect.height < 2) b.hide(chat.key);
-      else b.show(chat.key, chat.projectId, rect);
+      if (rect.width < 2 || rect.height < 2) b.hide(chat.key, tab.id);
+      else b.show(chat.key, tab.id, chat.projectId, rect);
     };
     const observer = new ResizeObserver(report);
     observer.observe(el);
@@ -111,9 +112,9 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       observer.disconnect();
       window.removeEventListener("resize", report);
       window.clearInterval(timer);
-      b.hide(chat.key);
+      b.hide(chat.key, tab.id);
     };
-  }, [b, visible, chat.key, chat.projectId]);
+  }, [b, visible, chat.key, tab.id, chat.projectId]);
 
   if (b === undefined) {
     return (
@@ -133,7 +134,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     setRefused(false);
     setEditing(false);
     (document.activeElement as HTMLElement | null)?.blur();
-    void b.navigate(chat.key, chat.projectId, url).then((ok) => setRefused(!ok));
+    void b.navigate(chat.key, tab.id, chat.projectId, url).then((ok) => setRefused(!ok));
   };
 
   const loading = state?.loading === true;
@@ -144,6 +145,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       data-tab-id={tab.id}
       data-state={!page ? "empty" : loading ? "loading" : "ready"}
       data-shown={visible ? "true" : "false"}
+      data-discarded={state?.discarded === true ? "true" : "false"}
       className="flex h-full min-h-0 flex-col"
     >
       <form onSubmit={go} className="flex shrink-0 items-center gap-1 border-b border-border py-1.5 pr-2">
@@ -154,7 +156,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           size="icon-xs"
           aria-label="Back"
           disabled={state?.canGoBack !== true}
-          onClick={() => b.action(chat.key, "back")}
+          onClick={() => b.action(chat.key, tab.id, "back")}
         >
           <Icon name="arrowLeft" size="auto" />
         </Button>
@@ -165,7 +167,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           size="icon-xs"
           aria-label="Forward"
           disabled={state?.canGoForward !== true}
-          onClick={() => b.action(chat.key, "forward")}
+          onClick={() => b.action(chat.key, tab.id, "forward")}
         >
           <Icon name="arrowRight" size="auto" />
         </Button>
@@ -176,7 +178,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           size="icon-xs"
           aria-label={loading ? "Stop" : "Reload"}
           disabled={!page}
-          onClick={() => b.action(chat.key, loading ? "stop" : "reload")}
+          onClick={() => b.action(chat.key, tab.id, loading ? "stop" : "reload")}
         >
           {loading ? <Icon name="close" size="auto" /> : <Icon name="reload" size="auto" />}
         </Button>
@@ -213,7 +215,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           aria-label="DevTools"
           title="DevTools"
           disabled={!page}
-          onClick={() => b.action(chat.key, "devtools")}
+          onClick={() => b.action(chat.key, tab.id, "devtools")}
         >
           <Icon name="bug" size="auto" />
         </Button>

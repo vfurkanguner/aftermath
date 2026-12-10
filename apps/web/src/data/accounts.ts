@@ -117,6 +117,9 @@ export const refreshAccounts = async (): Promise<void> => {
 export const useAccounts = (): ReadonlyArray<Account> | null =>
   useSyncExternalStore(subscribeAccounts, accountsSnapshot);
 
+/** The app settings now (outside React); `null` until the first snapshot arrives. */
+export const appSettingsNow = (): AppSettings | null => settingsSnapshot();
+
 /** The app settings; `null` until the first snapshot arrives. */
 export const useAppSettings = (): AppSettings | null =>
   useSyncExternalStore(subscribeSettings, settingsSnapshot);

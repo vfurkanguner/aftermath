@@ -1,19 +1,56 @@
+import { clampBrowserTabCap } from "@aftermath/contracts";
 import { useSyncExternalStore } from "react";
+import { appSettingsNow, useAppSettings } from "@/data/accounts";
 import { getSideLayout, toggleRight } from "../side-layout-store";
-import { activateTab, onTabClosed, onTabsRekeyed, openBackgroundTab, tabOfKind, useSideTabs } from "../side-tabs-store";
+import { refocusColumn } from "../side-keys";
+import {
+  activateTab,
+  allSideTabSets,
+  appendBackgroundTab,
+  closeTab,
+  onTabClosed,
+  onTabsRekeyed,
+  openTabOfKind,
+  sideTabsOf,
+  subscribeSideTabs,
+  useSideTabs,
+} from "../side-tabs-store";
 
 /*
- * The Browser tab's state (spec 2026-12-07 §3.4): what the desktop main reports of each chat's
- * browser (url, title, loading, history, error), kept per chat key in renderer memory. The main
- * owns the views; this only mirrors them. An agent's first use of a chat's browser gives the chat a
- * Browser tab in the background (never activated over another tab, the column never opened).
+ * The Browser tabs' state (spec 2026-12-07 §3.4; several tabs per chat, 2026-12-10): what the
+ * desktop main reports of each browser tab (url, title, favicon, loading, history, error), kept per
+ * chat key + side-tab id in renderer memory. The main owns the views; this mirrors them, registers
+ * the chat's Browser side tabs with the main (`bridge.tabs`), and follows what the main opens,
+ * selects or closes (the agent, a page's `window.open`, ⌘T / ⌘W in a page). An agent's tab is
+ * added in the background (never activated over another tab, the column never opened).
+ *
+ * The open browser tabs of every thread (their URLs and titles, and the selected one) persist in
+ * `localStorage` with the side-panel layout, and come back at launch unloaded: a tab loads its page
+ * again when it is shown.
  */
 
 export const bridge = (): BrowserBridge | undefined => window.aftermathShell?.browser;
 
+const BROWSER = "browser";
+export const BROWSER_TABS_STORE_KEY = "aftermath.side.browserTabs";
+const SAVE_DELAY_MS = 400;
+/** The most chats whose browser tabs are kept across launches (the most recently changed). */
+const SAVED_CHATS_MAX = 40;
+const SAVED_TITLE_MAX = 300;
+const SAVED_URL_MAX = 4096;
+const DRAFT_PREFIX = "draft:";
+
+const keyOf = (chatKey: string, tabId: string): string => `${chatKey}\n${tabId}`;
+
 const states = new Map<string, BrowserState>();
+/** The main's selected browser tab of each chat (the one the agent's tools act on). */
+const selectedOf = new Map<string, string>();
+/** Restored tabs' last pages, until the main has them. */
+const hints = new Map<string, BrowserTabHint>();
+let version = 0;
 const listeners = new Set<() => void>();
 const emit = (): void => {
+  version += 1;
   for (const l of listeners) l();
 };
 const subscribe = (cb: () => void): (() => void) => {
@@ -21,69 +58,322 @@ const subscribe = (cb: () => void): (() => void) => {
   return () => listeners.delete(cb);
 };
 
-export const useBrowserState = (chatKey: string): BrowserState | undefined =>
-  useSyncExternalStore(subscribe, () => states.get(chatKey));
+export const useBrowserState = (chatKey: string, tabId: string): BrowserState | undefined =>
+  useSyncExternalStore(subscribe, () => states.get(keyOf(chatKey, tabId)));
 
-/** Asks the main for a chat's state once (a tab mounting after a reload of the renderer). */
-export const refreshBrowserState = (chatKey: string): void => {
+/** Re-renders on any browser tab's change (the tab strip reads `browserStateOf` for each of its tabs). */
+export const useBrowserStatesVersion = (): number => useSyncExternalStore(subscribe, () => version);
+
+export const browserStateOf = (chatKey: string, tabId: string): BrowserState | undefined => states.get(keyOf(chatKey, tabId));
+
+const hasPage = (url: string | undefined): boolean => url !== undefined && url !== "" && url !== "about:blank";
+
+/** What a browser tab's strip entry says: the page title, else its host, else "Browser". */
+export const browserTabTitle = (state: BrowserState | undefined, fallback: string): string => {
+  const title = state?.title.trim() ?? "";
+  if (title !== "") return title;
+  if (state !== undefined && hasPage(state.url)) {
+    try {
+      return new URL(state.url).host || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+};
+
+/** Asks the main for a tab's state once (a tab mounting after a reload of the renderer). */
+export const refreshBrowserState = (chatKey: string, tabId: string): void => {
   void bridge()
-    ?.state(chatKey)
+    ?.state(chatKey, tabId)
     .then((state) => {
       if (state === null) return;
-      states.set(chatKey, state);
+      states.set(keyOf(chatKey, tabId), state);
       emit();
     });
 };
 
-/** Starts following the main's browser events; returns the stop. */
+// ------------------------------------------------------------ the cap
+
+/** The most browser tabs a chat may hold (Settings › Browser). */
+export const browserTabCap = (): number => clampBrowserTabCap(appSettingsNow()?.browser.tabCap);
+
+const browserTabsOf = (chatKey: string) => sideTabsOf(chatKey).filter((t) => t.kind === BROWSER);
+
+/** Whether the chat may open another browser tab. */
+export const canOpenBrowserTab = (chatKey: string): boolean => browserTabsOf(chatKey).length < browserTabCap();
+
+/** The same, re-rendering as the chat's tabs and the settings change. */
+export const useBrowserTabRoom = (chatKey: string): { readonly count: number; readonly cap: number } => {
+  const settings = useAppSettings();
+  const { tabs } = useSideTabs(chatKey);
+  return { count: tabs.filter((t) => t.kind === BROWSER).length, cap: clampBrowserTabCap(settings?.browser.tabCap) };
+};
+
+export const atCapNote = (cap: number): string => `${cap} browser tabs open, the most per chat (Settings › Browser)`;
+
+/** Focuses a browser tab's address field once it has rendered. */
+const focusAddress = (tabId: string): void => {
+  let tries = 10;
+  const attempt = (): void => {
+    const field = document.querySelector<HTMLInputElement>(`[data-testid="browser-tab"][data-tab-id="${CSS.escape(tabId)}"] [data-testid="browser-address"]`);
+    if (field !== null) field.focus();
+    else if (--tries > 0) requestAnimationFrame(attempt);
+  };
+  requestAnimationFrame(attempt);
+};
+
+/**
+ * A new Browser tab, active, with focus in its address field (⌘T in a browser tab). `null` at the
+ * cap (nothing opens).
+ */
+export const newBrowserTab = (chatKey: string): string | null => {
+  if (!canOpenBrowserTab(chatKey)) return null;
+  const id = openTabOfKind(chatKey, BROWSER);
+  focusAddress(id);
+  return id;
+};
+
+// ------------------------------------------------------------ persistence
+
+interface SavedTab {
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+}
+interface SavedChat {
+  readonly tabs: readonly SavedTab[];
+  readonly selected: string | null;
+}
+
+const readSaved = (): ReadonlyMap<string, SavedChat> => {
+  const out = new Map<string, SavedChat>();
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(BROWSER_TABS_STORE_KEY);
+  } catch {
+    return out;
+  }
+  if (raw === null) return out;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return out;
+    for (const [chatKey, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const v = value as { tabs?: unknown; selected?: unknown } | null;
+      if (chatKey.startsWith(DRAFT_PREFIX) || v === null || typeof v !== "object" || !Array.isArray(v.tabs)) continue;
+      const tabs: SavedTab[] = [];
+      for (const t of v.tabs as unknown[]) {
+        const tab = t as { id?: unknown; url?: unknown; title?: unknown } | null;
+        if (tab === null || typeof tab.id !== "string" || tab.id === "" || tab.id.length > 200) continue;
+        tabs.push({
+          id: tab.id,
+          url: typeof tab.url === "string" && tab.url.length <= SAVED_URL_MAX ? tab.url : "",
+          title: typeof tab.title === "string" ? tab.title.slice(0, SAVED_TITLE_MAX) : "",
+        });
+      }
+      if (tabs.length === 0) continue;
+      out.set(chatKey, { tabs, selected: typeof v.selected === "string" ? v.selected : null });
+    }
+  } catch {
+    // A damaged entry: nothing comes back.
+  }
+  return out;
+};
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+const saveNow = (): void => {
+  saveTimer = null;
+  const out: Record<string, SavedChat> = {};
+  const entries: [string, SavedChat][] = [];
+  for (const [chatKey, set] of allSideTabSets()) {
+    if (chatKey.startsWith(DRAFT_PREFIX)) continue;
+    const tabs = set.tabs
+      .filter((t) => t.kind === BROWSER)
+      .map((t): SavedTab => {
+        const state = states.get(keyOf(chatKey, t.id));
+        const hint = hints.get(t.id);
+        return {
+          id: t.id,
+          url: (state?.url ?? hint?.url ?? "").slice(0, SAVED_URL_MAX),
+          title: (state?.title ?? hint?.title ?? "").slice(0, SAVED_TITLE_MAX),
+        };
+      });
+    if (tabs.length === 0) continue;
+    const selected = selectedOf.get(chatKey);
+    entries.push([chatKey, { tabs, selected: selected !== undefined && tabs.some((t) => t.id === selected) ? selected : null }]);
+  }
+  for (const [chatKey, chat] of entries.slice(-SAVED_CHATS_MAX)) out[chatKey] = chat;
+  try {
+    window.localStorage.setItem(BROWSER_TABS_STORE_KEY, JSON.stringify(out));
+  } catch {
+    // A blocked or full store: the tabs still work for this session.
+  }
+};
+
+const scheduleSave = (): void => {
+  if (saveTimer === null) saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+};
+
+/** Brings back the saved browser tabs (unloaded: each loads when shown). */
+const restore = (): void => {
+  for (const [chatKey, chat] of readSaved()) {
+    for (const tab of chat.tabs) {
+      if (sideTabsOf(chatKey).some((t) => t.id === tab.id)) continue;
+      hints.set(tab.id, { id: tab.id, ...(tab.url === "" ? {} : { url: tab.url }), ...(tab.title === "" ? {} : { title: tab.title }) });
+      states.set(keyOf(chatKey, tab.id), {
+        chatKey,
+        tabId: tab.id,
+        url: tab.url,
+        title: tab.title,
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+        favicon: null,
+        discarded: tab.url !== "",
+      });
+      appendBackgroundTab(chatKey, BROWSER, tab.id);
+    }
+    const selected = chat.selected;
+    if (selected !== null && chat.tabs.some((t) => t.id === selected)) {
+      selectedOf.set(chatKey, selected);
+      // A set of restored browser tabs only: the selected one is the active one.
+      const set = allSideTabSets().get(chatKey);
+      const active = set?.tabs.find((t) => t.id === set.activeId);
+      if (active?.kind === BROWSER) activateTab(chatKey, selected);
+    }
+  }
+  emit();
+};
+
+// ------------------------------------------------------------ the main
+
+const lastSync = new Map<string, string>();
+
+/** Registers every chat's Browser side tabs with the main (only the chats whose list changed). */
+const syncAll = (b: BrowserBridge): void => {
+  const cap = browserTabCap();
+  const seen = new Set<string>();
+  for (const [chatKey, set] of allSideTabSets()) {
+    const tabs = set.tabs.filter((t) => t.kind === BROWSER);
+    if (tabs.length === 0) continue;
+    seen.add(chatKey);
+    const active = set.activeId !== null && tabs.some((t) => t.id === set.activeId) ? set.activeId : null;
+    const signature = `${cap}|${active ?? ""}|${tabs.map((t) => t.id).join(",")}`;
+    if (lastSync.get(chatKey) === signature) continue;
+    lastSync.set(chatKey, signature);
+    if (active !== null && selectedOf.get(chatKey) !== active) selectedOf.set(chatKey, active);
+    b.tabs(chatKey, tabs.map((t) => hints.get(t.id) ?? { id: t.id }), active, cap);
+  }
+  for (const chatKey of [...lastSync.keys()]) if (!seen.has(chatKey)) lastSync.delete(chatKey);
+};
+
+const onEvent = (event: BrowserEvent): void => {
+  switch (event.type) {
+    case "state": {
+      states.set(keyOf(event.state.chatKey, event.state.tabId), event.state);
+      hints.delete(event.state.tabId);
+      emit();
+      scheduleSave();
+      return;
+    }
+    case "tab-opened": {
+      appendBackgroundTab(event.chatKey, BROWSER, event.tabId);
+      if (event.activate) activateTab(event.chatKey, event.tabId);
+      return;
+    }
+    case "tab-closed": {
+      if (sideTabsOf(event.chatKey).some((t) => t.id === event.tabId)) closeTab(event.chatKey, event.tabId);
+      return;
+    }
+    case "selected": {
+      selectedOf.set(event.chatKey, event.tabId);
+      // The owner is looking at the chat's browser: the column follows the agent's tab.
+      const set = allSideTabSets().get(event.chatKey);
+      const active = set?.tabs.find((t) => t.id === set.activeId);
+      if (active?.kind === BROWSER && active.id !== event.tabId && set?.tabs.some((t) => t.id === event.tabId) === true) {
+        activateTab(event.chatKey, event.tabId);
+      }
+      scheduleSave();
+      return;
+    }
+    case "shortcut": {
+      if (event.id === "new-tab") {
+        newBrowserTab(event.chatKey);
+        return;
+      }
+      if (sideTabsOf(event.chatKey).some((t) => t.id === event.tabId)) closeTab(event.chatKey, event.tabId);
+      refocusColumn(event.chatKey);
+      return;
+    }
+  }
+};
+
+/** Starts following the main's browser events and registering the tabs with it; returns the stop. */
 export const installBrowserEvents = (): (() => void) => {
   const b = bridge();
   if (b === undefined) return () => undefined;
-  const offEvents = b.onEvent((event) => {
-    if (event.type === "state") {
-      states.set(event.state.chatKey, event.state);
-      emit();
-    } else {
-      openBackgroundTab(event.chatKey, "browser");
-    }
+  const offEvents = b.onEvent(onEvent);
+  const offTabs = subscribeSideTabs(() => {
+    syncAll(b);
+    scheduleSave();
   });
-  // A closed Browser tab ends its chat's browser (the page, its history and its DevTools).
-  const offClosed = onTabClosed((tab, key) => {
-    if (tab.kind !== "browser") return;
-    b.close(key);
-    states.delete(key);
+  // A closed Browser tab ends its browser (the page, its history and its DevTools).
+  const offClosed = onTabClosed((tab, chatKey) => {
+    if (tab.kind !== BROWSER) return;
+    b.close(chatKey, tab.id);
+    states.delete(keyOf(chatKey, tab.id));
+    hints.delete(tab.id);
+    if (selectedOf.get(chatKey) === tab.id) selectedOf.delete(chatKey);
     emit();
+    scheduleSave();
   });
-  // A draft became a thread: its Browser tab moved to the thread's key, so its page moves with it
-  // (the main keys views by chat key; without this the page would be orphaned under the draft's).
+  // A draft became a thread: its Browser tabs moved to the thread's key, so their pages move with
+  // them (the main keys views by chat key; without this they would be orphaned under the draft's).
   const offRekeyed = onTabsRekeyed((from, to, moved) => {
-    if (!moved.some((t) => t.kind === "browser")) return;
+    const browsers = moved.filter((t) => t.kind === BROWSER);
+    if (browsers.length === 0) return;
     b.rekey(from, to);
-    const state = states.get(from);
-    states.delete(from);
-    if (state !== undefined && !states.has(to)) states.set(to, { ...state, chatKey: to });
+    for (const tab of browsers) {
+      const state = states.get(keyOf(from, tab.id));
+      states.delete(keyOf(from, tab.id));
+      if (state !== undefined) states.set(keyOf(to, tab.id), { ...state, chatKey: to });
+    }
+    const selected = selectedOf.get(from);
+    selectedOf.delete(from);
+    if (selected !== undefined && !selectedOf.has(to)) selectedOf.set(to, selected);
+    lastSync.delete(from);
     emit();
   });
+  restore();
+  syncAll(b);
   return () => {
     offEvents();
+    offTabs();
     offClosed();
     offRekeyed();
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveNow();
+    }
   };
 };
 
 /**
- * "Open in browser": the chat's browser loads `url` (the main makes it if needed), and its Browser
- * tab (added if it has none) becomes the active one in an open column.
+ * "Open in browser": the chat's selected browser tab loads `url` (a Browser tab is added when the
+ * chat has none), and becomes the active tab in an open column.
  */
 export const openInBrowser = (chatKey: string, projectId: string, url: string): void => {
   const b = bridge();
   if (b === undefined) return;
-  void b.navigate(chatKey, projectId, url);
-  openBackgroundTab(chatKey, "browser");
-  const tab = tabOfKind(chatKey, "browser");
-  if (tab !== null) activateTab(chatKey, tab);
+  const tabs = browserTabsOf(chatKey);
+  const selected = selectedOf.get(chatKey);
+  const tabId = tabs.find((t) => t.id === selected)?.id ?? tabs.at(-1)?.id ?? appendBackgroundTab(chatKey, BROWSER);
+  void b.navigate(chatKey, tabId, projectId, url);
+  activateTab(chatKey, tabId);
   if (!getSideLayout().rightOpen) toggleRight();
 };
 
 /** Whether a chat's set has a Browser tab (for the launcher's "already open" state). */
-export const useHasBrowserTab = (chatKey: string): boolean => useSideTabs(chatKey).tabs.some((t) => t.kind === "browser");
+export const useHasBrowserTab = (chatKey: string): boolean => useSideTabs(chatKey).tabs.some((t) => t.kind === BROWSER);

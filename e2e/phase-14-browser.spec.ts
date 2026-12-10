@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
-import { openThreadPanel, threadOf } from "./helpers/phase10";
+import { draftPanel, openThreadPanel, threadOf } from "./helpers/phase10";
 import { openColumn, sideTabsOf } from "./helpers/phase11";
 import { p14 } from "./helpers/phase14";
 import { addProjectRpc, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -23,6 +23,16 @@ import { makeGitRepo } from "./helpers/project";
  *  - browser-allowlist-refuses: with an agent allowlist set, `browser_open` of another host is a
  *    tool error naming the allowlist, and the page is never requested; the setting off removes the
  *    server from the turn.
+ *  - browser-three-tabs-own-history: three Browser tabs of one chat (the + launcher and ⌘T in a
+ *    browser tab) each load their own page; switching shows each one's own page and history; the
+ *    tab strip shows the page titles.
+ *  - browser-link-opens-new-tab: a target=_blank link opens the page in a new, active tab; a
+ *    ⌘-click opens one in the background; no window ever opens.
+ *  - browser-agent-tabs: the agent opens a second tab (newTab), lists, selects and closes tabs;
+ *    past the cap (Settings › Browser) a new tab is refused.
+ *  - browser-discard-reload-persist: an unused hidden tab is unloaded (no view left) and loads
+ *    again when shown; the open tabs come back after a relaunch.
+ *  - browser-views-end-with-chat: closing a draft chat leaves no browser view behind.
  *  - html-file-render: Render on a Write of `site/index.html` shows it in a sandboxed frame: its
  *    sibling `style.css` applies; the page cannot reach its parent, storage, a worker or the app's server.
  *  - html-block-preview: Preview on an ```html fence shows the block in a frame.
@@ -44,6 +54,7 @@ const PAGE = `<!doctype html>
 <button id="count" onclick="fetch('/hit?b=count');document.title='Clicked';">Count</button>
 <form action="/typed" method="get"><label>Name <input name="v" aria-label="Name"></label></form>
 <a href="/second">Second page</a>
+<a id="blank" href="/second" target="_blank">Second in a new tab</a>
 <script>console.log('fixture-console-hello')</script>
 </body></html>`;
 const SECOND = `<!doctype html><html><head><title>Second</title></head><body><p>Second</p></body></html>`;
@@ -255,6 +266,257 @@ test("browser-allowlist-refuses", async () => {
   await rpcUpdate(page, { browser: { claudeUsesBrowser: false, agentAllowlist: [] } });
   const listed = await turn(launched, thread.id, "btools");
   expect(listed[0]?.output ?? "").not.toContain(SERVER);
+});
+
+// ---------------------------------------------------------------- several tabs per chat
+
+/** The browser views alive in the main now (each tab's own; sessions are `persist:browser-*`). */
+const liveViews = (launched: Launched): Promise<number> =>
+  launched.app.evaluate(
+    ({ webContents }) =>
+      webContents.getAllWebContents().filter((w) => !w.isDestroyed() && /Partitions[\\/]browser-/.test(w.session.storagePath ?? "")).length,
+  );
+
+/** The Browser tabs of the strip, in order: id, title, selected. */
+const browserTabs = (page: Page) =>
+  page.locator('[data-testid="side-tab"][data-kind="browser"]').evaluateAll((els) =>
+    els.map((el) => ({
+      id: el.getAttribute("data-tab-id") ?? "",
+      title: el.querySelector('[data-testid="side-tab-title"]')?.textContent ?? "",
+      selected: el.getAttribute("aria-selected") === "true",
+    })),
+  );
+
+const selectTab = (page: Page, id: string) => page.locator(`[data-testid="side-tab"][data-tab-id="${id}"]`).click();
+
+/** Types `url` in the shown Browser tab's address field and waits for `title`. */
+const go = async (page: Page, url: string, title: string): Promise<void> => {
+  const address = page.getByTestId("browser-address");
+  await address.fill(url);
+  await address.press("Enter");
+  await expect(page.getByTestId("browser-title")).toHaveText(title, { timeout: UI_MS });
+};
+
+/** A thread with its panel and the column open, and a first Browser tab on the fixture page. */
+const threadWithBrowser = async (title: string) => {
+  const s = await setup();
+  const thread = await threadOf(s.page, s.projectId, title);
+  await openThreadPanel(s.page, thread);
+  await openColumn(s.page);
+  await s.page.locator('[data-testid="side-kind-card"][data-kind="browser"]').click();
+  await go(s.page, siteUrl("/"), "Browser fixture");
+  return { ...s, thread };
+};
+
+test("browser-three-tabs-own-history", async () => {
+  const { page, launched } = await threadWithBrowser("Three tabs");
+  // Tab 1 gets a history of its own.
+  await go(page, siteUrl("/second"), "Second");
+  await expect(page.getByTestId("browser-back")).toBeEnabled();
+
+  // ⌘T in a browser tab opens another browser tab, focus in its address field.
+  await page.getByTestId("browser-address").focus();
+  await page.keyboard.press("Meta+KeyT");
+  await expect.poll(async () => (await browserTabs(page)).length, { timeout: UI_MS }).toBe(2);
+  await expect(page.getByTestId("browser-tab")).toHaveAttribute("data-state", "empty");
+  await expect(page.getByTestId("browser-address")).toBeFocused();
+  await go(page, siteUrl("/typed"), "Typed");
+  await expect(page.getByTestId("browser-back")).toBeDisabled();
+
+  // The + launcher's Browser card makes a third.
+  await page.getByTestId("side-new-tab").click();
+  await page.locator('[data-testid="side-kind-card"][data-kind="browser"]').click();
+  await go(page, siteUrl("/"), "Browser fixture");
+
+  const tabs = await browserTabs(page);
+  expect(tabs.map((t) => t.title)).toEqual(["Second", "Typed", "Browser fixture"]);
+  expect(await liveViews(launched)).toBe(3);
+  await screenshot(page, "browser-three-tabs-own-history", "three-tabs");
+
+  // Each tab shows its own page and its own history.
+  await selectTab(page, tabs[0]!.id);
+  await expect(page.getByTestId("browser-title")).toHaveText("Second", { timeout: UI_MS });
+  await expect(page.getByTestId("browser-back")).toBeEnabled();
+  await page.getByTestId("browser-back").click();
+  await expect(page.getByTestId("browser-title")).toHaveText("Browser fixture", { timeout: UI_MS });
+  await selectTab(page, tabs[1]!.id);
+  await expect(page.getByTestId("browser-title")).toHaveText("Typed", { timeout: UI_MS });
+  await expect(page.getByTestId("browser-back")).toBeDisabled();
+  await expect(page.getByTestId("browser-tab")).toHaveAttribute("data-shown", "true");
+
+  // Closing one ends its view only.
+  await page.locator(`[data-testid="side-tab-close"][data-tab-id="${tabs[1]!.id}"]`).click();
+  await expect.poll(() => liveViews(launched), { timeout: UI_MS }).toBe(2);
+});
+
+test("browser-link-opens-new-tab", async () => {
+  const { page, launched } = await threadWithBrowser("Links");
+  const before = (await browserTabs(page))[0]!;
+  const click = (how: "blank" | "meta") =>
+    launched.app.evaluate(
+      async ({ webContents }, { prefix, how }) => {
+        const wc = webContents.getAllWebContents().find((w) => w.getURL() === prefix);
+        if (wc === undefined) throw new Error("no fixture page");
+        if (how === "blank") {
+          await wc.executeJavaScript("document.getElementById('blank').click()", true);
+          return;
+        }
+        const r = (await wc.executeJavaScript(
+          "(() => { const b = document.getElementById('blank').getBoundingClientRect(); return { x: b.x + 4, y: b.y + b.height / 2 }; })()",
+        )) as { x: number; y: number };
+        const at = { x: Math.round(r.x), y: Math.round(r.y) };
+        wc.sendInputEvent({ type: "mouseDown", ...at, button: "left", clickCount: 1, modifiers: ["meta"] });
+        wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount: 1, modifiers: ["meta"] });
+      },
+      { prefix: siteUrl("/"), how },
+    );
+
+  // target=_blank: a new tab, next to its opener, shown.
+  await click("blank");
+  await expect.poll(async () => (await browserTabs(page)).length, { timeout: UI_MS }).toBe(2);
+  await expect(page.getByTestId("browser-title")).toHaveText("Second", { timeout: UI_MS });
+  const afterBlank = await browserTabs(page);
+  expect(afterBlank[0]!.id).toBe(before.id);
+  expect(afterBlank[1]!.selected).toBe(true);
+  // No window: the app's own window and nothing else.
+  expect(await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+
+  // ⌘-click from the first tab: a third tab, in the background.
+  await selectTab(page, before.id);
+  await expect(page.getByTestId("browser-title")).toHaveText("Browser fixture", { timeout: UI_MS });
+  await click("meta");
+  await expect.poll(async () => (await browserTabs(page)).length, { timeout: UI_MS }).toBe(3);
+  expect((await browserTabs(page)).find((t) => t.selected)?.id).toBe(before.id);
+  await screenshot(page, "browser-link-opens-new-tab", "opened");
+});
+
+test("browser-agent-tabs", async () => {
+  const { launched, page, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "Agent tabs");
+
+  const first = await turn(launched, thread.id, `bopen ${siteUrl("/")}`);
+  expect(first[0]!.isError, first[0]!.output).toBe(false);
+  const firstId = /In browser tab (st-[\w-]+)/.exec(first[0]!.output)?.[1];
+  expect(firstId, first[0]!.output).toBeDefined();
+
+  const second = await turn(launched, thread.id, `btab ${siteUrl("/second")}`);
+  expect(second[0]!.isError, second[0]!.output).toBe(false);
+  const secondId = /In browser tab (st-[\w-]+)/.exec(second[0]!.output)?.[1];
+  expect(secondId).toBeDefined();
+  expect(secondId).not.toBe(firstId);
+
+  const listed = await turn(launched, thread.id, "blist");
+  const list = listed[0]!.output;
+  expect(list).toMatch(/untrusted/);
+  expect(list).toContain(`${firstId}:`);
+  expect(list).toContain(`${secondId} (selected)`);
+  expect(list).toContain('"Second"');
+
+  // A tab off the allowlist is listed without its address or title.
+  await rpcUpdate(page, { browser: { claudeUsesBrowser: true, agentAllowlist: ["example.invalid"] } });
+  const hidden = (await turn(launched, thread.id, "blist"))[0]!.output;
+  expect(hidden).toContain("outside the owner's browser allowlist");
+  expect(hidden).not.toContain(siteUrl("/second"));
+  await rpcUpdate(page, { browser: { claudeUsesBrowser: true, agentAllowlist: [] } });
+
+  // Selecting the first: the next tool reads its page.
+  const selected = await turn(launched, thread.id, `bselect ${firstId}`);
+  expect(selected[0]!.isError, selected[0]!.output).toBe(false);
+  expect(selected[1]!.output).toContain("Browser fixture");
+
+  // Both tabs are in the chat's strip, in the background.
+  await openThreadPanel(page, thread);
+  await openColumn(page);
+  await expect.poll(async () => (await browserTabs(page)).map((t) => t.id), { timeout: UI_MS }).toEqual([firstId, secondId]);
+
+  const closed = await turn(launched, thread.id, `bclose ${secondId}`);
+  expect(closed[0]!.isError, closed[0]!.output).toBe(false);
+  await expect.poll(async () => (await browserTabs(page)).map((t) => t.id), { timeout: UI_MS }).toEqual([firstId]);
+  const unknown = await turn(launched, thread.id, `bclose ${secondId}`);
+  expect(unknown[0]!.isError).toBe(true);
+
+  // The cap: at 2 tabs, a third is refused.
+  await rpcUpdate(page, { browser: { claudeUsesBrowser: true, agentAllowlist: [], tabCap: 2 } });
+  expect((await turn(launched, thread.id, `btab ${siteUrl("/typed")}`))[0]!.isError).toBe(false);
+  const refused = await turn(launched, thread.id, `btab ${siteUrl("/typed")}`);
+  expect(refused[0]!.isError).toBe(true);
+  expect(refused[0]!.output).toContain("the most it may hold");
+  await expect.poll(async () => (await browserTabs(page)).length, { timeout: UI_MS }).toBe(2);
+  // The owner's launcher says so too.
+  await page.getByTestId("side-new-tab").click();
+  await expect(page.locator('[data-testid="side-kind-card"][data-kind="browser"]')).toHaveAttribute("aria-disabled", "true");
+});
+
+test("browser-discard-reload-persist", async () => {
+  const { root, dataDir } = makeTempRoot();
+  roots.push(root);
+  const env = { AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES, AFTERMATH_TEST_BROWSER_DISCARD_MS: "1500" };
+  const launched = await launchApp(env, { dataDir });
+  apps.push(launched);
+  const page = launched.page;
+  await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
+  const repo = makeGitRepo();
+  dirs.push(dirname(repo));
+  const projectId = await addProjectRpc(page, repo);
+  const thread = await threadOf(page, projectId, "Discard");
+  await openThreadPanel(page, thread);
+  await openColumn(page);
+  await page.locator('[data-testid="side-kind-card"][data-kind="browser"]').click();
+  await go(page, siteUrl("/"), "Browser fixture");
+  await go(page, siteUrl("/second"), "Second");
+  await page.getByTestId("browser-address").focus();
+  await page.keyboard.press("Meta+KeyT");
+  await go(page, siteUrl("/typed"), "Typed");
+  const [a, b] = await browserTabs(page);
+
+  // The hidden tab is unloaded once unused long enough; the shown one stays.
+  await expect.poll(() => liveViews(launched), { timeout: UI_MS }).toBe(1);
+  hits.length = 0;
+  await selectTab(page, a!.id);
+  await expect(page.getByTestId("browser-title")).toHaveText("Second", { timeout: UI_MS });
+  expect(hits).toContain("/second");
+  // Its history came back with it.
+  await expect(page.getByTestId("browser-back")).toBeEnabled();
+  await screenshot(page, "browser-discard-reload-persist", "reloaded");
+
+  // A relaunch brings both tabs back (selected: the one shown last), each loading when shown.
+  await page.waitForTimeout(800);
+  await launched.app.close();
+  const again = await launchApp(env, { dataDir });
+  apps.push(again);
+  await expect(again.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
+  await openThreadPanel(again.page, thread);
+  await openColumn(again.page);
+  await expect.poll(async () => (await browserTabs(again.page)).map((t) => [t.id, t.title]), { timeout: UI_MS }).toEqual([
+    [a!.id, "Second"],
+    [b!.id, "Typed"],
+  ]);
+  hits.length = 0;
+  await selectTab(again.page, b!.id);
+  await expect(again.page.getByTestId("browser-tab")).toHaveAttribute("data-shown", "true", { timeout: UI_MS });
+  await expect(again.page.getByTestId("browser-title")).toHaveText("Typed", { timeout: UI_MS });
+  // Shown, it loaded its page again (the title alone could be the saved one).
+  await expect.poll(() => hits, { timeout: UI_MS }).toContain("/typed");
+});
+
+test("browser-views-end-with-chat", async () => {
+  const { launched, page } = await setup();
+  await page.keyboard.press("Meta+KeyT");
+  const draft = draftPanel(page);
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  await openColumn(page);
+  await page.locator('[data-testid="side-kind-card"][data-kind="browser"]').click();
+  await go(page, siteUrl("/"), "Browser fixture");
+  await page.getByTestId("browser-address").focus();
+  await page.keyboard.press("Meta+KeyT");
+  await go(page, siteUrl("/second"), "Second");
+  expect(await liveViews(launched)).toBe(2);
+
+  // The draft closes unsent: its tabs, and their views, end with it.
+  await draft.getByTestId("composer-input").click();
+  await page.keyboard.press("Meta+KeyW");
+  await expect(draftPanel(page)).toHaveCount(0, { timeout: UI_MS });
+  await expect.poll(() => liveViews(launched), { timeout: UI_MS }).toBe(0);
 });
 
 test("html-file-render", async () => {

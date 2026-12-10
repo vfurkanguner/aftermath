@@ -1,6 +1,13 @@
-import { BROWSER_ALLOWLIST_MAX, type BrowserPrefs, parseAllowlistEntry } from "@aftermath/contracts";
+import {
+  BROWSER_ALLOWLIST_MAX,
+  BROWSER_TAB_CAP_MAX,
+  BROWSER_TAB_CAP_MIN,
+  type BrowserPrefs,
+  parseAllowlistEntry,
+} from "@aftermath/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { SettingRow } from "@/components/ui/field";
 import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
@@ -15,6 +22,10 @@ const HINT =
 const ALLOWLIST_LABEL = "Agent allowlist";
 const ALLOWLIST_HINT =
   "Empty: Claude may open any http(s) address. Otherwise only these hosts, one per line: localhost, *.example.com, 127.0.0.1:3000. Your own typing is never limited.";
+const TABS_LABEL = "Browser tabs per chat";
+const TABS_HINT =
+  "The most browser tabs one chat keeps open, yours and Claude's. Hidden tabs are slowed down, and a tab unused for 30 minutes is unloaded until you show it again.";
+const TABS_INVALID = `Enter a whole number from ${BROWSER_TAB_CAP_MIN} to ${BROWSER_TAB_CAP_MAX}.`;
 const SAVE = "Save";
 const UPDATE_FAILED = "Could not save the change. Try again.";
 const badEntry = (entry: string): string => `"${entry}" is not a host (use example.com, *.example.com or host:port).`;
@@ -54,6 +65,20 @@ export function BrowserSection({ browser }: { readonly browser: BrowserPrefs }) 
   };
   const dirty = linesOf(draft).join("\n") !== stored;
 
+  const storedCap = String(browser.tabCap);
+  const [capDraft, setCapDraft] = useState(storedCap);
+  const [capInvalid, setCapInvalid] = useState(false);
+  useEffect(() => setCapDraft(storedCap), [storedCap]);
+  const commitCap = (): void => {
+    const n = Number(capDraft);
+    if (!Number.isInteger(n) || n < BROWSER_TAB_CAP_MIN || n > BROWSER_TAB_CAP_MAX) {
+      setCapInvalid(true);
+      return;
+    }
+    setCapInvalid(false);
+    if (n !== browser.tabCap) save({ ...browser, tabCap: n });
+  };
+
   return (
     <>
       <Section data-testid="settings-browser" title="Browser">
@@ -63,6 +88,21 @@ export function BrowserSection({ browser }: { readonly browser: BrowserPrefs }) 
             data-checked={browser.claudeUsesBrowser ? "true" : "false"}
             checked={browser.claudeUsesBrowser}
             onCheckedChange={(claudeUsesBrowser) => save({ ...browser, claudeUsesBrowser })}
+          />
+        </SettingRow>
+        <SettingRow label={TABS_LABEL} hint={capInvalid ? TABS_INVALID : TABS_HINT}>
+          <Input
+            data-testid="browser-tab-cap"
+            aria-label={TABS_LABEL}
+            aria-invalid={capInvalid}
+            inputMode="numeric"
+            value={capDraft}
+            onChange={(e) => setCapDraft(e.currentTarget.value)}
+            onBlur={commitCap}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitCap();
+            }}
+            className="h-8 w-16 shrink-0 text-right"
           />
         </SettingRow>
         {error === null ? null : (

@@ -8,10 +8,12 @@ import {
   BROWSER_REKEY_CHANNEL,
   BROWSER_SHOW_CHANNEL,
   BROWSER_STATE_CHANNEL,
+  BROWSER_TABS_CHANNEL,
   type BrowserAction,
   type BrowserEvent,
   type BrowserRect,
   type BrowserState,
+  type BrowserTabHint,
   CONFIG_CHANNEL,
   DICTATION_AUDIO_CHANNEL,
   DICTATION_CANCEL_CHANNEL,
@@ -117,15 +119,22 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   ...(remote === undefined
     ? {
         browser: {
-          show: (chatKey: string, projectId: string, rect: BrowserRect): void =>
-            ipcRenderer.send(BROWSER_SHOW_CHANNEL, { chatKey, projectId, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }),
-          hide: (chatKey: string): void => ipcRenderer.send(BROWSER_HIDE_CHANNEL, { chatKey }),
-          navigate: (chatKey: string, projectId: string, url: string): Promise<boolean> =>
-            ipcRenderer.invoke(BROWSER_NAVIGATE_CHANNEL, { chatKey, projectId, url }),
-          action: (chatKey: string, action: BrowserAction): void => ipcRenderer.send(BROWSER_ACTION_CHANNEL, { chatKey, action }),
-          close: (chatKey: string): void => ipcRenderer.send(BROWSER_CLOSE_CHANNEL, { chatKey }),
+          show: (chatKey: string, tabId: string, projectId: string, rect: BrowserRect): void =>
+            ipcRenderer.send(BROWSER_SHOW_CHANNEL, { chatKey, tabId, projectId, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }),
+          hide: (chatKey: string, tabId: string): void => ipcRenderer.send(BROWSER_HIDE_CHANNEL, { chatKey, tabId }),
+          navigate: (chatKey: string, tabId: string, projectId: string, url: string): Promise<boolean> =>
+            ipcRenderer.invoke(BROWSER_NAVIGATE_CHANNEL, { chatKey, tabId, projectId, url }),
+          action: (chatKey: string, tabId: string, action: BrowserAction): void => ipcRenderer.send(BROWSER_ACTION_CHANNEL, { chatKey, tabId, action }),
+          close: (chatKey: string, tabId: string): void => ipcRenderer.send(BROWSER_CLOSE_CHANNEL, { chatKey, tabId }),
           rekey: (from: string, to: string): void => ipcRenderer.send(BROWSER_REKEY_CHANNEL, { from, to }),
-          state: (chatKey: string): Promise<BrowserState | null> => ipcRenderer.invoke(BROWSER_STATE_CHANNEL, { chatKey }),
+          state: (chatKey: string, tabId: string): Promise<BrowserState | null> => ipcRenderer.invoke(BROWSER_STATE_CHANNEL, { chatKey, tabId }),
+          tabs: (chatKey: string, tabs: readonly BrowserTabHint[], active: string | null, cap: number): void =>
+            ipcRenderer.send(BROWSER_TABS_CHANNEL, {
+              chatKey,
+              tabs: tabs.map((t) => ({ id: t.id, ...(t.url === undefined ? {} : { url: t.url }), ...(t.title === undefined ? {} : { title: t.title }) })),
+              active,
+              cap,
+            }),
           onEvent: (listener: (event: BrowserEvent) => void): (() => void) => {
             const handler = (_event: unknown, payload: BrowserEvent): void => listener(payload);
             ipcRenderer.on(BROWSER_EVENT_CHANNEL, handler);
