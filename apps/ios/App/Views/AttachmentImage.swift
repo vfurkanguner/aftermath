@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 import UIKit
@@ -21,18 +22,22 @@ struct AttachmentImage: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: 240, maxHeight: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .frame(maxWidth: Theme.Size.attachment, maxHeight: Theme.Size.attachment)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
                     .accessibilityLabel(attachment.name)
             } else if let failed {
-                Label(attachment.name, systemImage: "photo")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .help(failed)
+                HStack(spacing: Theme.Space.s1) {
+                    Icon(.image, size: .sm)
+                    Text(attachment.name)
+                }
+                .font(Theme.Typeface.sm)
+                .foregroundStyle(Theme.textMuted)
+                .help(failed)
             } else {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(.secondarySystemBackground))
-                    .frame(width: 160, height: 120)
-                    .overlay(ProgressView())
+                RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                    .fill(Theme.surface2)
+                    .frame(width: Theme.Size.attachmentPlaceholder.width, height: Theme.Size.attachmentPlaceholder.height)
+                    .overlay(Spinner())
             }
         }
         .accessibilityIdentifier("attachment-\(attachment.id)")

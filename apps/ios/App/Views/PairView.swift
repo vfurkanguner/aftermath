@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 import VisionKit
@@ -11,8 +12,9 @@ struct PairView: View {
     var body: some View {
         NavigationStack {
             content
-                .padding()
+                .padding(Theme.Space.s4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .themedScreen()
                 .navigationTitle("Add a Mac")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -38,67 +40,77 @@ struct PairView: View {
     @ViewBuilder var content: some View {
         switch flow.phase {
         case .scan:
-            VStack(spacing: 16) {
+            VStack(spacing: Theme.Space.s4) {
                 if QRScanner.isAvailable {
                     QRScanner { flow.use($0) }
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .frame(maxHeight: 420)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
+                        .frame(maxHeight: Theme.Size.scanner)
                         .accessibilityIdentifier("pair-scanner")
                     Text("Point the camera at the code on your Mac: Settings → Remote access → Pair a phone.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(Theme.Typeface.base)
+                        .foregroundStyle(Theme.textMuted)
                         .multilineTextAlignment(.center)
                 } else {
-                    ContentUnavailableView("Scan with the Camera app", systemImage: "qrcode.viewfinder", description: Text("On your Mac: Settings → Remote access → Pair a phone. Scan its code with the Camera app, or paste the link below."))
+                    EmptyState(icon: .scan, title: "Scan with the Camera app", message: "On your Mac: Settings → Remote access → Pair a phone. Scan its code with the Camera app, or paste the link below.")
                 }
-                HStack {
+                HStack(spacing: Theme.Space.s2) {
                     TextField("aftermath://pair?…", text: $pasted)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .textFieldStyle(.roundedBorder)
+                        .themedField()
                         .accessibilityIdentifier("pair-link-field")
-                    Button("Pair") { flow.use(pasted) }
+                    SecondaryButton("Pair") { flow.use(pasted) }
                         .disabled(pasted.isEmpty)
                         .accessibilityIdentifier("pair-link-go")
                 }
             }
         case .connecting:
-            VStack(spacing: 12) {
-                ProgressView()
-                Text("Reaching \(flow.hostName)…").foregroundStyle(.secondary)
+            VStack(spacing: Theme.Space.s3) {
+                Spinner(tone: .running)
+                Text("Reaching \(flow.hostName)…").font(Theme.Typeface.md).foregroundStyle(Theme.textMuted)
             }
         case let .code(code):
-            VStack(spacing: 24) {
-                Text("Check that \(flow.hostName) shows the same code").multilineTextAlignment(.center)
+            VStack(spacing: Theme.Space.s6) {
+                Text("Check that \(flow.hostName) shows the same code")
+                    .font(Theme.Typeface.title)
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.center)
                 CodeText(code: code)
-                Button {
-                    flow.codesMatch()
-                } label: {
-                    Text("Codes match").frame(maxWidth: .infinity)
+                VStack(spacing: Theme.Space.s3) {
+                    PrimaryButton("Codes match", icon: .approve, fullWidth: true) { flow.codesMatch() }
+                        .accessibilityIdentifier("codes-match")
+                    SecondaryButton("Codes don't match", icon: .deny, tone: .danger, fullWidth: true) { flow.codesDontMatch() }
+                        .accessibilityIdentifier("codes-dont-match")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .accessibilityIdentifier("codes-match")
-                Button("Codes don't match", role: .destructive) { flow.codesDontMatch() }
-                    .accessibilityIdentifier("codes-dont-match")
             }
         case let .waitingForApproval(code):
-            VStack(spacing: 20) {
-                CodeText(code: code).opacity(0.5)
-                ProgressView()
-                Text("Approve on \(flow.hostName)").font(.headline).accessibilityIdentifier("approve-on-host")
+            VStack(spacing: Theme.Space.s5) {
+                CodeText(code: code).opacity(Theme.dimmedOpacity)
+                Spinner(tone: .running)
+                Text("Approve on \(flow.hostName)")
+                    .font(Theme.Typeface.title)
+                    .foregroundStyle(Theme.text)
+                    .accessibilityIdentifier("approve-on-host")
             }
         case .done:
-            VStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 56)).foregroundStyle(.green)
-                Text("Paired with \(flow.hostName)").font(.headline).accessibilityIdentifier("paired")
-                Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
+            VStack(spacing: Theme.Space.s3) {
+                Icon(.success, size: .illustration, weight: .duotone).foregroundStyle(Theme.status(.success).fg)
+                Text("Paired with \(flow.hostName)")
+                    .font(Theme.Typeface.title)
+                    .foregroundStyle(Theme.text)
+                    .accessibilityIdentifier("paired")
+                PrimaryButton("Done") { dismiss() }
             }
         case let .failed(why):
-            VStack(spacing: 16) {
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 44)).foregroundStyle(.orange)
-                Text(why).multilineTextAlignment(.center).accessibilityIdentifier("pair-failed")
-                Button("Try again") { flow.retry() }.buttonStyle(.bordered)
+            VStack(spacing: Theme.Space.s4) {
+                Icon(.warning, size: .illustration, weight: .duotone).foregroundStyle(Theme.status(.warning).fg)
+                Text(why)
+                    .font(Theme.Typeface.body)
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("pair-failed")
+                SecondaryButton("Try again", icon: .refresh) { flow.retry() }
             }
         }
     }
@@ -109,7 +121,12 @@ struct CodeText: View {
 
     var body: some View {
         Text(code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code)
-            .font(.system(size: 52, weight: .semibold, design: .monospaced))
+            .font(Theme.Typeface.code)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Theme.Space.s6)
+            .padding(.vertical, Theme.Space.s3)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
             .accessibilityLabel(code.map(String.init).joined(separator: " "))
             .accessibilityIdentifier("pair-code")
     }

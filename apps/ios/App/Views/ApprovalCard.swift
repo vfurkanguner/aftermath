@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
@@ -15,7 +16,8 @@ extension EnvironmentValues {
 
 /// An approval inline in its turn (spec §7.3): a tool call to allow (Deny / Allow folder / Always /
 /// Approve, as the host offers), Claude's questions as choices, or a plan to approve or send back.
-/// Once answered (or its turn ended) it shows what was decided.
+/// Once answered (or its turn ended) it shows what was decided. While it waits it is a warning-toned
+/// card; answered, a plain one.
 struct ApprovalCard: View {
     let approval: ApprovalPart
     @Environment(\.turnRunning) private var turnRunning
@@ -26,52 +28,72 @@ struct ApprovalCard: View {
     var busy: Bool { model.answering.contains(approval.requestId) || !host.isConnected }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: icon).foregroundStyle(answerable ? .orange : .secondary)
-                Text(title).font(.subheadline.weight(.semibold))
-                Spacer()
-                if model.answering.contains(approval.requestId) { ProgressView().controlSize(.mini) }
-            }
-            if answerable {
-                if approval.isQuestion {
-                    QuestionForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
-                } else if approval.isPlan {
-                    PlanForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
-                } else {
-                    summary
-                    ToolDecisionButtons(approval: approval, busy: busy) { model.respond(approval, .decide($0), on: host.connection) }
+        Card(tone: answerable ? .warning : nil, inset: Theme.Space.s3) {
+            VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                HStack(spacing: Theme.Space.s2) {
+                    Icon(icon, weight: answerable ? .fill : .regular)
+                        .foregroundStyle(answerable ? Theme.status(.warning).fg : Theme.textMuted)
+                    Text(title)
+                        .font(Theme.Typeface.title)
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 0)
+                    if model.answering.contains(approval.requestId) { Spinner(tone: .warning) }
                 }
-            } else {
-                if !approval.isQuestion, !approval.isPlan { summary }
-                Text(status).font(.caption).foregroundStyle(.secondary)
+                if answerable {
+                    if approval.isQuestion {
+                        QuestionForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
+                    } else if approval.isPlan {
+                        PlanForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
+                    } else {
+                        summary
+                        ToolDecisionButtons(approval: approval, busy: busy) { model.respond(approval, .decide($0), on: host.connection) }
+                    }
+                } else {
+                    if !approval.isQuestion, !approval.isPlan { summary }
+                    HStack(spacing: Theme.Space.s1) {
+                        Icon(statusIcon, size: .sm)
+                        Text(status)
+                    }
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(Theme.textMuted)
+                }
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(answerable ? 0.12 : 0.05), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-\(approval.requestId)")
     }
 
     @ViewBuilder var summary: some View {
         if let path = approval.path {
-            Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
+            Text(path).font(Theme.Typeface.mono).foregroundStyle(Theme.text).lineLimit(3)
         } else if let command = approval.input["command"]?.stringValue {
-            Text("$ \(command)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(4)
+            Text("$ \(command)").font(Theme.Typeface.mono).foregroundStyle(Theme.text).lineLimit(4)
         }
         if approval.reason == "outside-cwd" {
-            Text("Outside the project folder").font(.caption).foregroundStyle(.orange)
+            HStack(spacing: Theme.Space.s1) {
+                Icon(.warning, size: .sm)
+                Text("Outside the project folder")
+            }
+            .font(Theme.Typeface.sm)
+            .foregroundStyle(Theme.status(.warning).fg)
         }
         if approval.allowAlways == .folder, let folder = approval.folder {
-            Text("Allow folder grants \(folder), writes included").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text("Allow folder grants \(folder), writes included").font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted).lineLimit(2)
         }
     }
 
-    var icon: String {
-        if approval.isQuestion { return "questionmark.bubble" }
-        if approval.isPlan { return "list.clipboard" }
-        return answerable ? "hand.raised" : "checkmark.shield"
+    var icon: IconName {
+        if approval.isQuestion { return .question }
+        if approval.isPlan { return .plan }
+        return answerable ? .ask : .trusted
+    }
+
+    var statusIcon: IconName {
+        switch approval.decision {
+        case "deny"?: return .deny
+        case nil, "cancelled"?: return .close
+        default: return .approve
+        }
     }
 
     var title: String {
@@ -99,6 +121,8 @@ struct ApprovalCard: View {
     }
 }
 
+/// Deny (danger, secondary) and Approve (primary) side by side, the extra grants between; stacked
+/// when they don't fit (large Dynamic Type).
 struct ToolDecisionButtons: View {
     let approval: ApprovalPart
     let busy: Bool
@@ -106,34 +130,29 @@ struct ToolDecisionButtons: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack { buttons }
-            VStack(alignment: .leading) { buttons }
+            HStack(spacing: Theme.Space.s2) { buttons(fullWidth: false) }
+            VStack(alignment: .leading, spacing: Theme.Space.s2) { buttons(fullWidth: true) }
         }
         .disabled(busy)
     }
 
-    @ViewBuilder var buttons: some View {
+    @ViewBuilder func buttons(fullWidth: Bool) -> some View {
         ForEach(approval.offeredDecisions, id: \.self) { d in
             switch d {
             case .deny:
-                Button(role: .destructive) { decide(.deny) } label: { Label("Deny", systemImage: "xmark") }
-                    .buttonStyle(.bordered)
+                SecondaryButton("Deny", icon: .deny, tone: .danger, fullWidth: fullWidth) { decide(.deny) }
                     .accessibilityIdentifier("approval-deny")
             case .approveFolder:
-                Button { decide(.approveFolder) } label: { Label("Allow folder", systemImage: "folder.badge.checkmark") }
-                    .buttonStyle(.bordered)
+                SecondaryButton("Allow folder", icon: .approveFolder, fullWidth: fullWidth) { decide(.approveFolder) }
                     .accessibilityIdentifier("approval-allow-folder")
             case .approveAlways:
-                Button { decide(.approveAlways) } label: { Label("Always", systemImage: "checkmark.shield") }
-                    .buttonStyle(.bordered)
+                SecondaryButton("Always", icon: .trusted, fullWidth: fullWidth) { decide(.approveAlways) }
                     .accessibilityIdentifier("approval-approve-always")
             case .approve:
-                Button { decide(.approve) } label: { Label("Approve", systemImage: "checkmark") }
-                    .buttonStyle(.borderedProminent)
+                PrimaryButton("Approve", icon: .approve, fullWidth: fullWidth) { decide(.approve) }
                     .accessibilityIdentifier("approval-approve")
             }
         }
-        .controlSize(.small)
     }
 }
 
@@ -148,36 +167,33 @@ struct QuestionForm: View {
 
     var body: some View {
         let qs = questions
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Theme.Space.s3) {
             ForEach(Array(qs.enumerated()), id: \.offset) { i, q in
-                VStack(alignment: .leading, spacing: 6) {
-                    if !q.header.isEmpty { Text(q.header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
-                    Text(q.question).font(.callout)
-                    if q.multiSelect { Text("Choose any").font(.caption2).foregroundStyle(.secondary) }
+                VStack(alignment: .leading, spacing: Theme.Space.s1_5) {
+                    if !q.header.isEmpty { Text(q.header).font(Theme.Typeface.sm.weight(.semibold)).foregroundStyle(Theme.textMuted) }
+                    Text(q.question).font(Theme.Typeface.body).foregroundStyle(Theme.text)
+                    if q.multiSelect { Text("Choose any").font(Theme.Typeface.xs).foregroundStyle(Theme.textMuted) }
                     ForEach(q.options, id: \.label) { o in
                         optionRow(q, i, label: o.label, detail: o.description)
                     }
                     optionRow(q, i, label: nil, detail: "")
                     if choice(i).other {
                         TextField("Your answer", text: otherBinding(i), axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
+                            .themedField()
                             .accessibilityIdentifier("question-other-\(i)")
                     }
                 }
             }
-            HStack {
-                Button("Skip", role: .destructive) { answer(.skip) }
-                    .buttonStyle(.bordered)
+            HStack(spacing: Theme.Space.s2) {
+                SecondaryButton("Skip", tone: .danger) { answer(.skip) }
                     .accessibilityIdentifier("question-skip")
                 Spacer()
-                Button {
+                PrimaryButton("Send", icon: .send) {
                     if let a = Questions.answers(qs, choices) { answer(.answers(a)) }
-                } label: { Label("Send", systemImage: "paperplane") }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(Questions.answers(qs, choices) == nil)
-                    .accessibilityIdentifier("question-send")
+                }
+                .disabled(Questions.answers(qs, choices) == nil)
+                .accessibilityIdentifier("question-send")
             }
-            .controlSize(.small)
         }
         .disabled(busy)
         .onAppear { if choices.count != qs.count { choices = Array(repeating: QuestionChoice(), count: qs.count) } }
@@ -199,18 +215,20 @@ struct QuestionForm: View {
             guard i < choices.count else { return }
             choices[i] = Questions.toggle(q, choices[i], label)
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: q.multiSelect ? (on ? "checkmark.square.fill" : "square") : (on ? "largecircle.fill.circle" : "circle"))
-                    .foregroundStyle(on ? Color.accentColor : .secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label ?? Questions.otherLabel).foregroundStyle(.primary)
-                    if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s2) {
+                Icon(q.multiSelect ? (on ? .checkboxOn : .checkbox) : (on ? .radioOn : .radio), weight: on ? .fill : .regular)
+                    .foregroundStyle(on ? Theme.tint : Theme.textMuted)
+                VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                    Text(label ?? Questions.otherLabel).font(Theme.Typeface.body).foregroundStyle(Theme.text)
+                    if !detail.isEmpty { Text(detail).font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted) }
                 }
                 Spacer(minLength: 0)
             }
+            .frame(minHeight: Theme.Size.touch)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier("question-\(i)-\(label ?? "other")")
     }
 }
@@ -224,53 +242,47 @@ struct PlanForm: View {
     @State private var feedback = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.Space.s3) {
             let plan = approval.planText
             if plan.isEmpty {
                 Text("The plan is in the message above. Approve it to start, or say what to change.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(Theme.Typeface.md).foregroundStyle(Theme.textMuted)
             } else {
                 ScrollView {
                     MarkdownView(text: plan).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 320)
-                .padding(8)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .frame(maxHeight: Theme.Size.planBox)
+                .padding(Theme.Space.s2)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
             }
             if revising {
                 TextField("What should change?", text: $feedback, axis: .vertical)
                     .lineLimit(2 ... 6)
-                    .textFieldStyle(.roundedBorder)
+                    .themedField()
                     .accessibilityIdentifier("plan-feedback-input")
-                HStack {
-                    Button("Cancel") { revising = false }.buttonStyle(.bordered)
+                HStack(spacing: Theme.Space.s2) {
+                    SecondaryButton("Cancel") { revising = false }
                     Spacer()
-                    Button { answer(.revisePlan(feedback: feedback)) } label: { Label("Send back", systemImage: "arrow.uturn.backward") }
-                        .buttonStyle(.borderedProminent)
+                    PrimaryButton("Send back", icon: .discard) { answer(.revisePlan(feedback: feedback)) }
                         .disabled(feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("plan-feedback-send")
                 }
-                .controlSize(.small)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack { planButtons }
-                    VStack(alignment: .leading) { planButtons }
+                    HStack(spacing: Theme.Space.s2) { planButtons(fullWidth: false) }
+                    VStack(alignment: .leading, spacing: Theme.Space.s2) { planButtons(fullWidth: true) }
                 }
-                .controlSize(.small)
             }
         }
         .disabled(busy)
     }
 
-    @ViewBuilder var planButtons: some View {
-        Button { revising = true } label: { Label("Revise", systemImage: "pencil") }
-            .buttonStyle(.bordered)
+    @ViewBuilder func planButtons(fullWidth: Bool) -> some View {
+        SecondaryButton("Revise", icon: .edit, fullWidth: fullWidth) { revising = true }
             .accessibilityIdentifier("plan-revise")
-        Button { answer(.approvePlan(.ask)) } label: { Label("Start with Ask", systemImage: "hand.raised") }
-            .buttonStyle(.bordered)
+        SecondaryButton("Start with Ask", icon: .ask, fullWidth: fullWidth) { answer(.approvePlan(.ask)) }
             .accessibilityIdentifier("plan-approve-ask")
-        Button { answer(.approvePlan(.auto)) } label: { Label("Start with Auto", systemImage: "checkmark") }
-            .buttonStyle(.borderedProminent)
+        PrimaryButton("Start with Auto", icon: .auto, fullWidth: fullWidth) { answer(.approvePlan(.auto)) }
             .accessibilityIdentifier("plan-approve-auto")
     }
 }

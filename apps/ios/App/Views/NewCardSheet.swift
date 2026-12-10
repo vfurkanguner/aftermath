@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
@@ -20,32 +21,41 @@ struct NewCardSheet: View {
     var body: some View {
         @Bindable var model = model
         NavigationStack {
-            Form {
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Space.s4) {
                     TextField("Title", text: $model.draft.title, axis: .vertical)
                         .lineLimit(1 ... 3)
                         .focused($titleFocused)
+                        .themedField()
                         .accessibilityIdentifier("new-card-title")
                     TextField("Description", text: $model.draft.description, axis: .vertical)
                         .lineLimit(3 ... 10)
+                        .themedField()
                         .accessibilityIdentifier("new-card-description")
-                }
-                Section {
-                    Picker("Column", selection: $model.draft.column) {
-                        ForEach(NewCardColumn.allCases) { Text($0.label).tag($0) }
+                    VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                        SectionHeader("Column")
+                        Picker("Column", selection: $model.draft.column) {
+                            ForEach(NewCardColumn.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("new-card-column")
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("new-card-column")
                     ChoiceRow(loader: model.options, choice: model.choice, modes: ChatMode.forCards, showsWorktree: false) { update in
                         model.setChoice(update)
                     }
-                } footer: {
-                    Text("The card is not started. Start it on the board when you're ready.")
+                    HStack(spacing: Theme.Space.s1_5) {
+                        Icon(.info, size: .sm)
+                        Text("The card is not started. Start it on the board when you're ready.")
+                    }
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(Theme.textMuted)
+                    if let error = model.error ?? (model.host.isConnected ? nil : model.host.stateText) {
+                        InlineError(text: error, dismiss: nil)
+                    }
                 }
-                if let error = model.error ?? (model.host.isConnected ? nil : model.host.stateText) {
-                    Section { InlineError(text: error, dismiss: nil) }
-                }
+                .padding(Theme.Space.s4)
             }
+            .themedScreen()
             .navigationTitle("New card")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -61,7 +71,7 @@ struct NewCardSheet: View {
                             }
                         }
                     } label: {
-                        if model.creating { ProgressView() } else { Text("Add").bold() }
+                        if model.creating { Spinner(tone: .running) } else { Text("Add").bold() }
                     }
                     .disabled(!model.canCreate)
                     .accessibilityIdentifier("new-card-add")

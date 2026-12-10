@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
@@ -7,6 +8,7 @@ struct ThreadScreen: View {
     let host: HostModel
     let threadId: String
     @State private var model: ThreadModel
+    @State private var toast: String?
 
     init(host: HostModel, threadId: String, unsent: String? = nil, unsentError: String? = nil) {
         self.host = host
@@ -19,33 +21,36 @@ struct ThreadScreen: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.s6) {
                     if !model.loaded {
-                        HStack { Spacer(); ProgressView(); Spacer() }.padding(.top, 40)
+                        HStack { Spacer(); Spinner(tone: .running); Spacer() }.padding(.top, Theme.Space.s10)
                     } else if model.view.turns.isEmpty {
-                        Text("No messages yet.").foregroundStyle(.secondary).padding(.top, 40)
+                        EmptyState(icon: .chat, title: "No messages yet", message: "Write the first one below.")
                     }
                     ForEach(model.view.turns) { turn in
                         TurnSection(turn: turn)
                     }
                     if let error = model.error {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.footnote)
+                        InlineNotice(text: error)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: Theme.hairline).id("bottom")
                 }
-                .padding()
+                .padding(Theme.Space.s4)
             }
             .defaultScrollAnchor(.bottom)
             .onChange(of: model.view.lastSeq) {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
         }
+        .themedScreen()
         .navigationTitle(host.thread(threadId)?.title ?? "Thread")
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             ComposerBar(host: host, model: model)
         }
+        .toast($toast)
+        .environment(\.showToast) { toast = $0 }
         .environment(model)
         .environment(host)
         .onAppear { model.follow(host.connection) }
@@ -58,7 +63,7 @@ struct TurnSection: View {
     let turn: AftermathKit.TurnView
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.Space.s3) {
             if !turn.userText.isEmpty || !turn.userAttachments.isEmpty {
                 UserBubble(turn: turn)
             }
@@ -74,22 +79,23 @@ struct TurnSection: View {
         switch turn.state {
         case .running:
             if let activity = turn.activity {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
+                HStack(spacing: Theme.Space.s2) {
+                    Spinner(tone: .running)
                     Text(activity)
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(Theme.Typeface.base)
+                .foregroundStyle(Theme.textMuted)
                 .accessibilityIdentifier("turn-activity")
             }
         case .failed:
-            Label(turn.error ?? "The turn failed.", systemImage: "xmark.octagon")
-                .font(.footnote)
-                .foregroundStyle(.red)
+            InlineNotice(text: turn.error ?? "The turn failed.", tone: .danger)
         case .interrupted:
-            Label(interruptedText, systemImage: "stop.circle")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            HStack(spacing: Theme.Space.s1_5) {
+                Icon(.stop, size: .sm)
+                Text(interruptedText)
+            }
+            .font(Theme.Typeface.base)
+            .foregroundStyle(Theme.textMuted)
         case .completed:
             EmptyView()
         }
@@ -106,31 +112,37 @@ struct TurnSection: View {
     }
 }
 
+/// The owner's message: a bubble on the right, `surface-2`, the body size.
 struct UserBubble: View {
     let turn: AftermathKit.TurnView
 
     var body: some View {
         HStack {
-            Spacer(minLength: 40)
-            VStack(alignment: .trailing, spacing: 4) {
+            Spacer(minLength: Theme.Size.bubbleGutter)
+            VStack(alignment: .trailing, spacing: Theme.Space.s1) {
                 if !turn.userText.isEmpty {
                     Text(turn.userText)
+                        .font(Theme.Typeface.body)
+                        .foregroundStyle(Theme.text)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, Theme.Space.s3)
+                        .padding(.vertical, Theme.Space.s2)
+                        .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
                 }
                 ForEach(turn.userAttachments, id: \.id) { a in
                     if a.kind == "image" {
                         AttachmentImage(attachment: a)
                     } else {
-                        Label(a.name, systemImage: "doc")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: Theme.Space.s1) {
+                            Icon(.file, size: .sm)
+                            Text(a.name)
+                        }
+                        .font(Theme.Typeface.sm)
+                        .foregroundStyle(Theme.textMuted)
                     }
                 }
                 if let actor = turn.userActor {
-                    Text("by \(actor.name) (remote)").font(.caption2).foregroundStyle(.tertiary)
+                    Text("by \(actor.name) (remote)").font(Theme.Typeface.xs).foregroundStyle(Theme.textMuted)
                 }
             }
         }
@@ -145,31 +157,29 @@ struct SegmentView: View {
         case let .part(part, _):
             PartRow(part: part)
         case let .commands(tools, _):
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 6) {
+            Collapsible {
+                CollapsibleTitle(icon: .terminal, text: "\(tools.count) commands")
+            } content: {
+                VStack(alignment: .leading, spacing: Theme.Space.s1) {
                     ForEach(tools, id: \.toolCallId) { ToolRow(tool: $0) }
                 }
-            } label: {
-                Label("\(tools.count) commands", systemImage: "terminal")
-                    .font(.subheadline)
             }
         case let .subagent(call, _, children, steps):
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 8) {
+            Collapsible {
+                HStack(spacing: Theme.Space.s2) {
+                    CollapsibleTitle(icon: .agent, text: call.input["description"]?.stringValue ?? "Subagent")
+                    Spacer(minLength: 0)
+                    if call.output == nil { Spinner(tone: .running) }
+                    Text(steps == 1 ? "1 step" : "\(steps) steps").font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted)
+                }
+            } accessory: {
+                SubagentStopButton(runId: call.toolCallId)
+            } content: {
+                VStack(alignment: .leading, spacing: Theme.Space.s2) {
                     ForEach(children, id: \.id) { SegmentView(segment: $0) }
                     if let report = call.output, !report.isEmpty, !repeatsLastText(report, children) {
                         MarkdownView(text: report)
                     }
-                }
-                .padding(.leading, 8)
-            } label: {
-                HStack {
-                    Label(call.input["description"]?.stringValue ?? "Subagent", systemImage: "person.2")
-                        .font(.subheadline)
-                    Spacer()
-                    if call.output == nil { ProgressView().controlSize(.mini) }
-                    Text(steps == 1 ? "1 step" : "\(steps) steps").font(.caption).foregroundStyle(.secondary)
-                    SubagentStopButton(runId: call.toolCallId)
                 }
             }
         }
@@ -186,6 +196,25 @@ struct SegmentView: View {
     }
 }
 
+/// A collapsible row's title: its icon and words, muted.
+struct CollapsibleTitle: View {
+    let icon: IconName
+    let text: String
+    var mono = false
+    var tone: StatusTone?
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s2) {
+            Icon(icon, size: .sm)
+                .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.textMuted)
+            Text(text)
+                .font(mono ? Theme.Typeface.mono : Theme.Typeface.md)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+    }
+}
+
 struct PartRow: View {
     let part: PartView
 
@@ -194,58 +223,52 @@ struct PartRow: View {
         case let .text(_, text, _):
             MarkdownView(text: text)
         case let .reasoning(_, text, _):
-            DisclosureGroup {
-                Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            } label: {
-                Label("Thinking", systemImage: "brain").font(.subheadline).foregroundStyle(.secondary)
+            Collapsible {
+                CollapsibleTitle(icon: .thinking, text: "Thinking")
+            } content: {
+                Text(text).font(Theme.Typeface.md).foregroundStyle(Theme.textMuted).textSelection(.enabled)
             }
         case let .tool(tool):
             ToolRow(tool: tool)
         case let .approval(approval):
             ApprovalCard(approval: approval)
         case let .notice(_, text):
-            Text(text).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            Text(text).font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted).frame(maxWidth: .infinity)
         }
     }
 }
 
+/// A tool call: an icon for its kind, what it acted on; open, its output in mono with Copy.
 struct ToolRow: View {
     let tool: ToolPart
 
     var body: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 6) {
-                if let output = tool.output, !output.isEmpty {
-                    ScrollView(.horizontal) {
-                        Text(String(output.prefix(4000)))
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(tool.isError ? .red : .primary)
-                            .textSelection(.enabled)
-                    }
-                } else if tool.output == nil {
-                    Text("Running…").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("No output").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon).foregroundStyle(tool.isError ? .red : .secondary)
-                Text(summary).font(.system(.subheadline, design: tool.name == "Bash" ? .monospaced : .default)).lineLimit(1)
+        Collapsible {
+            HStack(spacing: Theme.Space.s2) {
+                CollapsibleTitle(icon: icon, text: summary, mono: tool.name == "Bash", tone: tool.isError ? .danger : nil)
                 Spacer(minLength: 0)
-                if tool.output == nil { ProgressView().controlSize(.mini) }
+                if tool.output == nil { Spinner(tone: .running) }
+            }
+        } content: {
+            if let output = tool.output, !output.isEmpty {
+                CodeBlock(text: String(output.prefix(4000)), language: nil, tone: tool.isError ? .danger : nil)
+            } else {
+                Text(tool.output == nil ? "Running…" : "No output").font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted)
             }
         }
     }
 
-    var icon: String {
+    /// The tool's kind, as an icon.
+    var icon: IconName {
         switch tool.name {
-        case "Bash": return "terminal"
-        case "Read": return "doc.text"
-        case "Edit", "Write", "MultiEdit": return "pencil"
-        case "Grep", "Glob": return "magnifyingglass"
-        case "WebFetch", "WebSearch": return "globe"
-        default: return "wrench.and.screwdriver"
+        case "Bash": return .terminal
+        case "Read": return .fileText
+        case "Edit", "Write", "MultiEdit", "NotebookEdit": return .edit
+        case "Grep", "Glob": return .search
+        case "WebFetch", "WebSearch": return .web
+        case "Task", "Agent": return .agent
+        case "TodoWrite": return .plan
+        default: return .tool
         }
     }
 
@@ -268,14 +291,9 @@ struct SubagentStopButton: View {
 
     var body: some View {
         if host.thread(model.threadId)?.subagents.contains(where: { $0.id == runId && $0.isRunning }) == true {
-            Button { model.stopSubagent(runId, on: host.connection) } label: {
-                Image(systemName: "stop.circle")
-            }
-            .buttonStyle(.borderless)
-            .tint(.red)
-            .disabled(model.stoppingSubagents.contains(runId) || !host.isConnected)
-            .accessibilityLabel("Stop subagent")
-            .accessibilityIdentifier("subagent-stop-\(runId)")
+            IconButton(.stop, label: "Stop subagent", size: .sm, tone: .danger) { model.stopSubagent(runId, on: host.connection) }
+                .disabled(model.stoppingSubagents.contains(runId) || !host.isConnected)
+                .accessibilityIdentifier("subagent-stop-\(runId)")
         }
     }
 }

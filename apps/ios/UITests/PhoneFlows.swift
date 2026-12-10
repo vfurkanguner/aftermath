@@ -226,6 +226,70 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("turns-on")
     }
 
+    // MARK: 7. UI snapshots
+
+    /// The UI uplift's screenshots: each main screen (threads, a thread, the board, new chat,
+    /// settings, hosts) in light and in dark, attached to the result bundle; the spec takes a
+    /// `simctl io` screenshot of each too (`<screen>-<appearance>`), so the report links them.
+    func testSnapshots() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
+        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            XCUIDevice.shared.appearance = appearance
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+            // Past the splash (≤ 1.2 s) and its cross-fade.
+            try await Task.sleep(for: .seconds(2))
+            try await shot("threads-\(name)")
+
+            try openThread(threadId)
+            try await Task.sleep(for: .seconds(1))
+            try await shot("thread-\(name)")
+            goBack()
+
+            let board = element("board-button")
+            XCTAssertTrue(board.waitForExistence(timeout: uiWait), "the Board button shows")
+            board.tap()
+            XCTAssertTrue(element("board-column-backlog").waitForExistence(timeout: uiWait), "the board's columns show")
+            try await shot("board-\(name)")
+            goBack()
+
+            let compose = element("new-chat-button")
+            XCTAssertTrue(compose.waitForExistence(timeout: uiWait), "a 1.2 host offers New chat")
+            compose.tap()
+            XCTAssertTrue(element("choice-model").waitForExistence(timeout: uiWait), "the new-chat sheet reads the Mac's options")
+            try await shot("new-chat-\(name)")
+            element("new-chat-cancel").tap()
+
+            openSettings()
+            XCTAssertTrue(element("settings-app-version").waitForExistence(timeout: uiWait), "Settings opens")
+            try await shot("settings-\(name)")
+            element("settings-done").tap()
+
+            let hosts = element("hosts-button")
+            XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs button shows with one host")
+            hosts.tap()
+            XCTAssertTrue(element("add-mac").waitForExistence(timeout: uiWait), "the hosts list shows")
+            try await shot("hosts-\(name)")
+        }
+        XCUIDevice.shared.appearance = .light
+        try await rig.say("done")
+    }
+
+    /// One snapshot: attached here, and the spec's own `simctl io` shot before going on (the rig
+    /// keeps each key's value, so each shot has its own pair of keys).
+    private func shot(_ name: String) async throws {
+        attach(name)
+        try await rig.say("shot-\(name)")
+        _ = try await rig.hear("taken-\(name)")
+    }
+
+    private func goBack() {
+        let back = app.navigationBars.buttons.firstMatch
+        if back.waitForExistence(timeout: uiWait) { back.tap() }
+    }
+
     // MARK: helpers
 
     private func openSettings() {
