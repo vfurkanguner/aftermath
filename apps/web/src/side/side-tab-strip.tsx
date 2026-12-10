@@ -65,6 +65,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
             {tabs.map((tab) => {
               const selected = tab.id === activeId;
               const glyph = kindOf(tab.kind)?.icon;
+              const Badge = kindOf(tab.kind)?.Badge;
               return (
                 <button
                   key={tab.id}
@@ -87,6 +88,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                 >
                   {glyph === undefined ? null : <Icon name={glyph} size="sm" aria-hidden />}
                   <span>{tabTitle(tab.kind)}</span>
+                  {Badge === undefined ? null : <Badge chatKey={chatKey} />}
                 </button>
               );
             })}
