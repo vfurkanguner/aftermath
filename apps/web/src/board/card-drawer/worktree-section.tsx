@@ -1,5 +1,5 @@
 import type { BoardCard, CardDetail, CardWorktree } from "@aftermath/contracts";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { DiffCounts } from "@/chat/chat-header";
 import { Button } from "@/components/ui/button";
 import { actionErrorCopy, isTerminalOpen } from "@/data/board";
@@ -8,7 +8,8 @@ import { useDiffSummary } from "@/data/diff";
 import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
-import { IconLabel } from "../ui/icon-label";
+import { Icon } from "@/components/ui/icon";
+import { DetailList, DetailRow } from "./detail-row";
 import { DrawerSection } from "./drawer-section";
 
 const SHORT_SHA = 7;
@@ -21,6 +22,7 @@ const COPY = {
   removalFailed:
     "Removing the worktree did not finish, so it may be half-deleted. No agent runs there until you retry the removal or recreate it.",
   closeTerminals: "Close terminals",
+  noBranch: "Made on the first run",
 } as const;
 
 const basename = (path: string): string =>
@@ -44,7 +46,7 @@ export function DrawerDiffStat({ threadId, projectId }: DrawerDiffStatProps) {
       data-testid="drawer-diff-stat"
       data-stale={stale ? "true" : "false"}
       title={`${totals.files} changed files`}
-      className={cn("text-[12px]", stale && "opacity-50")}
+      className={cn("text-ui-sm", stale && "opacity-50")}
     >
       <DiffCounts
         additions={totals.additions}
@@ -59,6 +61,7 @@ export function DrawerDiffStat({ threadId, projectId }: DrawerDiffStatProps) {
 function RecreateButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
   return (
     <Button type="button" size="xs" variant="outline" data-testid="drawer-recreate" disabled={busy} onClick={onClick}>
+      <Icon name="refresh" size="sm" aria-hidden="true" />
       Recreate worktree
     </Button>
   );
@@ -96,56 +99,43 @@ export function WorktreeSection({ card, worktree, projectId, onDetail }: Worktre
     await closeChatTerminals(card.threadId);
     await recreate();
   };
+  const note = (testId: string, text: string, extra?: ReactNode, warn = true) => (
+    <div data-testid={testId} role={testId === "drawer-worktree-removing" ? "status" : undefined} className="flex flex-wrap items-center gap-2 text-ui-base text-text">
+      <Icon name={warn ? "warning" : "info"} size="sm" className={warn ? "text-status-warning" : "text-text-muted"} aria-hidden="true" />
+      <span className="min-w-0 flex-1">{text}</span>
+      {extra}
+    </div>
+  );
   return (
     <DrawerSection icon="worktree" title="Worktree" data-testid="drawer-worktree" data-state={worktree.state}>
-      <div className="flex flex-col gap-1 text-[12px]">
-        <div className="flex min-w-0 items-center gap-2">
-          <IconLabel icon="branch" className="font-mono text-text">
-            <span data-testid="drawer-branch">{worktree.branch}</span>
-          </IconLabel>
-          {card.threadId !== null && worktree.state === "active" ? (
-            <DrawerDiffStat threadId={card.threadId} projectId={projectId} />
-          ) : null}
-        </div>
-        <IconLabel icon="folder" className="font-mono text-text-muted">
-          <span data-testid="drawer-worktree-folder">{basename(worktree.path)}</span>
-        </IconLabel>
-        <IconLabel icon="commit" className="text-text-muted">
-          <span data-testid="drawer-base">{`Based on ${worktree.baseRef ?? sha} @${sha}`}</span>
-        </IconLabel>
-      </div>
+      <DetailList>
+        <DetailRow icon="folder" label="Folder">
+          <span data-testid="drawer-worktree-folder" title={worktree.path} className="min-w-0 truncate font-mono text-ui-sm">
+            {basename(worktree.path)}
+          </span>
+        </DetailRow>
+        <DetailRow icon="commit" label="Base">
+          <span data-testid="drawer-base" className="min-w-0 break-words">{`Based on ${worktree.baseRef ?? sha} @${sha}`}</span>
+        </DetailRow>
+      </DetailList>
       {worktree.baseDirty ? (
-        <p data-testid="drawer-dirty-warning" className="text-[12px] text-text-muted">
+        <p data-testid="drawer-dirty-warning" className="text-ui-base text-text-muted">
           {COPY.dirty}
         </p>
       ) : null}
-      {worktree.state === "missing" ? (
-        <div data-testid="drawer-worktree-missing" className="flex items-center gap-2 text-[12px] text-text-muted">
-          <span>{COPY.missing}</span>
-          <RecreateButton busy={busy} onClick={() => void recreate()} />
-        </div>
-      ) : worktree.state === "branch-missing" ? (
-        <p data-testid="drawer-branch-missing" className="text-[12px] text-text-muted">
-          {COPY.branchMissing}
-        </p>
-      ) : worktree.state === "removing" ? (
-        <p data-testid="drawer-worktree-removing" role="status" className="text-[12px] text-text-muted">
-          {COPY.removing}
-        </p>
-      ) : worktree.state === "removed" ? (
-        <p data-testid="drawer-worktree-removed" className="text-[12px] text-text-muted">
-          {COPY.removed}
-        </p>
-      ) : worktree.state === "removal-failed" ? (
-        <div data-testid="drawer-removal-failed" className="flex flex-col gap-1.5 text-[12px] text-text-muted">
-          <span>{COPY.removalFailed}</span>
-          <span>
-            <RecreateButton busy={busy} onClick={() => void recreate()} />
-          </span>
-        </div>
-      ) : null}
+      {worktree.state === "missing"
+        ? note("drawer-worktree-missing", COPY.missing, <RecreateButton busy={busy} onClick={() => void recreate()} />)
+        : worktree.state === "branch-missing"
+          ? note("drawer-branch-missing", COPY.branchMissing)
+          : worktree.state === "removing"
+            ? note("drawer-worktree-removing", COPY.removing, undefined, false)
+            : worktree.state === "removed"
+              ? note("drawer-worktree-removed", COPY.removed, undefined, false)
+              : worktree.state === "removal-failed"
+                ? note("drawer-removal-failed", COPY.removalFailed, <RecreateButton busy={busy} onClick={() => void recreate()} />)
+                : null}
       {error !== null ? (
-        <p role="alert" className="text-[12px] text-danger">
+        <p role="alert" className="text-ui-base text-status-danger">
           {error}
         </p>
       ) : null}
@@ -159,10 +149,33 @@ export function WorktreeSection({ card, worktree, projectId, onDetail }: Worktre
             disabled={busy}
             onClick={() => void closeAndRecreate()}
           >
+            <Icon name="terminal" size="sm" aria-hidden="true" />
             {COPY.closeTerminals}
           </Button>
         </span>
       ) : null}
     </DrawerSection>
+  );
+}
+
+/** The Overview's Branch row value: the card's branch, and its diff counts while its worktree is there. */
+export function BranchValue({
+  card,
+  worktree,
+  projectId,
+}: {
+  card: Pick<BoardCard, "branch" | "threadId">;
+  worktree: CardWorktree | null;
+  projectId: string;
+}) {
+  const branch = worktree?.branch ?? card.branch;
+  if (branch === null) return <span className="text-text-muted">{COPY.noBranch}</span>;
+  return (
+    <>
+      <span data-testid="drawer-branch" className="min-w-0 truncate font-mono text-ui-sm" title={branch}>
+        {branch}
+      </span>
+      {card.threadId !== null && worktree?.state === "active" ? <DrawerDiffStat threadId={card.threadId} projectId={projectId} /> : null}
+    </>
   );
 }

@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { IconLabel } from "../ui/icon-label";
-import { type IconName } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 
 export interface DrawerSectionProps {
   readonly icon: IconName;
@@ -17,17 +16,18 @@ export interface DrawerSectionProps {
 }
 
 /**
- * One block of the drawer: an icon-led heading with an optional action, then its content. A hairline
- * above every section but the first separates them (the parent's `divide-y`).
+ * One block of a drawer tab: an icon-led heading in the body's colour (never grey on grey), an
+ * optional action at its end, then its content. Blocks stack with the tab's own gap.
  */
 export function DrawerSection({ icon, title, hint, action, children, className, ...data }: DrawerSectionProps) {
   return (
-    <section className={cn("flex flex-col gap-2 py-4 first:pt-0 last:pb-0", className)} {...data}>
-      <div className="flex min-h-6 items-center gap-2">
-        <h4 className="text-xs font-medium text-text-muted">
-          <IconLabel icon={icon}>{title}</IconLabel>
-        </h4>
-        {hint !== undefined ? <span className="text-[11px] text-text-muted tabular-nums">{hint}</span> : null}
+    <section aria-label={title} className={cn("flex min-w-0 flex-col gap-2.5", className)} {...data}>
+      <div className="flex min-h-7 items-center gap-2">
+        <h3 className="inline-flex min-w-0 items-center gap-2 text-ui-base font-semibold text-text">
+          <Icon name={icon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+          <span className="truncate">{title}</span>
+        </h3>
+        {hint !== undefined ? <span className="text-ui-sm text-text-muted tabular-nums">{hint}</span> : null}
         {action !== undefined ? <div className="ml-auto flex items-center gap-1">{action}</div> : null}
       </div>
       {children}

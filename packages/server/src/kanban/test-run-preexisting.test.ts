@@ -67,6 +67,12 @@ test("every failure pre-existing on main: the card passes, and they are not list
   if (outcome.kind === "passed") {
     expect(outcome.report.failed).toBe(0);
     expect(outcome.report.failures).toEqual([]);
+    // UI 5: listed apart, for the drawer's "pre-existing on main" badge.
+    expect(outcome.report.preExisting?.map((f) => f.name)).toEqual([
+      "phase-13-drawer-tests.spec.ts › badge-tests-failed",
+      "phase-13-drawer-tests.spec.ts › mcp",
+    ]);
+    expect(outcome.report.preExisting?.[0]?.message).toBe("badge-tests-failed failed");
   }
 });
 
@@ -85,5 +91,6 @@ test("a failure of the card's own beside main's: failed, listing only the card's
   if (outcome.kind === "failed") {
     expect(outcome.report.failed).toBe(1);
     expect(outcome.report.failures.map((f) => f.name)).toEqual(["phase-13-drawer-tests.spec.ts › mine"]);
+    expect(outcome.report.preExisting?.map((f) => f.name)).toEqual(["phase-13-drawer-tests.spec.ts › badge-tests-failed"]);
   }
 });

@@ -20,7 +20,7 @@ import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { badgeOf, boardSnapshot, card, cardDetail, cardsIn, column, git, rpcCard, rpcDetailed } from "./helpers/board";
+import { badgeOf, boardSnapshot, card, cardDetail, cardsIn, column, drawerTab, git, rpcCard, rpcDetailed } from "./helpers/board";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS, waitColumn } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -190,6 +190,7 @@ test("harness-sandbox-skips-show-on-the-card", async () => {
   await expect(chip).toHaveAttribute("data-count", "1");
   // And the drawer lists which test, and why.
   await card(e.page, "harness skips card").getByTestId("board-card-handle").click();
+  await drawerTab(e.page, "tests");
   const skips = e.page.getByTestId("card-drawer").getByTestId("drawer-sandbox-skips");
   await expect(skips).toBeVisible({ timeout: UI_MS });
   await expect(skips).toContainText("1 test skipped in the sandbox");

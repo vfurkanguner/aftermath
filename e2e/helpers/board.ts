@@ -178,6 +178,27 @@ export const handleOf = (page: Page, title: string): Locator => card(page, title
 
 export const column = (page: Page, id: string): Locator => page.locator(`[data-testid="board-column"][data-column="${id}"]`);
 
+/** UI 5: the card drawer's tabs (`overview`, `review`, `tests`, `activity`). */
+export type DrawerTabId = "overview" | "review" | "tests" | "activity";
+
+/** Shows one of the open card drawer's tabs (the drawer opens on the one its card's state calls for). */
+export async function drawerTab(page: Page, tab: DrawerTabId): Promise<void> {
+  const drawer = page.getByTestId("card-drawer");
+  await drawer.locator(`[data-testid="drawer-tab"][data-tab="${tab}"]`).click();
+  await expect(drawer).toHaveAttribute("data-tab", tab);
+}
+
+/**
+ * UI 5: an action of the drawer's `…` menu (Delete card, and Stop / Remove worktree when they are
+ * not the header's one action). Opens the menu; the item lives in a portal, outside the drawer.
+ */
+export async function drawerMenuItem(page: Page, testId: string): Promise<Locator> {
+  await page.getByTestId("card-drawer").getByTestId("drawer-more").click();
+  const item = page.getByTestId("drawer-more-menu").getByTestId(testId);
+  await expect(item).toBeVisible();
+  return item;
+}
+
 /** Titles in a column, in order. */
 export function cardsIn(page: Page, col: string): Promise<string[]> {
   return column(page, col)

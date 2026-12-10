@@ -25,6 +25,7 @@ import {
   createCard,
   diag,
   dragCard,
+  drawerMenuItem,
   git,
   handleOf,
   keyboardMove,
@@ -339,7 +340,8 @@ test("card-crud", async () => {
   const detail = await cardDetail(page, id);
   await screenshot(page, "card-crud", "persisted");
 
-  await drawer.getByTestId("drawer-delete").click();
+  // UI 5: Delete card is in the drawer's `…` menu.
+  await (await drawerMenuItem(page, "drawer-delete")).click();
   await page.getByTestId("drawer-delete-dialog-confirm").click();
   await expect(card(page, "Alpha 2")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   const gone = await rawRpc(page, "GetCard", { cardId: id });
@@ -370,10 +372,13 @@ test("card-drawer-layout", async () => {
   await expect(card(page, "Remote: reach the host over Tailscale")).toBeVisible({ timeout: UI_TIMEOUT_MS });
 
   const drawer = await openDrawer(page, card(page, "Remote: reach the host over Tailscale"));
+  // UI 5: the column and the state are the header's status line; the rest the Overview's details.
+  const status = drawer.getByTestId("drawer-status");
+  await expect(status.getByTestId("drawer-meta-column")).toHaveAttribute("data-state", "todo");
+  await expect(status.getByTestId("drawer-meta-column")).toHaveText("To do");
+  await expect(status.getByTestId("drawer-meta-status")).toHaveText("Idle");
+  await expect(drawer).toHaveAttribute("data-tab", "overview");
   const meta = drawer.getByTestId("drawer-meta");
-  await expect(meta.getByTestId("drawer-meta-column")).toHaveAttribute("data-state", "todo");
-  await expect(meta.getByTestId("drawer-meta-column")).toHaveText("To do");
-  await expect(meta.getByTestId("drawer-meta-status")).toHaveText("Idle");
   await expect(meta.getByTestId("drawer-meta-depends")).toHaveText("1 card");
   await expect(meta.getByTestId("drawer-meta-agent")).toBeVisible();
   await expect(meta.getByTestId("drawer-meta-merge")).toHaveCount(0);

@@ -39,7 +39,7 @@ export const Thumbnail = memo(function Thumbnail({ image, onRemove, disabled }: 
         />
       ) : (
         <div
-          className={`${TILE} flex items-center justify-center border-border bg-surface-2 text-[11px] text-text-muted`}
+          className={`${TILE} flex items-center justify-center border-border bg-surface-2 text-ui-xs text-text-muted`}
         >
           {grant.state === "loading" ? "" : "Unavailable"}
         </div>
@@ -82,7 +82,7 @@ export function ImagesSection({
         ))}
         {uploading > 0 ? (
           <div
-            className={`${TILE} flex items-center justify-center border-dashed border-border text-[11px] text-text-muted`}
+            className={`${TILE} flex items-center justify-center border-dashed border-border text-ui-xs text-text-muted`}
           >
             Uploading…
           </div>
@@ -92,7 +92,7 @@ export function ImagesSection({
           data-testid="drawer-add-image"
           disabled={room <= 0}
           onClick={() => fileRef.current?.click()}
-          className={`${TILE} flex flex-col items-center justify-center gap-1 border-dashed border-border text-[11px] text-text-muted hover:border-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50`}
+          className={`${TILE} flex flex-col items-center justify-center gap-1 border-dashed border-border text-ui-xs text-text-muted hover:border-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50`}
         >
           <Icon name="addImage" aria-hidden="true" />
           Add image
@@ -108,7 +108,7 @@ export function ImagesSection({
         />
       </div>
       {error !== null ? (
-        <p data-testid="drawer-images-error" role="alert" className="text-[12px] text-danger">
+        <p data-testid="drawer-images-error" role="alert" className="text-ui-base text-status-danger">
           {error}
         </p>
       ) : null}

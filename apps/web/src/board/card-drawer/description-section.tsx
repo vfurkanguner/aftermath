@@ -34,7 +34,7 @@ const COPY = {
 } as const;
 
 const SEGMENT =
-  "inline-flex h-6 items-center gap-1 rounded px-2 text-[12px] text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-surface-2 aria-pressed:text-text";
+  "inline-flex h-6 items-center gap-1 rounded px-2 text-ui-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-surface-2 aria-pressed:text-text";
 
 /**
  * The card's description: rendered Markdown by default, the editor one click away (Preview | Edit).
@@ -110,7 +110,7 @@ export function DescriptionSection({
         empty ? (
           <div
             data-testid="drawer-description-rendered"
-            className="flex items-center gap-1.5 rounded-md border border-dashed border-border px-3 py-3 text-[12px] text-text-muted"
+            className="flex items-center gap-1.5 rounded-md border border-dashed border-border px-3 py-3 text-ui-base text-text-muted"
           >
             <span>{COPY.empty}</span>
             <button
@@ -128,7 +128,7 @@ export function DescriptionSection({
               data-testid="drawer-description-rendered"
               data-clamped={overflows && !expanded ? "true" : "false"}
               className={cn(
-                "relative text-[13px] leading-relaxed",
+                "relative max-w-[72ch] text-ui-base leading-relaxed",
                 !expanded && "max-h-60 overflow-hidden",
                 overflows &&
                   !expanded &&
@@ -149,7 +149,7 @@ export function DescriptionSection({
                 data-testid="drawer-description-expand"
                 aria-expanded={expanded}
                 onClick={() => setExpanded((x) => !x)}
-                className="inline-flex h-6 w-fit items-center gap-1 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="inline-flex h-6 w-fit items-center gap-1 rounded px-1 text-ui-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
               >
                 {expanded ? (
                   <Icon name="chevronUp" size="sm" aria-hidden="true" />
@@ -171,16 +171,16 @@ export function DescriptionSection({
           placeholder={COPY.placeholder}
           onChange={(e) => onChange(e.target.value)}
           onBlur={onBlur}
-          className="max-h-[28rem] min-h-32 text-[13px] leading-relaxed"
+          className="max-h-112 min-h-32 text-ui-base leading-relaxed"
         />
       </div>
       {fieldError !== null ? (
-        <p data-testid="drawer-field-error" role="alert" className="text-[12px] text-danger">
+        <p data-testid="drawer-field-error" role="alert" className="text-ui-base text-status-danger">
           {fieldError}
         </p>
       ) : null}
       {editedNote !== null ? (
-        <p data-testid="drawer-edited-note" className="text-[12px] text-text-muted">
+        <p data-testid="drawer-edited-note" className="text-ui-sm text-text-muted">
           {editedNote}
         </p>
       ) : null}

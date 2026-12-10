@@ -6,7 +6,8 @@
 
 /** What the board needs from the dock. */
 export interface BoardHost {
-  openThreadBesideBoard(threadId: string, projectId: string): void;
+  /** `review`: with its review pane (the diff) open (UI 5: a finding's `file:line`). */
+  openThreadBesideBoard(threadId: string, projectId: string, opts?: { readonly review?: boolean }): void;
 }
 
 let host: BoardHost | null = null;

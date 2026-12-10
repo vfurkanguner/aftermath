@@ -272,8 +272,8 @@ export const countCardRender = (column: BoardColumn): void => {
 };
 
 /** Opens a card's chat beside the board; a no-op until the dock registered (`board-host.ts`). */
-export const openCardThread = (threadId: string, projectId: string): void => {
-  getBoardHost()?.openThreadBesideBoard(threadId, projectId);
+export const openCardThread = (threadId: string, projectId: string, opts?: { readonly review?: boolean }): void => {
+  getBoardHost()?.openThreadBesideBoard(threadId, projectId, opts);
 };
 
 // The shell's diagnostics read these counters without importing this module.

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
-import { card, cardDetail, dragCard, readyBoard, rpcMove } from "./board";
+import { card, cardDetail, dragCard, drawerTab, readyBoard, rpcMove } from "./board";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
 import { rawRpc } from "./observe";
 import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, TURN_RAIL_MIN_PANEL_PX, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
@@ -267,6 +267,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await card(ctx.page, `Spotlight ${ctx.seed.needles.cardTitle} checklist`).getByTestId("board-card-handle").click();
       const drawer = ctx.page.getByTestId("card-drawer");
       await expect(drawer).toBeVisible({ timeout: UI_MS });
+      await drawerTab(ctx.page, "overview");
       await drawer.getByTestId("drawer-description-preview").click();
       await expect(drawer.getByTestId("drawer-description-rendered")).toBeVisible();
     },
@@ -289,6 +290,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         await openDemoBoard(ctx);
         await card(ctx.page, title).getByTestId("board-card-handle").click();
         const drawer = ctx.page.getByTestId("card-drawer");
+        // UI 5: the report is the drawer's Tests tab (a Done card's drawer opens on Overview).
+        await drawerTab(ctx.page, "tests");
         await expect(drawer.getByTestId("drawer-tests")).toHaveAttribute("data-result", result, { timeout: UI_MS });
         if (result === "failed") await expect(drawer.getByTestId("drawer-test-shot")).toBeVisible({ timeout: UI_MS });
         if (result === "error") await expect(drawer.getByTestId("drawer-set-up-e2e")).toBeVisible({ timeout: UI_MS });
@@ -300,6 +303,64 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         if (await close.isVisible().catch(() => false)) await close.click();
       },
     }),
+  ),
+  // UI 5: the drawer's Review tab (findings of every severity, long texts and a long path: the
+  // long-findings layout) and its Activity timeline, at every viewport.
+  ...(
+    [
+      ["card-drawer-review", "review"],
+      ["card-drawer-activity", "activity"],
+    ] as const
+  ).map(
+    ([name, tab]): AuditScreen => ({
+      name,
+      reach: async (ctx) => {
+        await openDemoBoard(ctx);
+        await card(ctx.page, "Tidy the cart totals").getByTestId("board-card-handle").click();
+        const drawer = ctx.page.getByTestId("card-drawer");
+        await expect(drawer).toBeVisible({ timeout: UI_MS });
+        await drawerTab(ctx.page, tab);
+        if (tab === "review") await expect(drawer.getByTestId("drawer-review-finding")).toHaveCount(5, { timeout: UI_MS });
+        else await expect(drawer.getByTestId("drawer-activity-line").first()).toBeVisible({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        const close = page.getByTestId("drawer-close");
+        if (await close.isVisible().catch(() => false)) await close.click();
+      },
+    }),
+  ),
+  // UI 5: the drawer in every theme (contrast: no grey on grey): the Review tab of the stuck card
+  // and the Tests tab of the failed one (its long pre-existing failure folded to six lines), at the
+  // default viewport. The theme before is put back on leave.
+  ...DS_THEMES.flatMap((theme) =>
+    (
+      [
+        ["review", "Tidy the cart totals"],
+        ["tests", "Fix the checkout total"],
+      ] as const
+    ).map(
+      ([tab, title]): AuditScreen => ({
+        name: `card-drawer-ui5-${tab}-${theme.id}`,
+        viewports: ["default"],
+        reach: async (ctx) => {
+          dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(ctx.page, theme);
+          await openDemoBoard(ctx);
+          await card(ctx.page, title).getByTestId("board-card-handle").click();
+          const drawer = ctx.page.getByTestId("card-drawer");
+          await expect(drawer).toBeVisible({ timeout: UI_MS });
+          await drawerTab(ctx.page, tab);
+          if (tab === "tests") await expect(drawer.getByTestId("drawer-test-preexisting")).toBeVisible({ timeout: UI_MS });
+        },
+        leave: async ({ page }) => {
+          const close = page.getByTestId("drawer-close");
+          if (await close.isVisible().catch(() => false)) await close.click();
+          const back = dsPrevious.theme;
+          dsPrevious.theme = null;
+          if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        },
+      }),
+    ),
   ),
   {
     // Phase 13 review M8: the board header's "Tests" button and its settings dialog.
