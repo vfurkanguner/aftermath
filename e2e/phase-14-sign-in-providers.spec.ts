@@ -169,7 +169,9 @@ test("apple-sign-up-off-then-on", async () => {
   await saveApple(section);
   // No owner and sign-up off: Apple is not offered.
   await expect(section.getByTestId("allow-sign-up")).toHaveAttribute("data-checked", "false");
-  await expect(section.getByTestId("sign-in-apple")).toHaveCount(0);
+  // No owner and sign-up off: Apple is shown, disabled, with the reason.
+  await expect(section.getByTestId("sign-in-apple")).toBeDisabled();
+  await expect(section.getByTestId("sign-up-off")).toBeVisible();
   await screenshot(a.page, t, "sign-up-off");
   await setAllowSignUp(section, true);
   const page = await appleRound(a, section, 1, "owner");
@@ -230,7 +232,7 @@ test("magic-link-sign-up-sign-in-used", async () => {
   const a = await startRig();
   const section = await signInSection(a.page);
   await saveSender(section);
-  await expect(section.getByTestId("sign-in-email-link")).toHaveCount(0);
+  await expect(section.getByTestId("sign-in-email-link")).toBeDisabled();
   await setAllowSignUp(section, true);
   const inbox = await emailRound(a, section, 1, "owner@e2e.aftermath.test");
   await expect(inbox.getByTestId("auth-result")).toHaveText(PAGE_CHECK_INBOX, { timeout: UI_MS });

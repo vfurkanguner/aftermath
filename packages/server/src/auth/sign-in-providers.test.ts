@@ -1,6 +1,6 @@
 import { generateKeyPairSync, verify } from "node:crypto";
 import { checkAppleClient, checkEmailSender, maskEmail } from "@aftermath/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { CALLBACK_PATH as RELAY_CALLBACK, handle, PORT_COOKIE, START_PATH } from "../../../../infra/apple-relay/src/relay.js";
 import { APPLE_AUDIENCE, APPLE_SECRET_TTL_S, appleSecretCache, mintAppleClientSecret } from "./apple-secret.js";
 import { makeEmailLimiter, sendEmail } from "./cloudflare-email.js";
@@ -121,6 +121,14 @@ describe("the Cloudflare sender", () => {
 });
 
 describe("the email limiter", () => {
+  it("gives a refunded send back to the address and the Mac", () => {
+    const limiter = makeEmailLimiter({ perAddress: 1, perMac: 1, windowMs: 600_000 });
+    expect(limiter.take("owner@example.com", 1).ok).toBe(true);
+    expect(limiter.take("owner@example.com", 2).ok).toBe(false);
+    limiter.refund("Owner@example.com", 1);
+    expect(limiter.take("other@example.com", 3).ok).toBe(true);
+  });
+
   it("allows 3 per address and 10 per Mac in the window, case-insensitively", () => {
     const limiter = makeEmailLimiter({ perAddress: 3, perMac: 10, windowMs: 600_000 });
     const t = 1_000_000;

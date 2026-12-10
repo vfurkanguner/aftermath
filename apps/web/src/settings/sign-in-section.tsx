@@ -55,6 +55,7 @@ const COPY_EMAIL_LINK_PENDING = "Check your inbox and open the link in your brow
 const COPY_VERIFY_EMAIL = "Verify email";
 const COPY_VERIFYING_EMAIL = "Open the link we emailed you…";
 const COPY_ALLOW_SIGN_UP = "Allow sign-up";
+const COPY_SIGN_UP_OFF = "Sign-up is off: Apple and email links can't make this Mac's account. Turn on \u201cAllow sign-up\u201d below, or sign up with a passkey.";
 const COPY_ALLOW_SIGN_UP_HINT =
   "Lets Sign in with Apple or an email link make this Mac's account. Off: those only sign in an account that exists. Other people never get an account here; they pair from their own Mac.";
 const START_FAILURE_COPY: Readonly<Record<string, string>> = {
@@ -186,9 +187,11 @@ function AccountRows({ googleReady, appleReady, emailReady }: { readonly googleR
   const linkApple = () => start("apple", "link-apple");
   const emailLink = () => start("magic-link", "sign-in", options.ownerExists ? undefined : signUpEmail.trim());
   const verifyEmail = () => start("magic-link", "verify-email");
-  // Apple and email links make the first account only with "Allow sign-up" on; with an owner, always offered.
-  const appleSignIn = appleReady && (options.ownerExists || options.allowSignUp);
-  const emailSignIn = emailReady && (options.ownerExists ? options.ownerEmailVerified : options.allowSignUp);
+  // Apple and email links make the first account only with "Allow sign-up" on. Off (and no owner),
+  // their buttons stay in view, disabled, with the reason beside them (spec amendment 2026-12-10).
+  const signUpOff = !options.ownerExists && !options.allowSignUp;
+  const appleSignIn = appleReady;
+  const emailSignIn = emailReady && (!options.ownerExists || options.ownerEmailVerified);
   const canLinkApple = state.signedIn && appleReady && options.ownerExists && !options.accountHasApple;
   const canVerifyEmail = state.signedIn && emailReady && options.ownerExists && !options.ownerEmailVerified;
   // Passkey-first sign-up only while Google is not set up (spec Goal 1); with an owner, always.
@@ -284,7 +287,7 @@ function AccountRows({ googleReady, appleReady, emailReady }: { readonly googleR
               </Button>
             ) : null}
             {appleSignIn ? (
-              <Button data-testid="sign-in-apple" variant="secondary" size="sm" disabled={busy} onClick={signInApple}>
+              <Button data-testid="sign-in-apple" variant="secondary" size="sm" disabled={busy || signUpOff} onClick={signInApple}>
                 {COPY_SIGN_IN_APPLE}
               </Button>
             ) : null}
@@ -296,6 +299,9 @@ function AccountRows({ googleReady, appleReady, emailReady }: { readonly googleR
           </>
         )}
       </div>
+      {!state.signedIn && !pending && signUpOff && (appleReady || emailReady) ? (
+        <RowNote data-testid="sign-up-off">{COPY_SIGN_UP_OFF}</RowNote>
+      ) : null}
       {!state.signedIn && !pending && emailSignIn ? (
         <div className="flex items-center justify-end gap-2 px-4 pb-2.5">
           {options.ownerExists ? null : (
@@ -315,7 +321,7 @@ function AccountRows({ googleReady, appleReady, emailReady }: { readonly googleR
             data-testid="sign-in-email-link"
             variant="secondary"
             size="sm"
-            disabled={busy || (!options.ownerExists && !isEmailAddress(signUpEmail.trim()))}
+            disabled={busy || signUpOff || (!options.ownerExists && !isEmailAddress(signUpEmail.trim()))}
             onClick={emailLink}
           >
             {COPY_EMAIL_LINK}

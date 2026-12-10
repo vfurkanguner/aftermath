@@ -129,6 +129,18 @@ export const makeEmailLimiter = (
       byAddress.set(key, mine);
       return { ok: true };
     },
+    /**
+     * Gives back the send `take` reserved for `address` at `at`: the mail did not go out (a bad
+     * token, an unverified sender), so an owner fixing their setup is not locked out by it.
+     */
+    refund: (address: string, at: number): void => {
+      const key = keyOf(address);
+      const mine = byAddress.get(key);
+      const i = mine?.lastIndexOf(at) ?? -1;
+      if (mine !== undefined && i >= 0) mine.splice(i, 1);
+      const j = all.lastIndexOf(at);
+      if (j >= 0) all.splice(j, 1);
+    },
   };
 };
 export type EmailLimiter = ReturnType<typeof makeEmailLimiter>;

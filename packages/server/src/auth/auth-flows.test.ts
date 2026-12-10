@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type AppleClient, DB_FILE, type EmailSender } from "@aftermath/contracts";
 import { Effect, Exit, Layer, Scope } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AUTH_AFTERMATH_DDL, AUTH_BETTER_AUTH_DDL } from "../db/auth-schema.js";
 import { AuthService, type AuthServiceShape, authServiceLayer } from "./auth-service.js";
 import { makeAppleClientHolder, makeEmailSenderHolder, makeGoogleClientHolder } from "./google-client.js";
@@ -57,6 +57,8 @@ interface Rig {
   readonly calls: string[];
   /** The Apple account the mocked token endpoint answers for next. */
   nextApple: { sub: string; email: string };
+  /** While true, the mocked Cloudflare refuses every send (a bad token, say). */
+  emailRefuses: boolean;
   readonly close: () => Promise<void>;
 }
 
@@ -131,6 +133,7 @@ const makeRig = async (options: { attemptTtlMs?: number; apple?: boolean; email?
         });
       }
       if (url.startsWith(`${CF_BASE}/accounts/`)) {
+        if (rig.emailRefuses) return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }], result: null }, { status: 403 });
         const body = JSON.parse(String(init?.body)) as { to: string; text: string };
         mails.push({ to: body.to, text: body.text });
         return Response.json({ success: true, errors: [], result: { delivered: [body.to], permanent_bounces: [], queued: [] } });
@@ -307,6 +310,8 @@ describe("email magic links", () => {
     const done = await follow(rig, jar, link);
     expect(done.html).toContain("re signed in to Aftermath");
     expect(await options(rig)).toMatchObject({ ownerExists: true, ownerEmailVerified: true });
+    // The new account is named after the address's local part, never "".
+    expect((await Effect.runPromise(rig.auth.account))?.name).toBe("owner");
 
     // Used: never again.
     await Effect.runPromise(rig.auth.signOut);
@@ -353,6 +358,20 @@ describe("email magic links", () => {
     expect(rig.mails).toHaveLength(3);
     const test = await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail("owner@example.com")));
     expect(test.reason).toBe("rate-limited");
+  });
+
+  it("a send Cloudflare refuses does not count against the limit", async () => {
+    rig = await makeRig({ email: true });
+    await Effect.runPromise(rig.auth.setAllowSignUp(true));
+    rig.emailRefuses = true;
+    for (let i = 0; i < 4; i++) {
+      expect((await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail("owner@example.com")))).reason).toBe("rejected");
+      expect((await follow(rig, new Jar(), await startUrl(rig, "magic-link", "sign-in", "owner@example.com"))).html).toContain("The sign-in link could");
+    }
+    // The setup fixed: the address still has its 3 sends.
+    rig.emailRefuses = false;
+    for (let i = 0; i < 3; i++) await Effect.runPromise(rig.auth.sendTestEmail("owner@example.com"));
+    expect(rig.mails).toHaveLength(3);
   });
 
   it("a passkey-first owner verifies their email before magic-link sign-in", async () => {

@@ -784,7 +784,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           attempts.fail(attempt.id);
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.unavailable, PAGE_COPY.didntFinishNote));
         }
-        const allowed = limiter.take(address);
+        const takenAt = Date.now();
+        const allowed = limiter.take(address, takenAt);
         if (!allowed.ok) {
           attempts.fail(attempt.id);
           const minutes = Math.max(1, Math.ceil(allowed.retryInMs / 60_000));
@@ -802,7 +803,13 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         } else {
           sendingFor = attempt;
           const answer = await auth.api
-            .signInMagicLink({ body: { email: address, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH }, headers: new Headers(), asResponse: true })
+            .signInMagicLink({
+              // A sign-up's account takes the address's local part as its name (as Apple's does
+              // without one); an existing owner keeps theirs (Better Auth uses it only for a new user).
+              body: { email: address, name: address.split("@")[0] || address, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH },
+              headers: new Headers(),
+              asResponse: true,
+            })
             .catch(() => null)
             .finally(() => {
               sendingFor = undefined;
@@ -810,6 +817,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           sent = answer !== null && answer.ok && attempt.state !== undefined;
         }
         if (!sent) {
+          // Nothing went out: the send does not count against the limit.
+          limiter.refund(address, takenAt);
           attempts.fail(attempt.id);
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.linkNotSent, PAGE_COPY.didntFinishNote));
         }
@@ -1154,10 +1163,16 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
             if (sender === null) return fail("not-set-up");
             const address = to.trim();
             if (!isEmailAddress(address)) return fail("invalid-address");
-            const allowed = limiter.take(address);
+            const takenAt = Date.now();
+            const allowed = limiter.take(address, takenAt);
             if (!allowed.ok) return fail("rate-limited", `try again in ${Math.max(1, Math.ceil(allowed.retryInMs / 60_000))} min`);
             return Effect.promise(() => sendEmail(sender, testMessage(address), { apiBase: config.emailApiBase, fetch: config.emailFetch })).pipe(
-              Effect.flatMap((result) => (result.ok ? Effect.void : fail(result.reason, result.detail))),
+              Effect.flatMap((result) => {
+                if (result.ok) return Effect.void;
+                // A failed send (the setup being fixed) does not use up a slot.
+                limiter.refund(address, takenAt);
+                return fail(result.reason, result.detail);
+              }),
             );
           }),
         cancel: Effect.sync(() => attempts.cancel()),
