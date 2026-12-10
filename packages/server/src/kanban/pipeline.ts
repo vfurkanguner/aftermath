@@ -198,7 +198,7 @@ export const polishSplit = (
 
 /** A recorded finding's text in its activity line is cut to this many characters. */
 export const RECORDED_FINDING_MAX = 300;
-const findingLabel = (f: ReviewFinding): string => {
+export const findingLabel = (f: ReviewFinding): string => {
   const place = f.file === undefined ? "" : f.line === undefined ? `${f.file}: ` : `${f.file}:${f.line}: `;
   const text = f.text.replace(/\s+/g, " ").trim();
   return `(${f.severity}) ${place}${text.length > RECORDED_FINDING_MAX ? `${text.slice(0, RECORDED_FINDING_MAX)}…` : text}`;
@@ -208,7 +208,25 @@ export const OUT_OF_SCOPE_PREFIX = "Not fixed, out of scope:";
 export const outOfScopeLine = (f: ReviewFinding): string => `${OUT_OF_SCOPE_PREFIX} ${findingLabel(f)}`;
 /** Card activity of an introduced finding left once no round (or no pipeline) is left (exact copy prefix). */
 export const NOT_FIXED_PREFIX = "Not fixed, no automatic round left:";
-export const notFixedLine = (f: ReviewFinding): string => `${NOT_FIXED_PREFIX} ${findingLabel(f)}`;
+/**
+ * Why an introduced finding got no fix run though it could have had one (follow-ups G): the
+ * card left Review before its review ended, the review was a background retry, or the automatic
+ * pipeline is off. Null: the rounds ran out (`NOT_FIXED_PREFIX`).
+ */
+export type NotFixedCause = "left-review" | "retry" | "pipeline-off";
+const NOT_FIXED_CAUSE: Record<NotFixedCause, string> = {
+  "left-review": "Not fixed, the card left Review before its review ended:",
+  retry: "Not fixed, a background retry of the review starts no fix run:",
+  "pipeline-off": "Not fixed, the automatic pipeline is off:",
+};
+export const notFixedLine = (f: ReviewFinding, cause: NotFixedCause | null = null): string =>
+  `${cause === null ? NOT_FIXED_PREFIX : NOT_FIXED_CAUSE[cause]} ${findingLabel(f)}`;
+/** The first reason a review's approve cannot start its own fix run, or null when it can. */
+export const notFixedCauseOf = (p: {
+  readonly mayTouchCard: boolean;
+  readonly retry: boolean;
+  readonly autoPipeline: boolean;
+}): NotFixedCause | null => (!p.mayTouchCard ? "left-review" : p.retry ? "retry" : !p.autoPipeline ? "pipeline-off" : null);
 /** Card activity of a follow-up card's polish round (exact copy). */
 export const polishFixRunLine = (round: number, limit: number): string =>
   `Review approved with minor/nit findings in this change → fix run ${round}/${limit}`;

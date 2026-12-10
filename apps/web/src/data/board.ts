@@ -3,7 +3,6 @@ import {
   BOARD_COLUMNS,
   isArchived,
   isFollowUpInBacklog,
-  needsYouOf,
   landingColumn,
   CARD_TITLE_MAX,
   type Board,
@@ -409,14 +408,12 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   let firstNeedsApproval: string | null = null;
   let mergeQueue = 0;
   const autoRounds = board.autoRounds ?? AUTO_ROUNDS_DEFAULT;
-  const needsYou: string[] = [];
   const archived: string[] = [];
   const followUps: string[] = [];
   for (const card of board.cards) {
     if (inMergeQueue(card.merge)) mergeQueue += 1;
     if (isArchived(card)) archived.push(card.id);
     if (isFollowUpInBacklog(card)) followUps.push(card.id);
-    if (needsYouOf(card, autoRounds) !== null) needsYou.push(card.id);
     if (card.badge === "needs-approval") {
       needsApproval += 1;
       firstNeedsApproval ??= card.id;
@@ -438,6 +435,8 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   for (const column of BOARD_COLUMNS) {
     if (!sameIds(entry.server[column], lists[column])) entry.server[column] = lists[column];
   }
+  // Follow-ups G: the same rule and order as `setCardArchived` (column by column), not server order.
+  const needsYou = needsYouIds(entry.server, entry.cards, autoRounds);
   // A placement is confirmed by a snapshot that has the card at or after the move (or no card).
   for (const [cardId, p] of [...entry.placements]) {
     if (p.confirmAt === null) continue;

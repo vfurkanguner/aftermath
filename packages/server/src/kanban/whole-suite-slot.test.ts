@@ -20,6 +20,7 @@ import {
   suiteBudgetMs,
   suiteRunSampleOf,
   type SuiteRunSample,
+  suitesSharing,
   suiteWorkers,
   WHOLE_SUITE_FLOOR_MS,
   TestSlots,
@@ -149,6 +150,29 @@ describe("workers under load", () => {
   test("a whole-suite run starting beside busy affected runs keeps at least half", () => {
     expect(suiteWorkers({ cpus: 10, othersWorkers: 8, wholeSuiteLive: false, whole: true })).toBe(2);
   });
+
+  test("follow-ups G: the line's length is known, so an affected run going while a whole-suite run waits is capped too", () => {
+    const whole = new WholeSuiteSlot<Run>();
+    const [w1, w2] = ["w1", "w2"].map(run) as [Run, Run];
+    expect(whole.queued).toBe(0);
+    whole.request(w1);
+    whole.request(w2);
+    expect(whole.queued).toBe(1);
+    whole.release(w1);
+    // The slot is free but w2 still waits (no test slot for it yet): an affected run is still capped.
+    expect(whole.running).toBe(0);
+    expect(whole.queued).toBe(1);
+    expect(suiteWorkers({ cpus: 16, othersWorkers: 0, wholeSuiteLive: whole.running > 0 || whole.queued > 0, whole: false })).toBe(2);
+  });
+
+  test("follow-ups G: a suite waiting for the whole-suite slot does not count among the suites sharing the machine", () => {
+    const whole = new WholeSuiteSlot<Run>();
+    const [w1, w2, a1] = ["w1", "w2", "a1"].map(run) as [Run, Run, Run];
+    whole.request(w1);
+    whole.request(w2);
+    expect(suitesSharing([w1, w2, a1], (r) => whole.waiting(r))).toBe(2);
+    expect(suitesSharing([], (r: Run) => whole.waiting(r))).toBe(0);
+  });
 });
 
 describe("the time budget", () => {
@@ -274,10 +298,12 @@ describe("the plan handshake (runSuite)", () => {
     timeoutMs: number,
     runMs: number,
     end: { readonly report: unknown; readonly exit: number } = { report: REPORT, exit: 0 },
+    before?: (outputDir: string) => void,
   ) => {
     const root = runs.root("whole-suite-");
     const worktree = join(root, "wt");
     mkdirSync(worktree, { recursive: true });
+    before?.(join(worktree, ".aftermath/e2e/run"));
     const script = join(root, "suite.cjs");
     const seen = join(root, "go-seen.json");
     writeFileSync(
@@ -336,6 +362,26 @@ wait();`,
     // The run's own time is recorded, from the go: its 300 ms run, not the 2.5 s wait.
     expect(outcome.report.runMs).toBeGreaterThanOrEqual(250);
     expect(outcome.report.runMs).toBeLessThan(2_400);
+  }, 15_000);
+
+  test("a plan and go left by a crashed run are removed before the suite starts: it waits for its own go", async () => {
+    const plan: SuitePlan = { wholeSuite: true, tests: 5, suiteTests: 5, reserveMs: 0 };
+    const asked: SuitePlan[] = [];
+    const answer = (p: SuitePlan) => {
+      asked.push(p);
+      return new Promise<SuiteGrant>((resolve) => setTimeout(() => resolve({ slot: "whole-suite", workers: 2, timeoutMs: 5_000 }), 500));
+    };
+    const run = planned(plan, answer, 5_000, 50, undefined, (out) => {
+      mkdirSync(out, { recursive: true });
+      writeFileSync(join(out, "board-plan.json"), JSON.stringify({ wholeSuite: false, tests: 1, suiteTests: 9, reserveMs: 0 }));
+      writeFileSync(join(out, "board-go.json"), JSON.stringify({ slot: "test", workers: 4, deadlineMs: 1, queuedMs: 0 }));
+    });
+    const outcome: SuiteOutcome = await run.outcome;
+    expect(outcome.kind).toBe("passed");
+    // The board answered this suite's plan, and the suite ran on that answer, not the old go.
+    expect(asked).toEqual([plan]);
+    expect(run.seen()["slot"]).toBe("whole-suite");
+    expect(run.seen()["workers"]).toBe(2);
   }, 15_000);
 
   test("a run stopped on its time budget keeps its report as incomplete, failures included", async () => {

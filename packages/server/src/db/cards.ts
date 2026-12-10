@@ -609,7 +609,17 @@ export const archiveIntoBatch = (id: string, batchId: string, message: string) =
       WHERE id = ${id} AND column_id = 'backlog'`,
   );
 
-export const setNonOwnerAuthor = (cardId: string, accountId: string) =>
+/**
+ * Follow-ups G: a collected follow-up card the owner restored from Archived becomes an ordinary
+ * Backlog card (no kind, no keys, no weekly card): next week's batch never collects it again.
+ */
+export const clearFollowUp = (id: string) =>
+  write(
+    (sql, now) =>
+      sql`UPDATE cards SET kind = NULL, follow_up_keys = NULL, follow_up_of = NULL, updated_at = ${now} WHERE id = ${id}`,
+  );
+
+export const setNonOwnerAuthor =(cardId: string, accountId: string) =>
   write((sql) => sql`UPDATE cards SET non_owner_author = ${accountId} WHERE id = ${cardId}`);
 
 export const setDependsOn = (cardId: string, ids: ReadonlyArray<string>) =>

@@ -214,6 +214,7 @@ import {
   retryReviewAllowed,
   reusedVerdict,
   reviewAnchorOf,
+  notFixedCauseOf,
   testInstructionsOf,
   priorFindingsOf,
   UNCHANGED_SINCE_REVIEW_LINE,
@@ -278,6 +279,7 @@ import {
   suiteRunSampleOf,
   type SuiteRunSample,
   suiteTimeoutOf,
+  suitesSharing,
   suiteWorkers,
   suiteWorkersFor,
   WholeSuiteSlot,
@@ -290,7 +292,7 @@ import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
-import { approveFindingsWrite, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
+import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
 
 /*
@@ -1295,17 +1297,14 @@ export const archiveWrite = (cardId: string, archived: boolean) =>
     if (now.value.column !== "backlog") return "column" as const;
     if (archived === (now.value.attention === "cancelled")) return "unchanged" as const;
     yield* archived ? Cards.setAttention(cardId, "cancelled", ARCHIVED_MESSAGE) : Cards.setAttention(cardId, null, null);
+    // Follow-ups G: a follow-up card the weekly batch collected comes back as an ordinary card;
+    // its findings already live in the weekly card, so the next batch never collects it again.
+    if (!archived && now.value.followUpOf !== null) yield* Cards.clearFollowUp(cardId);
     return archived ? ("archived" as const) : ("restored" as const);
   });
 
-/**
- * Follow-ups E: archiving replaces the Backlog card's earlier flag (Restore brings none back). The
- * activity line that keeps what that flag said, or null when the card had none.
- */
-export const archiveClearedLine = (card: { readonly attention: string | null; readonly lastError: string | null }): string | null =>
-  card.attention === null || card.attention === "cancelled"
-    ? null
-    : `Its earlier flag (${card.attention}) was cleared by the archive${card.lastError ? `: ${card.lastError}` : ""}`;
+/** Follow-ups E (lives in follow-ups.ts so the weekly batch's archive writes it too). */
+export { archiveClearedLine } from "./follow-ups.js";
 
 /** An archived card: in Backlog with the `cancelled` attention (the Backlog's "Archived" group). */
 export const isArchivedCard = (card: { readonly column: BoardColumn; readonly attention: string | null }): boolean =>
@@ -1598,6 +1597,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     };
     /** The fiber of each test run's suite phase: interrupting it kills the suite's process tree. */
     const suiteFibers = new Map<string, { readonly fiber: Fiber.Fiber<void>; readonly cardId: string }>();
+    /** The suite phases sharing the machine as `self`'s starts (itself included), without those waiting for the whole-suite slot. */
+    const suitesRunning = (self: LiveRun): number =>
+      // A fiber whose run is gone (being stopped) still counts, as before: its tree may still run.
+      suitesSharing([...suiteFibers.keys()], (id) => {
+        const r = id === self.id ? self : runs.get(id);
+        return r !== undefined && wholeSuite.waiting(r);
+      });
     const reportsRoot = opts.dataDir === undefined ? null : join(opts.dataDir, TEST_REPORTS_DIR);
     // The suite pid record: sweeps a crashed server's leftovers before any test runs (review I1).
     if (opts.dataDir !== undefined) {
@@ -2543,12 +2549,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const workers = suiteWorkers({
             cpus: availableParallelism(),
             othersWorkers,
-            wholeSuiteLive: wholeSuite.running > 0 && !wholeSuite.holds(run),
+            // Follow-ups G: a waiting whole-suite run counts for an affected run (its workers are
+            // fixed at its go, and the waiting run goes beside it).
+            wholeSuiteLive: (wholeSuite.running > 0 && !wholeSuite.holds(run)) || (!plan.wholeSuite && wholeSuite.queued > 0),
             whole: plan.wholeSuite,
           });
           run.workers = workers;
           resolve({
-            slot: plan.wholeSuite ? "whole-suite" : "test",
+            // Follow-ups G: only a run that holds the slot reports it (a run being stopped goes
+            // without it).
+            slot: plan.wholeSuite && wholeSuite.holds(run) ? "whole-suite" : "test",
             workers,
             timeoutMs: suiteBudgetMs({
               baseMs,
@@ -2603,7 +2613,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               run.threadId === null || run.turnId === null ? undefined : chat.turnSandbox(run.threadId, run.turnId),
             );
             /** The suites running as this one starts, itself included (see `extraEnv` below). */
-            const parallelSuites = Math.max(1, suiteFibers.size);
+            const parallelSuites = Math.max(1, suitesRunning(run));
             // Its share until its plan's grant says otherwise (a suite that writes no plan keeps it).
             run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
             const suiteOutcome: SuiteOutcome =
@@ -5441,7 +5451,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* Effect.promise(() => pruneMainReports(root, MAIN_REPORTS_KEPT - 1));
           }
           let parallelSuites = 1;
-          for (const r of runs.values()) if (r.kind === "test" && r.phase === "suite") parallelSuites += 1;
+          parallelSuites += suitesSharing(
+            [...runs.values()].filter((r) => r.kind === "test" && r.phase === "suite"),
+            (r) => wholeSuite.waiting(r),
+          );
           for (const h of mainSuites.values()) if (h !== holder && activeTests.has(h)) parallelSuites += 1;
           holder.workers = suiteWorkersFor(parallelSuites);
           return yield* runSuite({
@@ -5866,7 +5879,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // left, else they are recorded too and the card approves.
           if (decision.kind === "approve" && Option.isSome(current)) {
             const outcome = yield* approveFindingsWrite(current.value, decision.report, {
-              canFix: mayTouchCard && !retry && autoPipeline,
+              blockedBy: notFixedCauseOf({ mayTouchCard, retry, autoPipeline }),
               autoRounds,
             });
             if (outcome.kind === "own-fix") {

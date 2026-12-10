@@ -177,6 +177,11 @@ export class WholeSuiteSlot<T> {
     return this.holder === null ? 0 : 1;
   }
 
+  /** Whole-suite runs waiting for the slot now. */
+  get queued(): number {
+    return this.queue.length;
+  }
+
   holds(run: T): boolean {
     return this.holder === run;
   }
@@ -220,6 +225,17 @@ export class WholeSuiteSlot<T> {
 }
 
 /**
+ * The suites sharing the machine (follow-ups G): of `suites` (running suite phases), those not
+ * waiting for the whole-suite slot. A waiting one has given its test slot back and runs no
+ * Playwright worker yet, so it must not shrink a starting suite's share or stretch its timeout.
+ */
+export const suitesSharing = <T>(suites: Iterable<T>, waiting: (suite: T) => boolean): number => {
+  let n = 0;
+  for (const s of suites) if (!waiting(s)) n += 1;
+  return n;
+};
+
+/**
  * Gives the free whole-suite slot to the earliest waiting run when a test slot is free for it too
  * (it gave its own back while waiting): the run granted, or null. Called before any queued test run
  * is claimed, so a waiting whole-suite run is never starved by affected runs taking every test slot.
@@ -248,7 +264,11 @@ export const suiteWorkers = (p: {
   readonly cpus: number;
   /** The workers of the suites already running (not this one). */
   readonly othersWorkers: number;
-  /** Another run holds the whole-suite slot now. */
+  /**
+   * Another run holds the whole-suite slot now, or (for an affected run) one waits for it: workers
+   * are fixed at the go, so an affected run going while a whole-suite run waits is capped too
+   * (follow-ups G), else it keeps a lone run's workers beside the whole-suite run once that goes.
+   */
   readonly wholeSuiteLive: boolean;
   /** This run is a whole-suite run. */
   readonly whole: boolean;

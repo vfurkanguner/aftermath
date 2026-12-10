@@ -25,13 +25,32 @@ export const isContextMenuKey = (e: Pick<KeyboardEvent, "key" | "shiftKey">): bo
  * pointer event between the key and the open moved the starting point (and every arrow press after
  * it) by one item. A keyboard open always starts on the first item, as the WAI-ARIA menu pattern says.
  */
-const KeyboardOpenContext = React.createContext<React.MutableRefObject<boolean> | null>(null);
+/**
+ * Whether a keyboard open is still pending once the trigger's `contextmenu` handler has run (Radix
+ * opens after it). A real right click or long press (a trusted event) is a pointer open. A disabled
+ * trigger, or a consumer that prevented the event, opens no menu at all: a flag left set would make
+ * a later long press (which opens without a `contextmenu` event) start on the first item.
+ */
+export const keyboardOpenPending = (
+  pending: boolean,
+  e: { trusted: boolean; disabled: boolean; defaultPrevented: boolean },
+): boolean => pending && !e.trusted && !e.disabled && !e.defaultPrevented;
 
-function ContextMenu(props: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
+const KeyboardOpenContext =React.createContext<React.MutableRefObject<boolean> | null>(null);
+
+function ContextMenu({ onOpenChange, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
   const keyboardOpen = React.useRef(false);
   return (
     <KeyboardOpenContext.Provider value={keyboardOpen}>
-      <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
+      <ContextMenuPrimitive.Root
+        data-slot="context-menu"
+        onOpenChange={(open) => {
+          // A closed menu leaves no keyboard open pending, whatever happened in between.
+          if (!open) keyboardOpen.current = false;
+          onOpenChange?.(open);
+        }}
+        {...props}
+      />
     </KeyboardOpenContext.Provider>
   );
 }
@@ -42,9 +61,14 @@ function ContextMenuTrigger({ onKeyDown, onContextMenu, ...props }: React.Compon
     <ContextMenuPrimitive.Trigger
       data-slot="context-menu-trigger"
       onContextMenu={(e) => {
-        // A real right click (or long press) is a pointer open; the keyboard path's event is untrusted.
-        if (keyboardOpen && e.nativeEvent.isTrusted) keyboardOpen.current = false;
         onContextMenu?.(e);
+        if (keyboardOpen) {
+          keyboardOpen.current = keyboardOpenPending(keyboardOpen.current, {
+            trusted: e.nativeEvent.isTrusted,
+            disabled: props.disabled === true,
+            defaultPrevented: e.defaultPrevented,
+          });
+        }
       }}
       onKeyDown={(e) => {
         onKeyDown?.(e);
@@ -53,7 +77,7 @@ function ContextMenuTrigger({ onKeyDown, onContextMenu, ...props }: React.Compon
         // Radix opens on `contextmenu` at the event's point: send one at the trigger's centre.
         const el = e.currentTarget;
         const r = el.getBoundingClientRect();
-        if (keyboardOpen) keyboardOpen.current = true;
+        if (keyboardOpen && props.disabled !== true) keyboardOpen.current = true;
         el.dispatchEvent(
           new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }),
         );

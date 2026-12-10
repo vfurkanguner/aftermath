@@ -8,7 +8,7 @@
 // (1 running)"). The go names the slot, the Playwright workers this run gets (fewer beside a
 // whole-suite run; from the Mac's own parallelism) and the run's deadline, which starts at the go:
 // the wait never counts against the run's time. No env (an older board, a run by hand): no wait.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const PLAN_FILE_ENV = "E2E_PLAN_FILE";
@@ -49,6 +49,9 @@ export async function awaitSlot(env, plan, { onWait = () => {}, pollMs = POLL_MS
   const planFile = env[PLAN_FILE_ENV];
   const goFile = env[GO_FILE_ENV];
   if (!planFile || !goFile) return null;
+  // Follow-ups G: a go left by an earlier run that died before its clean-up is not this run's
+  // answer (it would start at once, past its slot, with a deadline already gone).
+  rmSync(goFile, { force: true });
   writePlan(planFile, plan);
   let told = false;
   for (;;) {
