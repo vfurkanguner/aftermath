@@ -7,6 +7,7 @@ import {
   isOpenError,
   openPtyFor,
   setExited,
+  setTerminalFailed,
 } from "@/terminal/terminal-client";
 import {
   TerminalOverlays,
@@ -50,6 +51,12 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
       cancelled = true;
     };
   }, [panelId, params, terminalId, props.api, attempt]);
+
+  // The tab menu tells a shell that failed to open from one still starting.
+  useEffect(() => {
+    setTerminalFailed(panelId, failure !== null);
+    return () => setTerminalFailed(panelId, false);
+  }, [panelId, failure]);
 
   const retry = useCallback(() => {
     setFailure(null);

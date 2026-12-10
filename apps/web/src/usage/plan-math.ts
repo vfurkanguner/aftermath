@@ -178,11 +178,17 @@ export interface PlanChip {
  * The sidebar's one-line summary: the account with the least weekly share left (`Weekly 62% left`),
  * else the least 5-hour share. `null` with nothing current to show.
  */
-export const planChip = (limits: ReadonlyArray<RateLimitStatus>, now: number): PlanChip | null => {
+export const planChip = (
+  limits: ReadonlyArray<RateLimitStatus>,
+  now: number,
+  /** The live Claude accounts: a removed account's rows (kept until their reset) never count. */
+  live?: ReadonlySet<string>,
+): PlanChip | null => {
   const pick = (window: string): PlanChip | null => {
     let best: { accountId: string; view: PlanWindowView } | null = null;
     for (const l of limits) {
       if (l.window !== window) continue;
+      if (live !== undefined && !live.has(l.accountId)) continue;
       const view = windowView(l, now);
       if (view.left === null) continue;
       if (best === null || view.left < (best.view.left ?? PCT_MAX)) best = { accountId: l.accountId, view };

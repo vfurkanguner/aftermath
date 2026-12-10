@@ -6,8 +6,11 @@ import { MENU_COMMAND_CHANNEL, type MenuCommand } from "./ipc.js";
 // window instead of a dock tab. The renderer owns the dock keys (CmdOrCtrl+W,
 // T, \, Shift+\, B, J, Shift+T, Alt+Left/Right); no item here may take any of them.
 const CLOSE_WINDOW_ACCELERATOR = "Shift+CmdOrCtrl+W";
-// UI 6: shown beside File › Reopen Closed Tab, but not registered, so the key
-// still reaches the page (the dock's own ⇧⌘T); a click sends the command.
+// UI 6: shown beside File › Reopen Closed Tab. `registerAccelerator: false`
+// holds on Linux and Windows only (Electron): there the key still reaches the
+// page (the dock's own ⇧⌘T). On macOS the item takes ⇧⌘T as its key
+// equivalent, so the key goes menu → IPC → reopenClosedTab, like a click; it
+// reopens once either way (the page's handler never sees that key press).
 const REOPEN_TAB_ACCELERATOR = "Shift+CmdOrCtrl+T";
 
 const sendToPage = (command: MenuCommand): void => {

@@ -10,6 +10,9 @@
 //  - tab-menu-keyboard: Shift+F10 and the Menu key on the focused tab open the menu at the tab;
 //    Escape gives focus back to the tab; the tab's "…" opens it too.
 //  - tab-menu-kinds: a chat's Rename and Reveal in sidebar; a terminal's Rename and Clear.
+//  - tab-menu-terminal-group-account: Clear empties the terminal's screen; Kill ends the shell and
+//    the tab stays, showing it exited; a pinned tab is named for a screen reader and ⌘W closes it;
+//    the group menu's Close all; Move to account.
 //  - tab-menu-every-theme: the menu renders and passes axe in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
@@ -17,6 +20,8 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { menuAccelerators, waitForSavedLayout } from "./helpers/dock";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { axeViolations } from "./helpers/audit";
+import { rawRpc } from "./helpers/observe";
+import { run, termText, waitForTermText } from "./helpers/terminal";
 import { disposeTracker, newTracker, openThreadPanel, p10, relaunchP10, setupP10, threadOf, UI_MS, type P10Env } from "./helpers/phase10";
 
 const { evidence, record, writeReport, screenshot } = p10;
@@ -177,7 +182,9 @@ test("tab-menu-reopen", async () => {
   await page.getByTestId("dock-group-strip").first().click({ button: "right" });
   await expect(gm.getByTestId("group-menu-reopen")).toHaveAttribute("data-disabled-reason", /No closed tab/);
   await page.keyboard.press("Escape");
-  // The app menu shows the item and its key, but leaves ⇧⌘T to the page (it worked above).
+  // The app menu shows the item and its key. On Linux and Windows the key stays the page's (it
+  // worked above); on macOS the item takes it as its key equivalent, which Playwright's key press
+  // does not go through.
   const items = await menuAccelerators(e.app);
   const reopen = items.find((i) => i.label === "Reopen Closed Tab");
   expect(reopen?.accelerator).toBe("Shift+CmdOrCtrl+T");
@@ -256,6 +263,65 @@ test("tab-menu-kinds", async () => {
   await expect(menu(page)).toHaveCount(0);
   await screenshot(page, "tab-menu-kinds", "terminal");
   evidence("tab-menu-kinds", { renamedChat: true, revealed: true, renamedTerminal: true });
+});
+
+test("tab-menu-terminal-group-account", async () => {
+  const { e, ids } = await withChats(2);
+  const [a, b] = ids as [string, string];
+  const { page } = e;
+  // A terminal: Clear empties the screen, Kill ends the shell and the tab stays.
+  await page.keyboard.press("Meta+KeyJ");
+  const term = page.locator('[data-testid="dock-tab"][data-kind="terminal"]').first();
+  const panel = page.locator('[data-testid="terminal-panel"][data-state="live"]').first();
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await run(panel, "echo ui6-clear-marker");
+  await waitForTermText(panel, /^ui6-clear-marker$/m);
+  await term.click({ button: "right" });
+  await menu(page).getByTestId("tab-menu-clear").click();
+  await expect.poll(async () => /^ui6-clear-marker$/m.test(await termText(panel)), { timeout: UI_MS }).toBe(false);
+  const terminalPanelId = await term.getAttribute("data-panel-id");
+  await term.click({ button: "right" });
+  await menu(page).getByTestId("tab-menu-kill").click();
+  const killed = page.locator(`[data-testid="terminal-panel"][data-panel-id="${terminalPanelId}"]`);
+  await expect(killed).toHaveAttribute("data-state", "exited", { timeout: UI_MS });
+  await expect(page.locator(`[data-testid="dock-tab"][data-panel-id="${terminalPanelId}"]`)).toBeVisible();
+  // An exited shell greys Clear and Kill, with the reason.
+  await term.click({ button: "right" });
+  await expect(menu(page).getByTestId("tab-menu-kill")).toHaveAttribute("data-disabled-reason", /shell has ended/);
+  await page.keyboard.press("Escape");
+
+  // Move to account: the chat moves to a second account of its agent.
+  const second = await rawRpc(page, "CreateAccount", { kind: "claude", name: "Second", shareSetup: false });
+  expect(second.ok, `CreateAccount: ${second.ok ? "" : second.tag}`).toBe(true);
+  const secondId = (second.ok ? second.value : null) as { id: string } | null;
+  await openMenu(page, b);
+  await menu(page).getByTestId("tab-menu-account").hover();
+  await page.locator(`[data-testid="tab-menu-account-item"][data-account-id="${secondId!.id}"]`).click();
+  await expect(menu(page)).toHaveCount(0);
+  await openMenu(page, b);
+  await menu(page).getByTestId("tab-menu-account").hover();
+  await expect(page.locator(`[data-testid="tab-menu-account-item"][data-account-id="${secondId!.id}"]`)).toHaveAttribute(
+    "data-disabled-reason",
+    /on this account/,
+    { timeout: UI_MS },
+  );
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  // A pinned tab shows its icon only, so its host carries the name; ⌘W closes it.
+  await pick(page, a, "tab-menu-pin");
+  const host = page.locator(".dv-tab", { has: tabOfThread(page, a) });
+  await expect(host).toHaveAttribute("aria-label", "Tab 1");
+  await tabOfThread(page, a).click();
+  await page.keyboard.press("Meta+KeyW");
+  await expect(tabOfThread(page, a)).toHaveCount(0);
+
+  // The group menu's Close all: every tab of the group goes.
+  await page.getByTestId("dock-group-strip").first().click({ button: "right" });
+  await page.getByTestId("group-menu").getByTestId("group-menu-close-all").click();
+  await expect.poll(() => threadOrder(page)).toEqual([]);
+  await screenshot(page, "tab-menu-terminal-group-account", "closed-all");
+  evidence("tab-menu-terminal-group-account", { cleared: true, killed: true, movedAccount: true, pinnedNamed: true, closedAll: true });
 });
 
 test("tab-menu-every-theme", async () => {

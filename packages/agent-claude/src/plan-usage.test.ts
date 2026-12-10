@@ -24,6 +24,9 @@ describe("planUsageFromSdk: the SDK's experimental /usage data, read defensively
       { window: "seven_day_sonnet", usedPct: 100, resetsAt: RESET },
       { window: "seven_day_model:Fable", usedPct: 12, resetsAt: RESET },
     ]);
+    // Pins the UNVERIFIED cents assumption (plan-usage.ts `toMajor`): the SDK states no unit, and
+    // `utilization` (1250 / 5000 = 25) fits either. To confirm once against a real Max login with
+    // extra usage on: if claude.ai shows $12.50 of $50 there, this is right.
     expect(report.extraUsage).toEqual({ enabled: true, spent: 12.5, limit: 50, currency: "EUR" });
   });
 

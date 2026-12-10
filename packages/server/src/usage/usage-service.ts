@@ -260,6 +260,11 @@ export const usageServiceLayer = Layer.effect(
           };
           yield* Usage.upsertRateLimit(agent, signal, observedAt, undefined, accountId).pipe(withDb);
         }
+        // A window the check speaks for but no longer reports is not current any more.
+        yield* Usage.dropUnreportedPlanWindows(
+          accountId,
+          report.windows.map((w) => w.window),
+        ).pipe(withDb);
         if (report.extraUsage === null) extras.delete(accountId);
         else extras.set(accountId, { accountId, ...report.extraUsage, observedAt });
         // Always: the panel's "as of" moves even when every value is the same.

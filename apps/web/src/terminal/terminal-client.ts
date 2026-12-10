@@ -644,6 +644,19 @@ export const isTerminalExited = (panelId: string): boolean => exitedPanels.has(p
 export const useTerminalExited = (panelId: string): boolean =>
   useSyncExternalStore(subscribeExited, () => exitedPanels.has(panelId));
 
+/** Terminal panels whose shell could not be opened (the panel shows "failed" and offers a retry). */
+const failedPanels = new Set<string>();
+
+export const setTerminalFailed = (panelId: string, failed: boolean): void => {
+  if (failedPanels.has(panelId) === failed) return;
+  if (failed) failedPanels.add(panelId);
+  else failedPanels.delete(panelId);
+  for (const l of exitedListeners) l();
+};
+
+export const useTerminalFailed = (panelId: string): boolean =>
+  useSyncExternalStore(subscribeExited, () => failedPanels.has(panelId));
+
 /** Terminals that lost a write to a server error: their tab shows it. */
 const inputLost = new Set<string>();
 

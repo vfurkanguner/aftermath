@@ -35,6 +35,7 @@ import { call } from "@/data/connection";
 import { useAgents, useWorkspace } from "@/data/store";
 import { openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
+import { useNow } from "@/lib/use-now";
 import { openCardTarget } from "@/spotlight/openers";
 import { useScheduledLists } from "./global-lists";
 import { inLabel, runStatusLabel, runStatusTone, runStatusWord, whenLine } from "./global-list-words";
@@ -66,11 +67,6 @@ export const whenLabel = (ms: number, tz: string): string =>
     hourCycle: "h23",
   });
 
-
-
-
-
-
 const TRIGGER_COPY: Record<ScheduledRun["trigger"], string> = {
   schedule: "Scheduled",
   "catch-up": "Catch-up after sleep",
@@ -85,17 +81,6 @@ const statusTone = (run: ScheduledRun): string =>
       : run.status === "running" || run.status === "claimed"
         ? "text-text"
         : "text-text-muted";
-
-/** Re-renders every 30 s, so "in 5 min" stays true. */
-const useNow = (): number => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-};
-
 
 interface ProjectRef {
   readonly id: string;

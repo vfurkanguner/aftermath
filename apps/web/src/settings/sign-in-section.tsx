@@ -209,7 +209,8 @@ function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
         )}
       </div>
       {state.signedIn ? (
-        <PasskeyList passkeys={passkeys} busy={busy} onAdd={addPasskey} onDelete={deletePasskey} deleteFailed={deleteFailed} />
+        // A pending attempt (Link Google, Add a passkey) owns the flow: nothing starts another.
+        <PasskeyList passkeys={passkeys} busy={busy || pending} onAdd={addPasskey} onDelete={deletePasskey} deleteFailed={deleteFailed} />
       ) : null}
     </>
   );

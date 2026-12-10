@@ -116,8 +116,10 @@ export function ScmGroupSection({
               >
                 <button type="button" aria-current={isSelected || undefined} onClick={() => onSelect(row)} />
               </ListItem>
-              {/* Over the row's end on hover or focus, so the path keeps the whole width otherwise. */}
-              <span className="absolute right-10 flex items-center gap-0.5 rounded-md bg-surface-2 opacity-0 transition-opacity duration-(--motion-fast) ease-(--motion-easing) group-hover/row:opacity-100 focus-within:opacity-100">
+              {/* Over the row's end on hover or focus, so the path keeps the whole width otherwise.
+                  On a touch screen, where nothing hovers, they always show: a tap never lands on
+                  an action it cannot see. */}
+              <span className="absolute right-10 flex items-center gap-0.5 rounded-md bg-surface-2 opacity-0 transition-opacity duration-(--motion-fast) ease-(--motion-easing) group-hover/row:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
                 {group.id === "staged" ? (
                   <RowAction label="Unstage" icon="minus" testId="scm-row-unstage" disabled={readOnly} onClick={() => onUnstage(pathsOf(row))} />
                 ) : null}

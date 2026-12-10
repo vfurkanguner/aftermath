@@ -192,18 +192,24 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             {label}
           </span>
         }
+        // The provider leads the line, whatever else it says: once there is more than one kind,
+        // a logged-in row still says whose it is.
         meta={
-          account.identity !== null ? (
-            <AccountIdentityLine accountId={account.id} identity={account.identity} />
-          ) : account.status === "ok" ? (
-            pending === "check" ? (
-              "Reading the login…"
-            ) : (
-              "Press Check to see who is logged in."
-            )
-          ) : (
-            ACCOUNT_KIND_INFO[account.kind].label
-          )
+          <>
+            <span data-testid={`account-kind-${account.id}`}>{ACCOUNT_KIND_INFO[account.kind].label}</span>
+            {account.identity !== null ? (
+              <>
+                {" · "}
+                <AccountIdentityLine accountId={account.id} identity={account.identity} />
+              </>
+            ) : account.status === "ok" ? (
+              pending === "check" ? (
+                " · Reading the login…"
+              ) : (
+                " · Press Check to see who is logged in."
+              )
+            ) : null}
+          </>
         }
         trailing={
           <>

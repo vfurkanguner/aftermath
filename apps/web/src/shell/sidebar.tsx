@@ -1032,29 +1032,29 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                   {/* The row folds its chats away; + starts a new chat in it, the board opens on hover. */}
                   <div className="group/project relative flex items-center rounded-[7px] hover:bg-surface">
                     <ProjectContextMenu projectId={project.id}>
-                    <button
-                      type="button"
-                      data-testid="project-row"
-                      data-project-id={project.id}
-                      data-open={open ? "true" : "false"}
-                      aria-expanded={open}
-                      aria-controls={listId}
-                      title={project.path}
-                      onClick={() => toggleCollapsed(project.id)}
-                      className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[7px] pr-16 pl-1 text-left text-[13px] font-semibold text-text"
-                    >
-                      <Icon
-                        name="chevronRight"
-                        size="auto"
-                        aria-hidden="true"
-                        className={cn(
-                          "size-3.5 shrink-0 text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)",
-                          open && "rotate-90",
-                        )}
-                      />
-                      <Icon name="folder" className="shrink-0 text-text-muted" />
-                      <span className="truncate">{project.name}</span>
-                    </button>
+                      <button
+                        type="button"
+                        data-testid="project-row"
+                        data-project-id={project.id}
+                        data-open={open ? "true" : "false"}
+                        aria-expanded={open}
+                        aria-controls={listId}
+                        title={project.path}
+                        onClick={() => toggleCollapsed(project.id)}
+                        className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[7px] pr-16 pl-1 text-left text-[13px] font-semibold text-text"
+                      >
+                        <Icon
+                          name="chevronRight"
+                          size="auto"
+                          aria-hidden="true"
+                          className={cn(
+                            "size-3.5 shrink-0 text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)",
+                            open && "rotate-90",
+                          )}
+                        />
+                        <Icon name="folder" className="shrink-0 text-text-muted" />
+                        <span className="truncate">{project.name}</span>
+                      </button>
                     </ProjectContextMenu>
                     <div className="absolute right-1 flex items-center gap-0.5">
                       <Tooltip>
@@ -1091,7 +1091,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       </Tooltip>
                     </div>
                   </div>
-                  <ProjectGitLine projectId={project.id} projectName={project.name} />
+                  <ProjectGitLine projectId={project.id} projectName={project.name} open={open} />
                   {/* Folded with a grid-rows transition, so the list's height animates without measuring. */}
                   <div
                     id={listId}

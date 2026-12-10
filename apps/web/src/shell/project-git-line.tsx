@@ -19,9 +19,20 @@ import { hasScm, sidebarGitView } from "./project-git-words";
  * panel; the row's context menu offers it too, beside the board and a new chat.
  */
 
-/** The git line under a project row; nothing for a folder that is not a git checkout. */
-export function ProjectGitLine({ projectId, projectName }: { readonly projectId: string; readonly projectName: string }) {
-  const view = sidebarGitView(useProjectGit(projectId));
+/**
+ * The git line under a project row; nothing for a folder that is not a git checkout. `open`: the
+ * project is unfolded, so its status is read at the fast pace (a folded one every 5 min).
+ */
+export function ProjectGitLine({
+  projectId,
+  projectName,
+  open,
+}: {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly open: boolean;
+}) {
+  const view = sidebarGitView(useProjectGit(projectId, open));
   if (view === null) return null;
   return (
     <div className="flex min-w-0 pl-6">

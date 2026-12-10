@@ -30,7 +30,8 @@ const hits = (src: string, re: RegExp): Hit[] => {
  */
 export const RAW_COLOR = new RegExp(
   [
-    String.raw`(?<![\w&/-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`,
+    // Not a fragment or an id selector that happens to read as hex: `href="#add"`, `querySelector("#bed")`.
+    String.raw`(?<![\w&/-])(?<!(?:href|to)=\{?["'\x60]|querySelector(?:All)?\(["'\x60])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`,
     String.raw`(?<![a-zA-Z-])(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(\s*[\d.]`,
     String.raw`\b(?:bg|text|border(?:-[trblxy])?|fill|stroke|ring|outline|from|via|to|decoration|caret|accent|divide|placeholder|shadow)-\[(?:#|rgb|hsl|oklch|color-mix|var\(--(?:[\w-]*(?:color|bg|fg|link|text|surface|border|tint|danger|warn|ok)))[^\]]*\]`,
   ].join("|"),

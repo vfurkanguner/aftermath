@@ -1,6 +1,6 @@
 import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
@@ -182,17 +182,43 @@ function ReachableOnRow({ host }: { readonly host: RemoteHostState }) {
   );
 }
 
+/** How long a reach choice waits for the next one before it is written. */
+const REACH_SAVE_DELAY_MS = 400;
+
 /** Advanced (Tailscale spec): where this Mac is reachable, and the silent same-user check. Folded by default. */
 function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  /**
+   * The reach the owner just chose, shown until the host reports it. The arrow keys choose as they
+   * move, so the write waits `REACH_SAVE_DELAY_MS` for the last choice: walking past a reach never
+   * switches the host to it, and the segments stay enabled (and focused) meanwhile.
+   */
+  const [picked, setPicked] = useState<RemoteReach | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => clearTimeout(timer.current ?? undefined), []);
+  useEffect(() => {
+    if (picked === host.reach) setPicked(null);
+  }, [picked, host.reach]);
   const save = (reach: RemoteReach, sameUserCheck: boolean) => {
     setBusy(true);
     setFailed(false);
     void call((c) => c.SetRemoteReach({ reach, sameUserCheck }))
-      .then((r) => setFailed(!r.ok))
+      .then((r) => {
+        setFailed(!r.ok);
+        if (!r.ok) setPicked(null);
+      })
       .finally(() => setBusy(false));
+  };
+  const pickReach = (reach: RemoteReach) => {
+    clearTimeout(timer.current ?? undefined);
+    if (reach === host.reach) {
+      setPicked(null);
+      return;
+    }
+    setPicked(reach);
+    timer.current = setTimeout(() => save(reach, host.sameUserCheck), REACH_SAVE_DELAY_MS);
   };
   return (
     <>
@@ -212,12 +238,12 @@ function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
             <SegmentedControl
               data-testid="remote-reach"
               data-reach={host.reach}
-              value={host.reach}
-              onValueChange={(reach) => (reach === host.reach ? undefined : save(reach as RemoteReach, host.sameUserCheck))}
+              value={picked ?? host.reach}
+              onValueChange={(reach) => pickReach(reach as RemoteReach)}
               className="shrink-0"
             >
               {REMOTE_REACHES.map((reach) => (
-                <SegmentedControlItem key={reach} value={reach} data-testid={`remote-reach-${reach}`} disabled={busy || host.reachFixed}>
+                <SegmentedControlItem key={reach} value={reach} data-testid={`remote-reach-${reach}`} disabled={host.reachFixed}>
                   {TAILNET_COPY.reaches[reach]}
                 </SegmentedControlItem>
               ))}
