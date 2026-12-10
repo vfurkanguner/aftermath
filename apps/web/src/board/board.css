@@ -31,9 +31,54 @@
   transition: none;
 }
 
+/* The keyboard focus ring: the theme's ring token, as every other control. */
 [data-testid="board-card-handle"]:focus-visible {
-  outline: 2px solid var(--text-muted);
+  outline: 2px solid var(--ring);
   outline-offset: 1px;
+}
+
+/*
+ * UI 7: the card's `…` stays out of sight until the card is pointed at or holds the focus (or its
+ * menu is open), so a resting card is just its title and one status row. A device that cannot
+ * hover always shows it. Opacity only: it stays in the layout, in the tab order and clickable.
+ */
+@media (hover: hover) {
+  .board-card-menu {
+    opacity: 0;
+    transition: opacity var(--motion-fast) var(--motion-easing);
+  }
+  .board-card:hover .board-card-menu,
+  .board-card:focus-within .board-card-menu,
+  .board-card-menu:has([data-state="open"]) {
+    opacity: 1;
+  }
+}
+/* The title leaves room for the `…` in its corner. */
+.board-card .board-card-title {
+  padding-right: 1.5rem;
+}
+.board-card-overlay .board-card-title {
+  padding-right: 0;
+}
+
+/*
+ * The live run's ring around its lamp (an agent, a review or a test at work): a quarter arc in the
+ * running status colour that turns slowly. Still for a reduced-motion setting.
+ */
+.board-progress-ring {
+  border: 1.5px solid var(--status-running-border);
+  border-top-color: var(--status-running-fg);
+  animation: board-ring-turn 1.2s linear infinite;
+}
+@keyframes board-ring-turn {
+  to {
+    rotate: 360deg;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-progress-ring {
+    animation: none;
+  }
 }
 
 /*
@@ -58,7 +103,7 @@
   will-change: transform;
 }
 
-/* Two-line title clamp. */
+/* Two-line title clamp: a card is its title (two lines at most) and one status row. */
 .board-card-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;

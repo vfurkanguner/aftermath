@@ -79,6 +79,9 @@ test("board-six-columns", async () => {
   // The header: quiet mono meta, a text button, a stepper without an outline (unslop item 5).
   const running = e.page.getByTestId("board-running");
   await expect(running).toHaveText(RUNNING_META);
+  // UI 7: Orphaned worktrees and the max stepper are in the toolbar's `…` menu; read them open.
+  await e.page.getByTestId("board-menu").click();
+  await expect(e.page.getByTestId("board-settings")).toBeVisible({ timeout: UI_MS });
   const header = await e.page.evaluate(() => {
     const style = (id: string) => {
       const el = document.querySelector(`[data-testid="${id}"]`);
@@ -93,6 +96,8 @@ test("board-six-columns", async () => {
   expect(header.settings?.borderStyle === "none" || header.settings?.border === "0px", "the max stepper has no outline").toBe(true);
   expect(header.mode?.font ?? "", "the mode tag is mono").toMatch(/mono|Menlo|SF Mono|monospace/i);
   expect(header.mode?.borderStyle === "none" || header.mode?.border === "0px", "the mode tag is not boxed").toBe(true);
+  await e.page.keyboard.press("Escape");
+  await expect(e.page.getByTestId("board-settings")).toHaveCount(0);
   await expect(card(e.page, "ask card").getByTestId("card-mode-chip")).toHaveText("ask");
 
   const sizes: Record<string, { overflow: number; widths: number[] }> = {};

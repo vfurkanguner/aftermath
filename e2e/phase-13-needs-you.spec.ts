@@ -51,7 +51,14 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 const strip = (e: P13Env) => e.page.getByTestId("needs-you-strip");
-const row = (e: P13Env, cardId: string) => strip(e).locator(`[data-testid="needs-you-row"][data-card-id="${cardId}"]`);
+/** UI 7: the rows are in the banner's popover (`needs-you-list`), opened by the banner. */
+const list = (e: P13Env) => e.page.getByTestId("needs-you-list");
+const row = (e: P13Env, cardId: string) => list(e).locator(`[data-testid="needs-you-row"][data-card-id="${cardId}"]`);
+const openList = async (e: P13Env): Promise<void> => {
+  await expect(strip(e)).toBeVisible({ timeout: UI_MS });
+  if ((await strip(e).getAttribute("data-open")) !== "true") await e.page.getByTestId("needs-you-toggle").click();
+  await expect(list(e)).toBeVisible({ timeout: UI_MS });
+};
 
 const withDb = (e: P13Env, run: (db: DatabaseSync) => void): void => {
   const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
@@ -101,7 +108,8 @@ test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", 
   // The strip: two stuck cards, in board order, each with its reason and action; the idle and the
   // cancelled ones are not there (the count leaves the cancelled one out).
   await expect(strip(e)).toBeVisible({ timeout: UI_MS });
-  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (2)");
+  await expect(e.page.getByTestId("needs-you-title")).toHaveText("2 cards need you");
+  await openList(e);
   await expect(row(e, rounds.id)).toHaveAttribute("data-kind", "rounds-exhausted");
   await expect(row(e, rounds.id).getByTestId("needs-you-reason")).toHaveText(COPY.rounds);
   await expect(row(e, rounds.id).getByTestId("needs-you-action")).toHaveText(COPY.retryReview);
@@ -150,7 +158,7 @@ test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", 
   await archivedRow.getByTestId("board-archived-restore").click();
   await expect(card(e.page, "cancelled card")).toBeVisible({ timeout: UI_MS });
   await expect(backlog.getByTestId("board-archived")).toHaveCount(0, { timeout: UI_MS });
-  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (2)");
+  await expect(e.page.getByTestId("needs-you-title")).toHaveText("2 cards need you");
   const snap = await boardSnapshot(e.page, e.projectId);
   const restored = snap.cards.find((c) => c.id === cancelled.id);
   expect(restored?.column).toBe("backlog");
@@ -199,18 +207,18 @@ test("needs-you-archive-from-the-card-menu-and-restore-without-a-notification", 
   evidence("needs-you-archive", { archivedBadge: "cancelled", restored: "backlog", notifications: 0 });
 });
 
-// Follow-ups A (main is red, finding 1): on a board shorter than SHORT_BOARD_PX (520, a bottom
-// panel or a compact window) the strip starts folded to its heading; its toggle opens it; the
-// owner's choice holds when the board grows back past 520. The board's height is set on its root
-// (the window cannot be made that short: its minimum height is 600).
-test("needs-you-strip-folds-on-a-short-board-and-keeps-the-owners-choice", async () => {
+// UI 7: "Needs you" is one slim banner under the toolbar ("1 card needs you · Review"); its rows open
+// in a popover, so the banner never pushes the board down, whatever the list's length or the
+// board's height (a bottom panel, a compact window). The board's height is set on its root.
+test("needs-you-strip-is-one-slim-banner-whose-list-opens-in-a-popover", async () => {
   test.setTimeout(120_000);
   let e = await setupP13(tr);
   const parked = await rpcCard(e.page, e.projectId, "parked card", { column: "backlog" });
+  const second = await rpcCard(e.page, e.projectId, "second parked card", { column: "backlog" });
   await closeP13(tr, e);
   withDb(e, (db) => {
-    // A Backlog card with a stored stop (a cancelled card would be archived, not listed).
-    db.prepare("UPDATE cards SET attention = 'interrupted' WHERE id = ?").run(parked.id);
+    // Backlog cards with a stored stop (a cancelled card would be archived, not listed).
+    db.prepare("UPDATE cards SET attention = 'interrupted' WHERE id IN (?, ?)").run(parked.id, second.id);
   });
   e = await relaunchP13(tr, e);
   const toggle = e.page.getByTestId("needs-you-toggle");
@@ -222,42 +230,43 @@ test("needs-you-strip-folds-on-a-short-board-and-keeps-the-owners-choice", async
       root.style.height = h === null ? "" : `${h}px`;
       return root.getBoundingClientRect().height;
     }, px);
-  /** Two frames: the strip's ResizeObserver has run and React has rendered what it decided. */
-  const settled = () => e.page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  const columnsTop = () => e.page.getByTestId("board-columns").evaluate((el) => el.getBoundingClientRect().top);
 
-  // A tall board: open, its row listed.
+  // Closed: one line with the count and "Review"; no rows on the page.
   await expect(strip(e)).toBeVisible({ timeout: UI_MS });
-  expect(await boardHeight(560)).toBeGreaterThanOrEqual(520);
-  await expect(strip(e)).toHaveAttribute("data-open", "true", { timeout: UI_MS });
-  await expect(row(e, parked.id)).toHaveCount(1);
-
-  // Short: folded to its heading, no rows; the heading still says how many.
-  expect(await boardHeight(400)).toBeLessThan(520);
-  await expect(strip(e)).toHaveAttribute("data-open", "false", { timeout: UI_MS });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(strip(e).getByTestId("needs-you-row")).toHaveCount(0);
-  await expect(e.page.getByTestId("needs-you-title")).toHaveText("Needs you (1)");
-  await screenshot(e.page, "needs-you-strip-folds-on-a-short-board-and-keeps-the-owners-choice", "folded");
-
-  // The toggle opens it there.
-  await toggle.click();
-  await expect(strip(e)).toHaveAttribute("data-open", "true", { timeout: UI_MS });
-  await expect(row(e, parked.id)).toHaveCount(1);
-
-  // The owner folds it, and the board grows back: their choice holds (still folded).
-  await toggle.click();
-  await expect(strip(e)).toHaveAttribute("data-open", "false", { timeout: UI_MS });
-  expect(await boardHeight(560)).toBeGreaterThanOrEqual(520);
-  await settled();
+  await expect(e.page.getByTestId("needs-you-title")).toHaveText("2 cards need you");
+  await expect(toggle).toContainText("Review");
   await expect(strip(e)).toHaveAttribute("data-open", "false");
-  // ...and short again, opened by the owner: still open.
+  await expect(e.page.getByTestId("needs-you-row")).toHaveCount(0);
+  const bannerHeight = await toggle.evaluate((el) => el.getBoundingClientRect().height);
+  expect(bannerHeight, "the banner is one slim line").toBeLessThanOrEqual(36);
+  const top = await columnsTop();
+
+  // Open: the rows are in a popover over the board; the columns do not move.
   await toggle.click();
-  expect(await boardHeight(400)).toBeLessThan(520);
-  await settled();
-  await expect(strip(e)).toHaveAttribute("data-open", "true");
+  await expect(strip(e)).toHaveAttribute("data-open", "true", { timeout: UI_MS });
   await expect(row(e, parked.id)).toHaveCount(1);
+  await expect(row(e, second.id)).toHaveCount(1);
+  expect(await columnsTop()).toBe(top);
+  await screenshot(e.page, "needs-you-strip-is-one-slim-banner-whose-list-opens-in-a-popover", "open");
+
+  // A short board: still one line, still the same list.
+  expect(await boardHeight(400)).toBeLessThan(520);
+  await e.page.keyboard.press("Escape");
+  await expect(strip(e)).toHaveAttribute("data-open", "false", { timeout: UI_MS });
+  expect(await toggle.evaluate((el) => el.getBoundingClientRect().height)).toBe(bannerHeight);
+  await toggle.click();
+  await expect(row(e, parked.id)).toHaveCount(1);
+  await e.page.keyboard.press("Escape");
   await boardHeight(null);
-  evidence("needs-you-fold", { short: 400, tall: 560, threshold: 520 });
+
+  // Nothing needs the owner: no banner at all.
+  await closeP13(tr, e);
+  withDb(e, (db) => db.prepare("UPDATE cards SET attention = NULL WHERE id IN (?, ?)").run(parked.id, second.id));
+  e = await relaunchP13(tr, e);
+  await expect(card(e.page, "parked card")).toBeVisible({ timeout: UI_MS });
+  await expect(strip(e)).toHaveCount(0);
+  evidence("needs-you-banner", { bannerHeight, columnsMoved: false, short: 400 });
 });
 
 /** The app closed: the card in Merge, queued by the owner, with a worktree, the project's merge checks, the queue paused. */
@@ -313,6 +322,7 @@ test("needs-you-a-stuck-card-notifies-once-and-a-paused-queue-notifies", async (
   await expect.poll(() => badgeOf(e.page, "notify stuck card"), { timeout: MERGE_MS, ...POLL }).toBe("harness-error");
   const told = await waitForNotification(app, (n) => n.title === COPY.needsYouTitle, { from });
   expect(told.body).toContain("notify stuck card");
+  await openList(e);
   await expect(row(e, stuck.id)).toBeVisible({ timeout: UI_MS });
 
   // Tried again (the identical failure stops it, a harness card opens): the same state, no second notice.

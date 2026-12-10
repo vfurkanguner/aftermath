@@ -306,6 +306,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "test-settings",
     reach: async (ctx) => {
       await openDemoBoard(ctx);
+      // UI 7: the board's settings are in the toolbar's `…` menu.
+      await ctx.page.getByTestId("board-menu").click();
       await ctx.page.getByTestId("board-test-settings-open").click();
       await expect(ctx.page.getByTestId("board-test-settings")).toBeVisible({ timeout: UI_MS });
       await expect(ctx.page.getByTestId("test-settings-detected")).toBeVisible({ timeout: UI_MS });
@@ -314,6 +316,51 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       const dialog = page.getByTestId("board-test-settings");
       if (await dialog.isVisible().catch(() => false)) await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden({ timeout: UI_MS });
+    },
+  },
+  // UI 7: the board (toolbar, columns, cards) in every theme: the default theme is the board's own
+  // screens at every viewport; the others at the default one. The theme before is put back on leave.
+  ...DS_THEMES.filter((theme) => theme.id !== "graphite").map(
+    (theme): AuditScreen => ({
+      name: `board-ui7-${theme.id}`,
+      viewports: ["default"],
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await openDemoBoard(ctx);
+        await expect(ctx.page.getByTestId("board-toolbar")).toBeVisible({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
+  {
+    // UI 7: the board toolbar's `…` menu (agents at once and the settings dialogs).
+    name: "board-menu",
+    reach: async (ctx) => {
+      await openDemoBoard(ctx);
+      await ctx.page.getByTestId("board-menu").click();
+      await expect(ctx.page.getByTestId("board-settings")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      if (await page.getByTestId("board-settings").isVisible().catch(() => false)) await page.keyboard.press("Escape");
+      await expect(page.getByTestId("board-settings")).toBeHidden({ timeout: UI_MS });
+    },
+  },
+  {
+    // UI 7: the toolbar's merge queue chip and its popover (Pause, Merge now).
+    name: "board-merge-queue",
+    reach: async (ctx) => {
+      await openDemoBoard(ctx);
+      await ctx.page.getByTestId("board-merge-chip").click();
+      await expect(ctx.page.getByTestId("board-merge-tools")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      if (await page.getByTestId("board-merge-tools").isVisible().catch(() => false)) await page.keyboard.press("Escape");
+      await expect(page.getByTestId("board-merge-tools")).toBeHidden({ timeout: UI_MS });
     },
   },
   {

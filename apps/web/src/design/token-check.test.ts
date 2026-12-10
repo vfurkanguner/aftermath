@@ -81,7 +81,7 @@ describe("token-check: no values outside the theme", () => {
   });
 
   test("the new primitives use no arbitrary lengths at all", () => {
-    const PRIMITIVES = ["card", "section", "field", "switch", "segmented-control", "list-item", "empty-state", "context-menu", "kbd", "status", "toolbar", "icon", "progress"];
+    const PRIMITIVES = ["card", "section", "field", "switch", "segmented-control", "list-item", "empty-state", "context-menu", "kbd", "status", "toolbar", "icon", "progress", "popover"];
     for (const name of PRIMITIVES) {
       const src = SOURCES[`../components/ui/${name}.tsx`];
       expect(src, `components/ui/${name}.tsx`).toBeDefined();
@@ -126,6 +126,26 @@ describe("token-check: icons are Phosphor, through the one Icon module", () => {
     expect(hit(`const m = import("lucide-react/dynamic")`, "lucide-react")).toBe(true);
     expect(hit(`import { XIcon } from "@phosphor-icons/react/X";`, "@phosphor-icons/react")).toBe(true);
     expect(hit(`// import { X } from "lucide-react"`, "lucide-react")).toBe(false);
+  });
+});
+
+describe("token-check: the board's toolbar, columns and cards are built on tokens (UI 7)", () => {
+  const UI7 = [
+    "board/board-toolbar.tsx",
+    "board/board-column.tsx",
+    "board/board-card.tsx",
+    "board/card-badges.tsx",
+    "board/needs-you-strip.tsx",
+    "board/merge-column-tools.tsx",
+    "board/new-card.tsx",
+  ];
+
+  test("they have no arbitrary lengths", () => {
+    for (const path of UI7) {
+      const src = SOURCES[`../${path}`];
+      expect(src, path).toBeDefined();
+      expect(arbitraryLengths(src!).map((h) => h.text), path).toEqual([]);
+    }
   });
 });
 

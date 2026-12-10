@@ -890,6 +890,8 @@ test("agent-tools-off", async () => {
   const lateTurn = await sendRpc(e.page, lateChat.id, "tools-late now");
 
   // The owner turns it off in the board's Agents settings.
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await e.page.getByTestId("board-menu").click();
   await e.page.getByTestId("board-agent-settings-open").click();
   const toggle = e.page.getByRole("checkbox", { name: COPY_LET_AGENTS });
   await expect(toggle).toBeChecked();

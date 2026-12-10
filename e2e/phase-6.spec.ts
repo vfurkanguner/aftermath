@@ -1576,6 +1576,8 @@ test("auto-allow-folder", async () => {
   // 5. Board settings list the folder; removing it empties the list.
   await boardTabs(page).first().click();
   await expect(readyBoard(page, projectId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await page.getByTestId("board-menu").click();
   await page.getByTestId("board-allowed-folders-open").click();
   const dialog = page.getByTestId("board-allowed-folders");
   await expect(dialog.getByTestId("board-allowed-folder")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
@@ -2183,6 +2185,10 @@ test("orphan-worktrees", async () => {
   expect(existsSync(dirtyWt)).toBe(true);
   expect(existsSync(cleanWt)).toBe(true);
 
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+
+  await page.getByTestId("board-menu").click();
+
   await page.getByTestId("board-orphans-open").click();
   const list = page.getByTestId("board-orphans");
   await expect(list.getByTestId("board-orphan")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
@@ -2376,6 +2382,8 @@ test("removal-edges-and-slug-reuse", async () => {
   expect((await rawRpc(page, "DeleteCard", { cardId: stale.card.id })).ok).toBe(true);
   rmSync(staleWt, { recursive: true, force: true });
   git(r, "worktree", "prune");
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await page.getByTestId("board-menu").click();
   await page.getByTestId("board-orphans-open").click();
   const list = page.getByTestId("board-orphans");
   const staleRow = list.getByTestId("board-orphan").filter({ hasText: stale.worktree!.branch });
@@ -2395,6 +2403,8 @@ test("removal-edges-and-slug-reuse", async () => {
   await rpcMove(page, first.card.id, "done", 0);
   expect((await rawRpc(page, "DeleteCard", { cardId: first.card.id })).ok).toBe(true);
   await page.keyboard.press("Escape");
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await page.getByTestId("board-menu").click();
   await page.getByTestId("board-orphans-open").click();
   const reuseRow = list.getByTestId("board-orphan").filter({ hasText: first.worktree!.branch });
   await reuseRow.getByTestId("board-orphan-remove").click();

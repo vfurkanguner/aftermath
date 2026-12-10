@@ -44,16 +44,30 @@ function ToolbarSeparator({ className, ...props }: React.ComponentProps<typeof T
   return <ToolbarPrimitive.Separator data-slot="toolbar-separator" className={cn("mx-1 h-4 w-px bg-border", className)} {...props} />;
 }
 
-/** The overflow menu: its children are `DropdownMenuItem`s. */
-function ToolbarOverflow({ label = "More actions", children }: { readonly label?: string; readonly children: React.ReactNode }) {
+/**
+ * The overflow menu: its children are `DropdownMenuItem`s. `contentProps` reach the menu's content
+ * (a test id, `onCloseAutoFocus` for an item that opens a dialog and keeps the focus there).
+ */
+function ToolbarOverflow({
+  label = "More actions",
+  children,
+  contentProps,
+  ...triggerProps
+}: {
+  readonly label?: string;
+  readonly children: React.ReactNode;
+  readonly contentProps?: Omit<React.ComponentProps<typeof DropdownMenuContent>, "children">;
+} & Omit<React.ComponentProps<typeof DropdownMenuTrigger>, "children" | "aria-label">) {
   return (
     <DropdownMenu>
       <ToolbarPrimitive.Button asChild>
-        <DropdownMenuTrigger data-slot="toolbar-overflow" aria-label={label} className={cn(TOOL, "w-7 px-0")}>
+        <DropdownMenuTrigger data-slot="toolbar-overflow" aria-label={label} className={cn(TOOL, "w-7 px-0")} {...triggerProps}>
           <Icon name="more" />
         </DropdownMenuTrigger>
       </ToolbarPrimitive.Button>
-      <DropdownMenuContent align="end">{children}</DropdownMenuContent>
+      <DropdownMenuContent align="end" {...contentProps}>
+        {children}
+      </DropdownMenuContent>
     </DropdownMenu>
   );
 }

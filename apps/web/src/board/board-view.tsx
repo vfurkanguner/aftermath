@@ -26,38 +26,28 @@ import {
   holdLists,
   moveCard,
   previewPlacement,
-  resumeAllPaused,
-  retryBoard,
-  setAutoPull,
   setDropIndicator,
   shownPosition,
   useBoardCard,
 } from "@/data/board";
-import { RunLamp } from "@/components/run-lamp";
-import { useProject } from "@/data/store";
-import { Switch } from "@/components/ui/switch";
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
-import { BoardSettings, OrphanWorktrees } from "./board-settings";
+import { BoardToolbar } from "./board-toolbar";
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
-import { NeedsYouStrip } from "./needs-you-strip";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
 const DRAG_CLICK_GUARD_MS = 250;
 /** A pointer drag starts after this many pixels, so a click opens the drawer instead. */
 const POINTER_ACTIVATION_PX = 4;
-const HINT = "Drag a card to In progress to start an agent on it.";
 const INSTRUCTIONS =
   "To pick up a card, press Space or Enter. While dragging, use the arrow keys to move it within " +
   "a column and across columns. Press Space again to drop it, or Escape to cancel. Press Shift+F10 " +
   "for the card's menu. Click a card to open it.";
 const STOP_TITLE = "Stop the agent?";
 const STOP_CONFIRM = "Stop and move";
-const STALE_TEXT = "The board may be out of date: its live updates stopped.";
-const needsApprovalText = (n: number): string => `${n} need${n === 1 ? "s" : ""} approval`;
 
 /**
  * Scrolls `el` into view inside the board's own scroll boxes only (the column strip sideways,
@@ -293,151 +283,6 @@ function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging:
     });
   }, [manager, projectId, dragging]);
   return null;
-}
-
-const AUTO_PULL_COPY = "Auto-pull from Todo";
-export const AUTO_PULL_UNREAD_COPY = "Couldn't read auto-pull.";
-
-/**
- * "Auto-pull from Todo" (C1 dispatcher): on, Todo cards start by themselves, in order, when a
- * slot is free and their dependencies are in. The value comes with each board snapshot, so a
- * change from another window shows here too; off and disabled until the first one. If the live
- * updates fail before it is known, the switch says so and offers Retry.
- */
-export function AutoPullToggle({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
-  const [busy, setBusy] = useState(false);
-  const onChange = useCallback(
-    (next: boolean) => {
-      setBusy(true);
-      void setAutoPull(projectId, next).then(() => setBusy(false));
-    },
-    [projectId],
-  );
-  const unread = meta.autoPull === null && meta.stale;
-  return (
-    <span className="flex shrink-0 items-center gap-2 text-[12px] text-text-muted">
-      {unread ? (
-        <span data-testid="board-auto-pull-error" role="status" className="flex items-center gap-1.5">
-          {AUTO_PULL_UNREAD_COPY}
-          <button
-            type="button"
-            data-testid="board-auto-pull-retry"
-            onClick={() => retryBoard(projectId)}
-            className="h-6 rounded border border-border px-2 text-[12px] text-text hover:bg-surface-2"
-          >
-            Retry
-          </button>
-        </span>
-      ) : null}
-      <label className="flex items-center gap-2">
-        <span aria-hidden="true">{AUTO_PULL_COPY}</span>
-        <Switch
-          data-testid="board-auto-pull"
-          data-checked={meta.autoPull === true ? "true" : "false"}
-          aria-label={AUTO_PULL_COPY}
-          checked={meta.autoPull === true}
-          disabled={meta.autoPull === null || busy}
-          onCheckedChange={onChange}
-        />
-      </label>
-    </span>
-  );
-}
-
-export const resumeAllPausedText = (count: number): string => `Resume all paused (${count})`;
-
-/**
- * 2026-12-07 "Resume all paused": shown while two or more runs of one account wait on a retry or
- * its rate-limit reset. Each starts as soon as a slot is free; one still limited is paused again.
- */
-function ResumeAllPaused({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
-  const [busy, setBusy] = useState(false);
-  const paused = meta.paused;
-  if (paused === null) return null;
-  return (
-    <button
-      type="button"
-      data-testid="board-resume-all-paused"
-      data-count={paused.count}
-      disabled={busy}
-      onClick={() => {
-        setBusy(true);
-        void resumeAllPaused(projectId, paused.accountId).then(() => setBusy(false));
-      }}
-      className="h-6 shrink-0 rounded border border-border px-2 text-[12px] text-text hover:bg-surface-2 disabled:opacity-50"
-    >
-      {resumeAllPausedText(paused.count)}
-    </button>
-  );
-}
-
-function BoardHeader({
-  projectId,
-  meta,
-  onReveal,
-}: {
-  projectId: string;
-  meta: BoardMeta;
-  onReveal: (cardId: string, focus: boolean) => void;
-}) {
-  const project = useProject(projectId);
-  // A card that newly needs approval is scrolled into view (never focused: the owner may be typing).
-  const seen = useRef(meta.needsApproval);
-  useEffect(() => {
-    if (meta.needsApproval > seen.current && meta.firstNeedsApproval !== null) onReveal(meta.firstNeedsApproval, false);
-    seen.current = meta.needsApproval;
-  }, [meta.needsApproval, meta.firstNeedsApproval, onReveal]);
-  return (
-    <header className="shrink-0 px-4 pt-3 pb-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 data-testid="board-title" className="min-w-0 truncate text-[14px] font-medium text-text">
-          {project?.name ?? "Board"}
-        </h2>
-        <span data-testid="board-running" className="shrink-0 font-mono text-[12px] text-text-muted tabular-nums">
-          {`Running ${meta.runningAll} of ${meta.maxRunning}`}
-        </span>
-        {meta.needsApproval > 0 && meta.firstNeedsApproval !== null ? (
-          <button
-            type="button"
-            data-testid="board-needs-approval"
-            data-count={meta.needsApproval}
-            onClick={() => onReveal(meta.firstNeedsApproval as string, true)}
-            className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1 text-[12px] text-text hover:bg-surface-2"
-          >
-            <RunLamp state="needs-you" aria-hidden="true" />
-            {needsApprovalText(meta.needsApproval)}
-          </button>
-        ) : null}
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <OrphanWorktrees projectId={projectId} />
-          <ResumeAllPaused projectId={projectId} meta={meta} />
-          <AutoPullToggle projectId={projectId} meta={meta} />
-          <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
-        </div>
-      </div>
-      <NeedsYouStrip projectId={projectId} cardIds={meta.needsYou} />
-      <p data-testid="board-hint" className="mt-1 text-[12px] text-text-muted">
-        {HINT}
-      </p>
-      {meta.stale ? (
-        <div
-          data-testid="board-stale"
-          role="status"
-          className="mt-2 flex items-center gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-[12px] text-text-muted"
-        >
-          <span>{STALE_TEXT}</span>
-          <button
-            type="button"
-            data-testid="board-stale-retry"
-            onClick={() => retryBoard(projectId)}
-            className="ml-auto h-6 rounded border border-border px-2 text-[12px] text-text hover:bg-surface"
-          >
-            Retry
-          </button>
-        </div>
-      ) : null}
-    </header>
-  );
 }
 
 /** The board: header, six columns in a drag-and-drop context, the drawer and the stop confirm. */
@@ -693,7 +538,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         data-pointer-activation={pointerMode}
         className="board-root relative flex h-full min-h-0 flex-col outline-none"
       >
-        <BoardHeader projectId={projectId} meta={meta} onReveal={reveal} />
+        <BoardToolbar projectId={projectId} meta={meta} onReveal={reveal} />
         <p id={instructionsId} hidden>
           {INSTRUCTIONS}
         </p>
@@ -707,7 +552,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
           <DragMoveWatcher projectId={projectId} dragging={draggingId} />
           <div
             data-testid="board-columns"
-            className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pb-4"
+            className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pt-1 pb-4"
           >
             {BOARD_COLUMNS.map((column) => (
               <BoardColumn key={column} projectId={projectId} column={column} />

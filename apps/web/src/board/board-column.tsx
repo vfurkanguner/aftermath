@@ -7,12 +7,28 @@ import {
 import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
-import { useBoardFlakyTests, useColumnIds, useDropIndicator } from "@/data/board";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { getBoardCard, useBoardFlakyTests, useColumnIds, useDropIndicator } from "@/data/board";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
-import { MergeColumnTools } from "./merge-column-tools";
+import { matchesFilter, useBoardFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
+
+/** UI 7: each column's icon in its header. */
+const COLUMN_ICON: Readonly<Record<BoardColumnId, IconName>> = {
+  backlog: "backlog",
+  todo: "todo",
+  in_progress: "inProgress",
+  review: "review",
+  test: "test",
+  merge: "merge",
+  done: "done",
+};
+/** An empty column says so quietly; In progress says how a card gets there. */
+const EMPTY_TEXT = "No cards";
+const EMPTY_FILTERED = "No matching cards";
+export const BOARD_HINT = "Drag a card here to start an agent";
 
 /** Below a card's own priority, so a card under the pointer wins over its column. */
 const COLUMN_COLLISION_PRIORITY = 1;
@@ -58,7 +74,7 @@ function FlakyBadge({ projectId }: { projectId: string }) {
   const count = useBoardFlakyTests(projectId);
   if (count === 0) return null;
   return (
-    <Badge data-testid="board-column-flaky" variant="outline" title={flakyBadgeTitle(count)} className="text-text-muted">
+    <Badge data-testid="board-column-flaky" variant="outline" title={flakyBadgeTitle(count)} className="h-5 text-ui-xs text-text-muted">
       {flakyBadgeCopy(count)}
     </Badge>
   );
@@ -88,6 +104,9 @@ export const BoardColumn = memo(function BoardColumn({
   });
   const label = BOARD_COLUMN_LABELS[column];
   const headingId = `board-col-${projectId}-${column}`;
+  // The filter hides cards (each card reads it itself); the column only needs to know if any show.
+  const query = useBoardFilter(projectId);
+  const anyShown = query === "" ? ids.length > 0 : ids.some((id) => matchesFilter(getBoardCard(projectId, id)?.title ?? "", query));
   // The indicator's index counts the cards with the dragged one left out.
   let others = 0;
   let lineShown = false;
@@ -97,31 +116,45 @@ export const BoardColumn = memo(function BoardColumn({
       data-column={column}
       data-drop-target={indicator !== null ? "true" : undefined}
       aria-labelledby={headingId}
-      className="board-column flex max-h-full min-h-0 flex-1 flex-col rounded-xl bg-sidebar"
+      className="board-column flex max-h-full min-h-0 flex-1 basis-0 flex-col rounded-xl bg-sidebar"
     >
       {/* The label row is 40 px; an open new-card form wraps onto its own line below it, in flow, so
           it pushes the cards down instead of covering them (audit m09, axe target-size). */}
       <header data-testid="board-column-header" className="board-column-header relative z-10 flex shrink-0 flex-wrap items-center gap-x-2 px-3">
-        <h3 id={headingId} className="text-[12px] leading-10 font-medium text-text">
-          {label}
-        </h3>
-        <span data-testid="board-column-count" className="text-[12px] leading-10 text-text-muted tabular-nums">
-          {ids.length}
+        <span className="flex h-10 min-w-0 items-center gap-2">
+          <Icon name={COLUMN_ICON[column]} size="sm" className="text-text-muted" aria-hidden="true" />
+          <h3 id={headingId} className="truncate text-ui-sm font-medium text-text">
+            {label}
+          </h3>
+          <span
+            data-testid="board-column-count"
+            className="min-w-5 rounded-full bg-surface-2 px-1.5 text-center text-ui-xs text-text-muted tabular-nums"
+          >
+            {ids.length}
+          </span>
         </span>
+        {column === "test" ? <FlakyBadge projectId={projectId} /> : null}
         {column === "backlog" || column === "todo" ? (
           <NewCard projectId={projectId} column={column} label={label} />
         ) : null}
-        {column === "merge" ? <MergeColumnTools projectId={projectId} /> : null}
-        {column === "test" ? <FlakyBadge projectId={projectId} /> : null}
       </header>
       <div
         ref={ref}
         data-testid="board-column-body"
         className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2"
       >
-        {ids.length === 0 && indicator === null ? (
-          <div data-testid="board-column-empty" className="px-1 py-3 text-center text-[12px] text-text-muted">
-            No cards
+        {!anyShown && indicator === null ? (
+          <div
+            data-testid="board-column-empty"
+            className="flex min-h-16 items-center justify-center rounded-lg px-3 text-center text-ui-xs text-text-muted"
+          >
+            {ids.length > 0 ? (
+              EMPTY_FILTERED
+            ) : column === "in_progress" ? (
+              <span data-testid="board-hint">{BOARD_HINT}</span>
+            ) : (
+              EMPTY_TEXT
+            )}
           </div>
         ) : null}
         {(mounted < ids.length ? ids.slice(0, mounted) : ids).map((id) => {

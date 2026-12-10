@@ -1,11 +1,12 @@
-import { type BoardCard as BoardCardData, type BoardColumn, createdByCopy } from "@aftermath/contracts";
+import type { BoardCard as BoardCardData, BoardColumn } from "@aftermath/contracts";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
 import { countCardRender, useBoardAutoRounds, useBoardCard, useBoardMergeAuto, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
 import { resumable } from "./badge-view";
-import { CardBadges, CardMergeBadge, CardResume, CardStaleBase } from "./card-badges";
+import { CardResume, CardStatusRow } from "./card-badges";
+import { useCardMatches } from "./board-ui-store";
 import { CardMergeButton, CardRevertButton } from "./merge-actions";
 import { canMerge, canRevert } from "./merge-view";
 import { MoveMenu } from "./move-menu";
@@ -48,7 +49,7 @@ function CardUndo({ cardId, runId, remainingMs }: { cardId: string; runId: strin
         setBusy(true);
         void undoRun(cardId, runId).finally(() => setBusy(false));
       }}
-      className="h-6 rounded border border-border px-2 text-[12px] font-medium text-text underline underline-offset-2 hover:bg-surface-2 disabled:opacity-50"
+      className="h-6 rounded-md border border-border px-2 text-ui-xs font-medium text-text underline underline-offset-2 outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
     >
       Undo
       <span aria-hidden="true">{` (${left})`}</span>
@@ -65,50 +66,18 @@ export const cardElement = (root: ParentNode | null, cardId: string): HTMLElemen
   root?.querySelector<HTMLElement>(`[data-testid="board-card-handle"][data-card-id="${CSS.escape(cardId)}"]`) ?? null;
 
 /**
- * Resume is offered only where the server can act on it: In progress (the agent resumes) and
- * Test (e2e) ("Run tests again"), on a card whose last run stopped short, or an idle Test card
- * (its e2e was just set up). Nowhere else.
+ * What a card shows inside its handle; shared by the sortable card and the drag overlay (UI 7):
+ * the title (two lines at most) and one status row (the run state in a few words, then the meta
+ * icons). Branch, account, tags and the rest are in the drawer, or in a tooltip.
  */
-/** What a card shows inside its handle; shared by the sortable card and the drag overlay. */
 export function CardFace({ card }: { card: BoardCardData }) {
   const maxRounds = useBoardAutoRounds(card.projectId);
   return (
     <>
-      <div data-testid="card-title" className="board-card-title text-[13px] leading-snug text-text">
+      <div data-testid="card-title" className="board-card-title text-ui-base text-text">
         {card.title}
       </div>
-      {card.branch !== null ? (
-        <div data-testid="card-branch" className="mt-1 truncate font-mono text-[11px] text-text-muted">
-          {card.branch}
-        </div>
-      ) : null}
-      {card.createdBy !== null ? (
-        <div data-testid="card-created-by" className="mt-1 text-[11px] text-text-muted">
-          {createdByCopy(card.createdBy)}
-        </div>
-      ) : null}
-      <CardBadges
-        badge={card.badge}
-        queuePosition={card.queuePosition}
-        permissionMode={card.permissionMode}
-        imageCount={card.imageCount}
-        failureReason={card.failureReason}
-        waitingFor={card.waitingFor}
-        testRunsRunning={card.testRunsRunning ?? null}
-        wholeSuiteRunning={card.wholeSuiteRunning ?? null}
-        retryAt={card.retryAt}
-        testsPassed={card.testsPassed}
-        sandboxSkipped={card.sandboxSkipped ?? 0}
-        liveKind={card.liveKind}
-        testing={card.column === "test"}
-        todoWaiting={card.column === "todo" ? card.todoWaiting : null}
-        dependencyCount={card.dependsOn.length}
-        rounds={card.rounds ?? 0}
-        maxRounds={maxRounds}
-        attentionNote={card.attentionNote ?? null}
-      />
-      {card.merge !== null ? <CardMergeBadge merge={card.merge} column={card.column} /> : null}
-      {card.baseBehind !== null ? <CardStaleBase projectId={card.projectId} behind={card.baseBehind} /> : null}
+      <CardStatusRow card={card} maxRounds={maxRounds} />
     </>
   );
 }
@@ -161,8 +130,8 @@ function observeNear(el: Element, onChange: (near: boolean) => void): () => void
 }
 
 export const CARD_CLASS =
-  "board-card relative rounded-lg border border-border bg-surface text-left select-none hover:border-text-muted/40";
-export const HANDLE_CLASS = "block cursor-grab rounded-lg py-3 pr-9 pl-3 outline-none";
+  "board-card group/card relative rounded-lg border border-border bg-surface text-left select-none hover:border-text-muted/40";
+export const HANDLE_CLASS = "block cursor-grab rounded-lg px-3 pt-2.5 pb-2 outline-none";
 
 /**
  * One card. Its props are ids only: it reads its card and its index through per-key selectors,
@@ -187,6 +156,8 @@ export const BoardCard = memo(function BoardCard({
   const index = useCardIndex(projectId, column, id);
   const actions = useBoardActions();
   const mergeAuto = useBoardMergeAuto(projectId);
+  // UI 7: the toolbar's filter hides a card whose title does not hold it; a hidden card takes no drop.
+  const matches = useCardMatches(projectId, card?.title ?? "");
   const [element, setElement] = useState<Element | null>(null);
   const [nearView, setNearView] = useState(() => index < NEAR_VIEW_FIRST_SLOTS);
   useEffect(() => (element === null ? undefined : observeNear(element, setNearView)), [element]);
@@ -196,7 +167,7 @@ export const BoardCard = memo(function BoardCard({
     group: column,
     type: "card",
     // A drop target only near its column's view (see `NEAR_VIEW_MARGIN`); always draggable.
-    accept: nearView ? ACCEPTS_CARDS : ACCEPTS_NOTHING,
+    accept: nearView && matches ? ACCEPTS_CARDS : ACCEPTS_NOTHING,
     // No list changes during a drag, so there is nothing to animate between slots.
     transition: null,
   });
@@ -244,7 +215,9 @@ export const BoardCard = memo(function BoardCard({
       data-queue-position={card.queuePosition ?? undefined}
       data-merge-state={card.merge?.state ?? undefined}
       data-drag-source={isDragSource ? "true" : undefined}
-      className={cn(CARD_CLASS, card.badge === "failed" && "border-danger/60")}
+      data-filtered-out={matches ? undefined : "true"}
+      hidden={!matches}
+      className={cn(CARD_CLASS, card.badge === "failed" && "border-status-danger-border")}
     >
       <div
         ref={handleRef}
@@ -261,7 +234,7 @@ export const BoardCard = memo(function BoardCard({
       >
         <CardFace card={card} />
       </div>
-      <div className="absolute top-2 right-2">
+      <div className="board-card-menu absolute top-1.5 right-1.5">
         <MoveMenu
           cardId={id}
           column={column}
@@ -272,20 +245,18 @@ export const BoardCard = memo(function BoardCard({
           onClosed={onMenuClosed}
         />
       </div>
-      {resumable(card.column, card.badge) ? (
-        <div className="px-3 pb-3">
-          <CardResume cardId={id} test={card.column === "test"} />
-        </div>
-      ) : null}
-      {mergeable || (card.merge !== null && canRevert(card.merge)) ? (
-        <div className="flex gap-2 px-3 pb-3">
+      {/* The card's next step, when it has one: a compact row of its own under the face. */}
+      {resumable(card.column, card.badge) ||
+      mergeable ||
+      (card.merge !== null && canRevert(card.merge)) ||
+      (card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0) ? (
+        <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3 pb-2.5">
+          {resumable(card.column, card.badge) ? <CardResume cardId={id} test={card.column === "test"} /> : null}
           {mergeable ? <CardMergeButton cardId={id} /> : null}
           {card.merge !== null && canRevert(card.merge) ? <CardRevertButton cardId={id} merge={card.merge} /> : null}
-        </div>
-      ) : null}
-      {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (
-        <div className="px-3 pb-3">
-          <CardUndo cardId={id} runId={card.undoRunId} remainingMs={card.undoRemainingMs} />
+          {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (
+            <CardUndo cardId={id} runId={card.undoRunId} remainingMs={card.undoRemainingMs} />
+          ) : null}
         </div>
       ) : null}
     </div>

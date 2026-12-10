@@ -1,0 +1,331 @@
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { RunLamp } from "@/components/run-lamp";
+import { Button } from "@/components/ui/button";
+import { DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Switch } from "@/components/ui/switch";
+import { Toolbar, ToolbarGroup, ToolbarOverflow } from "@/components/ui/toolbar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { type BoardMeta, resumeAllPaused, retryBoard, setAutoPull } from "@/data/board";
+import { useProject } from "@/data/store";
+import {
+  type BoardDialog,
+  type BoardDialogSignals,
+  BoardSettingsDialogs,
+  changeMaxRunning,
+  MAX_RUNNING_MAX,
+  MAX_RUNNING_MIN,
+} from "./board-settings";
+import { requestNewCard, setBoardFilter, useBoardFilter } from "./board-ui-store";
+import { MergeQueueChip } from "./merge-column-tools";
+import { NeedsYouStrip } from "./needs-you-strip";
+
+/*
+ * UI 7: the board's one toolbar row. Left: the project, how many agents run, and the filter.
+ * Right: New card, Auto-pull, the merge queue chip and `…` (the board's settings and the rarely
+ * used actions). Under it, only when there is something to say: the stale-updates line and the
+ * slim "Needs you" banner.
+ */
+
+const STALE_TEXT = "The board may be out of date: its live updates stopped.";
+const needsApprovalText = (n: number): string => `${n} need${n === 1 ? "s" : ""} approval`;
+
+export const AUTO_PULL_COPY = "Auto-pull from Todo";
+const AUTO_PULL_SHORT = "Auto-pull";
+const AUTO_PULL_HINT =
+  "On: Todo cards start by themselves, in order, when a slot is free and their dependencies are in.";
+export const AUTO_PULL_UNREAD_COPY = "Couldn't read auto-pull.";
+const FILTER_LABEL = "Filter cards";
+const NEW_CARD = "New card";
+
+/**
+ * "Auto-pull from Todo" (C1 dispatcher): on, Todo cards start by themselves, in order, when a
+ * slot is free and their dependencies are in. The value comes with each board snapshot, so a
+ * change from another window shows here too; off and disabled until the first one. If the live
+ * updates fail before it is known, the switch says so and offers Retry.
+ */
+export function AutoPullToggle({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
+  const [busy, setBusy] = useState(false);
+  const onChange = useCallback(
+    (next: boolean) => {
+      setBusy(true);
+      void setAutoPull(projectId, next).then(() => setBusy(false));
+    },
+    [projectId],
+  );
+  const unread = meta.autoPull === null && meta.stale;
+  return (
+    <span className="flex shrink-0 items-center gap-2 text-ui-sm text-text-muted">
+      {unread ? (
+        <span data-testid="board-auto-pull-error" role="status" className="flex items-center gap-1.5">
+          {AUTO_PULL_UNREAD_COPY}
+          <Button type="button" variant="secondary" size="xs" data-testid="board-auto-pull-retry" onClick={() => retryBoard(projectId)}>
+            Retry
+          </Button>
+        </span>
+      ) : null}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <label className="flex h-7 items-center gap-2 rounded-md px-1">
+            <span aria-hidden="true" className="@max-3xl:hidden">
+              {AUTO_PULL_SHORT}
+            </span>
+            <Switch
+              data-testid="board-auto-pull"
+              data-checked={meta.autoPull === true ? "true" : "false"}
+              aria-label={AUTO_PULL_COPY}
+              checked={meta.autoPull === true}
+              disabled={meta.autoPull === null || busy}
+              onCheckedChange={onChange}
+            />
+          </label>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className="max-w-64">
+          {AUTO_PULL_HINT}
+        </TooltipContent>
+      </Tooltip>
+    </span>
+  );
+}
+
+export const resumeAllPausedText = (count: number): string => `Resume all paused (${count})`;
+
+/**
+ * 2026-12-07 "Resume all paused": shown while two or more runs of one account wait on a retry or
+ * its rate-limit reset. Each starts as soon as a slot is free; one still limited is paused again.
+ */
+function ResumeAllPaused({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
+  const [busy, setBusy] = useState(false);
+  const paused = meta.paused;
+  if (paused === null) return null;
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="xs"
+      data-testid="board-resume-all-paused"
+      data-count={paused.count}
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void resumeAllPaused(projectId, paused.accountId).then(() => setBusy(false));
+      }}
+    >
+      <Icon name="play" aria-hidden="true" />
+      {resumeAllPausedText(paused.count)}
+    </Button>
+  );
+}
+
+/** The filter: cards whose title does not hold it are hidden; Escape clears it. */
+function BoardFilter({ projectId }: { projectId: string }) {
+  const query = useBoardFilter(projectId);
+  // A board that goes away leaves no filter behind for the next time it opens.
+  useEffect(() => () => setBoardFilter(projectId, ""), [projectId]);
+  const onKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === "Escape" && query !== "") {
+        e.preventDefault();
+        e.stopPropagation();
+        setBoardFilter(projectId, "");
+      }
+    },
+    [projectId, query],
+  );
+  return (
+    <InputGroup className="h-7 w-44 min-w-24 shrink rounded-md shadow-none @max-3xl:w-32">
+      <InputGroupAddon className="pl-2">
+        <Icon name="search" size="sm" aria-hidden="true" />
+      </InputGroupAddon>
+      <InputGroupInput
+        data-testid="board-filter"
+        type="search"
+        aria-label={FILTER_LABEL}
+        placeholder={FILTER_LABEL}
+        value={query}
+        onChange={(e) => setBoardFilter(projectId, e.target.value)}
+        onKeyDown={onKeyDown}
+        className="h-7 px-1 text-ui-sm [&::-webkit-search-cancel-button]:hidden"
+      />
+      {query !== "" ? (
+        <InputGroupAddon align="inline-end" className="pr-1">
+          <InputGroupButton
+            size="icon-xs"
+            data-testid="board-filter-clear"
+            aria-label="Clear the filter"
+            onClick={() => setBoardFilter(projectId, "")}
+          >
+            <Icon name="close" size="sm" aria-hidden="true" />
+          </InputGroupButton>
+        </InputGroupAddon>
+      ) : null}
+    </InputGroup>
+  );
+}
+
+const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
+  { key: "tests", label: "Test settings…", icon: "test", testId: "board-test-settings-open" },
+  { key: "agents", label: "Agent settings…", icon: "agent", testId: "board-agent-settings-open" },
+  { key: "pipeline", label: "Pipeline…", icon: "review", testId: "board-pipeline-open" },
+  { key: "merge", label: "Merge settings…", icon: "merge", testId: "board-merge-settings-open" },
+  { key: "folders", label: "Allowed folders…", icon: "approveFolder", testId: "board-allowed-folders-open" },
+  { key: "orphans", label: "Orphaned worktrees…", icon: "worktree", testId: "board-orphans-open" },
+];
+
+/** The `…` menu: agents at once (a stepper that keeps the menu open), then each settings dialog. */
+function BoardMenu({ projectId, maxRunning }: { projectId: string; maxRunning: number }) {
+  const [signals, setSignals] = useState<BoardDialogSignals>({});
+  const [busy, setBusy] = useState(false);
+  // An item that opens a dialog keeps the focus there: the menu does not take it back.
+  const toDialog = useRef(false);
+  const step = (e: Event, next: number): void => {
+    e.preventDefault();
+    if (busy) return;
+    const sent = changeMaxRunning(projectId, next);
+    if (sent === null) return;
+    setBusy(true);
+    void sent.finally(() => setBusy(false));
+  };
+  return (
+    <>
+      <ToolbarOverflow
+        label="Board settings"
+        data-testid="board-menu"
+        contentProps={{
+          className: "w-56",
+          onCloseAutoFocus: (e) => {
+            if (toDialog.current) e.preventDefault();
+            toDialog.current = false;
+          },
+        }}
+      >
+        {/*
+          A menu owns only menu items, groups and separators: no child here carries an ARIA
+          attribute of its own (axe aria-required-children), so the value is plain text in the
+          label, and each stepper item says it in its name.
+        */}
+        <DropdownMenuLabel className="flex items-center gap-2 text-ui-xs font-normal text-text-muted">
+          <span>Agents at once, every project</span>
+          <span data-testid="board-settings-value" className="ml-auto text-ui-base text-text tabular-nums">
+            {maxRunning}
+          </span>
+        </DropdownMenuLabel>
+        <DropdownMenuGroup data-testid="board-settings" aria-label="Agents running at once" className="flex items-center gap-1 px-2 pb-1">
+          <DropdownMenuItem
+            data-testid="board-settings-dec"
+            aria-label={`Fewer agents at once (now ${maxRunning})`}
+            disabled={busy || maxRunning <= MAX_RUNNING_MIN}
+            onSelect={(e) => step(e, maxRunning - 1)}
+            className="size-7 justify-center p-0"
+          >
+            <Icon name="minus" size="sm" aria-hidden="true" />
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            data-testid="board-settings-inc"
+            aria-label={`More agents at once (now ${maxRunning})`}
+            disabled={busy || maxRunning >= MAX_RUNNING_MAX}
+            onSelect={(e) => step(e, maxRunning + 1)}
+            className="size-7 justify-center p-0"
+          >
+            <Icon name="add" size="sm" aria-hidden="true" />
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        {DIALOG_ITEMS.map((item) => (
+          <DropdownMenuItem
+            key={item.key}
+            data-testid={item.testId}
+            onSelect={() => {
+              toDialog.current = true;
+              setSignals((s) => ({ ...s, [item.key]: (s[item.key] ?? 0) + 1 }));
+            }}
+            className="text-ui-base"
+          >
+            <Icon name={item.icon} size="sm" aria-hidden="true" />
+            {item.label}
+          </DropdownMenuItem>
+        ))}
+      </ToolbarOverflow>
+      <BoardSettingsDialogs projectId={projectId} signals={signals} />
+    </>
+  );
+}
+
+export function BoardToolbar({
+  projectId,
+  meta,
+  onReveal,
+}: {
+  projectId: string;
+  meta: BoardMeta;
+  onReveal: (cardId: string, focus: boolean) => void;
+}) {
+  const project = useProject(projectId);
+  // A card that newly needs approval is scrolled into view (never focused: the owner may be typing).
+  const seen = useRef(meta.needsApproval);
+  useEffect(() => {
+    if (meta.needsApproval > seen.current && meta.firstNeedsApproval !== null) onReveal(meta.firstNeedsApproval, false);
+    seen.current = meta.needsApproval;
+  }, [meta.needsApproval, meta.firstNeedsApproval, onReveal]);
+  return (
+    <header data-testid="board-toolbar" className="@container shrink-0">
+      <Toolbar aria-label="Board" className="h-12 gap-3 px-4">
+        <ToolbarGroup className="gap-3">
+          <h2 data-testid="board-title" className="min-w-0 truncate text-ui-md font-medium text-text">
+            {project?.name ?? "Board"}
+          </h2>
+          <span
+            data-testid="board-running"
+            title="Agents running now, of the most allowed at once"
+            className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-3xl:sr-only"
+          >
+            {`Running ${meta.runningAll} of ${meta.maxRunning}`}
+          </span>
+          {meta.needsApproval > 0 && meta.firstNeedsApproval !== null ? (
+            <button
+              type="button"
+              data-testid="board-needs-approval"
+              data-count={meta.needsApproval}
+              onClick={() => onReveal(meta.firstNeedsApproval as string, true)}
+              className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-ui-sm text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <RunLamp state="needs-you" aria-hidden="true" />
+              {needsApprovalText(meta.needsApproval)}
+            </button>
+          ) : null}
+          <BoardFilter projectId={projectId} />
+        </ToolbarGroup>
+        <ToolbarGroup align="end" className="gap-2">
+          <ResumeAllPaused projectId={projectId} meta={meta} />
+          <Button
+            type="button"
+            size="xs"
+            data-testid="board-new-card"
+            onClick={() => requestNewCard(projectId, "backlog")}
+            className="h-7 px-2.5"
+          >
+            <Icon name="add" aria-hidden="true" />
+            <span className="@max-3xl:sr-only">{NEW_CARD}</span>
+          </Button>
+          <AutoPullToggle projectId={projectId} meta={meta} />
+          <MergeQueueChip projectId={projectId} />
+          <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} />
+        </ToolbarGroup>
+      </Toolbar>
+      {meta.stale ? (
+        <div
+          data-testid="board-stale"
+          role="status"
+          className="mx-4 mb-2 flex h-8 items-center gap-2 rounded-md border border-border bg-surface-2 px-3 text-ui-sm text-text-muted"
+        >
+          <span>{STALE_TEXT}</span>
+          <Button type="button" variant="secondary" size="xs" data-testid="board-stale-retry" onClick={() => retryBoard(projectId)} className="ml-auto">
+            Retry
+          </Button>
+        </div>
+      ) : null}
+      <NeedsYouStrip projectId={projectId} cardIds={meta.needsYou} />
+    </header>
+  );
+}

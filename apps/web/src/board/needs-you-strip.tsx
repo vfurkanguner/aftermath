@@ -1,8 +1,9 @@
 import { type NeedsYou, needsYouHeading, needsYouOf } from "@aftermath/contracts";
-import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { findBoardCardByTitle, mergeCard, moveCard, resumeCard, useBoardAutoRounds, useBoardCard } from "@/data/board";
-import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BADGE_LAMP } from "./badge-view";
 import { useBoardActions } from "./board-context";
 import { Icon } from "@/components/ui/icon";
@@ -43,10 +44,26 @@ const runAction = async (
   }
 };
 
-const NeedsYouRow = memo(function NeedsYouRow({ projectId, cardId }: { projectId: string; cardId: string }) {
+const NeedsYouRow = memo(function NeedsYouRow({
+  projectId,
+  cardId,
+  onOpenCard,
+}: {
+  projectId: string;
+  cardId: string;
+  /** A row that opens a drawer closes the list first (the drawer would open under it). */
+  onOpenCard: () => void;
+}) {
   const card = useBoardCard(projectId, cardId);
   const autoRounds = useBoardAutoRounds(projectId);
-  const { openDrawer } = useBoardActions();
+  const actions = useBoardActions();
+  const openDrawer = useCallback(
+    (id: string) => {
+      onOpenCard();
+      actions.openDrawer(id);
+    },
+    [actions, onOpenCard],
+  );
   const [busy, setBusy] = useState(false);
   const needs = card === undefined ? null : needsYouOf(card, autoRounds);
   const onAction = useCallback(() => {
@@ -61,96 +78,94 @@ const NeedsYouRow = memo(function NeedsYouRow({ projectId, cardId }: { projectId
       data-testid="needs-you-row"
       data-card-id={cardId}
       data-kind={needs.kind}
-      className="flex min-w-0 items-center gap-2 py-1 text-[12px]"
+      className="flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-ui-sm hover:bg-surface-2"
     >
-      <RunLamp state={lamp === "idle" ? "needs-you" : lamp} aria-hidden="true" />
-      <button
-        type="button"
-        data-testid="needs-you-open"
-        onClick={() => openDrawer(cardId)}
-        className="h-6 max-w-[40%] shrink-0 truncate text-left font-medium text-text hover:underline"
-        title={card.title}
-      >
-        {card.title}
-      </button>
-      <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-        <span data-testid="needs-you-reason" className="shrink-0 text-text">
-          {needs.reason}
-        </span>
-        {card.attentionNote !== undefined ? (
-          <span data-testid="needs-you-note" className="min-w-0 truncate text-text-muted" title={card.attentionNote}>
-            {card.attentionNote}
-          </span>
-        ) : null}
+      <span className="flex h-5 items-center">
+        <RunLamp state={lamp === "idle" ? "needs-you" : lamp} aria-hidden="true" />
       </span>
-      <button
+      <span className="flex min-w-0 flex-1 flex-col">
+        <button
+          type="button"
+          data-testid="needs-you-open"
+          onClick={() => openDrawer(cardId)}
+          className="h-5 min-w-0 truncate text-left font-medium text-text hover:underline focus-visible:underline focus-visible:outline-none"
+          title={card.title}
+        >
+          {card.title}
+        </button>
+        <span className="flex min-w-0 items-baseline gap-1.5 text-ui-xs">
+          <span data-testid="needs-you-reason" className="shrink-0 text-text">
+            {needs.reason}
+          </span>
+          {card.attentionNote !== undefined ? (
+            <span data-testid="needs-you-note" className="min-w-0 truncate text-text-muted" title={card.attentionNote}>
+              {card.attentionNote}
+            </span>
+          ) : null}
+        </span>
+      </span>
+      <Button
         type="button"
+        variant="secondary"
+        size="xs"
         data-testid="needs-you-action"
         data-action={needs.action}
         disabled={busy}
         onClick={onAction}
-        className="h-6 shrink-0 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50"
       >
         {needs.actionLabel}
-      </button>
+      </Button>
     </li>
   );
 });
 
-/**
- * A board shorter than this (a bottom panel beside a chat, a small window) shows the strip folded to
- * its heading: open, its rows would take the height the columns need, and the cards would be
- * pushed out of the pane. The owner can still open it there; a taller board shows it open.
- */
-export const SHORT_BOARD_PX = 520;
+/** UI 7: the banner's words ("2 cards need you"); its list is one press away. */
+export const needsYouBannerText = (n: number): string => `${n} card${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you`;
+const REVIEW = "Review";
 
-/** The strip: nothing at all while no card needs the owner. */
+/**
+ * UI 7: one slim banner under the toolbar ("2 cards need you · Review"), nothing at all while no
+ * card needs the owner. Its list opens in a popover, so a long list never pushes the board down.
+ */
 export function NeedsYouStrip({ projectId, cardIds }: { projectId: string; cardIds: readonly string[] }) {
-  const ref = useRef<HTMLElement>(null);
-  const [boardHeight, setBoardHeight] = useState<number | null>(null);
-  // The owner's own choice wins over the board's height.
-  const [chosen, setChosen] = useState<boolean | null>(null);
-  const shown = cardIds.length > 0;
-  useLayoutEffect(() => {
-    const root = ref.current?.closest(".board-root");
-    if (!shown || !(root instanceof HTMLElement)) return;
-    setBoardHeight(root.getBoundingClientRect().height);
-    const observer = new ResizeObserver(() => setBoardHeight(root.getBoundingClientRect().height));
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, [shown]);
-  if (!shown) return null;
-  const open = chosen ?? (boardHeight === null || boardHeight >= SHORT_BOARD_PX);
-  const chevron = open ? "chevronDown" : "chevronRight";
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  if (cardIds.length === 0) return null;
   return (
     <section
-      ref={ref}
       data-testid="needs-you-strip"
       data-count={cardIds.length}
       data-open={open ? "true" : "false"}
       aria-label={needsYouHeading(cardIds.length)}
-      className="mt-2 rounded-md border border-border bg-surface-2 px-3 py-1"
+      className="px-4 pb-2"
     >
-      <h3 className={cn("text-[12px] font-medium text-text")}>
-        <button
-          type="button"
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
           data-testid="needs-you-toggle"
-          aria-expanded={open}
-          onClick={() => setChosen(!open)}
-          className="flex h-6 w-full items-center gap-1.5 text-left"
+          className="flex h-8 w-full items-center gap-2 rounded-md border border-status-warning-border bg-status-warning-bg px-3 text-left text-ui-sm text-text outline-none hover:bg-status-warning-wash focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          <Icon name="error" size="sm" className="shrink-0 text-warn" aria-hidden="true" />
-          <span data-testid="needs-you-title">{needsYouHeading(cardIds.length)}</span>
-          <Icon name={chevron} size="sm" className="ml-auto shrink-0 text-text-muted" aria-hidden="true" />
-        </button>
-      </h3>
-      {open ? (
-        <ul className="max-h-40 overflow-y-auto">
-          {cardIds.map((id) => (
-            <NeedsYouRow key={id} projectId={projectId} cardId={id} />
-          ))}
-        </ul>
-      ) : null}
+          <Icon name="error" size="sm" className="shrink-0 text-status-warning" aria-hidden="true" />
+          <span data-testid="needs-you-title" className="font-medium">
+            {needsYouBannerText(cardIds.length)}
+          </span>
+          <span aria-hidden="true" className="text-text-muted">
+            ·
+          </span>
+          <span className="text-status-warning">{REVIEW}</span>
+          <Icon name="chevronDown" size="sm" className="ml-auto shrink-0 text-text-muted" aria-hidden="true" />
+        </PopoverTrigger>
+        <PopoverContent
+          data-testid="needs-you-list"
+          aria-label={needsYouHeading(cardIds.length)}
+          className="w-(--radix-popover-trigger-width) max-w-xl min-w-80 p-1"
+        >
+          <ul className="flex max-h-80 flex-col overflow-y-auto">
+            {cardIds.map((id) => (
+              <NeedsYouRow key={id} projectId={projectId} cardId={id} onOpenCard={close} />
+            ))}
+          </ul>
+        </PopoverContent>
+      </Popover>
     </section>
   );
 }
