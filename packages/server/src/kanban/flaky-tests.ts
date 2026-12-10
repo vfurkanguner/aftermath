@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   BOARD_CARDS_MAX,
   CARD_DESCRIPTION_MAX_BYTES,
@@ -69,8 +69,20 @@ export const flakyCardNames = (description: string): ReadonlyArray<string> =>
     .map((l) => l.slice(HEADING.length).trim())
     .filter((n) => n !== "");
 
-/** The keys that mark a policy card listing `names`. */
-export const flakyKeys = (names: ReadonlyArray<string>): ReadonlyArray<string> => names.map((n) => `${FLAKY_KEY_PREFIX}${n}`);
+/**
+ * A key holding a hash of the description the ledger last wrote on its card (review of batch 4):
+ * while the card's description still hashes to it, nobody edited it and the ledger may rewrite it.
+ * (Rebuilding the text from the current window could not tell: a flake that ages out changes it.)
+ */
+export const FLAKY_TEXT_KEY_PREFIX = "flaky-text:";
+export const flakyTextKey = (description: string): string =>
+  `${FLAKY_TEXT_KEY_PREFIX}${createHash("sha256").update(description).digest("hex").slice(0, 32)}`;
+
+/** The keys that mark a policy card listing `names`; with `written`, the text the ledger wrote. */
+export const flakyKeys = (names: ReadonlyArray<string>, written?: string): ReadonlyArray<string> => [
+  ...names.map((n) => `${FLAKY_KEY_PREFIX}${n}`),
+  ...(written === undefined ? [] : [flakyTextKey(written)]),
+];
 
 /**
  * The tests the flaky-test policy's card lists (its `flaky:` keys); empty for any other card. A
@@ -220,22 +232,28 @@ export const flakyLedgerWrite = (
       if (fresh.length === 0 && !over.some((n) => listed.includes(n))) return null;
       const names = [...listed, ...fresh];
       const flakes = sinceFix(yield* TestFlakes.since(card.projectId, since, names));
-      // Review of batch 4: the description is rewritten only while it is still the one the ledger
-      // wrote (the same text without this run's flakes). Once the owner or an agent edited it, their
-      // text stays: a repeat flake changes nothing, a new test's section is appended.
-      const ours = target.card.description === flakyCardDescription(listed, flakes.filter((f) => f.runId !== runId));
+      // Review of batch 4: the description is rewritten only while it is still the text the ledger
+      // last wrote (its hash key). Once the owner or an agent edited it, their text stays: a repeat
+      // flake changes nothing, a new test's section is appended (and the card stays theirs).
+      // A card written before the hash key: the old check, the same text without this run's flakes.
+      const stamped = target.card.followUpKeys.some((k) => k.startsWith(FLAKY_TEXT_KEY_PREFIX));
+      const ours = stamped
+        ? target.card.followUpKeys.includes(flakyTextKey(target.card.description))
+        : target.card.description === flakyCardDescription(listed, flakes.filter((f) => f.runId !== runId));
       const description = ours ? flakyCardDescription(names, flakes) : withSectionsOf(target.card.description, fresh, flakes);
       if (description === null) return null;
       yield* Cards.update(target.card.id, { title: flakyCardTitle(names), description });
-      if (fresh.length > 0) {
-        yield* Cards.setFollowUpKeys(target.card.id, flakyKeys(names));
-        yield* CardActivity.add(target.card.id, flakyCardUpdatedLine(fresh));
-      }
+      // Not ours: the old (now unmatched) stamp stays, so the card stays the owner's.
+      const stale = target.card.followUpKeys.filter((k) => k.startsWith(FLAKY_TEXT_KEY_PREFIX));
+      if (ours || fresh.length > 0)
+        yield* Cards.setFollowUpKeys(target.card.id, ours ? flakyKeys(names, description) : [...flakyKeys(names), ...stale]);
+      if (fresh.length > 0) yield* CardActivity.add(target.card.id, flakyCardUpdatedLine(fresh));
       return target.card.id;
     }
     if (fresh.length === 0) return null;
     if ((yield* Cards.countByProject(card.projectId)) >= BOARD_CARDS_MAX) return null;
     const flakes = sinceFix(yield* TestFlakes.since(card.projectId, since, fresh));
+    const description = flakyCardDescription(fresh, flakes);
     const ranks = yield* Cards.neighbours(card.projectId, "todo");
     const opened = yield* Cards.insert({
       id: randomUUID(),
@@ -243,12 +261,12 @@ export const flakyLedgerWrite = (
       column: "todo",
       rank: rankAt(ranks, ranks.length),
       title: flakyCardTitle(fresh),
-      description: flakyCardDescription(fresh, flakes),
+      description,
       agent: card.agent,
       model: card.model,
       permissionMode: card.permissionMode,
       accountId: card.accountId,
-      followUpKeys: flakyKeys(fresh),
+      followUpKeys: flakyKeys(fresh, description),
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
     yield* CardActivity.add(opened.value.id, FLAKY_CARD_OPENED_LINE);

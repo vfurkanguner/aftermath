@@ -15,6 +15,7 @@ import {
   flakyBadgeExpiresInMs,
   flakyCardDescription,
   flakyCardListed,
+  flakyTextKey,
   flakyCardNames,
   flakyCardTitle,
   flakyCount,
@@ -265,7 +266,7 @@ describe("the flaky ledger", () => {
         expect(mine.description).toBe("My notes.");
         const policy = (yield* flakyCards()).find((c) => c.id !== "mine");
         expect(flakyCardListed(policy!)).toEqual([WOBBLY]);
-        expect(policy?.followUpKeys).toEqual([`flaky:${WOBBLY}`]);
+        expect(policy?.followUpKeys).toEqual([`flaky:${WOBBLY}`, flakyTextKey(policy?.description ?? "")]);
         // Someone edits the description while it waits: the next flake neither appends the test
         // again nor overwrites their text.
         yield* Cards.update(policy!.id, { description: "Rewritten by hand." });
@@ -282,6 +283,25 @@ describe("the flaky ledger", () => {
         expect(flakyCardNames(after.description)).toEqual([OTHER]);
         expect(flakyCardListed(after)).toEqual([WOBBLY, OTHER]);
         expect(after.title).toBe("Flaky tests: drops the card, scroll keeps its place");
+      }),
+    );
+  });
+
+  test("an unedited card stays the ledger's when an old flake leaves the window: its evidence keeps refreshing", async () => {
+    await boot(
+      Effect.gen(function* () {
+        for (const [i, d] of [1, 2, 3].entries()) yield* flakyLedgerWrite(yield* card(), `a${i}`, report(WOBBLY), day(d));
+        const id = (yield* flakyCards())[0]?.id ?? "";
+        // Day 9: the day-1 flake is out of the window, so the old text can no longer be rebuilt.
+        expect(yield* flakyLedgerWrite(yield* card(), "b0", report(WOBBLY), day(9))).toBe(id);
+        let after = Option.getOrThrow(yield* Cards.get(id));
+        expect(after.description).toContain("2026-12-09 09:00");
+        expect(after.description).not.toContain("2026-12-01");
+        expect(after.followUpKeys).toContain(flakyTextKey(after.description));
+        // And the next flake still refreshes it.
+        yield* flakyLedgerWrite(yield* card(), "b1", report(WOBBLY), day(10));
+        after = Option.getOrThrow(yield* Cards.get(id));
+        expect(after.description).toContain("2026-12-10 09:00");
       }),
     );
   });
