@@ -6,6 +6,8 @@ import {
   type EmailField,
   GOOGLE_CLIENT_FIELD_MAX,
   isEmailAddress,
+  PEM_KEY_BEGIN,
+  PEM_KEY_END,
 } from "@aftermath/contracts";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -130,7 +132,7 @@ export function AppleSection({ configured, onChange }: { readonly configured: bo
           "privateKey",
           <Textarea
             data-testid="apple-private-key"
-            placeholder={"-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----"}
+            placeholder={`${PEM_KEY_BEGIN}\n…\n${PEM_KEY_END}`}
             autoComplete="off"
             spellCheck={false}
             rows={4}

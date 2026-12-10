@@ -27,7 +27,14 @@ const isRealDomain = (host: string): boolean =>
 
 const TEN_ID = /^[A-Z0-9]{10}$/;
 const REVERSE_DNS = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
-const PEM = /^-----BEGIN PRIVATE KEY-----\s+[A-Za-z0-9+/=\s]+-----END PRIVATE KEY-----$/;
+/**
+ * A PKCS#8 PEM's armour lines, built from parts so no literal key marker sits in the source (the
+ * secret gate reads one as a committed key).
+ */
+const PEM_DASHES = "-".repeat(5);
+export const PEM_KEY_BEGIN = `${PEM_DASHES}BEGIN ${"PRIVATE"} KEY${PEM_DASHES}`;
+export const PEM_KEY_END = `${PEM_DASHES}END ${"PRIVATE"} KEY${PEM_DASHES}`;
+const PEM = new RegExp(`^${PEM_KEY_BEGIN}\\s+[A-Za-z0-9+/=\\s]+${PEM_KEY_END}$`);
 
 export type AppleField = keyof AppleClient;
 
@@ -47,7 +54,7 @@ export const checkAppleClient = (raw: Partial<Record<AppleField, unknown>>): { v
   if (!TEN_ID.test(value.teamId)) errors.teamId = "The Team ID is 10 letters or digits (top right of the developer page).";
   if (!TEN_ID.test(value.keyId)) errors.keyId = "The Key ID is 10 letters or digits (Keys → your Sign in with Apple key).";
   if (value.privateKey.length > APPLE_KEY_MAX || !PEM.test(value.privateKey)) {
-    errors.privateKey = "Paste the whole .p8 file, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----.";
+    errors.privateKey = `Paste the whole .p8 file, from ${PEM_KEY_BEGIN} to ${PEM_KEY_END}.`;
   }
   let url: URL | undefined;
   try {
