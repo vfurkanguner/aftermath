@@ -132,6 +132,8 @@ const depsOf = (
       }),
     moves,
     changed: () => Effect.void,
+    // 2026-12-10: no real `pnpm install` in a test checkout.
+    refreshMain: () => Effect.succeed({ kind: "current" } as const),
     ...rest,
   };
 };

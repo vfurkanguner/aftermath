@@ -14,6 +14,7 @@ import { changedFiles, harnessGit } from "../git/worktree.js";
 import type { HarnessFailure } from "./harness-write.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
+import { refreshMainInstall } from "./worktree-modules.js";
 import {
   AFFECTED_UNIT_TESTS,
   PACKAGING_EXTERNALS,
@@ -172,6 +173,8 @@ const depsOf = (
       }),
     moves,
     merged: (id) => Effect.sync(() => void f.mergedCalls.push(id)),
+    // 2026-12-10: no real `pnpm install` in a test checkout.
+    refreshMain: () => Effect.succeed({ kind: "current" } as const),
     changed: () => Effect.void,
     ...rest,
   };
@@ -513,6 +516,38 @@ test("a failing dependency install is the harness's: the card waits with the tai
   expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
   expect(headOf(f.root)).toBe(f.base);
   expect(f.moves).toEqual([]);
+});
+
+test("2026-12-10: a merge that changes the lockfile re-installs main after the move, under the git lock", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card's dep\n" });
+  // Main is installed (from no lockfile of its own); the card brings the lockfile.
+  mkdirSync(join(f.root, "node_modules", ".pnpm"), { recursive: true });
+  writeFileSync(join(f.root, "node_modules", ".pnpm", "lock.yaml"), "lockfileVersion: '9.0'\n");
+  await approve(f);
+  const events: string[] = [];
+  const failures: string[] = [];
+  const deps = (outcome: CheckOutcome) =>
+    depsOf(f, {
+      withGit: (_p, e) => Effect.sync(() => void events.push("git-lock")).pipe(Effect.andThen(e)),
+      installDeps: () => Effect.succeed({ kind: "installed" } as const),
+      refreshMain: (root) =>
+        refreshMainInstall({
+          root,
+          install: (cwd) =>
+            Effect.sync(() => {
+              events.push(`install:${cwd === f.root ? "root" : cwd}:${headOf(f.root) === f.base ? "before" : "after"}`);
+              return outcome;
+            }),
+        }),
+      mainInstallFailed: (_id, reason) => Effect.sync(() => void failures.push(reason)),
+    });
+  const result = await run(deps({ kind: "failed", exitCode: 1, timedOut: false, tail: "ERR_PNPM_FETCH" }), f.card.id);
+  expect(result.kind).toBe("merged");
+  // Main's lockfile now has the card's dep while its install does not: the install ran, after the move.
+  expect(events.slice(-2)).toEqual(["git-lock", "install:root:after"]);
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toContain("ERR_PNPM_FETCH");
+  expect(f.mergedCalls).toEqual([f.card.id]);
 });
 
 test("a lockfile the card left out of date is the card's fault: sent back like a failed check", async () => {

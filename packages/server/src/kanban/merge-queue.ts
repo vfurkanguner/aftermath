@@ -32,6 +32,27 @@ import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepa
 import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
 import { productChangesSince } from "./test-paths.js";
+import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
+
+/**
+ * 2026-12-10: after a merge landed on main, its install brought up to its lockfile under the git
+ * lock (only when pnpm's record of the last install differs: a merge without dependency changes
+ * costs two file reads). Logged; a failure is a harness error for the owner on the merged card.
+ */
+export const afterMergeInstall = (
+  deps: Pick<MergeDeps, "withGit" | "refreshMain" | "mainInstallFailed">,
+  projectId: string,
+  cardId: string,
+  root: string,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const result = yield* deps.withGit(projectId, (deps.refreshMain ?? ((r: string) => refreshMainInstall({ root: r })))(root));
+    if (result.kind === "installed") yield* Effect.logInfo(`merge ${cardId}: ${MAIN_INSTALL_STEP} ran in the checkout`);
+    if (result.kind === "failed") {
+      yield* Effect.logWarning(`merge ${cardId}: ${MAIN_INSTALL_STEP} failed`);
+      if (deps.mainInstallFailed !== undefined) yield* deps.mainInstallFailed(cardId, result.reason);
+    }
+  });
 
 /*
  * C3 merge queue (spec `2026-12-06-c3-merge-queue-design.md`): the pure parts. A card that enters
@@ -452,6 +473,14 @@ export interface MergeDeps {
   readonly installDeps?: (spec: DepsSpec) => Effect.Effect<DepsOutcome>;
   /** The ref-move log (C2 §4): every move written before it happens. */
   readonly moves: RefMoveLog;
+  /**
+   * 2026-12-10, after a merge landed (under `withGit`, no project lock): the checkout's install
+   * brought up to its lockfile (`refreshMainInstall`), the source of every card worktree's mirror.
+   * TEST seam; defaults to `refreshMainInstall`.
+   */
+  readonly refreshMain?: (root: string) => Effect.Effect<MainInstall>;
+  /** The post-merge install failed: a harness error for the owner (logged; no card goes back). */
+  readonly mainInstallFailed?: (cardId: string, reason: string) => Effect.Effect<void>;
   /** §2 step 7, after the locks: the worktree and branch removed, reachability refreshed, dispatch. */
   readonly merged: (cardId: string) => Effect.Effect<void>;
   /**
@@ -846,6 +875,8 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       if (moved.kind === "retry") continue;
       if (moved.kind === "skip") return { kind: "skipped", reason: moved.reason } as const;
       if (moved.kind === "wait") return yield* waiting(moved.reason);
+      // 2026-12-10: main stays installed (every card worktree mirrors it): under the git lock.
+      yield* afterMergeInstall(deps, projectId, cardId, git.realRoot);
       // 7. After: the worktree and branch go, dependents start.
       yield* deps.merged(cardId);
       return { kind: "merged", sha: merged } as const;
@@ -905,7 +936,18 @@ export interface RevertCard {
 export interface RevertDeps
   extends Pick<
     MergeDeps,
-    "withProject" | "withGit" | "root" | "setMerge" | "checks" | "sandbox" | "runCheck" | "installDeps" | "moves" | "changed"
+    | "withProject"
+    | "withGit"
+    | "root"
+    | "setMerge"
+    | "checks"
+    | "sandbox"
+    | "runCheck"
+    | "installDeps"
+    | "moves"
+    | "changed"
+    | "refreshMain"
+    | "mainInstallFailed"
   > {
   readonly revertCard: (cardId: string) => Effect.Effect<RevertCard | null>;
   /** The full ref the card's merge moved (its newest logged `merge:<cardId>`), or null. */
@@ -1076,6 +1118,8 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       if (moved.kind === "retry") continue;
       if (moved.kind === "refused") return yield* refused(moved.reason);
       if (moved.kind === "blocked") return yield* needsCard(moved.cause);
+      // 2026-12-10: a revert can take dependencies out of main: its install follows.
+      yield* afterMergeInstall(deps, projectId, cardId, git.realRoot);
       const fixCardId = yield* deps.openFixCard(card, {
         title: fixCardTitle(card.title),
         body: revertedFixBody(card, revertSha, reason),
