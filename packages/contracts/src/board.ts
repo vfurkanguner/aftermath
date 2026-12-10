@@ -324,6 +324,18 @@ export type TestFailure = typeof TestFailure.Type;
 export const TEST_FAILURES_KEPT_MAX = 50;
 
 /**
+ * Flaky-test policy (owner 2026-12-09): a test flaky this many times within `FLAKY_WINDOW_DAYS`
+ * days opens (or joins) the project's one "Flaky tests: …" Todo card.
+ */
+export const FLAKY_THRESHOLD = 3;
+export const FLAKY_WINDOW_DAYS = 7;
+/** The Test column's badge (exact copy): `3 flaky`. */
+export const flakyBadgeCopy = (count: number): string => `${count} flaky`;
+/** The badge's tooltip (exact copy). */
+export const flakyBadgeTitle = (count: number): string =>
+  `${count} ${count === 1 ? "test" : "tests"} passed only on retry in the last ${FLAKY_WINDOW_DAYS} days`;
+
+/**
  * One test a run skipped, and why (as the test or the runner said it). A skip is never a pass: a
  * report lists every skip it knows the name of, and counts the rest. Render as text only.
  */
@@ -354,6 +366,9 @@ export const sandboxSkipsCopy = (count: number): string =>
 /** The slot a test run's suite ran in (owner 2026-12-08: at most one whole-suite run at a time). */
 export const TEST_RUN_SLOTS = ["test", "whole-suite"] as const;
 export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
+/** Why a test run ended before every selected test ran (it ended with the report it had). */
+export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget"] as const;
+export type TestRunIncompleteReason = (typeof TEST_RUN_INCOMPLETE_REASONS)[number];
 
 export const TestReport = Schema.Struct({
   passed: NonNegativeInt,
@@ -367,6 +382,15 @@ export const TestReport = Schema.Struct({
   skippedOmitted: Schema.optionalKey(NonNegativeInt),
   reportPath: Schema.optionalKey(Schema.String),
   /**
+   * Owner 2026-12-09 (flaky-test policy): tests that failed, then passed when re-run once on the
+   * same branch. Never counted in `failed`; each `message` is the first attempt's. At most
+   * `TEST_FAILURES_KEPT_MAX`; the rest are counted in `flakyOmitted`.
+   */
+  flaky: Schema.optionalKey(Schema.Array(TestFailure)),
+  flakyOmitted: Schema.optionalKey(NonNegativeInt),
+  /** The branch's commit the suite ran at, when the suite said (the flaky ledger's `sha`). */
+  commit: Schema.optionalKey(Schema.String),
+  /**
    * Owner 2026-12-08 (the Metrics cards): the slot the suite ran in (`whole-suite`: the one
    * exclusive whole-suite slot beside its test slot), the Playwright workers it was given (absent:
    * not known), and how long it waited for its slot after its plan (queue time, never part of its
@@ -375,6 +399,19 @@ export const TestReport = Schema.Struct({
   slot: Schema.optionalKey(Schema.Literals(TEST_RUN_SLOTS)),
   workers: Schema.optionalKey(PositiveInt),
   queuedMs: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The run's own wall time, from its go (after any slot wait; its start when it wrote no plan) to
+   * the suite's exit: install, build, the tests and the main check (the Metrics cards; the
+   * whole-suite time limit is derived from it).
+   */
+  runMs: Schema.optionalKey(NonNegativeInt),
+  /** The part of `runMs` the adapter spent re-running failures at main's head. */
+  mainCheckMs: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The run stopped starting tests near its time limit and ended with what it had (`time-budget`):
+   * a harness failure, never the card's (no automatic round spent).
+   */
+  incomplete: Schema.optionalKey(Schema.Literals(TEST_RUN_INCOMPLETE_REASONS)),
 });
 export type TestReport = typeof TestReport.Type;
 
@@ -386,12 +423,22 @@ export const REVIEW_FINDINGS_MAX = 50;
 /** The longest summary or finding text, in characters. */
 export const REVIEW_TEXT_MAX = 4_000;
 
+/**
+ * 2026-12-08 (follow-ups of follow-ups): whether a finding is about code the card's change
+ * introduced (`introduced`) or about older code it only touches or sits beside (`older`). Absent:
+ * introduced. On a follow-up card, an approve's introduced minor and nit findings go back to the
+ * same card's fix run; older ones are recorded as out of scope and dropped.
+ */
+export const REVIEW_FINDING_ORIGINS = ["introduced", "older"] as const;
+export type ReviewFindingOrigin = (typeof REVIEW_FINDING_ORIGINS)[number];
+
 /** One finding of an agent review. `file`/`line` point at the code; `text` is agent output: render as text only. */
 export const ReviewFinding = Schema.Struct({
   file: Schema.optionalKey(Schema.String),
   line: Schema.optionalKey(PositiveInt),
   severity: Schema.Literals(REVIEW_SEVERITIES),
   text: Schema.String,
+  origin: Schema.optionalKey(Schema.Literals(REVIEW_FINDING_ORIGINS)),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
@@ -477,16 +524,36 @@ export const PreviousFindingCheck = Schema.Struct({
 });
 export type PreviousFindingCheck = typeof PreviousFindingCheck.Type;
 
+/** At most this many test instructions on one review (`ReviewReport.testInstructions`). */
+export const TEST_INSTRUCTIONS_MAX = 8;
+/** The owner's time budget: a test instruction repeats the run at most this many times. */
+export const TEST_REPEAT_MAX = 5;
+
+/**
+ * What a review asks the Test stage to run on top of its own selection (owner 2026-12-09: a review
+ * judges the diff; asking for runs is the Test stage's job, which runs right after an approve).
+ * `spec`: an e2e spec to include (worktree-relative); `repeat`: run the selection this many times
+ * (`--repeat-each`, at most `TEST_REPEAT_MAX`); `note`: what to verify, for the test-writing turn.
+ */
+export const TestInstruction = Schema.Struct({
+  spec: Schema.optionalKey(Schema.String),
+  repeat: Schema.optionalKey(PositiveInt),
+  note: Schema.optionalKey(Schema.String),
+});
+export type TestInstruction = typeof TestInstruction.Type;
+
 /**
  * A review run's verdict (`board_submit_review`), stored as JSON on its run row (`review_report`).
  * After an anchored re-review, `findings` holds its new findings followed by every previous finding
  * it checked `not-fixed` (as stored), and `previous` the check of each previous finding.
+ * `testInstructions`: what the Test stage runs after this approve (never on a `changes` verdict).
  */
 export const ReviewReport = Schema.Struct({
   verdict: Schema.Literals(["approve", "changes"]),
   summary: Schema.String,
   findings: Schema.Array(ReviewFinding),
   previous: Schema.optionalKey(Schema.Array(PreviousFindingCheck)),
+  testInstructions: Schema.optionalKey(Schema.Array(TestInstruction)),
 });
 export type ReviewReport = typeof ReviewReport.Type;
 
@@ -689,10 +756,22 @@ export const MERGE_PAUSED_KEY_PREFIX = "merge.paused";
 export const BoardAutoPull = Schema.Struct({ projectId: Schema.String, autoPull: Schema.Boolean });
 export type BoardAutoPull = typeof BoardAutoPull.Type;
 
+/**
+ * 2026-12-08: what a harness-made card is (`cards.kind`). `follow-up`: the minor and nit findings of
+ * an approved review of an ordinary card (Backlog, never auto-pulled, collected weekly);
+ * `follow-up-batch`: the weekly card that collects them ("Follow-ups week …", in To do). Neither
+ * kind's review opens a new follow-up card. Null: an ordinary card.
+ */
+export const CARD_KINDS = ["follow-up", "follow-up-batch"] as const;
+export type CardKind = (typeof CARD_KINDS)[number];
+export const CardKindSchema = Schema.Literals(CARD_KINDS);
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
   column: BoardColumn,
+  /** `cards.kind` (2026-12-08); absent for an ordinary card. */
+  kind: Schema.optionalKey(CardKindSchema),
   /** A fractional-index key; cards sort by it within a column. */
   rank: Schema.String,
   title: Schema.String,
@@ -829,6 +908,12 @@ export const Board = Schema.Struct({
   mergeAuto: Schema.Boolean,
   /** "Automatic rounds per card" (`board.autoRounds`): the `3` of a card's `2/3`. Absent: the default. */
   autoRounds: Schema.optionalKey(PositiveInt),
+  /**
+   * Owner 2026-12-09: the tests of the project's test runs that passed only on their retry in the
+   * last `FLAKY_WINDOW_DAYS` days (distinct tests, from the flaky ledger): the Test column's badge.
+   * Absent: none.
+   */
+  flakyTests: Schema.optionalKey(PositiveInt),
   /** Sorted by column order, then rank. */
   cards: Schema.Array(BoardCard),
 });

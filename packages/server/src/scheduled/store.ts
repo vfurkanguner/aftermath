@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type AgentId,
   type PermissionMode,
+  type ScheduleAction,
   type ScheduleCardColumn,
   type ScheduledRun,
   type ScheduledRunStatus,
@@ -32,6 +33,8 @@ export interface TaskRow {
   readonly timezone: string;
   readonly target: ScheduleTarget;
   readonly cardColumn: ScheduleCardColumn;
+  /** 2026-12-08: a harness action instead of a prompt (null: an agent task). */
+  readonly action: ScheduleAction | null;
   readonly agent: AgentId;
   readonly model: string;
   readonly accountId: string | null;
@@ -48,7 +51,7 @@ export interface TaskRow {
 export type RunRow = ScheduledRun & { readonly retries: number; readonly createdAt: number };
 
 const TASK_COLUMNS = `id, project_id AS projectId, title, prompt, trigger_kind AS "trigger", cron, schedule_text AS scheduleText,
-  run_at AS runAt, timezone, target, card_column AS cardColumn, agent, model, account_id AS accountId,
+  run_at AS runAt, timezone, target, card_column AS cardColumn, action, agent, model, account_id AS accountId,
   permission_mode AS permissionMode, max_turns AS maxTurns, daily_cap AS dailyCap, enabled, next_run_at AS nextRunAt,
   last_run_at AS lastRunAt, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -90,9 +93,9 @@ export const saveTask = (t: TaskWrite, nowMs: number) =>
     const enabled = t.enabled ? 1 : 0;
     if (t.id === undefined) {
       yield* sql`INSERT INTO scheduled_tasks (id, project_id, title, prompt, trigger_kind, cron, schedule_text, run_at, timezone,
-          target, card_column, agent, model, account_id, permission_mode, max_turns, daily_cap, enabled, next_run_at, created_at, updated_at)
+          target, card_column, action, agent, model, account_id, permission_mode, max_turns, daily_cap, enabled, next_run_at, created_at, updated_at)
         VALUES (${id}, ${t.projectId}, ${t.title}, ${t.prompt}, ${t.trigger}, ${t.cron}, ${t.scheduleText}, ${t.runAt}, ${t.timezone},
-          ${t.target}, ${t.cardColumn}, ${t.agent}, ${t.model}, ${t.accountId}, ${t.permissionMode}, ${t.maxTurns}, ${t.dailyCap},
+          ${t.target}, ${t.cardColumn}, ${t.action}, ${t.agent}, ${t.model}, ${t.accountId}, ${t.permissionMode}, ${t.maxTurns}, ${t.dailyCap},
           ${enabled}, ${t.nextRunAt}, ${nowMs}, ${nowMs})`;
     } else {
       yield* sql`UPDATE scheduled_tasks SET title = ${t.title}, prompt = ${t.prompt}, trigger_kind = ${t.trigger}, cron = ${t.cron},
@@ -166,15 +169,17 @@ export const runSummary = (taskId: string) =>
   }).pipe(Effect.orDie);
 
 /**
- * Whether a run of the task still goes: one claimed, waiting or running; or, for a card target,
- * the card its newest done run made is not Done yet (and still exists).
+ * Whether a run of the task still goes: one claimed, waiting or running; or, for a card target
+ * (not an action), the card its newest done run made is not Done yet (and still exists).
  */
-const taskActive = (sql: SqlClient.SqlClient, task: Pick<TaskRow, "id" | "target">) =>
+const taskActive = (sql: SqlClient.SqlClient, task: Pick<TaskRow, "id" | "target" | "action">) =>
   Effect.gen(function* () {
     const going = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_task_runs
       WHERE task_id = ${task.id} AND status IN ('claimed','waiting','running')`;
     if ((going[0]?.n ?? 0) > 0) return true;
-    if (task.target !== "card") return false;
+    // An action task (the weekly follow-ups batch) never waits for the card it made: next week's
+    // batch runs even while last week's card is still open.
+    if (task.target !== "card" || task.action !== null) return false;
     const open = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_task_runs r
       JOIN cards c ON c.id = r.card_id
       WHERE r.id = (SELECT id FROM scheduled_task_runs WHERE task_id = ${task.id} AND status = 'done' AND card_id IS NOT NULL
@@ -240,7 +245,7 @@ export const claimDue = (nowMs: number) =>
  * Run now: a `manual` run claimed at `nowMs` (the next free ms on a clash), or `overlap` when a run
  * of the task still goes. The daily cap never refuses the owner's own click.
  */
-export const claimManual = (task: Pick<TaskRow, "id" | "target">, nowMs: number) =>
+export const claimManual = (task: Pick<TaskRow, "id" | "target" | "action">, nowMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
@@ -307,4 +312,52 @@ export const threadTokens = (threadId: string) =>
       FROM thread_usage WHERE thread_id = ${threadId}`;
     const row = rows[0];
     return row === undefined ? 0 : (row.i ?? 0) + (row.o ?? 0);
+  }).pipe(Effect.orDie);
+
+/** 2026-12-10: the settings key of main's last green sha (the nightly `main-e2e` task's). */
+export const mainGreenKey = (projectId: string): string => `scheduled.mainE2eGreen.${projectId}`;
+
+/** Main's last green sha for the project's nightly, or null when none was recorded. */
+export const mainGreen = (projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly value: string }>`SELECT value FROM settings WHERE key = ${mainGreenKey(projectId)}`;
+    const value = rows[0]?.value ?? "";
+    return value === "" ? null : value;
+  }).pipe(Effect.orDie);
+
+export const setMainGreen = (projectId: string, sha: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO settings (key, value) VALUES (${mainGreenKey(projectId)}, ${sha})
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+  }).pipe(Effect.orDie);
+
+/** Whether the project has a task of `action` already. */
+export const hasActionTask = (projectId: string, action: ScheduleAction) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_tasks
+      WHERE project_id = ${projectId} AND action = ${action}`;
+    return (rows[0]?.n ?? 0) > 0;
+  }).pipe(Effect.orDie);
+
+/** 2026-12-08: the settings key that says the project's weekly follow-ups task was seeded once. */
+export const followUpsTaskSeededKey = (projectId: string): string => `scheduled.followUpsSeeded.${projectId}`;
+
+/**
+ * 2026-12-08: the project's task of `action`, seeded once: none is made when one exists, or when one
+ * was seeded before (the owner deleted it: it stays deleted). Returns the new task's id, or null.
+ */
+export const seedActionTask = (t: TaskWrite & { readonly action: ScheduleAction }, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const key = followUpsTaskSeededKey(t.projectId);
+    const seeded = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM settings WHERE key = ${key}`;
+    if ((seeded[0]?.n ?? 0) > 0) return null;
+    const existing = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_tasks
+      WHERE project_id = ${t.projectId} AND action = ${t.action}`;
+    yield* sql`INSERT INTO settings (key, value) VALUES (${key}, ${String(nowMs)}) ON CONFLICT(key) DO NOTHING`;
+    if ((existing[0]?.n ?? 0) > 0) return null;
+    return yield* saveTask(t, nowMs);
   }).pipe(Effect.orDie);

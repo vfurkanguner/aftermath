@@ -386,8 +386,9 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   const e = await setupP13E2e(tr, {
     FIXTURE_PROBE_DIR: probeDir,
     AFTERMATH_TEST_SUITE_TIMEOUT_MS: String(WHOLE_TIMEOUT_MS),
-    // The first whole-suite run outlives the base timeout only through its reserve: the second
-    // one's wait is then longer than its whole time limit.
+    // The first whole-suite run outlives the base timeout (with no measured whole-suite runs, a
+    // whole-suite run gets the ceiling, `suiteBudgetMs`): the second one's wait is then longer than
+    // the base timeout, and not counted.
     FIXTURE_RESERVE_MS: String(WHOLE_RESERVE_MS),
     FIXTURE_RESERVE_BRANCH: "whole-one",
   });
@@ -439,8 +440,8 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   await waitColumn(e.page, "affected two", "done", TEST_RUN_MS);
   await expect(waits).toBeVisible();
 
-  // The first whole-suite run holds on past the base timeout (its reserve covers it), so the second
-  // one waits longer than its own whole time limit. Its wait starts at its own plan (written after
+  // The first whole-suite run holds on past the base timeout (its time limit is longer), so the
+  // second one waits longer than the base timeout. Its wait starts at its own plan (written after
   // the first one's go), so the hold is measured from there.
   const plannedTwo = Number(probe("plan-whole-two")!.plannedAt);
   await sleep(Math.max(0, plannedTwo + WHOLE_TIMEOUT_MS + 5_000 - Date.now()));

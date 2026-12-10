@@ -148,6 +148,17 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
 export const isArchived = (card: Pick<BoardCard, "column" | "badge">): boolean =>
   card.column === "backlog" && card.badge === "cancelled";
 
+/**
+ * 2026-12-08: a Backlog follow-up card (`kind: "follow-up"`, not archived). It sits in the Backlog's
+ * closed "Follow-ups (N)" group until the weekly batch collects it.
+ */
+export const isFollowUpInBacklog = (card: Pick<BoardCard, "column" | "badge" | "kind">): boolean =>
+  card.column === "backlog" && card.kind === "follow-up" && card.badge !== "cancelled";
+
+/** The Backlog's follow-ups group heading: `Follow-ups (3)`. */
+export const FOLLOW_UPS_GROUP_TITLE = "Follow-ups";
+export const followUpsGroupHeading = (n: number): string => `${FOLLOW_UPS_GROUP_TITLE} (${n})`;
+
 /** The Backlog's archive group heading: `Archived (3)`. */
 export const ARCHIVED_TITLE = "Archived";
 export const archivedHeading = (n: number): string => `${ARCHIVED_TITLE} (${n})`;

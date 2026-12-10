@@ -1,6 +1,7 @@
 import {
   type AgentId,
   describeCron,
+  MAIN_E2E_TASK_PROMPT,
   isTimeZone,
   NotFound,
   parseCron,
@@ -19,12 +20,14 @@ import {
   ScheduleInvalid,
   type TurnFailureReason,
 } from "@aftermath/contracts";
-import { Cause, Context, Effect, PubSub, Schedule, Semaphore, Stream } from "effect";
+import { Cause, Context, Effect, Fiber, PubSub, Schedule, Semaphore, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import type { FailureClass } from "../kanban/failure-class.js";
+import type { MainRedInput } from "../kanban/main-red.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
+import type { MainE2eDeps, MainSuiteResult } from "./main-e2e.js";
 import * as Store from "./store.js";
 import { dateIn, renderPrompt, timeIn } from "./template.js";
 
@@ -80,7 +83,24 @@ export interface SchedulerDeps {
       readonly accountId: string | undefined;
       readonly createdByTask: { readonly label: string; readonly runId: string };
     }) => Effect.Effect<{ readonly id: string }, unknown>;
+    /**
+     * 2026-12-08: the weekly follow-ups batch (`action: "follow-ups"`): collects the project's open
+     * follow-up cards into one card in To do. Null: nothing to collect. No agent turn.
+     */
+    readonly batchFollowUps: (p: {
+      readonly projectId: string;
+      readonly date: string;
+      readonly agent: AgentId;
+      readonly model: string;
+      readonly permissionMode: ScheduledTask["permissionMode"];
+      readonly accountId: string;
+      readonly createdByTask: { readonly label: string; readonly runId: string };
+    }) => Effect.Effect<{ readonly id: string; readonly collected: number } | null, unknown>;
+    /** 2026-12-10: a red nightly opens or updates the project's one "main is red" card (null: the board is full). */
+    readonly reportMainRed: (p: MainRedInput) => Effect.Effect<{ readonly id: string } | null, unknown>;
   };
+  /** 2026-12-10: the nightly `main-e2e` task's git and suite (`main-e2e.ts`). */
+  readonly mainE2e: MainE2eDeps;
   readonly engine: {
     readonly acquireSlot: (key: string) => Effect.Effect<boolean>;
     readonly releaseSlot: (key: string) => Effect.Effect<void>;
@@ -161,6 +181,9 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
     const lock = yield* Semaphore.make(1);
     /** Running chat runs by thread: the run, its turn (null until `send` returned), its account. */
     const live = new Map<string, { readonly runId: string; turnId: string | null; readonly accountId: string; readonly projectId: string }>();
+    /** 2026-12-10: the nightly runs whose suite fiber is going (waiting for a slot or running), and those fibers. */
+    const mainLive = new Set<string>();
+    const mainFibers = new Set<Fiber.Fiber<unknown, unknown>>();
 
     const requireProject = (projectId: string) =>
       Projects.get(projectId).pipe(
@@ -189,6 +212,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           timezone: t.timezone,
           target: t.target,
           cardColumn: t.cardColumn,
+          ...(t.action === null ? {} : { action: t.action }),
           agent: t.agent,
           model: t.model,
           accountId: t.accountId,
@@ -248,6 +272,133 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         } else {
           yield* finish(run.id, task.projectId, { status: "failed", error: `The card could not be made: ${errorText(created.failure)}` });
         }
+      });
+
+    /** 2026-12-08: the weekly follow-ups batch: a harness action, no slot and no agent turn. */
+    const startFollowUps = (run: Store.RunRow, task: Store.TaskRow) =>
+      Effect.gen(function* () {
+        const made = yield* Cards.byTaskRun(run.id).pipe(withDb);
+        if (made._tag === "Some") {
+          yield* finish(run.id, task.projectId, { status: "done", cardId: made.value.id, waitingFor: null });
+          return;
+        }
+        const account = yield* deps.resolveAccount(task.agent, task.accountId ?? undefined).pipe(Effect.result);
+        if (account._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The task's account cannot run it: ${errorText(account.failure)}` });
+          return;
+        }
+        const nowMs = deps.now();
+        yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
+        yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        const batch = yield* deps.board
+          .batchFollowUps({
+            projectId: task.projectId,
+            date: dateIn(nowMs, task.timezone),
+            agent: task.agent,
+            model: task.model,
+            permissionMode: task.permissionMode,
+            accountId: account.success,
+            createdByTask: { label: `scheduled task “${task.title}”`, runId: run.id },
+          })
+          .pipe(Effect.result);
+        if (batch._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The follow-ups could not be collected: ${errorText(batch.failure)}` });
+        } else if (batch.success === null) {
+          yield* finish(run.id, task.projectId, { status: "done", error: null });
+        } else {
+          yield* finish(run.id, task.projectId, { status: "done", cardId: batch.success.id, error: null });
+        }
+      });
+
+    /**
+     * 2026-12-10: the nightly on main (`action: "main-e2e"`): the whole e2e suite at main's head,
+     * on the board's test slots, no agent turn. A scheduled slot with main unchanged since its last
+     * green run is skipped (Run now always runs). Its suite runs in a fiber of its own (it takes
+     * long); `mainLive` keeps the pump from starting it twice while it waits for a slot.
+     */
+    const startMainE2e = (run: Store.RunRow, task: Store.TaskRow) =>
+      Effect.gen(function* () {
+        if (mainLive.has(run.id)) return;
+        const account = yield* deps.resolveAccount(task.agent, task.accountId ?? undefined).pipe(Effect.result);
+        if (account._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The task's account cannot run it: ${errorText(account.failure)}` });
+          return;
+        }
+        const head = yield* deps.mainE2e.head(task.projectId).pipe(Effect.result);
+        if (head._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", error: `Main could not be read: ${head.failure}` });
+          return;
+        }
+        const { sha, branch } = head.success;
+        const green = yield* Store.mainGreen(task.projectId).pipe(withDb);
+        if (run.trigger !== "manual" && green === sha) {
+          yield* finish(run.id, task.projectId, { status: "skipped-unchanged", waitingFor: null, error: null });
+          return;
+        }
+        const nowMs = deps.now();
+        yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
+        yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        yield* changed(task.projectId);
+        const onWaiting = (waiting: boolean) =>
+          Store.patchRun(run.id, waiting ? { status: "waiting", waitingFor: "slot" } : { status: "running", waitingFor: null }).pipe(
+            withDb,
+            Effect.andThen(changed(task.projectId)),
+          );
+        const settle = (result: MainSuiteResult) =>
+          Effect.gen(function* () {
+            if (result.kind === "passed") {
+              yield* Store.setMainGreen(task.projectId, sha).pipe(withDb);
+              yield* finish(run.id, task.projectId, { status: "done", waitingFor: null, error: null });
+              return;
+            }
+            if (result.kind === "error") {
+              yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `The suite did not finish: ${result.message}` });
+              return;
+            }
+            const merges = green === null ? [] : yield* deps.mainE2e.merges(task.projectId, green, sha);
+            const count = result.failures.length + result.failuresOmitted;
+            const card = yield* deps.board
+              .reportMainRed({
+                projectId: task.projectId,
+                sha,
+                branch,
+                lastGreen: green,
+                merges,
+                failures: result.failures,
+                failuresOmitted: result.failuresOmitted,
+                reportPath: result.reportPath,
+                at: new Date(deps.now()).toISOString(),
+                agent: task.agent,
+                model: task.model,
+                permissionMode: task.permissionMode,
+                accountId: account.success,
+                createdByTask: { label: `scheduled task “${task.title}”`, runId: run.id },
+              })
+              .pipe(Effect.result);
+            const red = `Main is red at ${sha.slice(0, 10)}: ${count} failing ${count === 1 ? "test" : "tests"}.`;
+            if (card._tag === "Failure") {
+              yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `${red} The card could not be made: ${errorText(card.failure)}` });
+            } else if (card.success === null) {
+              yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `${red} The board is full: no card was made.` });
+            } else {
+              yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, cardId: card.success.id, error: red });
+            }
+          });
+        mainLive.add(run.id);
+        const body = deps.mainE2e.runSuite({ projectId: task.projectId, runId: run.id, sha, onWaiting }).pipe(
+          Effect.flatMap(settle),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : deps.log(`nightly run ${run.id} failed: ${Cause.pretty(cause)}`).pipe(
+                  Effect.andThen(finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: "The nightly run failed internally." })),
+                ),
+          ),
+          Effect.ensuring(Effect.sync(() => mainLive.delete(run.id))),
+        );
+        const fiber = yield* Effect.forkDetach(body);
+        mainFibers.add(fiber);
+        fiber.addObserver(() => mainFibers.delete(fiber));
       });
 
     const wait = (run: Store.RunRow, projectId: string, waitingFor: "slot" | "rate-limit" | "account-login" | "hold") =>
@@ -324,7 +475,14 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         if (task === null) continue;
         const project = yield* Projects.get(task.projectId).pipe(withDb);
         const name = project._tag === "Some" ? project.value.name : "";
-        yield* (task.target === "card" ? startCard(run, task, name) : startChat(run, task, name)).pipe(
+        yield* (task.action === "follow-ups"
+          ? startFollowUps(run, task)
+          : task.action === "main-e2e"
+            ? startMainE2e(run, task)
+            : task.target === "card"
+            ? startCard(run, task, name)
+            : startChat(run, task, name)
+        ).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(cause)
@@ -378,8 +536,12 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       for (const run of pending) {
         if (run.status !== "running") continue;
         const task = yield* Store.getTask(run.taskId).pipe(withDb);
-        if (task?.target === "card") {
-          // Making the card is not a turn: try again (`startCard` finds a card it already made).
+        if (task?.action === "main-e2e") {
+          // The nightly's suite was cut (its tree is swept at boot): the next night runs it again.
+          yield* Store.patchRun(run.id, { status: "failed", error: RESTART_COPY, endedAt: deps.now() }).pipe(withDb);
+        } else if (task?.target === "card") {
+          // Making the card is not a turn: try again (`startCard` finds a card it already made; the
+          // follow-ups batch is one transaction, so it either made its card or nothing).
           yield* Store.patchRun(run.id, { status: "claimed" }).pipe(withDb);
         } else {
           yield* Store.patchRun(run.id, { status: "failed", error: RESTART_COPY, endedAt: deps.now() }).pipe(withDb);
@@ -398,7 +560,12 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         const title = input.title.replace(/\s+/g, " ").trim();
         if (title === "") return yield* invalid("title", "Give the task a title.");
         if (title.length > SCHEDULE_TITLE_MAX) return yield* invalid("title", `At most ${SCHEDULE_TITLE_MAX} characters.`);
-        const prompt = input.prompt.trim();
+        // 2026-12-10: the owner's nightly on main is made here (a new task only; an edit keeps its action).
+        const action = previous === null ? (input.action ?? null) : previous.action;
+        if (previous === null && action === "main-e2e" && (yield* Store.hasActionTask(projectId, "main-e2e").pipe(withDb))) {
+          return yield* invalid("title", "This project has a nightly e2e task already.");
+        }
+        const prompt = (action === "main-e2e" && input.prompt.trim() === "" ? MAIN_E2E_TASK_PROMPT : input.prompt).trim();
         if (prompt === "") return yield* invalid("prompt", "Write what the agent should do.");
         if (prompt.length > SCHEDULE_PROMPT_MAX) return yield* invalid("prompt", `At most ${SCHEDULE_PROMPT_MAX} characters.`);
         if (!isTimeZone(input.timezone)) return yield* invalid("timezone", `Unknown time zone ${input.timezone}.`);
@@ -444,8 +611,10 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             scheduleText,
             runAt,
             timezone: input.timezone,
-            target: input.target,
-            cardColumn: input.cardColumn ?? "todo",
+            // An action task (the weekly follow-ups batch, the nightly) keeps its action and makes To do cards.
+            target: action !== null ? "card" : input.target,
+            cardColumn: action !== null ? "todo" : (input.cardColumn ?? "todo"),
+            action,
             agent: input.agent,
             model: input.model,
             accountId,
@@ -518,6 +687,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
 
     const start = Effect.gen(function* () {
       yield* recover;
+      // The nightly's suites stop with the scheduler (interrupting one kills its process tree).
+      yield* Effect.addFinalizer(() => Effect.forEach([...mainFibers], (f) => Fiber.interrupt(f), { discard: true }));
       // Started at once, so the turn-end subscription exists before `start` returns: a turn that
       // ends right after (before this fiber would otherwise first run) is never missed.
       yield* deps.chat.turnEnds.pipe(Stream.runForEach(onTurnEnded), Effect.forkScoped({ startImmediately: true }));

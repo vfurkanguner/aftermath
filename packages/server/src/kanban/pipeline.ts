@@ -16,6 +16,7 @@ import {
   ROUNDS_EXHAUSTED_COPY,
   type ReviewFinding,
   type ReviewReport,
+  type TestInstruction,
   TESTS_FAILED_COPY,
   TITLE_MAX,
 } from "@aftermath/contracts";
@@ -33,7 +34,7 @@ import {
 } from "./diff-gates.js";
 import { classifySecretHits } from "./harness-failures.js";
 import type { HarnessFailure } from "./harness-write.js";
-import { REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
+import { BLOCKING_SEVERITIES, isEvidenceClaim, REVIEW_NOT_RECORDED_COPY, VERDICT_APPROVE_EMPTY_DIFF } from "./review-tool.js";
 import { productChangesSince } from "./test-paths.js";
 
 /*
@@ -179,6 +180,42 @@ export const FOLLOW_UPS_OPENED_LINE = "Opened by the harness: minor and nit find
 export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
   report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor" || f.severity === "nit");
 
+/*
+ * No follow-ups of follow-ups (owner decision 2026-12-08): a follow-up card's approve that left
+ * minor and nit findings open opens no new card. The ones its change introduced go back to its own
+ * fix run (a round, as a `changes` verdict's would); the ones about older code are recorded on the
+ * card as out of scope and dropped. Once the rounds are used up the card approves and records the
+ * rest.
+ */
+
+/** A follow-up card's open minor and nit findings, by origin (absent origin: introduced). */
+export const polishSplit = (
+  findings: ReadonlyArray<ReviewFinding>,
+): { readonly introduced: ReadonlyArray<ReviewFinding>; readonly older: ReadonlyArray<ReviewFinding> } => ({
+  introduced: findings.filter((f) => f.origin !== "older"),
+  older: findings.filter((f) => f.origin === "older"),
+});
+
+/** A recorded finding's text in its activity line is cut to this many characters. */
+export const RECORDED_FINDING_MAX = 300;
+const findingLabel = (f: ReviewFinding): string => {
+  const place = f.file === undefined ? "" : f.line === undefined ? `${f.file}: ` : `${f.file}:${f.line}: `;
+  const text = f.text.replace(/\s+/g, " ").trim();
+  return `(${f.severity}) ${place}${text.length > RECORDED_FINDING_MAX ? `${text.slice(0, RECORDED_FINDING_MAX)}…` : text}`;
+};
+/** Card activity of a finding about older code on a follow-up card (exact copy prefix). */
+export const OUT_OF_SCOPE_PREFIX = "Not fixed, out of scope:";
+export const outOfScopeLine = (f: ReviewFinding): string => `${OUT_OF_SCOPE_PREFIX} ${findingLabel(f)}`;
+/** Card activity of an introduced finding left once no round (or no pipeline) is left (exact copy prefix). */
+export const NOT_FIXED_PREFIX = "Not fixed, no automatic round left:";
+export const notFixedLine = (f: ReviewFinding): string => `${NOT_FIXED_PREFIX} ${findingLabel(f)}`;
+/** Card activity of a follow-up card's polish round (exact copy). */
+export const polishFixRunLine = (round: number, limit: number): string =>
+  `Review approved with minor/nit findings in this change → fix run ${round}/${limit}`;
+/** The activity line of a review's automatic fix run: a polish round when the review approved. */
+export const reviewFixLine = (report: ReviewReport, round: number, limit: number): string =>
+  report.verdict === "approve" ? polishFixRunLine(round, limit) : fixRunLine("review", round, limit);
+
 /**
  * Whether a run of `kind` gets the card's last `changes` verdict after its own prompt
  * (`withCarriedFindings`): every implement-thread run that is not the automatic fix (which is
@@ -187,14 +224,32 @@ export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFind
  */
 export const carriesLastVerdict = (kind: CardRunKind): boolean => kind === "first" || kind === "continue" || kind === "resume";
 
-/** The last verdict as a re-review's anchor: only a `changes` one with findings. */
-export const reviewAnchorOf = (last: LastVerdict | null): ReviewAnchor | null =>
-  last === null || last.report.verdict !== "changes" || last.report.findings.length === 0
-    ? null
-    : { report: last.report, sinceHead: last.fingerprint?.head ?? null };
+/**
+ * The last verdict as a re-review's anchor: a `changes` one with findings. 2026-12-08: on a
+ * follow-up card (`followUp`), also an `approve` that left minor or nit findings in its own change
+ * (they went to its own fix run): the re-review checks those first (only those; older-code ones
+ * were dropped), so a polish round is never spent finding them anew.
+ */
+export const reviewAnchorOf = (last: LastVerdict | null, followUp = false): ReviewAnchor | null => {
+  if (last === null) return null;
+  const sinceHead = last.fingerprint?.head ?? null;
+  if (last.report.verdict === "changes") {
+    return last.report.findings.length === 0 ? null : { report: last.report, sinceHead };
+  }
+  if (!followUp) return null;
+  const { introduced } = polishSplit(followUpFindings(last.report));
+  return introduced.length === 0 ? null : { report: { ...last.report, findings: introduced }, sinceHead };
+};
 
 /** The findings a re-review must check (`board_submit_review`'s `previous`): the anchor's. */
 export const priorFindingsOf = (anchor: ReviewAnchor | null): ReadonlyArray<ReviewFinding> => anchor?.report.findings ?? [];
+
+/**
+ * Owner 2026-12-09: the test instructions the card's approving review handed the Test stage, or
+ * none (no verdict yet, or the last one asked for changes).
+ */
+export const testInstructionsOf = (last: Pick<LastVerdict, "report"> | null): ReadonlyArray<TestInstruction> =>
+  last === null || last.report.verdict !== "approve" ? [] : (last.report.testInstructions ?? []);
 
 /**
  * Same content, same review: the `changes` verdict a review that is about to start reuses instead
@@ -211,6 +266,9 @@ export const reusedVerdict = (p: {
   const { last, fingerprint } = p;
   if (!p.eligible || last === null || last.report.verdict !== "changes") return null;
   if (last.fingerprint === null || fingerprint === null) return null;
+  // Owner 2026-12-09: a verdict that only asked for e2e runs or evidence is never reused (the
+  // implementer cannot fix it): the review runs again and hands that ask to the Test stage.
+  if (!last.report.findings.some((f) => BLOCKING_SEVERITIES.includes(f.severity) && !isEvidenceClaim(f))) return null;
   return last.fingerprint.head === fingerprint.head && last.fingerprint.treeSha256 === fingerprint.treeSha256
     ? last.report
     : null;
@@ -774,10 +832,11 @@ export const suiteProductFinding = (p: {
  * Where a card still in Test (e2e) goes when its suite settles: a passed suite stopped by a diff
  * gate goes where the gate says (`gateStopWrite`); else a product finding (`suiteProductFinding`)
  * sends it to Code Review whatever the suite said (passing tests do not make unreviewed code
- * reviewed); else Done on a pass, In progress on a failure, and it stays in Test on an error.
+ * reviewed); else Done on a pass, In progress on a failure, and it stays in Test on an error or an
+ * incomplete run (stopped on its time budget: the harness's, not the card's).
  */
 export const suiteSettleColumn = (p: {
-  readonly outcome: "passed" | "failed" | "error";
+  readonly outcome: "passed" | "failed" | "incomplete" | "error";
   /** A passed suite's diff gate stopped it (a secret or a rule file). */
   readonly gateStop: boolean;
   readonly productFinding: string | null;

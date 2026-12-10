@@ -26,6 +26,9 @@ function* specsOf(suite, titles) {
 /** A Playwright test's outcome as a `report-1` status. */
 function statusOf(test) {
   const last = test.results?.at(-1);
+  // Interrupted (the run's time budget ran out under it, or a stop): it did not finish, so it is
+  // neither a pass nor a failure of the card's; it did not run.
+  if (last?.status === "interrupted") return "skipped";
   switch (test.status) {
     case "expected":
       return "passed";
@@ -53,10 +56,25 @@ const extensionOf = (path) => {
   return m === null ? ".png" : `.${m[1].toLowerCase()}`;
 };
 
+/** Playwright's "Worker teardown timeout of 30000ms exceeded." (after the worker's tests ended). */
+const TEARDOWN_TIMEOUT = /^Worker teardown timeout of \d+ms exceeded\./;
+export const isTeardownTimeout = (message) => TEARDOWN_TIMEOUT.test(String(message).trim());
+/** The note for one: its first line, and the tests the worker ran (all passed). */
+const teardownNote = (message) => {
+  const lines = String(message)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+  const tests = lines.filter((l) => /\.spec\.ts:\d+:\d+ › /.test(l)).map((l) => l.split(" › ").slice(1).join(" › "));
+  return `${lines[0]} Not counted: every test of the lane passed (${tests.length > 0 ? tests.join(", ") : "the worker's tests"}), and Playwright passes such a run; the machine was likely overloaded.`;
+};
+
 /**
  * @param {Array<{lane: string, report: any}>} lanes Playwright JSON reports, in lane order
  * @param {object} [extra]
  * @param {Array<{name: string, reason: string}>} [extra.skipped] specs not run, and why
+ * @param {Array<{spec: string, title: string, reason: string, since: string}>} [extra.quarantined]
+ *   known-flaky tests the run left out (quarantine.mjs)
  * @param {string[]} [extra.notes] shown in the report
  * @param {Array<object>} [extra.checks] `report-1` results of checks run beside the suite (the
  *   packaging externals check): counted like tests, so a failed one fails the run
@@ -66,7 +84,7 @@ const extensionOf = (path) => {
  */
 export function toReportDocument(
   lanes,
-  { skipped = [], notes = [], checks = [], screenshotOf: ownShot = () => null } = {},
+  { skipped = [], quarantined = [], notes = [], checks = [], screenshotOf: ownShot = () => null } = {},
 ) {
   const results = [];
   const copies = [];
@@ -78,8 +96,10 @@ export function toReportDocument(
     if (check.status === "passed") summary.passed += 1;
     else summary.failed += 1;
   }
+  const allNotes = [...notes];
   for (const { lane, report } of lanes) {
     durationMs += Math.max(0, Number(report?.stats?.duration) || 0);
+    const failedBefore = summary.failed;
     for (const fileSuite of report?.suites ?? []) {
       for (const { spec, titles } of specsOf(fileSuite, [])) {
         for (const test of spec.tests ?? []) {
@@ -113,11 +133,20 @@ export function toReportDocument(
       }
     }
     // Errors outside any test (global setup, a spec that does not load): a failure of the run.
+    // Except a worker's teardown that ran out of time in a lane where no test failed (owner
+    // 2026-12-09, a loaded Mac): Playwright itself passes that run (exit 0), every test it ran
+    // passed, so it is noted, not counted. With any failing test in the lane it still counts.
+    const laneFailed = summary.failed > failedBefore;
     for (const error of report?.errors ?? []) {
+      const message = plain(error?.message ?? error?.value ?? "error");
+      if (!laneFailed && isTeardownTimeout(message)) {
+        allNotes.push(`${lane} lane: ${teardownNote(message)}`);
+        continue;
+      }
       results.push({
         titlePath: [`${lane} lane error`],
         status: "failed",
-        attempts: [{ error: { message: plain(error?.message ?? error?.value ?? "error") } }],
+        attempts: [{ error: { message } }],
       });
       summary.selected += 1;
       summary.failed += 1;
@@ -132,10 +161,21 @@ export function toReportDocument(
       attempts: [],
     });
   }
+  // Known-flaky tests a card run leaves out (scripts/board-e2e/quarantine.mjs): listed, not run.
+  for (const q of quarantined) {
+    results.push({
+      titlePath: [q.title],
+      file: q.spec,
+      selected: false,
+      status: "skipped",
+      quarantined: true,
+      attempts: [{ error: { message: `quarantined (not run): ${q.reason}, since ${q.since}` } }],
+    });
+  }
   return {
     doc: {
       schemaVersion: SCHEMA_VERSION,
-      notes,
+      notes: allNotes,
       run: { durationMs: Math.round(durationMs), results, summary },
     },
     copies,
@@ -169,11 +209,18 @@ export function withoutLaneReports(lanes, checks, runExit) {
 // longer counts against the card (summary.failed); the notes say so and name main's sha.
 
 const FAILING = new Set(["failed", "timed-out"]);
-const keyOf = (file, titlePath) => `${String(file ?? "").split("/").pop()}\u0000${titlePath.join(" › ")}`;
+/** What names one test across runs: its spec file's name and its title path. */
+export const keyOf = (file, titlePath) => `${String(file ?? "").split("/").pop()}\u0000${titlePath.join(" › ")}`;
 
 /** Whether a result is a failure of a test that can be re-run by name (not a lane error or a check). */
-const rerunnable = (r) =>
-  r.selected !== false && FAILING.has(r.status) && r.check !== true && typeof r.file === "string" && r.file !== "";
+export const rerunnable = (r) =>
+  r.selected !== false &&
+  FAILING.has(r.status) &&
+  r.check !== true &&
+  // A quarantined test's nightly failure is reported apart (quarantine.mjs): never retried or blamed.
+  r.quarantined !== true &&
+  typeof r.file === "string" &&
+  r.file !== "";
 
 /**
  * What identifies a failure across two runs (follow-ups B): its message's first line and its
@@ -306,9 +353,13 @@ const escapeHtml = (s) =>
 /** A static HTML page of the report (no scripts, no links, nothing loaded): the board's "Open report". */
 export function toHtml(doc, { selected = [] } = {}) {
   const { summary, results, durationMs } = doc.run;
-  const failed = results.filter((r) => r.status === "failed" || r.status === "timed-out");
+  const failed = results.filter((r) => (r.status === "failed" || r.status === "timed-out") && r.quarantined !== true);
   const failing = failed.filter((r) => r.preExistingOnMain !== true);
   const preExisting = failed.filter((r) => r.preExistingOnMain === true);
+  const flaky = results.filter((r) => r.status === "flaky" && r.quarantined !== true);
+  // Known-flaky tests (quarantine.mjs): a card run lists them unrun; the nightly runs them apart.
+  const quarantinedOut = results.filter((r) => r.quarantined === true && r.status === "skipped");
+  const quarantinedRan = results.filter((r) => r.quarantined === true && r.status !== "skipped");
   const row = (r) =>
     `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>` +
     (r.attempts?.[0]?.error ? `<pre>${escapeHtml(r.attempts[0].error.message)}</pre>` : "") +
@@ -336,7 +387,15 @@ export function toHtml(doc, { selected = [] } = {}) {
     ),
     list("Failures", failing.map(row)),
     list("Pre-existing on main (also fail at main's head; not this change's)", preExisting.map(row)),
-    list("Passed", results.filter((r) => r.status === "passed" || r.status === "flaky").map(row)),
+    list("Flaky (passed on retry)", flaky.map(row)),
+    list("Quarantined (not run; known flaky, e2e/quarantine.json)", quarantinedOut.map(row)),
+    list(
+      "Quarantined (run apart; never counted)",
+      quarantinedRan.map(
+        (r) => `<li><b>${escapeHtml([r.file, ...r.titlePath].filter(Boolean).join(" › "))}</b>: ${escapeHtml(r.status)}</li>`,
+      ),
+    ),
+    list("Passed", results.filter((r) => r.status === "passed" && r.quarantined !== true).map(row)),
     "</body></html>",
     "",
   ].join("\n");

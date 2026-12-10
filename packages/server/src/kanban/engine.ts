@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, join, sep } from "node:path";
 import {
   type Actor,
+  type AgentId,
+  type PermissionMode,
   actorActivityLine,
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
@@ -28,6 +30,7 @@ import {
   type TestTurnMode,
   REVIEW_THREAD_TITLE_PREFIX,
   type ReviewReport,
+  type TestInstruction,
   TITLE_MAX,
   type TurnToolResult,
   ASK_OWNER_TO_CONTINUE_COPY,
@@ -54,6 +57,7 @@ import {
   type TurnFailureReason,
   type WatchdogLimits,
   E2E_FOLDER_OUTSIDE_COPY,
+  E2E_NIGHTLY_ENV,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
   MAX_RUNNING_MAX,
@@ -137,6 +141,8 @@ import {
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
+import { setLiveWorktrees } from "../agents/orphan-suites.js";
+import { testRunEnded } from "./run-ended.js";
 import {
   accountRateLimit,
   classifyFailure,
@@ -169,6 +175,7 @@ import {
 import * as Usage from "../db/usage.js";
 import {
   type AccountBlock,
+  autoPullable,
   type DispatchProject,
   dispatchCaller,
   pickNext,
@@ -193,7 +200,7 @@ import {
   DIFF_GATES_UNREAD_COPY,
   fixRunLine,
   carriesLastVerdict,
-  followUpFindings,
+  reviewFixLine,
   type GateOutcome,
   gateOutcome,
   mergeReport,
@@ -207,6 +214,7 @@ import {
   retryReviewAllowed,
   reusedVerdict,
   reviewAnchorOf,
+  testInstructionsOf,
   priorFindingsOf,
   UNCHANGED_SINCE_REVIEW_LINE,
   reviewDecision,
@@ -239,6 +247,7 @@ import {
   continuePrompt,
   firstPrompt,
   reviewFixPrompt,
+  reviewFixRunPrompt,
   reviewPrompt,
   type ReviewAnchor,
   setupPrompt,
@@ -252,6 +261,7 @@ import {
   deleteKeptReports,
   E2E_PARALLEL_RUNS_ENV,
   runSuite,
+  SUITE_HARNESS_WHERE,
   type SuiteGrant,
   type SuiteOutcome,
   type SuitePlan,
@@ -263,7 +273,10 @@ import {
   LONE_RUN_WORKERS,
   promotable,
   refreshedAppKey,
+  SUITE_HISTORY_RUNS,
   suiteBudgetMs,
+  suiteRunSampleOf,
+  type SuiteRunSample,
   suiteTimeoutOf,
   suiteWorkers,
   suiteWorkersFor,
@@ -276,7 +289,9 @@ import {
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
-import { followUpsWrite } from "./follow-ups.js";
+import { flakyLedgerWrite } from "./flaky-tests.js";
+import { approveFindingsWrite, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
+import { type MainRedInput, mainRedWrite } from "./main-red.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -403,6 +418,11 @@ const NEVER_SENT_REV = -1;
 const SUITE_OUTPUT_DIR = ".aftermath/e2e";
 /** Without a data dir (never in the app): kept reports stay under the output dir. */
 const KEPT_FALLBACK_DIR = "kept";
+/** 2026-12-10: the nightly's kept reports (`<dataDir>/test-reports/main-nightly-<runId>`), newest few kept. */
+export const MAIN_REPORT_PREFIX = "main-nightly-";
+const MAIN_REPORTS_KEPT = 7;
+export const MAIN_SUITE_SANDBOXED_COPY =
+  "The nightly runs the suite only outside the sandbox: turn on “Run the test suite outside the sandbox” (Board → Tests).";
 const MS_PER_MINUTE = 60_000;
 /** Ruling K-R13: the test-writing turn's sandbox policy is not known, so the suite does not run. */
 const SUITE_SANDBOX_UNKNOWN_COPY = "The test run's sandbox could not be set up.";
@@ -422,6 +442,11 @@ export interface TestSetup {
   /** C0 §4: the card's worktree root and base, to read its changes again when the suite settles. */
   readonly root: string;
   readonly baseSha: string;
+  /**
+   * Owner 2026-12-09: what the approving review asked the Test stage to run (`testInstructionsOf`):
+   * told to the test-writing turn and to the suite (extra specs, a repeat count).
+   */
+  readonly testInstructions: ReadonlyArray<TestInstruction>;
   /**
    * C0 §4: the card's changes since its base when this run started, before its test turn (null:
    * could not be read; undefined: not read yet). An owner's run of an unapproved card is checked
@@ -524,6 +549,25 @@ export const TEST_REPORTS_KEPT_PER_CARD = 5;
  * `queued` in the DB). `running`: a turn is in flight (`running` in the DB). `suite`: a `test`
  * run's suite runs (`running` in the DB; no agent slot).
  */
+/**
+ * What holds a test slot, an App URL key or the whole-suite slot (`test-slots.ts`): a card's test
+ * run (`LiveRun`), or (2026-12-10) the nightly's suite on main (`MainSuiteHolder`).
+ */
+export interface SuiteHolder {
+  readonly id: string;
+  readonly projectId: string;
+  workers?: number;
+  wholeWait?: () => void;
+}
+
+/** 2026-12-10: the nightly's suite on main while it waits for or holds its slots (`runMainSuite`). */
+interface MainSuiteHolder extends SuiteHolder {
+  readonly kind: "main";
+  readonly appKey: string | null;
+  /** Set while it waits for a test slot: called once one is taken for it (`grantMainWaiting`). */
+  slotGo?: () => void;
+}
+
 export interface LiveRun {
   readonly id: string;
   readonly cardId: string;
@@ -884,6 +928,38 @@ export interface KanbanEngineShape {
     archived: boolean,
     actor?: Actor,
   ) => Effect.Effect<boolean, CardNotFound | CardBusy | CardInvalid>;
+  /**
+   * 2026-12-08: the weekly follow-ups batch (a scheduled task's run, no agent turn), under the
+   * project lock: `followUpsBatchWrite`, then the board changes and the dispatcher looks at To do.
+   * Null: nothing to collect.
+   */
+  readonly batchFollowUps: (p: {
+    readonly projectId: string;
+    readonly date: string;
+    readonly agent: AgentId;
+    readonly model: string;
+    readonly permissionMode: PermissionMode;
+    readonly accountId: string;
+    readonly createdByTask: { readonly label: string; readonly runId: string };
+  }) => Effect.Effect<{ readonly id: string; readonly collected: number } | null>;
+  /**
+   * 2026-12-10: a red nightly on main (a scheduled `main-e2e` run, no agent turn), under the
+   * project lock: opens or updates the project's one "main is red" card (`mainRedWrite`). Null:
+   * the board is full.
+   */
+  readonly reportMainRed: (p: MainRedInput) => Effect.Effect<{ readonly id: string; readonly opened: boolean } | null>;
+  /**
+   * 2026-12-10: the nightly's whole suite on main, in `dir` (a clean detached worktree the caller
+   * made and removes): the project's e2e settings, the suite told `E2E_NIGHTLY_ENV`, on the same
+   * test slots, App URL key and whole-suite slot as a card's run. `onWaiting(true)` while it waits
+   * for a test slot, `(false)` once it has one. Interrupting it kills the suite's process tree.
+   */
+  readonly runMainSuite: (p: {
+    readonly projectId: string;
+    readonly id: string;
+    readonly dir: string;
+    readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+  }) => Effect.Effect<SuiteOutcome>;
   /**
    * 2026-12-07: a stop made for the owner from their own chat (`board_stop_card` with no column).
    * The owner's Stop, plus: a run still waiting (its undo window, or queued for any reason) is
@@ -1378,6 +1454,23 @@ const staysInside = async (root: string, dir: string): Promise<boolean> => {
   }
 };
 
+/**
+ * 2026-12-10: the nightly's kept reports beyond the newest `keep` are deleted (no card run stores
+ * them, so the reports' own pruning never sees them). Best effort.
+ */
+const pruneMainReports = async (reportsRoot: string, keep: number): Promise<void> => {
+  try {
+    const names = (await readdir(reportsRoot)).filter((n) => n.startsWith(MAIN_REPORT_PREFIX));
+    const dated = await Promise.all(
+      names.map(async (name) => ({ name, at: await lstat(join(reportsRoot, name)).then((s) => s.mtimeMs, () => 0) })),
+    );
+    dated.sort((a, b) => b.at - a.at);
+    await Promise.all(dated.slice(Math.max(0, keep)).map((d) => rm(join(reportsRoot, d.name), { recursive: true, force: true })));
+  } catch {
+    // No reports folder yet.
+  }
+};
+
 /** Whether anything (even a dangling symlink) is at `path`. */
 const pathExists = (path: string) =>
   Effect.promise(() =>
@@ -1454,19 +1547,39 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * suite's own isolation); what can truly run only once (a device) is the suite's own named
      * lock, not a whole-run slot.
      */
-    const activeTests = new TestSlots<LiveRun>(
+    const activeTests = new TestSlots<SuiteHolder>(
       parseMaxTestRuns(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb))),
     );
     const testSlotFree = () => activeTests.free();
     /** Review finding 1: a project's one App URL serves one test run at a time. */
-    const testKeys = new ExclusiveKeys<LiveRun>();
+    const testKeys = new ExclusiveKeys<SuiteHolder>();
     const appKeyHeld = (run: LiveRun) =>
       run.appKey !== undefined && run.appKey !== null && testKeys.heldByOther(run.appKey, run);
     /**
      * Owner 2026-12-08: at most one whole-suite run at a time, across every project (`test-slots.ts`).
      * A run learns it is one from its suite's plan (`requestSuiteSlot`).
      */
-    const wholeSuite = new WholeSuiteSlot<LiveRun>();
+    const wholeSuite = new WholeSuiteSlot<SuiteHolder>();
+    /**
+     * 2026-12-10: the nightly's suites on main (`runMainSuite`), by id: they hold the same test
+     * slots, App URL keys and whole-suite slot as card runs. `mainWaiting`: those waiting for a test
+     * slot, first come first served, granted before any queued card run is claimed.
+     */
+    const mainSuites = new Map<string, MainSuiteHolder>();
+    const mainWaiting: MainSuiteHolder[] = [];
+    const takeMainSlot = (h: MainSuiteHolder): boolean => {
+      if (h.appKey !== null && testKeys.heldByOther(h.appKey, h)) return false;
+      if (!activeTests.take(h)) return false;
+      if (h.appKey !== null) testKeys.take(h.appKey, h);
+      return true;
+    };
+    const grantMainWaiting = () => {
+      for (const h of [...mainWaiting]) {
+        if (!takeMainSlot(h)) continue;
+        mainWaiting.splice(mainWaiting.indexOf(h), 1);
+        h.slotGo?.();
+      }
+    };
     /**
      * Gives the free whole-suite slot to the earliest waiting run, with a test slot (it gave its own
      * back while it waited), and lets its suite go. Before any queued test run is claimed, and
@@ -1491,6 +1604,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const dataDir = opts.dataDir;
       yield* Effect.promise(() => openSuitePids(dataDir));
     }
+    // Hotfix 2026-12-09: the server's orphan sweep (`orphan-suites.ts`) kills an orphaned process
+    // in an existing card worktree only when it is one of THIS server's card worktrees (review
+    // round 3: another Aftermath, an e2e instance or a second dev server, knows nothing of the
+    // owner's runs) and no live run of this server uses it; unknown (a failed read) kills none.
+    setLiveWorktrees(() =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const all = yield* Worktrees.listCardWorktrees().pipe(withDb);
+          const liveCards = new Set([...runs.values()].map((r) => r.cardId));
+          return {
+            known: new Set(all.map((w) => w.path)) as ReadonlySet<string>,
+            live: new Set(all.filter((w) => w.cardId !== null && liveCards.has(w.cardId)).map((w) => w.path)) as ReadonlySet<string>,
+          };
+        }).pipe(Effect.catchCause(() => Effect.succeed(null))),
+      ),
+    );
     const projectLocks = new Map<string, Semaphore.Semaphore>();
     const gitLocks = new Map<string, Semaphore.Semaphore>();
     const promoteLock = yield* Semaphore.make(1);
@@ -1683,6 +1812,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
         if (run.threadId !== null && reviewThreads.get(run.threadId) === run.id) reviewThreads.delete(run.threadId);
         if (run.phase !== "suite") releaseTest(run);
+        // Hotfix 2026-12-09: a test run that ended closes what it opened (its chat's simulators).
+        if (run.kind === "test" && run.threadId !== null) testRunEnded(run.threadId);
         return window === undefined
           ? Effect.void
           : PubSub.publish(agentStartHub, { ...window, undoRemainingMs: 0, closed: true }).pipe(Effect.asVoid);
@@ -2152,13 +2283,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // pipeline fix the review's findings or the failed suite's report.
           const bodyText =
             run.kind === "review" && run.review !== null
-              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor)
+              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor, isFollowUpCard(card.value))
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
-                ? reviewFixPrompt(run.fix.report)
+                ? reviewFixRunPrompt(run.fix.report)
                 : testFailurePrompt(run.fix.report)
               : run.kind === "test"
-              ? testPrompt(card.value)
+              ? testPrompt(card.value, run.test?.testInstructions ?? [])
               : run.kind === "setup"
                 ? setupPrompt(card.value)
                 : run.kind === "resume" && run.clearedAttention?.attention === "secret-found"
@@ -2277,6 +2408,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           testTurn: settings.testTurn,
           root: worktree,
           baseSha,
+          testInstructions: testInstructionsOf(yield* CardRuns.lastVerdict(run.cardId).pipe(withDb)),
         };
       });
 
@@ -2381,16 +2513,33 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * before it, else gives its test slot back and waits (its card says "Waiting for the whole-suite
      * slot (1 running)") until `grantWholeSuite` lets it go. The grant's workers come from the
      * machine's parallelism and the suites running now (`suiteWorkers`: fewer beside a whole-suite
-     * run), its time limit from the selection's size and the workers, with the main check's reserve
-     * (`suiteBudgetMs`); the limit starts at the go, so queue time never counts.
+     * run), its time limit from the project's measured whole-suite runs (their `runMs`), the
+     * selection's size and the workers, with the main check's reserve (`suiteBudgetMs`); the limit
+     * starts at the go, so queue time never counts.
      */
-    const requestSuiteSlot = (run: LiveRun, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
+    const requestSuiteSlot = (run: SuiteHolder, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
+      Effect.runPromise(
+        CardRuns.wholeSuiteReports(run.projectId, SUITE_HISTORY_RUNS * 2).pipe(
+          withDb,
+          Effect.map((reports) => reports.flatMap((r) => suiteRunSampleOf(r) ?? [])),
+          // No history readable: the owner's timeout, scaled, as with too few runs.
+          Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<SuiteRunSample>)),
+        ),
+      ).then((history) => grantSuiteSlot(run, plan, baseMs, history));
+
+    const grantSuiteSlot = (
+      run: SuiteHolder,
+      plan: SuitePlan,
+      baseMs: number,
+      history: ReadonlyArray<SuiteRunSample>,
+    ): Promise<SuiteGrant> =>
       new Promise<SuiteGrant>((resolve) => {
         const go = () => {
           let othersWorkers = 0;
           for (const r of runs.values()) {
             if (r !== run && r.kind === "test" && r.phase === "suite" && activeTests.has(r)) othersWorkers += r.workers ?? 0;
           }
+          for (const h of mainSuites.values()) if (h !== run && activeTests.has(h)) othersWorkers += h.workers ?? 0;
           const workers = suiteWorkers({
             cpus: availableParallelism(),
             othersWorkers,
@@ -2401,14 +2550,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           resolve({
             slot: plan.wholeSuite ? "whole-suite" : "test",
             workers,
-            timeoutMs: suiteBudgetMs({ baseMs, workers, tests: plan.tests, suiteTests: plan.suiteTests, reserveMs: plan.reserveMs }),
+            timeoutMs: suiteBudgetMs({
+              baseMs,
+              workers,
+              wholeSuite: plan.wholeSuite,
+              tests: plan.tests,
+              suiteTests: plan.suiteTests,
+              reserveMs: plan.reserveMs,
+              history,
+            }),
           });
         };
         // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
-        if (runs.get(run.id) !== run || !plan.wholeSuite || wholeSuite.request(run)) return go();
+        const alive = runs.get(run.id) === run || mainSuites.get(run.id) === run;
+        if (!alive || !plan.wholeSuite || wholeSuite.request(run)) return go();
         run.wholeWait = go;
         activeTests.release(run);
-        Effect.runFork(log(`card run ${run.id} waits for the whole-suite slot`).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote)));
+        Effect.runFork(log(`suite run ${run.id} waits for the whole-suite slot`).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote)));
       });
 
     /**
@@ -2468,6 +2626,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
               // keeps every worker.
               extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites) },
+              // Owner 2026-12-09: the approving review's extra specs and repeat count.
+              testInstructions: setup.testInstructions,
               ...(policy === null ? { workers: run.workers, plan: (plan: SuitePlan) => requestSuiteSlot(run, plan, setup.timeoutMs) } : {}),
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
@@ -2692,12 +2852,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const decided: { step: PipelineStep | null; done: boolean } = { step: null, done: false };
+        const decided: { step: PipelineStep | null; done: boolean; flakyCard: string | null } = {
+          step: null,
+          done: false,
+          flakyCard: null,
+        };
         const stored = yield* sql
           .withTransaction(
             Effect.gen(function* () {
               decided.step = null;
               decided.done = false;
+              decided.flakyCard = null;
               const endedAt = now();
               const error = outcome.kind === "passed" ? null : outcome.kind === "failed" ? TESTS_FAILED_COPY : outcome.message;
               const ok = yield* CardRuns.setState(run.id, "running", outcome.kind === "passed" ? "completed" : "failed", {
@@ -2707,6 +2872,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (!ok) return false;
               if (outcome.kind !== "error") yield* CardRuns.setTestReport(run.id, outcome.report);
               const current = yield* Cards.get(run.cardId);
+              // Owner 2026-12-09: the run's flaky tests (passed on their retry) go into the flaky
+              // ledger, whatever the outcome; enough of them open the "Flaky tests" Todo card.
+              decided.flakyCard =
+                outcome.kind !== "error" && Option.isSome(current)
+                  ? yield* flakyLedgerWrite(current.value, run.id, outcome.report)
+                  : null;
               const card =
                 Option.isSome(current) && current.value.column === "test" && (!retry || liveRunOf(run.cardId) === undefined)
                   ? current.value
@@ -2763,6 +2934,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       limit: autoRounds,
                     };
                   }
+                } else if (outcome.kind === "incomplete") {
+                  // Stopped near its time limit: the harness's (its attention and streak, a
+                  // "Harness: …" card after repeats), never a round. The card stays in Test.
+                  const out = yield* harnessFailureWrite(card, {
+                    origin: "harness",
+                    where: SUITE_HARNESS_WHERE,
+                    reason: "time-budget",
+                    detail: outcome.message,
+                    retried: false,
+                  });
+                  if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
                 } else {
                   yield* Cards.setAttention(card.id, "test-error", outcome.message);
                 }
@@ -2773,6 +2955,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           )
           .pipe(Effect.orDie);
         if (decided.step !== null) onStep(decided.step);
+        // A "Flaky tests" card opened or joined in Todo: the dispatcher may pull it.
+        if (decided.flakyCard !== null) yield* Effect.suspend(() => requestDispatch());
         // Card sub-chats: its agents end with the work (forked; re-checked under the lock).
         if (decided.done) yield* cardThreads.doneCard(run.cardId);
         // Final review A-M2: a report this run will never store (the run had already ended, or the
@@ -3054,7 +3238,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return;
             }
           }
-          anchor = reviewAnchorOf(last);
+          anchor = reviewAnchorOf(last, isFollowUpCard(card.value));
         }
         if (run.kind === "test") {
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
@@ -3299,6 +3483,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A test run's claim needs a test slot, not an agent slot (its suite takes none): full
         // agent slots stop only the agent queue.
         if (dispatchHeld) return;
+        // 2026-12-10: the nightly's suite on main waits only for a test slot (no agent, no card).
+        grantMainWaiting();
         const agentFull = usedSlots() >= maxRunning;
         if (agentFull && !testSlotFree()) return;
         // Something to claim: any queued run while an agent slot is free; with every agent slot
@@ -3566,7 +3752,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           continue;
         }
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
-        const todo = cards.filter((c) => c.column === "todo" && !heldFromDispatch.has(c.id) && (c.threadId === null || !moveFrozen.has(c.threadId)));
+        // 2026-12-08: a follow-up card is never auto-pulled (the weekly batch collects it), even
+        // when the owner moved it into To do; the weekly card (`follow-up-batch`) is.
+        const todo = cards.filter(
+          (c) =>
+            autoPullable(c) &&
+            !heldFromDispatch.has(c.id) &&
+            (c.threadId === null || !moveFrozen.has(c.threadId)),
+        );
         if (todo.length === 0) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
@@ -4146,7 +4339,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               );
             }
             yield* logRun(ended.id, `pipeline:fix:${step.source.cause}`);
-            yield* CardActivity.addAfter(card.id, fixRunLine(step.source.cause, step.round, step.limit)).pipe(withDb);
+            yield* CardActivity.addAfter(
+              card.id,
+              step.source.cause === "review"
+                ? reviewFixLine(step.source.report, step.round, step.limit)
+                : fixRunLine(step.source.cause, step.round, step.limit),
+            ).pipe(withDb);
           }).pipe(
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
@@ -5154,6 +5352,121 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return did !== null;
       });
 
+    const batchFollowUps: KanbanEngineShape["batchFollowUps"] = (p) =>
+      Effect.gen(function* () {
+        const made = yield* withProject(
+          p.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql
+              .withTransaction(followUpsBatchWrite({ ...p, busy: (id) => liveRunOf(id) !== undefined }))
+              .pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        if (made !== null) {
+          yield* changed(p.projectId);
+          yield* requestDispatch();
+        }
+        return made;
+      });
+
+    const reportMainRed: KanbanEngineShape["reportMainRed"] = (p) =>
+      Effect.gen(function* () {
+        const made = yield* withProject(
+          p.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql.withTransaction(mainRedWrite(p)).pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        if (made !== null) yield* changed(p.projectId);
+        return made;
+      });
+
+    /** The nightly's suite gives back every slot and key it holds (its tree is dead, or it never ran). */
+    const releaseMain = (h: MainSuiteHolder) => {
+      const at = mainWaiting.indexOf(h);
+      if (at !== -1) mainWaiting.splice(at, 1);
+      h.slotGo = undefined;
+      if (mainSuites.get(h.id) === h) mainSuites.delete(h.id);
+      activeTests.release(h);
+      testKeys.release(h);
+      wholeSuite.release(h);
+      h.wholeWait = undefined;
+      grantWholeSuite();
+    };
+
+    const runMainSuite: KanbanEngineShape["runMainSuite"] = (p) =>
+      Effect.gen(function* () {
+        const error = (message: string): SuiteOutcome => ({ kind: "error", message });
+        const settings = yield* readTestSettings(p.projectId).pipe(withDb);
+        const folder = safeProjectFolder(settings.projectFolder);
+        if (folder === null) return error(E2E_FOLDER_OUTSIDE_COPY);
+        const dir = folder === "" ? p.dir : join(p.dir, folder);
+        if (!(yield* Effect.promise(() => staysInside(p.dir, dir)))) return error(E2E_FOLDER_OUTSIDE_COPY);
+        const configFile = yield* detectConfig(dir);
+        if (configFile === null && settings.e2eCommand === "") return error(SET_UP_E2E_COPY);
+        // No agent turn, so no turn's sandbox to run the suite under: only a suite the owner let
+        // run outside the sandbox runs (main's code, already reviewed and merged).
+        if (!settings.suiteUnsandboxed) return error(MAIN_SUITE_SANDBOXED_COPY);
+        yield* Effect.promise(loginPathReady);
+        const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+        const app =
+          settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
+        const baseMs = opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE;
+        const holder: MainSuiteHolder = { kind: "main", id: p.id, projectId: p.projectId, appKey: appKeyOf(app) };
+        mainSuites.set(p.id, holder);
+        return yield* Effect.gen(function* () {
+          // A test slot like any card's run (and its App URL's key), or wait in line for one.
+          if (dispatchHeld || !takeMainSlot(holder)) {
+            yield* p.onWaiting(true);
+            yield* changed(ALL_PROJECTS);
+            yield* Effect.callback<void>((resume) => {
+              holder.slotGo = () => {
+                holder.slotGo = undefined;
+                resume(Effect.void);
+              };
+              mainWaiting.push(holder);
+              return Effect.sync(() => {
+                const at = mainWaiting.indexOf(holder);
+                if (at !== -1) mainWaiting.splice(at, 1);
+              });
+            });
+            yield* p.onWaiting(false);
+          }
+          yield* changed(ALL_PROJECTS);
+          yield* log(`nightly suite ${p.id} runs on main (project ${p.projectId})`);
+          if (reportsRoot !== null) {
+            const root = reportsRoot;
+            yield* Effect.promise(() => pruneMainReports(root, MAIN_REPORTS_KEPT - 1));
+          }
+          let parallelSuites = 1;
+          for (const r of runs.values()) if (r.kind === "test" && r.phase === "suite") parallelSuites += 1;
+          for (const h of mainSuites.values()) if (h !== holder && activeTests.has(h)) parallelSuites += 1;
+          holder.workers = suiteWorkersFor(parallelSuites);
+          return yield* runSuite({
+            cwd: dir,
+            command,
+            outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
+            reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
+            timeoutMs: suiteTimeoutOf(baseMs, parallelSuites, true),
+            app,
+            sandbox: null,
+            extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), [E2E_NIGHTLY_ENV]: "1" },
+            workers: holder.workers,
+            // The whole suite: its plan takes the one whole-suite slot (or waits for it).
+            plan: (plan: SuitePlan) => requestSuiteSlot(holder, plan, baseMs),
+          });
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => releaseMain(holder)).pipe(
+              Effect.andThen(changed(ALL_PROJECTS)),
+              Effect.andThen(Effect.forkIn(promote, scope)),
+            ),
+          ),
+        );
+      });
+
     const stopForOwner: KanbanEngineShape["stopForOwner"] = (cardId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
@@ -5548,11 +5861,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* logRun(run.id, `completed:${decision.kind}`);
           // Review convergence: an approve's minor and nit findings go to the card's follow-up
           // card (Backlog, linked to it), wherever the card now is: they were found either way.
+          // 2026-12-08: never for a follow-up card. Its findings about older code are recorded and
+          // dropped; the ones its change introduced go back to its own fix run while a round is
+          // left, else they are recorded too and the card approves.
           if (decision.kind === "approve" && Option.isSome(current)) {
-            const followUps = followUpFindings(decision.report);
-            if (followUps.length > 0) {
-              const id = yield* followUpsWrite(current.value, followUps);
-              yield* logRun(run.id, id === null ? "follow-ups:not-written" : `follow-ups:${id}`);
+            const outcome = yield* approveFindingsWrite(current.value, decision.report, {
+              canFix: mayTouchCard && !retry && autoPipeline,
+              autoRounds,
+            });
+            if (outcome.kind === "own-fix") {
+              yield* logRun(run.id, "follow-ups:own-fix");
+              const step: PipelineStep = {
+                kind: "fix",
+                source: { cause: "review", report: outcome.report },
+                round: outcome.round,
+                limit: autoRounds,
+              };
+              return step;
+            }
+            if (outcome.kind === "recorded") yield* logRun(run.id, "follow-ups:recorded");
+            if (outcome.kind === "follow-up") {
+              yield* logRun(run.id, outcome.id === null ? "follow-ups:not-written" : `follow-ups:${outcome.id}`);
             }
           }
           // Pipeline off (or a background retry, which never starts a run): the verdict is
@@ -6174,6 +6503,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setUpE2e,
       stop,
       archive,
+      batchFollowUps,
+      reportMainRed,
+      runMainSuite,
       stopForOwner,
       resumeNow,
       resumeAllPaused,

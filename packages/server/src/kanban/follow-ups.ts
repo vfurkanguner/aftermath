@@ -1,12 +1,44 @@
-import { randomUUID } from "node:crypto";
-import { BOARD_CARDS_MAX, CARD_DESCRIPTION_MAX_BYTES, type ReviewFinding } from "@aftermath/contracts";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  type AgentId,
+  BOARD_CARDS_MAX,
+  CARD_DESCRIPTION_MAX_BYTES,
+  CARD_TITLE_MAX,
+  FOLLOW_UPS_TASK_PROMPT,
+  FOLLOW_UPS_TASK_SCHEDULE,
+  FOLLOW_UPS_TASK_TITLE,
+  parseSchedule,
+  type PermissionMode,
+  type ReviewFinding,
+  type ReviewReport,
+} from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
-import { FOLLOW_UPS_OPENED_LINE, followUpsLine, followUpsTitle } from "./pipeline.js";
+import { firstSlotAfter } from "../scheduled/due.js";
+import * as ScheduledStore from "../scheduled/store.js";
+import {
+  FOLLOW_UPS_OPENED_LINE,
+  followUpFindings,
+  followUpsLine,
+  followUpsTitle,
+  nextRound,
+  notFixedLine,
+  outOfScopeLine,
+  polishSplit,
+} from "./pipeline.js";
 import { followUpsSection } from "./prompt.js";
 import { rankAt } from "./ranks.js";
+
+/*
+ * Review follow-ups (owner decision 2026-12-08). An approve of an ordinary card that left minor and
+ * nit findings open puts them on the card's follow-up card (`kind: "follow-up"`, Backlog, never
+ * auto-pulled); a finding already open on a follow-up card is added there, not opened again. Once a
+ * week the project's "Collect follow-ups" scheduled task gathers every open follow-up card into one
+ * "Follow-ups week <date>" card in To do and archives them. A follow-up card's own review never
+ * opens a follow-up card (`isFollowUpCard`): its in-scope findings go back to its own fix run.
+ */
 
 /** Between two approves' sections of one follow-up card. */
 const SECTION_SEPARATOR = "\n\n---\n\n";
@@ -14,27 +46,117 @@ const SECTION_SEPARATOR = "\n\n---\n\n";
 const fits = (description: string): boolean => Buffer.byteLength(description, "utf8") <= CARD_DESCRIPTION_MAX_BYTES;
 
 /**
- * Review convergence: the database side of an approve that left minor and nit findings open
- * (inside the review's end transaction). The card's one "Follow-ups: <title>" card gets them: a
- * new Backlog card that depends on the card (it waits until the card is done), or, while the one
- * opened earlier still waits in Backlog or Todo, a new section of its description. Nothing is
- * written past the board's card limit or the description's size limit. The card's activity says
- * so. Returns the follow-up card's id, or null when nothing was written.
+ * A follow-up card (or the weekly card): its kind says so, or, for a card made before kinds or by
+ * hand, its title starts with "Follow-ups". Its review opens no follow-up card.
  */
-export const followUpsWrite = (card: CardRow, findings: ReadonlyArray<ReviewFinding>) =>
+export const isFollowUpCard = (card: Pick<CardRow, "kind" | "title">): boolean =>
+  card.kind !== null || card.title.trimStart().startsWith("Follow-ups");
+
+/** What an approve's open minor and nit findings came to (`approveFindingsWrite`). */
+export type ApproveFindingsOutcome =
+  /** None open. */
+  | { readonly kind: "none" }
+  /** An ordinary card: its follow-up card (null: nothing written, or every finding already open). */
+  | { readonly kind: "follow-up"; readonly id: string | null }
+  /** A follow-up card with findings its change introduced and a round left: its own fix run. */
+  | { readonly kind: "own-fix"; readonly report: ReviewReport; readonly round: number }
+  /** A follow-up card: every finding recorded on it (older code, or no round left) and dropped. */
+  | { readonly kind: "recorded" };
+
+/**
+ * The database side of an approve's open minor and nit findings (inside the review's end
+ * transaction). An ordinary card: `followUpsWrite`. A follow-up card (`isFollowUpCard`) never opens
+ * one: each finding about older code is recorded on it as out of scope; the ones its change
+ * introduced go to its own fix run when `canFix` (the pipeline goes on from here) and a round is
+ * left (the step counts it), else they are recorded as not fixed and the card approves.
+ */
+export const approveFindingsWrite = (
+  card: CardRow,
+  report: ReviewReport,
+  p: { readonly canFix: boolean; readonly autoRounds: number },
+) =>
   Effect.gen(function* () {
-    if (findings.length === 0) return null;
+    const open = followUpFindings(report);
+    if (open.length === 0) return { kind: "none" } as ApproveFindingsOutcome;
+    if (!isFollowUpCard(card)) return { kind: "follow-up", id: yield* followUpsWrite(card, open) } as ApproveFindingsOutcome;
+    const { introduced, older } = polishSplit(open);
+    for (const f of older) yield* CardActivity.add(card.id, outOfScopeLine(f));
+    const next = nextRound(card.autoRounds, p.autoRounds);
+    if (introduced.length > 0 && p.canFix && next.kind === "fix") {
+      return { kind: "own-fix", report: { ...report, findings: introduced }, round: next.round } as ApproveFindingsOutcome;
+    }
+    for (const f of introduced) yield* CardActivity.add(card.id, notFixedLine(f));
+    return { kind: "recorded" } as ApproveFindingsOutcome;
+  });
+
+/** A finding's dedupe key: its file and its text, whitespace folded (line and severity left out). */
+export const followUpKey = (f: Pick<ReviewFinding, "file" | "text">): string =>
+  createHash("sha256")
+    .update(`${(f.file ?? "").trim()}\n${f.text.replace(/\s+/g, " ").trim().toLowerCase()}`)
+    .digest("hex")
+    .slice(0, 32);
+
+/** Still open for dedupe: a follow-up or weekly card not in Done and not archived. */
+const openFollowUp = (c: CardRow): boolean => c.kind !== null && c.column !== "done" && c.attention !== "cancelled";
+
+/** Card activity of a finding already open on another follow-up card (exact copy). */
+export const followUpSeenAgainLine = (title: string, count: number): string =>
+  `${count === 1 ? "A finding" : `${count} findings`} of this card seen again by the review of “${title.replace(/\s+/g, " ").trim()}”`;
+/** The reviewed card's activity when every finding was already open elsewhere (exact copy). */
+export const followUpsDedupedLine = (count: number): string =>
+  `Review approved with ${count} minor/nit finding${count === 1 ? "" : "s"} already on a follow-up card`;
+
+/**
+ * Review convergence: the database side of an approve that left minor and nit findings open
+ * (inside the review's end transaction). Never for a follow-up card (`isFollowUpCard`: the caller
+ * routes those to the card's own fix run). Each finding already open on a follow-up card (same
+ * file and text) is added to that card's activity; the rest go to the card's one "Follow-ups:
+ * <title>" card: a new Backlog card (`kind: "follow-up"`) that depends on the card, or, while the
+ * one opened earlier still waits in Backlog or Todo, a new section of its description. Opening the
+ * project's first follow-up card seeds its weekly "Collect follow-ups" task. Nothing is written
+ * past the board's card limit or the description's size limit. Returns the follow-up card's id, or
+ * null when no section was written.
+ */
+export const followUpsWrite = (
+  card: CardRow,
+  findings: ReadonlyArray<ReviewFinding>,
+  seed: { readonly nowMs: number; readonly timezone: string } = { nowMs: Date.now(), timezone: localTimeZone() },
+) =>
+  Effect.gen(function* () {
+    if (findings.length === 0 || isFollowUpCard(card)) return null;
+    const cards = yield* Cards.listByProject(card.projectId);
+    const open = cards.filter(openFollowUp);
+    const fresh: ReviewFinding[] = [];
+    const freshKeys: string[] = [];
+    const seenAgain = new Map<string, number>();
+    for (const f of findings) {
+      const key = followUpKey(f);
+      const holder = open.find((c) => c.followUpKeys.includes(key));
+      if (holder !== undefined) seenAgain.set(holder.id, (seenAgain.get(holder.id) ?? 0) + 1);
+      else if (!freshKeys.includes(key)) {
+        fresh.push(f);
+        freshKeys.push(key);
+      }
+    }
+    for (const [holderId, count] of seenAgain) yield* CardActivity.add(holderId, followUpSeenAgainLine(card.title, count));
+    if (fresh.length === 0) {
+      yield* CardActivity.add(card.id, followUpsDedupedLine(findings.length));
+      return null;
+    }
     const title = followUpsTitle(card.title);
-    const section = followUpsSection(card, findings);
-    const existing = yield* Cards.openByTitle(card.projectId, title);
+    const section = followUpsSection(card, fresh);
+    const existing = Option.fromNullishOr(
+      cards.find((c) => c.title === title && c.kind === "follow-up" && c.attention !== "cancelled" && c.column !== "done"),
+    );
     let id: string | null = null;
     if (Option.isSome(existing) && (existing.value.column === "backlog" || existing.value.column === "todo")) {
       const description = `${existing.value.description}${SECTION_SEPARATOR}${section}`;
       if (fits(description)) {
         yield* Cards.update(existing.value.id, { description });
+        yield* Cards.setFollowUpKeys(existing.value.id, [...existing.value.followUpKeys, ...freshKeys]);
         id = existing.value.id;
       }
-    } else if ((yield* Cards.countByProject(card.projectId)) < BOARD_CARDS_MAX && fits(section)) {
+    } else if (cards.length < BOARD_CARDS_MAX && fits(section)) {
       const ranks = yield* Cards.neighbours(card.projectId, "backlog");
       const opened = yield* Cards.insert({
         id: randomUUID(),
@@ -47,14 +169,152 @@ export const followUpsWrite = (card: CardRow, findings: ReadonlyArray<ReviewFind
         model: card.model,
         permissionMode: card.permissionMode,
         accountId: card.accountId,
+        kind: "follow-up",
+        followUpKeys: freshKeys,
       }).pipe(Effect.option);
       if (Option.isSome(opened)) {
         id = opened.value.id;
         // Linked to the card: it waits on it (a new card, so no loop and the same project).
         yield* Cards.setDependsOn(id, [card.id]);
         yield* CardActivity.add(id, FOLLOW_UPS_OPENED_LINE);
+        yield* seedFollowUpsTask(card, seed.nowMs, seed.timezone);
       }
     }
-    if (id !== null) yield* CardActivity.add(card.id, followUpsLine(findings.length));
+    if (id !== null) yield* CardActivity.add(card.id, followUpsLine(fresh.length));
     return id;
+  });
+
+/** The server's own time zone (the seeded task's; the owner can change it in the panel). */
+export const localTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+/**
+ * The project's weekly "Collect follow-ups" task (Mondays 09:00, on), seeded once: never again
+ * after the owner deleted it. Its agent and model are the reviewed card's (the weekly card's runs).
+ */
+export const seedFollowUpsTask = (
+  card: Pick<CardRow, "projectId" | "agent" | "model" | "permissionMode">,
+  nowMs: number,
+  timezone: string,
+) =>
+  Effect.gen(function* () {
+    const parsed = parseSchedule(FOLLOW_UPS_TASK_SCHEDULE);
+    if (!parsed.ok) return null;
+    const slot = { trigger: "cron" as const, cron: parsed.cron, runAt: null, timezone };
+    return yield* ScheduledStore.seedActionTask(
+      {
+        projectId: card.projectId,
+        title: FOLLOW_UPS_TASK_TITLE,
+        prompt: FOLLOW_UPS_TASK_PROMPT,
+        ...slot,
+        scheduleText: FOLLOW_UPS_TASK_SCHEDULE,
+        target: "card",
+        cardColumn: "todo",
+        action: "follow-ups",
+        agent: card.agent,
+        model: card.model,
+        accountId: null,
+        permissionMode: card.permissionMode,
+        maxTurns: null,
+        dailyCap: 1,
+        enabled: true,
+        nextRunAt: firstSlotAfter(slot, nowMs),
+      },
+      nowMs,
+    );
+  });
+
+/** The weekly card's title: `Follow-ups week 2026-12-14`. */
+export const followUpsWeekTitle = (date: string): string => `Follow-ups week ${date}`.slice(0, CARD_TITLE_MAX);
+/** The weekly card's first activity line (exact copy). */
+export const followUpsBatchOpenedLine = (count: number): string =>
+  `Opened by the weekly follow-ups batch: ${count} follow-up card${count === 1 ? "" : "s"} collected`;
+/** An archived original's activity line and archive message (exact copy). */
+export const collectedIntoLine = (title: string): string => `Collected into “${title}” and archived`;
+
+const BATCH_INTRO =
+  "The open follow-up cards of this project, collected by the weekly batch: the minor and nit findings of approved reviews. Address the ones still worth doing; say in your reply which ones you leave and why.";
+
+/** One collected card under its own heading: its title, then its description as it was. */
+const batchSection = (c: Pick<CardRow, "id" | "title" | "description">): string =>
+  `## ${c.title.replace(/\s+/g, " ").trim()}\n\n(card ${c.id})\n\n${c.description.trim()}`;
+
+/**
+ * Whether a follow-up card's source work has landed for the weekly batch: each card it waits on is
+ * Done, gone, or archived (cancelled: it will never land, so its findings are collected for the
+ * weekly card to judge). Anything else (In progress, Review, a stuck card) keeps only this
+ * follow-up card waiting in the Backlog for a later week, never the whole weekly card.
+ */
+export const sourcesSettled = (card: Pick<CardRow, "dependsOn">, byId: ReadonlyMap<string, CardRow>): boolean =>
+  card.dependsOn.every((id) => {
+    const dep = byId.get(id);
+    return dep === undefined || dep.column === "done" || dep.attention === "cancelled";
+  });
+
+/**
+ * The weekly batch (no agent turn), under the project lock, in one transaction: every open
+ * follow-up card of the project (Backlog or To do, not archived, not `busy`; started and stopped
+ * ones too) whose source work has settled (`sourcesSettled`), in board order, as many as fit one
+ * description, goes under its own heading in one new "Follow-ups week <date>" card in To do
+ * (`kind: "follow-up-batch"`, with no dependencies: every source is settled); each is then
+ * archived (Backlog, `cancelled`) and linked to it. Null: nothing to collect, or the board is full.
+ */
+export const followUpsBatchWrite = (p: {
+  readonly projectId: string;
+  readonly date: string;
+  readonly agent: AgentId;
+  readonly model: string;
+  readonly permissionMode: PermissionMode;
+  readonly accountId: string;
+  readonly createdByTask: { readonly label: string; readonly runId: string };
+  readonly busy?: (cardId: string) => boolean;
+}) =>
+  Effect.gen(function* () {
+    const cards = yield* Cards.listByProject(p.projectId);
+    const byId = new Map(cards.map((c) => [c.id, c] as const));
+    const candidates = cards.filter(
+      (c) =>
+        c.kind === "follow-up" &&
+        (c.column === "backlog" || c.column === "todo") &&
+        c.attention !== "cancelled" &&
+        !(p.busy?.(c.id) ?? false) &&
+        sourcesSettled(c, byId),
+    );
+    if (candidates.length === 0 || cards.length >= BOARD_CARDS_MAX) return null;
+    const title = followUpsWeekTitle(p.date);
+    const taken: CardRow[] = [];
+    let description = `${BATCH_INTRO}`;
+    for (const c of candidates) {
+      const next = `${description}\n\n${batchSection(c)}`;
+      if (!fits(next)) continue;
+      description = next;
+      taken.push(c);
+    }
+    if (taken.length === 0) return null;
+    const keys = [...new Set(taken.flatMap((c) => c.followUpKeys))];
+    const todoRanks = yield* Cards.neighbours(p.projectId, "todo");
+    const batch = yield* Cards.insert({
+      id: randomUUID(),
+      projectId: p.projectId,
+      column: "todo",
+      rank: rankAt(todoRanks, todoRanks.length),
+      title,
+      description,
+      agent: p.agent,
+      model: p.model,
+      permissionMode: p.permissionMode,
+      accountId: p.accountId,
+      createdByTask: p.createdByTask,
+      kind: "follow-up-batch",
+      followUpKeys: keys,
+    });
+    yield* CardActivity.add(batch.id, followUpsBatchOpenedLine(taken.length));
+    for (const c of taken) {
+      if (c.column !== "backlog") {
+        const ranks = yield* Cards.neighbours(p.projectId, "backlog");
+        yield* Cards.move(c.id, "backlog", rankAt(ranks, ranks.length)).pipe(Effect.orDie);
+      }
+      yield* Cards.archiveIntoBatch(c.id, batch.id, collectedIntoLine(title));
+      yield* CardActivity.add(c.id, collectedIntoLine(title));
+    }
+    return { id: batch.id, collected: taken.length };
   });

@@ -1,8 +1,15 @@
-import { BOARD_COLUMN_LABELS, type BoardColumn as BoardColumnId } from "@aftermath/contracts";
+import {
+  BOARD_COLUMN_LABELS,
+  type BoardColumn as BoardColumnId,
+  flakyBadgeCopy,
+  flakyBadgeTitle,
+} from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useEffect, useState } from "react";
-import { useColumnIds, useDropIndicator } from "@/data/board";
+import { Badge } from "@/components/ui/badge";
+import { useBoardFlakyTests, useColumnIds, useDropIndicator } from "@/data/board";
 import { ArchivedGroup } from "./archived-group";
+import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
 import { MergeColumnTools } from "./merge-column-tools";
 import { NewCard } from "./new-card";
@@ -44,8 +51,22 @@ function DropLine() {
 }
 
 /**
- * One column: its label and count, `+` in Backlog and To Do, and its cards (Backlog: its archived
- * cards in their own closed group at the bottom, left out of the count). It re-renders only
+ * Owner 2026-12-09: the Test column's count of tests that passed only on their retry in the last 7
+ * days (the flaky ledger). Nothing when there are none.
+ */
+function FlakyBadge({ projectId }: { projectId: string }) {
+  const count = useBoardFlakyTests(projectId);
+  if (count === 0) return null;
+  return (
+    <Badge data-testid="board-column-flaky" variant="outline" title={flakyBadgeTitle(count)} className="text-text-muted">
+      {flakyBadgeCopy(count)}
+    </Badge>
+  );
+}
+
+/**
+ * One column: its label and count, `+` in Backlog and To Do, and its cards (Backlog: its follow-up
+ * and archived cards in their own closed groups at the bottom, left out of the count). It re-renders only
  * when its own id list changes, or when the drop indicator enters, moves in or leaves it; its
  * cards take ids only, so neither re-renders them.
  */
@@ -91,6 +112,7 @@ export const BoardColumn = memo(function BoardColumn({
           <NewCard projectId={projectId} column={column} label={label} />
         ) : null}
         {column === "merge" ? <MergeColumnTools projectId={projectId} /> : null}
+        {column === "test" ? <FlakyBadge projectId={projectId} /> : null}
       </header>
       <div
         ref={ref}
@@ -116,6 +138,7 @@ export const BoardColumn = memo(function BoardColumn({
         })}
         {indicator !== null && !lineShown ? <DropLine /> : null}
       </div>
+      {column === "backlog" ? <FollowUpsGroup projectId={projectId} /> : null}
       {column === "backlog" ? <ArchivedGroup projectId={projectId} /> : null}
     </section>
   );

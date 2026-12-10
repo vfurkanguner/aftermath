@@ -19,6 +19,7 @@ import * as Worktrees from "../db/worktrees.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import { cliProjectFolderName } from "../sandbox/policy.js";
 import { gitTest as test } from "../test-support/git-test.js";
+import { sandboxSkip } from "../test-support/sandbox-skip.js";
 import type { PeerHttp } from "./client.js";
 import { makeThreadMove, type MoveRouteAnswer, type MoveRoutes, type ThreadMoveShape } from "./service.js";
 
@@ -178,6 +179,15 @@ const machine = async (name: string, repo: string): Promise<Machine> => {
   return { name, dir, repo, projectId: project.id, sql, moves, activity, busy, holds, configDir };
 };
 
+/**
+ * A test that runs a whole move (bundle, transfer, import, commit: ~60 git calls) and waits for it
+ * within `until`'s 10 s. In the merge check, beside every other card's runs (load average ~500
+ * on 2026-12-09), each exec alone costs 100+ ms and the move lands at 10–14 s: these skip there,
+ * with the marker; Review and Test still run them. Not a hang: B commits, later.
+ */
+const moveTest = (name: string, fn: () => Promise<void>, timeout?: number) =>
+  sandboxSkip(test, name, "a whole move is ~60 git execs, past the 10 s wait on the loaded merge-check Mac")(name, fn, timeout);
+
 /** Waits for `pred` (polling the database), at most 10 s. */
 const until = async (what: string, pred: () => Promise<boolean>) => {
   const deadline = Date.now() + 10_000;
@@ -252,7 +262,7 @@ afterAll(async () => {
   rmSync(base, { recursive: true, force: true });
 });
 
-test("pull: B continues A's worktree chat; A keeps a link; B's first completed turn removes A's worktree", async () => {
+moveTest("pull: B continues A's worktree chat; A keeps a link; B's first completed turn removes A's worktree", async () => {
   const { threadId, path } = await worktreeChat("pull-a");
   const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
   await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
@@ -298,7 +308,7 @@ test("pull: B continues A's worktree chat; A keeps a link; B's first completed t
   await until("A's move marked done", async () => (await moveState(A, moveId, "out")) === "done");
 });
 
-test("a card moves with its thread: same column, paused, its history as activity; A's card goes", async () => {
+moveTest("a card moves with its thread: same column, paused, its history as activity; A's card goes", async () => {
   const { threadId } = await worktreeChat("card-a", { column: "in_progress" });
   const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
   await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
@@ -314,7 +324,7 @@ test("a card moves with its thread: same column, paused, its history as activity
   expect(Option.isNone(await run(A, Cards.get("card-card-a")))).toBe(true);
 });
 
-test("push: A moves its own thread to B (a host that never dials A)", async () => {
+moveTest("push: A moves its own thread to B (a host that never dials A)", async () => {
   const { threadId } = await worktreeChat("push-a");
   const { moveId } = await Effect.runPromise(A.moves.moveTo(threadId, "host-B"));
   await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
@@ -362,7 +372,7 @@ test("a busy thread is refused and nothing changes on either side", async () => 
   A.busy.delete(threadId);
 });
 
-test("resumed: A's worktree goes even after the owner deleted A's 'moved' stub", async () => {
+moveTest("resumed: A's worktree goes even after the owner deleted A's 'moved' stub", async () => {
   const { threadId, path } = await worktreeChat("stub-gone");
   const { moveId } = await Effect.runPromise(B.moves.continueHere("host-A", threadId));
   await until("B's commit", async () => (await moveState(B, moveId, "in")) === "committed");
@@ -409,7 +419,7 @@ test("push cancelled after the target imported: the abort is told again until th
   await until("A's abort marked told", async () => (await run(A, Moves.get(moveId, "out")))?.peerAbort === false);
 });
 
-test("a download answered 200 with no bytes backs off instead of looping", async () => {
+moveTest("a download answered 200 with no bytes backs off instead of looping", async () => {
   const { threadId } = await worktreeChat("empty-dl");
   emptyDownloads = true;
   downloadCalls = 0;
@@ -423,7 +433,7 @@ test("a download answered 200 with no bytes backs off instead of looping", async
   // The 1.5 s wait plus the backoff's next step (1 s, 2 s, 4 s…) before the commit: past the 5 s default.
 }, 30_000);
 
-test("a target without the project refuses after the transfer; the source unfreezes", async () => {
+moveTest("a target without the project refuses after the transfer; the source unfreezes", async () => {
   const { threadId } = await worktreeChat("noproj-a");
   // B forgets the project for this one move.
   await Effect.runPromise(B.sql`UPDATE projects SET path = ${join(base, "elsewhere")} WHERE id = ${B.projectId}`);

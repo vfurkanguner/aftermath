@@ -9,7 +9,9 @@ import {
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
+  TEST_REPEAT_MAX,
   TEST_SKIPS_KEPT_MAX,
+  type TestInstruction,
   type TestSkip,
   type TestFailure,
   type TestReport,
@@ -61,6 +63,11 @@ const SCAN_MS = 1_000;
 export const KILL_GRACE_MS = 5_000;
 /** After SIGKILL, how long the runner waits for the kernel to reap. */
 const KILL_WAIT_MS = 5_000;
+/**
+ * A kill that starts within this of the root's exit may still signal the root's (now leaderless)
+ * group; a later one may not (the group id could lead someone else's group by then).
+ */
+const ROOT_GROUP_WINDOW_MS = 10_000;
 const POLL_MS = 100;
 /** The tail of the suite's output kept for an error line. */
 const OUTPUT_TAIL_BYTES = 16 * 1024;
@@ -72,6 +79,8 @@ const EXIT_NOT_FOUND = 127;
 /** e2e's exit codes (`e2e run --help`): 0 pass, 1 a test failed. */
 const EXIT_PASSED = 0;
 const EXIT_TESTS_FAILED = 1;
+/** The suite could not run (scripts/board-e2e); also a run that stopped on its time budget. */
+const EXIT_ERROR = 2;
 const APP_POLL_MS = 250;
 /** One "does the App URL answer" probe gives up after this. */
 const APP_PROBE_TIMEOUT_MS = 1_000;
@@ -118,7 +127,30 @@ export interface SuiteSpec {
   readonly plan?: (plan: SuitePlan) => Promise<SuiteGrant>;
   /** The workers this suite was told to share as it started (`E2E_PARALLEL_RUNS`), recorded in an unplanned run's report. */
   readonly workers?: number;
+  /**
+   * What the approving review asked the Test stage to run (owner 2026-12-09), told to the suite as
+   * `E2E_TEST_INSTRUCTIONS_ENV` (`suiteInstructions`), sandboxed or not. Absent or empty: not set.
+   */
+  readonly testInstructions?: ReadonlyArray<TestInstruction>;
 }
+
+/**
+ * The review's test instructions for the suite, as JSON `{"specs":[…],"repeatEach":n}`: the
+ * specs to run on top of its own selection, and how many times to run the selection (`--repeat-each`
+ * for a Playwright-based suite). The suite applies them within its own caps (Aftermath's:
+ * `scripts/board-e2e/instructions.mjs`, at most `--max` specs); the board's time limit stays the
+ * owner's (the plan's budget never passes the whole suite's).
+ */
+export const E2E_TEST_INSTRUCTIONS_ENV = "E2E_TEST_INSTRUCTIONS";
+
+/** The suite's view of `instructions`, or null when they ask for no spec and no repeat. */
+export const suiteInstructions = (
+  instructions: ReadonlyArray<TestInstruction>,
+): { readonly specs: ReadonlyArray<string>; readonly repeatEach: number } | null => {
+  const specs = [...new Set(instructions.flatMap((t) => (t.spec === undefined ? [] : [t.spec])))];
+  const repeatEach = Math.min(TEST_REPEAT_MAX, Math.max(1, ...instructions.map((t) => t.repeat ?? 1)));
+  return specs.length === 0 && repeatEach === 1 ? null : { specs, repeatEach };
+};
 
 /** What a suite says about its selection before it runs (`<output>/board-plan.json`). */
 export interface SuitePlan {
@@ -203,9 +235,14 @@ export const E2E_PARALLEL_RUNS_ENV = "E2E_PARALLEL_RUNS";
  */
 export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
 
+/**
+ * `incomplete`: the suite stopped starting tests near its time limit and ended with the report it
+ * had (`report.incomplete`): kept, but a harness failure, never the card's (no round spent).
+ */
 export type SuiteOutcome =
   | { readonly kind: "passed"; readonly report: TestReport }
   | { readonly kind: "failed"; readonly report: TestReport }
+  | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
 /** The env of every child: the server's (its login PATH merged), no `AFTERMATH_*`, telemetry off. */
@@ -274,8 +311,17 @@ class ProcessTree {
   private scanning: Promise<void> | null = null;
   private readonly timer: NodeJS.Timeout;
   private readonly rootPid: number | undefined;
+  private readonly child: ChildProcess;
+  /** When the root exited (null: not yet, or exited before we listened: then never trusted). */
+  private rootExitedAt: number | null = null;
+  /** This kill may probe and signal the root's group after the root was reaped (`rootGroupAlive`). */
+  private groupTrusted = false;
   constructor(child: ChildProcess) {
+    this.child = child;
     this.rootPid = child.pid;
+    child.once("exit", () => {
+      this.rootExitedAt = Date.now();
+    });
     this.timer = setInterval(() => void this.scan(), SCAN_MS);
     void this.scan();
   }
@@ -339,25 +385,68 @@ class ProcessTree {
     return alive;
   }
 
+  /**
+   * Whether the root child is still unreaped: its pid (and so its group, which `spawnGroup` made
+   * it lead) can be no one else's. Hotfix 2026-12-09: where `ps` is refused (a sandboxed card
+   * thread running the server's tests), nothing is ever recorded, and a timed-out or stopped suite
+   * used to be left running forever; its own group is now signalled directly.
+   */
+  private rootUnreaped(): boolean {
+    return this.rootPid !== undefined && this.child.exitCode === null && this.child.signalCode === null;
+  }
+
+  /**
+   * Whether the root's group still has a member. Review round 1, finding 4: members that outlive
+   * the root (a same-group worker that ignored SIGTERM) are still ours. A group id is never
+   * reused while the group has a member. Review round 2, finding 2: a kill that starts long after
+   * the root went (the sandbox doctor's tree, killed only when the run settles) never probes the
+   * group: the empty group's id may by then lead someone else's. Only a kill that started while
+   * the root was unreaped, or within `ROOT_GROUP_WINDOW_MS` of its exit, may (`groupTrusted`).
+   */
+  private rootGroupAlive(): boolean {
+    if (this.rootPid === undefined) return false;
+    if (this.rootUnreaped()) return true;
+    if (!this.groupTrusted) return false;
+    try {
+      process.kill(-this.rootPid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private signalRootGroup(sig: NodeJS.Signals): void {
+    if (!this.rootGroupAlive()) return;
+    try {
+      process.kill(-(this.rootPid as number), sig);
+    } catch {
+      // Gone already.
+    }
+  }
+
   private async waitGone(ms: number): Promise<boolean> {
     const deadline = Date.now() + ms;
     for (;;) {
-      if ((await this.living()).length === 0) return true;
+      if ((await this.living()).length === 0 && !this.rootGroupAlive()) return true;
       if (Date.now() >= deadline) return false;
       await sleep(POLL_MS);
     }
   }
 
-  /** SIGTERM every recorded group, SIGKILL after the grace; resolves once all are gone. */
+  /** SIGTERM every recorded group (and the root's), SIGKILL after the grace; resolves once all are gone. */
   async kill(): Promise<void> {
     clearInterval(this.timer);
+    this.groupTrusted =
+      this.rootUnreaped() || (this.rootExitedAt !== null && Date.now() - this.rootExitedAt <= ROOT_GROUP_WINDOW_MS);
     await this.scan();
     const first = await this.living();
-    if (first.length === 0) return;
+    if (first.length === 0 && !this.rootGroupAlive()) return;
     signalProcs(first, "SIGTERM");
+    this.signalRootGroup("SIGTERM");
     if (await this.waitGone(KILL_GRACE_MS)) return;
     await this.scan();
     signalProcs(await this.living(), "SIGKILL");
+    this.signalRootGroup("SIGKILL");
     await this.waitGone(KILL_WAIT_MS);
   }
 }
@@ -548,6 +637,13 @@ export const COMMAND_MISSING_COPY = "The e2e command was not found.";
 export const COMMAND_FAILED_COPY = "The e2e command could not start.";
 export const NO_TESTS_COPY = "The suite selected no tests.";
 export const REPORT_UNSAVED_COPY = "The test report could not be saved.";
+/** Where a test run's harness failure happened (its "Harness: …" card names it). */
+export const SUITE_HARNESS_WHERE = "Test run";
+/** A suite that stopped near its time limit (`incomplete: time-budget`), with the tests it left unrun. */
+export const incompleteTimeBudgetCopy = (notRun: number | null) =>
+  `Incomplete: time budget. The test run stopped starting tests near its time limit${
+    notRun === null || notRun === 0 ? "" : ` (${notRun} ${notRun === 1 ? "test" : "tests"} not run)`
+  } and ended with the report it had.`;
 const exitedCopy = (code: number | null, line: string | null) =>
   `e2e could not run the suite (exit ${code ?? "signal"})${line === null ? "." : `: ${line}`}`;
 
@@ -578,8 +674,16 @@ const ReportResult = Schema.Struct({
 /** Counts are non-negative integers: anything else makes the report unreadable (review M2). */
 const ReportDocument = Schema.Struct({
   schemaVersion: Schema.String,
+  /** The branch's commit the suite ran at (scripts/board-e2e's flaky retry writes it). */
+  commit: Schema.optionalKey(Schema.String),
   run: Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+    /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
+    mainCheckMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+    /** The adapter stopped starting tests near the run's deadline (scripts/board-e2e/budget.mjs). */
+    incomplete: Schema.optionalKey(
+      Schema.Struct({ reason: Schema.String, notRun: Schema.optionalKey(NonNegativeInt) }),
+    ),
     results: Schema.Array(ReportResult),
     summary: Schema.Struct({
       selected: NonNegativeInt,
@@ -590,6 +694,8 @@ const ReportDocument = Schema.Struct({
   }),
 });
 type ReportDocument = typeof ReportDocument.Type;
+/** The one reason a suite ends incomplete (`TEST_RUN_INCOMPLETE_REASONS`). */
+const TIME_BUDGET = "time-budget";
 /** Exported for tests (the board adapter's report, scripts/board-e2e). */
 export const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(ReportDocument));
 
@@ -678,6 +784,23 @@ export const reportSkips = (doc: ReportDocument): { readonly skipped: ReadonlyAr
   return { skipped, omitted: results.length - skipped.length };
 };
 
+/** A commit sha as the suite may report it (anything else is not kept). */
+const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Owner 2026-12-09 (flaky-test policy): the tests that failed, then passed (status `flaky`: the
+ * adapter's retry on the branch, or the runner's own retries), each with its first attempt's
+ * message, at most `TEST_FAILURES_KEPT_MAX`, and how many more.
+ */
+export const reportFlaky = (doc: ReportDocument): { readonly flaky: ReadonlyArray<TestFailure>; readonly omitted: number } => {
+  const results = doc.run.results.filter((r) => r.selected !== false && r.status === "flaky");
+  const flaky = results.slice(0, TEST_FAILURES_KEPT_MAX).map((result) => ({
+    name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
+    message: clip(result.attempts?.find((a) => a.error?.message !== undefined)?.error?.message ?? "flaky", MESSAGE_MAX),
+  }));
+  return { flaky, omitted: results.length - flaky.length };
+};
+
 /**
  * Keeps the report: `report.json` (and `report.html`, when the project writes one) and the failure
  * screenshots copied into `reportDir`; every stored path points there. The worktree's copy is
@@ -716,12 +839,18 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   }
   const omitted = failing.length - failures.length;
   const skips = reportSkips(doc);
+  const flaky = reportFlaky(doc);
   return {
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),
+    ...(doc.run.mainCheckMs === undefined ? {} : { mainCheckMs: Math.round(doc.run.mainCheckMs) }),
+    ...(doc.run.incomplete?.reason === TIME_BUDGET ? { incomplete: TIME_BUDGET } : {}),
     failures,
     ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
+    ...(flaky.flaky.length > 0 ? { flaky: flaky.flaky } : {}),
+    ...(flaky.omitted > 0 ? { flakyOmitted: flaky.omitted } : {}),
+    ...(doc.commit !== undefined && COMMIT_SHA.test(doc.commit) ? { commit: doc.commit.toLowerCase() } : {}),
     ...(skips.skipped.length > 0 ? { skipped: skips.skipped } : {}),
     ...(skips.omitted > 0 ? { skippedOmitted: skips.omitted } : {}),
     reportPath: join(reportDir, htmlKept ? HTML_REPORT_FILE : REPORT_FILE),
@@ -783,6 +912,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const timeOut = (ms: number) => setTimeout(() => settle({ kind: "error", message: timedOutCopy(ms) }), ms);
     let deadline = Date.now() + spec.timeoutMs;
     let timer = timeOut(spec.timeoutMs);
+    /** When the run's own time (the report's `runMs`) starts: now, or at a planned suite's go. */
+    let startedAt = Date.now();
     let planPoll: NodeJS.Timeout | undefined;
     /** The slot, workers and queue wait the kept report records (owner 2026-12-08: the Metrics cards). */
     let placement: { slot: SuiteGrant["slot"]; workers?: number; queuedMs: number } = {
@@ -825,6 +956,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
               if (settled) return;
               const queuedMs = Date.now() - askedAt;
               placement = { slot: grant.slot, workers: grant.workers, queuedMs };
+              // The run's own time (`runMs`) starts at the go too.
+              startedAt = Date.now();
               deadline = Date.now() + grant.timeoutMs;
               timer = timeOut(grant.timeoutMs);
               try {
@@ -838,7 +971,12 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         });
       }, PLAN_POLL_MS);
     };
-    const appEnv: Record<string, string> = { ...shareEnv, ...(spec.app === null ? {} : { APP_URL: spec.app.url }) };
+    const asked = suiteInstructions(spec.testInstructions ?? []);
+    const appEnv: Record<string, string> = {
+      ...shareEnv,
+      ...(spec.app === null ? {} : { APP_URL: spec.app.url }),
+      ...(asked === null ? {} : { [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify(asked) }),
+    };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
     const sandboxProfile = spec.sandbox === null ? undefined : seatbeltProfile(spec.sandbox.policy);
@@ -851,10 +989,17 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       // The owner's app died under the suite: whatever it reported, it did not test this app.
       if (spec.app !== null && appExited) return { kind: "error", message: APP_STOPPED_COPY };
       const doc = await readReport(outputDir);
+      const runMs = Math.max(0, Date.now() - startedAt);
+      // Stopped near its time limit (the adapter exits 2 so an older board shows a harness-side
+      // error): kept, and never the card's failure, whatever the tests that ran said.
+      if (Option.isSome(doc) && doc.value.run.incomplete?.reason === TIME_BUDGET && code !== null && code <= EXIT_ERROR) {
+        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
+        return { kind: "incomplete", report, message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null) };
+      }
       if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
         const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
         if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
-        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement };
+        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
         if (failing || report.failed > 0) return { kind: "failed", report };
         return { kind: "passed", report };
       }

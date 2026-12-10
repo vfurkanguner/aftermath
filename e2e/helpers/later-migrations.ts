@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0053_follow_up_kinds: `cards.kind`, `cards.follow_up_keys`, `cards.follow_up_of`
+ *   (`scheduled_tasks.action` goes with 0039's table);
+ * - 0052_test_flakes: `test_flakes` (its index goes with it);
  * - 0051_project_mcp_servers: `project_mcp_servers`;
  * - 0050_thread_move_follow_ups: `thread_moves.worktree_id`, `thread_moves.peer_abort` (they go
  *   with `thread_moves`, 0048's);
@@ -64,8 +67,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0051_project_mcp_servers`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 51;
+/** The newest migration this helper undoes (`0053_follow_up_kinds`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 53;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -94,8 +97,8 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     db.exec(`DROP TRIGGER "${trigger}"`);
     dropped.push(trigger);
   }
-  // 0051, 0048 (with 0050's columns) and 0047: tables (their indexes go with them).
-  for (const table of ["project_mcp_servers", "thread_moves", "push_registrations", "push_prefs"]) {
+  // 0052, 0051, 0048 (with 0050's columns) and 0047: tables (their indexes go with them).
+  for (const table of ["test_flakes", "project_mcp_servers", "thread_moves", "push_registrations", "push_prefs"]) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);
@@ -112,8 +115,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     db.exec(`DROP TABLE "${table}"`);
     dropped.push(table);
   }
-  // 0044 and 0040: plain columns.
+  // 0053, 0044 and 0040: plain columns.
   for (const [table, column] of [
+    ["cards", "follow_up_of"],
+    ["cards", "follow_up_keys"],
+    ["cards", "kind"],
     ["card_runs", "reviewed_fingerprint"],
     ["cards", "sandbox_skips"],
     ["cards", "harness_count"],

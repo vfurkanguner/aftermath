@@ -17,13 +17,64 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 ## How tests are selected
 
-`scripts/board-e2e/select.mjs` maps the change to tests: a changed spec runs the tests its diff touches; a source file's test ids, exported names and changed copy strings select the tests that name them (directly or through the spec's own helper functions). A name used by a hook, a serial spec, or a changed helper runs the spec whole. A name that more than 3 specs use, or that a shared `e2e/helpers/*` file uses, is too common and never selects on its own. Nothing maps: the smoke set (`phase-1.spec.ts`). `node scripts/board-e2e.mjs --dry-run` prints the selection, each test with why. At most 8 specs run (`--max`); the rest are listed in the report as over the cap.
+`scripts/board-e2e/select.mjs` maps the change to tests: a changed spec runs the tests its diff touches; a source file's test ids, exported names and changed copy strings select the tests that name them (directly or through the spec's own helper functions). A name used by a hook, a serial spec, or a changed helper runs the spec whole. A name that more than 3 specs use, or that a shared `e2e/helpers/*` file uses, is too common and never selects on its own. Nothing maps: the smoke set (`phase-1.spec.ts`). `node scripts/board-e2e.mjs --dry-run` prints the selection, each test with why.
 
-Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a reason the selection states (`wholeSuiteReasons`): the change touches the e2e harness (`e2e/run.mjs`, the Playwright config, global setup/teardown, `helpers/launch.ts`, `helpers/target.ts`), a helper 20 or more specs import, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). The report's first note says which: "Ran the whole suite: …" or "Ran only the tests this change affects …".
+Owner decision 2026-12-09: affected tests only; the whole suite is the nightly's.
+
+- **A changed e2e helper** runs the specs that import it (whole), however many there are.
+- **A changed shared UI component** (`apps/web/src/components/ui/**`) runs the screens that render it, plus the UI audit (`phase-10-audit.spec.ts`). The screens are found like this (`renderSites`):
+  - every web app file that imports the component, or a ui component that wraps it, is scanned for `<Name …>` elements;
+  - the test ids on those elements select the tests that name them.
+
+  For example, a `button.tsx` change runs about 210 of the suite's tests. A `badge.tsx` change runs 2.
+- **A changed design token** (a `--name:` line in the web app's CSS) runs the UI audit.
+
+A spec pinned by structure always runs: a changed spec, a helper's importers, a shared component's screens, the audit. Specs picked by name only fill the run up to 8 specs (`--max`). The rest are listed in the report as over the cap.
+
+Every board test run takes this path, the "suite only" one (no test-writing turn) too: it runs the same E2E command. The whole suite runs only for a true global input, and the selection states it (`wholeSuiteReasons`): `e2e/run.mjs`, the Playwright config, global setup/teardown, or the app's boot path (the desktop main process, preload, server start and window; the server's entry, boot and HTTP entry). A helper is never global, not even `helpers/launch.ts`.
+
+The report's first note measures the run: "Ran the whole suite (N tests): …", or "Ran only the tests this change affects: N of the suite's M tests (P %) …". The notes then give each spec or test with its reason. A selection over 60 % of the suite runs as selected, and the report says so. It also takes the whole-suite slot, because it loads the Mac like a whole run.
+
+## Quarantined tests
+
+Owner decision 2026-12-09. `e2e/quarantine.json` lists known-flaky tests, filled from the flaky ledger (below). Each entry has the spec, the title, the reason, the date it was added (`since`) and a link. The link points at the "Flaky tests" card once the ledger opens one; until then it is the card that added the test. `scripts/board-e2e/quarantine.mjs` reads the list.
+
+- **Card runs skip them.** A spec run by test drops them from its list. A spec run whole gets a `--grep-invert` that is pinned to the spec and the exact title. The report lists them as "quarantined (not run)": in a note, in the results with `quarantined: true, selected: false`, and in the HTML report.
+- **The nightly runs them.** `node scripts/board-e2e.mjs --nightly --output <dir>` runs the whole suite, quarantined tests included, with no main check. Their results are reported apart: `selected: false`, `summary.quarantined`, a note and their own HTML list. A quarantined test's failure never fails the night and is never retried.
+- **Release after 5 clean nights.** After each night, a quarantined test that passed adds one to its clean-run count. A failure or a flaky pass resets it to 0. A night that didn't run it leaves the count as it was. At 5 in a row the test is removed from `e2e/quarantine.json` (only its line changes; commit it). The counts are kept in `board-e2e-quarantine-runs.json` in the repo's git dir, shared by every worktree (`--quarantine-state <file>` to override).
+- **Changing the list is a test-file change.** It sits under the repo-root `e2e/`, so a test turn's change to it is guarded like any other test file (C0-4, `isTestPath`).
+
+The board schedules it (2026-12-10). In the Scheduled panel, **Nightly e2e** adds the project's one "Nightly e2e on main" task (owner only; default: every day at 03:00; a night missed while the Mac slept runs once on wake, within 12 h). The task has no agent turn. It runs this project's E2E command at main's head, in a clean detached worktree (`.aftermath/nightly/<projectId>`, made fresh and removed after the run). It tells the suite `E2E_NIGHTLY=1`, which this script reads as `--nightly`. It goes through the same test slots, App URL key and whole-suite slot as card runs, and it needs "Run the test suite outside the sandbox" on.
+
+- **Skipped** when main hasn't moved since the last green run. Run now always runs.
+- **Green:** main's sha is recorded as the last green. No card.
+- **Red:** one To do card "main is red: <specs>" opens, or the open one is updated (never a second). It lists each failing test with its message, main's sha, the kept HTML report (`<dataDir>/test-reports/main-nightly-<runId>`, the newest 7 kept), and the merges since the last green sha. It waits in Needs you (`tests-failed`) until you start it.
+- A run that stops early (time budget, harness error) records nothing and opens no card. Its error shows in the task's run history.
+
+## What the review asks for
+
+A review judges the diff; it never blocks on a missing e2e run (its sandbox cannot launch Electron, and this stage runs right after an approve). When a card asks for specific verification ("run X 5×"), the approving review records it as test instructions, and the board passes them to the suite as `E2E_TEST_INSTRUCTIONS` (`{"specs":["e2e/x.spec.ts"],"repeatEach":5}`). `scripts/board-e2e/instructions.mjs` adds each spec whole (within `--max`, unless the whole suite runs) and passes `--repeat-each` (at most 5). The plan counts the repeats, so the board's time limit grows with them, never past the whole suite's. So the repeat stays inside that budget: a whole-suite run is never repeated, and an affected run is repeated at most until its tests × repeats reach the suite's size. The report's notes say what was added, and what was not and why.
+
+## Flaky tests: retried once on the branch first
+
+Owner decision 2026-12-09. When a run fails, each failed test is first run once more on the same branch (`scripts/board-e2e/retry.mjs`, `judge.mjs`). The retry uses the same worktree and slot and a fresh Playwright process, so it gets fresh workers. It uses the same settings as the first attempt: one `suiteCommand` builds both, and only the specs, the `--grep` and the report dir differ. A failed test in a serial spec is re-run with its whole spec.
+
+- **Passes on the retry: flaky.** The report marks it `status: "flaky"` with `flakyOnRetry` and keeps the first attempt's message. It lists it under "Flaky (passed on retry)" and in the notes. It leaves `summary.failed`, so it doesn't fail the run and doesn't spend a round.
+- **Fails again: a real failure on this branch.** Only these go on to the main check below.
+- **Not re-run** (the retry was cut short, wrote no report, or didn't report the test): the failure keeps counting, and its message says why.
+- **Skipped on the first attempt, fails on the retry.** In a serial spec, Playwright skips the tests after a failure, and the retry runs the spec whole. A test that never ran the first time and fails on the retry counts as a failure (`failedOnRetry`), so a flaky test before it can't hide it.
+
+The retry has its own budget inside the run's deadline. The plan reserves `RETRY_RESERVE_MS` (10 min) for every run, plus the main check's 15 min for a whole-suite run. The retry may use what is left after the main check's need and a 2-minute margin, so it stops before the board's own deadline and the report still gets written. It starts only if at least 2 min would be left for it, and is stopped when its time runs out. It stays in the run's process group, so the board's stop reaches it even if this script is killed first; its own time-up stops its process tree by pid. With more than 20 failures it is skipped, because that many is not flakiness. `--no-retry` turns it off.
+
+A worker whose teardown runs out of time ("Worker teardown timeout of 30000ms exceeded", seen on a heavily loaded Mac) in a lane where every test passed is reported as a note, not a failure. Playwright itself passes such a run (exit 0). The same error in a lane with a failing test, and every other lane error, still fails the run.
+
+The board keeps each flaky test (spec › title, the message, the branch's sha, the date) in its append-only flaky ledger (`test_flakes`). A test that is flaky 3 or more times in 7 days opens the project's one "Flaky tests: <names>" Todo card, or is added to it while it waits in Backlog or Todo, with the evidence. The Test column's header shows how many tests were flaky in the last 7 days ("2 flaky").
+
+A run that repeats its tests on request (`--repeat-each` from the review's instructions, above) is not retried: it is the flakiness check itself, so a failed repeat counts, and the notes say so. The repeat count is passed through the same `suiteCommand` as everything else.
 
 ## Failures already on main
 
-A card whose change runs the whole suite (the harness, the boot path) inherits main's failures in specs that main's own affected-only runs never selected. So when a whole-suite run fails, the adapter runs only the failed tests again at the base's head (`--base`, default `main`), in a clean detached worktree of it (install, build, the same isolated run; `scripts/board-e2e/main-check.mjs`). A test that fails there too is **pre-existing on main**:
+A card whose change runs the whole suite (the harness, the boot path) inherits main's failures in specs that main's own affected-only runs never selected. So when a whole-suite run fails, the adapter runs only the tests that failed twice (above) again at the base's head (`--base`, default `main`), in a clean detached worktree of it (install, build, the same isolated run; `scripts/board-e2e/main-check.mjs`). A test that fails there too is **pre-existing on main**:
 - the report keeps it as failed, marks it `preExistingOnMain`, and lists it under "Pre-existing on main" with main's sha;
 - it does not count against the card. When every failure is main's, the run passes.
 
@@ -46,9 +97,17 @@ Owner decision 2026-12-08: at most **one** whole-suite run at a time, across eve
 The go also carries:
 
 - **Workers.** These come from the Mac's own parallelism (`os.availableParallelism()`, 2 CPUs per worker), less the workers of the suites already running. A lone run keeps 4. Beside a whole-suite run, an affected run takes at most 2. A whole-suite run never takes fewer than 2.
-- **Deadline.** It starts at the go, so the time a run waits for a slot never counts. The time limit is never below the owner's timeout. It grows with the selection's share of the suite and with fewer workers. A whole-suite run gets the main check's 15 min added up front.
+- **Deadline.** It starts at the go, so the time a run waits for a slot never counts. It comes from measured history (board tests, 2026-12-08: a 42-min whole-suite run timed out at a flat 45 min). The whole suite's time is the p90 of the project's last 10 whole-suite runs at the same worker count (their `runMs` less their main check; with fewer than 3 at that count, every run scaled to it), × 1.3. A whole-suite run gets that plus the main check's 15 min, between **60 and 120 min**. Until 3 runs are measured, it gets the full 120 min. An affected run gets the set-up part plus its share of the test part, never below the owner's timeout and never above 120 min. With no history, the owner's timeout scaled by the workers stands in. The ceiling never cuts below the owner's own timeout.
 
-The report records the slot, the workers and the queue wait (`slot`, `workers`, `queuedMs`), and notes them. A run with no handshake env (an older board, a run by hand) does not wait.
+The report records the slot, the workers, the queue wait and the run's own time from the go (`slot`, `workers`, `queuedMs`, `runMs`, plus `mainCheckMs` when the main check ran), and notes them. A run with no handshake env (an older board, a run by hand) does not wait.
+
+## The time budget: stopping before the deadline
+
+A run is no longer killed mid-test at its deadline. The adapter computes a stop time: the deadline, less the plan's reserve (the flaky retry's 10 min, and the main check's 15 min for a whole-suite run), less 3 min for the report (`scripts/board-e2e/budget.mjs`). Only the first run of the suite gets it; the retry runs inside the reserve on its own limit. It passes that to e2e as `AFTERMATH_E2E_STOP_AT`, and `e2e/playwright.config.ts` turns it into each lane's Playwright `globalTimeout`. At the stop time Playwright starts no more tests, interrupts the running ones, and still writes its report. The adapter marks that report `run.incomplete: { reason: "time-budget", notRun }`. The first note says "Incomplete: time budget". The budget's own lane error is dropped from the failures, and the main check is skipped. The adapter then exits 2 with an `ERROR board-e2e:` line. The board keeps the report and flags the card `harness-error` ("Test run: the run ran out of its time budget"). The card stays in Test and **no automatic round is spent**. After 2 such stops in a row, the "Harness: …" card opens. A stopped run still counts in the history, as a lower bound, so a budget that is too short grows by 1.3× until runs fit.
+
+Nothing outside Playwright may outlast the stop time either (`e2e/helpers/stop-at.mjs`). `e2e/run.mjs` starts no lane past it, and records that lane in `lanes.json` with the time-budget reason; the adapter reads that and marks the run incomplete too. The perf lane's load gate and the device lane's wait for the device lock end at the stop time. A `--list` (run.mjs asking how many tests a lane selects) never gets a `globalTimeout`. On 2026-12-09 one did: past the stop time the listing failed, the perf lane read "unknown", and it waited at its load gate (load average 60+) until the board killed the run at its deadline. A test interrupted at the stop time counts as not run, never as a failure. `budget-playwright.test.mjs` runs this through real Playwright: a run past its stop time ends early with a report the adapter marks incomplete, and a `--list` past the stop time still answers.
+
+Playwright has no way to let the running tests finish while starting no new ones: its only stop is `globalTimeout`, which interrupts them. Doing better would mean a shared fixture in every spec (they import `test` from `@playwright/test` directly), so the stop interrupts the tests under way and lists them as not run.
 
 ## Merge checks
 
@@ -74,4 +133,4 @@ A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). 
 
 ## Tests
 
-`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`), the iOS simulator rig's per-checkout DerivedData, `.xctestrun` pick and stale-log sweep (`ios-devices.test.mjs`).
+`node --test scripts/board-e2e/`: test selection, the Playwright JSON → `report.json` translation, the artifacts guard (with a real SIGKILL at each restore step), the WebKit preparation, the Electron binary (present, copied, downloaded, failed), the exclusive lock and the whole-suite reasons (`parallel.test.mjs`), the main-head check's plan and report marks (`main-check.test.mjs`), the flaky retry with a fake suite (flaky, failed twice and this change's, failed twice and main's, the deadline; `retry.test.mjs`), the time budget's stop time and incomplete report (`budget.test.mjs`, and through real Playwright in `budget-playwright.test.mjs`), the iOS simulator rig's per-checkout DerivedData, `.xctestrun` pick and stale-log sweep (`ios-devices.test.mjs`), the quarantine (skipped in card runs, run apart in the nightly, released after 5 clean nights, the checked-in list valid) and the narrower selection (a `components/ui/button.tsx` change → its screens plus the audit; a helper → its importers; global inputs → the whole suite; the 60 % note) (`quarantine.test.mjs`).

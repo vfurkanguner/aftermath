@@ -6,6 +6,7 @@ import {
   type ReviewReport,
   SET_UP_E2E_COMMAND,
   TESTS_FAILED_COPY,
+  type TestInstruction,
   type TestReport,
 } from "@aftermath/contracts";
 import type { CardRunRow } from "../db/card-runs.js";
@@ -62,8 +63,15 @@ const fenced = (text: string): string => {
  * A test run's agent turn: the card itself (so a card never told its task still gets it), then
  * what to do. Starts with the card's title.
  */
-export const testPrompt = (card: Pick<CardRow, "title" | "description">): string =>
-  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${TEST_INSTRUCTIONS}`;
+export const testPrompt = (
+  card: Pick<CardRow, "title" | "description">,
+  instructions: ReadonlyArray<TestInstruction> = [],
+): string =>
+  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${TEST_INSTRUCTIONS}${
+    instructions.length === 0
+      ? ""
+      : `${TITLE_DESCRIPTION_SEPARATOR}${[TEST_INSTRUCTIONS_INTRO, ...instructions.flatMap(instructionLines), TEST_INSTRUCTIONS_OUTRO].join("\n")}`
+  }`;
 
 /**
  * "Set up e2e for this project" (a `setup` run): the card itself, then the set-up instructions with
@@ -73,21 +81,57 @@ export const setupPrompt = (card: Pick<CardRow, "title" | "description">): strin
   `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${SETUP_INSTRUCTIONS}`;
 
 /** The reviewer's fixed instructions around the card's base commit (pipeline review run). */
-const reviewInstructions = (baseSha: string): string =>
+const reviewInstructions = (baseSha: string, followUp: boolean): string =>
   [
     "This card is in Code Review. Review the change made in this worktree for the card above.",
     `Run \`git diff ${baseSha}\` (every committed and uncommitted change since the card's branch was made) and \`git status\` in this worktree, and read the full diff before deciding.`,
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
     `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,
-    VERDICT_POLICY,
+    ORIGIN_POLICY,
+    followUp ? FOLLOW_UP_VERDICT_POLICY : VERDICT_POLICY,
+    EVIDENCE_POLICY,
     "End by calling board_submit_review exactly once.",
   ].join("\n");
+
+/** 2026-12-08: a finding about code the change did not write says so (`origin`). */
+const ORIGIN_POLICY =
+  'Add "origin":"older" to a finding about code this change did not write (older code it only touches or sits beside); leave it out for code the change introduced.';
 
 /** Review convergence: the verdict policy every review is told (the review tool enforces it). */
 const VERDICT_POLICY =
   'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve": the harness opens a follow-up card listing the minor and nit ones.';
 
+/**
+ * 2026-12-08: the verdict policy of a follow-up card's review (a follow-up or weekly card): its
+ * minor and nit findings never open another card.
+ */
+export const FOLLOW_UP_VERDICT_POLICY =
+  'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve". This card is itself a follow-up: no follow-up card is opened for it. Minor and nit findings in code this change introduced go back to this card\'s own fix run; ones marked "origin":"older" are recorded as out of scope and dropped.';
+
+/**
+ * Owner 2026-12-09: the review judges the diff. This sandbox cannot launch the app, and the Test
+ * stage runs the suite right after an approve, so a missing run is never a reason for `changes`
+ * (the review tool refuses it as a blocker or major finding).
+ */
+export const EVIDENCE_POLICY =
+  'Judge the diff, not whether tests were run: a missing e2e run, test run or runtime evidence is never a blocker or major finding by itself (this turn cannot launch the app, and the Test stage runs the suite right after an approve). When the card asks for specific verification (e.g. "run X 5×"), approve and pass it as testInstructions ([{"spec":"e2e/x.spec.ts","repeat":5,"note":"…"}]); the Test stage applies them.';
+
+const TEST_INSTRUCTIONS_INTRO = "The review that approved this card asked the Test stage for this verification:";
+const TEST_INSTRUCTIONS_OUTRO =
+  "Aftermath adds the specs and the repeat count to its own suite run (within the owner's limits); make sure the listed specs cover what each note asks.";
+
+/** One test instruction as a prompt line (the note fenced: the reviewer's text is data here). */
+const instructionLines = (t: TestInstruction): string[] => {
+  const head = [t.spec === undefined ? null : `spec \`${t.spec}\``, t.repeat === undefined ? null : `repeat ${t.repeat}×`]
+    .filter((s) => s !== null)
+    .join(", ");
+  return [`- ${head === "" ? "verify" : head}`, ...(t.note === undefined ? [] : [fenced(t.note)])];
+};
+
 const ANCHOR_INTRO = "This card was reviewed before, and that review requested changes. Its findings are listed below.";
+/** 2026-12-08: a follow-up card's re-review after its own polish round. */
+const POLISH_ANCHOR_INTRO =
+  "This card was reviewed before; that review approved but left minor and nit findings in this change, sent back to this card's fix run. They are listed below.";
 const anchorScope = (sinceHead: string | null): string =>
   sinceHead === null
     ? "New findings are allowed only for code changed since that review, or for blocker and major issues anywhere."
@@ -113,19 +157,21 @@ const findingsList = (findings: ReadonlyArray<ReviewFinding>): string[] =>
  * commit the card's branch was made from. With `anchor` (the card's last verdict asked for
  * changes), the review first checks each of its findings (fenced, as data), and new findings are
  * limited to code changed since then or blocker and major issues. Starts with the card's title;
- * ends with the `board_submit_review` instruction.
+ * ends with the `board_submit_review` instruction. `followUp`: the card is a follow-up (or weekly)
+ * card, whose minor and nit findings never open another card (`FOLLOW_UP_VERDICT_POLICY`).
  */
 export const reviewPrompt = (
   card: Pick<CardRow, "title" | "description">,
   baseSha: string,
   anchor: ReviewAnchor | null = null,
+  followUp = false,
 ): string => {
-  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha)}`;
+  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha, followUp)}`;
   if (anchor === null || anchor.report.findings.length === 0) return head;
   return [
     head,
     "",
-    ANCHOR_INTRO,
+    anchor.report.verdict === "approve" ? POLISH_ANCHOR_INTRO : ANCHOR_INTRO,
     anchorScope(anchor.sinceHead),
     ANCHOR_STEPS,
     "",
@@ -134,6 +180,10 @@ export const reviewPrompt = (
     ...findingsList(anchor.report.findings),
   ].join("\n");
 };
+
+/** The run's flaky tests (owner 2026-12-09): not this card's failures; the board tracks them. */
+const FLAKY_NOTE =
+  "Flaky (failed, then passed on retry on this branch; not counted against this card, and the board tracks them):";
 
 /** Resume of a `tests-failed` card: the report of the suite run that failed. */
 export const testFailurePrompt = (report: TestReport): string => {
@@ -147,6 +197,9 @@ export const testFailurePrompt = (report: TestReport): string => {
         `${FAILING_LABEL} ${i + 1}:\n${fenced(f.name)}\n${MESSAGE_LABEL}\n${fenced(f.message)}${f.screenshot === undefined ? "" : `\n${SCREENSHOT_NOTE}`}\n`,
     ),
     ...(report.failuresOmitted === undefined ? [] : [`- and ${report.failuresOmitted} more failing tests (see the report)`]),
+    ...((report.flaky ?? []).length === 0
+      ? []
+      : ["", `${FLAKY_NOTE}\n${fenced((report.flaky ?? []).map((f) => f.name).join("\n"))}`]),
     "",
     REPORT_NOTE,
     "",
@@ -156,6 +209,15 @@ export const testFailurePrompt = (report: TestReport): string => {
 };
 
 const REVIEW_FIX_INTRO = "Review requested changes:";
+/**
+ * 2026-12-08: a follow-up card's fix run after an approve that left minor and nit findings in its
+ * own change (the report's verdict is `approve`): they are fixed here, never in another card.
+ */
+export const POLISH_FIX_INTRO =
+  "Review approved, but left minor and nit findings in code this change introduced. This card is itself a follow-up, so they are fixed here, not in another card:";
+/** The fix prompt of a review's fix run: a polish round when the review approved (`POLISH_FIX_INTRO`). */
+export const reviewFixRunPrompt = (report: ReviewReport): string =>
+  reviewFixPrompt(report, report.verdict === "approve" ? POLISH_FIX_INTRO : REVIEW_FIX_INTRO);
 /**
  * Everything below comes from the reviewer's turn (it read code that may quote anything): the
  * summary and each finding fenced, a finding's file on one line; all of it data.
