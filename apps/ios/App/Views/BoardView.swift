@@ -25,8 +25,9 @@ struct BoardView: View {
             }
             if let board = model?.board {
                 let shown = column ?? board.suggestedColumn
+                if !board.goals.isEmpty { GoalsHeader(goals: board.goals) }
                 ColumnPicker(board: board, selected: shown) { column = $0 }
-                CardList(host: host, cards: board.cards(in: shown), column: shown)
+                CardList(host: host, board: board, cards: board.cards(in: shown), column: shown)
             } else if host.updateNeeded == nil {
                 Spacer()
                 VStack(spacing: Theme.Space.s3) {
@@ -170,8 +171,38 @@ extension BoardColumn {
     }
 }
 
+/// Goals 2: the board's goals over its columns, each with its progress ("3/5"). Goals are planned
+/// and opened on the Mac; here they say how far along they are.
+struct GoalsHeader: View {
+    let goals: [BoardCard]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Theme.Space.s2) {
+                ForEach(goals) { goal in
+                    let progress = goal.progress ?? GoalProgress(done: 0, total: 0)
+                    HStack(spacing: Theme.Space.s1) {
+                        Icon(.goal, size: .sm).foregroundStyle(Theme.textMuted)
+                        Text(goal.title).lineLimit(1).foregroundStyle(Theme.text)
+                        Text(progress.text).monospacedDigit().foregroundStyle(Theme.textMuted)
+                    }
+                    .font(Theme.Typeface.sm)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Goal \(goal.title), \(progress.done) of \(progress.total) cards done")
+                    .accessibilityIdentifier("board-goal-\(goal.id)")
+                }
+            }
+            .padding(.horizontal, Theme.Space.s4)
+            .padding(.top, Theme.Space.s2)
+        }
+        .background(Theme.bg)
+        .accessibilityIdentifier("board-goals")
+    }
+}
+
 struct CardList: View {
     let host: HostModel
+    let board: BoardSnapshot
     let cards: [BoardCard]
     let column: BoardColumn
 
@@ -187,12 +218,12 @@ struct CardList: View {
                             NavigationLink {
                                 ThreadScreen(host: host, threadId: threadId)
                             } label: {
-                                CardRow(card: card)
+                                CardRow(card: card, goalTitle: board.goal(of: card)?.title)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("card-\(card.id)")
                         } else {
-                            CardRow(card: card)
+                            CardRow(card: card, goalTitle: board.goal(of: card)?.title)
                                 .accessibilityIdentifier("card-\(card.id)")
                         }
                     }
@@ -207,6 +238,8 @@ struct CardList: View {
 /// run state in a few words, then the meta).
 struct CardRow: View {
     let card: BoardCard
+    /// Goals 2: the card's goal, a small chip on its meta line (nil: no goal).
+    var goalTitle: String?
 
     var body: some View {
         Card(tone: card.badge?.tone == .failed ? .danger : nil, inset: Theme.Space.s3) {
@@ -221,6 +254,11 @@ struct CardRow: View {
                     }
                     if card.threadId == nil {
                         meta(.chat, "No thread yet")
+                    }
+                    if let goalTitle {
+                        meta(.goal, goalTitle)
+                            .accessibilityLabel("Goal: \(goalTitle)")
+                            .accessibilityIdentifier("card-goal-chip")
                     }
                     if let by = card.createdBy {
                         meta(.account, by)

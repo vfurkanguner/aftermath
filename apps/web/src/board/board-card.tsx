@@ -70,14 +70,14 @@ export const cardElement = (root: ParentNode | null, cardId: string): HTMLElemen
  * the title (two lines at most) and one status row (the run state in a few words, then the meta
  * icons). Branch, account, tags and the rest are in the drawer, or in a tooltip.
  */
-export function CardFace({ card }: { card: BoardCardData }) {
+export function CardFace({ card, hideGoal = false }: { card: BoardCardData; hideGoal?: boolean }) {
   const maxRounds = useBoardAutoRounds(card.projectId);
   return (
     <>
       <div data-testid="card-title" className="board-card-title text-ui-base text-text">
         {card.title}
       </div>
-      <CardStatusRow card={card} maxRounds={maxRounds} />
+      <CardStatusRow card={card} maxRounds={maxRounds} hideGoal={hideGoal} />
     </>
   );
 }
@@ -146,10 +146,13 @@ export const BoardCard = memo(function BoardCard({
   projectId,
   id,
   column,
+  inLane = false,
 }: {
   projectId: string;
   id: string;
   column: BoardColumn;
+  /** Goals 2: shown in a goal's swimlane, which already says the goal. */
+  inLane?: boolean;
 }) {
   countCardRender(column);
   const card = useBoardCard(projectId, id);
@@ -157,7 +160,7 @@ export const BoardCard = memo(function BoardCard({
   const actions = useBoardActions();
   const mergeAuto = useBoardMergeAuto(projectId);
   // UI 7: the toolbar's filter hides a card whose title does not hold it; a hidden card takes no drop.
-  const matches = useCardMatches(projectId, card?.title ?? "");
+  const matches = useCardMatches(projectId, card?.title ?? "", card?.parentId);
   const [element, setElement] = useState<Element | null>(null);
   const [nearView, setNearView] = useState(() => index < NEAR_VIEW_FIRST_SLOTS);
   useEffect(() => (element === null ? undefined : observeNear(element, setNearView)), [element]);
@@ -232,7 +235,7 @@ export const BoardCard = memo(function BoardCard({
         onKeyDown={onKeyDown}
         className={HANDLE_CLASS}
       >
-        <CardFace card={card} />
+        <CardFace card={card} hideGoal={inLane} />
       </div>
       <div className="board-card-menu absolute top-1.5 right-1.5">
         <MoveMenu

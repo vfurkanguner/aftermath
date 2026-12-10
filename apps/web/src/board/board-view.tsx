@@ -34,10 +34,11 @@ import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
 import { BoardToolbar } from "./board-toolbar";
-import { getBoardFilter, revealPlan, setBoardFilter } from "./board-ui-store";
+import { clearBoardFilters, getBoardFilter, getGoalFilter, matchesGoal, revealPlan, useBoardView } from "./board-ui-store";
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
+import { GoalLanes, laneCellColumn } from "./goal-lanes";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
 const DRAG_CLICK_GUARD_MS = 250;
@@ -59,7 +60,12 @@ const revealInBoard = (root: HTMLElement | null, el: HTMLElement | null): void =
   const strip = root.querySelector<HTMLElement>('[data-testid="board-columns"]');
   const column = el.closest<HTMLElement>('[data-testid="board-column"]');
   const body = el.closest<HTMLElement>('[data-testid="board-column-body"]');
-  if (strip !== null && column !== null) {
+  // Goals 2: the swimlanes are one scroll box; their cell is not a column.
+  if (strip === null) {
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return;
+  }
+  if (column !== null) {
     const s = strip.getBoundingClientRect();
     const c = column.getBoundingClientRect();
     if (c.left < s.left) strip.scrollLeft -= s.left - c.left;
@@ -237,8 +243,10 @@ const computeDrop = (
   const shown = getShownLists(projectId);
   const from = shownPosition(projectId, cardId);
   if (targetId === cardId) return from === null ? null : { cardId, column: from.column, index: from.index };
-  if (isColumnId(targetId)) {
-    return { cardId, column: targetId, index: shown[targetId].filter((id) => id !== cardId).length };
+  // A column, or a swimlane's cell of one (Goals 2): the end of that column.
+  const dropColumn = isColumnId(targetId) ? targetId : laneCellColumn(targetId);
+  if (dropColumn !== null) {
+    return { cardId, column: dropColumn, index: shown[dropColumn].filter((id) => id !== cardId).length };
   }
   const at = shownPosition(projectId, targetId);
   if (at === null) return previous;
@@ -391,13 +399,15 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         if (focus) el?.focus({ preventScroll: true });
       };
       // A card the filter hides is `display: none`: scrolling to it or focusing it does nothing.
-      const plan = revealPlan(getBoardCard(projectId, cardId)?.title ?? "", getBoardFilter(projectId), focus);
+      const card = getBoardCard(projectId, cardId);
+      const goalOk = matchesGoal(card?.parentId, getGoalFilter(projectId));
+      const plan = revealPlan(card?.title ?? "", getBoardFilter(projectId), focus, goalOk);
       if (plan === "skip") return;
       if (plan === "show") {
         show();
         return;
       }
-      setBoardFilter(projectId, "");
+      clearBoardFilters(projectId);
       // After the cards the filter hid are back on screen.
       requestAnimationFrame(show);
     },
@@ -431,8 +441,8 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       if (cardId === null) return;
       drag.current?.release();
       // Filter-hidden cards still hold their slots: a drop index (and a keyboard drag's arrows)
-      // would count cards the owner cannot see. A drag shows the whole board.
-      setBoardFilter(projectId, "");
+      // would count cards the owner cannot see. A drag shows the whole board (the goal filter too).
+      clearBoardFilters(projectId);
       const from = shownPosition(projectId, cardId);
       drag.current = { cardId, from, release: holdLists(projectId) };
       setDropIndicator(projectId, from === null ? null : { cardId, column: from.column, index: from.index });
@@ -549,6 +559,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   }, [projectId, instructionsId]);
 
   const boardSensorList = boardSensors();
+  const view = useBoardView(projectId);
   return (
     <BoardActionsContext.Provider value={actions}>
       <div
@@ -569,14 +580,18 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
           onDragEnd={onDragEnd}
         >
           <DragMoveWatcher projectId={projectId} dragging={draggingId} />
-          <div
-            data-testid="board-columns"
-            className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pt-1 pb-4"
-          >
-            {BOARD_COLUMNS.map((column) => (
-              <BoardColumn key={column} projectId={projectId} column={column} />
-            ))}
-          </div>
+          {view === "goals" ? (
+            <GoalLanes projectId={projectId} />
+          ) : (
+            <div
+              data-testid="board-columns"
+              className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pt-1 pb-4"
+            >
+              {BOARD_COLUMNS.map((column) => (
+                <BoardColumn key={column} projectId={projectId} column={column} />
+              ))}
+            </div>
+          )}
           <DragOverlay>
             {(source) => <OverlayCard projectId={projectId} id={String(source.id)} />}
           </DragOverlay>

@@ -102,10 +102,22 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
     public let liveKind: String?
     public let createdBy: String?
     public let updatedAt: String
+    /// Goals 2: `goal` for a goal (its column is derived from its cards); nil for an ordinary card.
+    public let kind: String?
+    /// Goals 2: a child card's goal; nil for a card of no goal.
+    public let parentId: String?
+    /// Goals 2, on a goal only: its resolved cards (Done or archived) of all of them.
+    public let progress: GoalProgress?
 
     public var columnKind: BoardColumn? { BoardColumn(rawValue: column) }
 
-    enum CodingKeys: String, CodingKey { case id, projectId, column, rank, title, threadId, badge, queuePosition, liveKind, createdBy, updatedAt }
+    /// Goals 2: a goal (shown in the board's header, never as a card in a column).
+    public var isGoal: Bool { kind == "goal" }
+
+    /// Archived: in Backlog with the `cancelled` badge (contracts `isArchived`).
+    public var isArchived: Bool { column == BoardColumn.backlog.rawValue && badge == .other("cancelled") }
+
+    enum CodingKeys: String, CodingKey { case id, projectId, column, rank, title, threadId, badge, queuePosition, liveKind, createdBy, updatedAt, kind, parentId, progress }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -120,9 +132,24 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
         liveKind = try? c.decodeIfPresent(String.self, forKey: .liveKind)
         createdBy = try? c.decodeIfPresent(String.self, forKey: .createdBy)
         updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        parentId = try? c.decodeIfPresent(String.self, forKey: .parentId)
+        progress = try? c.decodeIfPresent(GoalProgress.self, forKey: .progress)
     }
 
-    public init(id: String, column: String, title: String, threadId: String? = nil, badge: CardBadge? = nil, queuePosition: Int? = nil, liveKind: String? = nil, rank: String = "") {
+    public init(
+        id: String,
+        column: String,
+        title: String,
+        threadId: String? = nil,
+        badge: CardBadge? = nil,
+        queuePosition: Int? = nil,
+        liveKind: String? = nil,
+        rank: String = "",
+        kind: String? = nil,
+        parentId: String? = nil,
+        progress: GoalProgress? = nil
+    ) {
         self.id = id
         projectId = "p"
         self.column = column
@@ -134,6 +161,9 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
         self.liveKind = liveKind
         createdBy = nil
         updatedAt = ""
+        self.kind = kind
+        self.parentId = parentId
+        self.progress = progress
     }
 
     /// The badge's words, with the board's variants (`Queued #2`, `Reviewing…`, `Testing…`).
@@ -163,6 +193,20 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// Goals 2: a goal's progress, its resolved cards of all of them ("3/5").
+public struct GoalProgress: Decodable, Equatable, Sendable {
+    public let done: Int
+    public let total: Int
+
+    public init(done: Int, total: Int) {
+        self.done = done
+        self.total = total
+    }
+
+    /// "3/5".
+    public var text: String { "\(done)/\(total)" }
+}
+
 /// `Board`: one project's cards, sorted by column order then rank (as the host sends them).
 public struct BoardSnapshot: Decodable, Equatable, Sendable {
     public let projectId: String
@@ -181,14 +225,24 @@ public struct BoardSnapshot: Decodable, Equatable, Sendable {
         cards = ((try? c.decode([JSONValue].self, forKey: .cards)) ?? []).compactMap { try? $0.decode(BoardCard.self) }
     }
 
-    /// A column's cards in board order (the host's: column order, then rank).
+    /// A column's cards in board order (the host's: column order, then rank). Goals 2: a goal is
+    /// never a card in a column (the header shows it).
     public func cards(in column: BoardColumn) -> [BoardCard] {
-        cards.filter { $0.column == column.rawValue }
+        cards.filter { $0.column == column.rawValue && !$0.isGoal }
     }
 
     /// Cards with an attention flag, per column (the picker's badges).
     public func attentionCount(in column: BoardColumn) -> Int {
-        cards.filter { $0.column == column.rawValue && $0.badge?.isAttention == true }.count
+        cards(in: column).filter { $0.badge?.isAttention == true }.count
+    }
+
+    /// Goals 2: the board's goals that are not archived, in board order.
+    public var goals: [BoardCard] { cards.filter { $0.isGoal && !$0.isArchived } }
+
+    /// Goals 2: a child card's goal (nil for a card of no goal, or a goal this snapshot lacks).
+    public func goal(of card: BoardCard) -> BoardCard? {
+        guard let parentId = card.parentId else { return nil }
+        return cards.first { $0.id == parentId && $0.isGoal }
     }
 
     /// The column the picker opens on: the first one with a card that needs the owner, else the

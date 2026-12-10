@@ -131,7 +131,8 @@
  * Wide enough for a card's title, branch and run status to read without wrapping into a sliver;
  * the strip scrolls sideways when six columns do not fit (owner's call over fitting at 1440 px).
  */
-.board-column {
+.board-column,
+.board-lane-cell {
   min-width: 240px;
   max-width: 380px;
 }
