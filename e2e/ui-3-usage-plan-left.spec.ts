@@ -21,7 +21,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
-import { disposeTracker, homeOf, launchTracked, newTracker, p10, UI_MS } from "./helpers/phase10";
+import { disposeTracker, homeOf, launchTracked, newTracker, p10, relaunchP10, setupP10, UI_MS } from "./helpers/phase10";
 import { createAccount, DEFAULT_ACCOUNT_NAME } from "./helpers/phase9";
 
 const { evidence, record, writeReport, screenshot } = p10;
@@ -231,8 +231,9 @@ test("plan-left-every-theme", async () => {
 
 test("plan-chip-follows-selected-account", async () => {
   const t = "plan-chip-follows-selected-account";
-  const h = homeOf(tr);
-  let { page, app } = await launchTracked(tr, h);
+  // A project, so "New chat" opens a draft with its composer.
+  let env = await setupP10(tr);
+  let page = env.page;
   // The first account has data (the default scripted windows).
   const first = await openUsageAndCheck(page);
   const firstId = (await first.getAttribute("data-testid"))!.replace("rate-limits-account-", "");
@@ -285,9 +286,8 @@ test("plan-chip-follows-selected-account", async () => {
   await page.mouse.move(0, 0);
 
   // A restart keeps the selection (and the stored limits): the chip still reads B.
-  await app.close();
-  tr.apps.splice(tr.apps.findIndex((a) => a.app === app), 1);
-  ({ page, app } = await launchTracked(tr, h));
+  env = await relaunchP10(tr, env);
+  page = env.page;
   await expect(chipOf(page)).toHaveAttribute("data-account-id", b.id, { timeout: UI_MS });
   await expect(chipOf(page)).toHaveText("Weekly 90% left");
   await screenshot(page, t, "after-restart");
