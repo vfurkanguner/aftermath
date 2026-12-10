@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "card-made goal", "kind": "goal" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "card-made child", "column": "backlog", "parentId": "some-goal" }
+    },
+    {
+      "type": "text",
+      "text": "Tried to plan."
+    }
+  ]
+}
