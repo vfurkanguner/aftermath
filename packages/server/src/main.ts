@@ -78,7 +78,7 @@ parentPort.once("message", ({ data }) => {
   }
   // `dataDir` and `profile` come from the desktop; a parent that names no profile gets the
   // packaged rules (every test switch inert), see `readConfig`.
-  const { token, port, dataDir, profile, dataKey, googleClient, mcpSecrets } = config.value;
+  const { token, port, dataDir, profile, dataKey, googleClient, appleClient, emailSender, mcpSecrets } = config.value;
   // From here on the port also carries the main's SHELL_TO_SERVER messages (window state,
   // notification clicks and closes) and the notifier's SERVER_TO_SHELL ones.
   const shellPort = makeParentShellPort(bufferedPort(parentPort));
@@ -91,6 +91,9 @@ parentPort.once("message", ({ data }) => {
       // Remote access: the Keychain's data key and Google client (never logged, never on disk).
       ...(dataKey === undefined ? {} : { dataKey }),
       ...(googleClient === undefined ? {} : { googleClient }),
+      // Sign in with Apple's client and the magic links' sender (amendment 2026-12-10).
+      ...(appleClient === undefined ? {} : { appleClient }),
+      ...(emailSender === undefined ? {} : { emailSender }),
       // MCP servers: the managed servers' secrets, from the Keychain (memory only).
       ...(mcpSecrets === undefined ? {} : { mcpSecrets }),
     },

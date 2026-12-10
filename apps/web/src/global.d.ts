@@ -13,6 +13,12 @@ declare global {
       setGoogleClient: (v: { clientId: string; clientSecret: string } | null) => Promise<void>;
       /** Whether a Google OAuth client is saved; the client itself never comes back. */
       googleClientConfigured: () => Promise<boolean>;
+      /** Settings → Sign-in → Apple (amendment 2026-12-10): saves (Keychain) or, with `null`, clears Sign in with Apple's client. */
+      setAppleClient?: (v: { servicesId: string; teamId: string; keyId: string; privateKey: string; returnUrl: string } | null) => Promise<void>;
+      appleClientConfigured?: () => Promise<boolean>;
+      /** Settings → Sign-in → Email: saves (Keychain) or, with `null`, clears the Cloudflare sender. */
+      setEmailSender?: (v: { accountId: string; apiToken: string; from: string } | null) => Promise<void>;
+      emailSenderConfigured?: () => Promise<boolean>;
       /** Sign-in: opens the server's own `http://localhost:<port>/auth/…` URL in the system browser; `false` when refused. */
       openAuthUrl?: (url: string) => Promise<boolean>;
       /** Whether the window can be seen, on every minimise/hide/restore/show; returns the remover. */

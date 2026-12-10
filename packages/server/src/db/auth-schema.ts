@@ -41,3 +41,20 @@ export const authMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   for (const statement of [...AUTH_BETTER_AUTH_DDL, ...AUTH_AFTERMATH_DDL]) yield* sql.unsafe(statement);
 });
+
+/**
+ * `0054_auth_methods` (amendment 2026-12-10): a binding may also come from Sign in with Apple or an
+ * email magic link. SQLite cannot alter a CHECK, so `auth_binding` is rebuilt (no other table
+ * references it; its rows are copied as they are).
+ */
+export const authMethodsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE TABLE auth_binding_next (
+    session_id TEXT PRIMARY KEY REFERENCES auth_session(id) ON DELETE CASCADE,
+    method TEXT NOT NULL CHECK (method IN ('google', 'passkey', 'apple', 'magic-link')),
+    bound_at TEXT NOT NULL
+  )`);
+  yield* sql.unsafe(`INSERT INTO auth_binding_next (session_id, method, bound_at) SELECT session_id, method, bound_at FROM auth_binding`);
+  yield* sql.unsafe(`DROP TABLE auth_binding`);
+  yield* sql.unsafe(`ALTER TABLE auth_binding_next RENAME TO auth_binding`);
+});
