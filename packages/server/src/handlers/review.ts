@@ -1,4 +1,4 @@
-import { DiffFailed, ReviewRpcs } from "@aftermath/contracts";
+import { DiffFailed, type DiffBaseChoice, ReviewRpcs } from "@aftermath/contracts";
 import { lstat, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -36,6 +36,15 @@ const withoutRepo = (workdir: string): Effect.Effect<{ readonly state: "no-git" 
     return absent ? { state: "no-git" as const } : null;
   });
 
+/**
+ * The thread's workdir and base, with `head` asked (the side panel's Changes tab, "Uncommitted"):
+ * HEAD of the same checkout, whatever the thread's own base is.
+ */
+const baseOf = (threadId: string, choice: DiffBaseChoice | undefined) =>
+  diffBaseFor(threadId).pipe(
+    Effect.map((spec) => (choice === "head" ? { workdir: spec.workdir, base: { kind: "head" as const } } : spec)),
+  );
+
 export const reviewHandlersLayer = ReviewRpcs.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -43,8 +52,8 @@ export const reviewHandlersLayer = ReviewRpcs.toLayer(
     yield* Effect.forkDetach(sweepStaleDiffTemps);
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     return {
-      GetDiffSummary: ({ threadId }: { threadId: string }) =>
-        diffBaseFor(threadId).pipe(
+      GetDiffSummary: ({ threadId, base }: { threadId: string; base?: DiffBaseChoice }) =>
+        baseOf(threadId, base).pipe(
           Effect.flatMap((spec) =>
             Effect.flatMap(withoutRepo(spec.workdir), (early) =>
               early !== null
@@ -55,8 +64,8 @@ export const reviewHandlersLayer = ReviewRpcs.toLayer(
           withSql,
           dbBoundary("GetDiffSummary"),
         ),
-      GetDiff: ({ threadId, paths }: { threadId: string; paths?: readonly string[] }) =>
-        diffBaseFor(threadId).pipe(
+      GetDiff: ({ threadId, base, paths }: { threadId: string; base?: DiffBaseChoice; paths?: readonly string[] }) =>
+        baseOf(threadId, base).pipe(
           Effect.flatMap((spec) =>
             Effect.flatMap(withoutRepo(spec.workdir), (early) =>
               early !== null

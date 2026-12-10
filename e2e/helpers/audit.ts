@@ -171,6 +171,36 @@ async function openDemoEditor(ctx: AuditContext): Promise<void> {
   await expect(page.locator(".cm-content")).toContainText("8081", { timeout: UI_MS });
 }
 
+/** The Changes audit's chat (one, reused by every theme's screen). */
+const changesChat: { threadId: string | null } = { threadId: null };
+
+/**
+ * Side panel Changes (2026-12-10): beacon-api's uncommitted edit in a chat's Changes tab, the
+ * file listed with its status letter and counts, its diff below (the diff renderer in the theme).
+ */
+async function openDemoChanges(ctx: AuditContext): Promise<void> {
+  const { page, seed } = ctx;
+  const repo = seed.repos.beacon!;
+  writeFileSync(join(repo, "src/server.ts"), "export const port = 8082;\n");
+  const threadId = changesChat.threadId ?? (await createThread(page, seed.projectIds.beacon!, "Changes audit", { permissionMode: "auto" })).id;
+  changesChat.threadId = threadId;
+  await expect(threadRow(page, threadId)).toBeVisible({ timeout: UI_MS });
+  await openThreadById(page, threadId);
+  if ((await page.getByTestId("side-panel").getAttribute("data-open")) !== "true") await page.getByTestId("toggle-side-panel").click();
+  const changes = page.getByTestId("changes-tab");
+  if ((await changes.count()) === 0) {
+    const tab = page.locator('[data-testid="side-tab"][data-kind="changes"]');
+    if ((await tab.count()) > 0) await tab.first().click();
+    else await page.locator('[data-testid="side-kind-card"][data-kind="changes"]').click();
+  }
+  await expect(changes).toBeVisible({ timeout: UI_MS });
+  await page.getByTestId("changes-refresh").click();
+  const row = page.locator('[data-testid="changes-row"][data-path="src/server.ts"]');
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  await row.locator("button").first().click();
+  await expect(page.getByTestId("changes-file")).toHaveAttribute("data-path", "src/server.ts", { timeout: UI_MS });
+}
+
 const streaming: { threadId: string | null } = { threadId: null };
 /** The theme a design-system screen replaced, restored by its `leave`. */
 const dsPrevious: { theme: { id: string; scheme: string } | null } = { theme: null };
@@ -688,6 +718,25 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       leave: async ({ page }) => {
         await resetScreen(page);
         // The column closed, so the next screens see the dock as before.
+        if ((await page.getByTestId("side-panel").getAttribute("data-open")) === "true") await page.getByTestId("toggle-side-panel").click();
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
+  // The side panel's Changes tab in every theme (list, badge and diff), at the default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `changes-${theme.id}`,
+      viewports: ["default"],
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await openDemoChanges(ctx);
+      },
+      leave: async ({ page }) => {
+        await resetScreen(page);
         if ((await page.getByTestId("side-panel").getAttribute("data-open")) === "true") await page.getByTestId("toggle-side-panel").click();
         const back = dsPrevious.theme;
         dsPrevious.theme = null;

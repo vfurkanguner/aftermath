@@ -1,7 +1,8 @@
-import { lazy, type ReactNode, Suspense } from "react";
+import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
 import { atCapNote, browserTabCap, canOpenBrowserTab } from "./browser/browser-store";
 import { BROWSER_KIND_TITLE, BrowserTab } from "./browser/browser-tab";
+import { ChangesBadge } from "./changes/changes-badge";
 import { DEVICE_KIND_TITLE, DeviceTab } from "./device/device-tab";
 import { SideTerminal } from "./side-terminal";
 import type { SideTab } from "./side-tabs-store";
@@ -13,13 +14,16 @@ import { type IconName } from "@/components/ui/icon";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor" | "changes";
 
 export const NEW_TAB_TITLE = "New tab";
 
 /** The Editor (CodeMirror) loads with its first tab, not with the app. */
 const EDITOR_KIND_TITLE = "Editor";
 const EditorTab = lazy(() => import("./editor/editor-tab").then((m) => ({ default: m.EditorTab })));
+/** Changes (the diff renderer) loads with its first tab, not with the app. */
+const CHANGES_KIND_TITLE = "Changes";
+const ChangesTab = lazy(() => import("./changes/changes-tab").then((m) => ({ default: m.ChangesTab })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
 
 export interface SideKind {
@@ -30,6 +34,8 @@ export interface SideKind {
   /** Why the card is disabled (a function: it depends on the chat). */
   readonly disabledNote?: string | ((chat: ActiveChat) => string);
   render(props: { chat: ActiveChat; tab: SideTab }): ReactNode;
+  /** A count beside the tab's title in the strip (Changes: the changed files). */
+  readonly Badge?: ComponentType<{ chatKey: string }>;
 }
 
 export const SIDE_KINDS: readonly SideKind[] = [
@@ -80,6 +86,20 @@ export const SIDE_KINDS: readonly SideKind[] = [
         <EditorTab chat={chat} tab={tab} />
       </Suspense>
     ),
+  },
+  {
+    id: "changes",
+    title: CHANGES_KIND_TITLE,
+    icon: "diff",
+    // The diff is read per thread: a draft has none yet (a worktree draft not even a checkout).
+    enabled: (chat) => chat.threadId !== null && !chat.worktreePending,
+    disabledNote: WORKTREE_PENDING_NOTE,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <ChangesTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
+    Badge: ChangesBadge,
   },
 ];
 

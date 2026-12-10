@@ -3,6 +3,7 @@ import {
   DIFF_MAX_FILES,
   DIFF_TOTAL_MAX_BYTES,
   DIFF_REFRESH_COALESCE_MS,
+  type DiffBaseChoice,
   type DiffFailed,
   type DiffFile,
   type DiffResult,
@@ -294,7 +295,14 @@ type OkDiff = Extract<DiffResult, { state: "ok" }>;
  * and on every invalidation of its project. A failure keeps the last result (`error` set marks
  * it stale). Nothing runs while disabled.
  */
-export const useDiff = (threadId: string, projectId: string, enabled: boolean, worktree = false): DiffState => {
+export const useDiff = (
+  threadId: string,
+  projectId: string,
+  enabled: boolean,
+  worktree = false,
+  /** `head`: only what is not committed yet (the side panel's Changes tab). */
+  base: DiffBaseChoice = "default",
+): DiffState => {
   const [listing, setListing] = useState<DiffResult | null>(null);
   const [patches, setPatches] = useState<ReadonlyMap<string, DiffFile>>(() => new Map());
   const [loading, setLoading] = useState(false);
@@ -322,6 +330,8 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean, w
     failed: new Map<string, DiffError>() as ReadonlyMap<string, DiffError>,
     flushQueued: false,
     alive: false,
+    /** The base the held listing and patches were read against. */
+    base,
     flush: (): void => undefined,
   });
 
@@ -329,6 +339,23 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean, w
     if (!enabled) return;
     const st = ref.current;
     st.alive = true;
+    const baseArg = base === "head" ? { base } : {};
+    if (st.base !== base) {
+      // Another base is another listing: nothing of the old one is shown as this one's.
+      st.base = base;
+      // A read of the old base still in flight is older than anything shown from now on.
+      st.published = st.started;
+      st.listing = null;
+      st.patches = new Map();
+      st.since = new Map();
+      st.lru = new Map();
+      st.bytes = 0;
+      st.failed = new Map();
+      setListing(null);
+      setPatches(st.patches);
+      setFailures(st.failed);
+      setError(null);
+    }
     /** Publishes `next`, first dropping patches past the byte budget (never a wanted one). */
     const publishPatches = (next: Map<string, DiffFile>): void => {
       const lru = new Map<string, number>();
@@ -386,10 +413,11 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean, w
       for (const p of batch) st.inflight.add(p);
       st.batches += 1;
       const since = st.started;
-      void call((c) => c.GetDiff({ threadId, paths: batch })).then((r) => {
+      void call((c) => c.GetDiff({ threadId, paths: batch, ...baseArg })).then((r) => {
         for (const p of batch) st.inflight.delete(p);
         st.batches -= 1;
-        if (!st.alive) return;
+        // A batch of another base (the owner switched meanwhile) is not this listing's.
+        if (!st.alive || st.base !== base) return;
         // Whatever waited behind the cap goes now.
         if (st.wanted.size > 0) queueFlush();
         if (since < st.published) {
@@ -436,8 +464,8 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean, w
       const mine = st.started;
       const asked = [...st.wanted].slice(0, DIFF_MAX_FILES);
       setLoading(true);
-      const r = await call((c) => c.GetDiff({ threadId, paths: asked }));
-      if (!st.alive || mine <= st.published) return;
+      const r = await call((c) => c.GetDiff({ threadId, paths: asked, ...baseArg }));
+      if (!st.alive || mine <= st.published || st.base !== base) return;
       st.published = mine;
       if (mine === st.started) setLoading(false);
       if (!r.ok) {
@@ -491,7 +519,7 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean, w
       watchers.delete(watcher);
       syncFocusListener();
     };
-  }, [threadId, projectId, enabled, worktree]);
+  }, [threadId, projectId, enabled, worktree, base]);
 
   const want = useCallback((path: string, wanted: boolean) => {
     const st = ref.current;

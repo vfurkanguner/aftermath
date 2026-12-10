@@ -37,6 +37,7 @@ import { ScmHistory } from "./scm-history";
 import { conflictCardText, landDraft } from "./scm-part2-view";
 import { ScmSyncLine } from "./scm-sync-line";
 import { diffOfSelected, type ScmSelected } from "./selected-diff";
+import { onScmReveal, type ScmReveal, takeScmReveal } from "./scm-reveal";
 import { scmKeyAction, ScmToolbar } from "./scm-toolbar";
 import {
   agoText,
@@ -99,6 +100,10 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const [now, setNow] = useState(() => Date.now());
   const targetRef = useRef(target);
   targetRef.current = target;
+  /** The target the shown status was read for (a reveal selects only in its own target's rows). */
+  const statusFor = useRef<string | null>(null);
+  /** "Open in Source Control" from the side panel's Changes tab: the file to select once listed. */
+  const [reveal, setReveal] = useState<ScmReveal | null>(null);
   /** The box as it is now (a ✨ draft lands seconds later; text typed meanwhile must not be lost). */
   const messageRef = useRef(message);
   messageRef.current = message;
@@ -118,8 +123,10 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       again.current = true;
       return;
     }
-    if (s.ok) setStatus(s.value);
-    else setNotice({ kind: "error", text: errorText(s.error) });
+    if (s.ok) {
+      statusFor.current = targetValue(t);
+      setStatus(s.value);
+    } else setNotice({ kind: "error", text: errorText(s.error) });
     if (list.ok) setTargets(list.value);
     if (u.ok) setUndo(u.value);
     setNow(Date.now());
@@ -166,6 +173,31 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
 
   const ok = status?.state === "ok" ? status : null;
   const groups = useMemo(() => (ok === null ? [] : groupsOf(ok.entries)), [ok]);
+
+  // A reveal asked before this body mounted, and every one asked while it is.
+  useEffect(() => {
+    const take = () => {
+      const r = takeScmReveal(projectId);
+      if (r === null) return;
+      setView("changes");
+      setTarget((cur) => (targetValue(cur) === targetValue(r.target) ? cur : r.target));
+      // Selected only from a status read after the request: the file may have changed just now.
+      statusFor.current = null;
+      setReveal(r);
+      void refresh();
+    };
+    take();
+    return onScmReveal((id) => {
+      if (id === projectId) take();
+    });
+  }, [projectId, refresh]);
+  useEffect(() => {
+    if (reveal === null || ok === null || statusFor.current !== targetValue(reveal.target) || targetValue(target) !== targetValue(reveal.target)) return;
+    const rows = groups.flatMap((g) => g.rows).filter((r) => r.entry.path === reveal.path);
+    const row = rows.find((r) => r.side === "unstaged") ?? rows[0];
+    if (row !== undefined) setSelected({ path: row.entry.path, side: row.side });
+    setReveal(null);
+  }, [reveal, ok, groups, target]);
   const staged = ok === null ? 0 : stagedCount(ok.entries);
   const readOnly = ok === null || ok.writeBlock !== null || busy !== null;
   const conflictPaths = useMemo(() => (ok === null ? "" : ok.entries.filter((e) => e.kind === "unmerged").map((e) => e.path).join("\0")), [ok]);

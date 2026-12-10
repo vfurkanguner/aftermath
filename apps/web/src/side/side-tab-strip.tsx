@@ -73,6 +73,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
             {tabs.map((tab) => {
               const selected = tab.id === activeId;
               const glyph = kindOf(tab.kind)?.icon;
+              const Badge = kindOf(tab.kind)?.Badge;
               const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;
               const title = titleOf(tab);
               return (
@@ -103,6 +104,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   <span data-testid="side-tab-title" title={tab.kind === "browser" ? title : undefined} className={tab.kind === "browser" ? BROWSER_TITLE_CLASS : undefined}>
                     {title}
                   </span>
+                  {Badge === undefined ? null : <Badge chatKey={chatKey} />}
                 </button>
               );
             })}

@@ -92,15 +92,23 @@ export class DiffFailed extends Schema.TaggedError<DiffFailed>()("DiffFailed", {
   ]),
 }) {}
 
+/**
+ * Which base a diff is read against. `default`: the thread's own (a worktree thread's branch
+ * point, else HEAD); `head`: HEAD of the thread's checkout, i.e. only what is not committed yet.
+ */
+export const DiffBaseChoice = Schema.Literals(["default", "head"]);
+export type DiffBaseChoice = typeof DiffBaseChoice.Type;
+
 export const ReviewRpcs = RpcGroup.make(
   Rpc.make("GetDiffSummary", {
-    payload: { threadId: Schema.String },
+    payload: { threadId: Schema.String, base: Schema.optionalKey(DiffBaseChoice) },
     success: DiffSummary,
     error: Schema.Union([NotFound, DiffFailed, DbError]),
   }),
   Rpc.make("GetDiff", {
     payload: {
       threadId: Schema.String,
+      base: Schema.optionalKey(DiffBaseChoice),
       /**
        * Only these files get a patch (the visible ones first); every changed file is still
        * listed. Absent: every listed file. At most DIFF_MAX_FILES paths.
