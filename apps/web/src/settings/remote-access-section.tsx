@@ -207,7 +207,8 @@ function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
     void call((c) => c.SetRemoteReach({ reach, sameUserCheck }))
       .then((r) => {
         setFailed(!r.ok);
-        if (!r.ok) setPicked(null);
+        // Only this save's choice: a newer one still waiting on its timer stays shown.
+        if (!r.ok) setPicked((current) => (current === reach ? null : current));
       })
       .finally(() => setBusy(false));
   };
