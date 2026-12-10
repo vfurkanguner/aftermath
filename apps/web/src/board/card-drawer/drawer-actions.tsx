@@ -98,7 +98,7 @@ export function DrawerPrimaryAction({
       disabled={busy || (action === "merge" && words.merging)}
       onClick={() => view.run(handlers)}
     >
-      <Icon name={view.icon} size="sm" aria-hidden="true" />
+      <Icon name={view.icon} size="auto" aria-hidden="true" />
       {view.label}
     </Button>
   );

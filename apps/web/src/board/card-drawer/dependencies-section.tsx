@@ -19,7 +19,7 @@ const DEPENDS_ON_MAX = 10;
 const COPY = {
   heading: "Depends on",
   add: "Add",
-  none: "Nothing",
+  none: "None",
   noneHint: "With auto-pull on, it starts as soon as a slot is free.",
   noCards: "No other cards on this board.",
   remove: (title: string) => `Remove dependency on ${title}`,

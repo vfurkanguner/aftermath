@@ -199,6 +199,49 @@ export async function drawerMenuItem(page: Page, testId: string): Promise<Locato
   return item;
 }
 
+/** Closes the drawer's `…` menu when it is open (Escape goes to the menu, not the drawer). */
+export async function closeDrawerMenu(page: Page): Promise<void> {
+  const menu = page.getByTestId("drawer-more-menu");
+  if (await menu.isVisible()) {
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  }
+}
+
+/**
+ * UI 5: a drawer action wherever it is: the header's one action for the card's state, or an item
+ * of `…` (a Done card that can merge shows Merge now first and Remove worktree in the menu).
+ * Waits until it is in one of them; an opened menu stays open (the item is clickable).
+ */
+export async function drawerAction(page: Page, testId: string, timeout = 10_000): Promise<Locator> {
+  const drawer = page.getByTestId("card-drawer");
+  const inline = drawer.getByTestId(testId);
+  const menu = page.getByTestId("drawer-more-menu");
+  const item = menu.getByTestId(testId);
+  let found: Locator | null = null;
+  await expect
+    .poll(
+      async () => {
+        if (await inline.isVisible()) {
+          found = inline;
+          return true;
+        }
+        if (!(await menu.isVisible())) await drawer.getByTestId("drawer-more").click();
+        await expect(menu).toBeVisible();
+        if ((await item.count()) > 0) {
+          found = item;
+          return true;
+        }
+        await page.keyboard.press("Escape");
+        await expect(menu).toHaveCount(0);
+        return false;
+      },
+      { timeout, intervals: [250] },
+    )
+    .toBe(true);
+  return found!;
+}
+
 /** Titles in a column, in order. */
 export function cardsIn(page: Page, col: string): Promise<string[]> {
   return column(page, col)

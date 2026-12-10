@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { card, cardDetail, type DrawerTabId, drawerTab, git, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { card, cardDetail, drawerAction, type DrawerTabId, drawerTab, git, rpcCard, rpcMove, startToast } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { storedEvents } from "./helpers/phase9";
 import {
@@ -649,7 +649,7 @@ test("badge-tests-failed", async () => {
   // A failure that waits for the owner: the attention icon (not a lamp), in the danger tone.
   await expect(badge.getByTestId("card-attention-icon")).toBeVisible();
   await expect(badge.locator("[data-run-lamp]")).toHaveCount(0);
-  await expect(badge).toHaveClass(/\btext-danger\b/);
+  await expect(badge).toHaveClass(/\btext-status-danger\b/);
   // In progress: the agent can be resumed with the report.
   await expect(el.getByTestId("card-resume")).toHaveText("Resume");
   await expect(el.getByTestId("card-run-tests")).toHaveCount(0);
@@ -672,7 +672,7 @@ test("badge-test-error", async () => {
   // A failure that waits for the owner: the attention icon (not a lamp), in the danger tone.
   await expect(badge.getByTestId("card-attention-icon")).toBeVisible();
   await expect(badge.locator("[data-run-lamp]")).toHaveCount(0);
-  await expect(badge).toHaveClass(/\btext-danger\b/);
+  await expect(badge).toHaveClass(/\btext-status-danger\b/);
   // In Test: "Run tests again", never "Resume".
   await expect(el.getByTestId("card-run-tests")).toHaveText(RUN_TESTS_AGAIN);
   await expect(el.getByTestId("card-resume")).toHaveCount(0);
@@ -831,7 +831,7 @@ test("drawer-remove-terminal-open", async () => {
   expect(await listed()).toBe(1);
 
   const d = await openDrawer(e, "echo terminal card");
-  await d.getByTestId("drawer-remove-worktree").click();
+  await (await drawerAction(e.page, "drawer-remove-worktree", UI_MS)).click();
   await e.page.getByTestId("drawer-remove-dialog-confirm").click();
   await expect(d.getByTestId("drawer-action-error")).toHaveText(TERMINAL_OPEN, { timeout: UI_MS });
   expect(existsSync(wtPath)).toBe(true);

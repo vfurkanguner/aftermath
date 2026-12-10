@@ -67,7 +67,7 @@ export function DrawerHeader({
           maxLength={CARD_TITLE_MAX}
           onChange={(e) => onTitleChange(e.target.value)}
           onBlur={onTitleBlur}
-          className="-mx-1.5 mr-1 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-ui-title font-semibold text-text outline-none hover:border-border focus:border-text-muted"
+          className="-mx-1.5 mr-1 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-ui-title font-semibold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
         />
         {onOpenThread !== null ? (
           <Button

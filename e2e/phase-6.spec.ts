@@ -25,6 +25,8 @@ import {
   createCard,
   diag,
   dragCard,
+  closeDrawerMenu,
+  drawerAction,
   drawerMenuItem,
   git,
   handleOf,
@@ -80,7 +82,6 @@ const PROMOTE_SLACK_MS = 500;
 const IDLE_AFTER_STOP_MS = 2_000;
 const LAYOUT_SAVE_MS = 10_000;
 const SHA7 = 7;
-const DANGER_RGB = "rgb(239, 68, 68)";
 /** M6: one copy for every `unsupported` cause (git version, attributes, object format, size). */
 const UNSUPPORTED_COPY = "This repository or git version can't host card worktrees safely; create the worktree with your own git.";
 const CONTINUE = "Continue the task.";
@@ -756,8 +757,18 @@ test("failure-shows-red", async () => {
   await dragCard(page, "fail z", "in_progress", 0);
   await waitBadge(page, "fail z", "failed", WITHIN_START_MS + UI_TIMEOUT_MS);
   expect(await card(page, "fail z").getAttribute("data-column")).toBe("in_progress");
+  // UI 7: the badge takes the theme's danger status colour (`--status-danger`), not a fixed red.
   const color = await card(page, "fail z").getByTestId("card-badge").evaluate((el) => getComputedStyle(el).color);
-  expect(color).toBe(DANGER_RGB);
+  const danger = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--status-danger)";
+    document.body.append(probe);
+    const c = getComputedStyle(probe).color;
+    probe.remove();
+    return c;
+  });
+  expect(color).toBe(danger);
+  await expect(card(page, "fail z").getByTestId("card-badge")).toHaveClass(/\btext-status-danger\b/);
   const drawer = await openDrawer(page, card(page, "fail z"));
   await expect(drawer.getByTestId("drawer-last-error")).toHaveText("Simulated agent failure", { timeout: UI_TIMEOUT_MS });
   await closeDrawer(page);
@@ -1279,8 +1290,10 @@ test("remove-worktree", async () => {
   await rpcMove(page, keepId, "done", 0);
   await waitColumn(page, "echo keep", "done", UI_TIMEOUT_MS);
   drawer = await openDrawer(page, card(page, "echo keep"));
-  await expect(drawer.getByTestId("drawer-remove-worktree")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  // UI 5: the header's action, or in `…` when Merge now comes first.
+  await expect(await drawerAction(page, "drawer-remove-worktree", UI_TIMEOUT_MS)).toBeVisible();
   await screenshot(page, "remove-worktree", "done");
+  await closeDrawerMenu(page);
   // Its chat: a move by RPC opens no tab (only a start from this window's drag does), so the
   // drawer's Open thread opens it.
   await drawer.getByTestId("drawer-open-thread").click();
@@ -1300,7 +1313,7 @@ test("remove-worktree", async () => {
   await expect.poll(async () => (await terminals(page)).length, { timeout: UI_TIMEOUT_MS }).toBe(0);
 
   drawer = await openDrawer(page, card(page, "echo keep"));
-  await drawer.getByTestId("drawer-remove-worktree").click();
+  await (await drawerAction(page, "drawer-remove-worktree", UI_TIMEOUT_MS)).click();
   await expect(page.getByTestId("drawer-delete-branch")).not.toBeChecked();
   await page.getByTestId("drawer-remove-dialog-confirm").click();
   await expect(drawer.getByTestId("drawer-remove-note")).toHaveText("Worktree removed.", { timeout: UI_TIMEOUT_MS });
@@ -1321,7 +1334,7 @@ test("remove-worktree", async () => {
   // file written before it would be committed and the tree clean again.
   writeFileSync(join(dirtyWt, "scratch.txt"), "untracked\n");
   drawer = await openDrawer(page, cardById(page, dirtyCard.card.id));
-  await drawer.getByTestId("drawer-remove-worktree").click();
+  await (await drawerAction(page, "drawer-remove-worktree", UI_TIMEOUT_MS)).click();
   await page.getByTestId("drawer-remove-dialog-confirm").click();
   await expect(page.getByTestId("drawer-remove-dirty-dialog")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   expect(existsSync(join(dirtyWt, "scratch.txt"))).toBe(true);
@@ -1353,7 +1366,7 @@ test("remove-worktree", async () => {
   git(mergeWt, "commit", "-q", "-m", "card work");
   await rpcMove(page, merge.card.id, "done", 0);
   drawer = await openDrawer(page, cardById(page, merge.card.id));
-  await drawer.getByTestId("drawer-remove-worktree").click();
+  await (await drawerAction(page, "drawer-remove-worktree", UI_TIMEOUT_MS)).click();
   await page.getByTestId("drawer-delete-branch").check();
   await page.getByTestId("drawer-remove-dialog-confirm").click();
   await expect(drawer.getByTestId("drawer-remove-note")).toHaveText("Branch kept: it has unmerged commits.", { timeout: UI_TIMEOUT_MS });
@@ -2245,10 +2258,11 @@ test("removal-timeout-marks-failed", async () => {
   }
   await rpcMove(page, c.card.id, "done", 0);
   let drawer = await openDrawer(page, cardById(page, c.card.id));
-  await drawer.getByTestId("drawer-remove-worktree").click();
+  await (await drawerAction(page, "drawer-remove-worktree", UI_TIMEOUT_MS)).click();
   await page.getByTestId("drawer-remove-dialog-confirm").click();
   await expect(drawer.getByTestId("drawer-removal-failed")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await expect(drawer.getByTestId("drawer-remove-worktree")).toHaveText("Retry removal");
+  await expect(await drawerAction(page, "drawer-remove-worktree")).toHaveText("Retry removal");
+  await closeDrawerMenu(page);
   const failedDetail = await cardDetail(page, c.card.id);
   expect(failedDetail.worktree?.state).toBe("removal-failed");
   expect(failedDetail.card.worktree).toBe("removal-failed");
@@ -2443,7 +2457,7 @@ test("removal-in-flight", async () => {
   await expect(card(page, "hang beside removal")).toBeVisible({ timeout: UI_TIMEOUT_MS });
 
   const drawer = await openDrawer(page, cardById(page, held.card.id));
-  await drawer.getByTestId("drawer-remove-worktree").click();
+  await (await drawerAction(page, "drawer-remove-worktree", UI_TIMEOUT_MS)).click();
   await page.getByTestId("drawer-remove-dialog-confirm").click();
   const removalAt = Date.now();
   await expect(drawer.getByTestId("drawer-worktree-removing")).toHaveText("Removing the worktree…", { timeout: UI_TIMEOUT_MS });

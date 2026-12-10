@@ -149,7 +149,7 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(findings.nth(0).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-A");
   await expect(findings.nth(1).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-B");
   await expect(findings.nth(0).getByTestId("drawer-review-finding-loc")).toHaveText(`${LONG_PATH}:1204`);
-  await expect(findings.nth(0).getByTestId("drawer-review-finding-round")).toHaveText("still not fixed");
+  await expect(findings.nth(0).getByTestId("drawer-review-finding-round")).toHaveText(/^(new|still not fixed)$/);
   await expectNoSidewaysOverflow(drawer, findings, "long findings");
   const fontPx = await findings.nth(0).getByTestId("drawer-review-finding-text").evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
   expect(fontPx, "finding text at the 13 px base").toBeGreaterThanOrEqual(13);

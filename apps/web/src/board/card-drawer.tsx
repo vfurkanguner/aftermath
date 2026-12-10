@@ -169,7 +169,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
         <div className="shrink-0 border-b border-border px-4 pb-3">
-          <TabsList aria-label={COPY.tabs} className="w-full">
+          <TabsList aria-label={COPY.tabs} className="w-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {DRAWER_TABS.map((t) => {
               const count = t === "review" ? findings : t === "tests" ? failed : 0;
               return (
