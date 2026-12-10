@@ -1,8 +1,7 @@
 import type { DockviewPanelApi } from "dockview-react";
-import { EllipsisIcon, type LucideIcon, XIcon } from "lucide-react";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { ContextMenu, ContextMenuTrigger, isContextMenuKey } from "@/components/ui/context-menu";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { useDockLayoutVersion } from "./tab-actions";
 import { TabMenuContent } from "./tab-menu";
 
@@ -20,7 +19,7 @@ export interface DockTabProps {
   /** Drawn before the title: a status dot. */
   readonly leading?: ReactNode;
   /** The kind's icon: a pinned tab shows it alone (UI 6). */
-  readonly icon: LucideIcon;
+  readonly icon: IconName;
   /** Draw the icon before the title on an unpinned tab too (Usage, Settings). */
   readonly showIcon?: boolean;
 }
@@ -134,12 +133,12 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
         >
           {pinned ? (
             <>
-              <Icon icon={icon} data-testid="dock-tab-pinned-icon" className="text-text-muted" />
+              <Icon name={icon} data-testid="dock-tab-pinned-icon" className="text-text-muted" />
               {leading}
             </>
           ) : (
             <>
-              {showIcon ? <Icon icon={icon} size="sm" className="text-text-muted" /> : null}
+              {showIcon ? <Icon name={icon} size="sm" className="text-text-muted" /> : null}
               {leading}
               {/*
                 * At least 80 px: a click in the middle of a tab lands on its title (and activates
@@ -166,7 +165,7 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
                   if (rootRef.current !== null) openMenuAt(rootRef.current, r.left, r.bottom);
                 }}
               >
-                <Icon icon={EllipsisIcon} size="sm" />
+                <Icon name="more" size="sm" />
               </span>
               <span
                 data-testid="dock-tab-close"
@@ -175,7 +174,7 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
                 {...stopPress}
                 onClick={close}
               >
-                <XIcon className="size-3.5" />
+                <Icon name="close" size="sm" />
               </span>
             </>
           )}

@@ -1,10 +1,10 @@
 import { accountLabel, CARD_TITLE_MAX } from "@aftermath/contracts";
-import { Plus } from "lucide-react";
 import { type KeyboardEvent, useCallback, useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAccounts } from "@/data/accounts";
 import { createCard } from "@/data/board";
 import { useAgents } from "@/data/store";
+import { Icon } from "@/components/ui/icon";
 
 /**
  * `+` in the Backlog and To Do headers: an inline title input. Enter creates the card at the top
@@ -75,7 +75,7 @@ export function NewCard({
         onClick={() => setEditing(true)}
         className="ml-auto flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
       >
-        <Plus className="size-4" aria-hidden="true" />
+        <Icon name="add" aria-hidden="true" />
       </button>
     );
   }

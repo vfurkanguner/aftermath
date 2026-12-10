@@ -1,5 +1,4 @@
 import { type Account, type ExtraUsage, type RateLimitStatus, accountLabel } from "@aftermath/contracts";
-import { GaugeIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -122,7 +121,7 @@ function CheckNow({ accountId, state, onCheck, quiet }: { accountId: string; sta
       disabled={running}
       onClick={onCheck}
     >
-      <Icon icon={RefreshCwIcon} size="sm" className={running ? "animate-spin" : undefined} />
+      <Icon name="refresh" size="sm" className={running ? "animate-spin" : undefined} />
       {running ? "Checking…" : "Check now"}
     </Button>
   );
@@ -173,7 +172,7 @@ function AccountCard({
         {!data ? (
           <EmptyState
             data-testid="usage-plan-empty"
-            icon={GaugeIcon}
+            icon="quota"
             title={NO_DATA_TITLE}
             description={apiKey ? NOT_A_PLAN : NO_DATA_REASON}
             action={canCheck ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet={false} /> : undefined}
@@ -230,7 +229,7 @@ export function PlanLeft({
     <Section data-testid="usage-rate-limits" title="Plan left" grouped={false}>
       {views.length === 0 ? (
         <Card>
-          <EmptyState data-testid="usage-plan-empty" icon={GaugeIcon} title={NO_DATA_TITLE} description={NO_DATA_REASON} />
+          <EmptyState data-testid="usage-plan-empty" icon="quota" title={NO_DATA_TITLE} description={NO_DATA_REASON} />
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 @2xl/usage:grid-cols-2">

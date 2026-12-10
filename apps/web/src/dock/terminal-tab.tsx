@@ -1,6 +1,5 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
-import { SquareTerminalIcon } from "lucide-react";
 import { useProject } from "@/data/store";
 import { useTerminalExited, useTerminalInputLost } from "@/terminal/terminal-client";
 import { DockTab } from "./dock-tab";
@@ -22,7 +21,7 @@ export function TerminalTab({ api, params }: IDockviewPanelHeaderProps<DockPanel
   return (
     <DockTab
       api={api}
-      icon={SquareTerminalIcon}
+      icon="terminal"
       title={title}
       attrs={{
         "data-kind": "terminal",

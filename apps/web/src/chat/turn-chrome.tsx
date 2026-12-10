@@ -1,10 +1,10 @@
 import type { PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
-import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import { useEffect, useState } from "react";
 import { AftermathMark } from "./aftermath-mark";
 import { isShellPart, type ToolPart } from "./tool-row";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The turn's chrome around its parts: the live line while it runs (the mark at work, what the
@@ -142,11 +142,11 @@ export function CopyAction({
       )}
     >
       {result === "copied" ? (
-        <CheckIcon className="size-3.5 text-ok" aria-hidden />
+        <Icon name="check" size="sm" className="text-ok" aria-hidden />
       ) : result === "failed" ? (
-        <XIcon className="size-3.5 text-danger" aria-hidden />
+        <Icon name="close" size="sm" className="text-danger" aria-hidden />
       ) : (
-        <CopyIcon className="size-3.5" aria-hidden />
+        <Icon name="copy" size="sm" aria-hidden />
       )}
     </button>
   );

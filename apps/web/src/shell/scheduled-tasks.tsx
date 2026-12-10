@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClockIcon, MoonIcon, PlayIcon, PlusIcon } from "lucide-react";
 import {
   accountLabel,
   instantToLocalDateTime,
@@ -120,12 +119,12 @@ function NewTaskButton({
   const testId = nightly ? "scheduled-new-nightly" : "scheduled-new";
   const label = nightly ? (
     <>
-      <Icon icon={MoonIcon} />
+      <Icon name="sleep" />
       Nightly e2e
     </>
   ) : (
     <>
-      <Icon icon={PlusIcon} />
+      <Icon name="add" />
       New task
     </>
   );
@@ -210,7 +209,7 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
             disabled={task.activeRun !== null}
             onClick={() => void runNow()}
           >
-            <Icon icon={PlayIcon} />
+            <Icon name="play" />
             Run now
           </Button>
           <Switch
@@ -265,7 +264,7 @@ export function ScheduledPanel() {
           ) : (
             <EmptyState
               data-testid="scheduled-empty"
-              icon={CalendarClockIcon}
+              icon="scheduled"
               title="No scheduled tasks"
               description={projects.length === 0 ? "Add a project first, then run a saved prompt in it on a schedule." : "Run a saved prompt on a schedule, once, or by hand."}
               action={projects.length === 0 ? undefined : newTask}

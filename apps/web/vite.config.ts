@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite-plus";
+import { PHOSPHOR_DEFS, stripPhosphorWeights } from "./src/components/ui/icon-weights";
 
 const DEFAULT_DEV_PORT = 5173;
 /** apps/desktop/dev.mjs reads the same variable, so both sides agree on the port. */
@@ -43,10 +44,22 @@ const csp = (apply: "serve" | "build", directives: readonly string[]): Plugin =>
   ],
 });
 
+/** Only the icon weights the app draws (`src/components/ui/icon-weights.ts`) reach the bundle. */
+const phosphorWeights = (): Plugin => ({
+  name: "aftermath-phosphor-weights",
+  apply: "build",
+  transform(code, id) {
+    if (!PHOSPHOR_DEFS.test(id)) return null;
+    const out = stripPhosphorWeights(code);
+    if (out === null) this.warn(`phosphor weights: unexpected shape, kept all weights of ${id}`);
+    return out === null ? null : { code: out, map: null };
+  },
+});
+
 // `base: "./"` keeps asset URLs relative: Electron loads dist/index.html via file://.
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
+  plugins: [react(), tailwindcss(), phosphorWeights(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

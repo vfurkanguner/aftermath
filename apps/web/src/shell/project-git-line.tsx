@@ -1,4 +1,3 @@
-import { ArrowDownIcon, ArrowUpIcon, GitBranchIcon, LayoutDashboardIcon, PlusIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   ContextMenu,
@@ -37,19 +36,19 @@ export function ProjectGitLine({ projectId, projectName }: { readonly projectId:
             onClick={() => openScm(projectId)}
             className="flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-ui-sm text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:bg-surface hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <Icon icon={GitBranchIcon} size="sm" />
+            <Icon name="branch" size="sm" />
             <span data-testid="project-git-branch" className="min-w-0 truncate font-mono">
               {view.branch}
             </span>
             {view.ahead > 0 ? (
               <span data-testid="project-git-ahead" className="flex shrink-0 items-center tabular-nums">
-                <Icon icon={ArrowUpIcon} size="sm" />
+                <Icon name="arrowUp" size="sm" />
                 {view.ahead}
               </span>
             ) : null}
             {view.behind > 0 ? (
               <span data-testid="project-git-behind" className="flex shrink-0 items-center tabular-nums">
-                <Icon icon={ArrowDownIcon} size="sm" />
+                <Icon name="arrowDown" size="sm" />
                 {view.behind}
               </span>
             ) : null}
@@ -70,16 +69,16 @@ export function ProjectContextMenu({ projectId, children }: { readonly projectId
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent data-testid="project-menu" data-project-id={projectId}>
         <ContextMenuItem data-testid="project-menu-board" onSelect={() => openBoard(projectId)}>
-          <Icon icon={LayoutDashboardIcon} />
+          <Icon name="board" />
           Board
         </ContextMenuItem>
         <ContextMenuItem data-testid="project-menu-new-chat" onSelect={() => openDraft(projectId, { focusComposer: true })}>
-          <Icon icon={PlusIcon} />
+          <Icon name="add" />
           New chat
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem data-testid="project-menu-scm" disabled={!scm} onSelect={() => openScm(projectId)}>
-          <Icon icon={GitBranchIcon} />
+          <Icon name="sourceControl" />
           Source Control
         </ContextMenuItem>
       </ContextMenuContent>

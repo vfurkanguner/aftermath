@@ -7,9 +7,9 @@ import {
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import type { ToolUIPart } from "ai";
-import { ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { isValidElement } from "react";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * A tool call drawn as a terminal line: one monospace row on the app's
@@ -121,9 +121,11 @@ export const ToolHeader = ({
       title={text}
       {...props}
     >
-      <ChevronRightIcon
+      <Icon
+        name="chevronRight"
+        size="sm"
         aria-hidden
-        className="size-3.5 shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/tool:rotate-90"
+        className="shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/tool:rotate-90"
       />
       {prompt && label === undefined && (
         <span aria-hidden className="shrink-0 select-none text-text-muted">

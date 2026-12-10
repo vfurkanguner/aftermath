@@ -1,11 +1,11 @@
 import { type NeedsYou, needsYouHeading, needsYouOf } from "@aftermath/contracts";
-import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { findBoardCardByTitle, mergeCard, moveCard, resumeCard, useBoardAutoRounds, useBoardCard } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { BADGE_LAMP } from "./badge-view";
 import { useBoardActions } from "./board-context";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * "Needs you (N)" (2026-12-07): every card of the board that waits for the owner, at the top of
@@ -121,7 +121,7 @@ export function NeedsYouStrip({ projectId, cardIds }: { projectId: string; cardI
   }, [shown]);
   if (!shown) return null;
   const open = chosen ?? (boardHeight === null || boardHeight >= SHORT_BOARD_PX);
-  const Chevron = open ? ChevronDown : ChevronRight;
+  const chevron = open ? "chevronDown" : "chevronRight";
   return (
     <section
       ref={ref}
@@ -139,9 +139,9 @@ export function NeedsYouStrip({ projectId, cardIds }: { projectId: string; cardI
           onClick={() => setChosen(!open)}
           className="flex h-6 w-full items-center gap-1.5 text-left"
         >
-          <CircleAlert className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+          <Icon name="error" size="sm" className="shrink-0 text-warn" aria-hidden="true" />
           <span data-testid="needs-you-title">{needsYouHeading(cardIds.length)}</span>
-          <Chevron className="ml-auto size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+          <Icon name={chevron} size="sm" className="ml-auto shrink-0 text-text-muted" aria-hidden="true" />
         </button>
       </h3>
       {open ? (

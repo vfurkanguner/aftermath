@@ -2,7 +2,6 @@
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { CheckIcon, CopyIcon } from "lucide-react";
 import {
   type ComponentProps,
   createContext,
@@ -19,6 +18,7 @@ import {
   type ShikiTransformer,
 } from "shiki/bundle/web";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { Icon } from "@/components/ui/icon";
 
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string;
@@ -183,7 +183,7 @@ export const CodeBlockCopyButton = ({
     }
   };
 
-  const Icon = isCopied ? CheckIcon : CopyIcon;
+  const glyph = isCopied ? "check" : "copy";
 
   return (
     <Button
@@ -193,7 +193,7 @@ export const CodeBlockCopyButton = ({
       variant="ghost"
       {...props}
     >
-      {children ?? <Icon size={14} />}
+      {children ?? <Icon name={glyph} size="sm" />}
     </Button>
   );
 };

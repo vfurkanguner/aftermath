@@ -1,5 +1,4 @@
 import { normaliseTypedUrl } from "@aftermath/contracts";
-import { ArrowLeftIcon, ArrowRightIcon, BugIcon, RotateCwIcon, XIcon } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
@@ -7,6 +6,7 @@ import type { ActiveChat } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { SideTab } from "../side-tabs-store";
 import { bridge, refreshBrowserState, useBrowserState } from "./browser-store";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The Browser side-panel kind (spec 2026-12-07 §1): a toolbar (back, forward, reload or stop, the
@@ -156,7 +156,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           disabled={state?.canGoBack !== true}
           onClick={() => b.action(chat.key, "back")}
         >
-          <ArrowLeftIcon />
+          <Icon name="arrowLeft" size="auto" />
         </Button>
         <Button
           type="button"
@@ -167,7 +167,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           disabled={state?.canGoForward !== true}
           onClick={() => b.action(chat.key, "forward")}
         >
-          <ArrowRightIcon />
+          <Icon name="arrowRight" size="auto" />
         </Button>
         <Button
           type="button"
@@ -178,7 +178,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           disabled={!page}
           onClick={() => b.action(chat.key, loading ? "stop" : "reload")}
         >
-          {loading ? <XIcon /> : <RotateCwIcon />}
+          {loading ? <Icon name="close" size="auto" /> : <Icon name="reload" size="auto" />}
         </Button>
         <input
           data-testid="browser-address"
@@ -215,7 +215,7 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           disabled={!page}
           onClick={() => b.action(chat.key, "devtools")}
         >
-          <BugIcon />
+          <Icon name="bug" size="auto" />
         </Button>
       </form>
       {refused ? (

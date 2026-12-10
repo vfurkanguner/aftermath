@@ -1,7 +1,6 @@
 import * as React from "react";
-import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Icon } from "./icon";
+import { Icon, type IconName } from "./icon";
 
 /**
  * Nothing here yet, and what to do about it: an icon, one line that says what is missing, a
@@ -15,7 +14,7 @@ function EmptyState({
   className,
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
-  readonly icon?: LucideIcon;
+  readonly icon?: IconName;
   readonly title: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly action?: React.ReactNode;
@@ -28,7 +27,7 @@ function EmptyState({
     >
       {icon === undefined ? null : (
         <span className="flex size-10 items-center justify-center rounded-lg bg-surface-2 text-text-muted">
-          <Icon icon={icon} size="lg" />
+          <Icon name={icon} size="lg" weight="duotone" />
         </span>
       )}
       <div className="flex max-w-sm flex-col gap-1">

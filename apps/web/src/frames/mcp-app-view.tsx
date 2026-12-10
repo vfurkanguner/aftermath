@@ -1,5 +1,4 @@
 import type { McpAppOpened } from "@aftermath/contracts";
-import { Maximize2Icon, Minimize2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { call } from "@/data/connection";
@@ -7,6 +6,7 @@ import type { PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { type Bridge, BridgeError, DISPLAY_MODES, type DisplayMode, type HostContext, makeBridge } from "./mcp-app-bridge";
 import { canRender, frameSrc, SandboxedFrame } from "./sandboxed-frame";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * MCP Apps (spec 2026-12-07 §1, §3.5): a tool call's view, inline under its row, rendered as soon as
@@ -238,7 +238,7 @@ export function McpAppView({ threadId, part, turnState }: { threadId: string; pa
             aria-label={fullscreen ? "Exit full screen" : "Full screen"}
             onClick={() => setMode(fullscreen ? "inline" : "fullscreen")}
           >
-            {fullscreen ? <Minimize2Icon /> : <Maximize2Icon />}
+            {fullscreen ? <Icon name="minimize" size="auto" /> : <Icon name="maximize" size="auto" />}
           </Button>
         ) : null}
       </div>

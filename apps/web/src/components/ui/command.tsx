@@ -3,7 +3,6 @@
 import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { cn } from "@/lib/utils";
-import { SearchIcon } from "lucide-react";
 
 import {
   Dialog,
@@ -12,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Icon } from "./icon";
 
 function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {
   return (
@@ -71,7 +71,7 @@ function CommandInput({
       data-slot="command-input-wrapper"
       className={cn("flex h-9 items-center gap-2 border-b px-3", wrapperClassName)}
     >
-      <SearchIcon className={cn("size-4 shrink-0 opacity-50", iconClassName)} />
+      <Icon name="search" size="auto" className={cn("size-4 shrink-0 opacity-50", iconClassName)} />
       <CommandPrimitive.Input
         data-slot="command-input"
         className={cn(

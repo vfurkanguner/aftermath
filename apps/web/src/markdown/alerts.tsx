@@ -1,15 +1,14 @@
-import { Info, Lightbulb, MessageSquareWarning, OctagonAlert, TriangleAlert } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import { remarkAlert } from "remark-github-blockquote-alert";
 import type { ExtraProps } from "streamdown";
 import { cn } from "@/lib/utils";
 import { ALERT_KINDS, type AlertKind } from "./constants";
+import { Icon, type IconName } from "@/components/ui/icon";
 
 /*
  * GitHub alerts (`> [!NOTE]` …). remark-github-blockquote-alert turns the blockquote into
  * `<div class="markdown-alert markdown-alert-<kind>">` with a title paragraph holding an inline
- * SVG; this step drops that title (the component draws its own, with a lucide icon) so no SVG
+ * SVG; this step drops that title (the component draws its own, with its `Icon`) so no SVG
  * has to pass the sanitizer. Streamdown's sanitizer strips the class unless `div` may carry
  * `className` (spike S2), so ALERT_ALLOWED_TAGS allows it, and AlertDiv keeps a class only on a
  * real alert: a raw-HTML `<div class="…">` from agent text never gets app classes.
@@ -52,12 +51,12 @@ export const remarkAlerts = () => (tree: MdNode): void => {
 /** Streamdown `allowedTags`: let an alert's class through the sanitizer. Module-level: one identity. */
 export const ALERT_ALLOWED_TAGS: Record<string, string[]> = { div: ["className", "dir"] };
 
-const ALERT_ICON: Record<AlertKind, LucideIcon> = {
-  note: Info,
-  tip: Lightbulb,
-  important: MessageSquareWarning,
-  warning: TriangleAlert,
-  caution: OctagonAlert,
+const ALERT_ICON: Record<AlertKind, IconName> = {
+  note: "info",
+  tip: "tip",
+  important: "important",
+  warning: "warning",
+  caution: "danger",
 };
 
 const ALERT_TITLE: Record<AlertKind, string> = {
@@ -79,7 +78,7 @@ const alertKind = (className: string | undefined): AlertKind | null => {
 export function AlertDiv({ className, node: _node, children, ...rest }: ComponentProps<"div"> & ExtraProps) {
   const kind = alertKind(className);
   if (kind === null) return <div {...rest}>{children}</div>;
-  const Icon = ALERT_ICON[kind];
+  const glyph = ALERT_ICON[kind];
   return (
     <div
       {...rest}
@@ -90,7 +89,7 @@ export function AlertDiv({ className, node: _node, children, ...rest }: Componen
       )}
     >
       <div className="mb-1 flex items-center gap-1.5 font-medium text-text">
-        <Icon aria-hidden className={cn("size-4", kind === "caution" ? "text-danger" : "text-text-muted")} />
+        <Icon name={glyph} aria-hidden className={cn(kind === "caution" ? "text-danger" : "text-text-muted")} />
         <span>{ALERT_TITLE[kind]}</span>
       </div>
       {children}

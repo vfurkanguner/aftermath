@@ -1,16 +1,7 @@
 import { LET_RULE_FILES_THROUGH_COPY, RETRY_REVIEW_COPY } from "@aftermath/contracts";
-import {
-  FlaskConical,
-  FolderX,
-  MessageSquare,
-  Play,
-  RotateCcw,
-  Square,
-  TerminalSquare,
-  Trash2,
-} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RUN_TESTS_AGAIN } from "../badge-view";
+import { Icon } from "@/components/ui/icon";
 
 export interface DrawerActionsProps {
   readonly busy: boolean;
@@ -91,7 +82,7 @@ export function DrawerActions({
                 disabled={busy}
                 onClick={onCloseTerminals}
               >
-                <TerminalSquare aria-hidden="true" />
+                <Icon name="terminal" size="auto" aria-hidden="true" />
                 {CLOSE_TERMINALS}
               </Button>
             </span>
@@ -101,13 +92,13 @@ export function DrawerActions({
       <div data-testid="drawer-actions" className="flex flex-wrap items-center gap-1.5">
         {canOpenThread ? (
           <Button type="button" size="sm" variant="outline" data-testid="drawer-open-thread" onClick={onOpenThread}>
-            <MessageSquare aria-hidden="true" />
+            <Icon name="chat" size="auto" aria-hidden="true" />
             Open thread
           </Button>
         ) : null}
         {canResume ? (
           <Button type="button" size="sm" variant="outline" data-testid="drawer-resume" disabled={busy} onClick={onResume}>
-            <Play aria-hidden="true" />
+            <Icon name="play" size="auto" aria-hidden="true" />
             Resume
           </Button>
         ) : null}
@@ -120,7 +111,7 @@ export function DrawerActions({
             disabled={busy}
             onClick={onResume}
           >
-            <RotateCcw aria-hidden="true" />
+            <Icon name="undo" size="auto" aria-hidden="true" />
             {ruleFile ? LET_RULE_FILES_THROUGH_COPY : RETRY_REVIEW_COPY}
           </Button>
         ) : null}
@@ -133,7 +124,7 @@ export function DrawerActions({
             disabled={busy}
             onClick={onResume}
           >
-            <FlaskConical aria-hidden="true" />
+            <Icon name="test" size="auto" aria-hidden="true" />
             {RUN_TESTS_AGAIN}
           </Button>
         ) : null}
@@ -146,13 +137,13 @@ export function DrawerActions({
             disabled={busy}
             onClick={onResumeNow}
           >
-            <Play aria-hidden="true" />
+            <Icon name="play" size="auto" aria-hidden="true" />
             {RESUME_NOW_COPY}
           </Button>
         ) : null}
         {canStop ? (
           <Button type="button" size="sm" variant="outline" data-testid="drawer-stop" disabled={busy} onClick={onStop}>
-            <Square aria-hidden="true" />
+            <Icon name="stop" size="auto" aria-hidden="true" />
             Stop
           </Button>
         ) : null}
@@ -165,7 +156,7 @@ export function DrawerActions({
             disabled={busy}
             onClick={onRemoveWorktree}
           >
-            <FolderX aria-hidden="true" />
+            <Icon name="folderMissing" size="auto" aria-hidden="true" />
             {retryRemoval ? "Retry removal" : "Remove worktree"}
           </Button>
         ) : null}
@@ -178,7 +169,7 @@ export function DrawerActions({
           onClick={onDelete}
           className="ml-auto text-danger hover:text-danger"
         >
-          <Trash2 aria-hidden="true" />
+          <Icon name="delete" size="auto" aria-hidden="true" />
           Delete card
         </Button>
       </div>

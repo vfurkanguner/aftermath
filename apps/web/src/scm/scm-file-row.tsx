@@ -1,6 +1,5 @@
-import { MinusIcon, PlusIcon, Undo2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
@@ -25,7 +24,7 @@ function RowAction({
   onClick,
 }: {
   readonly label: string;
-  readonly icon: typeof PlusIcon;
+  readonly icon: IconName;
   readonly testId: string;
   readonly disabled: boolean;
   readonly onClick: () => void;
@@ -34,7 +33,7 @@ function RowAction({
     <Tooltip>
       <TooltipTrigger asChild>
         <Button type="button" variant="ghost" size="icon-xs" data-testid={testId} aria-label={label} disabled={disabled} onClick={onClick}>
-          <Icon icon={icon} size="sm" />
+          <Icon name={icon} size="sm" />
         </Button>
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
@@ -71,13 +70,13 @@ export function ScmGroupSection({
       actions={
         <>
           {group.id === "staged" ? (
-            <RowAction label="Unstage all" icon={MinusIcon} testId="scm-group-unstage" disabled={readOnly} onClick={() => onUnstage(all)} />
+            <RowAction label="Unstage all" icon="minus" testId="scm-group-unstage" disabled={readOnly} onClick={() => onUnstage(all)} />
           ) : null}
           {canDiscard ? (
-            <RowAction label="Discard all" icon={Undo2Icon} testId="scm-group-discard" disabled={readOnly} onClick={() => onDiscard(all)} />
+            <RowAction label="Discard all" icon="discard" testId="scm-group-discard" disabled={readOnly} onClick={() => onDiscard(all)} />
           ) : null}
           {canStage ? (
-            <RowAction label="Stage all" icon={PlusIcon} testId="scm-group-stage" disabled={readOnly} onClick={() => onStage(all)} />
+            <RowAction label="Stage all" icon="add" testId="scm-group-stage" disabled={readOnly} onClick={() => onStage(all)} />
           ) : null}
         </>
       }
@@ -100,7 +99,7 @@ export function ScmGroupSection({
               <ListItem
                 asChild
                 selected={isSelected}
-                icon={<Icon icon={fileIconOf(row.entry.path)} />}
+                icon={<Icon name={fileIconOf(row.entry.path)} />}
                 title={
                   <span title={renamed ? `${row.entry.origPath} → ${row.entry.path}` : row.entry.path}>
                     {renamed ? <span className="text-text-muted">{`${row.entry.origPath} → `}</span> : null}
@@ -120,13 +119,13 @@ export function ScmGroupSection({
               {/* Over the row's end on hover or focus, so the path keeps the whole width otherwise. */}
               <span className="absolute right-10 flex items-center gap-0.5 rounded-md bg-surface-2 opacity-0 transition-opacity duration-(--motion-fast) ease-(--motion-easing) group-hover/row:opacity-100 focus-within:opacity-100">
                 {group.id === "staged" ? (
-                  <RowAction label="Unstage" icon={MinusIcon} testId="scm-row-unstage" disabled={readOnly} onClick={() => onUnstage(pathsOf(row))} />
+                  <RowAction label="Unstage" icon="minus" testId="scm-row-unstage" disabled={readOnly} onClick={() => onUnstage(pathsOf(row))} />
                 ) : null}
                 {canDiscard ? (
-                  <RowAction label="Discard changes" icon={Undo2Icon} testId="scm-row-discard" disabled={readOnly} onClick={() => onDiscard(pathsOf(row))} />
+                  <RowAction label="Discard changes" icon="discard" testId="scm-row-discard" disabled={readOnly} onClick={() => onDiscard(pathsOf(row))} />
                 ) : null}
                 {canStage ? (
-                  <RowAction label="Stage" icon={PlusIcon} testId="scm-row-stage" disabled={readOnly} onClick={() => onStage(pathsOf(row))} />
+                  <RowAction label="Stage" icon="add" testId="scm-row-stage" disabled={readOnly} onClick={() => onStage(pathsOf(row))} />
                 ) : null}
               </span>
             </li>

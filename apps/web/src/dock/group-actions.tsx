@@ -1,11 +1,11 @@
 import type { IDockviewHeaderActionsProps } from "dockview-react";
-import { PlusIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFirstProjectId } from "@/data/store";
 import { newChatInGroup } from "./dock-store";
 import { GroupMenuContent } from "./tab-menu";
+import { Icon } from "@/components/ui/icon";
 
 /** dockview's header around the tabs and the actions, and its empty strip after the tabs. */
 const HEADER_SELECTOR = ".dv-tabs-and-actions-container";
@@ -67,7 +67,7 @@ export function GroupNewChat({ group }: IDockviewHeaderActionsProps) {
             className="flex size-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-text-muted"
             onClick={() => newChatInGroup(group.id, fallback)}
           >
-            <PlusIcon className="size-4" aria-hidden="true" />
+            <Icon name="add" aria-hidden="true" />
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom">New chat</TooltipContent>

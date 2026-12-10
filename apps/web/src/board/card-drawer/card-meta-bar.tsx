@@ -1,34 +1,21 @@
 import { type AgentInfo, BOARD_COLUMN_LABELS, type BoardCard, type BoardColumn } from "@aftermath/contracts";
-import {
-  Activity,
-  Bot,
-  CircleCheck,
-  CircleDashed,
-  CircleDot,
-  Eye,
-  FlaskConical,
-  GitMerge,
-  Inbox,
-  KanbanSquare,
-  Link2,
-  type LucideIcon,
-} from "lucide-react";
 import { AgentMark } from "@/components/agent-mark";
 import type { RunLampState } from "@/components/run-lamp";
 import { BADGE_LAMP, badgeText, failedTone } from "../badge-view";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "../merge-view";
 import { FieldList, FieldRow } from "../ui/field-row";
 import { MetaBadge, type MetaTone } from "../ui/meta-badge";
+import { type IconName } from "@/components/ui/icon";
 
 /** Each column's mark: the same one wherever a column is named in the board. */
-export const COLUMN_ICON: Readonly<Record<BoardColumn, LucideIcon>> = {
-  backlog: Inbox,
-  todo: CircleDashed,
-  in_progress: CircleDot,
-  review: Eye,
-  test: FlaskConical,
-  merge: GitMerge,
-  done: CircleCheck,
+export const COLUMN_ICON: Readonly<Record<BoardColumn, IconName>> = {
+  backlog: "backlog",
+  todo: "todo",
+  in_progress: "inProgress",
+  review: "review",
+  test: "test",
+  merge: "merge",
+  done: "done",
 };
 
 export interface MetaState {
@@ -103,12 +90,12 @@ export function CardMetaBar({
 }: CardMetaBarProps) {
   return (
     <FieldList data-testid="drawer-meta">
-      <FieldRow icon={KanbanSquare} label="Column">
+      <FieldRow icon="board" label="Column">
         <MetaBadge icon={COLUMN_ICON[column]} data-testid="drawer-meta-column" data-state={column}>
           {BOARD_COLUMN_LABELS[column]}
         </MetaBadge>
       </FieldRow>
-      <FieldRow icon={Activity} label="Status">
+      <FieldRow icon="activity" label="Status">
         {status === null ? (
           <MetaBadge data-testid="drawer-meta-status" className="text-text-muted">
             {IDLE}
@@ -119,7 +106,7 @@ export function CardMetaBar({
           </MetaBadge>
         )}
       </FieldRow>
-      <FieldRow icon={Bot} label="Agent">
+      <FieldRow icon="agent" label="Agent">
         <span data-testid="drawer-meta-agent" className="inline-flex min-w-0 items-center gap-1.5 text-[12px] text-text">
           <AgentMark kind={agentKind === "claude" ? "claude" : "codex"} className="size-4 [&_svg]:size-3" />
           <span className="truncate">{agentLabel}</span>
@@ -129,7 +116,7 @@ export function CardMetaBar({
           <span className="truncate text-text-muted">{modelLabel}</span>
         </span>
       </FieldRow>
-      <FieldRow icon={Link2} label="Depends on">
+      <FieldRow icon="dependency" label="Depends on">
         <MetaBadge
           data-testid="drawer-meta-depends"
           className={dependencyCount === 0 ? "text-text-muted" : undefined}
@@ -138,7 +125,7 @@ export function CardMetaBar({
         </MetaBadge>
       </FieldRow>
       {merge !== null ? (
-        <FieldRow icon={GitMerge} label="Merge">
+        <FieldRow icon="merge" label="Merge">
           <MetaBadge
             lamp={merge.lamp}
             tone={merge.tone}

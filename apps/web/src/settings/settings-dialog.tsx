@@ -1,19 +1,6 @@
-import {
-  GlobeIcon,
-  type LucideIcon,
-  MicIcon,
-  PaletteIcon,
-  PlugIcon,
-  RadioTowerIcon,
-  SettingsIcon,
-  ShieldCheckIcon,
-  SmartphoneIcon,
-  UsersIcon,
-  XIcon,
-} from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { refreshAccounts, useAccounts, useAppSettings } from "@/data/accounts";
 import { cn } from "@/lib/utils";
 import { PairedHostsSection } from "@/remote/paired-hosts";
@@ -40,22 +27,22 @@ import { SignInSection } from "./sign-in-section";
 
 type TabMeta = {
   readonly label: string;
-  readonly icon: LucideIcon;
+  readonly icon: IconName;
   /** Shown in this Mac's window only: a host's window has no such settings. */
   readonly localOnly: boolean;
 };
 
 const TAB_META: Record<SettingsTabId, TabMeta> = {
-  general: { label: "General", icon: SettingsIcon, localOnly: false },
-  appearance: { label: "Appearance", icon: PaletteIcon, localOnly: false },
-  voice: { label: "Voice", icon: MicIcon, localOnly: true },
-  sandbox: { label: "Sandbox", icon: ShieldCheckIcon, localOnly: false },
-  device: { label: "Device", icon: SmartphoneIcon, localOnly: false },
-  browser: { label: "Browser", icon: GlobeIcon, localOnly: false },
+  general: { label: "General", icon: "settings", localOnly: false },
+  appearance: { label: "Appearance", icon: "theme", localOnly: false },
+  voice: { label: "Voice", icon: "mic", localOnly: true },
+  sandbox: { label: "Sandbox", icon: "trusted", localOnly: false },
+  device: { label: "Device", icon: "phone", localOnly: false },
+  browser: { label: "Browser", icon: "web", localOnly: false },
   // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
-  mcp: { label: "MCP servers", icon: PlugIcon, localOnly: true },
-  accounts: { label: "Accounts", icon: UsersIcon, localOnly: true },
-  remote: { label: "Remote access", icon: RadioTowerIcon, localOnly: true },
+  mcp: { label: "MCP servers", icon: "mcp", localOnly: true },
+  accounts: { label: "Accounts", icon: "accounts", localOnly: true },
+  remote: { label: "Remote access", icon: "remote", localOnly: true },
 };
 
 const tabDomId = (tab: SettingsTabId): string => `settings-tab-${tab}`;
@@ -186,7 +173,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
                   selected ? "bg-control text-text shadow-control" : "text-text-muted hover:bg-control-hover hover:text-text",
                 )}
               >
-                <Icon icon={icon} size="md" className={selected ? "text-tint" : undefined} />
+                <Icon name={icon} size="md" className={selected ? "text-tint" : undefined} />
                 <span className="truncate">{label}</span>
               </button>
             );
@@ -196,7 +183,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border px-6">
           <DialogTitle className="flex min-w-0 items-center gap-2 text-ui-title font-semibold text-text">
-            <Icon icon={titleIcon} size="lg" className="text-text-muted" />
+            <Icon name={titleIcon} size="lg" className="text-text-muted" />
             <span className="truncate">{title}</span>
           </DialogTitle>
           <DialogClose
@@ -204,7 +191,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
             aria-label="Close settings"
             className="inline-flex size-8 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <Icon icon={XIcon} size="md" />
+            <Icon name="close" size="md" />
           </DialogClose>
         </header>
         {/* `key`: a tab switch starts scrolled to the top. */}

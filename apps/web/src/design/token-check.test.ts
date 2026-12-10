@@ -2,7 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import { THEMES } from "../settings/theme";
 import { ARBITRARY_BASELINE } from "./arbitrary-baseline";
 import { STATUS_TONES } from "../components/ui/status";
-import { arbitraryLengths, contrast, over, rawColors, resolveColor, themeVars } from "./token-check";
+import { arbitraryLengths, contrast, over, rawColors, resolveColor, stripComments, themeVars } from "./token-check";
 
 /*
  * The design-system guardrail (UI 0). Every `.tsx` under `src/` takes its colours from the theme's
@@ -90,6 +90,45 @@ describe("token-check: no values outside the theme", () => {
   });
 });
 
+describe("token-check: icons are Phosphor, through the one Icon module", () => {
+  // Every module, .ts too (`spotlight/commands.ts`, `scm/file-icon.ts` name icons).
+  const MODULES = import.meta.glob<string>(["../**/*.ts", "../**/*.tsx"], { query: "?raw", import: "default", eager: true });
+  const ICON_MODULE = "components/ui/icon.tsx";
+  // This file names both packages in its own scanner cases: it is the one module left out.
+  const all = Object.entries(MODULES)
+    .map(([path, src]) => [path.replace(/^\.\.\//, ""), stripComments(src)] as const)
+    .filter(([p]) => p !== "design/token-check.test.ts");
+  const importsOf = (pkg: string) =>
+    all.filter(([, src]) => new RegExp(String.raw`(?:from|import)\s*\(?\s*["']${pkg}(?:/[^"']*)?["']`).test(src)).map(([p]) => p);
+
+  test("the scan sees .ts and .tsx modules", () => {
+    expect(all.some(([p]) => p === ICON_MODULE)).toBe(true);
+    expect(all.some(([p]) => p === "spotlight/commands.ts")).toBe(true);
+  });
+
+  test("no lucide-react import anywhere, and no lucide-react dependency", () => {
+    expect(importsOf("lucide-react")).toEqual([]);
+    const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as Record<string, Record<string, string> | undefined>;
+    expect(pkg.dependencies?.["lucide-react"]).toBeUndefined();
+    expect(pkg.devDependencies?.["lucide-react"]).toBeUndefined();
+  });
+
+  test("@phosphor-icons/react is imported only by components/ui/icon.tsx, and pinned", () => {
+    expect(importsOf("@phosphor-icons/react")).toEqual([ICON_MODULE]);
+    const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { dependencies: Record<string, string> };
+    expect(pkg.dependencies["@phosphor-icons/react"]).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  test("the scanner catches both packages in every import form", () => {
+    const hit = (src: string, pkg: string) => new RegExp(String.raw`(?:from|import)\s*\(?\s*["']${pkg}(?:/[^"']*)?["']`).test(stripComments(src));
+    expect(hit(`import { X } from "lucide-react";`, "lucide-react")).toBe(true);
+    expect(hit(`import type { LucideIcon } from 'lucide-react'`, "lucide-react")).toBe(true);
+    expect(hit(`const m = import("lucide-react/dynamic")`, "lucide-react")).toBe(true);
+    expect(hit(`import { XIcon } from "@phosphor-icons/react/X";`, "@phosphor-icons/react")).toBe(true);
+    expect(hit(`// import { X } from "lucide-react"`, "lucide-react")).toBe(false);
+  });
+});
+
 describe("token-check: Settings is built on the primitives (UI 4)", () => {
   const SETTINGS = files.filter(([p]) => p.startsWith("settings/"));
 
@@ -129,7 +168,7 @@ describe("token-check: Source Control is built on the primitives (UI 2)", () => 
 });
 
 describe("token-check: every theme defines the tokens", () => {
-  const SIZE_TOKENS = ["--space-1", "--space-2", "--space-4", "--space-6", "--icon-sm", "--icon-md", "--icon-lg", "--icon-stroke", "--font-size-ui-base", "--line-height-ui-base", "--font-size-ui-title"];
+  const SIZE_TOKENS = ["--space-1", "--space-2", "--space-4", "--space-6", "--icon-sm", "--icon-md", "--icon-lg", "--font-size-ui-base", "--line-height-ui-base", "--font-size-ui-title"];
   for (const theme of THEMES) {
     test(`${theme.id}: status colours resolve and read (4.5:1 on their fill and on --surface)`, () => {
       const vars = themeVars(css, theme.id, theme.scheme);

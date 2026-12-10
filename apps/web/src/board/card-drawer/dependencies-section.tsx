@@ -1,5 +1,4 @@
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
-import { Link2, LockIcon, PlusIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,6 +11,7 @@ import {
 import { getBoardCard, getShownLists, useBoardCard } from "@/data/board";
 import { COLUMN_ICON } from "./card-meta-bar";
 import { DrawerSection } from "./drawer-section";
+import { Icon } from "@/components/ui/icon";
 
 /** The server's limit (`DependencyInvalid` past it). */
 const DEPENDS_ON_MAX = 10;
@@ -36,18 +36,18 @@ function DependencyChip({
 }) {
   const dep = useBoardCard(projectId, id);
   const title = dep?.title ?? id;
-  const ColumnIcon = dep !== undefined ? COLUMN_ICON[dep.column] : null;
+  const columnIcon = dep !== undefined ? COLUMN_ICON[dep.column] : null;
   return (
     <span
       data-testid="drawer-dependency"
       data-card-id={id}
       className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-border pr-0.5 pl-2 text-[12px] text-text"
     >
-      <LockIcon className="size-3 shrink-0 text-text-muted" aria-hidden="true" />
+      <Icon name="lock" className="size-3 shrink-0 text-text-muted" aria-hidden="true" />
       <span className="truncate">{title}</span>
-      {dep !== undefined && ColumnIcon !== null ? (
+      {dep !== undefined && columnIcon !== null ? (
         <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-text-muted">
-          <ColumnIcon className="size-3" aria-hidden="true" />
+          <Icon name={columnIcon} className="size-3" aria-hidden="true" />
           {BOARD_COLUMN_LABELS[dep.column]}
         </span>
       ) : null}
@@ -58,7 +58,7 @@ function DependencyChip({
         onClick={() => onRemove(id)}
         className="flex size-5 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
       >
-        <X className="size-3" aria-hidden="true" />
+        <Icon name="close" className="size-3" aria-hidden="true" />
       </button>
     </span>
   );
@@ -126,14 +126,14 @@ export function DependenciesSection({ projectId, cardId, dependsOn, onChange }: 
 
   return (
     <DrawerSection
-      icon={Link2}
+      icon="dependency"
       title={COPY.heading}
       data-testid="drawer-depends-on"
       action={
         <DropdownMenu onOpenChange={(open) => (open ? setCandidates(candidatesOf(projectId, cardId)) : undefined)}>
           <DropdownMenuTrigger asChild>
             <Button type="button" size="xs" variant="ghost" data-testid="drawer-depends-on-add">
-              <PlusIcon aria-hidden="true" />
+              <Icon name="add" size="auto" aria-hidden="true" />
               {COPY.add}
             </Button>
           </DropdownMenuTrigger>

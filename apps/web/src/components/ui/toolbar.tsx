@@ -1,5 +1,4 @@
 import * as React from "react";
-import { EllipsisIcon } from "lucide-react";
 import { Toolbar as ToolbarPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./dropdown-menu";
@@ -51,7 +50,7 @@ function ToolbarOverflow({ label = "More actions", children }: { readonly label?
     <DropdownMenu>
       <ToolbarPrimitive.Button asChild>
         <DropdownMenuTrigger data-slot="toolbar-overflow" aria-label={label} className={cn(TOOL, "w-7 px-0")}>
-          <Icon icon={EllipsisIcon} />
+          <Icon name="more" />
         </DropdownMenuTrigger>
       </ToolbarPrimitive.Button>
       <DropdownMenuContent align="end">{children}</DropdownMenuContent>

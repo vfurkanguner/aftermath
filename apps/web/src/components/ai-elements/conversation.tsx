@@ -3,10 +3,10 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { UIMessage } from "ai";
-import { ArrowDownIcon, DownloadIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import { useCallback } from "react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
+import { Icon } from "@/components/ui/icon";
 
 export type ConversationProps = ComponentProps<typeof StickToBottom>;
 
@@ -85,7 +85,7 @@ export const ConversationScrollButton = ({
         aria-label="Scroll to latest"
         {...props}
       >
-        <ArrowDownIcon className="size-4" />
+        <Icon name="arrowDown" />
       </Button>
     )
   );
@@ -146,7 +146,7 @@ export const ConversationDownload = ({
       variant="outline"
       {...props}
     >
-      {children ?? <DownloadIcon className="size-4" />}
+      {children ?? <Icon name="download" />}
     </Button>
   );
 };

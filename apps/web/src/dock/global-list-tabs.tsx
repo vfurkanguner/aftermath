@@ -1,16 +1,15 @@
 import type { DockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
-import { CalendarClockIcon, SquareTerminalIcon } from "lucide-react";
 import { DockTab } from "./dock-tab";
 
 /* UI 1: the dock tabs of the sidebar's Scheduled and From terminal panels (beside Usage's). */
 
 const SCHEDULED_ATTRS = { "data-kind": "scheduled" } as const;
 export function ScheduledTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
-  return <DockTab api={api} title="Scheduled" attrs={SCHEDULED_ATTRS} icon={CalendarClockIcon} showIcon />;
+  return <DockTab api={api} title="Scheduled" attrs={SCHEDULED_ATTRS} icon="scheduled" showIcon />;
 }
 
 const FROM_TERMINAL_ATTRS = { "data-kind": "from-terminal" } as const;
 export function FromTerminalTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
-  return <DockTab api={api} title="From terminal" attrs={FROM_TERMINAL_ATTRS} icon={SquareTerminalIcon} showIcon />;
+  return <DockTab api={api} title="From terminal" attrs={FROM_TERMINAL_ATTRS} icon="fromTerminal" showIcon />;
 }

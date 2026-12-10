@@ -1,4 +1,4 @@
-import { HistoryIcon } from "lucide-react";
+import { Icon } from "@/components/ui/icon";
 
 /**
  * Above the composer's input while ↑/↓ walks the prompt history (`prompt-history`): which sent
@@ -11,7 +11,7 @@ export function HistoryBanner({ position, total }: { position: number; total: nu
       data-testid="composer-history-banner"
       className="flex w-full items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-text-muted"
     >
-      <HistoryIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      <Icon name="history" size="sm" aria-hidden="true" className="shrink-0" />
       <span role="status">
         Prompt history{" "}
         <span data-testid="composer-history-position" className="font-mono tabular-nums text-text">

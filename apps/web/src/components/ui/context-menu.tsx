@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { useOverlayRoot } from "./overlay-root";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
+import { Icon } from "./icon";
 
 /*
  * A right-click menu with the same look as `dropdown-menu` (the macOS layer in styles.css styles
@@ -146,7 +146,7 @@ function ContextMenuCheckboxItem({ className, children, ...props }: React.Compon
     <ContextMenuPrimitive.CheckboxItem data-slot="context-menu-checkbox-item" className={cn(ITEM, "pl-8", className)} {...props}>
       <span className="pointer-events-none absolute left-2 flex size-icon-sm items-center justify-center">
         <ContextMenuPrimitive.ItemIndicator>
-          <CheckIcon className="size-icon-md" />
+          <Icon name="check" className="size-icon-md" />
         </ContextMenuPrimitive.ItemIndicator>
       </span>
       {children}
@@ -163,7 +163,7 @@ function ContextMenuRadioItem({ className, children, ...props }: React.Component
     <ContextMenuPrimitive.RadioItem data-slot="context-menu-radio-item" className={cn(ITEM, "pl-8", className)} {...props}>
       <span className="pointer-events-none absolute left-2 flex size-icon-sm items-center justify-center">
         <ContextMenuPrimitive.ItemIndicator>
-          <CircleIcon className="size-2 fill-current" />
+          <Icon name="dot" weight="fill" className="size-2" />
         </ContextMenuPrimitive.ItemIndicator>
       </span>
       {children}
@@ -218,7 +218,7 @@ function ContextMenuSubTrigger({
       {...props}
     >
       {children}
-      <ChevronRightIcon className="ml-auto size-icon-md" />
+      <Icon name="chevronRight" className="ml-auto size-icon-md" />
       {explained ? (
         <span id={reasonId} hidden>
           {disabledReason}

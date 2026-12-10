@@ -7,7 +7,6 @@ import {
   TAILNET_COPY,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { MonitorSmartphoneIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
@@ -66,7 +65,7 @@ function DeviceRow({ device }: { readonly device: RemoteAccountView["devices"][n
       data-device-id={device.deviceId}
       data-online={device.online ? "true" : "false"}
       className="rounded-none px-0 py-2"
-      icon={<Icon icon={MonitorSmartphoneIcon} size="md" />}
+      icon={<Icon name="devices" size="md" />}
       title={
         <span className="flex items-center gap-2">
           <StatusDot tone={device.online ? "success" : "neutral"} />

@@ -1,10 +1,10 @@
-import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { IconLabel } from "../ui/icon-label";
+import { type IconName } from "@/components/ui/icon";
 
 export interface DrawerSectionProps {
-  readonly icon: LucideIcon;
+  readonly icon: IconName;
   readonly title: string;
   /** Quiet words after the title ("1 of 8"). */
   readonly hint?: ReactNode;

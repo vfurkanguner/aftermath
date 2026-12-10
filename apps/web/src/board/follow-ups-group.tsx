@@ -1,8 +1,8 @@
 import { followUpsGroupHeading } from "@aftermath/contracts";
-import { ChevronDown, ChevronRight, ListChecks } from "lucide-react";
 import { memo, useState } from "react";
 import { useBoardCard, useFollowUpIds } from "@/data/board";
 import { useBoardActions } from "./board-context";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * Follow-ups (2026-12-08): the Backlog's follow-up cards (the minor and nit findings of approved
@@ -35,7 +35,7 @@ export const FollowUpsGroup = memo(function FollowUpsGroup({ projectId }: { proj
   const ids = useFollowUpIds(projectId);
   const [open, setOpen] = useState(false);
   if (ids.length === 0) return null;
-  const Chevron = open ? ChevronDown : ChevronRight;
+  const chevron = open ? "chevronDown" : "chevronRight";
   const heading = followUpsGroupHeading(ids.length);
   return (
     <section
@@ -52,9 +52,9 @@ export const FollowUpsGroup = memo(function FollowUpsGroup({ projectId }: { proj
         onClick={() => setOpen(!open)}
         className="flex h-7 w-full items-center gap-1.5 text-left text-ui-sm text-text-muted hover:text-text"
       >
-        <ListChecks className="size-3.5 shrink-0" aria-hidden="true" />
+        <Icon name="followUps" size="sm" className="shrink-0" aria-hidden="true" />
         <span data-testid="board-follow-ups-title">{heading}</span>
-        <Chevron className="ml-auto size-3.5 shrink-0" aria-hidden="true" />
+        <Icon name={chevron} size="sm" className="ml-auto shrink-0" aria-hidden="true" />
       </button>
       {open ? (
         <ul className="max-h-48 overflow-y-auto">

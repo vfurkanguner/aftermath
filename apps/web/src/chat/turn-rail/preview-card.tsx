@@ -1,4 +1,3 @@
-import { BookmarkIcon, GlobeIcon } from "lucide-react";
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { InlineCitationCard, InlineCitationSource } from "@/components/ai-elements/inline-citation";
 import { HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -6,6 +5,7 @@ import { toggleBookmark, useThreadBookmarks } from "@/data/bookmarks";
 import type { TurnView } from "@/data/thread-view";
 import { TURN_RAIL_DASH_CENTER_PX, TURN_RAIL_HOVER_CLOSE_MS, TURN_RAIL_HOVER_OPEN_MS, TURN_RAIL_PREVIEW_LINES } from "./constants";
 import { turnPreview } from "./preview-text";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The turn rail's one preview card (phase 10, spec §11.7): AI Elements' InlineCitation hover card,
@@ -197,7 +197,7 @@ export function PreviewCard({
           <InlineCitationSource className="relative space-y-1.5 pr-7">
             {preview.url !== null ? (
               <div data-testid="turn-rail-preview-link" className="flex min-w-0 items-center gap-1.5 text-[13px] text-link">
-                <GlobeIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <Icon name="web" size="sm" className="shrink-0" aria-hidden="true" />
                 <span className="min-w-0 truncate">{preview.url}</span>
               </div>
             ) : null}
@@ -225,7 +225,7 @@ export function PreviewCard({
               }}
               className="absolute top-0 right-0 flex size-6 items-center justify-center rounded text-text-muted hover:text-text focus-visible:outline-2 focus-visible:outline-text"
             >
-              <BookmarkIcon className="size-4" fill={bookmarked ? "currentColor" : "none"} aria-hidden="true" />
+              <Icon name="bookmark" weight={bookmarked ? "fill" : "regular"} aria-hidden="true" />
             </button>
           </InlineCitationSource>
         </HoverCardContent>

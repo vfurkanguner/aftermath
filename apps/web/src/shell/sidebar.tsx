@@ -1,25 +1,3 @@
-import {
-  CalendarClockIcon,
-  ChartColumnIcon,
-  CheckIcon,
-  CoffeeIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  EllipsisIcon,
-  FolderIcon,
-  GitBranchIcon,
-  LayoutDashboardIcon,
-  PencilIcon,
-  PinIcon,
-  PinOffIcon,
-  PlusIcon,
-  SearchIcon,
-  SettingsIcon,
-  SquarePenIcon,
-  SquareTerminalIcon,
-  AlarmClockIcon,
-  Trash2Icon,
-} from "lucide-react";
 import { KEEP_AWAKE_MODES, type KeepAwakeMode, type Thread } from "@aftermath/contracts";
 import {
   Fragment,
@@ -124,7 +102,7 @@ function KeepAwakeMark() {
               aria-label={KEEP_AWAKE_LABEL}
               className={cn("size-8 shrink-0", awake ? "text-text-muted" : "text-text-muted/40")}
             >
-              <CoffeeIcon className="size-4" />
+              <Icon name="keepAwake" />
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
@@ -410,12 +388,12 @@ function ThreadRow({
           aria-label="Opened by a scheduled task"
           className="shrink-0 text-text-muted"
         >
-          <AlarmClockIcon aria-hidden="true" className="size-3.5" />
+          <Icon name="alarm" size="sm" aria-hidden="true" />
         </span>
       ) : null}
       {thread.origin === "terminal" ? (
         <span data-testid="thread-terminal-glyph" title="Imported from terminal" aria-label="Imported from terminal" className="shrink-0 text-text-muted">
-          <SquareTerminalIcon aria-hidden="true" className="size-3.5" />
+          <Icon name="terminal" size="sm" aria-hidden="true" />
         </span>
       ) : null}
       {thread.worktree !== undefined ? (
@@ -427,9 +405,9 @@ function ThreadRow({
         >
           {thread.worktree.origin === "chat" ? (
             // Phase 10 T12: a worktree chat (not a card's thread) carries its own marker.
-            <GitBranchIcon data-testid="sidebar-thread-worktree-icon" aria-hidden="true" className="size-3.5" />
+            <Icon name="branch" size="sm" data-testid="sidebar-thread-worktree-icon" aria-hidden="true" />
           ) : (
-            <GitBranchIcon aria-hidden="true" className="size-3.5" />
+            <Icon name="branch" size="sm" aria-hidden="true" />
           )}
         </span>
       ) : null}
@@ -450,7 +428,9 @@ function ThreadRow({
             onClick={() => setExpandedChoice(thread.id, !parent.expanded)}
             className="absolute top-1/2 left-0.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:text-text"
           >
-            <ChevronRightIcon
+            <Icon
+              name="chevronRight"
+              size="auto"
               aria-hidden="true"
               className={cn(
                 "size-3.5 transition-transform duration-(--motion-fast) ease-(--motion-easing)",
@@ -481,7 +461,9 @@ function ThreadRow({
       )}
       {/* A pinned chat shows its pin at rest; hovering the row (or the open menu) swaps in the menu. */}
       {pinned ? (
-        <PinIcon
+        <Icon
+          name="pin"
+          size="auto"
           data-testid="thread-pinned-icon"
           aria-label="Pinned"
           className={cn(
@@ -507,7 +489,7 @@ function ThreadRow({
               menuOpen && "opacity-100",
             )}
           >
-            <EllipsisIcon className="size-4" />
+            <Icon name="more" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -525,7 +507,7 @@ function ThreadRow({
           }}
         >
           <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned)}>
-            {pinned ? <PinOffIcon /> : <PinIcon />}
+            {pinned ? <Icon name="unpin" size="auto" /> : <Icon name="pin" size="auto" />}
             {pinned ? "Unpin" : "Pin"}
           </DropdownMenuItem>
           <DropdownMenuItem
@@ -535,7 +517,7 @@ function ThreadRow({
               setEditing(true);
             }}
           >
-            <PencilIcon />
+            <Icon name="edit" size="auto" />
             Rename
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -544,7 +526,7 @@ function ThreadRow({
             variant="destructive"
             onSelect={() => setConfirming(true)}
           >
-            <Trash2Icon />
+            <Icon name="delete" size="auto" />
             Delete
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -631,7 +613,7 @@ function ChildRow({
         {/* A fixed slot: a quiet child draws no dot, and its title still lines up. */}
         <span className="flex w-1.5 shrink-0 justify-center">
           {state.done ? (
-            <CheckIcon aria-hidden="true" data-testid="thread-child-done" className="size-2.5 shrink-0 text-text-muted" />
+            <Icon name="check" aria-hidden="true" data-testid="thread-child-done" className="size-2.5 shrink-0 text-text-muted" />
           ) : (
             <RunLamp state={state.lamp} aria-hidden="true" />
           )}
@@ -672,7 +654,7 @@ function ChildRow({
                   menuOpen && "opacity-100",
                 )}
               >
-                <EllipsisIcon className="size-4" />
+                <Icon name="more" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -689,7 +671,7 @@ function ChildRow({
                 variant="destructive"
                 onSelect={() => setConfirming(true)}
               >
-                <Trash2Icon />
+                <Icon name="delete" size="auto" />
                 Delete
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -844,7 +826,7 @@ function NewChatWorktreeItem({ projectId, onSelect }: { projectId: string | unde
   const usable = projectId !== undefined && head?.state !== "no-git" && head?.state !== "missing";
   return (
     <DropdownMenuItem data-testid="new-chat-worktree" disabled={!usable} onSelect={onSelect}>
-      <GitBranchIcon />
+      <Icon name="branch" size="auto" />
       New chat in a worktree
     </DropdownMenuItem>
   );
@@ -880,7 +862,7 @@ function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<
   return (
     <>
       <Button data-testid="open-scheduled" onClick={openScheduled} variant="ghost" className={GLOBAL_ROW}>
-        <Icon icon={CalendarClockIcon} />
+        <Icon name="scheduled" />
         Scheduled
         {scheduled > 0 ? (
           <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
@@ -889,7 +871,7 @@ function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<
         ) : null}
       </Button>
       <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
-        <Icon icon={SquareTerminalIcon} />
+        <Icon name="fromTerminal" />
         From terminal
         {sessions > 0 ? (
           <span data-testid="from-terminal-count" aria-label={`${sessions} sessions`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
@@ -947,7 +929,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           variant="ghost"
           className={GLOBAL_ROW}
         >
-          <Icon icon={SearchIcon} />
+          <Icon name="search" />
           Search
           <span className="ml-auto text-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
         </Button>
@@ -958,7 +940,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             variant="ghost"
             className={cn(GLOBAL_ROW, "flex-1")}
           >
-            <Icon icon={SquarePenIcon} />
+            <Icon name="compose" />
             New chat
           </Button>
           {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
@@ -971,12 +953,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 aria-label="New chat options"
                 className="size-8 shrink-0 rounded-md text-text-muted"
               >
-                <ChevronDownIcon className="size-4" />
+                <Icon name="chevronDown" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
-                <SquarePenIcon />
+                <Icon name="compose" size="auto" />
                 New chat
               </DropdownMenuItem>
               <NewChatWorktreeItem
@@ -994,7 +976,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               variant="ghost"
               className={GLOBAL_ROW}
             >
-              <Icon icon={ChartColumnIcon} />
+              <Icon name="usage" />
               Usage
               <UsagePlanChip />
             </Button>
@@ -1015,7 +997,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             onClick={() => void addProjectAndOpen()}
             className="no-drag size-6 text-text-muted"
           >
-            <PlusIcon className="size-4" />
+            <Icon name="add" />
           </Button>
         </div>
         {error ? (
@@ -1026,7 +1008,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         {projects.length === 0 ? (
           <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
             <div className="flex items-center gap-2 text-sm text-text-muted">
-              <FolderIcon className="size-4" />
+              <Icon name="folder" />
               No projects yet
             </div>
             {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
@@ -1036,7 +1018,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               onClick={() => void addProjectAndOpen()}
               className="h-8 gap-2 px-3 text-[13px]"
             >
-              <PlusIcon className="size-4" />
+              <Icon name="add" />
               Add a project
             </Button>
           </div>
@@ -1061,14 +1043,16 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       onClick={() => toggleCollapsed(project.id)}
                       className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[7px] pr-16 pl-1 text-left text-[13px] font-semibold text-text"
                     >
-                      <ChevronRightIcon
+                      <Icon
+                        name="chevronRight"
+                        size="auto"
                         aria-hidden="true"
                         className={cn(
                           "size-3.5 shrink-0 text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)",
                           open && "rotate-90",
                         )}
                       />
-                      <FolderIcon className="size-4 shrink-0 text-text-muted" />
+                      <Icon name="folder" className="shrink-0 text-text-muted" />
                       <span className="truncate">{project.name}</span>
                     </button>
                     </ProjectContextMenu>
@@ -1084,7 +1068,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                             onClick={() => openBoard(project.id)}
                             className="size-6 text-text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 data-revealed:opacity-100"
                           >
-                            <LayoutDashboardIcon className="size-4" />
+                            <Icon name="board" />
                           </Button>
                         </TooltipTrigger>
                         <TooltipContent side="right">Board</TooltipContent>
@@ -1100,7 +1084,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                             onClick={() => openDraft(project.id, { focusComposer: true })}
                             className="size-6 text-text-muted hover:text-text"
                           >
-                            <PlusIcon className="size-4" />
+                            <Icon name="add" />
                           </Button>
                         </TooltipTrigger>
                         <TooltipContent side="right">New chat</TooltipContent>
@@ -1166,7 +1150,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               onClick={openSettings}
               className="size-8 shrink-0 text-text-muted"
             >
-              <SettingsIcon className="size-4" />
+              <Icon name="settings" />
             </Button>
           </TooltipTrigger>
           <TooltipContent side="top">Settings ⌘,</TooltipContent>

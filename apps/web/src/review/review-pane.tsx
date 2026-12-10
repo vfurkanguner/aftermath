@@ -1,7 +1,6 @@
 import type { DiffBase, DiffFile, DiffResult } from "@aftermath/contracts";
 import { disposeHighlighter, preloadHighlighter, Virtualizer } from "@pierre/diffs";
 import { VirtualizerContext } from "@pierre/diffs/react";
-import { ChevronRightIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import {
   createContext,
   memo,
@@ -19,6 +18,7 @@ import { type DiffError, useDiff } from "@/data/diff";
 import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { type DiffStyle, FileDiffBody, PIERRE_LIGHT_THEME, PIERRE_THEME, sameFile } from "./file-diff";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The review pane: the thread's working tree against its base, one collapsible row per file.
@@ -304,7 +304,9 @@ const FileRow = memo(
           onClick={() => onToggle(file.path)}
           className="flex h-8 w-full items-center gap-2 bg-surface px-3 text-left text-[12px] hover:bg-surface-2"
         >
-          <ChevronRightIcon
+          <Icon
+            name="chevronRight"
+            size="auto"
             aria-hidden
             className={cn("size-3.5 shrink-0 text-text-muted transition-transform", expanded && "rotate-90")}
           />
@@ -664,7 +666,7 @@ function ReviewPaneInner({
             onClick={refresh}
             className={HEADER_BUTTON}
           >
-            <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
+            <Icon name="refresh" size="auto" aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
           </button>
           <button
             type="button"
@@ -673,7 +675,7 @@ function ReviewPaneInner({
             onClick={onClose}
             className={cn(HEADER_BUTTON, "@min-[720px]/dock:hidden")}
           >
-            <XIcon aria-hidden className="size-3.5" />
+            <Icon name="close" size="sm" aria-hidden />
           </button>
         </div>
       </header>

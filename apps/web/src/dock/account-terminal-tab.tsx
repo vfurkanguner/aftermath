@@ -1,6 +1,5 @@
 import { accountLabel, type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
-import { KeyRoundIcon } from "lucide-react";
 import { useAccounts } from "@/data/accounts";
 import { useTerminalExited } from "@/terminal/terminal-client";
 import { DockTab } from "./dock-tab";
@@ -23,7 +22,7 @@ export function AccountTerminalTab({ api, params }: IDockviewPanelHeaderProps<Do
   return (
     <DockTab
       api={api}
-      icon={KeyRoundIcon}
+      icon="key"
       title={title}
       attrs={{
         "data-kind": "account-terminal",

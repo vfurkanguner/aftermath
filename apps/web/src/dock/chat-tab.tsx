@@ -1,6 +1,5 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
-import { MessageSquareIcon } from "lucide-react";
 import { useThreadMeta } from "@/data/store";
 import { RunLamp, threadLampState } from "@/components/run-lamp";
 import { DockTab } from "./dock-tab";
@@ -20,7 +19,7 @@ export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPara
   return (
     <DockTab
       api={api}
-      icon={MessageSquareIcon}
+      icon="chat"
       title={title}
       attrs={{ "data-thread-id": threadId }}
       leading={

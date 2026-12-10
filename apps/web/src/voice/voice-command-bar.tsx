@@ -1,4 +1,3 @@
-import { MicIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import {
@@ -12,6 +11,7 @@ import { dismissDictationError, useDictation } from "./dictation";
 import { useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
 import { joinTranscript } from "./transcript";
+import { Icon } from "@/components/ui/icon";
 
 const BAR_CLASS =
   "pointer-events-auto flex max-w-[min(560px,calc(100vw-48px))] items-center gap-3 rounded-xl border border-border bg-surface-2 px-3.5 py-2 text-[13px] text-text shadow-lg";
@@ -87,7 +87,7 @@ function ToastBar({ toast }: { toast: VoiceToast }) {
           className="rounded-sm text-text-muted outline-none hover:text-text focus-visible:ring-[3px] focus-visible:ring-ring/50"
           onClick={dismissVoiceToast}
         >
-          <XIcon className="size-3.5" />
+          <Icon name="close" size="sm" />
         </button>
       ) : null}
       {toast.kind === "pending" && !toast.paused ? <Countdown key={toast.id} toast={toast} /> : null}
@@ -118,7 +118,7 @@ export function VoiceCommandBar() {
       {listening ? (
         <div data-testid="voice-command-bar" data-phase={view.phase} className={cn(BAR_CLASS, "flex-col items-stretch gap-1")}>
           <div className="flex items-center gap-2 text-[12px] text-text-muted">
-            <MicIcon className="size-3.5 text-danger" aria-hidden="true" />
+            <Icon name="mic" size="sm" className="text-danger" aria-hidden="true" />
             <span role="status" aria-live="polite" className="font-medium text-text">
               {status}
             </span>
@@ -135,7 +135,7 @@ export function VoiceCommandBar() {
         <div role="alert" data-testid="voice-command-error" className={BAR_CLASS}>
           <span className="flex-1">{error}</span>
           <button type="button" aria-label="Dismiss" className="text-text-muted hover:text-text" onClick={dismissDictationError}>
-            <XIcon className="size-3.5" />
+            <Icon name="close" size="sm" />
           </button>
         </div>
       ) : null}

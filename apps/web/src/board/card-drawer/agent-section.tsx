@@ -1,11 +1,11 @@
 import { type Account, accountLabel, type AgentInfo, type BoardCard, type PermissionMode } from "@aftermath/contracts";
-import { Bot, Cpu, Hand, LockIcon, type LucideIcon, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import { MODE_LABEL } from "@/chat/chat-header";
 import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { DrawerSection } from "./drawer-section";
+import { Icon, type IconName } from "@/components/ui/icon";
 
 export interface AgentPatch {
   readonly agent?: AgentInfo["id"];
@@ -26,7 +26,7 @@ const LOCKED = "Locked after the first run";
 const ACCOUNT_LOCKED = "Locked: the card's chat has started";
 const REMOVED_ACCOUNT = "Removed account";
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
-const MODE_ICON: Readonly<Partial<Record<PermissionMode, LucideIcon>>> = { auto: Zap, ask: Hand };
+const MODE_ICON: Readonly<Partial<Record<PermissionMode, IconName>>> = { auto: "auto", ask: "ask" };
 
 /** A compact trigger: 28 px, 12 px words, a leading mark that says what is being picked. */
 const TRIGGER = "h-7 w-full gap-1.5 px-2 text-[12px] data-[size=sm]:h-7";
@@ -75,12 +75,12 @@ export function AgentSection({ card, agents, accounts, onChange }: AgentSectionP
   const accountName = account !== undefined ? accountLabel(account) : REMOVED_ACCOUNT;
   return (
     <DrawerSection
-      icon={Bot}
+      icon="agent"
       title="Agent"
       action={
         locked ? (
           <span className="inline-flex items-center gap-1 text-[11px] text-text-muted" title={LOCKED}>
-            <LockIcon className="size-3" aria-hidden="true" />
+            <Icon name="lock" className="size-3" aria-hidden="true" />
             Locked
           </span>
         ) : undefined
@@ -114,7 +114,7 @@ export function AgentSection({ card, agents, accounts, onChange }: AgentSectionP
             value={card.model}
             disabled={locked}
             onValueChange={(v) => onChange({ model: v })}
-            lead={<Cpu className="size-3.5 text-text-muted" aria-hidden="true" />}
+            lead={<Icon name="model" size="sm" className="text-text-muted" aria-hidden="true" />}
           >
             {models.map((m) => (
               <SelectItem key={m.id} value={m.id}>
@@ -151,7 +151,7 @@ export function AgentSection({ card, agents, accounts, onChange }: AgentSectionP
             className="inline-flex h-[30px] shrink-0 items-center rounded-md border border-border p-0.5"
           >
             {MODES.map((mode) => {
-              const Icon = MODE_ICON[mode];
+              const modeIcon = MODE_ICON[mode];
               const on = card.permissionMode === mode;
               return (
                 <button
@@ -170,7 +170,7 @@ export function AgentSection({ card, agents, accounts, onChange }: AgentSectionP
                     on ? "bg-surface-2 text-text" : "text-text-muted hover:text-text",
                   )}
                 >
-                  {Icon !== undefined ? <Icon className="size-3" aria-hidden="true" /> : null}
+                  {modeIcon !== undefined ? <Icon name={modeIcon} className="size-3" aria-hidden="true" /> : null}
                   {mode}
                 </button>
               );

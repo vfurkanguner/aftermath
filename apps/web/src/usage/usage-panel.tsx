@@ -1,6 +1,5 @@
 import type { DockPanelParams, UsageRange, UsageSummary, UsageTotals } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
-import { ChartColumnIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
@@ -164,7 +163,7 @@ function Body({
       </Section>
       {summary.tiles.last30.turns === 0 ? (
         <Card>
-          <EmptyState data-testid="usage-empty" icon={ChartColumnIcon} title={EMPTY_TITLE} description={EMPTY_COPY} />
+          <EmptyState data-testid="usage-empty" icon="usage" title={EMPTY_TITLE} description={EMPTY_COPY} />
         </Card>
       ) : (
         <>

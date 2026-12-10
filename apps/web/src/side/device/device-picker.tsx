@@ -1,11 +1,11 @@
 import type { AndroidDevice, DeviceList, IosDevice, SimulatorOptions } from "@aftermath/contracts";
-import { PlusIcon, SmartphoneIcon, Trash2Icon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import type { DeviceRef } from "./device-store";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The Device tab's picker: the server's iOS simulators and Android AVDs (`ListDevices`), refreshed
@@ -131,7 +131,7 @@ function Row({
         onClick={onChoose}
         className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text outline-none hover:bg-sidebar focus-visible:ring-1 focus-visible:ring-border"
       >
-        <SmartphoneIcon className="size-3.5 shrink-0 text-text-muted" aria-hidden />
+        <Icon name="phone" size="sm" className="shrink-0 text-text-muted" aria-hidden />
         <span className="min-w-0 flex-1 truncate">{device.name}</span>
         <span className="shrink-0 text-text-muted">{detail}</span>
         <span
@@ -145,7 +145,7 @@ function Row({
       </button>
       {onDelete !== undefined ? (
         <Button data-testid="device-delete" data-id={device.id} variant="ghost" size="icon-xs" aria-label={DELETE_LABEL} title={DELETE_LABEL} onClick={onDelete}>
-          <Trash2Icon aria-hidden />
+          <Icon name="delete" size="auto" aria-hidden />
         </Button>
       ) : null}
     </li>
@@ -377,7 +377,7 @@ export function DevicePicker({
             ) : (
               <div className="px-1">
                 <Button data-testid="new-simulator-open" variant="ghost" size="xs" onClick={() => setFormOpen(true)}>
-                  <PlusIcon aria-hidden />
+                  <Icon name="add" size="auto" aria-hidden />
                   {NEW_SIMULATOR}
                 </Button>
               </div>

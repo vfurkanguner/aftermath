@@ -1,6 +1,6 @@
 import type { AccountKind } from "@aftermath/contracts";
-import { AsteriskIcon, CodeXmlIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The marks the composer shows instead of names: the agent's logo, and the account's avatar
@@ -16,7 +16,7 @@ export function AgentMark({ kind, className }: { readonly kind: AccountKind | "c
       data-agent-mark="claude"
       className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-claude-bg", className)}
     >
-      <AsteriskIcon className="size-4 text-brand-claude" />
+      <Icon name="claude" className="text-brand-claude" />
     </span>
   ) : (
     <span
@@ -24,7 +24,7 @@ export function AgentMark({ kind, className }: { readonly kind: AccountKind | "c
       data-agent-mark={kind}
       className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2", className)}
     >
-      <CodeXmlIcon className="size-3.5 text-text-muted" />
+      <Icon name="code" size="sm" className="text-text-muted" />
     </span>
   );
 }

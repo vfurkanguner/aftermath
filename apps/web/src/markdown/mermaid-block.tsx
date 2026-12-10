@@ -1,4 +1,3 @@
-import { CheckIcon, CircleAlertIcon, CopyIcon, LoaderIcon, PlayIcon } from "lucide-react";
 import { runInTerminal } from "@/dock/panel-openers";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { createContext, createElement, isValidElement, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -8,6 +7,7 @@ import { MERMAID_SOURCE_MAX_CHARS } from "./constants";
 import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
 import { commandLines, isShellLanguage, terminalInput } from "./run-command";
 import { HtmlRenderToggle } from "@/frames/html-render";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * ```mermaid fences, through Streamdown's `components.code` (spike S2: its DiagramPlugin path
@@ -68,7 +68,7 @@ function CopySource({ source }: { source: string }) {
         );
       }}
     >
-      {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+      {copied ? <Icon name="check" size="sm" /> : <Icon name="copy" size="sm" />}
     </button>
   );
 }
@@ -206,7 +206,7 @@ function LiveRunButton({ threadId, lines }: { threadId: string; lines: readonly 
   }, [state]);
   const disabled = live?.isAnimating === true || incomplete || state === "running";
   const label = state === "failed" ? RUN_FAILED_LABEL : RUN_LABEL;
-  const Icon = state === "running" ? LoaderIcon : state === "sent" ? CheckIcon : state === "failed" ? CircleAlertIcon : PlayIcon;
+  const glyph = state === "running" ? "spinner" : state === "sent" ? "check" : state === "failed" ? "error" : "play";
   return (
     <button
       type="button"
@@ -224,7 +224,7 @@ function LiveRunButton({ threadId, lines }: { threadId: string; lines: readonly 
         );
       }}
     >
-      <Icon aria-hidden="true" size={14} className={state === "running" ? "animate-spin" : undefined} />
+      <Icon name={glyph} aria-hidden="true" size="sm" className={state === "running" ? "animate-spin" : undefined} />
     </button>
   );
 }

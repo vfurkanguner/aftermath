@@ -1,5 +1,4 @@
 import type { BoardCard, CardDetail, CardWorktree } from "@aftermath/contracts";
-import { FolderGit2, GitBranch, GitCommitHorizontal, Folder } from "lucide-react";
 import { useState } from "react";
 import { DiffCounts } from "@/chat/chat-header";
 import { Button } from "@/components/ui/button";
@@ -98,20 +97,20 @@ export function WorktreeSection({ card, worktree, projectId, onDetail }: Worktre
     await recreate();
   };
   return (
-    <DrawerSection icon={FolderGit2} title="Worktree" data-testid="drawer-worktree" data-state={worktree.state}>
+    <DrawerSection icon="worktree" title="Worktree" data-testid="drawer-worktree" data-state={worktree.state}>
       <div className="flex flex-col gap-1 text-[12px]">
         <div className="flex min-w-0 items-center gap-2">
-          <IconLabel icon={GitBranch} className="font-mono text-text">
+          <IconLabel icon="branch" className="font-mono text-text">
             <span data-testid="drawer-branch">{worktree.branch}</span>
           </IconLabel>
           {card.threadId !== null && worktree.state === "active" ? (
             <DrawerDiffStat threadId={card.threadId} projectId={projectId} />
           ) : null}
         </div>
-        <IconLabel icon={Folder} className="font-mono text-text-muted">
+        <IconLabel icon="folder" className="font-mono text-text-muted">
           <span data-testid="drawer-worktree-folder">{basename(worktree.path)}</span>
         </IconLabel>
-        <IconLabel icon={GitCommitHorizontal} className="text-text-muted">
+        <IconLabel icon="commit" className="text-text-muted">
           <span data-testid="drawer-base">{`Based on ${worktree.baseRef ?? sha} @${sha}`}</span>
         </IconLabel>
       </div>

@@ -5,7 +5,6 @@ import {
   type Account,
   type AccountKind,
 } from "@aftermath/contracts";
-import { AsteriskIcon, CodeXmlIcon, PlusIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -41,11 +40,11 @@ export const nextAccountName = (accounts: ReadonlyArray<Account>, kind: AccountK
 function ProviderMark({ kind }: { readonly kind: AccountKind | "codex" }) {
   return kind === "claude" ? (
     <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-claude-bg text-brand-claude">
-      <Icon icon={AsteriskIcon} size="md" />
+      <Icon name="claude" size="md" />
     </span>
   ) : (
     <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text-muted">
-      <Icon icon={CodeXmlIcon} size="md" />
+      <Icon name="code" size="md" />
     </span>
   );
 }
@@ -98,7 +97,7 @@ export function AccountsSection({
           canAdd ? (
             <span data-testid="account-add-claude" className="contents">
               <Button data-testid="account-add" variant="default" size="sm" title={ADD_HINT} disabled={adder.busy} onClick={() => void adder.add()}>
-                <Icon icon={PlusIcon} size="sm" />
+                <Icon name="add" size="sm" />
                 {adder.busy ? "Adding…" : "Add account"}
               </Button>
             </span>

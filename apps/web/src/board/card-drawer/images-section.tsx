@@ -1,9 +1,9 @@
 import { type AttachmentRef, CARD_IMAGES_MAX } from "@aftermath/contracts";
-import { ImageIcon, ImagePlus, X } from "lucide-react";
 import { type ChangeEvent, memo, type RefObject } from "react";
 import { IMAGE_ACCEPT } from "@/chat/attachments";
 import { useMediaGrant } from "@/media/grants";
 import { DrawerSection } from "./drawer-section";
+import { Icon } from "@/components/ui/icon";
 
 export interface ImagesSectionProps {
   readonly images: readonly AttachmentRef[];
@@ -52,7 +52,7 @@ export const Thumbnail = memo(function Thumbnail({ image, onRemove, disabled }: 
         onClick={() => onRemove(image.id)}
         className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-surface text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50"
       >
-        <X className="size-3" aria-hidden="true" />
+        <Icon name="close" className="size-3" aria-hidden="true" />
       </button>
     </div>
   );
@@ -71,7 +71,7 @@ export function ImagesSection({
 }: ImagesSectionProps) {
   return (
     <DrawerSection
-      icon={ImageIcon}
+      icon="image"
       title="Images"
       hint={images.length > 0 ? `${images.length} of ${CARD_IMAGES_MAX}` : undefined}
       data-testid="drawer-images"
@@ -94,7 +94,7 @@ export function ImagesSection({
           onClick={() => fileRef.current?.click()}
           className={`${TILE} flex flex-col items-center justify-center gap-1 border-dashed border-border text-[11px] text-text-muted hover:border-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50`}
         >
-          <ImagePlus className="size-4" aria-hidden="true" />
+          <Icon name="addImage" aria-hidden="true" />
           Add image
         </button>
         <input

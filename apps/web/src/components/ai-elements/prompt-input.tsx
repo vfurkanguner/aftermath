@@ -33,7 +33,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { ChatStatus, FileUIPart, SourceDocumentUIPart } from "ai";
-import { CornerDownLeftIcon, ImageIcon, Monitor, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import { nanoid } from "nanoid";
 import type {
   ChangeEvent,
@@ -58,6 +57,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Icon } from "@/components/ui/icon";
 
 // ============================================================================
 // Helpers
@@ -398,7 +398,7 @@ export const PromptInputActionAddAttachments = ({
 
   return (
     <DropdownMenuItem {...props} onSelect={handleSelect}>
-      <ImageIcon className="mr-2 size-4" /> {label}
+      <Icon name="image" className="mr-2" /> {label}
     </DropdownMenuItem>
   );
 };
@@ -441,7 +441,7 @@ export const PromptInputActionAddScreenshot = ({
 
   return (
     <DropdownMenuItem {...props} onSelect={handleSelect}>
-      <Monitor className="mr-2 size-4" />
+      <Icon name="monitor" className="mr-2" />
       {label}
     </DropdownMenuItem>
   );
@@ -1089,7 +1089,7 @@ export const PromptInputActionMenuTrigger = ({
 }: PromptInputActionMenuTriggerProps) => (
   <DropdownMenuTrigger asChild>
     <PromptInputButton className={className} {...props}>
-      {children ?? <PlusIcon className="size-4" />}
+      {children ?? <Icon name="add" />}
     </PromptInputButton>
   </DropdownMenuTrigger>
 );
@@ -1128,14 +1128,14 @@ export const PromptInputSubmit = ({
 }: PromptInputSubmitProps) => {
   const isGenerating = status === "submitted" || status === "streaming";
 
-  let Icon = <CornerDownLeftIcon className="size-4" />;
+  let glyph = <Icon name="enter" />;
 
   if (status === "submitted") {
-    Icon = <Spinner />;
+    glyph = <Spinner />;
   } else if (status === "streaming") {
-    Icon = <SquareIcon className="size-4" />;
+    glyph = <Icon name="stop" />;
   } else if (status === "error") {
-    Icon = <XIcon className="size-4" />;
+    glyph = <Icon name="close" />;
   }
 
   const handleClick = useCallback(
@@ -1160,7 +1160,7 @@ export const PromptInputSubmit = ({
       variant={variant}
       {...props}
     >
-      {children ?? Icon}
+      {children ?? glyph}
     </InputGroupButton>
   );
 };

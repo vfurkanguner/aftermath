@@ -1,11 +1,11 @@
 import { isHtmlPath } from "@aftermath/contracts";
-import { ExternalLinkIcon, EyeIcon, RotateCwIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { call } from "@/data/connection";
 import { getThreadMeta } from "@/data/store";
 import { bridge, openInBrowser } from "@/side/browser/browser-store";
 import { canRender, frameSrc, SandboxedFrame } from "./sandboxed-frame";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * HTML render (spec 2026-12-07 §1): a code block's Preview or a written file's Render opens the page
@@ -84,7 +84,7 @@ function RenderCard({ threadId, source, onClose }: { threadId: string; source: R
             setAttempt((n) => n + 1);
           }}
         >
-          <RotateCwIcon />
+          <Icon name="reload" size="auto" />
         </Button>
         {bridge() !== undefined && projectId !== undefined && state.phase === "ready" ? (
           <Button
@@ -96,11 +96,11 @@ function RenderCard({ threadId, source, onClose }: { threadId: string; source: R
             title="Open in browser"
             onClick={() => openInBrowser(threadId, projectId, state.url)}
           >
-            <ExternalLinkIcon />
+            <Icon name="external" size="auto" />
           </Button>
         ) : null}
         <Button type="button" data-testid="html-render-close" variant="ghost" size="icon-xs" aria-label="Close preview" onClick={onClose}>
-          <XIcon />
+          <Icon name="close" size="auto" />
         </Button>
       </div>
       {state.phase === "ready" ? (
@@ -133,7 +133,7 @@ export function HtmlRenderToggle({ threadId, source, ready, label }: { threadId:
           onClick={() => setOpen(true)}
           className="my-1"
         >
-          <EyeIcon />
+          <Icon name="preview" size="auto" />
           {label}
         </Button>
       )}

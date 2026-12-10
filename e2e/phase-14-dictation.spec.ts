@@ -133,10 +133,17 @@ test("dictation-button-inserts", async () => {
   const { page, draft, speechLog } = await withDraft();
   const input = draft.getByTestId("composer-input");
   await input.fill("Note:");
+  // The button's glyph (Phosphor, 2026-12-10): the mic at rest, a filled 14 px stop square while
+  // listening; decorative either way (the button's aria-label names it).
+  const glyph = draft.getByTestId("dictation-button").locator('svg[data-slot="icon"]');
+  await expect(glyph).toHaveAttribute("data-icon", "mic");
   await draft.getByTestId("dictation-button").click();
   const strip = draft.getByTestId("dictation-strip");
   await expect(strip).toBeVisible({ timeout: UI_MS });
   await expect(strip).toHaveAttribute("data-phase", "listening", { timeout: UI_MS });
+  await expect(glyph).toHaveAttribute("data-icon", "stop");
+  await expect(glyph).toHaveAttribute("aria-hidden", "true");
+  expect(await glyph.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([14, 14]);
   // The synthetic microphone's audio reaches the stand-in; its text shows live.
   await expect(draft.getByTestId("dictation-live")).toContainText("hello from", { timeout: UI_MS });
   await screenshot(page, "dictation-button-inserts", "listening");

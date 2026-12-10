@@ -1,8 +1,8 @@
 import { archivedHeading, RESTORE_LABEL } from "@aftermath/contracts";
-import { Archive, ChevronDown, ChevronRight } from "lucide-react";
 import { memo, useState } from "react";
 import { setCardArchived, useArchivedIds, useBoardCard } from "@/data/board";
 import { useBoardActions } from "./board-context";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * Archived (2026-12-07): the Backlog's archived cards (the owner's Archive, or a cancel from the
@@ -48,7 +48,7 @@ export const ArchivedGroup = memo(function ArchivedGroup({ projectId }: { projec
   const ids = useArchivedIds(projectId);
   const [open, setOpen] = useState(false);
   if (ids.length === 0) return null;
-  const Chevron = open ? ChevronDown : ChevronRight;
+  const chevron = open ? "chevronDown" : "chevronRight";
   const heading = archivedHeading(ids.length);
   return (
     <section
@@ -65,9 +65,9 @@ export const ArchivedGroup = memo(function ArchivedGroup({ projectId }: { projec
         onClick={() => setOpen(!open)}
         className="flex h-7 w-full items-center gap-1.5 text-left text-[12px] text-text-muted hover:text-text"
       >
-        <Archive className="size-3.5 shrink-0" aria-hidden="true" />
+        <Icon name="archive" size="sm" className="shrink-0" aria-hidden="true" />
         <span data-testid="board-archived-title">{heading}</span>
-        <Chevron className="ml-auto size-3.5 shrink-0" aria-hidden="true" />
+        <Icon name={chevron} size="sm" className="ml-auto shrink-0" aria-hidden="true" />
       </button>
       {open ? (
         <ul className="max-h-48 overflow-y-auto">

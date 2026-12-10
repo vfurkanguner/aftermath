@@ -1,7 +1,6 @@
 import { type ScmCommitDetail, type ScmLogRow, type ScmTarget } from "@aftermath/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useRef, useState } from "react";
-import { CloudIcon, GitBranchIcon, GitCommitHorizontalIcon, TagIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
@@ -87,7 +86,7 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
         </p>
       ) : null}
       {rows.length === 0 && error === null ? (
-        <EmptyState icon={GitCommitHorizontalIcon} title="No commits yet" description="Commits show here once the branch has one." />
+        <EmptyState icon="commit" title="No commits yet" description="Commits show here once the branch has one." />
       ) : null}
       <div ref={scroller} className={`min-h-0 overflow-auto ${open === null ? "flex-1" : "h-2/5 shrink-0"}`}>
         <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
@@ -116,7 +115,7 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                   {refChips(row.refs).map((c) => (
                     <StatusBadge key={c.name} data-testid="scm-log-ref" tone={c.head ? "running" : c.tag ? "info" : "neutral"} className="font-mono">
-                      <Icon icon={c.tag ? TagIcon : c.remote ? CloudIcon : GitBranchIcon} />
+                      <Icon name={c.tag ? "tag" : c.remote ? "cloud" : "branch"} />
                       {c.name}
                     </StatusBadge>
                   ))}
@@ -139,7 +138,7 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
               <span className="shrink-0 text-ui-sm text-text-muted">{new Date(open.at).toLocaleString()}</span>
               <span className="shrink-0 font-mono text-ui-sm text-text-muted">{open.sha.slice(0, 10)}</span>
               <Button type="button" variant="ghost" size="icon-xs" aria-label="Close the commit" className="ml-auto" onClick={() => setOpen(null)}>
-                <Icon icon={XIcon} size="sm" />
+                <Icon name="close" size="sm" />
               </Button>
             </div>
             <pre className="whitespace-pre-wrap break-words font-sans text-ui-base text-text">{open.message}</pre>
@@ -147,7 +146,7 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
           {open.files.map((f) => (
             <div key={f.path} data-testid="scm-commit-file" data-path={f.path} className="border-b border-border">
               <div className="flex items-center gap-2 px-3 py-2 text-ui-sm">
-                <Icon icon={fileIconOf(f.path)} size="sm" className="text-text-muted" />
+                <Icon name={fileIconOf(f.path)} size="sm" className="text-text-muted" />
                 <span className="min-w-0 truncate font-mono text-text">
                   {f.oldPath !== undefined ? `${f.oldPath} → ` : ""}
                   {f.path}

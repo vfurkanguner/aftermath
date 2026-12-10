@@ -1,7 +1,6 @@
 import { PAIRING_COPY, type PairedHost, UNPAIR_TIMEOUT_MS } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
-import { LaptopIcon, PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
@@ -46,7 +45,7 @@ export function PairedHostsSection() {
       description={PAIRING_COPY.otherMacsNote}
       actions={
         <Button data-testid="remote-add-mac" variant="secondary" size="sm" onClick={() => setConnecting(true)}>
-          <Icon icon={PlusIcon} size="sm" />
+          <Icon name="add" size="sm" />
           {PAIRING_COPY.addMac}
         </Button>
       }
@@ -61,7 +60,7 @@ export function PairedHostsSection() {
             data-host-id={h.hostId}
             data-paired-as={h.pairedAs}
             className="rounded-none px-4 py-2.5"
-            icon={<Icon icon={LaptopIcon} size="md" />}
+            icon={<Icon name="computer" size="md" />}
             title={<span data-testid="paired-host-name">{h.name}</span>}
             trailing={
               <>

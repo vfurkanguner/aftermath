@@ -1,11 +1,11 @@
 import type { SubagentRun, Thread } from "@aftermath/contracts";
-import { CheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { stopSubagent } from "@/data/store";
 import { openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { motionAllowed } from "@/motion/reduced";
+import { Icon } from "@/components/ui/icon";
 
 /** At most this many subagent lines under a chat; the rest read as "+N more". */
 const SUBAGENT_LINES_MAX = 3;
@@ -145,9 +145,9 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
                 {run.state === "running" ? (
                   <Spinner className="size-3" />
                 ) : run.state === "failed" ? (
-                  <XIcon aria-hidden className="size-3 text-danger" />
+                  <Icon name="close" aria-hidden className="size-3 text-danger" />
                 ) : (
-                  <CheckIcon aria-hidden className="size-3 text-ok" />
+                  <Icon name="check" aria-hidden className="size-3 text-ok" />
                 )}
               </span>
               <span className={cn("truncate", run.state !== "running" && "opacity-70")}>{run.description}</span>
@@ -162,7 +162,7 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
                 onClick={() => void stopSubagent(thread.id, run.id)}
                 className="absolute top-0.5 right-1 flex size-6 items-center justify-center rounded-[6px] text-text-muted opacity-0 group-hover/subagent:opacity-100 hover:bg-surface hover:text-text focus-visible:opacity-100"
               >
-                <SquareIcon aria-hidden className="size-2.5 fill-current" />
+                <Icon name="stop" weight="fill" aria-hidden className="size-2.5" />
               </button>
             ) : null}
           </div>

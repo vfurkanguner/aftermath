@@ -1,6 +1,6 @@
 import { CARD_TITLE_MAX } from "@aftermath/contracts";
-import { X } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
+import { Icon } from "@/components/ui/icon";
 
 export interface DrawerHeaderProps {
   readonly title: string;
@@ -34,7 +34,7 @@ export function DrawerHeader({ title, titleRef, onTitleChange, onTitleBlur, onCl
           onClick={onClose}
           className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-2 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
-          <X className="size-4" aria-hidden="true" />
+          <Icon name="close" aria-hidden="true" />
         </button>
       </div>
       {children}

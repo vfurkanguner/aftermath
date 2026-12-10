@@ -1,11 +1,11 @@
 import type { MediaSource, QueuedAttachment, QueuedMessage, QueuePauseReason } from "@aftermath/contracts";
-import { FilmIcon, ImageIcon, ListOrderedIcon, PauseIcon, PencilIcon, SendHorizontalIcon, XIcon } from "lucide-react";
 import { useMemo } from "react";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { sendQueuedNow } from "@/data/store";
+import { Icon } from "@/components/ui/icon";
 
 /** Why the queue stopped sending on its own, as the owner reads it above the composer. */
 const PAUSED_COPY: Readonly<Record<QueuePauseReason, string>> = {
@@ -50,7 +50,7 @@ function QueuedThumb({ attachment }: { attachment: QueuedAttachment }) {
       />
     );
   }
-  const Icon = isImage ? ImageIcon : FilmIcon;
+  const glyph = isImage ? "image" : "video";
   return (
     <span
       data-testid="queued-message-thumb"
@@ -58,7 +58,7 @@ function QueuedThumb({ attachment }: { attachment: QueuedAttachment }) {
       title={attachment.name}
       className={`${THUMB_CLASS} flex items-center justify-center bg-surface-2 text-text-muted`}
     >
-      <Icon className="size-3.5" aria-hidden="true" />
+      <Icon name={glyph} size="sm" aria-hidden="true" />
     </span>
   );
 }
@@ -99,7 +99,7 @@ export function QueuedMessages({
       <header className="flex h-8 shrink-0 items-center gap-2 pr-1.5 pl-4 text-[12px]">
         {paused === undefined ? (
           <>
-            <ListOrderedIcon aria-hidden="true" className="size-3.5 shrink-0 text-text-muted" />
+            <Icon name="queue" size="sm" aria-hidden="true" className="shrink-0 text-text-muted" />
             <span className="font-medium text-text">{UP_NEXT_LABEL}</span>
             <span
               data-testid="queued-count"
@@ -116,7 +116,7 @@ export function QueuedMessages({
             role="status"
             className="flex min-w-0 flex-1 items-center gap-2 text-warn"
           >
-            <PauseIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <Icon name="pause" size="sm" aria-hidden="true" className="shrink-0" />
             <span title={PAUSED_COPY[paused]} className="min-w-0 flex-1 truncate">
               {PAUSED_COPY[paused]}
             </span>
@@ -128,7 +128,7 @@ export function QueuedMessages({
               className="h-6 shrink-0 gap-1 px-2 text-[12px] text-text"
               onClick={() => void sendQueuedNow(threadId)}
             >
-              <SendHorizontalIcon aria-hidden="true" className="size-3.5" />
+              <Icon name="sendNow" size="sm" aria-hidden="true" />
               {SEND_NOW_LABEL}
             </Button>
           </div>
@@ -190,7 +190,7 @@ export function QueuedMessages({
                       className={ROW_BUTTON_CLASS}
                       onClick={() => onEdit(message)}
                     >
-                      <PencilIcon className="size-3.5" />
+                      <Icon name="edit" size="sm" />
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent side="top">Edit</TooltipContent>
@@ -206,7 +206,7 @@ export function QueuedMessages({
                       className={ROW_BUTTON_CLASS}
                       onClick={() => onRemove(message)}
                     >
-                      <XIcon className="size-3.5" />
+                      <Icon name="close" size="sm" />
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent side="top">Remove</TooltipContent>

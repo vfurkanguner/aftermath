@@ -1,9 +1,9 @@
-import { PanelLeftIcon, PanelRightIcon } from "lucide-react";
 import { formatShortcut } from "@/dock/shortcuts";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SIDEBAR_ID, SIDE_PANEL_ID, Z_SIDE_TOGGLE_CLASS } from "./ids";
 import { toggleLeft, toggleRight, useSideLayout } from "./side-layout-store";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The two toggles, absolutely placed in the window's 28 px title strip so neither moves while a
@@ -38,7 +38,7 @@ export function SideToggles() {
               onClick={toggleLeft}
               className="size-6 text-text-muted hover:text-text"
             >
-              <PanelLeftIcon className="size-4" />
+              <Icon name="sidebar" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>{leftLabel}</TooltipContent>
@@ -59,7 +59,7 @@ export function SideToggles() {
               onClick={toggleRight}
               className="size-6 text-text-muted hover:text-text"
             >
-              <PanelRightIcon className="size-4" />
+              <Icon name="sidePanel" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>{rightLabel}</TooltipContent>
