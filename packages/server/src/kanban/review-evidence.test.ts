@@ -1,9 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ReviewFinding, type ReviewReport, TEST_INSTRUCTIONS_MAX, TEST_REPEAT_MAX } from "@aftermath/contracts";
-import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
+import { SuiteRuns } from "../test-support/fake-suite.js";
 import { reusedVerdict, testInstructionsOf } from "./pipeline.js";
 import { testPrompt } from "./prompt.js";
 import { EVIDENCE_NOT_A_BLOCKER, isEvidenceClaim, parseReviewInput, VERDICT_CHANGES_WITHOUT_BLOCKERS } from "./review-tool.js";
@@ -185,7 +184,9 @@ test("the test turn and the suite get the approving review's instructions", () =
 });
 
 test("the suite run is told the review's specs and repeat count", async () => {
-  const root = mkdtempSync(join(tmpdir(), "instructions-"));
+  // Hotfix 2026-12-09: a guarded fixture, killed (its whole group) however the test ends.
+  const runs = new SuiteRuns();
+  const root = runs.root("instructions-");
   try {
     const worktree = join(root, "wt");
     mkdirSync(worktree, { recursive: true });
@@ -193,7 +194,8 @@ test("the suite run is told the review's specs and repeat count", async () => {
     // A fake suite that writes what it was told into its report's one test name.
     writeFileSync(
       script,
-      `const fs = require("node:fs"); const path = require("node:path");
+      `${runs.guard()}
+const fs = require("node:fs"); const path = require("node:path");
 const out = process.argv[process.argv.indexOf("--output") + 1];
 fs.mkdirSync(out, { recursive: true });
 const told = process.env.${E2E_TEST_INSTRUCTIONS_ENV} ?? "none";
@@ -202,7 +204,7 @@ fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({ schemaVersion: 
   summary: { selected: 1, passed: 0, failed: 1, flaky: 0 } } }));
 process.exit(1);`,
     );
-    const outcome = await Effect.runPromise(
+    const outcome = await runs.run(
       runSuite({
         cwd: worktree,
         command: `'${process.execPath}' '${script}'`,
@@ -219,6 +221,6 @@ process.exit(1);`,
       expect(outcome.report.failures[0]?.name).toContain('{"specs":["e2e/phase-13-board.spec.ts"],"repeatEach":5}');
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    expect(await runs.cleanup()).toEqual([]);
   }
-});
+}, 30_000);

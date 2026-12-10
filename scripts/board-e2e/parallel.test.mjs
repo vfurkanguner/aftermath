@@ -5,11 +5,36 @@
 // suite runs only for a stated reason, which the report says first; and the board's command (the
 // "suite only" path runs the very same one) selects, never the whole suite, for an ordinary change.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn as rawSpawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
+
+/*
+ * Hotfix 2026-12-09: every child a test starts runs in its own process group and is killed (its
+ * whole group) after the test, passed, failed or timed out alike.
+ */
+// A child stays here until `afterEach` has killed its group, even after its own exit: a same-group
+// grandchild that outlived it (a worker that ignored SIGTERM, a server it spawned) dies too
+// (review round 3). The group id cannot be reused while any member lives, and `afterEach` runs
+// seconds after the test, so `-pid` is still that child's group.
+const live = new Set();
+const spawn = (file, args, opts = {}) => {
+  const c = rawSpawn(file, args, { ...opts, detached: true });
+  live.add(c);
+  return c;
+};
+afterEach(() => {
+  for (const c of live) {
+    try {
+      process.kill(-c.pid, "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
+  live.clear();
+});
 import { fileURLToPath } from "node:url";
 import { selectionNotes, selectSpecs, wholeSuiteReasons } from "./select.mjs";
 import { testWaits, waitSummary } from "../board-test-wait.mjs";

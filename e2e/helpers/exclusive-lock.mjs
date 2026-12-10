@@ -171,7 +171,8 @@ export function acquireSync(
 
 export class LockTimeout extends Error {}
 
-const lockTimeoutMs = () => {
+/** A wait's limit (`AFTERMATH_E2E_LOCK_TIMEOUT_MIN`, default 120 min), ms. */
+export const lockTimeoutMs = () => {
   const min = Number(process.env[LOCK_TIMEOUT_ENV] ?? "");
   return (Number.isFinite(min) && min > 0 ? min : LOCK_TIMEOUT_MIN_DEFAULT) * 60_000;
 };

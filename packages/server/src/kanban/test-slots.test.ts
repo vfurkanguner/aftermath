@@ -1,9 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_TEST_RUNS_DEFAULT, parseMaxTestRuns, waitingForTestSlotCopy } from "@aftermath/contracts";
-import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
+import { SuiteRuns } from "../test-support/fake-suite.js";
 import { runSuite, type SuiteOutcome } from "./test-run.js";
 import {
   appKeyOf,
@@ -26,22 +25,18 @@ import {
  * either, and a fourth waits for a slot.
  */
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-const tempDir = (prefix: string) => {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  dirs.push(dir);
-  return dir;
-};
+const runs = new SuiteRuns();
+// Passed, failed or timed out: no fake suite outlives its test (hotfix 2026-12-09).
+afterEach(async () => {
+  expect(await runs.cleanup()).toEqual([]);
+}, 30_000);
 
 /**
  * A fake e2e CLI (`<suite> --output <dir>`): notes when it starts, takes its own data dir under the
  * temp dir and a free port (listen on 0), sleeps `SLEEP_MS`, notes when it ends, and writes a
  * passing `report-1` whose test title carries its data dir and port.
  */
-const FAKE_SUITE = `
+const FAKE_SUITE = `${runs.guard()}
 const { mkdtempSync, mkdirSync, writeFileSync, appendFileSync } = require("node:fs");
 const { createServer } = require("node:net");
 const { tmpdir } = require("node:os");
@@ -72,7 +67,7 @@ const fakeRun = (root: string, id: string, log: string): Promise<SuiteOutcome> =
   const worktree = join(root, id);
   mkdirSync(worktree, { recursive: true });
   const script = join(root, "fake-suite.cjs");
-  return Effect.runPromise(
+  return runs.run(
     runSuite({
       cwd: worktree,
       command: `FAKE_LOG='${log}' FAKE_ID=${id} SLEEP_MS=${SLEEP_MS} '${process.execPath}' '${script}'`,
@@ -145,7 +140,7 @@ test("a suite needs a test slot, not an agent slot; a known test-writing turn ne
 });
 
 test("three suites overlap without sharing a data dir or a port, and a fourth waits for a slot", { timeout: 30_000 }, async () => {
-  const root = tempDir("test-slots-");
+  const root = runs.root("test-slots-");
   writeFileSync(join(root, "fake-suite.cjs"), FAKE_SUITE);
   const log = join(root, "events.jsonl");
   writeFileSync(log, "");

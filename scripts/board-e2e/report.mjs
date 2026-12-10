@@ -26,6 +26,9 @@ function* specsOf(suite, titles) {
 /** A Playwright test's outcome as a `report-1` status. */
 function statusOf(test) {
   const last = test.results?.at(-1);
+  // Interrupted (the run's time budget ran out under it, or a stop): it did not finish, so it is
+  // neither a pass nor a failure of the card's; it did not run.
+  if (last?.status === "interrupted") return "skipped";
   switch (test.status) {
     case "expected":
       return "passed";

@@ -314,6 +314,34 @@ export const threadTokens = (threadId: string) =>
     return row === undefined ? 0 : (row.i ?? 0) + (row.o ?? 0);
   }).pipe(Effect.orDie);
 
+/** 2026-12-10: the settings key of main's last green sha (the nightly `main-e2e` task's). */
+export const mainGreenKey = (projectId: string): string => `scheduled.mainE2eGreen.${projectId}`;
+
+/** Main's last green sha for the project's nightly, or null when none was recorded. */
+export const mainGreen = (projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly value: string }>`SELECT value FROM settings WHERE key = ${mainGreenKey(projectId)}`;
+    const value = rows[0]?.value ?? "";
+    return value === "" ? null : value;
+  }).pipe(Effect.orDie);
+
+export const setMainGreen = (projectId: string, sha: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO settings (key, value) VALUES (${mainGreenKey(projectId)}, ${sha})
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+  }).pipe(Effect.orDie);
+
+/** Whether the project has a task of `action` already. */
+export const hasActionTask = (projectId: string, action: ScheduleAction) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_tasks
+      WHERE project_id = ${projectId} AND action = ${action}`;
+    return (rows[0]?.n ?? 0) > 0;
+  }).pipe(Effect.orDie);
+
 /** 2026-12-08: the settings key that says the project's weekly follow-ups task was seeded once. */
 export const followUpsTaskSeededKey = (projectId: string): string => `scheduled.followUpsSeeded.${projectId}`;
 

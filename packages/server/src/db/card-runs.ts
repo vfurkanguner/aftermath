@@ -441,6 +441,28 @@ export const passedTestSummaries = (projectId: string) =>
   }).pipe(Effect.orDie);
 
 /**
+ * The reports of the project's newest whole-suite test runs (newest first, at most `limit`), for
+ * the whole-suite time limit's history (`suiteRunSampleOf` picks the measured ones). A row that does
+ * not decode is skipped.
+ */
+export const wholeSuiteReports = (projectId: string, limit: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly report: string }>`
+      SELECT r.test_report AS report FROM card_runs r JOIN cards c ON c.id = r.card_id
+      WHERE c.project_id = ${projectId} AND r.kind = 'test' AND r.test_report IS NOT NULL
+        AND json_extract(r.test_report, '$.slot') = 'whole-suite'
+        AND json_extract(r.test_report, '$.runMs') IS NOT NULL
+      ORDER BY r.ended_at DESC LIMIT ${limit}`;
+    const out: TestReport[] = [];
+    for (const row of rows) {
+      const report = decodeReport(row.report);
+      if (Option.isSome(report)) out.push(report.value);
+    }
+    return out;
+  }).pipe(Effect.orDie);
+
+/**
  * The report of the card's newest test run that has one (a passed or failed suite), or none. A
  * row that does not decode (written by a newer build) reads as none.
  */

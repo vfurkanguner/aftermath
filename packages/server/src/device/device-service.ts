@@ -44,6 +44,7 @@ import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcr
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
 import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
 import { createSimulator, deleteSimulator, SIM_SET_DIR, simulatorOptions } from "./simulators.js";
+import { SIM_REAP_EVERY_MS, sessionIdle, type SimView, simsToShutDown } from "./sim-reaper.js";
 
 /*
  * The device service (plan 2026-11-30-device-panel, Task 2): discovery, lifecycle, per-chat
@@ -66,8 +67,10 @@ import { createSimulator, deleteSimulator, SIM_SET_DIR, simulatorOptions } from 
  *   before is never booted, shut down or restarted by Aftermath. An emulator Aftermath did not start
  *   is `foreign-emulator`, never driven.
  * - A boot can take minutes: `ListDevices` shows it (`booting`) and `CancelDeviceOpen` abandons it.
- * - `CloseDevice` ends the session's stream; a device Aftermath started stays up until the server
- *   stops, so reopening it is instant.
+ * - `CloseDevice` ends the session's stream; a device Aftermath started stays up while it is used,
+ *   so reopening it is instant, but (hotfix 2026-12-09, `sim-reaper.ts`) a simulator of Aftermath's
+ *   set that no live session owns for 10 min is shut down, and a session no tab watches and no
+ *   tool uses for 10 min ends.
  */
 
 const IOS_BOOT_MS = 240_000;
@@ -175,6 +178,8 @@ interface Session {
   /** Task 5: the prompt check in flight, and when the last one started. */
   promptCheck: Promise<void> | null;
   promptCheckedAt: number;
+  /** Hotfix 2026-12-09: when it was last granted, attached to, used by a tool or sent input (`sim-reaper.ts`). */
+  lastActive: number;
   /** Remote access, Task 12: the paired account whose take-over gave the device to its chat now. */
   takenBy?: Actor | undefined;
   /**
@@ -270,6 +275,10 @@ export interface DeviceManagerOptions {
   readonly testAdbSourceProperties?: string | undefined;
   /** E2E only: the adb server scans for emulators (no `ADB_EMU=0`), to prove the scope gate. */
   readonly testAdbEmuScan?: boolean | undefined;
+  /** How often idle simulators are reaped (`sim-reaper.ts`); null: never on a timer (tests). */
+  readonly simReapEveryMs?: number | null | undefined;
+  /** How long a simulator (or session) may sit unused (`SIM_IDLE_MS` unless set: E2E only). */
+  readonly simIdleMs?: number | undefined;
 }
 
 /** E2E-only switches of the device service (all `undefined` when packaged). */
@@ -281,6 +290,8 @@ export interface DeviceTestSwitches {
   readonly testNoAdbFile: string | undefined;
   readonly testAdbSourceProperties: string | undefined;
   readonly testAdbEmuScan: boolean | undefined;
+  /** E2E only: the idle simulator reaper's idle time and interval (`AFTERMATH_TEST_SIM_REAP_MS`). */
+  readonly testSimReapMs?: number | undefined;
 }
 
 export class DeviceManager {
@@ -312,10 +323,49 @@ export class DeviceManager {
   private grantSeq = 0;
   /** Task 4: each chat's newest device (its key), kept after the session ends or moves, to say why. */
   private readonly lastDeviceOf = new Map<string, string>();
+  /** Hotfix 2026-12-09 (`sim-reaper.ts`): since when each booted simulator has been unowned. */
+  private readonly unownedSince = new Map<string, number>();
+  private readonly reaper: NodeJS.Timeout | null;
+  private reaping = false;
+  /** Whether a chat has a live turn (set by the chat wiring); none known: never live. */
+  private chatLive: (chatKey: string) => boolean = () => false;
+
+  /**
+   * Review round 3 (owner rule: a finished test closes everything it started): `chatKey`'s test
+   * run ended. Its simulator sessions end, and the simulators this server booted for them are shut
+   * down now (through their guards), not after the idle time. A chat with a live turn (the owner
+   * typing in the card's chat) keeps its device; one Aftermath did not boot is left to the reaper.
+   * Resolves how many were shut down.
+   */
+  releaseChat(chatKey: string): number {
+    if (this.stopping || this.chatLive(chatKey)) return 0;
+    let released = 0;
+    for (const session of [...this.sessions.values()]) {
+      if (session.platform !== "ios" || session.ended || session.chatKey !== chatKey) continue;
+      const key = deviceKey("ios", session.deviceId);
+      this.endSession(session, "closed");
+      const entry = this.started.get(key);
+      if (entry === undefined || entry.kind !== "ios" || this.opening.has(key) || this.booting.has(key)) continue;
+      this.started.delete(key);
+      this.unownedSince.delete(key);
+      entry.guard.release();
+      released += 1;
+    }
+    if (released > 0) log(`device: a test run ended; shut down ${released} simulator(s) it booted`);
+    return released;
+  }
+
+  /** The chat service says which chats have a live turn: their sessions are never reaped. */
+  setChatLive(live: (chatKey: string) => boolean): void {
+    this.chatLive = live;
+  }
 
   constructor(private readonly opts: DeviceManagerOptions) {
     // Review M2: picture-file dirs a server that died left behind go at start, not at its next stream.
     void sweepFrameDirs();
+    const every = opts.simReapEveryMs === undefined ? SIM_REAP_EVERY_MS : opts.simReapEveryMs;
+    this.reaper = every === null ? null : setInterval(() => void this.reapIdle().catch(() => undefined), every);
+    this.reaper?.unref();
     const sdk = opts.paths.sdk;
     const adbBinary = sdk === null ? null : join(sdk, ADB_SUBPATH);
     this.adb = new AdbBridge({
@@ -533,6 +583,7 @@ export class DeviceManager {
       promptShown: false,
       promptCheck: null,
       promptCheckedAt: 0,
+      lastActive: Date.now(),
     };
     // The stop snapshots the live helpers: one spawned after it would escape its kill.
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
@@ -653,6 +704,61 @@ export class DeviceManager {
     throw new DeviceUnavailable({ reason: "boot-failed" });
   }
 
+  /**
+   * Hotfix 2026-12-09 (`sim-reaper.ts`): ends sessions nothing watches or uses, then shuts down the
+   * simulators of Aftermath's set that have been up and unowned for `SIM_IDLE_MS`: through their
+   * guard when this server booted them, else with `simctl --set <set> shutdown`. Resolves how many
+   * were shut down. Never overlaps itself; nothing while the server stops.
+   */
+  async reapIdle(now: number = Date.now()): Promise<number> {
+    if (this.reaping || this.stopping) return 0;
+    this.reaping = true;
+    try {
+      for (const session of [...this.sessions.values()]) {
+        if (session.platform !== "ios" || session.ended) continue;
+        // Review round 2, finding 1: a chat with a live turn owns its device however long it goes
+        // without a device tool (a 12-minute build); its idle time counts from the turn's end.
+        const live = this.chatLive(session.chatKey);
+        if (live) session.lastActive = now;
+        if (!sessionIdle({ live, watched: session.subscriber !== null, lastActive: session.lastActive }, now, this.opts.simIdleMs)) continue;
+        log("device reaper: ended a simulator session no tab or tool used");
+        const key = deviceKey("ios", session.deviceId);
+        this.endSession(session, "closed");
+        // Its idle time counts from its last use, not from now.
+        this.unownedSince.set(key, Math.min(this.unownedSince.get(key) ?? session.lastActive, session.lastActive));
+      }
+      const listed = await listIos(this.opts.paths.simSet);
+      if (this.stopping) return 0;
+      const views: SimView[] = listed.map((d) => {
+        const key = deviceKey("ios", d.udid);
+        const sessionId = this.byDevice.get(key);
+        const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
+        return {
+          key,
+          udid: d.udid,
+          up: d.state === "booted" || d.state === "booting",
+          tracked: this.started.get(key)?.kind === "ios",
+          owned:
+            (session !== undefined && !session.ended) || this.opening.has(key) || this.booting.has(key) || this.deleting.has(key),
+        };
+      });
+      const idle = simsToShutDown(views, this.unownedSince, now, this.opts.simIdleMs);
+      for (const sim of idle) {
+        const entry = this.started.get(sim.key);
+        if (entry !== undefined && entry.kind === "ios") {
+          this.started.delete(sim.key);
+          entry.guard.release();
+        } else {
+          await run(xcrun(), simctlArgs(this.opts.paths.simSet, ["shutdown", sim.udid]), SIMCTL_BOOT_CALL_MS);
+        }
+      }
+      if (idle.length > 0) log(`device reaper: shut down ${idle.length} idle simulator(s)`);
+      return idle.length;
+    } finally {
+      this.reaping = false;
+    }
+  }
+
   /** A simulator Aftermath booted that is no longer booted (shut down elsewhere): its guard is cancelled. */
   private async forgetIfShutDown(udid: string): Promise<void> {
     const entry = this.started.get(deviceKey("ios", udid));
@@ -727,6 +833,7 @@ export class DeviceManager {
       promptShown: false,
       promptCheck: null,
       promptCheckedAt: 0,
+      lastActive: Date.now(),
     };
   }
 
@@ -785,6 +892,7 @@ export class DeviceManager {
 
   /** A fresh capability for the session (any older one is revoked). */
   private grant(session: Session, by?: string): DeviceOpened {
+    session.lastActive = Date.now();
     session.grantedTo = by;
     if (session.capKey !== null) this.caps.delete(session.capKey);
     const cap = randomBytes(CAP_BYTES).toString("base64url");
@@ -814,6 +922,7 @@ export class DeviceManager {
     const session = id === undefined ? undefined : this.sessions.get(id);
     if (session === undefined || session.ended) return { kind: "ended" };
     if (session.chatKey !== chatKey) return { kind: "taken", title: await this.opts.titleOf(session.chatKey) };
+    session.lastActive = Date.now();
     return {
       sessionId: session.id,
       platform: session.platform,
@@ -901,6 +1010,7 @@ export class DeviceManager {
   async input(sessionId: string, event: DeviceInputEvent): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (session === undefined || session.ended) throw new DeviceSessionNotFound({ deviceSessionId: sessionId });
+    session.lastActive = Date.now();
     if (session.helper !== null) {
       if (event.type === "button" && !IOS_BUTTONS.has(event.name)) return;
       session.helper.input(event);
@@ -986,6 +1096,7 @@ export class DeviceManager {
     const id = this.lookup(cap);
     const session = id === null ? undefined : this.sessions.get(id);
     if (session === undefined) return null;
+    session.lastActive = Date.now();
     this.detachCurrent(session, null, DEVICE_STREAM_REPLACED_CODE);
     const sub: Subscriber = { sink, awaitKeyframe: true, dropped: 0, keyframeAsked: true, androidStream: null };
     session.subscriber = sub;
@@ -1077,6 +1188,7 @@ export class DeviceManager {
     return () => {
       if (session.subscriber !== sub) return;
       session.subscriber = null;
+      session.lastActive = Date.now();
       sub.androidStream?.cancel();
       if (session.helper !== null && !session.ended) {
         session.helper.send({ type: "pause" });
@@ -1096,6 +1208,7 @@ export class DeviceManager {
     const sub = session.subscriber;
     if (sub === null) return;
     session.subscriber = null;
+    session.lastActive = Date.now();
     sub.androidStream?.cancel();
     sub.sink.end(control, code);
     if (session.helper !== null && !session.ended) {
@@ -1142,6 +1255,7 @@ export class DeviceManager {
   /** Ends every session and every device Aftermath started (helpers, emulators, booted simulators). */
   async stop(): Promise<void> {
     this.stopping = true;
+    if (this.reaper !== null) clearInterval(this.reaper);
     if (this.liveness !== null) clearInterval(this.liveness);
     this.liveness = null;
     for (const booting of this.booting.values()) booting.abort.abort();
@@ -1219,6 +1333,10 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         androidKeyHome: join(opts.dataDir, ANDROID_KEY_HOME),
         testAdbSourceProperties: opts.testAdbSourceProperties,
         testAdbEmuScan: opts.testAdbEmuScan,
+        // E2E only: the reaper's idle time, and a tick at a quarter of it.
+        ...(opts.testSimReapMs === undefined
+          ? {}
+          : { simIdleMs: opts.testSimReapMs, simReapEveryMs: Math.max(250, Math.floor(opts.testSimReapMs / 4)) }),
       });
       yield* Effect.addFinalizer(() => Effect.promise(() => manager.stop()));
       return manager;

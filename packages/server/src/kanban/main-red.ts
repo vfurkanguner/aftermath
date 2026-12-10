@@ -1,0 +1,160 @@
+import { randomUUID } from "node:crypto";
+import {
+  type AgentId,
+  BOARD_CARDS_MAX,
+  CARD_DESCRIPTION_MAX_BYTES,
+  CARD_TITLE_MAX,
+  type PermissionMode,
+  type TestFailure,
+} from "@aftermath/contracts";
+import { Effect, Option } from "effect";
+import * as CardActivity from "../db/card-activity.js";
+import * as Cards from "../db/cards.js";
+import type { CardRow } from "../db/cards.js";
+import { rankAt } from "./ranks.js";
+
+/*
+ * The nightly (2026-12-10): card runs and merge checks run only the e2e tests a change affects,
+ * so main can collect failures in specs nobody selected. The scheduled `main-e2e` task runs the
+ * whole suite at main's head each night; when it is red, this opens the project's one "main is
+ * red: <specs>" To do card, or updates it (never a second). The card waits in Needs you
+ * (`tests-failed`) so the owner hears of it; its own run then fixes main.
+ */
+
+export const MAIN_RED_PREFIX = "main is red: ";
+const MESSAGE_MAX = 300;
+const MERGES_MAX = 30;
+
+export interface MainRedMerge {
+  readonly sha: string;
+  readonly subject: string;
+}
+
+export interface MainRedInput {
+  readonly projectId: string;
+  /** Main's head the suite ran at. */
+  readonly sha: string;
+  readonly branch: string;
+  /** Main's last green sha (null: none recorded yet). */
+  readonly lastGreen: string | null;
+  /** First-parent merges into main since `lastGreen` (newest first): the likely culprits. */
+  readonly merges: ReadonlyArray<MainRedMerge>;
+  readonly failures: ReadonlyArray<TestFailure>;
+  readonly failuresOmitted: number;
+  /** The kept HTML report, when the suite wrote one. */
+  readonly reportPath: string | null;
+  /** When the run ended (ISO). */
+  readonly at: string;
+  readonly agent: AgentId;
+  readonly model: string;
+  readonly permissionMode: PermissionMode;
+  readonly accountId: string;
+  readonly createdByTask: { readonly label: string; readonly runId: string };
+}
+
+const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+const short = (sha: string) => sha.slice(0, 10);
+
+/** A failure's spec: the first part of `spec › … › title` (the whole name when it has none). */
+export const specOf = (name: string): string => (name.split(" › ")[0] ?? name).trim();
+
+/** The failing specs, in the order first seen. */
+export const failingSpecs = (failures: ReadonlyArray<TestFailure>): ReadonlyArray<string> => [...new Set(failures.map((f) => specOf(f.name)))];
+
+/** `main is red: <specs>`, clipped to the board's limit. */
+export const mainRedTitle = (failures: ReadonlyArray<TestFailure>): string => {
+  const specs = failingSpecs(failures);
+  return clip(`${MAIN_RED_PREFIX}${specs.length === 0 ? "the e2e suite" : specs.join(", ")}`, CARD_TITLE_MAX);
+};
+
+/** The activity line of a red night (exact copy). */
+export const mainRedLine = (count: number, sha: string): string =>
+  `Main is red at ${short(sha)}: ${count} ${count === 1 ? "test fails" : "tests fail"} in the nightly e2e run`;
+export const MAIN_RED_OPENED_LINE = "Opened by the nightly e2e run on main";
+/** The card's Needs you note. */
+export const mainRedNote = (count: number, sha: string): string =>
+  `The nightly e2e run found main red at ${short(sha)}: ${count} failing ${count === 1 ? "test" : "tests"}.`;
+
+const firstLine = (message: string): string => clip((message.split("\n").find((l) => l.trim() !== "") ?? "").trim(), MESSAGE_MAX);
+
+/** The card's description: what to do, where it ran, the failures, the report, the merges since the last green run. */
+export const mainRedDescription = (p: Pick<MainRedInput, "sha" | "branch" | "lastGreen" | "merges" | "failures" | "failuresOmitted" | "reportPath" | "at">): string => {
+  const count = p.failures.length + p.failuresOmitted;
+  const head = [
+    `The nightly run of the whole e2e suite failed on ${p.branch} at ${p.sha} (${p.at.slice(0, 16).replace("T", " ")} UTC): ${count} failing ${count === 1 ? "test" : "tests"}.`,
+    "Card runs and merge checks run only the tests a change affects, so these failures are on main itself. Fix main so the whole suite passes again. Never skip a test, add retries, or raise a timeout to hide a failure.",
+    p.reportPath === null ? "Report: the suite wrote no HTML report." : `Report: file://${encodeURI(p.reportPath)}`,
+  ].join("\n\n");
+  const failures = [
+    "",
+    "## Failing tests",
+    ...p.failures.map((f) => `- ${f.name} · ${firstLine(f.message)}`),
+    ...(p.failuresOmitted > 0 ? [`- and ${p.failuresOmitted} more (see the report)`] : []),
+  ].join("\n");
+  const since = p.lastGreen === null ? "no green run recorded yet" : `since the last green run at ${short(p.lastGreen)}`;
+  const merges = [
+    "",
+    `## Merges into ${p.branch} ${since} (the likely culprits)`,
+    ...(p.lastGreen === null
+      ? ["Not known: the nightly has not seen main green yet."]
+      : p.merges.length === 0
+        ? ["None: main moved by commits that are not merges."]
+        : p.merges.slice(0, MERGES_MAX).map((m) => `- ${short(m.sha)} ${clip(m.subject, 200)}`)),
+    ...(p.merges.length > MERGES_MAX ? [`- and ${p.merges.length - MERGES_MAX} more`] : []),
+  ].join("\n");
+  let out = head;
+  for (const part of [merges, failures]) {
+    if (Buffer.byteLength(`${out}\n${part}`, "utf8") > CARD_DESCRIPTION_MAX_BYTES) continue;
+    out = `${out}\n${part}`;
+  }
+  return out;
+};
+
+/** The project's open "main is red" card (not Done, not archived), if any. */
+export const isOpenMainRedCard = (c: CardRow): boolean =>
+  c.title.startsWith(MAIN_RED_PREFIX) && c.column !== "done" && c.attention !== "cancelled";
+const waiting = (c: CardRow) => c.column === "backlog" || c.column === "todo";
+
+/**
+ * A red night's card write (in a transaction, under the project lock): the open "main is red"
+ * card waiting in Backlog or To do gets the new title, description and Needs you note; one being
+ * worked on (In progress and on) gets only an activity line (its run is not rewritten under it).
+ * None open: a new To do card. Returns its id, or null when the board is full.
+ */
+export const mainRedWrite = (p: MainRedInput) =>
+  Effect.gen(function* () {
+    const count = p.failures.length + p.failuresOmitted;
+    const title = mainRedTitle(p.failures);
+    const description = mainRedDescription(p);
+    const open = (yield* Cards.listByProject(p.projectId)).filter(isOpenMainRedCard);
+    const existing = open.find(waiting) ?? open[0];
+    if (existing !== undefined) {
+      if (waiting(existing)) {
+        yield* Cards.update(existing.id, { title, description });
+        yield* Cards.setAttention(existing.id, "tests-failed", mainRedNote(count, p.sha));
+      }
+      yield* CardActivity.add(existing.id, mainRedLine(count, p.sha));
+      return { id: existing.id, opened: false };
+    }
+    if ((yield* Cards.countByProject(p.projectId)) >= BOARD_CARDS_MAX) return null;
+    const ranks = yield* Cards.neighbours(p.projectId, "todo");
+    const opened = yield* Cards.insert({
+      id: randomUUID(),
+      projectId: p.projectId,
+      column: "todo",
+      // First in To do: main being red blocks every other card's whole-suite run.
+      rank: rankAt(ranks, 0),
+      title,
+      description,
+      agent: p.agent,
+      model: p.model,
+      permissionMode: p.permissionMode,
+      accountId: p.accountId,
+      createdByTask: p.createdByTask,
+    }).pipe(Effect.option);
+    if (Option.isNone(opened)) return null;
+    yield* Cards.setAttention(opened.value.id, "tests-failed", mainRedNote(count, p.sha));
+    yield* CardActivity.add(opened.value.id, MAIN_RED_OPENED_LINE);
+    yield* CardActivity.add(opened.value.id, mainRedLine(count, p.sha));
+    return { id: opened.value.id, opened: true };
+  });
