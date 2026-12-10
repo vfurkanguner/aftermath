@@ -41,19 +41,6 @@ export const SIDE_KINDS: readonly SideKind[] = [
     render: ({ chat, tab }) => <SideTerminal chat={chat} tab={tab} />,
   },
   {
-    id: "editor",
-    title: EDITOR_KIND_TITLE,
-    icon: "code",
-    // A worktree draft has no checkout yet: its files would be the wrong ones.
-    enabled: (chat) => !chat.worktreePending,
-    disabledNote: WORKTREE_PENDING_NOTE,
-    render: ({ chat, tab }) => (
-      <Suspense fallback={null}>
-        <EditorTab chat={chat} tab={tab} />
-      </Suspense>
-    ),
-  },
-  {
     id: "device",
     title: DEVICE_KIND_TITLE,
     icon: "phone",
@@ -77,6 +64,19 @@ export const SIDE_KINDS: readonly SideKind[] = [
     enabled: () => window.aftermathShell?.browser !== undefined,
     disabledNote: "Available in this Mac's own window",
     render: ({ chat, tab }) => <BrowserTab chat={chat} tab={tab} />,
+  },
+  {
+    id: "editor",
+    title: EDITOR_KIND_TITLE,
+    icon: "code",
+    // A worktree draft has no checkout yet: its files would be the wrong ones.
+    enabled: (chat) => !chat.worktreePending,
+    disabledNote: WORKTREE_PENDING_NOTE,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <EditorTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
   },
 ];
 

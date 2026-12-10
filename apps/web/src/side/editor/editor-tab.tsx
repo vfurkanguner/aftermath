@@ -68,7 +68,7 @@ const nameOf = (path: string): string => path.split("/").at(-1) ?? path;
 function DocTabs({ tabId, s, onClose }: { tabId: string; s: EditorTabState; onClose: (path: string) => void }) {
   if (s.docs.length === 0) return null;
   return (
-    <div role="tablist" aria-label="Open files" className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-border" data-testid="editor-doc-tabs">
+    <nav aria-label="Open files" className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-border" data-testid="editor-doc-tabs">
       {s.docs.map((d) => {
         const selected = d.path === s.active;
         return (
@@ -81,8 +81,7 @@ function DocTabs({ tabId, s, onClose }: { tabId: string; s: EditorTabState; onCl
           >
             <button
               type="button"
-              role="tab"
-              aria-selected={selected}
+              aria-current={selected ? "true" : undefined}
               title={d.path}
               data-testid="editor-doc-tab"
               data-path={d.path}
@@ -107,7 +106,7 @@ function DocTabs({ tabId, s, onClose }: { tabId: string; s: EditorTabState; onCl
           </div>
         );
       })}
-    </div>
+    </nav>
   );
 }
 
