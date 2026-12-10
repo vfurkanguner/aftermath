@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_tabs", "input": {} },
+    { "type": "text", "text": "Done." }
+  ]
+}

@@ -217,6 +217,11 @@ export interface ServerConfig {
    * `http://localhost:<port>/…` URL): the fake issuer's discovery document Google sign-in uses.
    */
   readonly testOidcDiscovery: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_EMAIL_API`, a loopback URL like the discovery one): the fake
+   * Cloudflare API base magic links and test mails go to instead of Cloudflare's.
+   */
+  readonly testEmailApi: string | undefined;
   /** E2E only (`AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS`, 1..`AUTH_ATTEMPT_TTL_MS`): a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE`): while this file exists, storing a passkey fails. */
@@ -341,6 +346,7 @@ export const readConfig = (
       testAdbSourceProperties: undefined,
       testAdbEmuScan: undefined,
       testOidcDiscovery: undefined,
+      testEmailApi: undefined,
       testAuthAttemptTtlMs: undefined,
       testFailPasskeyInsertFile: undefined,
       testRemoteBind: undefined,
@@ -395,6 +401,7 @@ export const readConfig = (
     testAdbSourceProperties: testAbsolutePath(env.AFTERMATH_TEST_ADB_SOURCE_PROPERTIES),
     testAdbEmuScan: env.AFTERMATH_TEST_ADB_EMU_SCAN === "1" ? true : undefined,
     testOidcDiscovery: testDiscoveryUrl(env.AFTERMATH_TEST_OIDC_DISCOVERY),
+    testEmailApi: testDiscoveryUrl(env.AFTERMATH_TEST_EMAIL_API)?.replace(/\/+$/, ""),
     testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
     testFailPasskeyInsertFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE),
     testRemoteBind: env.AFTERMATH_TEST_REMOTE_BIND === LOOPBACK_HOST ? LOOPBACK_HOST : undefined,

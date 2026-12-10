@@ -1,15 +1,21 @@
-import { expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 
 // The tab store's registry and the column layout draw UI; only the stores are under test here.
 vi.mock("../side-kinds", () => ({ kindOf: () => ({ enabled: () => true }) }));
 vi.mock("../side-layout-store", () => ({ getSideLayout: () => ({ rightOpen: true }), toggleRight: () => undefined }));
+vi.mock("../side-keys", () => ({ refocusColumn: () => undefined }));
+const settings = { browser: { claudeUsesBrowser: true, agentAllowlist: [], tabCap: 8 } };
+vi.mock("@/data/accounts", () => ({ appSettingsNow: () => settings, useAppSettings: () => settings }));
 
 /*
- * Review finding 1: a draft's Browser tab moves to the thread when the first message creates it
- * (`rekeySideTabs`); the main's view must move with it, never be left under the draft's key.
+ * The browser tabs' renderer store (several tabs per chat, 2026-12-10): every Browser side tab is
+ * its own browser in the main (registered by id), the main's opens/selections/closes reach the
+ * tab strip, a draft's tabs move with it, and the open tabs persist across launches.
  */
 
-test("a draft's browser moves to its thread when the tab set is rekeyed", async () => {
+const STORE = "aftermath.side.browserTabs";
+
+const makeBridge = () => {
   const listeners: ((e: BrowserEvent) => void)[] = [];
   const bridge = {
     show: vi.fn(),
@@ -19,31 +25,184 @@ test("a draft's browser moves to its thread when the tab set is rekeyed", async 
     close: vi.fn(),
     rekey: vi.fn(),
     state: vi.fn(async () => null),
+    tabs: vi.fn(),
     onEvent: (l: (e: BrowserEvent) => void) => {
       listeners.push(l);
       return () => undefined;
     },
   } satisfies BrowserBridge;
-  vi.stubGlobal("window", { aftermathShell: { browser: bridge } });
-  const tabs = await import("../side-tabs-store");
-  const { installBrowserEvents } = await import("./browser-store");
-  const stop = installBrowserEvents();
+  const fire = (e: BrowserEvent): void => {
+    for (const l of listeners) l(e);
+  };
+  return { bridge, fire };
+};
 
-  // The agent's first use in the draft gives it a Browser tab; the draft becomes thread t1.
-  for (const l of listeners) l({ type: "agent-opened", chatKey: "draft:p1" });
-  expect(tabs.tabOfKind("draft:p1", "browser")).not.toBeNull();
+const memoryStorage = () => {
+  const data = new Map<string, string>();
+  return {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+    data,
+  };
+};
+
+const state = (chatKey: string, tabId: string, url: string, title: string): BrowserState => ({
+  chatKey,
+  tabId,
+  url,
+  title,
+  loading: false,
+  canGoBack: false,
+  canGoForward: false,
+  error: null,
+  favicon: null,
+  discarded: false,
+});
+
+let storage = memoryStorage();
+
+const boot = async (b: ReturnType<typeof makeBridge>) => {
+  vi.stubGlobal("window", { aftermathShell: { browser: b.bridge }, localStorage: storage });
+  const tabs = await import("../side-tabs-store");
+  const store = await import("./browser-store");
+  const stop = store.installBrowserEvents();
+  return { tabs, store, stop };
+};
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  storage = memoryStorage();
+  settings.browser.tabCap = 8;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test("each Browser side tab is registered with the main as its own browser", async () => {
+  const b = makeBridge();
+  const { tabs, stop } = await boot(b);
+  const one = tabs.appendBackgroundTab("t1", "browser");
+  const two = tabs.openTabOfKind("t1", "browser");
+  expect(b.bridge.tabs).toHaveBeenLastCalledWith("t1", [{ id: one }, { id: two }], two, 8);
+  tabs.closeTab("t1", two);
+  expect(b.bridge.close).toHaveBeenCalledWith("t1", two);
+  stop();
+});
+
+test("a tab the main opens joins the strip; foreground ones become active, agent ones do not", async () => {
+  const b = makeBridge();
+  const { tabs, stop } = await boot(b);
+  tabs.openTabOfKind("t1", "terminal");
+  b.fire({ type: "tab-opened", chatKey: "t1", tabId: "st-agent", activate: false });
+  expect(tabs.sideTabsOf("t1").map((t) => [t.id, t.kind])).toEqual([
+    [expect.any(String), "terminal"],
+    ["st-agent", "browser"],
+  ]);
+  expect(tabs.activeTabId("t1")).not.toBe("st-agent");
+  // The same id again is not a second tab.
+  b.fire({ type: "tab-opened", chatKey: "t1", tabId: "st-agent", activate: false });
+  expect(tabs.sideTabsOf("t1")).toHaveLength(2);
+  b.fire({ type: "tab-opened", chatKey: "t1", tabId: "st-popup", activate: true });
+  expect(tabs.activeTabId("t1")).toBe("st-popup");
+  // The agent closes one: it leaves the strip.
+  b.fire({ type: "tab-closed", chatKey: "t1", tabId: "st-agent" });
+  expect(tabs.sideTabsOf("t1").some((t) => t.id === "st-agent")).toBe(false);
+  stop();
+});
+
+test("the agent's selection is followed only while the owner looks at the browser", async () => {
+  const b = makeBridge();
+  const { tabs, stop } = await boot(b);
+  const a = tabs.openTabOfKind("t1", "browser");
+  const c = tabs.appendBackgroundTab("t1", "browser");
+  b.fire({ type: "selected", chatKey: "t1", tabId: c });
+  expect(tabs.activeTabId("t1")).toBe(c);
+  const term = tabs.openTabOfKind("t1", "terminal");
+  b.fire({ type: "selected", chatKey: "t1", tabId: a });
+  expect(tabs.activeTabId("t1")).toBe(term);
+  stop();
+});
+
+test("⌘W in a page closes its tab; ⌘T opens another browser tab, up to the cap", async () => {
+  const b = makeBridge();
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  const { tabs, store, stop } = await boot(b);
+  settings.browser.tabCap = 2;
+  const a = tabs.openTabOfKind("t1", "browser");
+  b.fire({ type: "shortcut", chatKey: "t1", tabId: a, id: "new-tab" });
+  expect(tabs.sideTabsOf("t1").filter((t) => t.kind === "browser")).toHaveLength(2);
+  expect(store.canOpenBrowserTab("t1")).toBe(false);
+  b.fire({ type: "shortcut", chatKey: "t1", tabId: a, id: "new-tab" });
+  expect(tabs.sideTabsOf("t1")).toHaveLength(2);
+  b.fire({ type: "shortcut", chatKey: "t1", tabId: a, id: "close-tab" });
+  expect(tabs.sideTabsOf("t1").some((t) => t.id === a)).toBe(false);
+  expect(b.bridge.close).toHaveBeenCalledWith("t1", a);
+  stop();
+});
+
+test("a draft's browser tabs move to its thread when the tab set is rekeyed", async () => {
+  const b = makeBridge();
+  const { tabs, stop } = await boot(b);
+  b.fire({ type: "tab-opened", chatKey: "draft:p1", tabId: "st-1", activate: false });
   tabs.rekeySideTabs("draft:p1", "t1");
-  expect(bridge.rekey).toHaveBeenCalledWith("draft:p1", "t1");
-  expect(tabs.tabOfKind("t1", "browser")).not.toBeNull();
+  expect(b.bridge.rekey).toHaveBeenCalledWith("draft:p1", "t1");
+  expect(tabs.tabOfKind("t1", "browser")).toBe("st-1");
 
   // A set without a Browser tab moves without touching any view.
   tabs.openBackgroundTab("draft:p2", "tasks");
   tabs.rekeySideTabs("draft:p2", "t2");
-  expect(bridge.rekey).toHaveBeenCalledTimes(1);
+  expect(b.bridge.rekey).toHaveBeenCalledTimes(1);
 
   // Closing the moved tab ends the thread's view (not the draft's).
-  tabs.closeTab("t1", tabs.tabOfKind("t1", "browser")!);
-  expect(bridge.close).toHaveBeenCalledWith("t1");
+  tabs.closeTab("t1", "st-1");
+  expect(b.bridge.close).toHaveBeenCalledWith("t1", "st-1");
   stop();
-  vi.unstubAllGlobals();
+});
+
+test("a thread's open browser tabs (URLs, selection) persist and come back unloaded", async () => {
+  const first = makeBridge();
+  const run1 = await boot(first);
+  const a = run1.tabs.openTabOfKind("t1", "browser");
+  const c = run1.tabs.openTabOfKind("t1", "browser");
+  run1.tabs.openTabOfKind("draft:p9", "browser");
+  first.fire({ type: "state", state: state("t1", a, "http://127.0.0.1:1/a", "A") });
+  first.fire({ type: "state", state: state("t1", c, "http://127.0.0.1:1/c", "C") });
+  first.fire({ type: "selected", chatKey: "t1", tabId: a });
+  vi.advanceTimersByTime(1000);
+  run1.stop();
+  const saved = JSON.parse(storage.data.get(STORE) ?? "{}") as Record<string, unknown>;
+  expect(Object.keys(saved)).toEqual(["t1"]);
+
+  vi.resetModules();
+  const second = makeBridge();
+  const run2 = await boot(second);
+  expect(run2.tabs.sideTabsOf("t1").map((t) => t.id)).toEqual([a, c]);
+  expect(run2.tabs.activeTabId("t1")).toBe(a);
+  expect(run2.store.browserStateOf("t1", c)).toMatchObject({ url: "http://127.0.0.1:1/c", title: "C", discarded: true });
+  // The main learns each tab with its last page, to load when it is shown.
+  expect(second.bridge.tabs).toHaveBeenLastCalledWith(
+    "t1",
+    [
+      { id: a, url: "http://127.0.0.1:1/a", title: "A" },
+      { id: c, url: "http://127.0.0.1:1/c", title: "C" },
+    ],
+    a,
+    8,
+  );
+  // A tab the chat drops is dropped from the store too.
+  run2.tabs.dropSideTabs("t1");
+  vi.advanceTimersByTime(1000);
+  expect(JSON.parse(storage.data.get(STORE) ?? "{}")).toEqual({});
+  run2.stop();
+});
+
+test("the strip's title is the page's, else its host, else Browser", async () => {
+  const { store } = await boot(makeBridge());
+  expect(store.browserTabTitle(undefined, "Browser")).toBe("Browser");
+  expect(store.browserTabTitle(state("t", "x", "http://127.0.0.1:5173/p", ""), "Browser")).toBe("127.0.0.1:5173");
+  expect(store.browserTabTitle(state("t", "x", "http://a.test/", " Docs "), "Browser")).toBe("Docs");
 });

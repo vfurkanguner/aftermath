@@ -1,8 +1,9 @@
 import { cn } from "@/lib/utils";
+import { browserStateOf, browserTabTitle, useBrowserStatesVersion } from "./browser/browser-store";
 import { SIDE_TABPANEL_ID, sideTabElementId } from "./ids";
 import { refocusColumn } from "./side-keys";
 import { kindOf, tabTitle } from "./side-kinds";
-import { activateTab, closeTab, openNewTab, useSideTabs } from "./side-tabs-store";
+import { activateTab, closeTab, openNewTab, type SideTab, useSideTabs } from "./side-tabs-store";
 import { Icon } from "@/components/ui/icon";
 
 /*
@@ -25,8 +26,15 @@ const KEY_TARGET: Record<string, (i: number, n: number) => number> = {
 const CLOSE_KEYS = new Set(["Delete", "Backspace"]);
 const CLOSE_KEY_SHORTCUT = "Delete";
 
+/** The most a browser tab's page title takes in the strip before it is cut. */
+const BROWSER_TITLE_CLASS = "max-w-36 truncate";
+
 export function SideTabStrip({ chatKey }: { chatKey: string }) {
   const { tabs, activeId } = useSideTabs(chatKey);
+  // A browser tab shows its page's title and icon: re-render as they change.
+  useBrowserStatesVersion();
+  const titleOf = (tab: SideTab): string =>
+    tab.kind === "browser" ? browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind)) : tabTitle(tab.kind);
   const close = (tabId: string): void => {
     closeTab(chatKey, tabId);
     // The closed tab took its focused control with it: keep the keyboard in the column.
@@ -66,6 +74,8 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
               const selected = tab.id === activeId;
               const glyph = kindOf(tab.kind)?.icon;
               const Badge = kindOf(tab.kind)?.Badge;
+              const favicon = tab.kind === "browser" ? (browserStateOf(chatKey, tab.id)?.favicon ?? null) : null;
+              const title = titleOf(tab);
               return (
                 <button
                   key={tab.id}
@@ -86,8 +96,14 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                     selected ? "bg-bg text-text" : "text-text-muted hover:text-text",
                   )}
                 >
-                  {glyph === undefined ? null : <Icon name={glyph} size="sm" aria-hidden />}
-                  <span>{tabTitle(tab.kind)}</span>
+                  {favicon !== null ? (
+                    <img data-testid="side-tab-favicon" src={favicon} alt="" aria-hidden className="size-3.5 shrink-0 rounded-sm object-contain" />
+                  ) : glyph === undefined ? null : (
+                    <Icon name={glyph} size="sm" aria-hidden />
+                  )}
+                  <span data-testid="side-tab-title" title={tab.kind === "browser" ? title : undefined} className={tab.kind === "browser" ? BROWSER_TITLE_CLASS : undefined}>
+                    {title}
+                  </span>
                   {Badge === undefined ? null : <Badge chatKey={chatKey} />}
                 </button>
               );
@@ -100,7 +116,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                 type="button"
                 data-testid="side-tab-close"
                 data-tab-id={tab.id}
-                aria-label={`Close ${tabTitle(tab.kind)}`}
+                aria-label={`Close ${titleOf(tab)}`}
                 tabIndex={-1}
                 onClick={() => close(tab.id)}
                 className="pointer-events-auto flex size-6 items-center justify-center justify-self-end rounded-md text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-border"

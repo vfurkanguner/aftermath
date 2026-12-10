@@ -92,14 +92,27 @@ export const openBackgroundTab = (key: string, kind: Exclude<SideKindId, "new">)
 
 /**
  * Adds a tab of `kind` at the end of the chat's set even when it holds one already, without
- * activating it (a set with no tab yet gets it as its active one). Returns its id.
+ * activating it (a set with no tab yet gets it as its active one). Returns its id. `id`: the tab's
+ * own (a browser tab the desktop main opened, or a restored one); a set already holding it is left.
  */
-export const appendBackgroundTab = (key: string, kind: Exclude<SideKindId, "new">): string => {
+export const appendBackgroundTab = (key: string, kind: Exclude<SideKindId, "new">, id?: string): string => {
   const cur = sets.get(key) ?? EMPTY;
-  const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind };
+  if (id !== undefined && cur.tabs.some((t) => t.id === id)) return id;
+  const tab: SideTab = { id: id ?? `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind };
   put(key, { tabs: [...cur.tabs, tab], activeId: cur.activeId ?? tab.id });
   return tab.id;
 };
+
+/** Adds a tab of `kind` at the end of the chat's set and activates it; returns its id. */
+export const openTabOfKind = (key: string, kind: Exclude<SideKindId, "new">): string => {
+  const cur = sets.get(key) ?? EMPTY;
+  const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind };
+  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id });
+  return tab.id;
+};
+
+/** Every chat's set now, by chat key (outside React). */
+export const allSideTabSets = (): ReadonlyMap<string, SideTabs> => sets;
 
 /** A chat's tabs now (outside React). */
 export const sideTabsOf = (key: string): readonly SideTab[] => sets.get(key)?.tabs ?? [];

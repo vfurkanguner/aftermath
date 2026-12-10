@@ -12,7 +12,7 @@ export const authHandlersLayer = AuthRpcs.toLayer(
   Effect.gen(function* () {
     const auth = yield* AuthService;
     return {
-      AuthStart: ({ method, purpose }) => auth.start(method, purpose ?? "sign-in").pipe(dbBoundary("AuthStart")),
+      AuthStart: ({ method, purpose, email }) => auth.start(method, purpose ?? "sign-in", email).pipe(dbBoundary("AuthStart")),
       AuthCancel: () => auth.cancel.pipe(dbBoundary("AuthCancel")),
       AuthState: () => auth.state.pipe(dbBoundaryStream("AuthState")),
       AuthAttempt: () => auth.attempt.pipe(dbBoundaryStream("AuthAttempt")),
@@ -20,6 +20,8 @@ export const authHandlersLayer = AuthRpcs.toLayer(
       SignOut: () => auth.signOut.pipe(dbBoundary("SignOut")),
       ListPasskeys: () => auth.listPasskeys.pipe(dbBoundary("ListPasskeys")),
       DeletePasskey: ({ id }) => auth.deletePasskey(id).pipe(dbBoundary("DeletePasskey")),
+      SetAllowSignUp: ({ allow }) => auth.setAllowSignUp(allow).pipe(dbBoundary("SetAllowSignUp")),
+      SendTestEmail: ({ to }) => auth.sendTestEmail(to).pipe(dbBoundary("SendTestEmail")),
     };
   }),
 );

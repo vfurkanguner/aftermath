@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { DbError, NotFound } from "./errors.js";
 
@@ -6,7 +6,8 @@ import { DbError, NotFound } from "./errors.js";
  * The embedded browser pane and HTML render (spec 2026-12-07-browser-html-render-design). Browser-
  * safe: Schema and RPC definitions, wire constants and pure helpers only.
  *
- * The browser: one `WebContentsView` per chat, owned by the desktop main. The agent reaches it
+ * The browser: one `WebContentsView` per Browser side tab (several per chat), owned by the desktop
+ * main; the agent's tools act on the chat's selected browser tab. The agent reaches it
  * through the in-process `aftermath-browser` tool server, whose calls the server forwards to the main
  * as `browser-command` messages on the utility process's `parentPort` (`app.ts`).
  *
@@ -24,11 +25,26 @@ export const BROWSER_TOOL_NAMES = [
   "browser_type",
   "browser_press",
   "browser_console",
+  "browser_tabs",
+  "browser_select_tab",
+  "browser_close_tab",
 ] as const;
 export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
 
 /** What the server asks the main to do with a chat's browser (one op per tool). */
-export const BROWSER_OPS = ["open", "navigate", "snapshot", "screenshot", "click", "type", "press", "console"] as const;
+export const BROWSER_OPS = [
+  "open",
+  "navigate",
+  "snapshot",
+  "screenshot",
+  "click",
+  "type",
+  "press",
+  "console",
+  "tabs",
+  "select_tab",
+  "close_tab",
+] as const;
 export type BrowserOp = (typeof BROWSER_OPS)[number];
 
 /** The keys `browser_press` takes. */
@@ -66,6 +82,17 @@ export const BROWSER_ALLOWLIST_MAX = 64;
 
 export const BROWSER_SETTINGS_KEY = "browser";
 
+/** The soft cap on a chat's browser tabs (Settings › Browser): new tabs past it are refused. */
+export const BROWSER_TAB_CAP_DEFAULT = 8;
+export const BROWSER_TAB_CAP_MIN = 1;
+export const BROWSER_TAB_CAP_MAX = 32;
+
+/** `n` as a tab cap: a whole number inside [min, max]; anything else is the default. */
+export const clampBrowserTabCap = (n: unknown): number =>
+  typeof n === "number" && Number.isFinite(n)
+    ? Math.min(BROWSER_TAB_CAP_MAX, Math.max(BROWSER_TAB_CAP_MIN, Math.round(n)))
+    : BROWSER_TAB_CAP_DEFAULT;
+
 /**
  * "Let Claude use the browser" (default on) and the agent's optional origin allowlist (Settings ›
  * Browser › Advanced). An empty list allows every http(s) URL (decision 2026-12-06, as Cursor).
@@ -73,9 +100,11 @@ export const BROWSER_SETTINGS_KEY = "browser";
 export const BrowserPrefs = Schema.Struct({
   claudeUsesBrowser: Schema.Boolean,
   agentAllowlist: Schema.Array(Schema.String).check(Schema.isMaxLength(BROWSER_ALLOWLIST_MAX)),
+  /** The most browser tabs one chat holds (stored before it existed: the default). */
+  tabCap: Schema.Number.pipe(Schema.withDecodingDefaultKey(Effect.succeed(BROWSER_TAB_CAP_DEFAULT))),
 });
 export type BrowserPrefs = typeof BrowserPrefs.Type;
-export const BROWSER_DEFAULTS: BrowserPrefs = { claudeUsesBrowser: true, agentAllowlist: [] };
+export const BROWSER_DEFAULTS: BrowserPrefs = { claudeUsesBrowser: true, agentAllowlist: [], tabCap: BROWSER_TAB_CAP_DEFAULT };
 
 const WEB_PROTOCOLS = new Set(["http:", "https:"]);
 /** A host label run: letters, digits and hyphens, dot-separated (an IPv4 address included). */

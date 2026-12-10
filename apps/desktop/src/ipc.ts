@@ -55,6 +55,15 @@ export const SET_GOOGLE_CLIENT_CHANNEL = "aftermath:set-google-client";
 /** Renderer → main: whether a Google OAuth client is saved (a boolean, never the client). */
 export const GOOGLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:google-client-configured";
 
+/** Renderer → main (Settings → Sign-in → Apple): save Sign in with Apple's client in the Keychain, or clear it with `null`. */
+export const SET_APPLE_CLIENT_CHANNEL = "aftermath:set-apple-client";
+/** Renderer → main: whether an Apple client is saved (a boolean, never the client). */
+export const APPLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:apple-client-configured";
+/** Renderer → main (Settings → Sign-in → Email): save the Cloudflare sender in the Keychain, or clear it with `null`. */
+export const SET_EMAIL_SENDER_CHANNEL = "aftermath:set-email-sender";
+/** Renderer → main: whether an email sender is saved (a boolean, never the token). */
+export const EMAIL_SENDER_CONFIGURED_CHANNEL = "aftermath:email-sender-configured";
+
 /**
  * Renderer → main (Settings → Sign-in): open a sign-in URL in the system browser. Only the app's
  * own server's `http://localhost:<port>/auth/…` is accepted; resolves `false` for anything else.
@@ -118,25 +127,32 @@ export type DictationEvent =
   | { readonly type: "done"; readonly id: string; readonly text: string; readonly cancelled: boolean };
 
 /*
- * The browser pane (spec 2026-12-07): one view per chat key, owned by the main. Renderer → main
- * calls carry `{ chatKey, ... }`; every handler checks the app-page guard. Main → renderer events
- * come on `BROWSER_EVENT_CHANNEL`.
+ * The browser pane (spec 2026-12-07; several tabs per chat, 2026-12-10): one view per Browser side
+ * tab, owned by the main and keyed by chat key + side-tab id. Renderer → main calls carry
+ * `{ chatKey, tabId, ... }`; every handler checks the app-page guard. Main → renderer events come
+ * on `BROWSER_EVENT_CHANNEL`.
  */
 
-/** Send: `{ chatKey, projectId, rect }`: show the chat's browser at `rect` (CSS px of the window), creating it. */
+/** Send: `{ chatKey, tabId, projectId, rect }`: show the tab's browser at `rect` (CSS px of the window), creating or reloading it. */
 export const BROWSER_SHOW_CHANNEL = "aftermath:browser-show";
-/** Send: `{ chatKey }`: take the chat's browser off the window (kept, still loaded). */
+/** Send: `{ chatKey, tabId }`: take the tab's browser off the window (kept, still loaded). */
 export const BROWSER_HIDE_CHANNEL = "aftermath:browser-hide";
-/** Invoke: `{ chatKey, projectId, url }`: load an http(s) URL; resolves `false` when refused. */
+/** Invoke: `{ chatKey, tabId, projectId, url }`: load an http(s) URL; resolves `false` when refused. */
 export const BROWSER_NAVIGATE_CHANNEL = "aftermath:browser-navigate";
-/** Send: `{ chatKey, action }`: back, forward, reload, stop or devtools. */
+/** Send: `{ chatKey, tabId, action }`: back, forward, reload, stop or devtools. */
 export const BROWSER_ACTION_CHANNEL = "aftermath:browser-action";
-/** Send: `{ chatKey }`: the chat's Browser tab closed: its view is destroyed. */
+/** Send: `{ chatKey, tabId }`: the Browser tab closed: its view is destroyed. */
 export const BROWSER_CLOSE_CHANNEL = "aftermath:browser-close";
-/** Send: `{ from, to }`: a draft became a thread; its browser moves to the thread's key. */
+/** Send: `{ from, to }`: a draft became a thread; its browser tabs move to the thread's key. */
 export const BROWSER_REKEY_CHANNEL = "aftermath:browser-rekey";
-/** Invoke: `{ chatKey }`: the chat's browser state, or `null` when it has none. */
+/** Invoke: `{ chatKey, tabId }`: the tab's browser state, or `null` when the main has none. */
 export const BROWSER_STATE_CHANNEL = "aftermath:browser-state";
+/**
+ * Send: `{ chatKey, tabs: [{ id, url?, title? }], active, cap }`: the chat's Browser side tabs in
+ * order (new ones are registered, without a view until shown; `url`/`title`: a restored tab's last
+ * page), the one the owner has active (`null`: none), and the tab cap. Never removes a tab.
+ */
+export const BROWSER_TABS_CHANNEL = "aftermath:browser-tabs";
 /** Main → renderer: a `BrowserEvent`. */
 export const BROWSER_EVENT_CHANNEL = "aftermath:browser-event";
 
@@ -150,9 +166,10 @@ export interface BrowserRect {
   readonly height: number;
 }
 
-/** What the toolbar shows of a chat's browser. `title` and `url` are the page's (untrusted text). */
+/** What the toolbar and tab strip show of a browser tab. `title` and `url` are the page's (untrusted text). */
 export interface BrowserState {
   readonly chatKey: string;
+  readonly tabId: string;
   readonly url: string;
   readonly title: string;
   readonly loading: boolean;
@@ -160,9 +177,30 @@ export interface BrowserState {
   readonly canGoForward: boolean;
   /** The last load's failure, `null` after a good load. */
   readonly error: string | null;
+  /** The page's icon as a `data:` URL (fetched by the main), `null` for none. */
+  readonly favicon: string | null;
+  /** Unloaded (unused too long, or restored at launch): it loads again when shown or used. */
+  readonly discarded: boolean;
+}
+
+/** A browser tab as the renderer registers it (`BROWSER_TABS_CHANNEL`). */
+export interface BrowserTabHint {
+  readonly id: string;
+  readonly url?: string;
+  readonly title?: string;
 }
 
 export type BrowserEvent =
   | { readonly type: "state"; readonly state: BrowserState }
-  /** The agent used the chat's browser while its tab was not showing it: the chat gets a Browser tab. */
-  | { readonly type: "agent-opened"; readonly chatKey: string };
+  /**
+   * The main made (or used, unseen) a browser tab: the agent, or a page's `window.open` / a
+   * middle- or ⌘-click. The chat gets a Browser side tab of that id if it has none; `activate`:
+   * it becomes the active one (a foreground open), else it is added in the background.
+   */
+  | { readonly type: "tab-opened"; readonly chatKey: string; readonly tabId: string; readonly activate: boolean }
+  /** The agent closed a browser tab: its side tab closes. */
+  | { readonly type: "tab-closed"; readonly chatKey: string; readonly tabId: string }
+  /** The agent (or a foreground open) selected a browser tab of the chat. */
+  | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
+  /** ⌘T / ⌘W pressed while a browser page had focus (the page never sees them). */
+  | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" };

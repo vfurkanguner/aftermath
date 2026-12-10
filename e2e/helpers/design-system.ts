@@ -53,6 +53,17 @@ export async function openGallery(page: Page): Promise<Locator> {
   const gallery = page.getByTestId("design-gallery");
   await expect(gallery).toBeVisible({ timeout: GALLERY_MS });
   for (const id of DS_PRIMITIVES) await expect(gallery.getByTestId(id).first()).toBeVisible();
+  // The dialog opens with `am-scale-in` (from `scale(0.98)`): a measure taken before it ends reads
+  // every box about 1% small (14 px as 13.88). Measures start once the open animation is done.
+  // Only the dialog's own finite animations: spinners inside it run forever.
+  await gallery.evaluate((el) =>
+    Promise.all(
+      el
+        .getAnimations()
+        .filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime ?? 0)))
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
   return gallery;
 }
 

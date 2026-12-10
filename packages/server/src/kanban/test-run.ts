@@ -243,7 +243,17 @@ export type SuiteOutcome =
   | { readonly kind: "passed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
   | { readonly kind: "failed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
   | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string; readonly flakyAll?: ReadonlyArray<TestFailure> }
-  | { readonly kind: "error"; readonly message: string };
+  | {
+      readonly kind: "error";
+      readonly message: string;
+      /** The suite's output tail when it exited without a report (the board classifies it). */
+      readonly tail?: string;
+      /**
+       * 2026-12-10: the harness's failure, not the card's (a dependency the worktree lacks): the
+       * detail for its harness error. Set by the engine (`missingDependencyFailure`).
+       */
+      readonly harness?: string;
+    };
 // `flakyAll`: every flaky test of the run (`reportFlakyAll`; the report keeps at most
 // `TEST_FAILURES_KEPT_MAX`): the flaky ledger's input. Absent: the report's list.
 
@@ -1038,7 +1048,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         if (failing || report.failed > 0) return { kind: "failed", report, flakyAll };
         return { kind: "passed", report, flakyAll };
       }
-      return { kind: "error", message: exitedCopy(code, errorLine(tail)) };
+      return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
     };
 
     const startSuite = () => {

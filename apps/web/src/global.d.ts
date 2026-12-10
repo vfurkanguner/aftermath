@@ -13,6 +13,12 @@ declare global {
       setGoogleClient: (v: { clientId: string; clientSecret: string } | null) => Promise<void>;
       /** Whether a Google OAuth client is saved; the client itself never comes back. */
       googleClientConfigured: () => Promise<boolean>;
+      /** Settings → Sign-in → Apple (amendment 2026-12-10): saves (Keychain) or, with `null`, clears Sign in with Apple's client. */
+      setAppleClient?: (v: { servicesId: string; teamId: string; keyId: string; privateKey: string; returnUrl: string } | null) => Promise<void>;
+      appleClientConfigured?: () => Promise<boolean>;
+      /** Settings → Sign-in → Email: saves (Keychain) or, with `null`, clears the Cloudflare sender. */
+      setEmailSender?: (v: { accountId: string; apiToken: string; from: string } | null) => Promise<void>;
+      emailSenderConfigured?: () => Promise<boolean>;
       /** Sign-in: opens the server's own `http://localhost:<port>/auth/…` URL in the system browser; `false` when refused. */
       openAuthUrl?: (url: string) => Promise<boolean>;
       /** Whether the window can be seen, on every minimise/hide/restore/show; returns the remover. */
@@ -58,25 +64,39 @@ declare global {
   }
   interface BrowserState {
     readonly chatKey: string;
+    readonly tabId: string;
     readonly url: string;
     readonly title: string;
     readonly loading: boolean;
     readonly canGoBack: boolean;
     readonly canGoForward: boolean;
     readonly error: string | null;
+    readonly favicon: string | null;
+    readonly discarded: boolean;
+  }
+  interface BrowserTabHint {
+    readonly id: string;
+    readonly url?: string;
+    readonly title?: string;
   }
   type BrowserEvent =
     | { readonly type: "state"; readonly state: BrowserState }
-    | { readonly type: "agent-opened"; readonly chatKey: string };
+    | { readonly type: "tab-opened"; readonly chatKey: string; readonly tabId: string; readonly activate: boolean }
+    | { readonly type: "tab-closed"; readonly chatKey: string; readonly tabId: string }
+    | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
+    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" };
   type BrowserAction = "back" | "forward" | "reload" | "stop" | "devtools";
+  /** Every call names one browser tab: the chat's key and the Browser side tab's id. */
   interface BrowserBridge {
-    show: (chatKey: string, projectId: string, rect: BrowserRect) => void;
-    hide: (chatKey: string) => void;
-    navigate: (chatKey: string, projectId: string, url: string) => Promise<boolean>;
-    action: (chatKey: string, action: BrowserAction) => void;
-    close: (chatKey: string) => void;
+    show: (chatKey: string, tabId: string, projectId: string, rect: BrowserRect) => void;
+    hide: (chatKey: string, tabId: string) => void;
+    navigate: (chatKey: string, tabId: string, projectId: string, url: string) => Promise<boolean>;
+    action: (chatKey: string, tabId: string, action: BrowserAction) => void;
+    close: (chatKey: string, tabId: string) => void;
     rekey: (from: string, to: string) => void;
-    state: (chatKey: string) => Promise<BrowserState | null>;
+    state: (chatKey: string, tabId: string) => Promise<BrowserState | null>;
+    /** Registers the chat's Browser side tabs (in order), the active one and the tab cap. */
+    tabs: (chatKey: string, tabs: readonly BrowserTabHint[], active: string | null, cap: number) => void;
     onEvent: (listener: (event: BrowserEvent) => void) => () => void;
   }
 

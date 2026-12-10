@@ -1,7 +1,7 @@
 import { Icon } from "@/components/ui/icon";
 import type { ActiveChat } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
-import { SIDE_KINDS, type SideKindId } from "./side-kinds";
+import { disabledNoteOf, SIDE_KINDS, type SideKindId } from "./side-kinds";
 
 /* The launcher a new tab starts as (and an empty set shows): the "Open" grid, one card per registered kind. */
 
@@ -20,6 +20,7 @@ export function NewTabPage({
       <div className="grid grid-cols-2 gap-2">
         {SIDE_KINDS.map((kind) => {
           const enabled = kind.enabled(chat);
+          const note = enabled ? undefined : disabledNoteOf(kind, chat);
           const glyph = kind.icon;
           return (
             <button
@@ -38,8 +39,8 @@ export function NewTabPage({
             >
               <Icon name={glyph} aria-hidden />
               <span className="text-sm">{kind.title}</span>
-              {!enabled && kind.disabledNote !== undefined ? (
-                <span className="text-text-muted">{kind.disabledNote}</span>
+              {note !== undefined ? (
+                <span data-testid="side-kind-note" className="text-text-muted">{note}</span>
               ) : null}
             </button>
           );

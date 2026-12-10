@@ -3,10 +3,12 @@ import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import {
+  APPLE_PROVIDER_ID,
   AUTH_DONE_PATH,
   BETTER_AUTH_BASE_PATH,
   GOOGLE_PROVIDER_ID,
   type GoogleClient,
+  MAGIC_LINK_TTL_S,
   PASSKEY_EMAIL_MAX,
   PASSKEY_NAME_MAX,
   PASSKEY_RP_ID,
@@ -22,6 +24,7 @@ import { type BetterAuthOptions, betterAuth } from "better-auth";
 import type { DBAdapter, DBTransactionAdapter } from "better-auth/adapters";
 import { Kysely } from "kysely";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
+import { magicLink } from "better-auth/plugins/magic-link";
 
 /*
  * Better Auth on the loopback listener (remote-access spec, "Sign-in (each Mac)"):
@@ -56,6 +59,11 @@ export const AUTH_TABLES = {
 export const CORE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/callback/${GOOGLE_PROVIDER_ID}`;
 export const GOOGLE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/oauth2/callback/${GOOGLE_PROVIDER_ID}`;
 const GOOGLE_SCOPES = ["openid", "email", "profile"];
+/** Sign in with Apple (amendment 2026-12-10): the callback the relay forwards to, and Better Auth's own. */
+export const APPLE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/oauth2/callback/${APPLE_PROVIDER_ID}`;
+export const APPLE_CORE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/callback/${APPLE_PROVIDER_ID}`;
+/** Apple's scopes; the fake issuer in E2E knows `name` too. */
+const APPLE_SCOPES = ["openid", "email", "name"];
 /** A Better Auth log line keeps at most this much of its message. */
 const LOG_MESSAGE_MAX = 200;
 
@@ -73,6 +81,8 @@ export interface ValidateInput {
   readonly providerId: string | undefined;
   readonly sub: string | undefined;
   readonly userId: string | undefined;
+  /** The account's email as the method states it (a magic link's address, a provider's claim). */
+  readonly email?: string | undefined;
   readonly proof: FlowProof;
 }
 
@@ -90,7 +100,7 @@ export type PasskeyTarget = { readonly kind: "existing"; readonly userId: string
 export const FLOW_HEADER = "x-aftermath-auth-flow";
 
 export interface AuthHooks {
-  /** A Google account was linked (an explicit link-google flow): its attempt binds. */
+  /** A provider account was linked (an explicit link-google / link-apple flow): its attempt binds. */
   readonly accountLinked: (account: { userId: string; providerId: string }, proof: FlowProof) => void;
   /** The account a passkey registration is for, from the request's attempt cookie. */
   readonly passkeyTarget: (cookie: string | null) => PasskeyTarget | undefined;
@@ -102,12 +112,30 @@ export interface AuthHooks {
   readonly sessionCreated: (session: { id: string; userId: string }, proof: FlowProof) => void;
 }
 
+/** Sign in with Apple, as this instance runs it (null: not set up, the provider is not built at all). */
+export interface AppleProviderConfig {
+  readonly servicesId: string;
+  /** The minted ES256 client-secret JWT (`apple-secret.ts`). */
+  readonly clientSecret: string;
+  readonly discoveryUrl: string;
+  /** The relay's return URL (or, in E2E, this server's own callback). */
+  readonly redirectURI: string;
+  readonly responseMode: "form_post" | "query";
+}
+
+/** Magic links (null: not set up, the plugin is not built at all). `send` delivers; it never logs the link. */
+export interface MagicLinkConfig {
+  readonly send: (data: { email: string; url: string; token: string }) => Promise<void>;
+}
+
 export interface BetterAuthConfig {
   readonly origin: string;
   readonly secret: string;
   readonly db: DatabaseSync;
   readonly googleClient: GoogleClient | null;
   readonly discoveryUrl: string;
+  readonly apple?: AppleProviderConfig | null | undefined;
+  readonly magicLink?: MagicLinkConfig | null | undefined;
   readonly hooks: AuthHooks;
   /** E2E only: while this file exists, storing a passkey fails (the passkey-first atomicity test). */
   readonly failPasskeyInsertFile?: string | undefined;
@@ -230,25 +258,27 @@ const hashingAdapter = (base: DBAdapter, failFile: string | undefined): DBAdapte
  * the signed-in owner) is the guard; the callback then links through Better Auth's
  * `linkOAuthAccount`, which runs `validateUserInfo` (action `link-account`) again.
  */
-const LINK_ENDPOINT_PATH = "/aftermath/link-google";
-const linkPlugin = (redirectURI: string) => ({
-  id: "aftermath-link-google",
+const LINK_ENDPOINT_PATH = "/aftermath/link-provider";
+/** `redirectURIs`: each linkable provider's redirect URI (Google, and Apple when set up). */
+const linkPlugin = (redirectURIs: Readonly<Record<string, string>>) => ({
+  id: "aftermath-link-provider",
   endpoints: {
-    aftermathLinkGoogle: createAuthEndpoint(
+    aftermathLinkProvider: createAuthEndpoint(
       LINK_ENDPOINT_PATH,
       {
         method: "POST",
-        body: z.object({ userId: z.string(), email: z.string(), callbackURL: z.string(), errorCallbackURL: z.string() }),
+        body: z.object({ providerId: z.string(), userId: z.string(), email: z.string(), callbackURL: z.string(), errorCallbackURL: z.string() }),
         metadata: { SERVER_ONLY: true },
       },
       async (c) => {
+        const redirectURI = redirectURIs[c.body.providerId];
         const providers = (c.context.socialProviders ?? []) as unknown as readonly ({ id: string } | (() => Promise<{ id: string }>))[];
         let provider: Record<string, unknown> | undefined;
         for (const entry of providers) {
           const value = typeof entry === "function" ? await entry() : entry;
-          if (value.id === GOOGLE_PROVIDER_ID) provider = value as Record<string, unknown>;
+          if (value.id === c.body.providerId) provider = value as Record<string, unknown>;
         }
-        if (provider === undefined) throw new APIError("NOT_FOUND", { message: "Google is not set up" });
+        if (provider === undefined || redirectURI === undefined) throw new APIError("NOT_FOUND", { message: "That provider is not set up" });
         const idTokenNonce = generateIdTokenNonce(provider as unknown as Parameters<typeof generateIdTokenNonce>[0]);
         const state = await generateState(c as unknown as Parameters<typeof generateState>[0], {
           link: { userId: c.body.userId, email: c.body.email },
@@ -318,28 +348,66 @@ const passkeyPlugin = (config: BetterAuthConfig) => {
   });
 };
 
+/** Apple's ID token may carry `email_verified` as a string, and no name: the name falls back to the address's local part. */
+const appleUser = (profile: Record<string, unknown>) => {
+  const email = typeof profile.email === "string" ? profile.email : "";
+  const verified = profile.email_verified === true || profile.email_verified === "true";
+  const name = typeof profile.name === "string" && profile.name.trim() !== "" ? profile.name.trim() : email.split("@")[0] || "Apple ID";
+  return { name, emailVerified: verified };
+};
+
 export const makeBetterAuth = (config: BetterAuthConfig) => {
   const { hooks, db } = config;
-  const plugins = [
-    passkeyPlugin(config),
+  const apple = config.apple ?? null;
+  const oauthConfigs = [
     ...(config.googleClient === null
       ? []
       : [
-          genericOAuth({
-            config: [
-              {
-                providerId: GOOGLE_PROVIDER_ID,
-                clientId: config.googleClient.clientId,
-                clientSecret: config.googleClient.clientSecret,
-                discoveryUrl: config.discoveryUrl,
-                requireIdTokenVerification: true,
-                pkce: true,
-                scopes: GOOGLE_SCOPES,
-                redirectURI: `${config.origin}${GOOGLE_CALLBACK_PATH}`,
-              },
-            ],
+          {
+            providerId: GOOGLE_PROVIDER_ID,
+            clientId: config.googleClient.clientId,
+            clientSecret: config.googleClient.clientSecret,
+            discoveryUrl: config.discoveryUrl,
+            requireIdTokenVerification: true,
+            pkce: true,
+            scopes: GOOGLE_SCOPES,
+            redirectURI: `${config.origin}${GOOGLE_CALLBACK_PATH}`,
+          },
+        ]),
+    ...(apple === null
+      ? []
+      : [
+          {
+            providerId: APPLE_PROVIDER_ID,
+            clientId: apple.servicesId,
+            clientSecret: apple.clientSecret,
+            discoveryUrl: apple.discoveryUrl,
+            requireIdTokenVerification: true,
+            // Apple's web flow documents no PKCE; the code is useless without the minted secret.
+            pkce: false,
+            scopes: APPLE_SCOPES,
+            responseMode: apple.responseMode,
+            redirectURI: apple.redirectURI,
+            mapProfileToUser: (profile: Record<string, unknown>) => appleUser(profile),
+          },
+        ]),
+  ];
+  const linkRedirects: Record<string, string> = {
+    ...(config.googleClient === null ? {} : { [GOOGLE_PROVIDER_ID]: `${config.origin}${GOOGLE_CALLBACK_PATH}` }),
+    ...(apple === null ? {} : { [APPLE_PROVIDER_ID]: apple.redirectURI }),
+  };
+  const plugins = [
+    passkeyPlugin(config),
+    ...(oauthConfigs.length === 0 ? [] : [genericOAuth({ config: oauthConfigs as Parameters<typeof genericOAuth>[0]["config"] }), linkPlugin(linkRedirects)]),
+    ...(config.magicLink === null || config.magicLink === undefined
+      ? []
+      : [
+          magicLink({
+            expiresIn: MAGIC_LINK_TTL_S,
+            // Single-use (consumed atomically) and stored as a hash only.
+            storeToken: "hashed",
+            sendMagicLink: async ({ email, url, token }) => config.magicLink!.send({ email, url, token }),
           }),
-          linkPlugin(`${config.origin}${GOOGLE_CALLBACK_PATH}`),
         ]),
   ];
   return betterAuth({
@@ -366,12 +434,14 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
       modelName: AUTH_TABLES.user,
       validateUserInfo: (data, context) => {
         const profile = data.source.oauth?.profile;
+        const email = typeof data.user.email === "string" ? data.user.email : undefined;
         const sub = typeof profile?.sub === "string" ? profile.sub : undefined;
         const error = hooks.validate({
           action: data.source.action,
           providerId: data.source.oauth?.providerId,
           sub,
           userId: typeof data.user.id === "string" ? data.user.id : undefined,
+          email,
           proof: proofOf(context),
         });
         return error === undefined ? undefined : { error };

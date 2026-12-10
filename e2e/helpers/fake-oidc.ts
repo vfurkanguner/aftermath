@@ -1,3 +1,4 @@
+import { generateKeyPairSync, verify } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
@@ -42,6 +43,47 @@ export const FAKE_CLIENT_2 = {
   clientSecret: "GOCSPX-e2e-fake-issuer-client-secret-0002",
 } as const;
 
+/**
+ * Sign in with Apple's stand-in (amendment 2026-12-10): a client at the same issuer whose
+ * "secret" is the ES256 JWT the app mints from the `.p8` key. The issuer checks that JWT (signature
+ * by this key, Apple's claims) and only then hands the request on with the static secret it was
+ * registered with. The key is made per run; the test pastes it in Settings → Sign-in → Apple.
+ */
+const appleKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+export const FAKE_APPLE = {
+  servicesId: "com.aftermath.e2e.signin",
+  teamId: "E2ETEAM001",
+  keyId: "E2EKEY0001",
+  privateKey: appleKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  /** Never contacted in E2E: the app goes straight to the issuer (`appleDirect`). */
+  returnUrl: "https://relay.e2e.aftermath.test/apple/callback",
+} as const;
+const APPLE_STATIC_SECRET = "e2e-apple-static-secret-after-jwt-check";
+const APPLE_REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/apple";
+
+/** Whether `jwt` is the client secret Apple would accept from this Services ID. */
+const appleSecretOk = (jwt: string): boolean => {
+  const [header, payload, signature] = jwt.split(".");
+  if (header === undefined || payload === undefined || signature === undefined) return false;
+  try {
+    const h = JSON.parse(Buffer.from(header, "base64url").toString("utf8")) as { alg?: string; kid?: string };
+    const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { iss?: string; sub?: string; aud?: string; exp?: number };
+    const signed = verify("sha256", Buffer.from(`${header}.${payload}`), { key: appleKeys.publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"));
+    return (
+      signed &&
+      h.alg === "ES256" &&
+      h.kid === FAKE_APPLE.keyId &&
+      c.iss === FAKE_APPLE.teamId &&
+      c.sub === FAKE_APPLE.servicesId &&
+      c.aud === "https://appleid.apple.com" &&
+      typeof c.exp === "number" &&
+      c.exp * 1000 > Date.now()
+    );
+  } catch {
+    return false;
+  }
+};
+
 const REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/google";
 const DISCOVERY_PATH = "/.well-known/openid-configuration";
 const INTERACTION_PREFIX = "/interaction/";
@@ -63,6 +105,10 @@ export type FakeIssuer = {
   setNextLogin(account: FakeAccountName): void;
   /** Every ID token issued so far, oldest first. */
   lastIdTokens(): string[];
+  /** Token requests from the Apple client whose minted secret checked out, and those refused. */
+  appleSecrets(): { ok: number; refused: number };
+  /** Every request this issuer got (path only), for the "no network when off" check. */
+  requests(): string[];
   close(): Promise<void>;
 };
 
@@ -79,6 +125,8 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
   const issuer = `http://${LOOPBACK}:${port}`;
   let nextLogin: FakeAccountName | null = null;
   const idTokens: string[] = [];
+  const apple = { ok: 0, refused: 0 };
+  const seen: string[] = [];
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
 
   const provider = new Provider(issuer, {
@@ -93,6 +141,15 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
         token_endpoint_auth_method: "client_secret_post",
       },
       {
+        client_id: FAKE_APPLE.servicesId,
+        client_secret: APPLE_STATIC_SECRET,
+        application_type: "native",
+        redirect_uris: [APPLE_REDIRECT_URI],
+        grant_types: ["authorization_code"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "client_secret_post",
+      },
+      {
         client_id: FAKE_CLIENT_2.clientId,
         client_secret: FAKE_CLIENT_2.clientSecret,
         application_type: "native",
@@ -102,7 +159,8 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
         token_endpoint_auth_method: "client_secret_post",
       },
     ],
-    claims: { openid: ["sub"], email: ["email", "email_verified"], profile: ["name"] },
+    // `name` is Apple's scope for the name (its ID token carries it here as `name`).
+    claims: { openid: ["sub"], email: ["email", "email_verified"], profile: ["name"], name: ["name"] },
     // The ID token carries the profile claims too (as Google's does).
     conformIdTokenClaims: false,
     features: { devInteractions: { enabled: false } },
@@ -120,6 +178,8 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
       if (accountId === undefined || clientId === undefined) return undefined;
       const grant = new ctx.oidc.provider.Grant({ accountId, clientId });
       grant.addOIDCScope(SCOPES);
+      const asked = (ctx.oidc.params as { scope?: unknown } | undefined)?.scope;
+      if (typeof asked === "string") grant.addOIDCScope(asked);
       await grant.save();
       return grant;
     },
@@ -141,6 +201,7 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     if (details.prompt.name === "consent" && details.session?.accountId !== undefined) {
       const grant = new provider.Grant({ accountId: details.session.accountId, clientId: String(details.params.client_id) });
       grant.addOIDCScope(SCOPES);
+      if (typeof details.params.scope === "string") grant.addOIDCScope(details.params.scope);
       const grantId = await grant.save();
       await provider.interactionFinished(req, res, { consent: { grantId } }, { mergeWithLastSubmission: true });
       return;
@@ -149,7 +210,34 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     res.end(waitingPage());
   };
 
+  /** A token request: an Apple client's minted secret is checked, then swapped for the registered one. */
+  const tokenRequest = (req: IncomingMessage, res: ServerResponse): void => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+      if (form.get("client_id") === FAKE_APPLE.servicesId) {
+        if (!appleSecretOk(form.get("client_secret") ?? "")) {
+          apple.refused++;
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "invalid_client" }));
+          return;
+        }
+        apple.ok++;
+        form.set("client_secret", APPLE_STATIC_SECRET);
+      }
+      // oidc-provider reads an already-consumed request's `body` (its documented fallback).
+      (req as IncomingMessage & { body?: string }).body = form.toString();
+      callback(req, res);
+    });
+  };
+
   server.on("request", (req: IncomingMessage, res: ServerResponse) => {
+    seen.push((req.url ?? "").split("?")[0] ?? "");
+    if (req.method === "POST" && (req.url ?? "").split("?")[0] === "/token") {
+      tokenRequest(req, res);
+      return;
+    }
     if ((req.url ?? "").startsWith(INTERACTION_PREFIX) && (req.url ?? "").endsWith(READY_SUFFIX)) {
       res.writeHead(HTTP_OK, { "content-type": "text/plain", "cache-control": "no-store" });
       res.end(nextLogin === null ? "0" : "1");
@@ -171,6 +259,8 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
       nextLogin = account;
     },
     lastIdTokens: () => [...idTokens],
+    appleSecrets: () => ({ ...apple }),
+    requests: () => [...seen],
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

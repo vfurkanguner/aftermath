@@ -23,6 +23,7 @@ export interface BrowserCommand {
   readonly op: BrowserOp;
   readonly args: Readonly<Record<string, string>>;
   readonly allowlist: ReadonlyArray<string>;
+  readonly tabCap: number;
 }
 
 export interface BrowserAnswer {
@@ -68,6 +69,7 @@ export const makeShellBrowser = (port: ShellBrowserPort, timeoutMs = BROWSER_COM
           op: command.op,
           args: { ...command.args },
           allowlist: [...command.allowlist],
+          tabCap: command.tabCap,
         });
       });
     },
