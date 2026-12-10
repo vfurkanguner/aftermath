@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
@@ -20,7 +21,7 @@ struct BoardView: View {
         VStack(spacing: 0) {
             if let check = host.updateNeeded {
                 UpdateBanner(hostName: host.name, check: check, contract: host.contract)
-                    .padding()
+                    .padding(Theme.Space.s4)
             }
             if let board = model?.board {
                 let shown = column ?? board.suggestedColumn
@@ -28,25 +29,28 @@ struct BoardView: View {
                 CardList(host: host, cards: board.cards(in: shown), column: shown)
             } else if host.updateNeeded == nil {
                 Spacer()
-                VStack(spacing: 12) {
-                    if model?.error == nil, host.isConnected || host.state == .connecting { ProgressView() }
+                VStack(spacing: Theme.Space.s3) {
+                    if model?.error == nil, host.isConnected || host.state == .connecting { Spinner(tone: .running) }
                     Text(model?.error ?? (host.projects.isEmpty && host.isConnected ? "No projects on \(host.name)." : host.stateText))
-                        .foregroundStyle(.secondary)
+                        .font(Theme.Typeface.md)
+                        .foregroundStyle(Theme.textMuted)
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("board-state")
                 }
-                .padding()
+                .padding(Theme.Space.s4)
                 Spacer()
             } else {
                 Spacer()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .themedScreen()
         .navigationTitle(projectName ?? "Board")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if host.offersNewChat, projectId != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { addingCard = true } label: { Label("New card", systemImage: "plus") }
+                    Button { addingCard = true } label: { ToolbarLabel("New card", icon: .add) }
                         .accessibilityIdentifier("new-card-button")
                 }
             }
@@ -57,7 +61,7 @@ struct BoardView: View {
                             ForEach(host.projects) { p in Text(p.name).tag(p.id) }
                         }
                     } label: {
-                        Label("Project", systemImage: "folder")
+                        ToolbarLabel("Project", icon: .folder)
                     }
                     .accessibilityIdentifier("board-project-picker")
                 }
@@ -103,26 +107,32 @@ struct BoardView: View {
     }
 }
 
-/// The columns as chips: each with its card count, and a badge for the cards that need the owner.
+/// The columns as chips: each with its icon and card count, and a badge for the cards that need the
+/// owner.
 struct ColumnPicker: View {
     let board: BoardSnapshot
     let selected: BoardColumn
     let pick: (BoardColumn) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.Space.s2) {
                     ForEach(BoardColumn.allCases) { col in
                         chip(col).id(col)
                     }
                 }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+                .padding(.horizontal, Theme.Space.s4)
+                .padding(.vertical, Theme.Space.s2)
             }
             .onAppear { proxy.scrollTo(selected, anchor: .center) }
+            .onChange(of: selected) { _, col in
+                withThemeAnimation(reduceMotion: reduceMotion) { proxy.scrollTo(col, anchor: .center) }
+            }
         }
-        .background(.bar)
+        .background(Theme.bg)
+        .overlay(alignment: .bottom) { Hairline() }
     }
 
     private func chip(_ col: BoardColumn) -> some View {
@@ -130,28 +140,33 @@ struct ColumnPicker: View {
         let attention = board.attentionCount(in: col)
         let on = col == selected
         return Button { pick(col) } label: {
-            HStack(spacing: 6) {
-                Text(col.label)
-                Text("\(count)").foregroundStyle(on ? .white.opacity(0.8) : .secondary)
+            HStack(spacing: Theme.Space.s1) {
+                Chip(text: col.label, icon: col.icon, on: on, count: count)
                 if attention > 0 {
-                    Text("\(attention)")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(.orange))
+                    StatusBadge(text: "\(attention)", tone: .warning, icon: .warning)
                         .accessibilityLabel("\(attention) need you")
                 }
             }
-            .font(.subheadline)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .foregroundStyle(on ? Color.white : Color.primary)
-            .background(Capsule().fill(on ? Color.accentColor : Color(.secondarySystemFill)))
+            .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: on)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier("board-column-\(col.rawValue)")
+    }
+}
+
+extension BoardColumn {
+    /// The column's icon (the desktop's column icons).
+    var icon: IconName {
+        switch self {
+        case .backlog: return .backlog
+        case .todo: return .todo
+        case .inProgress: return .inProgress
+        case .review: return .review
+        case .test: return .test
+        case .merge: return .merge
+        case .done: return .done
+        }
     }
 }
 
@@ -162,77 +177,100 @@ struct CardList: View {
 
     var body: some View {
         if cards.isEmpty {
-            ContentUnavailableView("Nothing in \(column.label)", systemImage: "rectangle.stack")
+            EmptyState(icon: column.icon, title: "Nothing in \(column.label)")
                 .frame(maxHeight: .infinity)
         } else {
-            List(cards) { card in
-                if let threadId = card.threadId {
-                    NavigationLink {
-                        ThreadScreen(host: host, threadId: threadId)
-                    } label: {
-                        CardRow(card: card)
+            ScrollView {
+                LazyVStack(spacing: Theme.Space.s2) {
+                    ForEach(cards) { card in
+                        if let threadId = card.threadId {
+                            NavigationLink {
+                                ThreadScreen(host: host, threadId: threadId)
+                            } label: {
+                                CardRow(card: card)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("card-\(card.id)")
+                        } else {
+                            CardRow(card: card)
+                                .accessibilityIdentifier("card-\(card.id)")
+                        }
                     }
-                    .accessibilityIdentifier("card-\(card.id)")
-                } else {
-                    CardRow(card: card)
-                        .accessibilityIdentifier("card-\(card.id)")
                 }
+                .padding(Theme.Space.s4)
             }
-            .listStyle(.plain)
         }
     }
 }
 
+/// A board card as the desktop's (UI 7): the title, two lines at most, and one status line (the
+/// run state in a few words, then the meta).
 struct CardRow: View {
     let card: BoardCard
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(card.title.isEmpty ? "Untitled card" : card.title)
-                .lineLimit(3)
-            HStack(spacing: 8) {
-                if let text = card.badgeText, let badge = card.badge {
-                    BadgeChip(text: text, tone: badge.tone)
-                }
-                if card.threadId == nil {
-                    Text("No thread yet").font(.caption).foregroundStyle(.tertiary)
-                }
-                if let by = card.createdBy {
-                    Text("by \(by)").font(.caption).foregroundStyle(.secondary)
+        Card(tone: card.badge?.tone == .failed ? .danger : nil, inset: Theme.Space.s3) {
+            VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                Text(card.title.isEmpty ? "Untitled card" : card.title)
+                    .font(Theme.Typeface.body)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                HStack(spacing: Theme.Space.s3) {
+                    if let text = card.badgeText, let badge = card.badge {
+                        BadgeChip(text: text, tone: badge.tone)
+                    }
+                    if card.threadId == nil {
+                        meta(.chat, "No thread yet")
+                    }
+                    if let by = card.createdBy {
+                        meta(.account, by)
+                    }
+                    Spacer(minLength: 0)
+                    if card.threadId != nil {
+                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+                    }
                 }
             }
         }
-        .padding(.vertical, 2)
+    }
+
+    private func meta(_ icon: IconName, _ text: String) -> some View {
+        HStack(spacing: Theme.Space.s1) {
+            Icon(icon, size: .sm)
+            Text(text).lineLimit(1)
+        }
+        .font(Theme.Typeface.sm)
+        .foregroundStyle(Theme.textMuted)
     }
 }
 
+/// A card's run state: a lamp (a spinner while live) and its words in the tone's colour.
 struct BadgeChip: View {
     let text: String
     let tone: BadgeTone
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Theme.Space.s1) {
             switch tone {
-            case .live: ProgressView().controlSize(.mini)
-            case .needsYou: Image(systemName: "exclamationmark.circle.fill")
-            case .failed: Image(systemName: "xmark.octagon.fill")
+            case .live: Spinner(tone: .running)
+            case .needsYou: Icon(.warning, size: .sm, weight: .fill)
+            case .failed: Icon(.failed, size: .sm, weight: .fill)
             }
-            Text(text)
+            Text(text).lineLimit(1)
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(color)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Capsule().fill(color.opacity(0.14)))
+        .font(Theme.Typeface.sm.weight(.medium))
+        .foregroundStyle(Theme.status(tone.status).fg)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("card-badge")
     }
+}
 
-    private var color: Color {
-        switch tone {
-        case .live: return .blue
-        case .needsYou: return .orange
-        case .failed: return .red
+extension BadgeTone {
+    var status: StatusTone {
+        switch self {
+        case .live: return .running
+        case .needsYou: return .warning
+        case .failed: return .danger
         }
     }
 }

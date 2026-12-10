@@ -1,29 +1,33 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
 /// Settings (spec §7.3): each host with its contract version, "Unpair this iPhone" and its
-/// notification switches, and the app's version.
+/// notification switches, and the app's version, as grouped cards.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            List {
-                if model.hosts.isEmpty {
-                    Section {
-                        Text("No Mac is paired with this iPhone.").foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Space.s6) {
+                    if model.hosts.isEmpty {
+                        EmptyState(icon: .computer, title: "No Mac is paired with this iPhone.")
+                    }
+                    ForEach(model.hosts) { host in
+                        HostSettingsSection(host: host)
+                    }
+                    SettingsGroup("This app") {
+                        ValueRow(title: "Version", value: AppModel.appVersion)
+                            .accessibilityIdentifier("settings-app-version")
+                        RowDivider()
+                        ValueRow(title: "Contract", value: "\(Wire.contractMajor).x")
                     }
                 }
-                ForEach(model.hosts) { host in
-                    HostSettingsSection(host: host)
-                }
-                Section("This app") {
-                    LabeledContent("Version", value: AppModel.appVersion)
-                        .accessibilityIdentifier("settings-app-version")
-                    LabeledContent("Contract", value: "\(Wire.contractMajor).x")
-                }
+                .padding(Theme.Space.s4)
             }
+            .themedScreen()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -35,6 +39,63 @@ struct SettingsView: View {
     }
 }
 
+/// A titled card of rows, with an optional footer line under it.
+struct SettingsGroup<Content: View, Footer: View>: View {
+    let title: String
+    let content: Content
+    let footer: Footer
+
+    init(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer = { EmptyView() }) {
+        self.title = title
+        self.content = content()
+        self.footer = footer()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s2) {
+            SectionHeader(title)
+            RowGroup { content }
+            footer
+                .font(Theme.Typeface.base)
+                .foregroundStyle(Theme.textMuted)
+                .padding(.horizontal, Theme.Space.s1)
+        }
+    }
+}
+
+/// A label and its value on one row (one VoiceOver element).
+struct ValueRow: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s3) {
+            Text(title).foregroundStyle(Theme.text)
+            Spacer(minLength: Theme.Space.s2)
+            Text(value).foregroundStyle(Theme.textMuted).multilineTextAlignment(.trailing)
+        }
+        .font(Theme.Typeface.body)
+        .padding(.horizontal, Theme.Space.s4)
+        .padding(.vertical, Theme.Space.s3)
+        .frame(minHeight: Theme.Size.touch)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A row of plain text in a group (a state, a hint).
+struct NoteRow: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(Theme.Typeface.md)
+            .foregroundStyle(Theme.textMuted)
+            .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
+            .padding(.horizontal, Theme.Space.s4)
+            .padding(.vertical, Theme.Space.s2)
+    }
+}
+
 struct HostSettingsSection: View {
     @Environment(AppModel.self) private var model
     let host: HostModel
@@ -43,33 +104,40 @@ struct HostSettingsSection: View {
     @State private var failure: String?
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: Theme.Space.s6) {
             if let check = host.updateNeeded {
                 UpdateBanner(hostName: host.name, check: check, contract: host.contract)
-                    .listRowInsets(EdgeInsets())
             }
-            LabeledContent("Status", value: host.stateText)
-            LabeledContent("Contract", value: host.contract ?? "Not known yet")
-                .accessibilityIdentifier("settings-contract-\(host.id)")
-            if host.state == .unpaired {
-                Button("Remove from this iPhone", role: .destructive) { model.forget(host) }
-                    .accessibilityIdentifier("settings-forget-\(host.id)")
-            } else {
-                Button(role: .destructive) {
-                    confirming = true
-                } label: {
-                    HStack {
-                        Text("Unpair this iPhone")
-                        if working { Spacer(); ProgressView() }
+            SettingsGroup(host.name) {
+                ValueRow(title: "Status", value: host.stateText)
+                RowDivider()
+                ValueRow(title: "Contract", value: host.contract ?? "Not known yet")
+                    .accessibilityIdentifier("settings-contract-\(host.id)")
+                RowDivider()
+                if host.state == .unpaired {
+                    Button(role: .destructive) { model.forget(host) } label: {
+                        ListRow(icon: .delete, iconTone: .danger, title: "Remove from this iPhone")
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings-forget-\(host.id)")
+                } else {
+                    Button(role: .destructive) {
+                        confirming = true
+                    } label: {
+                        ListRow(icon: .unpair, iconTone: .danger, title: "Unpair this iPhone") {
+                            if working { Spinner(tone: .danger) }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(working)
+                    .accessibilityIdentifier("settings-unpair-\(host.id)")
                 }
-                .disabled(working)
-                .accessibilityIdentifier("settings-unpair-\(host.id)")
+            } footer: {
+                Text(host.paired.owner ? "Paired as the owner of \(host.name)." : "Paired as a guest of \(host.name).")
             }
-        } header: {
-            Text(host.name)
-        } footer: {
-            Text(host.paired.owner ? "Paired as the owner of \(host.name)." : "Paired as a guest of \(host.name).")
+            if host.state != .unpaired && host.updateNeeded == nil {
+                HostNotificationsSection(host: host)
+            }
         }
         .confirmationDialog("Unpair this iPhone from \(host.name)?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { unpair() }
@@ -81,9 +149,6 @@ struct HostSettingsSection: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("\(failure ?? "") You can forget it on this iPhone now; \(host.name) keeps listing this iPhone until you revoke it in Settings → Remote access.")
-        }
-        if host.state != .unpaired && host.updateNeeded == nil {
-            HostNotificationsSection(host: host)
         }
     }
 
@@ -109,37 +174,47 @@ struct HostNotificationsSection: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        Section {
+        SettingsGroup("Notifications") {
             switch host.push {
             case .loading:
-                HStack { Text("Loading…").foregroundStyle(.secondary); Spacer(); ProgressView() }
+                HStack {
+                    NoteRow(text: "Loading…")
+                    Spinner().padding(.trailing, Theme.Space.s4)
+                }
             case .noKey:
-                Text("Notifications need an APNs key on \(host.name).")
-                    .foregroundStyle(.secondary)
+                NoteRow(text: "Notifications need an APNs key on \(host.name).")
                     .accessibilityIdentifier("settings-push-nokey-\(host.id)")
             case let .failed(why):
-                Text(why).foregroundStyle(.secondary)
+                NoteRow(text: why)
                     .accessibilityIdentifier("settings-push-failed-\(host.id)")
             case let .switches(prefs, denied):
                 if denied {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: Theme.Space.s1) {
                         Text("Notifications are off for Aftermath on this iPhone.")
+                            .font(Theme.Typeface.md)
+                            .foregroundStyle(Theme.status(.warning).fg)
                         Button("Open iOS Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                         }
+                        .buttonStyle(.text)
+                        .frame(minHeight: Theme.Size.touch)
                         .accessibilityIdentifier("settings-push-open-ios-\(host.id)")
                     }
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.top, Theme.Space.s3)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("settings-push-denied-\(host.id)")
+                    RowDivider()
                 }
-                toggle("Approvals", \.approvals, prefs, id: "approvals")
-                toggle("Turns", \.turns, prefs, id: "turns")
-                toggle("Cards", \.cards, prefs, id: "cards")
+                toggle("Approvals", icon: .ask, \.approvals, prefs, id: "approvals")
+                RowDivider()
+                toggle("Turns", icon: .chat, \.turns, prefs, id: "turns")
+                RowDivider()
+                toggle("Cards", icon: .card, \.cards, prefs, id: "cards")
             }
-        } header: {
-            Text("Notifications")
         } footer: {
             if let error = host.pushError {
-                Text(error).foregroundStyle(.red)
+                Text(error).foregroundStyle(Theme.status(.danger).fg)
             } else if case .switches = host.push {
                 Text("Approvals: a tool waits for you. Turns: a turn ends while you're not looking. Cards: a card needs attention.")
             }
@@ -153,16 +228,25 @@ struct HostNotificationsSection: View {
         }
     }
 
-    private func toggle(_ title: String, _ key: WritableKeyPath<PushPrefs, Bool>, _ prefs: PushPrefs, id: String) -> some View {
-        Toggle(title, isOn: Binding(
+    private func toggle(_ title: String, icon: IconName, _ key: WritableKeyPath<PushPrefs, Bool>, _ prefs: PushPrefs, id: String) -> some View {
+        Toggle(isOn: Binding(
             get: { prefs[keyPath: key] },
             set: { on in
                 var next = prefs
                 next[keyPath: key] = on
                 Task { await host.setPush(next) }
             }
-        ))
+        )) {
+            HStack(spacing: Theme.Space.s3) {
+                Icon(icon).foregroundStyle(Theme.textMuted)
+                Text(title).font(Theme.Typeface.body).foregroundStyle(Theme.text)
+            }
+        }
+        .tint(Theme.tint)
+        .accessibilityLabel(title)
         .accessibilityIdentifier("settings-push-\(id)-\(host.id)")
+        .padding(.horizontal, Theme.Space.s4)
+        .frame(minHeight: Theme.Size.touch)
     }
 }
 
@@ -174,18 +258,17 @@ struct UpdateBanner: View {
     let contract: String?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                .font(.title2)
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+        Card(tone: .warning) {
+            HStack(alignment: .top, spacing: Theme.Space.s3) {
+                Icon(.update, size: .lg)
+                    .foregroundStyle(Theme.status(.warning).fg)
+                VStack(alignment: .leading, spacing: Theme.Space.s1) {
+                    Text(title).font(Theme.Typeface.title).foregroundStyle(Theme.text)
+                    Text(detail).font(Theme.Typeface.md).foregroundStyle(Theme.textMuted)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.12)))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("update-banner")
     }
