@@ -66,7 +66,21 @@ describe("isTestPath", () => {
       "apps/ios/UITests/Fixture.xcodeproj/project.pbxproj",
       "apps/ios/Aftermath.xcworkspace/contents.xcworkspacedata",
       "apps/ios/Tests/project.pbxproj",
+      // Swift package manifests are product wherever they sit, like the Xcode project.
+      "apps/ios/Tests/Package.swift",
+      "apps/ios/AftermathKit/Tests/Package.resolved",
+      "apps/ios/AftermathKitTests/Package.swift",
+      // The Tests folder rule is Xcode's: other languages' files under such a folder are product.
+      "packages/server/src/LoadTests/runner.ts",
+      "packages/server/src/integrationTests/index.ts",
+      "packages/web/src/ABTests/Banner.tsx",
+      "apps/ios/Tests/run.sh",
     ])("%s is not a test file", (p) => expect(isTestPath(p)).toBe(false));
+
+    it("a test-named file keeps counting by its name under any folder", () => {
+      expect(isTestPath("packages/server/src/LoadTests/runner.test.ts")).toBe(true);
+      expect(isTestPath("apps/ios/UITests/Fixture.xctestplan")).toBe(true);
+    });
   });
 });
 

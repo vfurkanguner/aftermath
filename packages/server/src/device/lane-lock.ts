@@ -6,7 +6,7 @@ import { join } from "node:path";
 /*
  * The e2e device lane's exclusive lock (`e2e/helpers/exclusive-lock.mjs`, taken by `e2e/run.mjs`
  * for as long as its device lane runs): `<dir>/device.lock/owner.json`, `<dir>` being
- * `AFTERMATH_E2E_LOCK_DIR`, else `<tmpdir>/aftermath-e2e-locks`. While a live process holds it,
+ * `AFTERMATH_E2E_LOCK_DIR`, else `defaultLaneLockDir()` (fixed per user). While a live process holds it,
  * the owner-chat device tools never boot, open, build or install (card 2026-12-08: they never
  * fight the test). An app the lane itself launched (this process descends from the holder) is
  * the test: it is not held back.
@@ -47,8 +47,17 @@ const isAncestor = (pid: number, parent: (pid: number) => number | null = parent
   return false;
 };
 
+/**
+ * The lock folder when `AFTERMATH_E2E_LOCK_DIR` is unset: `/tmp/aftermath-e2e-locks-<uid>`, the
+ * same as `defaultLockDir` in `e2e/helpers/exclusive-lock.mjs`. Not `os.tmpdir()`: it follows
+ * `$TMPDIR`, which differs between the GUI-launched server and a sandboxed agent shell that runs
+ * `e2e/run.mjs`, and then this server would never see the lane's lock.
+ */
+export const defaultLaneLockDir = (platform: NodeJS.Platform = process.platform, uid: number | undefined = process.getuid?.()): string =>
+  platform === "win32" || uid === undefined ? join(tmpdir(), "aftermath-e2e-locks") : `/tmp/aftermath-e2e-locks-${uid}`;
+
 export const laneLockFile = (env: NodeJS.ProcessEnv = process.env): string =>
-  join(env.AFTERMATH_E2E_LOCK_DIR || join(tmpdir(), "aftermath-e2e-locks"), `${LOCK_NAME}.lock`, "owner.json");
+  join(env.AFTERMATH_E2E_LOCK_DIR || defaultLaneLockDir(), `${LOCK_NAME}.lock`, "owner.json");
 
 /** The live process holding the device lane now, or null (no lock, a stale one, or our own lane). */
 export const deviceLaneHolder = (file: string = laneLockFile(), parent?: (pid: number) => number | null): LaneHolder | null => {

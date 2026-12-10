@@ -21,6 +21,23 @@ import { type DeviceRef, deviceOf, showDevice } from "./device-store";
 const SHOW = new Set<string>(DEVICE_SHOW_TOOLS);
 const FRONT = DEVICE_SHOW_TOOLS[0];
 
+/** How many followed tool calls are remembered: a replay comes right after its batch, never hundreds later. */
+export const FOLLOWED_MAX = 256;
+
+/**
+ * Records `key` in `seen` (insertion-ordered), forgetting the oldest past `max`, so the set stays
+ * bounded for as long as the renderer runs. True when it was not there yet.
+ */
+export const rememberOnce = (seen: Set<string>, key: string, max = FOLLOWED_MAX): boolean => {
+  if (seen.has(key)) return false;
+  seen.add(key);
+  for (const old of seen) {
+    if (seen.size <= max) break;
+    seen.delete(old);
+  }
+  return true;
+};
+
 /** Tool calls already followed (a replay of the same batch must not open the tab again). */
 const followed = new Set<string>();
 
@@ -84,7 +101,7 @@ export const installDeviceAutoOpen = (): (() => void) =>
       if (followed.has(key) || !liveResult(threadId, e, view, heldSince)) continue;
       const c = callOf(view, e);
       if (c === null) continue;
-      followed.add(key);
+      rememberOnce(followed, key);
       void followDeviceTool(threadId, c.ref, c.name === FRONT);
     }
   });

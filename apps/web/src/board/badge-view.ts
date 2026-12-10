@@ -1,4 +1,4 @@
-import { type BoardCard, CardBadge } from "@aftermath/contracts";
+import { type BoardCard, CardBadge, waitingForTestSlotCopy, waitingForWholeSuiteCopy } from "@aftermath/contracts";
 import { Schema } from "effect";
 import type { RunLampState } from "@/components/run-lamp";
 
@@ -124,6 +124,8 @@ export const todoWaitingText = (waiting: BoardCard["todoWaiting"]): string | nul
       return "Account needs login";
     case "depth":
       return "Too deep: created by a nested agent";
+    case "follow-up":
+      return "Follow-up: collected weekly";
     case "attention":
     case "auto-pull-off":
       return null;
@@ -142,6 +144,19 @@ export const retryText = (waitingFor: BoardCard["waitingFor"], retryAt: string |
       : waitingFor === "rate-limit"
         ? `Rate limit until ${clockTime(retryAt)}`
         : null;
+
+/**
+ * A whole-suite run waiting past its claim (follow-ups G): for the whole-suite slot while another
+ * run holds it; with the slot free (0 running) it waits only for a test slot (the max test runs
+ * lowered below the runs in flight), so it says that, never "the whole-suite slot (0 running)".
+ */
+export const wholeSuiteWaitingText = (
+  wholeSuiteRunning: number | null,
+  testRunsRunning: number | null,
+): { readonly kind: "whole-suite" | "test-run"; readonly text: string } =>
+  wholeSuiteRunning === 0
+    ? { kind: "test-run", text: waitingForTestSlotCopy(testRunsRunning) }
+    : { kind: "whole-suite", text: waitingForWholeSuiteCopy(wholeSuiteRunning) };
 
 export const RESUME = "Resume";
 export const RUN_TESTS_AGAIN = "Run tests again";

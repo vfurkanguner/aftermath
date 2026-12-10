@@ -21,6 +21,15 @@ const SWIFT_TEST_FILE = /^.+Tests?\.swift$/;
  * folder is not a test folder by itself (its files count by their own names, `*.e2e.ts`).
  */
 const SWIFT_TEST_DIR = /^.*Tests$/;
+/**
+ * The files a Swift/Xcode test folder holds that count as tests: Swift sources, test plans and the
+ * resources XCTest bundles load (plists, fixtures, images, string tables, asset catalogs). Any
+ * other kind under such a folder (a `.ts` file under `LoadTests/`, a `run.sh` CI executes) is
+ * product: the folder rule is Xcode's convention, not every language's.
+ */
+const SWIFT_TEST_DIR_FILE = /\.(swift|xctestplan|plist|json|strings|stringsdict|txt|png|jpe?g|pdf|heic)$/;
+/** Swift package manifests decide what is built and resolved: always product, like `*.pbxproj`. */
+const SWIFT_PACKAGE_FILE = /^Package\.(swift|resolved)$/;
 /** Xcode project and workspace bundles, and the project file itself: always product. */
 const XCODE_PROJECT_DIR = /\.(xcodeproj|xcworkspace)$/;
 const XCODE_PROJECT_FILE = /\.pbxproj$/;
@@ -32,21 +41,28 @@ const XCODE_PROJECT_FILE = /\.pbxproj$/;
  * be product code, `packages/x/src/e2e/runtime.ts`). `e2e.config.*` and `e2e.env` are never test
  * files, wherever they sit.
  *
- * Swift/Xcode conventions count too: `*Tests.swift` / `*Test.swift`, and anything under a folder
- * named `Tests` or `UITests` or ending in `Tests` (`apps/ios/UITests/…`,
- * `apps/ios/AftermathKit/Tests/AftermathKitTests/…`). An Xcode project is still product, even when
- * it sits under such a folder or its change only adds a test target: anything in a `*.xcodeproj/`
- * or `*.xcworkspace/` bundle, and any `*.pbxproj`. The project decides what is built and run, so a
- * test turn must not change it unreviewed.
+ * Swift/Xcode conventions count too: `*Tests.swift` / `*Test.swift`, and the Swift sources and
+ * test resources (`SWIFT_TEST_DIR_FILE`) under a folder named `Tests` or `UITests` or ending in
+ * `Tests` (`apps/ios/UITests/…`, `apps/ios/AftermathKit/Tests/AftermathKitTests/…`). Other files
+ * under such a folder are product (`packages/x/src/LoadTests/runner.ts`, `Tests/run.sh`).
+ * Known trade-off: `*Test.swift` counts anywhere, so a product file named that way
+ * (`Sources/SpeedTest.swift`) passes as a test; XCTest's naming asks for it, and a renamed product
+ * file still needs a new reviewed run.
+ *
+ * An Xcode project or a Swift package manifest is still product, even when it sits under such a
+ * folder or its change only adds a test target: anything in a `*.xcodeproj/` or `*.xcworkspace/`
+ * bundle, any `*.pbxproj`, and `Package.swift` / `Package.resolved`. They decide what is built and
+ * run, so a test turn must not change them unreviewed.
  */
 export const isTestPath = (path: string): boolean => {
   const parts = path.split("/").filter((p) => p !== "" && p !== ".");
   const base = parts.at(-1);
   if (base === undefined || SUITE_CONFIG.test(base)) return false;
   const dirs = parts.slice(0, -1);
-  if (XCODE_PROJECT_FILE.test(base) || parts.some((p) => XCODE_PROJECT_DIR.test(p))) return false;
+  if (XCODE_PROJECT_FILE.test(base) || SWIFT_PACKAGE_FILE.test(base) || parts.some((p) => XCODE_PROJECT_DIR.test(p))) return false;
   if (TEST_FILE.test(base) || SWIFT_TEST_FILE.test(base)) return true;
-  return dirs[0] === "e2e" || dirs.includes("__tests__") || dirs.some((d) => SWIFT_TEST_DIR.test(d));
+  if (dirs[0] === "e2e" || dirs.includes("__tests__")) return true;
+  return SWIFT_TEST_DIR_FILE.test(base) && dirs.some((d) => SWIFT_TEST_DIR.test(d));
 };
 
 /**

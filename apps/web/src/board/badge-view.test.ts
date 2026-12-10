@@ -1,6 +1,6 @@
-import { CardBadge } from "@aftermath/contracts";
+import { CardBadge, waitingForTestSlotCopy } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { BADGE_LAMP, badgeText, clockTime, failedTone, resumable, retryText, toBadge, todoWaitingText } from "./badge-view";
+import { BADGE_LAMP, badgeText, clockTime, failedTone, resumable, retryText, toBadge, todoWaitingText, wholeSuiteWaitingText } from "./badge-view";
 
 const text = (badge: Parameters<typeof badgeText>[0]["badge"], over: Partial<Parameters<typeof badgeText>[0]> = {}) =>
   badgeText({ badge, queuePosition: null, liveKind: null, testing: false, ...over });
@@ -73,6 +73,9 @@ describe("todoWaitingText: why a Todo card waits", () => {
   test("one dependency, not Done yet", () => {
     expect(todoWaitingText({ kind: "dependency", on: [a] })).toBe("Waiting on A");
   });
+  test("a follow-up card moved into To do: collected weekly", () => {
+    expect(todoWaitingText({ kind: "follow-up" })).toBe("Follow-up: collected weekly");
+  });
   test("one dependency, Done but its code not found", () => {
     expect(todoWaitingText({ kind: "dependency", on: [{ ...a, done: true }] })).toBe(
       "Waiting on A — not found in this card's branch",
@@ -116,5 +119,17 @@ describe("retryText: a failed run's retry waiting (C1 §2)", () => {
     expect(retryText("retry", null)).toBeNull();
     expect(retryText("rate-limit", null)).toBeNull();
     expect(retryText(null, null)).toBeNull();
+  });
+});
+
+describe("a waiting whole-suite run (follow-ups G)", () => {
+  test("while another run holds the slot: waiting for the whole-suite slot", () => {
+    expect(wholeSuiteWaitingText(1, 3)).toEqual({ kind: "whole-suite", text: "Waiting for the whole-suite slot (1 running)" });
+  });
+  test("with the slot free (0 running) it waits for a test slot, never 'the whole-suite slot (0 running)'", () => {
+    const w = wholeSuiteWaitingText(0, 3);
+    expect(w.kind).toBe("test-run");
+    expect(w.text).toBe(waitingForTestSlotCopy(3));
+    expect(w.text).not.toContain("whole-suite");
   });
 });

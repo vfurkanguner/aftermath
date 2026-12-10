@@ -8,14 +8,13 @@ import {
   WAITING_FOR_AGENT_SLOT_COPY,
   WAITING_FOR_APP_URL_COPY,
   waitingForTestSlotCopy,
-  waitingForWholeSuiteCopy,
 } from "@aftermath/contracts";
 import { Fragment, memo, type ReactNode, useCallback, useState } from "react";
 import { RunLamp, type RunLampState } from "@/components/run-lamp";
 import { resumeCard, useBoardGitBranch } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { baseBehindText } from "./git-line";
-import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText } from "./badge-view";
+import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText, wholeSuiteWaitingText } from "./badge-view";
 import { passedMeta } from "./card-tests";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 import { Icon } from "@/components/ui/icon";
@@ -143,7 +142,10 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   };
   if (badge === "queued" && waitingFor === "account-login") waiting("account-login", WAITING_FOR_LOGIN, true);
   if (badge === "queued" && waitingFor === "test-run") waiting("test-run", waitingForTestSlotCopy(card.testRunsRunning ?? null));
-  if (waitingFor === "whole-suite") waiting("whole-suite", waitingForWholeSuiteCopy(card.wholeSuiteRunning ?? null));
+  if (waitingFor === "whole-suite") {
+    const w = wholeSuiteWaitingText(card.wholeSuiteRunning ?? null, card.testRunsRunning ?? null);
+    waiting(w.kind, w.text);
+  }
   if (badge === "queued" && (waitingFor === "app-url" || waitingFor === "agent-slot")) {
     waiting(waitingFor, waitingFor === "app-url" ? WAITING_FOR_APP_URL_COPY : WAITING_FOR_AGENT_SLOT_COPY);
   }

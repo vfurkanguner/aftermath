@@ -33,7 +33,7 @@ vi.mock("@/data/connection", () => ({
 
 const tabs = await import("../side-tabs-store");
 const { deviceOf } = await import("./device-store");
-const { followDeviceTool } = await import("./device-auto-open");
+const { FOLLOWED_MAX, followDeviceTool, rememberOnce } = await import("./device-auto-open");
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const deviceTabs = (key: string) => tabs.sideTabsOf(key).filter((t) => t.kind === "device");
@@ -102,4 +102,15 @@ test("a device the panel does not list opens nothing", async () => {
   await settle();
   expect(deviceTabs(chat)).toEqual([]);
   expect(calls.map((c) => c.name)).toEqual(["ListDevices"]);
+});
+
+test("the followed tool calls stay bounded: the oldest are forgotten, a replay of a recent one is still caught", () => {
+  const seen = new Set<string>();
+  expect(rememberOnce(seen, "t:a", 3)).toBe(true);
+  expect(rememberOnce(seen, "t:a", 3), "a replay").toBe(false);
+  for (const k of ["t:b", "t:c", "t:d"]) rememberOnce(seen, k, 3);
+  expect([...seen]).toEqual(["t:b", "t:c", "t:d"]);
+  expect(rememberOnce(seen, "t:d", 3)).toBe(false);
+  for (let i = 0; i < FOLLOWED_MAX * 4; i += 1) rememberOnce(seen, `t:${i}`);
+  expect(seen.size).toBe(FOLLOWED_MAX);
 });
