@@ -174,19 +174,28 @@ test("a card worktree refuses writes while its card runs; reads still work", asy
   );
 });
 
-test("an owner save in a Review card's worktree: written, and the card's review runs again", async () => {
-  await run("review", (f, h, e) =>
+test("owner saves in a Review card's worktree: written; the card's review runs again once, after they stop", async () => {
+  await run(
+    "review",
+    (f, h, e) =>
     Effect.gen(function* () {
       const file = yield* h.EditorReadFile({ projectId: f.projectId, target: CARD, path: "src/a.ts" });
       if (file.kind !== "text") throw new Error(file.kind);
       const saved = yield* h.EditorWriteFile({ projectId: f.projectId, target: CARD, path: "src/a.ts", content: "owner\n", ifMatch: file.etag });
       expect(saved.etag).not.toBe(file.etag);
       expect(readFileSync(join(f.worktree, "src", "a.ts"), "utf8")).toBe("owner\n");
-      expect(e.calls).toEqual(["changed", "resume:card-1"]);
+      // No review yet: a second save right after is not refused by a review run.
+      expect(e.calls).toEqual(["changed"]);
+      const again = yield* h.EditorWriteFile({ projectId: f.projectId, target: CARD, path: "src/a.ts", content: "owner 2\n", ifMatch: saved.etag });
+      expect(e.calls).toEqual(["changed", "changed"]);
+      yield* Effect.sleep(400);
+      expect(e.calls).toEqual(["changed", "changed", "resume:card-1"]);
+      void again;
       // A stale etag: conflict, nothing written.
       const stale = yield* Effect.exit(h.EditorWriteFile({ projectId: f.projectId, target: CARD, path: "src/a.ts", content: "again\n", ifMatch: file.etag }));
       expect(failure(stale)).toContain("conflict");
     }),
+    { reviewQuietMs: 150 },
   );
 });
 

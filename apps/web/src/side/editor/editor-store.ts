@@ -39,6 +39,8 @@ export interface EditorDoc {
   /** The disk bytes this buffer is based on; a save sends it as `ifMatch`. */
   readonly etag: string | null;
   readonly size: number;
+  /** The file's line ending (CodeMirror splits on any): a save writes the text back with it. */
+  readonly eol: "\n" | "\r\n" | "\r";
   readonly dirty: boolean;
   readonly saving: boolean;
   /** The file changed (etag) or was deleted (null) on disk while this buffer was dirty. */
@@ -277,6 +279,15 @@ export const registerView = (tabId: string, path: string, view: EditorView | nul
   else views.set(viewKey(tabId, path), view);
 };
 
+/** The line ending a file's text uses (its first one wins; LF when it has none). */
+export const eolOf = (text: string): EditorDoc["eol"] => {
+  const m = /\r\n|\r|\n/.exec(text);
+  return m === null ? "\n" : (m[0] as EditorDoc["eol"]);
+};
+
+/** A text buffer's content as it would be written: its own line endings. */
+export const textOf = (d: EditorDoc): string => (d.state === null ? "" : d.state.doc.sliceString(0, d.state.doc.length, d.eol));
+
 const loadingDoc = (path: string, goto: EditorDoc["goto"]): EditorDoc => ({
   path,
   kind: "loading",
@@ -285,6 +296,7 @@ const loadingDoc = (path: string, goto: EditorDoc["goto"]): EditorDoc => ({
   saved: null,
   etag: null,
   size: 0,
+  eol: "\n",
   dirty: false,
   saving: false,
   conflict: null,
@@ -336,7 +348,7 @@ const readInto = async (tabId: string, path: string): Promise<void> => {
     return;
   }
   const state = EditorState.create({ doc: f.content });
-  patchDoc(tabId, path, (d) => ({ ...d, kind: "text", state, saved: state.doc, etag: f.etag, size: f.size, dirty: false, error: null }));
+  patchDoc(tabId, path, (d) => ({ ...d, kind: "text", state, saved: state.doc, etag: f.etag, size: f.size, eol: eolOf(f.content), dirty: false, error: null }));
 };
 
 /** The view's new state (every transaction): `dirty` recomputed; a re-render only when it flips. */
@@ -400,7 +412,7 @@ export const reloadFile = async (tabId: string, path: string, notice: string | n
     return;
   }
   const state = replaceText(tabId, path, f.content) ?? EditorState.create({ doc: f.content });
-  patchDoc(tabId, path, (d) => ({ ...d, kind: "text", state, saved: state.doc, etag: f.etag, size: f.size, dirty: false, conflict: null, notice, error: null }));
+  patchDoc(tabId, path, (d) => ({ ...d, kind: "text", state, saved: state.doc, etag: f.etag, size: f.size, eol: eolOf(f.content), dirty: false, conflict: null, notice, error: null }));
 };
 
 /** Keep mine: the conflict is dismissed, and the next save overwrites what is on disk now. */
@@ -418,7 +430,7 @@ export const saveFile = async (tabId: string, path: string): Promise<boolean> =>
     say(tabId, "The file changed on disk: Reload, Keep mine or Compare first", "danger");
     return false;
   }
-  const content = d.state.doc.toString();
+  const content = textOf(d);
   const sent = d.state.doc;
   patchDoc(tabId, path, (x) => ({ ...x, saving: true }));
   const r = await call((c) => c.EditorWriteFile({ ...b, path, content, ifMatch: d.etag }));
@@ -529,7 +541,9 @@ export const renameEntry = async (tabId: string, from: string, to: string): Prom
     docs: s.docs.map((d) => (d.path === from || d.path.startsWith(`${from}/`) ? { ...d, path: to + d.path.slice(from.length) } : d)),
     active: s.active !== null && (s.active === from || s.active.startsWith(`${from}/`)) ? to + s.active.slice(from.length) : s.active,
   }));
-  for (const key of [...views.keys()]) if (key.startsWith(`${tabId}\0${from}`)) views.delete(key);
+  // The views of `from` and of what is under it (`src/a`, `src/a/x.ts`; never `src/ab.ts`).
+  const moved = viewKey(tabId, from);
+  for (const key of [...views.keys()]) if (key === moved || key.startsWith(`${moved}/`)) views.delete(key);
   await refreshTree(tabId);
 };
 

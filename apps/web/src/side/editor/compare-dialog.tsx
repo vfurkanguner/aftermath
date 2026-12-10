@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { diskText, type EditorDoc, keepMine, reloadFile } from "./editor-store";
+import { diskText, type EditorDoc, keepMine, reloadFile, textOf } from "./editor-store";
 
 /*
  * The conflict bar's Compare: the file as it is on disk now against the unsaved buffer, as a diff
@@ -24,7 +24,7 @@ export function CompareDialog({ tabId, doc, open, onOpenChange }: { tabId: strin
       live = false;
     };
   }, [open, tabId, doc.path]);
-  const mine = doc.state?.doc.toString() ?? "";
+  const mine = textOf(doc);
   const name = doc.path.split("/").at(-1) ?? doc.path;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

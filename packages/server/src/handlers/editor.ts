@@ -10,7 +10,7 @@ import {
   type EditorTargetInfo,
   NotFound,
 } from "@aftermath/contracts";
-import { Effect, Option, Queue, Stream } from "effect";
+import { Effect, Fiber, Option, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
@@ -32,8 +32,9 @@ import { AGENT_RUNNING, reviewAgainAfterOwnerEdit } from "./scm.js";
  * The side panel's Editor (2026-12-10): files of one checkout (the project root or an active
  * worktree of it), owner-only by `REMOTE_ACCESS`. Paths are resolved and checked on every call
  * (`editor/paths.ts`). A write into a card's worktree is refused while that card's agent or test
- * suite runs (the git panel's rule, checked again under the engine's `withGit` lock); after one,
- * the card is reviewed again, as after a git panel commit. The approval gate is not involved: the
+ * suite runs (the git panel's rule, checked again under the engine's `withGit` lock); once the
+ * owner's saves there stop for `REVIEW_QUIET_MS`, the card is reviewed again, as after a git
+ * panel commit. The approval gate is not involved: the
  * owner's own edits are not an agent's writes.
  */
 
@@ -45,7 +46,15 @@ export interface EditorOptions {
   readonly onOpen?: (args: ReadonlyArray<string>) => void;
   /** TEST ONLY: search without ripgrep (the scan fallback). */
   readonly noRipgrep?: boolean;
+  /** How long after the last owner save in a card worktree its review runs again (ms). */
+  readonly reviewQuietMs?: number;
 }
+
+/**
+ * An owner's saves come in bursts: the card's review runs again once they stop for this long, not
+ * after each one (a review run is the card's agent running, which would refuse the next save).
+ */
+export const REVIEW_QUIET_MS = 30_000;
 
 interface Place {
   readonly projectId: string;
@@ -104,6 +113,26 @@ export const makeEditorHandlers = (opts: EditorOptions = {}) =>
 export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngine, opts: EditorOptions = {}) => {
   const withSql = Effect.provideService(SqlClient.SqlClient, sql);
 
+  /** Per card, the pending re-review (interrupted and restarted by each later save). */
+  const pendingReviews = new Map<string, Fiber.Fiber<void, never>>();
+  const quietMs = opts.reviewQuietMs ?? REVIEW_QUIET_MS;
+  const reviewLater = (cardId: string) =>
+    Effect.gen(function* () {
+      const before = pendingReviews.get(cardId);
+      if (before !== undefined) yield* Fiber.interrupt(before);
+      // Forked from the request's fiber: the owner's actor travels with it.
+      const fiber = yield* Effect.forkDetach(
+        Effect.sleep(quietMs).pipe(
+          Effect.andThen(Effect.suspend(() => (running(cardId) ? Effect.void : reviewAgainAfterOwnerEdit(engine, cardId).pipe(withSql)))),
+          Effect.catchCause(() => Effect.logWarning("editor: review after an owner edit failed")),
+          Effect.ensuring(Effect.sync(() => {
+            if (pendingReviews.get(cardId) === fiber) pendingReviews.delete(cardId);
+          })),
+        ),
+      );
+      pendingReviews.set(cardId, fiber);
+    });
+
   const running = (cardId: string | null): boolean =>
     cardId !== null && (engine.liveRunOf(cardId) !== undefined || engine.suiteRunningOf(cardId));
 
@@ -145,7 +174,7 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
       if (p.cardId !== null) {
         const cardId = p.cardId;
         yield* engine.changed(projectId).pipe(
-          Effect.andThen(reviewAgainAfterOwnerEdit(engine, cardId).pipe(withSql)),
+          Effect.andThen(reviewLater(cardId)),
           Effect.catchCause(() => Effect.logWarning("editor: refresh after a write failed")),
         );
       }

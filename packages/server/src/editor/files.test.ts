@@ -83,6 +83,17 @@ test("save keeps the file's mode, leaves no temp file, and refuses binary, overs
   chmodSync(path, 0o755);
   await writeEditorFile(co, "run.sh", "echo 2\n", etagOf(Buffer.from("echo 1\n")));
   expect(statSync(path).mode & 0o777).toBe(0o755);
+  // A group-writable file stays so (the umask does not apply to a save).
+  const shared = join(co.root, "shared.txt");
+  writeFileSync(shared, "s\n");
+  chmodSync(shared, 0o664);
+  await writeEditorFile(co, "shared.txt", "t\n", etagOf(Buffer.from("s\n")));
+  expect(statSync(shared).mode & 0o777).toBe(0o664);
+  // A long name still saves (the temp file's name is capped).
+  const long = `${"n".repeat(240)}.ts`;
+  writeFileSync(join(co.root, long), "l\n");
+  await writeEditorFile(co, long, "m\n", etagOf(Buffer.from("l\n")));
+  expect(readFileSync(join(co.root, long), "utf8")).toBe("m\n");
   expect(readFileSync(path, "utf8")).toBe("echo 2\n");
   expect(statSync(join(co.root)).isDirectory()).toBe(true);
   const bin = await readEditorFile(co, "bin.dat");

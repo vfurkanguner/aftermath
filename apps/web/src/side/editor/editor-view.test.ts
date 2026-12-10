@@ -66,3 +66,14 @@ test("parents and names", () => {
   expect(validName(" x")).toBe(false);
   expect(validName(".git")).toBe(false);
 });
+
+test("line endings: the first one a file uses, kept on save", async () => {
+  const { eolOf } = await import("./editor-store");
+  expect(eolOf("a\r\nb\r\n")).toBe("\r\n");
+  expect(eolOf("a\nb")).toBe("\n");
+  expect(eolOf("a\rb")).toBe("\r");
+  expect(eolOf("one line")).toBe("\n");
+  const { EditorState } = await import("@codemirror/state");
+  const doc = EditorState.create({ doc: "a\r\nb\r\n" }).doc;
+  expect(doc.sliceString(0, doc.length, "\r\n")).toBe("a\r\nb\r\n");
+});

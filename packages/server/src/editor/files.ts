@@ -154,10 +154,13 @@ export const writeEditorFile = async (co: Checkout, rel: string, content: string
   const nowText = decodeText(now);
   if (etagOf(now) !== ifMatch) throw refused("conflict", "The file changed on disk since it was opened");
   if (nowText === null) throw refused("binary", "A binary file is not saved from the editor");
-  const tmp = join(dirname(abs), `.${basename(abs)}.aftermath-${randomBytes(6).toString("hex")}.tmp`);
+  // Beside the file (a rename never crosses volumes), its name capped well under NAME_MAX.
+  const tmp = join(dirname(abs), `.${basename(abs).slice(0, 100)}.aftermath-${randomBytes(6).toString("hex")}.tmp`);
   try {
-    const handle = await open(tmp, "wx", st.mode & 0o7777);
+    const handle = await open(tmp, "wx", 0o600);
     try {
+      // The file's own mode, exactly: `open`'s mode would have the umask taken off it.
+      await handle.chmod(st.mode & 0o7777);
       await handle.writeFile(bytes);
       await handle.sync();
     } finally {
