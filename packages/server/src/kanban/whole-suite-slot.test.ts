@@ -11,6 +11,7 @@ import {
   type SuitePlan,
 } from "./test-run.js";
 import {
+  grantBudget,
   grantWaitingWholeSuite,
   historyWholeSuiteMs,
   LONE_RUN_WORKERS,
@@ -264,6 +265,24 @@ describe("the time budget", () => {
       reserveMs: 0,
     });
     expect(parsePlan("not json")).toEqual({ wholeSuite: false, tests: null, suiteTests: null, reserveMs: 0 });
+  });
+});
+
+describe("the grant's budget (grantBudget)", () => {
+  const plan = { baseMs: 45 * 60_000, workers: 4, wholeSuite: true, tests: null, suiteTests: null, reserveMs: 0 };
+  const measured: ReadonlyArray<SuiteRunSample> = Array.from({ length: 3 }, () => ({ workers: 4, ms: 30 * 60_000 }));
+
+  test("measured history sets the limit; too little says it got the ceiling", async () => {
+    const got = await grantBudget(async () => measured, plan);
+    expect(got).toEqual({ timeoutMs: suiteBudgetMs({ ...plan, history: measured }), unmeasured: false });
+    expect(await grantBudget(async () => [], plan)).toEqual({ timeoutMs: SUITE_CEILING_MS, unmeasured: true });
+  });
+
+  test("a failed read or a history the budget cannot use still settles, as no history", async () => {
+    expect(await grantBudget(() => Promise.reject(new Error("db closed")), plan)).toEqual({ timeoutMs: SUITE_CEILING_MS, unmeasured: true });
+    // A sample whose shape makes the budget throw (review of batch 4: the go must still resolve).
+    const bad = [{ get workers(): number { throw new Error("bad row"); }, ms: 1 }] as unknown as ReadonlyArray<SuiteRunSample>;
+    expect(await grantBudget(async () => bad, plan)).toEqual({ timeoutMs: SUITE_CEILING_MS, unmeasured: true });
   });
 });
 

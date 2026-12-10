@@ -379,6 +379,24 @@ export const suiteBudgetMs = (p: {
 };
 
 /**
+ * A granted suite's time limit and whether it got the ceiling for lack of history. The history is
+ * read at the go (`readHistory`); a failed read, or a history the budget cannot use (it throws),
+ * counts as no history, so a grant always settles (review of batch 4: a throw inside the go left
+ * the run waiting forever with its slot held).
+ */
+export const grantBudget = async (
+  readHistory: () => Promise<ReadonlyArray<SuiteRunSample>>,
+  p: Omit<Parameters<typeof suiteBudgetMs>[0], "history">,
+): Promise<{ readonly timeoutMs: number; readonly unmeasured: boolean }> => {
+  const history = await readHistory().catch((): ReadonlyArray<SuiteRunSample> => []);
+  try {
+    return { timeoutMs: suiteBudgetMs({ ...p, history }), unmeasured: p.wholeSuite && historyWholeSuiteMs(history, p.workers) === null };
+  } catch {
+    return { timeoutMs: suiteBudgetMs({ ...p, history: [] }), unmeasured: p.wholeSuite };
+  }
+};
+
+/**
  * A stored report as a history sample: a whole-suite run that says its workers and its time
  * (`runMs`), less its main check. A run stopped on its time budget counts with the time it had,
  * marked `incomplete` (a lower bound): while no newer run finished, the next limit is at least

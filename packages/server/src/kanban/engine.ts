@@ -273,10 +273,9 @@ import {
   LONE_RUN_WORKERS,
   promotable,
   refreshedAppKey,
-  historyWholeSuiteMs,
+  grantBudget,
   SUITE_HISTORY_MIN_RUNS,
   SUITE_HISTORY_RUNS,
-  suiteBudgetMs,
   suiteRunSampleOf,
   type SuiteRunSample,
   suiteTimeoutOf,
@@ -2544,7 +2543,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       baseMs: number,
       readHistory: () => Promise<ReadonlyArray<SuiteRunSample>>,
     ): Promise<SuiteGrant> =>
-      new Promise<SuiteGrant>((resolve) => {
+      new Promise<SuiteGrant>((resolve, reject) => {
         const go = () => {
           let othersWorkers = 0;
           for (const r of runs.values()) {
@@ -2558,25 +2557,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             whole: plan.wholeSuite,
           });
           run.workers = workers;
-          void readHistory().then((history) => {
-            const timeoutMs = suiteBudgetMs({
-              baseMs,
-              workers,
-              wholeSuite: plan.wholeSuite,
-              tests: plan.tests,
-              suiteTests: plan.suiteTests,
-              reserveMs: plan.reserveMs,
-              history,
-            });
+          // `grantBudget` never fails on the history (a bad read or shape counts as none), so the
+          // grant settles; a throw with no history at all rejects, as before the history moved here.
+          grantBudget(readHistory, {
+            baseMs,
+            workers,
+            wholeSuite: plan.wholeSuite,
+            tests: plan.tests,
+            suiteTests: plan.suiteTests,
+            reserveMs: plan.reserveMs,
+          }).then(({ timeoutMs, unmeasured }) => {
             // Review of 2026-12-10: say why a whole-suite run may hold its slot this long (a hung
             // suite holds it up to the ceiling while nothing is measured yet).
-            if (plan.wholeSuite && historyWholeSuiteMs(history, workers) === null) {
+            if (unmeasured) {
               Effect.runFork(
                 log(`suite run ${run.id} gets the ${Math.round(timeoutMs / 60_000)} min ceiling: fewer than ${SUITE_HISTORY_MIN_RUNS} measured whole-suite runs`),
               );
             }
             resolve({ slot: plan.wholeSuite ? "whole-suite" : "test", workers, timeoutMs });
-          });
+          }, reject);
         };
         // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
         const alive = runs.get(run.id) === run || mainSuites.get(run.id) === run;

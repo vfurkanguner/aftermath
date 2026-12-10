@@ -97,11 +97,14 @@ const evidenceLine = (f: TestFlake): string => {
  * (newest `EVIDENCE_PER_TEST`). Tests that no longer fit the description's size limit are named in
  * a last line (the card still lists them: `flakyCardListed`).
  */
-export const flakyCardDescription = (names: ReadonlyArray<string>, flakes: ReadonlyArray<TestFlake>): string => {
-  const intro = [
+const flakyCardIntro = (): string =>
+  [
     `These tests failed, then passed on a retry on the same branch (the board's re-run of a failed test, or the test runner's own retries), ${FLAKY_THRESHOLD} or more times in ${FLAKY_WINDOW_DAYS} days (the board's flaky ledger). ${LEGACY_MARK}`,
     "Make each pass the first time: find the race, the timing or the shared state it depends on, and fix that. Never skip a test, add retries, or raise a timeout to hide it.",
   ].join("\n\n");
+
+export const flakyCardDescription = (names: ReadonlyArray<string>, flakes: ReadonlyArray<TestFlake>): string => {
+  const intro = flakyCardIntro();
   let out = intro;
   for (const [index, name] of names.entries()) {
     const own = flakes.filter((f) => f.name === name);
@@ -125,6 +128,23 @@ export const flakyCardDescription = (names: ReadonlyArray<string>, flakes: Reado
     out = `${out}\n${section}`;
   }
   return out;
+};
+
+/**
+ * A hand-edited policy card's description with the sections of `fresh` (tests newly over the
+ * threshold) appended, its own text kept; null when there is nothing to add. Past the size limit
+ * only their names are added, or nothing (the card's keys still list them).
+ */
+export const withSectionsOf = (
+  current: string,
+  fresh: ReadonlyArray<string>,
+  flakes: ReadonlyArray<TestFlake>,
+): string | null => {
+  if (fresh.length === 0) return null;
+  const sections = flakyCardDescription(fresh, flakes).slice(flakyCardIntro().length);
+  for (const tail of [sections, `\n\nAlso flaky: ${fresh.join("; ")}`])
+    if (Buffer.byteLength(`${current}${tail}`, "utf8") <= CARD_DESCRIPTION_MAX_BYTES) return `${current}${tail}`;
+  return current;
 };
 
 /** The tests of `flakes` flaky at least `FLAKY_THRESHOLD` times, in the order first seen. */
@@ -200,7 +220,13 @@ export const flakyLedgerWrite = (
       if (fresh.length === 0 && !over.some((n) => listed.includes(n))) return null;
       const names = [...listed, ...fresh];
       const flakes = sinceFix(yield* TestFlakes.since(card.projectId, since, names));
-      yield* Cards.update(target.card.id, { title: flakyCardTitle(names), description: flakyCardDescription(names, flakes) });
+      // Review of batch 4: the description is rewritten only while it is still the one the ledger
+      // wrote (the same text without this run's flakes). Once the owner or an agent edited it, their
+      // text stays: a repeat flake changes nothing, a new test's section is appended.
+      const ours = target.card.description === flakyCardDescription(listed, flakes.filter((f) => f.runId !== runId));
+      const description = ours ? flakyCardDescription(names, flakes) : withSectionsOf(target.card.description, fresh, flakes);
+      if (description === null) return null;
+      yield* Cards.update(target.card.id, { title: flakyCardTitle(names), description });
       if (fresh.length > 0) {
         yield* Cards.setFollowUpKeys(target.card.id, flakyKeys(names));
         yield* CardActivity.add(target.card.id, flakyCardUpdatedLine(fresh));

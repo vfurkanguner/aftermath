@@ -266,13 +266,22 @@ describe("the flaky ledger", () => {
         const policy = (yield* flakyCards()).find((c) => c.id !== "mine");
         expect(flakyCardListed(policy!)).toEqual([WOBBLY]);
         expect(policy?.followUpKeys).toEqual([`flaky:${WOBBLY}`]);
-        // Someone edits the heading while it waits: the next flake is not appended as a new test.
+        // Someone edits the description while it waits: the next flake neither appends the test
+        // again nor overwrites their text.
         yield* Cards.update(policy!.id, { description: "Rewritten by hand." });
-        yield* flakyLedgerWrite(yield* card(), "a4", report(WOBBLY), day(6));
-        const after = Option.getOrThrow(yield* Cards.get(policy!.id));
-        expect(flakyCardNames(after.description)).toEqual([WOBBLY]);
+        expect(yield* flakyLedgerWrite(yield* card(), "a4", report(WOBBLY), day(6))).toBeNull();
+        let after = Option.getOrThrow(yield* Cards.get(policy!.id));
+        expect(after.description).toBe("Rewritten by hand.");
+        expect(flakyCardListed(after)).toEqual([WOBBLY]);
         expect((yield* CardActivity.list(policy!.id, 20)).map((a) => a.text).filter((t) => t.startsWith("Flaky tests added"))).toEqual([]);
         expect(yield* flakyCards()).toHaveLength(2);
+        // A new test over the threshold joins it: its section is appended under the owner's text.
+        for (const [i, d] of [4, 5, 6].entries()) yield* flakyLedgerWrite(yield* card(), `o${i}`, report(OTHER), day(d));
+        after = Option.getOrThrow(yield* Cards.get(policy!.id));
+        expect(after.description.startsWith("Rewritten by hand.\n")).toBe(true);
+        expect(flakyCardNames(after.description)).toEqual([OTHER]);
+        expect(flakyCardListed(after)).toEqual([WOBBLY, OTHER]);
+        expect(after.title).toBe("Flaky tests: drops the card, scroll keeps its place");
       }),
     );
   });
