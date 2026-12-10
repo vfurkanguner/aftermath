@@ -883,8 +883,15 @@ export const AUDIT_RULES: readonly AuditRule[] = [
           // Layout size, before any rotate/scale transform (a chevron turns, its box stays).
           const w = (svg as unknown as SVGGraphicsElement & { clientWidth: number }).clientWidth || r.width;
           const h = (svg as unknown as SVGGraphicsElement & { clientHeight: number }).clientHeight || r.height;
+          // A container may size its icons on purpose (`StatusBadge`'s and the drawer's agent mark's
+          // `[&_svg]:size-3`): that rule beats the icon's own token, as it did for Lucide's icons.
+          let sizedByAncestor = false;
+          for (let a = svg.parentElement, depth = 0; a !== null && depth < 6 && !sizedByAncestor; a = a.parentElement, depth++) {
+            // Not `[&_svg:not([class*='size-'])]:size-4`: that one leaves a sized icon alone.
+            sizedByAncestor = Array.from(a.classList).some((c) => /svg\]:size-/.test(c) || /svg>?\]:size-/.test(c));
+          }
           const token = Array.from(svg.classList).find((c) => c in TOKEN);
-          if (token !== undefined && (Math.abs(w - TOKEN[token]!) > 0.5 || Math.abs(h - TOKEN[token]!) > 0.5)) {
+          if (token !== undefined && !sizedByAncestor && (Math.abs(w - TOKEN[token]!) > 0.5 || Math.abs(h - TOKEN[token]!) > 0.5)) {
             out.push({ rule: "icon-size", selector: path(svg), severity: "major", detail: `${name}: ${token} drawn at ${w.toFixed(1)}×${h.toFixed(1)}` });
             continue;
           }
