@@ -17,7 +17,7 @@ import {
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { type NoticeTone, pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast-store";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { inMergeQueue } from "@/board/merge-view";
@@ -93,6 +93,11 @@ export interface BoardMeta {
   readonly followUps: readonly string[];
   /** Owner 2026-12-09: tests that passed only on retry in the last 7 days (the Test column's badge). */
   readonly flakyTests: number;
+  /**
+   * Goals 2 (2026-12-11): the board's goals (`kind: "goal"`) that are not archived, in board order.
+   * They are left out of every shown list: the goals strip and the swimlanes show them.
+   */
+  readonly goals: readonly string[];
 }
 
 
@@ -124,6 +129,7 @@ const LOADING_META: BoardMeta = Object.freeze({
   archived: EMPTY_IDS,
   followUps: EMPTY_IDS,
   flakyTests: 0,
+  goals: EMPTY_IDS,
 });
 const MISSING_TAG = "NotFound";
 
@@ -323,15 +329,34 @@ const showLists = (entry: Entry, next: ColumnLists): void => {
 };
 
 /**
- * The lists without the Backlog's archived and follow-up cards (their own groups show them). The
- * server's lists keep them, so a move's index still finds its neighbour there (`serverIndex`).
+ * The lists without the Backlog's archived and follow-up cards (their own groups show them), and
+ * without the goals (Goals 2: the goals strip shows them; a goal's column is derived, so it may sit
+ * in any list). The server's lists keep them, so a move's index still finds its neighbour there
+ * (`serverIndex`).
  */
 const withoutArchived = (entry: Entry, lists: ColumnLists): ColumnLists => {
-  const backlog = lists.backlog;
   const grouped = (id: string) => isArchivedId(entry, id) || isFollowUpId(entry, id);
-  if (!backlog.some(grouped)) return lists;
-  return { ...lists, backlog: backlog.filter((id) => !grouped(id)) };
+  let next: Record<BoardColumn, readonly string[]> | null = null;
+  for (const column of BOARD_COLUMNS) {
+    const ids = lists[column];
+    const out = (id: string) => isGoalId(entry, id) || (column === "backlog" && grouped(id));
+    if (!ids.some(out)) continue;
+    next ??= { ...lists };
+    next[column] = ids.filter((id) => !out(id));
+  }
+  return next ?? lists;
 };
+
+/** Goals 2: a goal that is not archived (an archived goal stays in the Backlog's Archived group). */
+export const isActiveGoal = (card: BoardCard): boolean => card.kind === "goal" && !isArchived(card);
+
+const isGoalId = (entry: Entry, id: string): boolean => {
+  const card = entry.cards.get(id);
+  return card !== undefined && isActiveGoal(card);
+};
+
+/** The goals of `entry` in board order (column by column, as the server lists them). */
+const goalIdsOf = (entry: Entry): string[] => BOARD_COLUMNS.flatMap((c) => entry.server[c].filter((id) => isGoalId(entry, id)));
 
 const isFollowUpId = (entry: Entry, id: string): boolean => {
   const card = entry.cards.get(id);
@@ -395,6 +420,7 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     sameIds(prev.needsYou, next.needsYou) &&
     sameIds(prev.archived, next.archived) &&
     sameIds(prev.followUps, next.followUps) &&
+    sameIds(prev.goals, next.goals) &&
     prev.autoRounds === next.autoRounds &&
     prev.flakyTests === next.flakyTests &&
     sameGit(prev.git, next.git)
@@ -466,6 +492,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     archived,
     followUps,
     flakyTests: board.flakyTests ?? 0,
+    goals: goalIdsOf(entry),
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
@@ -794,6 +821,7 @@ const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "diff-gates": "The card's changes could not be checked for rule files and secrets.",
   uncommitted: "Commit your work before Done: the card's uncommitted changes could not be committed.",
   archived: "The card is archived: restore it to Backlog first.",
+  goal: "A goal's column follows its cards: move its cards instead.",
 };
 /** After a lost `MoveCard` reply, the card as the server has it decides what the owner is told. */
 const MOVE_LOST_SAVED = "The move was saved.";
@@ -1118,10 +1146,71 @@ export const setCardArchived = async (cardId: string, archived: boolean): Promis
       archived: entry.server.backlog.filter((id) => isArchivedId(entry, id)),
       followUps: entry.server.backlog.filter((id) => isFollowUpId(entry, id)),
       needsYou: needsYouIds(entry.server, entry.cards, entry.meta.autoRounds),
+      goals: goalIdsOf(entry),
     });
     syncShown(entry);
   }
   return true;
+};
+
+/**
+ * Goals 2: the ids of a goal's cards (archived and follow-up ones included), in board order. Read
+ * again on every card change; the caller re-renders only when the ids themselves change.
+ */
+export const useGoalChildIds = (projectId: string, goalId: string): readonly string[] => {
+  const sub = useCallback(
+    (cb: () => void) => {
+      const entry = entryFor(projectId);
+      entry.selectListeners.add(cb);
+      return () => {
+        entry.selectListeners.delete(cb);
+        maybeDrop(entry);
+      };
+    },
+    [projectId],
+  );
+  const key = useSyncExternalStore(sub, () => {
+    const entry = entries.get(projectId);
+    if (entry === undefined) return "";
+    const ids: string[] = [];
+    for (const column of BOARD_COLUMNS) {
+      for (const id of entry.server[column]) if (entry.cards.get(id)?.parentId === goalId) ids.push(id);
+    }
+    // A card made a moment ago is in `cards` before a snapshot lists it.
+    for (const [id, card] of entry.cards) if (card.parentId === goalId && !ids.includes(id)) ids.unshift(id);
+    return ids.join("\n");
+  });
+  return useMemo(() => (key === "" ? EMPTY_IDS : key.split("\n")), [key]);
+};
+
+/** Goals 2: the board's goals that are not archived (`BoardMeta.goals`), in board order. */
+export const useGoalIds = (projectId: string): readonly string[] => {
+  const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
+  return useSyncExternalStore(sub, () => entries.get(projectId)?.meta.goals ?? EMPTY_IDS);
+};
+
+/**
+ * Goals 2: archives a goal from its drawer. `open-children`: the goal still has open cards, and
+ * nothing changed (the drawer asks, then sends again `withChildren`, which archives them with it).
+ */
+export const archiveGoal = async (goalId: string, withChildren: boolean): Promise<"ok" | "open-children" | "failed"> => {
+  const r = await call((c) => c.SetCardArchived({ cardId: goalId, archived: true, ...(withChildren ? { withChildren } : {}) }));
+  if (!r.ok) {
+    if (tagOf(r.error) === "CardInvalid" && reasonOf(r.error) === "goal-open-children") return "open-children";
+    pushNoticeToast(actionErrorCopy(r.error));
+    return "failed";
+  }
+  const entry = entryOfCard(goalId);
+  if (entry !== undefined) {
+    upsertCard(entry, r.value);
+    setMeta(entry, {
+      ...entry.meta,
+      archived: entry.server.backlog.filter((id) => isArchivedId(entry, id)),
+      goals: goalIdsOf(entry),
+    });
+    syncShown(entry);
+  }
+  return "ok";
 };
 
 /** The Backlog's archived cards (`BoardMeta.archived`), in board order. */
@@ -1175,24 +1264,46 @@ export type CreateOutcome = { readonly ok: true; readonly card: BoardCard } | { 
 const CREATE_ERROR_COPY: Readonly<Record<string, string>> = {
   title: `Titles are 1 to ${CARD_TITLE_MAX} characters.`,
   "too-many-cards": "This board is full.",
+  "goal-full": "This goal already has the most cards it holds. Split it, or archive a card it no longer needs.",
+  "goal-level": "That goal can't take cards (goals are one level only).",
 };
 
-/** `CreateCard` at the top of `column`; shown at once, ahead of the snapshot. */
+/** Goals 2: what a new card is (`goal`), or which goal it belongs to. */
+export interface CreateOptions {
+  readonly kind?: "goal";
+  readonly parentId?: string;
+}
+
+/**
+ * `CreateCard` at the top of `column`; shown at once, ahead of the snapshot. A goal (Goals 2) is
+ * kept in Backlog by the server and shown in the goals strip, not in a column.
+ */
 export const createCard = async (
   projectId: string,
   column: "backlog" | "todo",
   title: string,
   accountId?: string,
+  opts: CreateOptions = {},
 ): Promise<CreateOutcome> => {
   const r = await call((c) =>
-    c.CreateCard({ projectId, column, title, ...(accountId === undefined ? {} : { accountId }) }),
+    c.CreateCard({
+      projectId,
+      column,
+      title,
+      ...(accountId === undefined ? {} : { accountId }),
+      ...(opts.kind === undefined ? {} : { kind: opts.kind }),
+      ...(opts.parentId === undefined ? {} : { parentId: opts.parentId }),
+    }),
   );
   if (!r.ok) {
     const reason = reasonOf(r.error);
     return { ok: false, error: (reason !== null ? CREATE_ERROR_COPY[reason] : undefined) ?? actionErrorCopy(r.error) };
   }
   const entry = entries.get(projectId);
-  if (entry !== undefined) {
+  if (entry !== undefined && isActiveGoal(r.value)) {
+    upsertCard(entry, r.value);
+    if (!entry.meta.goals.includes(r.value.id)) setMeta(entry, { ...entry.meta, goals: [...entry.meta.goals, r.value.id] });
+  } else if (entry !== undefined) {
     upsertCard(entry, r.value);
     if (entry.holds === 0 && !entry.shown[column].includes(r.value.id)) {
       showLists(entry, { ...entry.shown, [column]: [r.value.id, ...entry.shown[column]] });

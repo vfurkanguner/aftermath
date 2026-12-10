@@ -1,0 +1,228 @@
+import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
+import { useDroppable } from "@dnd-kit/react";
+import { Fragment, memo, useMemo } from "react";
+import { Icon } from "@/components/ui/icon";
+import { Meter } from "@/components/ui/progress";
+import { StatusDot } from "@/components/ui/status";
+import { useBoardCard, useBoardSelect, useColumnIds, useDropIndicator, useGoalIds } from "@/data/board";
+import { BoardCard } from "./board-card";
+import { useBoardActions } from "./board-context";
+import { COLUMN_ICON } from "./card-drawer/drawer-header";
+import { toggleLane, useCollapsedLanes, useGoalFilter } from "./board-ui-store";
+import {
+  goalNeedsYou,
+  goalProgressOf,
+  goalProgressText,
+  goalProgressValueText,
+  isDoneGoal,
+  laneLists,
+  laneOf,
+  NO_GOAL_LABEL,
+  NO_GOAL_LANE,
+} from "./goal-view";
+
+/*
+ * Goals 2 (2026-12-11): "Group by goal". The same columns, cut into horizontal swimlanes: one per
+ * goal (active goals first, then done ones) and "No goal" last. A lane's header says its goal's
+ * progress and opens the goal; a lane folds away. Cards are the board's own (drag, menu, drawer):
+ * a drag changes a card's column, never its goal, so the drop line shows in the card's own lane.
+ */
+
+/** A lane cell's droppable id: its column and lane (`column@lane`; the "No goal" lane is empty). */
+export const laneCellId = (column: BoardColumn, laneId: string): string => `${column}@${laneId}`;
+
+/** The column of a lane cell's droppable id, or null for any other id. */
+export const laneCellColumn = (id: string): BoardColumn | null => {
+  const at = id.indexOf("@");
+  if (at < 0) return null;
+  const column = id.slice(0, at);
+  return (BOARD_COLUMNS as readonly string[]).includes(column) ? (column as BoardColumn) : null;
+};
+
+/** Below a card's own priority, as a column's, so a card under the pointer wins. */
+const CELL_COLLISION_PRIORITY = 1;
+
+/** Where a dragged card would land in this lane: before the first of its cards at or past the drop index. */
+const LaneCell = memo(function LaneCell({
+  projectId,
+  laneId,
+  column,
+  ids,
+}: {
+  projectId: string;
+  laneId: string;
+  column: BoardColumn;
+  ids: readonly string[];
+}) {
+  const { ref } = useDroppable({ id: laneCellId(column, laneId), type: "column", accept: "card", collisionPriority: CELL_COLLISION_PRIORITY });
+  const indicator = useDropIndicator(projectId, column);
+  const dragged = useBoardCard(projectId, indicator?.cardId ?? "");
+  const columnIds = useColumnIds(projectId, column);
+  // The drop index counts the whole column with the dragged card left out; the line shows only in
+  // the dragged card's own lane (a drag never changes a card's goal).
+  const lineAt = useMemo(() => {
+    if (indicator === null || dragged === undefined || laneOf(dragged) !== laneId) return null;
+    const others = columnIds.filter((id) => id !== indicator.cardId);
+    const before = ids.find((id) => id !== indicator.cardId && others.indexOf(id) >= indicator.index);
+    return before ?? "end";
+  }, [indicator, dragged, laneId, columnIds, ids]);
+  return (
+    <div
+      ref={ref}
+      data-testid="lane-cell"
+      data-column={column}
+      data-drop-target={lineAt !== null ? "true" : undefined}
+      className="board-lane-cell flex min-h-12 flex-1 basis-0 flex-col gap-2 rounded-lg bg-sidebar p-2"
+    >
+      {ids.map((id) => (
+        <Fragment key={id}>
+          {lineAt === id ? <div data-testid="board-drop-indicator" aria-hidden="true" className="board-drop-indicator" /> : null}
+          <BoardCard projectId={projectId} id={id} column={column} inLane />
+        </Fragment>
+      ))}
+      {lineAt === "end" ? <div data-testid="board-drop-indicator" aria-hidden="true" className="board-drop-indicator" /> : null}
+    </div>
+  );
+});
+
+/** A goal lane's header: fold, the goal (opens it), its progress and its needs-you dot. */
+function GoalLaneTitle({ projectId, goalId }: { projectId: string; goalId: string }) {
+  const goal = useBoardCard(projectId, goalId);
+  const actions = useBoardActions();
+  if (goal === undefined) return null;
+  const progress = goalProgressOf(goal);
+  const needsYou = goalNeedsYou(goal);
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="lane-open-goal"
+        onClick={() => actions.openDrawer(goalId)}
+        className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-ui-sm font-medium text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <Icon name="goal" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+        <span data-testid="lane-title" className="min-w-0 truncate">
+          {goal.title}
+        </span>
+      </button>
+      <Meter
+        value={progress.done}
+        max={Math.max(progress.total, 1)}
+        tone={progress.total > 0 && progress.done === progress.total ? "success" : "info"}
+        aria-label={`Progress of ${goal.title}`}
+        valueText={goalProgressValueText(progress)}
+        className="w-16 shrink-0"
+      />
+      <span data-testid="lane-progress" className="shrink-0 text-ui-xs text-text-muted tabular-nums">
+        {goalProgressText(progress)}
+      </span>
+      {needsYou > 0 ? (
+        <StatusDot data-testid="lane-needs-you" tone="warning" label={`${needsYou} need${needsYou === 1 ? "s" : ""} you`} />
+      ) : null}
+    </>
+  );
+}
+
+const Lane = memo(function Lane({
+  projectId,
+  laneId,
+  lists,
+  collapsed,
+}: {
+  projectId: string;
+  laneId: string;
+  lists: Readonly<Record<BoardColumn, readonly string[]>>;
+  collapsed: boolean;
+}) {
+  const count = BOARD_COLUMNS.reduce((n, c) => n + lists[c].length, 0);
+  const goal = useBoardCard(projectId, laneId);
+  const name = laneId === NO_GOAL_LANE ? NO_GOAL_LABEL : (goal?.title ?? "");
+  const bodyId = `lane-${projectId}-${laneId === NO_GOAL_LANE ? "none" : laneId}`;
+  return (
+    <section
+      data-testid="board-lane"
+      data-lane={laneId === NO_GOAL_LANE ? "none" : laneId}
+      data-collapsed={collapsed ? "true" : undefined}
+      aria-label={name}
+      className="flex flex-col gap-1.5"
+    >
+      <header className="sticky left-0 flex h-8 w-fit max-w-full min-w-0 items-center gap-2">
+        <button
+          type="button"
+          data-testid="lane-toggle"
+          aria-expanded={!collapsed}
+          aria-controls={bodyId}
+          aria-label={`${collapsed ? "Show" : "Hide"} the cards of “${name}”`}
+          onClick={() => toggleLane(projectId, laneId)}
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <Icon name={collapsed ? "chevronRight" : "chevronDown"} size="sm" aria-hidden="true" />
+        </button>
+        {laneId === NO_GOAL_LANE ? (
+          <span data-testid="lane-title" className="text-ui-sm font-medium text-text-muted">
+            {NO_GOAL_LABEL}
+          </span>
+        ) : (
+          <GoalLaneTitle projectId={projectId} goalId={laneId} />
+        )}
+        <span data-testid="lane-count" className="min-w-5 rounded-full bg-surface-2 px-1.5 text-center text-ui-xs text-text-muted tabular-nums">
+          {count}
+        </span>
+      </header>
+      {collapsed ? null : (
+        <div id={bodyId} className="flex items-stretch gap-3">
+          {BOARD_COLUMNS.map((column) => (
+            <LaneCell key={column} projectId={projectId} laneId={laneId} column={column} ids={lists[column]} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+});
+
+/** The columns' names once, above the lanes, so each lane needs no header of its own. */
+function LaneColumnHeads() {
+  return (
+    <div aria-hidden="true" className="sticky top-0 z-10 flex gap-3 bg-bg pb-1">
+      {BOARD_COLUMNS.map((column) => (
+        <div key={column} className="board-lane-cell flex h-8 flex-1 basis-0 items-center gap-2 px-3 text-ui-sm font-medium text-text">
+          <Icon name={COLUMN_ICON[column]} size="sm" className="text-text-muted" />
+          <span className="truncate">{BOARD_COLUMN_LABELS[column]}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Group by goal (`board-lanes`): the lanes in one scroll box, both ways. */
+export function GoalLanes({ projectId }: { projectId: string }) {
+  const goals = useGoalIds(projectId);
+  const filter = useGoalFilter(projectId);
+  const collapsed = useCollapsedLanes(projectId);
+  // The goals in lane order (active, then done) and every card's lane, as one string: the lanes
+  // re-render only when a card changes lane or column, or a goal turns done.
+  const key = useBoardSelect(projectId, (shown, card) => {
+    const active = goals.filter((id) => {
+      const g = card(id);
+      return g !== undefined && !isDoneGoal(g);
+    });
+    const done = goals.filter((id) => !active.includes(id));
+    const order = [...active, ...done];
+    const lanes = laneLists(order, shown, card);
+    return JSON.stringify([...lanes.entries()]);
+  });
+  const lanes = useMemo(() => JSON.parse(key) as [string, Record<BoardColumn, string[]>][], [key]);
+  // With the strip's goal filter on, only that goal's lane shows.
+  const shownLanes = filter === null ? lanes : lanes.filter(([id]) => id === filter);
+  return (
+    <div
+      data-testid="board-lanes"
+      className="board-columns flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-4 pt-1 pb-4"
+    >
+      <LaneColumnHeads />
+      {shownLanes.map(([laneId, lists]) => (
+        <Lane key={laneId === NO_GOAL_LANE ? "none" : laneId} projectId={projectId} laneId={laneId} lists={lists} collapsed={collapsed.has(laneId)} />
+      ))}
+    </div>
+  );
+}

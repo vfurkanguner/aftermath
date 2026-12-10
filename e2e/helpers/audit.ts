@@ -115,6 +115,26 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   return board;
 }
 
+/** Goals 2: the demo board's goal, made once (with two cards) the first time a goals screen needs it. */
+const DEMO_GOAL = "Ship the new checkout";
+// Both cards in Backlog: nothing starts an agent on the demo board.
+async function openDemoGoal(ctx: AuditContext): Promise<void> {
+  await openDemoBoard(ctx);
+  const chip = ctx.page.getByTestId("goal-chip").filter({ hasText: DEMO_GOAL });
+  if ((await chip.count()) > 0) return;
+  const goal = await rawRpc(ctx.page, "CreateCard", { projectId: ctx.seed.boardProjectId, column: "backlog", title: DEMO_GOAL, kind: "goal" });
+  if (!goal.ok) throw new Error(`demo goal: ${goal.tag}`);
+  const goalId = (goal.value as { id: string }).id;
+  for (const [column, title] of [
+    ["backlog", "Design the checkout steps"],
+    ["backlog", "Wire the payment form to the new totals endpoint"],
+  ] as const) {
+    const child = await rawRpc(ctx.page, "CreateCard", { projectId: ctx.seed.boardProjectId, column, title, parentId: goalId });
+    if (!child.ok) throw new Error(`demo goal card: ${child.tag}`);
+  }
+  await expect(chip).toHaveCount(1, { timeout: UI_MS });
+}
+
 /**
  * UI 2: beacon-api's Source Control panel from the sidebar's git line, with a modified and an
  * untracked file (written once; later visits find them), the modified file's diff open.
@@ -772,6 +792,42 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
       },
     }),
+  ),
+  // Goals 2: the goals strip (one goal's filter on) and Group by goal with the goal's drawer open,
+  // in every theme; graphite at every viewport. Last: the goal and its two cards they add stay.
+  ...DS_THEMES.flatMap((theme) =>
+    (["strip", "lanes"] as const).map(
+      (kind): AuditScreen => ({
+        name: `goals2-${kind}-${theme.id}`,
+        ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+        reach: async (ctx) => {
+          dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(ctx.page, theme);
+          await openDemoGoal(ctx);
+          const chip = ctx.page.getByTestId("goal-chip").filter({ hasText: DEMO_GOAL });
+          if (kind === "strip") {
+            await chip.getByTestId("goal-chip-filter").click();
+            await expect(chip).toHaveAttribute("data-active", "true", { timeout: UI_MS });
+          } else {
+            await ctx.page.locator('[data-testid="board-view"][data-view="goals"]').click();
+            await expect(ctx.page.getByTestId("board-lanes")).toBeVisible({ timeout: UI_MS });
+            await ctx.page.locator('[data-testid="board-lane"]').filter({ hasText: DEMO_GOAL }).getByTestId("lane-open-goal").click();
+            await expect(ctx.page.locator('[data-testid="card-drawer"][data-kind="goal"]')).toBeVisible({ timeout: UI_MS });
+          }
+        },
+        leave: async ({ page }) => {
+          const close = page.getByTestId("drawer-close");
+          if (await close.isVisible().catch(() => false)) await close.click();
+          const active = page.locator('[data-testid="goal-chip"][data-active="true"] [data-testid="goal-chip-filter"]');
+          if (await active.isVisible().catch(() => false)) await active.click();
+          const flat = page.locator('[data-testid="board-view"][data-view="flat"]');
+          if (await flat.isVisible().catch(() => false)) await flat.click();
+          const back = dsPrevious.theme;
+          dsPrevious.theme = null;
+          if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        },
+      }),
+    ),
   ),
 ];
 

@@ -2,8 +2,8 @@
 // structure. A goal holds no code: it is never moved (archive/restore only), never run and never
 // dispatched; its column, progress and per-column counts are derived from its cards. Only the
 // owner (the board, their own chat) makes goals and their cards; a card's own run never does.
-// The UI is Goals 2: here the board shows a goal in its derived column (the board groups cards by
-// the column the server sends), and everything else is driven through the RPCs and the board tools.
+// Goals 2 shows a goal in the goals strip (never in a column; `phase-13-goals-ui.spec.ts`); here
+// everything else is driven through the RPCs and the board tools.
 //
 // How this can fail (written before the tests):
 // - a goal lands in (or is moved into) a run column, so it gets a worktree, a run or a merge;
@@ -140,8 +140,9 @@ test("goals-owner-chat-plans-a-goal", async () => {
   expect(calls[6]!.output).toBe(COPY_GOAL_HAS_PARENT);
   expect(calls[7]!.output).toBe(COPY_PARENT_NOT_GOAL);
 
-  // The board shows the goal in its derived column, its cards where they are.
-  await expect(column(e.page, "in_progress").getByTestId("board-card").filter({ hasText: "Ship goals" })).toHaveCount(1, { timeout: UI_MS });
+  // Goals 2: the board shows the goal in the goals strip (in no column), its cards where they are.
+  await expect(e.page.getByTestId("goal-chip").filter({ hasText: "Ship goals" })).toHaveCount(1, { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-card").filter({ hasText: "Ship goals" })).toHaveCount(0);
   await expect(column(e.page, "backlog").getByTestId("board-card").filter({ hasText: "goal child a" })).toHaveCount(1, { timeout: UI_MS });
   await expect(column(e.page, "todo").getByTestId("board-card").filter({ hasText: "goal child b" })).toHaveCount(1, { timeout: UI_MS });
   // Nothing the refused calls asked for was made.
@@ -222,8 +223,8 @@ test("goals-derived-status-and-archive-asks", async () => {
   // A card to To do: the goal is In progress, on the board too.
   await rpcMove(e.page, a.id, "todo", 0);
   await expect.poll(async () => (await byTitle(e, "Release goal")).column, { timeout: UI_MS, ...POLL }).toBe("in_progress");
-  await expect(column(e.page, "in_progress").getByTestId("board-card").filter({ hasText: "Release goal" })).toHaveCount(1, { timeout: UI_MS });
-  await expect(column(e.page, "backlog").getByTestId("board-card").filter({ hasText: "Other goal" })).toHaveCount(1, { timeout: UI_MS });
+  await expect(e.page.getByTestId("goal-chip").filter({ hasText: "Release goal" })).toHaveCount(1, { timeout: UI_MS });
+  await expect(e.page.getByTestId("goal-chip").filter({ hasText: "Other goal" })).toHaveCount(1, { timeout: UI_MS });
   await screenshot(e.page, "goals-derived-status-and-archive-asks", "in-progress");
 
   // Archiving the goal with open cards asks first: nothing changes.
@@ -251,7 +252,8 @@ test("goals-derived-status-and-archive-asks", async () => {
   await rpcMove(e.page, x.id, "done", 0);
   await expect.poll(async () => (await byTitle(e, "Other goal")).column, { timeout: UI_MS, ...POLL }).toBe("done");
   expect((await byTitle(e, "Other goal")).progress).toEqual({ done: 1, total: 1 });
-  await expect(column(e.page, "done").getByTestId("board-card").filter({ hasText: "Other goal" })).toHaveCount(1, { timeout: UI_MS });
+  // Goals 2: a done goal folds into the strip's "Done goals (N)".
+  await expect(e.page.getByTestId("goals-done-toggle")).toHaveAttribute("data-count", "1", { timeout: UI_MS });
   await screenshot(e.page, "goals-derived-status-and-archive-asks", "done");
   evidence("goals-derived-status-and-archive-asks", {
     refusals: ["goal-level", "goal-level", "DependencyInvalid", "goal", "goal-open-children"],

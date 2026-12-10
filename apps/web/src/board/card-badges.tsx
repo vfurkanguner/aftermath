@@ -11,7 +11,7 @@ import {
 } from "@aftermath/contracts";
 import { Fragment, memo, type ReactNode, useCallback, useState } from "react";
 import { RunLamp, type RunLampState } from "@/components/run-lamp";
-import { resumeCard, useBoardGitBranch } from "@/data/board";
+import { resumeCard, useBoardCard, useBoardGitBranch } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { baseBehindText } from "./git-line";
 import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText, wholeSuiteWaitingText } from "./badge-view";
@@ -85,7 +85,16 @@ type Segment = { readonly key: string; readonly node: ReactNode; readonly text: 
  * It never wraps: what does not fit is cut with an ellipsis, and the whole line is its tooltip. On
  * the right, the meta icons (`CardMeta`). The drawer holds everything at length.
  */
-export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { card: BoardCard; maxRounds: number }) {
+export const CardStatusRow = memo(function CardStatusRow({
+  card,
+  maxRounds,
+  hideGoal = false,
+}: {
+  card: BoardCard;
+  maxRounds: number;
+  /** Goals 2: the swimlanes already say the goal, so the card's own chip is left out there. */
+  hideGoal?: boolean;
+}) {
   const branch = useBoardGitBranch(card.projectId);
   const {
     badge,
@@ -251,18 +260,50 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
       ) : (
         <div className="flex-1" />
       )}
-      <CardMeta card={card} maxRounds={maxRounds} lockShown={waitingText !== null && todoWaiting?.kind === "dependency"} />
+      <CardMeta card={card} maxRounds={maxRounds} lockShown={waitingText !== null && todoWaiting?.kind === "dependency"} hideGoal={hideGoal} />
     </div>
   );
 });
 
+/**
+ * Goals 2: a child card's goal on its meta line, a small chip with the goal's title (truncated; the
+ * whole title is its tooltip). Text only: it sits inside the card's handle, so it is no control.
+ */
+export function CardGoalChip({ projectId, goalId }: { projectId: string; goalId: string }) {
+  const goal = useBoardCard(projectId, goalId);
+  if (goal === undefined) return null;
+  return (
+    <span
+      data-testid="card-goal-chip"
+      data-goal-id={goalId}
+      title={`Goal: ${goal.title}`}
+      className="inline-flex h-4 max-w-28 min-w-0 items-center gap-1 rounded-full bg-surface-2 px-1.5 text-text-muted"
+    >
+      <Icon name="goal" size="auto" className="size-2.5 shrink-0" aria-hidden="true" />
+      <span className="sr-only">Goal: </span>
+      <span className="min-w-0 truncate">{goal.title}</span>
+    </span>
+  );
+}
+
 /** The meta icons at the end of the status row: quiet, icons and short numbers only. */
-function CardMeta({ card, maxRounds, lockShown }: { card: BoardCard; maxRounds: number; lockShown: boolean }) {
+function CardMeta({
+  card,
+  maxRounds,
+  lockShown,
+  hideGoal,
+}: {
+  card: BoardCard;
+  maxRounds: number;
+  lockShown: boolean;
+  hideGoal: boolean;
+}) {
   const dependencyCount = card.dependsOn.length;
   const rounds = card.rounds ?? 0;
   const agentTitle = [AGENT_LABEL[card.agent] ?? card.agent, card.model, card.branch].filter((x) => x !== null && x !== "").join(" · ");
   return (
-    <div data-testid="card-meta" className="flex shrink-0 items-center gap-2">
+    <div data-testid="card-meta" className="flex min-w-0 shrink-0 items-center gap-2">
+      {card.parentId !== undefined && !hideGoal ? <CardGoalChip projectId={card.projectId} goalId={card.parentId} /> : null}
       {rounds > 0 && maxRounds > 0 ? (
         <span
           data-testid="card-rounds"

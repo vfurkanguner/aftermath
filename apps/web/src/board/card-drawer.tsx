@@ -33,6 +33,7 @@ import { BranchValue, WorktreeSection } from "./card-drawer/worktree-section";
 import { CardReview } from "./card-review";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
+import { GoalDrawer } from "./goal-drawer";
 import { activityShown, runsError } from "./drawer-errors";
 import type { StatusTone } from "@/components/ui/status";
 import type { CardMerge } from "@aftermath/contracts";
@@ -140,6 +141,9 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const failed = detail?.testReport?.failed ?? 0;
   const activity = detail !== null ? activityShown(detail, live?.badge) : [];
   const cardMerge = live?.merge ?? null;
+
+  // Goals 2: a goal has no runs, review or tests: its own drawer (progress, cards, plan).
+  if (live?.kind === "goal") return <GoalDrawer projectId={projectId} goal={live} d={d} />;
 
   return (
     <div
