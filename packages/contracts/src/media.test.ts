@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   ATTACHMENT_DEFAULTS,
   IMAGE_MAX_BYTES,
-  PDF_DOCUMENT_TURN_BYTES,
+  PDF_DOCUMENT_THREAD_BYTES,
   VIDEO_MAX_BYTES,
   attachmentMaxBytes,
   declaredKindOf,
@@ -76,7 +76,7 @@ describe("planAttachmentDelivery", () => {
     ).toEqual(["image", "path", "document", "path", "inline", "path", "path"]);
   });
   it("shares one document budget per turn, first come first served", () => {
-    const half = PDF_DOCUMENT_TURN_BYTES / 2;
+    const half = PDF_DOCUMENT_THREAD_BYTES / 2;
     expect(
       planAttachmentDelivery([
         { kind: "pdf", size: half, inline: true },

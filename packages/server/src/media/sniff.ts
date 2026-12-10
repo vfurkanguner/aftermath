@@ -124,13 +124,22 @@ export const classifyHead = async (head: Uint8Array, name: string, cut: boolean)
 
 /**
  * A PDF's page count: the larger of its page objects (`/Type /Page`, not `/Pages`) and the biggest
- * `/Count` of a page tree. Rough: a compressed object stream hides both, so 0 means "unknown",
- * never "empty".
+ * `/Count` of a page tree node (a dictionary that is `/Type /Pages`; an outline's `/Count` counts
+ * bookmarks, not pages). Rough: a compressed object stream hides both, so 0 means "unknown", never
+ * "empty".
  */
 export const pdfPageCount = (bytes: Uint8Array): number => {
   const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
   const pages = text.match(/\/Type\s*\/Page(?![a-zA-Z])/g)?.length ?? 0;
   let count = 0;
-  for (const m of text.matchAll(/\/Count\s+(\d{1,7})/g)) count = Math.max(count, Number(m[1]));
+  for (const m of text.matchAll(/\/Type\s*\/Pages(?![a-zA-Z])/g)) {
+    // The dictionary around this `/Type /Pages`: from its `<<` to its `>>` (no nested dictionary
+    // holds a `/Count` in a page tree node).
+    const start = text.lastIndexOf("<<", m.index);
+    const end = text.indexOf(">>", m.index);
+    if (start === -1 || end === -1) continue;
+    const found = /\/Count\s+(\d{1,7})/.exec(text.slice(start, end));
+    if (found !== null) count = Math.max(count, Number(found[1]));
+  }
   return Math.max(pages, count);
 };

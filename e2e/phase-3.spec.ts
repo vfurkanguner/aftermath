@@ -54,7 +54,6 @@ const MAX_ATTACHMENTS = 10;
 const HTTP = { ok: 200, partial: 206, unauthorized: 401, notFound: 404, method: 405, range: 416 } as const;
 
 const COPY_IMAGE_TOO_LARGE = "Too large — images up to 3.75 MB";
-const COPY_UNSUPPORTED = "Not a supported image or video (PNG, JPEG, GIF, WebP, MP4, WebM)";
 /** Streamdown (rehype-harden) replaces a `file:` image with this text; no element, no src. */
 const STREAMDOWN_BLOCKED_FILE_URL = "[Image blocked: file url]";
 /** The renderer's internal harden placeholder: never shown, never requested. */
@@ -892,16 +891,22 @@ test("attachment-rejected-too-large", async () => {
   await screenshot(page, "attachment-rejected-too-large", "sent-without");
 });
 
-test("attachment-rejected-spoofed-type", async () => {
+test("attachment-spoofed-type", async () => {
+  // A file the OS called image/png whose bytes are text: it attaches as what the bytes are (any file
+  // attaches, 2026-12-10), never as an image, and its tag follows: [Image #1] becomes [File #1].
   const { launched, page } = await chatWithProject();
   await attach(page, [{ name: "fake.png", bytes: Buffer.from(FAKE_PNG_TEXT), mime: "image/png" }]);
-  const chip = chips(page);
-  await expect(chip).toHaveAttribute("data-state", "error", { timeout: UI_TIMEOUT_MS });
-  await expect(chip.getByTestId("attachment-error")).toHaveText(COPY_UNSUPPORTED);
-  await expect.poll(() => attachmentFiles(launched.dataDir), { timeout: DISCARD_TIMEOUT_MS }).toEqual([]);
-  expect(attachmentRows(launched.dataDir)).toEqual([]);
-  await screenshot(page, "attachment-rejected-spoofed-type", "error-chip");
+  const chip = readyChips(page);
+  await expect(chip).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(chip).toHaveAttribute("data-kind", "text");
+  await expect(chip).toHaveAttribute("data-tag", "[File #1]");
+  await expect(page.getByTestId("composer-input")).toHaveValue("[File #1] ");
+  // Stored as inert text, never with the image's extension.
+  expect(attachmentFiles(launched.dataDir).filter((f) => !f.startsWith(".partial/")).every((f) => f.endsWith(".txt"))).toBe(true);
+  expect(attachmentRows(launched.dataDir).map((r) => r.kind)).toEqual(["text"]);
+  await screenshot(page, "attachment-spoofed-type", "text-chip");
 });
+
 
 test("media-sniff-real-bytes", async () => {
   const { launched, page } = await chatWithProject();
@@ -913,12 +918,12 @@ test("media-sniff-real-bytes", async () => {
     { fixture: "clip.mp4", bytes: readFileSync(media("clip.mp4")), name: "clip.mp4", declared: "video/mp4", expect: "video/mp4" },
     { fixture: "clip.webm", bytes: readFileSync(media("clip.webm")), name: "clip.webm", declared: "video/webm", expect: "video/webm" },
     { fixture: "clip.webm", bytes: readFileSync(media("clip.webm")), name: "clip.mp4", declared: "video/mp4", expect: "video/webm" },
-    { fixture: "clip.mov", bytes: readFileSync(media("clip.mov")), name: "clip.mp4", declared: "video/mp4", expect: "commit:unsupported-type" },
+    { fixture: "clip.mov", bytes: readFileSync(media("clip.mov")), name: "clip.mp4", declared: "video/mp4", expect: "video/quicktime" },
     // Any file attaches (owner request 2026-12-10): a type outside the media list is a file (or text), never media.
     { fixture: "clip.mov", bytes: readFileSync(media("clip.mov")), name: "clip.mov", declared: "video/quicktime", expect: "video/quicktime" },
-    { fixture: "vector.svg", bytes: readFileSync(media("vector.svg")), name: "vector.png", declared: "image/png", expect: "commit:unsupported-type" },
+    { fixture: "vector.svg", bytes: readFileSync(media("vector.svg")), name: "vector.png", declared: "image/png", expect: "text/plain" },
     { fixture: "vector.svg", bytes: readFileSync(media("vector.svg")), name: "vector.svg", declared: "image/svg+xml", expect: "image/svg+xml" },
-    { fixture: "fake.png (text)", bytes: Buffer.from(FAKE_PNG_TEXT), name: "fake.png", declared: "image/png", expect: "commit:unsupported-type" },
+    { fixture: "fake.png (text)", bytes: Buffer.from(FAKE_PNG_TEXT), name: "fake.png", declared: "image/png", expect: "text/plain" },
     { fixture: "clip.mp4", bytes: readFileSync(media("clip.mp4")), name: "clip.png", declared: "image/png", expect: "commit:type-mismatch" },
     { fixture: "red.png", bytes: readFileSync(media("red.png")), name: "red.mp4", declared: "video/mp4", expect: "commit:type-mismatch" },
   ];

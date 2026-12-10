@@ -83,12 +83,14 @@ export const TEXT_INLINE_CEILING = 10_485_760;
 
 /**
  * PDFs sent as document blocks (the Messages API reads them natively, text and page images): each
- * at most this size and page count, and a turn's documents together at most `PDF_DOCUMENT_TURN_BYTES`
- * (the API's request limit is 32 MB, base64 adds a third). A PDF past any of them goes as a path.
+ * at most this size and page count. The CLI keeps a document in the conversation and sends it again
+ * with every later request, and the API refuses a request over 32 MB (base64 adds a third), so a
+ * thread's documents together stay within `PDF_DOCUMENT_THREAD_BYTES` (about 16 MB as base64,
+ * leaving the rest for images and text). A PDF past any of them goes as a path.
  */
-export const PDF_DOCUMENT_MAX_BYTES = 16_777_216;
+export const PDF_DOCUMENT_MAX_BYTES = 8_388_608;
 export const PDF_DOCUMENT_MAX_PAGES = 100;
-export const PDF_DOCUMENT_TURN_BYTES = 20_971_520;
+export const PDF_DOCUMENT_THREAD_BYTES = 12_582_912;
 
 /** The upload cap for a kind: images and videos fixed, the rest from the owner's settings. */
 export const attachmentMaxBytes = (kind: AttachmentKind, prefs: AttachmentPrefs): number => {
@@ -173,8 +175,9 @@ export type AttachmentDelivery = "image" | "document" | "inline" | "path";
 
 /**
  * Each attachment's delivery, in order. `inline` is the server's judgment at bind (a text file
- * within the owner's inline cap; a PDF within the document size and page limits); the documents
- * of one turn also share `PDF_DOCUMENT_TURN_BYTES`, first come first served.
+ * within the owner's inline cap; a PDF within the document limits and what is left of the thread's
+ * document budget, earlier turns' documents counted); one turn's documents also never pass
+ * `PDF_DOCUMENT_THREAD_BYTES` together, first come first served.
  */
 export const planAttachmentDelivery = (
   attachments: ReadonlyArray<{ readonly kind: AttachmentKind; readonly size: number; readonly inline: boolean }>,
@@ -183,7 +186,7 @@ export const planAttachmentDelivery = (
   return attachments.map((a): AttachmentDelivery => {
     if (a.kind === "image") return "image";
     if (a.kind === "text") return a.inline ? "inline" : "path";
-    if (a.kind === "pdf" && a.inline && documentBytes + a.size <= PDF_DOCUMENT_TURN_BYTES) {
+    if (a.kind === "pdf" && a.inline && documentBytes + a.size <= PDF_DOCUMENT_THREAD_BYTES) {
       documentBytes += a.size;
       return "document";
     }

@@ -306,7 +306,17 @@ const disposeItem = (slot: TraySlot, item: TrayItem): void => {
 };
 
 /** The composer's tray; whatever it still holds is discarded when the composer unmounts. */
-export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTray {
+/**
+ * `onRelabel`: an upload the server judged a different label than its declared one (a file the OS
+ * called `image/png` whose bytes are a PDF): its tag changed from `from` to `to` (same number), and
+ * the composer renames it in the text, so the sent tags match what the agent receives.
+ */
+export function useAttachmentTray(
+  restored?: RestoredAttachments,
+  onRelabel?: (from: string, to: string) => void,
+): AttachmentTray {
+  const relabelRef = useRef(onRelabel);
+  relabelRef.current = onRelabel;
   const [slot] = useState<TraySlot>(() =>
     newSlot(restored === undefined ? [] : restored.ids.map((id, i) => restoredItem(id, i, restored))),
   );
@@ -361,7 +371,18 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
           onBegun: (attachmentId) => patch(localId, { attachmentId }),
         });
         if (r.ok) {
-          patch(localId, { state: "ready", ref: r.ref, kind: r.ref.kind, attachmentId: r.ref.id, secrets: r.ref.secrets ?? [] });
+          const item = itemsRef.current.find((i) => i.localId === localId);
+          const label = tagLabelOf(r.ref.kind);
+          const relabel = item !== undefined && item.label !== label ? { from: item.tag, to: item.tag.replace(item.label, label) } : null;
+          patch(localId, {
+            state: "ready",
+            ref: r.ref,
+            kind: r.ref.kind,
+            attachmentId: r.ref.id,
+            secrets: r.ref.secrets ?? [],
+            ...(relabel === null ? {} : { label, tag: relabel.to }),
+          });
+          if (relabel !== null) relabelRef.current?.(relabel.from, relabel.to);
         } else if (!r.dropped) {
           patch(localId, { state: "error", error: r.error });
         }
@@ -369,7 +390,7 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
         dropped.current.delete(localId);
       }
     },
-    [patch],
+    [patch, itemsRef],
   );
 
   const add = useCallback(

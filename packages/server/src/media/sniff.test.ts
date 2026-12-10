@@ -70,6 +70,10 @@ describe("pdfPageCount", () => {
     expect(pdfPageCount(pdf(3))).toBe(3);
     expect(pdfPageCount(Buffer.from("%PDF-1.7 compressed"))).toBe(0);
   });
+  it("never counts an outline's bookmarks as pages", () => {
+    const outline = Buffer.concat([pdf(10), Buffer.from("9 0 obj << /Type /Outlines /First 10 0 R /Count 150 >> endobj\n", "latin1")]);
+    expect(pdfPageCount(outline)).toBe(10);
+  });
 });
 
 describe("inlineFor", () => {

@@ -95,6 +95,19 @@ export const attachmentAccountMigration = Effect.gen(function* () {
 
 export const get = (id: string) => byId(id).pipe(Effect.orDie);
 
+/**
+ * Bytes of the PDFs a thread was already sent that may have gone as document blocks (within
+ * `maxBytes`): what the conversation carries into every later request. Counted generously: one
+ * that went as a path for its page count is counted too.
+ */
+export const threadDocumentBytes = (threadId: string, maxBytes: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ total: number | null }>`SELECT SUM(size) AS total FROM attachments
+      WHERE thread_id = ${threadId} AND kind = 'pdf' AND size <= ${maxBytes}`;
+    return rows[0]?.total ?? 0;
+  }).pipe(Effect.orDie);
+
 /** Binds still-pending attachments to a turn in one statement; bound or unknown ids are left alone. */
 export const bind = (ids: ReadonlyArray<string>, threadId: string, turnId: string) =>
   Effect.gen(function* () {

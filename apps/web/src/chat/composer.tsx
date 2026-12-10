@@ -521,7 +521,8 @@ export function Composer({
       composersWithText -= 1;
     };
   }, [hasText]);
-  const tray = useAttachmentTray(initial.restored);
+  // A chip the server judged another kind ([Image #1] that is a PDF) renames its tag in the text.
+  const tray = useAttachmentTray(initial.restored, (from, to) => setText((t) => renameTags(t, new Map([[from, to]]))));
   /**
    * A draft's first send is running: the composer is about to turn into the thread's, so a file
    * added now would be dropped with the draft. Attaching waits until the send ends.

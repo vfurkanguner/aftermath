@@ -16,6 +16,7 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   PDF_DOCUMENT_MAX_BYTES,
   PDF_DOCUMENT_MAX_PAGES,
+  PDF_DOCUMENT_THREAD_BYTES,
   StorageError,
   type StoredAttachmentRef,
   type TurnAttachment,
@@ -402,9 +403,12 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
             );
             if (size !== upload.size) return yield* reject(upload, "incomplete", upload.kind);
             const sniffed = yield* Effect.promise(() => classifyHead(head, upload.name, size > head.byteLength));
-            // Declared an image or video: its bytes must be one (of that kind), as before.
-            if (isMediaKind(upload.kind) && !isMediaKind(sniffed.kind)) return yield* reject(upload, "unsupported-type", null);
-            if (isMediaKind(upload.kind) && sniffed.kind !== upload.kind) return yield* reject(upload, "type-mismatch", sniffed.kind);
+            // Declared an image and found a video (or the other way): refused, as before. Declared
+            // media whose bytes are something else (a PDF or text the OS tagged image/png) is
+            // whatever the bytes say: any file attaches, judged by its content.
+            if (isMediaKind(upload.kind) && isMediaKind(sniffed.kind) && sniffed.kind !== upload.kind) {
+              return yield* reject(upload, "type-mismatch", sniffed.kind);
+            }
             // Otherwise the bytes decide the kind, and so the cap (a "file" that is really a PDF).
             const max = attachmentMaxBytes(sniffed.kind, prefs());
             if (upload.size > max) return yield* reject(upload, "too-large", sniffed.kind, max);
@@ -473,9 +477,11 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
           }
           // The transaction holds the database's one write lock, so no other send can bind
           // the same rows between the check and the update.
-          const rows = yield* sql.withTransaction(
+          const { rows, priorDocuments } = yield* sql.withTransaction(
             Effect.gen(function* () {
               const found: Array<Attachments.AttachmentRow> = [];
+              // Read before the bind: this turn's own PDFs are not "earlier" ones.
+              const priorDocuments = yield* Attachments.threadDocumentBytes(threadId, PDF_DOCUMENT_MAX_BYTES);
               for (const id of unique) {
                 const row = yield* Attachments.get(id);
                 if (Option.isNone(row)) return yield* Effect.fail(rejected("unknown", null, id));
@@ -485,25 +491,24 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
                 found.push(row.value);
               }
               yield* Attachments.bind(unique, threadId, turnId);
-              return found;
+              return { rows: found, priorDocuments };
             }),
           ).pipe(
             Effect.catchTag("SqlError", (error) => Effect.die(error)),
             withDb,
           );
           const caps = prefs();
+          // The thread's document budget: the CLI re-sends every earlier document with each request.
+          let documentBytes = priorDocuments;
           return yield* Effect.forEach(rows, (row) =>
             Effect.promise(async (): Promise<TurnAttachment> => {
               const path = join(dir, row.fileName);
-              return {
-                id: row.id,
-                name: row.name,
-                mime: row.mime,
-                kind: row.kind,
-                size: row.size,
-                path,
-                inline: await inlineFor(row.kind, row.size, path, caps),
-              };
+              let inline = await inlineFor(row.kind, row.size, path, caps);
+              if (inline && row.kind === "pdf") {
+                inline = documentBytes + row.size <= PDF_DOCUMENT_THREAD_BYTES;
+                if (inline) documentBytes += row.size;
+              }
+              return { id: row.id, name: row.name, mime: row.mime, kind: row.kind, size: row.size, path, inline };
             }),
           );
         });
