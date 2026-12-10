@@ -5,13 +5,15 @@ import { powerSaveBlocker } from "electron";
  * Keeping the Mac from sleeping while agents work. The server decides when (Settings ›
  * Power: always, while working, or off) and says so with `keep-awake`; this holds at most one
  * of each:
- *   - `caffeinate -ims -w <our pid>`: no idle sleep (-i), no disk idle (-m), and no system sleep
+ *   - `caffeinate -dims -w <our pid>`: no display sleep (-d, which also holds off the screen
+ *     saver: without it the screen went to the screen saver while agents worked, so the setting
+ *     looked broken), no idle sleep (-i), no disk idle (-m), and no system sleep
  *     on AC power (-s), which is what keeps a plugged-in Mac running with its lid closed. Electron's
  *     `powerSaveBlocker` only has the idle-sleep assertion (`NoIdleSleepAssertion`), which macOS
  *     ignores on a lid close, so the setting looked like it did nothing. `-w` ends the assertion
  *     with this process, a crash included: the Mac can never be left unable to sleep.
  *   - Electron's `prevent-app-suspension` blocker, which also keeps App Nap off.
- * The display may still sleep, and on battery a closed lid or a near-empty battery still sleeps
+ * On battery a closed lid or a near-empty battery still sleeps
  * (macOS does not let an app stop that).
  */
 
@@ -22,7 +24,7 @@ let caffeinate: ChildProcess | null = null;
 
 const startCaffeinate = (): void => {
   if (process.platform !== "darwin" || caffeinate !== null) return;
-  const child = spawn(CAFFEINATE, ["-ims", "-w", String(process.pid)], { stdio: "ignore" });
+  const child = spawn(CAFFEINATE, ["-dims", "-w", String(process.pid)], { stdio: "ignore" });
   // Forgotten once gone (killed, or failed to start), so the next request starts a new one.
   const forget = () => {
     if (caffeinate === child) caffeinate = null;

@@ -122,8 +122,8 @@ export const DEVICE_DEFAULTS: DevicePrefs = { claudeUsesDevice: true };
 
 /**
  * Keeping the Mac awake: `always` while the app runs, `while-working` while a turn or a card run
- * is going (and a short grace after), `off` never. The display may sleep in every mode, and a
- * closed lid on battery still sleeps (macOS does not let an app stop that).
+ * is going (and a short grace after), `off` never. While held, the display stays on too (no screen
+ * saver); a closed lid on battery still sleeps (macOS does not let an app stop that).
  */
 export const KEEP_AWAKE_MODES = ["always", "while-working", "off"] as const;
 export type KeepAwakeMode = (typeof KEEP_AWAKE_MODES)[number];

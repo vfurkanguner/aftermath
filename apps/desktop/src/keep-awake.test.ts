@@ -2,8 +2,8 @@ import { EventEmitter } from "node:events";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 
 /*
- * Keep the Mac awake (Settings › Power): an "on" from the server holds a `caffeinate -ims -w <pid>`
- * (system sleep on AC, which Electron's idle-sleep blocker alone does not stop) beside the
+ * Keep the Mac awake (Settings › Power): an "on" from the server holds a `caffeinate -dims -w <pid>`
+ * (display sleep and the screen saver, system sleep on AC, which Electron's idle-sleep blocker alone does not stop) beside the
  * Electron blocker; "off" lets both go; a repeated "on" never starts a second one.
  */
 
@@ -52,7 +52,7 @@ beforeEach(() => {
 });
 
 test.skipIf(process.platform !== "darwin")(
-  "on holds caffeinate -ims bound to this process and the Electron blocker; off lets both go",
+  "on holds caffeinate -dims (display and system) bound to this process and the Electron blocker; off lets both go",
   async () => {
     const { serverKeepAwake } = await load();
     serverKeepAwake(true);
@@ -60,7 +60,7 @@ test.skipIf(process.platform !== "darwin")(
     expect(spawned.calls).toHaveLength(1);
     expect(spawned.calls[0]).toMatchObject({
       cmd: "/usr/bin/caffeinate",
-      args: ["-ims", "-w", String(process.pid)],
+      args: ["-dims", "-w", String(process.pid)],
     });
     expect(blockers.started.size).toBe(1);
 
