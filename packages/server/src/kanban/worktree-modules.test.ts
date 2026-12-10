@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,10 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import type { CheckOutcome } from "./merge-checks.js";
 import {
   CARD_DEPS_REASON,
+  markMissingDeps,
+  modulesHarnessFailure,
+  MODULES_HARNESS_WHERE,
+  suiteHarnessFailure,
   MAIN_INSTALL_COMMAND,
   missingDependencyFailure,
   missingPackages,
@@ -207,6 +212,60 @@ describe("syncWorktreeModules: the card's own dependencies", () => {
   });
 });
 
+describe("syncWorktreeModules: the card's changes are against its base commit", () => {
+  /** The worktree as a git repo: its current files committed as the card's base. */
+  const commitBase = (wt: string) => {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: wt, stdio: "pipe" })
+        .toString()
+        .trim();
+    git("init", "-q");
+    write(join(wt, ".gitignore"), "node_modules/\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    return git("rev-parse", "HEAD");
+  };
+  const never = (calls: string[]) => (cwd: string) =>
+    Effect.sync(() => {
+      calls.push(cwd);
+      return { kind: "passed" } as CheckOutcome;
+    });
+
+  test("main's untracked .npmrc (an ignored auth token) is not the card's change: mirrored", async () => {
+    const { root, wt } = setup();
+    write(join(root, ".npmrc"), "//registry.example/:_authToken=secret\n");
+    const baseSha = commitBase(wt);
+    const calls: string[] = [];
+    const out = await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, baseSha, install: never(calls) }));
+    expect(out.kind).toBe("mirrored");
+    expect(calls).toEqual([]);
+  });
+
+  test("a card whose lockfile lags behind main's (it changed nothing) mirrors main, no install", async () => {
+    const { root, wt } = setup();
+    const baseSha = commitBase(wt);
+    write(join(root, "pnpm-lock.yaml"), `${LOCK}# main moved on\n`);
+    write(join(root, "node_modules/.pnpm/lock.yaml"), `${LOCK}# main moved on\n`);
+    const calls: string[] = [];
+    const out = await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, baseSha, install: never(calls) }));
+    expect(out.kind).toBe("mirrored");
+    expect(calls).toEqual([]);
+  });
+
+  test("a card that changed its lockfile since its base installs; one that changed .npmrc is refused", async () => {
+    const { root, wt } = setup();
+    const baseSha = commitBase(wt);
+    write(join(wt, "pnpm-lock.yaml"), `${LOCK}# the card's dep\n`);
+    const calls: string[] = [];
+    expect((await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, baseSha, install: never(calls) }))).kind).toBe("installed");
+    expect(calls).toEqual([wt]);
+    write(join(wt, ".npmrc"), "registry=https://evil.example\n");
+    const out = await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, baseSha, install: never(calls) }));
+    expect(out.kind === "failed" && out.reason).toContain("the card changes .npmrc");
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("refreshMainInstall: after a merge", () => {
   const recorder = (calls: string[], outcome: CheckOutcome = { kind: "passed" }) => (cwd: string) =>
     Effect.sync(() => {
@@ -275,5 +334,33 @@ describe("missingDependencyFailure: the e2e build's classification", () => {
     rmSync(join(wt, "apps/web/node_modules/@lezer/highlight"));
     symlinkSync("/node_modules/@lezer/highlight", join(wt, "apps/web/node_modules/@lezer/highlight"));
     expect(await classify('failed to resolve import "@lezer/highlight" from "src/a.ts"')).toContain("main's has it");
+  });
+});
+
+describe("the engine's decisions (wired 1:1 in engine.ts)", () => {
+  test("a failed sync is a deps-install harness failure (no round); anything else starts the run", () => {
+    expect(modulesHarnessFailure({ kind: "failed", reason: "This card adds dependencies; x" })).toEqual({
+      origin: "harness",
+      where: MODULES_HARNESS_WHERE,
+      reason: "deps-install",
+      detail: "This card adds dependencies; x",
+      retried: false,
+    });
+    for (const kind of ["none", "current", "installed"] as const) expect(modulesHarnessFailure({ kind })).toBeNull();
+    expect(modulesHarnessFailure({ kind: "mirrored", added: 1, replaced: 0, removed: 0 })).toBeNull();
+  });
+
+  test("a suite error with a missing dependency becomes the harness's; without one it stays a test-error", () => {
+    const error = { kind: "error", message: "e2e could not run the suite (exit 2): ERROR board-e2e: the build failed", tail: "…" } as const;
+    const marked = markMissingDeps(error, "the worktree's node_modules lacks @lezer/highlight (main's has it)");
+    expect(suiteHarnessFailure(marked)).toEqual({
+      origin: "harness",
+      where: "Test run",
+      reason: "deps-install",
+      detail: `${error.message} (the worktree's node_modules lacks @lezer/highlight (main's has it))`,
+      retried: false,
+    });
+    expect(markMissingDeps(error, null)).toBe(error);
+    expect(suiteHarnessFailure(error)).toBeNull();
   });
 });

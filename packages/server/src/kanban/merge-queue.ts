@@ -936,7 +936,7 @@ export interface RevertCard {
 export interface RevertDeps
   extends Pick<
     MergeDeps,
-        | "withProject"
+    | "withProject"
     | "withGit"
     | "root"
     | "setMerge"

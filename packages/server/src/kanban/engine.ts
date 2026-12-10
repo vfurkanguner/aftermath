@@ -291,8 +291,14 @@ import {
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
-import { harnessFailureWrite } from "./harness-write.js";
-import { missingDependencyFailure, MODULES_HARNESS_WHERE, syncWorktreeModules } from "./worktree-modules.js";
+import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
+import {
+  markMissingDeps,
+  missingDependencyFailure,
+  modulesHarnessFailure,
+  suiteHarnessFailure,
+  syncWorktreeModules,
+} from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
@@ -2019,7 +2025,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * (`syncWorktreeModules`): failed before any turn, and the card gets a harness error (its
      * streak, a "Harness: …" card after repeats), never a round.
      */
-    const failRunOnModules = (run: LiveRun, message: string) =>
+    const failRunOnModules = (run: LiveRun, message: string, failure: HarnessFailure) =>
       withProject(
         run.projectId,
         settle(
@@ -2038,13 +2044,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   if (!ok) return false;
                   const card = yield* Cards.get(run.cardId);
                   if (Option.isNone(card)) return false;
-                  const out = yield* harnessFailureWrite(card.value, {
-                    origin: "harness",
-                    where: MODULES_HARNESS_WHERE,
-                    reason: "deps-install",
-                    detail: message,
-                    retried: false,
-                  });
+                  const out = yield* harnessFailureWrite(card.value, failure);
                   return out.harnessCardId !== null;
                 }),
               )
@@ -2719,9 +2719,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const outcome: SuiteOutcome =
               checked !== null && "unread" in checked
                 ? { kind: "error", message: checked.unread }
-                : suiteOutcome.kind === "error" && missingDeps !== null
-                ? { kind: "error", message: suiteOutcome.message, harness: missingDeps }
-                : suiteOutcome;
+                : markMissingDeps(suiteOutcome, missingDeps);
             const gate = checked !== null && "gate" in checked ? checked.gate : null;
             // C0 §4: a pass headed for Done commits the card's uncommitted work first (git, here,
             // outside the project lock); a commit that cannot be made refuses Done.
@@ -2970,6 +2968,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   ? current.value
                   : null;
               const gateStop = gate !== null && gate.kind !== "clean" ? gate : null;
+              const depsFailure = suiteHarnessFailure(outcome);
               const to =
                 card === null ? null : suiteSettleColumn({ outcome: outcome.kind, gateStop: gateStop !== null, productFinding });
               if (card !== null && to === "gate" && gateStop !== null) {
@@ -3032,15 +3031,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     retried: false,
                   });
                   if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
-                } else if (outcome.kind === "error" && outcome.harness !== undefined) {
+                } else if (depsFailure !== null) {
                   // 2026-12-10: the worktree lacked a dependency: the harness's, never a round.
-                  const out = yield* harnessFailureWrite(card, {
-                    origin: "harness",
-                    where: SUITE_HARNESS_WHERE,
-                    reason: "deps-install",
-                    detail: `${outcome.message} (${outcome.harness})`,
-                    retried: false,
-                  });
+                  const out = yield* harnessFailureWrite(card, depsFailure);
                   if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
                 } else {
                   yield* Cards.setAttention(card.id, "test-error", outcome.message);
@@ -3305,10 +3298,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // 2026-12-10: the worktree's node_modules in step with main's before an implement, fix or
         // test run (a stamp makes an unchanged one cheap). A review builds nothing.
         if (run.kind !== "review") {
-          const modules = yield* syncWorktreeModules({ root: project.value.path, worktree: worktree.path });
+          // Under the git lock: main's post-merge install (`afterMergeInstall`) takes it, so a
+          // mirror is never read from a half-installed checkout.
+          const modules = yield* withGit(
+            run.projectId,
+            syncWorktreeModules({ root: project.value.path, worktree: worktree.path, baseSha: worktree.baseSha }),
+          );
           yield* logRun(run.id, `modules:${modules.kind}`);
-          if (modules.kind === "failed") {
-            yield* failRunOnModules(run, modules.reason);
+          const modulesFailure = modulesHarnessFailure(modules);
+          if (modulesFailure !== null) {
+            yield* failRunOnModules(run, modulesFailure.detail, modulesFailure);
             yield* promote;
             return;
           }

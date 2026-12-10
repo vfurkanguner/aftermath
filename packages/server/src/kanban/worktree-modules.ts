@@ -1,10 +1,12 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
 import { INSTALL_COMMAND, installIsCurrent, PNPM_CONFIG_FILES } from "./merge-deps.js";
-import { childEnv } from "./test-run.js";
+import type { HarnessFailure } from "./harness-write.js";
+import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js";
 
 /*
  * 2026-12-10: card worktrees' `node_modules` kept in step with the project checkout's ("main").
@@ -18,8 +20,8 @@ import { childEnv } from "./test-run.js";
  *    --prefer-offline` in the checkout (under the git lock) when its install is not from its
  *    current lockfile (pnpm's `node_modules/.pnpm/lock.yaml`). Main is every mirror's source.
  * 2. `syncWorktreeModules`, before every implement, fix or test run in a card worktree:
- *    - the card's dependency inputs (lockfile, pnpm config, every workspace package.json) are
- *      main's: each package folder's `node_modules` is a MIRROR: a real folder whose entries are
+ *    - the card did not change its dependency inputs since its base commit (lockfile, pnpm
+ *      config, every workspace package.json's dependency fields): each package folder's `node_modules` is a MIRROR: a real folder whose entries are
  *      symlinks to main's resolved entries (scoped packages per entry, under a real `@scope`
  *      folder). Missing entries are added, broken or stale ones replaced, entries main no longer
  *      has dropped. Workspace packages (`@aftermath/*`: main's entry links into the checkout,
@@ -31,7 +33,7 @@ import { childEnv } from "./test-run.js";
  *      workspace folder leading out of the worktree; otherwise, or when the install fails, a
  *      harness error that says so ("this card adds dependencies; install outside the sandbox").
  *    Cheap: a stamp (`node_modules/.aftermath-modules`) records the hash of main's lockfile and
- *    install and of the card's dependency inputs; unchanged, only the links are checked (a link a
+ *    install (a mirror) or of the card's dependency inputs (its own install); unchanged, only the links are checked (a link a
  *    card's own install attempt broke is repaired), nothing is rewritten.
  * 3. `missingDependencyFailure`: an e2e build that failed on "failed to resolve import" or
  *    "Cannot find module/package" for a package that main's `node_modules` (or the card's own
@@ -68,6 +70,12 @@ export interface ModulesSpec {
   readonly root: string;
   /** The card's worktree. */
   readonly worktree: string;
+  /**
+   * The card's base commit: the card "changes its dependencies" only against it (never against
+   * main's working tree: an ignored `.npmrc` there, or a lockfile the card's branch has not caught
+   * up with, is not the card's change). Absent: compared with main's working tree.
+   */
+  readonly baseSha?: string;
   /** TEST seam: the card's own install; defaults to `INSTALL_COMMAND`, unsandboxed. */
   readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
 }
@@ -162,6 +170,34 @@ const dependencyInputs = async (root: string, dirs: ReadonlyArray<string>) =>
       async (dir) => [join(dir, "package.json"), packageDependencyBytes(await readOrNull(join(root, dir, "package.json")))] as const,
     ),
   ]);
+
+const sameBytes = (a: Buffer | null, b: Buffer | null) => (a === null ? b === null : b !== null && a.equals(b));
+
+/** A file of the (verified) commit `sha`, null when the commit has none at that path. */
+const gitShow = (cwd: string, sha: string, rel: string): Promise<Buffer | null> =>
+  new Promise((resolveShow) => {
+    execFile(
+      "git",
+      ["-C", cwd, "cat-file", "blob", `${sha}:${rel}`],
+      { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, timeout: 30_000 },
+      (error, stdout) => resolveShow(error === null ? stdout : null),
+    );
+  });
+
+/** `dependencyInputs` as the card's base commit has them; null when git cannot read it. */
+const baseDependencyInputs = async (worktree: string, baseSha: string, dirs: ReadonlyArray<string>) => {
+  const verify = await new Promise<boolean>((ok) =>
+    execFile("git", ["-C", worktree, "cat-file", "-e", `${baseSha}^{commit}`], { timeout: 30_000 }, (error) => ok(error === null)),
+  );
+  if (!verify) return null;
+  const rels = [...["pnpm-lock.yaml", ...PNPM_CONFIG_FILES], ...dirs.map((dir) => join(dir, "package.json"))];
+  const out: Array<readonly [string, Buffer | null]> = [];
+  for (const rel of rels) {
+    const bytes = await gitShow(worktree, baseSha, rel);
+    out.push([rel, rel.endsWith("package.json") ? packageDependencyBytes(bytes) : bytes] as const);
+  }
+  return out;
+};
 
 const inputsHash = (inputs: ReadonlyArray<readonly [string, Buffer | null]>) => sha(inputs.flatMap(([rel, bytes]) => [rel, bytes]));
 
@@ -340,19 +376,20 @@ export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSyn
         return { kind: "failed", reason: `${CARD_DEPS_REASON}: the workspace folder ${dir} is a symlink` };
       }
     }
-    const [mainInputs, wtInputs] = await Promise.all([dependencyInputs(root, mainDirs), dependencyInputs(worktree, wtDirs)]);
-    const sameDeps =
-      mainDirs.length === wtDirs.length &&
-      mainDirs.every((d, i) => d === wtDirs[i]) &&
-      mainInputs.every(([rel, bytes], i) => {
-        const other = wtInputs[i];
-        return other !== undefined && other[0] === rel && (bytes === null ? other[1] === null : other[1]?.equals(bytes) === true);
-      });
+    const wtInputs = await dependencyInputs(worktree, wtDirs);
+    // What the card itself changed: its inputs against its base commit's (or main's, no base).
+    const baseInputs =
+      spec.baseSha === undefined
+        ? await dependencyInputs(root, wtDirs)
+        : await baseDependencyInputs(worktree, spec.baseSha, wtDirs);
+    if (baseInputs === null) return { kind: "failed", reason: "The harness could not read the card's base commit to compare its dependencies" };
+    const changed = wtInputs.filter(([rel, bytes], i) => !sameBytes(bytes, baseInputs[i]?.[1] ?? null)).map(([rel]) => rel);
     const stamp = await readStamp(worktree);
 
-    if (sameDeps) {
+    if (changed.length === 0) {
+      // The card's dependencies are main's (its lockfile may lag behind: main's install is the source).
       const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
-      const key = sha([mainLock, installed, inputsHash(mainInputs)]);
+      const key = sha([mainLock, installed]);
       const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
       if (stamp?.mode === "mirror" && stamp.key === key) {
         let whole = true;
@@ -378,11 +415,12 @@ export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSyn
     // The card's own dependencies.
     const key = inputsHash(wtInputs);
     if (stamp?.mode === "install" && stamp.key === key) return { kind: "current" };
+    // pnpm runs unsandboxed: never with a config the card changed, and only with main's.
     for (const rel of PNPM_CONFIG_FILES) {
+      if (changed.includes(rel)) return { kind: "failed", reason: cardDepsInstallReason(`the card changes ${rel}`) };
       const [a, b] = await Promise.all([readOrNull(join(root, rel)), readOrNull(join(worktree, rel))]);
-      if (a === null ? b !== null : b === null || !a.equals(b)) {
-        return { kind: "failed", reason: cardDepsInstallReason(`the card changes ${rel}`) };
-      }
+      // Main's own untracked config (an ignored `.npmrc` with a token) is absent from the worktree: fine.
+      if (b !== null && !sameBytes(a, b)) return { kind: "failed", reason: cardDepsInstallReason(`${rel} differs from main's`) };
     }
     // A mirror's links lead into main's store: never installed over (pnpm would write through them).
     for (const dir of wtDirs) await clear(join(worktree, dir, "node_modules"));
@@ -511,3 +549,27 @@ export const missingDependencyFailure = (p: {
     }
     return null;
   }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+// ------------------------------------------------------------------------------------- engine
+
+/** The harness failure a failed `syncWorktreeModules` writes on the card (no round), or null. */
+export const modulesHarnessFailure = (sync: ModulesSync): HarnessFailure | null =>
+  sync.kind === "failed"
+    ? { origin: "harness", where: MODULES_HARNESS_WHERE, reason: "deps-install", detail: sync.reason, retried: false }
+    : null;
+
+/** A suite error marked as the harness's when its output named a dependency the worktree lacks. */
+export const markMissingDeps = (outcome: SuiteOutcome, detail: string | null): SuiteOutcome =>
+  outcome.kind === "error" && detail !== null ? { kind: "error", message: outcome.message, harness: detail } : outcome;
+
+/** The harness failure a suite outcome marked by `markMissingDeps` writes (no round), or null. */
+export const suiteHarnessFailure = (outcome: SuiteOutcome): HarnessFailure | null =>
+  outcome.kind === "error" && outcome.harness !== undefined
+    ? {
+        origin: "harness",
+        where: SUITE_HARNESS_WHERE,
+        reason: "deps-install",
+        detail: `${outcome.message} (${outcome.harness})`,
+        retried: false,
+      }
+    : null;
