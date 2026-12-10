@@ -18,7 +18,7 @@
 import { expect, test } from "@playwright/test";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { boardSnapshot, cardDetail, column, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, column, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { createThread, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, TEST_RUN_MS, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
@@ -142,7 +142,8 @@ test("goals-owner-chat-plans-a-goal", async () => {
 
   // Goals 2: the board shows the goal in the goals strip (in no column), its cards where they are.
   await expect(e.page.getByTestId("goal-chip").filter({ hasText: "Ship goals" })).toHaveCount(1, { timeout: UI_MS });
-  await expect(e.page.getByTestId("board-card").filter({ hasText: "Ship goals" })).toHaveCount(0);
+  // (Its cards carry its title in their goal chip: match the card title itself.)
+  await expect(card(e.page, "Ship goals")).toHaveCount(0);
   await expect(column(e.page, "backlog").getByTestId("board-card").filter({ hasText: "goal child a" })).toHaveCount(1, { timeout: UI_MS });
   await expect(column(e.page, "todo").getByTestId("board-card").filter({ hasText: "goal child b" })).toHaveCount(1, { timeout: UI_MS });
   // Nothing the refused calls asked for was made.

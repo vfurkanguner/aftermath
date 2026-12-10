@@ -60,7 +60,8 @@ test("goals-ui-strip-filter-and-child-chips", async () => {
   await expect(e.page.getByTestId("goals-strip")).toBeVisible({ timeout: UI_MS });
   await expect(chip(e, "Ship goals").getByTestId("goal-chip-progress")).toHaveText("0/2", { timeout: UI_MS });
   await expect(chip(e, "Write the docs").getByTestId("goal-chip-progress")).toHaveText("0/1");
-  await expect(e.page.getByTestId("board-card").filter({ hasText: "Ship goals" })).toHaveCount(0);
+  // (Its cards carry its title in their goal chip: match the card title itself.)
+  await expect(card(e.page, "Ship goals")).toHaveCount(0);
 
   // Child cards carry their goal's chip; an ordinary card none.
   await expect(card(e.page, "ship a").getByTestId("card-goal-chip")).toHaveAttribute("data-goal-id", ship.id, { timeout: UI_MS });
