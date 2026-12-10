@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { Meter } from "@/components/ui/progress";
 import { Section } from "@/components/ui/section";
+import { StatusBadge } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
 import { checkPlanUsage, useMinuteNow } from "@/data/usage";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,7 @@ import {
   leftTone,
   planAccounts,
 } from "./plan-math";
+import { selectedClaudeAccount } from "./selected-account";
 
 /*
  * UI 3: "Plan left", one card per Claude account: the weekly window large, the per-model weekly
@@ -28,8 +30,8 @@ import {
 
 const REMOVED_ACCOUNT = "Removed account";
 const NO_DATA_TITLE = "No plan limits yet";
-const NO_DATA_REASON = "Appears after the first Claude turn on this account.";
-const NOT_A_PLAN = "Plan limits apply to claude.ai sign-ins only; this account uses an API key.";
+export const NO_DATA_REASON = "Appears after the first Claude turn on this account.";
+export const NOT_A_PLAN = "Plan limits apply to claude.ai sign-ins only; this account uses an API key.";
 const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
   allowed: "Allowed",
   warning: "Warning",
@@ -58,7 +60,7 @@ const ago = (iso: string, now: number): string => {
   return "";
 };
 
-const planName = (plan: string | null | undefined): string | null =>
+export const planName = (plan: string | null | undefined): string | null =>
   plan === null || plan === undefined || plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
 
 /** A share left, as words and a meter. `hero`: the weekly window, larger. */
@@ -132,11 +134,14 @@ function AccountCard({
   account,
   fallbackName,
   now,
+  current,
 }: {
   view: PlanAccountView;
   account: Account | undefined;
   fallbackName: string | undefined;
   now: number;
+  /** The selected account (the one picked last; the sidebar chip's): marked "Current". */
+  current: boolean;
 }) {
   const [check, setCheck] = useState<CheckState>({ kind: "idle" });
   const name = account === undefined ? (fallbackName ?? REMOVED_ACCOUNT) : accountLabel(account);
@@ -156,10 +161,17 @@ function AccountCard({
   };
   const data = hasPlanData(view);
   return (
-    <Card data-testid={`rate-limits-account-${view.accountId}`} data-has-data={data} className="min-w-0">
+    <Card data-testid={`rate-limits-account-${view.accountId}`} data-has-data={data} data-current={current} className="min-w-0">
       <CardHeader>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <CardTitle className="truncate">{name}</CardTitle>
+          <div className="flex min-w-0 items-center gap-2">
+            <CardTitle className="truncate">{name}</CardTitle>
+            {current ? (
+              <StatusBadge data-testid="usage-current-badge" tone="info">
+                Current
+              </StatusBadge>
+            ) : null}
+          </div>
           <CardDescription>{plan === null ? "Claude" : `Claude ${plan}`}</CardDescription>
         </div>
         {canCheck && data ? (
@@ -218,7 +230,9 @@ export function PlanLeft({
   accountNames: ReadonlyMap<string, string>;
 }) {
   const now = useMinuteNow(visible);
-  const live = (useAccounts() ?? []).filter((a) => a.kind === "claude" && (accountId === null || a.id === accountId));
+  const accounts = useAccounts();
+  const selectedId = selectedClaudeAccount(accounts)?.id;
+  const live = (accounts ?? []).filter((a) => a.kind === "claude" && (accountId === null || a.id === accountId));
   const views = planAccounts(
     live.map((a) => a.id),
     limits.filter((l) => accountId === null || l.accountId === accountId),
@@ -240,6 +254,7 @@ export function PlanLeft({
               account={live.find((a) => a.id === v.accountId)}
               fallbackName={accountNames.get(v.accountId)}
               now={now}
+              current={v.accountId === selectedId}
             />
           ))}
         </div>
