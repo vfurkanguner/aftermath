@@ -55,7 +55,7 @@ function ListItem({
       data-slot="list-item"
       data-selected={selected ? true : undefined}
       className={cn(
-        "flex w-full items-center gap-2 rounded-md px-3 py-2 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-selection [button&]:hover:bg-surface-2 [a&]:hover:bg-surface-2",
+        "flex w-full items-center gap-2 rounded-md px-3 py-2 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-selection [button&]:enabled:hover:bg-surface-2 [a&]:hover:bg-surface-2",
         className,
       )}
       {...props}

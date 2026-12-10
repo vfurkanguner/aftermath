@@ -262,8 +262,7 @@ const subscribeClosed = (cb: () => void): (() => void) => {
   closedListeners.add(cb);
   return () => closedListeners.delete(cb);
 };
-/** How many closed tabs "Reopen closed tab" could bring back (deleted threads included). */
-/** Only those `reopenClosedTab` would still bring back (read when a menu opens). */
+/** How many closed tabs "Reopen closed tab" would still bring back (read when a menu opens). */
 const reopenableCount = (): number => closed.filter(stillThere).length;
 export const useClosedTabCount = (): number => useSyncExternalStore(subscribeClosed, reopenableCount);
 

@@ -35,7 +35,8 @@ import {
   terminalShortcut,
 } from "./dock-store";
 import { GroupActions, GroupNewChat } from "./group-actions";
-import { type RestoreResult, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
+import { type RestoreResult, dropOwnerOnlyPanels, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
+import { useHostOwner } from "@/remote/remote-config";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
@@ -105,6 +106,15 @@ export function DockArea() {
     return () => setDockApi(null);
   }, [api]);
 
+  // A paired non-owner's window never shows the owner-only Scheduled and From terminal panels,
+  // whether the restore brought them before or after the host said who this caller is.
+  const hostOwner = useHostOwner();
+  const hostOwnerRef = useRef(hostOwner);
+  hostOwnerRef.current = hostOwner;
+  useEffect(() => {
+    if (api !== null && hostOwner === false) dropOwnerOnlyPanels(api);
+  }, [api, hostOwner]);
+
   // Restore once the first workspace has arrived, then (and only then) start saving.
   useEffect(() => {
     const ws = workspaceRef.current;
@@ -121,6 +131,7 @@ export function DockArea() {
     let stopAutosave: (() => void) | null = null;
     void restoreRef.current.result.then((result) => {
       if (cancelled) return;
+      if (hostOwnerRef.current === false) dropOwnerOnlyPanels(api);
       if (result !== null) console.info("[aftermath] layout restore:", result.outcome);
       stopAutosave = startAutosave(api, result?.persistedBody ?? null);
     });

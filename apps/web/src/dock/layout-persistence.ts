@@ -27,6 +27,7 @@ import {
   scmPanelId,
   closeSilently,
   dropEmptyGroups,
+  markPruned,
   panelParams,
 } from "./dock-store";
 
@@ -262,10 +263,29 @@ const prune = (
       seenThreads.add(p.threadId);
     }
   }
-  for (const panel of doomed) panel.api.close();
+  // Not the owner's closes: "Reopen closed tab" never offers what the restore dropped.
+  for (const panel of doomed) {
+    markPruned(panel.id);
+    panel.api.close();
+  }
   for (const panel of deadTerminals) closeSilently(panel);
   dropEmptyGroups(api);
   return doomed.length + deadTerminals.length;
+};
+
+/**
+ * UI 1: Scheduled and From terminal are the host owner's (their RPCs are owner-only, and the
+ * sidebar hides their entries for anyone else). A layout restored in a paired non-owner's window
+ * drops them, silently, once the host has said who this caller is.
+ */
+export const dropOwnerOnlyPanels = (api: DockviewApi): void => {
+  const doomed = api.panels.filter((panel) => {
+    const kind = panelParams(panel)?.kind;
+    return kind === "scheduled" || kind === "from-terminal";
+  });
+  if (doomed.length === 0) return;
+  for (const panel of doomed) closeSilently(panel);
+  dropEmptyGroups(api);
 };
 
 const UNSAVED = (outcome: RestoreOutcome): RestoreResult => ({ outcome, persistedBody: null });
@@ -298,6 +318,8 @@ export const restoreLayoutDetailed = async (
   try {
     api.fromJSON(layout.dockview as unknown as SerializedDockview);
   } catch (e) {
+    // The panels it had added were never the owner's: none of them goes on the reopen stack.
+    for (const panel of api.panels) markPruned(panel.id);
     api.clear();
     console.warn("[aftermath] layout discarded:", errorName(e));
     return UNSAVED("discarded");

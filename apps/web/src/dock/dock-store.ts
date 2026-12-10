@@ -332,11 +332,19 @@ const forgetChat = (key: string): void => {
 const prunedNow = new Set<string>();
 export const wasClosedSilently = (panelId: string): boolean => prunedNow.has(panelId);
 
+/**
+ * The restore is about to remove `panelId` (a prune, a discarded layout): not a close of the
+ * owner's, so "Reopen closed tab" never offers it. Its PTY, if any, is still closed.
+ */
+export const markPruned = (panelId: string): void => {
+  prunedNow.add(panelId);
+  queueMicrotask(() => prunedNow.delete(panelId));
+};
+
 /** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
 export const closeSilently = (panel: IDockviewPanel): void => {
   silentRemovals.add(panel.id);
-  prunedNow.add(panel.id);
-  queueMicrotask(() => prunedNow.delete(panel.id));
+  markPruned(panel.id);
   panel.api.close();
   // Cleared by the removal; a close that removed nothing must not leave the id behind.
   silentRemovals.delete(panel.id);

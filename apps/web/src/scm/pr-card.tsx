@@ -34,10 +34,15 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
   const [form, setForm] = useState<{ title: string; body: string; base: string; draft: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The last status read failed (disconnected, a server error): shown instead of a spinner. */
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const r = await call((c) => c.ScmPrStatus({ projectId }));
-    if (r.ok) setPr(r.value);
+    if (r.ok) {
+      setPr(r.value);
+      setLoadError(null);
+    } else setLoadError(errorText(r.error));
   }, [projectId]);
 
   useEffect(() => {
@@ -75,6 +80,26 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       </p>
     ) : null;
 
+  if (pr === null && loadError !== null) {
+    return (
+      <EmptyState
+        data-testid="scm-pr"
+        data-state="load-failed"
+        icon="pullRequest"
+        title="Could not read the pull request"
+        description={
+          <span data-testid="scm-pr-load-error" className="whitespace-pre-wrap">
+            {loadError}
+          </span>
+        }
+        action={
+          <Button data-testid="scm-pr-retry" variant="outline" size="sm" onClick={() => void load()}>
+            Try again
+          </Button>
+        }
+      />
+    );
+  }
   if (pr === null) {
     return (
       <div data-testid="scm-pr" data-state="loading" className="flex justify-center p-6 text-text-muted">

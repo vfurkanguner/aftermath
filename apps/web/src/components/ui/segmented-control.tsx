@@ -14,13 +14,15 @@ const TRACK = "inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-surface-
 const SEGMENT =
   "inline-flex h-7 min-w-12 flex-1 items-center justify-center gap-1.5 rounded-md px-3 text-ui-base font-medium whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-control data-[state=active]:text-text data-[state=active]:shadow-control data-[state=checked]:bg-control data-[state=checked]:text-text data-[state=checked]:shadow-control [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
 
-type SegmentedContextValue = { value: string; select: (value: string) => void };
+/** `stop`: the segment that takes Tab: the chosen one, else the first enabled (WAI-ARIA radio group). */
+type SegmentedContextValue = { value: string; stop: string; select: (value: string) => void };
 const SegmentedContext = React.createContext<SegmentedContextValue | null>(null);
 
 /**
  * A radio group drawn as segments. One tab stop (the chosen segment); ArrowRight/ArrowDown and
  * ArrowLeft/ArrowUp choose the next/previous enabled segment and move focus to it, wrapping;
- * Home and End choose the first and last. Needs a name (`aria-label`).
+ * Home and End choose the first and last. With nothing chosen, the first enabled segment is the
+ * tab stop. Needs a name (`aria-label`).
  */
 function SegmentedControl({
   value: valueProp,
@@ -43,10 +45,19 @@ function SegmentedControl({
     },
     [valueProp, onValueChange],
   );
-  const ctx = React.useMemo(() => ({ value, select }), [value, select]);
+  const group = React.useRef<HTMLDivElement>(null);
+  const [firstEnabled, setFirstEnabled] = React.useState("");
+  React.useLayoutEffect(() => {
+    const items = Array.from(group.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)') ?? []);
+    const next = items.some((el) => el.dataset.value === value) ? value : (items[0]?.dataset.value ?? "");
+    setFirstEnabled(next);
+  });
+  const stop = firstEnabled === "" ? value : firstEnabled;
+  const ctx = React.useMemo(() => ({ value, stop, select }), [value, stop, select]);
   return (
     <SegmentedContext.Provider value={ctx}>
       <div
+        ref={group}
         role="radiogroup"
         data-slot="segmented-control"
         className={cn(TRACK, className)}
@@ -87,7 +98,7 @@ function SegmentedControlItem({
       data-state={checked ? "checked" : "unchecked"}
       data-value={value}
       data-slot="segmented-control-item"
-      tabIndex={checked ? 0 : -1}
+      tabIndex={ctx?.stop === value ? 0 : -1}
       className={cn(SEGMENT, className)}
       onClick={(e) => {
         onClick?.(e);

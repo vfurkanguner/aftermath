@@ -148,6 +148,12 @@ describe("multiple accounts", () => {
     expect(planChip(fiveOnly, NOW)).toEqual({ accountId: "b", text: "5-hour 13% left", tone: "danger" });
   });
 
+  test("a removed account's rows never set the chip", () => {
+    const fiveOnly = limits.filter((l) => l.window === "five_hour");
+    expect(planChip(fiveOnly, NOW, new Set(["a"]))?.accountId).toBe("a");
+    expect(planChip(limits, NOW, new Set())).toBeNull();
+  });
+
   test("next reset is the earliest still ahead", () => {
     expect(nextReset(limits, NOW)).toBe(NOW + HOUR);
   });
