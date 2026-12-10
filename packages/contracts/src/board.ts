@@ -140,6 +140,7 @@ export const AGENT_BOARD_SERVER_NAME = "aftermath-board";
 export const BOARD_TOOL_NAMES = [
   "board_list_cards",
   "board_card_status",
+  "board_goal_status",
   "board_create_card",
   "board_move_card",
   "board_update_card",
@@ -776,9 +777,48 @@ export type BoardAutoPull = typeof BoardAutoPull.Type;
  * `follow-up-batch`: the weekly card that collects them ("Follow-ups week …", in To do). Neither
  * kind's review opens a new follow-up card. Null: an ordinary card.
  */
-export const CARD_KINDS = ["follow-up", "follow-up-batch"] as const;
+export const CARD_KINDS = ["follow-up", "follow-up-batch", "goal"] as const;
 export type CardKind = (typeof CARD_KINDS)[number];
 export const CardKindSchema = Schema.Literals(CARD_KINDS);
+
+/*
+ * Goals (owner decision 2026-12-11): a two-level Goal → Cards structure. A `goal` card holds no
+ * code (no worktree, runs, review, test or merge; the dispatcher never starts it); its column is
+ * derived from its children's (`goalStatusOf`), never set by hand. A child card points at its goal
+ * (`parentId`); a goal has no parent and a child is no goal and has no children.
+ */
+
+/** "Cards per goal" (`board.goalChildrenMax`): past it a new child is refused. */
+export const BOARD_GOAL_CHILDREN_MAX_KEY = "board.goalChildrenMax";
+export const GOAL_CHILDREN_MAX_DEFAULT = 7;
+export const GOAL_CHILDREN_MAX_MIN = 1;
+export const GOAL_CHILDREN_MAX_MAX = 20;
+/** `board.goalChildrenMax` as stored: an integer in range, else the default. */
+export const parseGoalChildrenMax = (raw: string | null | undefined): number => {
+  const n = raw === null || raw === undefined ? Number.NaN : Number(raw);
+  return Number.isInteger(n) && n >= GOAL_CHILDREN_MAX_MIN && n <= GOAL_CHILDREN_MAX_MAX ? n : GOAL_CHILDREN_MAX_DEFAULT;
+};
+
+/** A goal's progress: its resolved children (Done, or archived) of all of them. */
+export const GoalProgress = Schema.Struct({ done: NonNegativeInt, total: NonNegativeInt });
+export type GoalProgress = typeof GoalProgress.Type;
+
+/**
+ * A goal's children per column (an archived child counts in `archived`, not `backlog`), and how
+ * many of them need the owner (`needsYouOf`).
+ */
+export const GoalChildCounts = Schema.Struct({
+  backlog: NonNegativeInt,
+  todo: NonNegativeInt,
+  in_progress: NonNegativeInt,
+  review: NonNegativeInt,
+  test: NonNegativeInt,
+  merge: NonNegativeInt,
+  done: NonNegativeInt,
+  archived: NonNegativeInt,
+  needsYou: NonNegativeInt,
+});
+export type GoalChildCounts = typeof GoalChildCounts.Type;
 
 export const BoardCard = Schema.Struct({
   id: Schema.String,
@@ -786,6 +826,12 @@ export const BoardCard = Schema.Struct({
   column: BoardColumn,
   /** `cards.kind` (2026-12-08); absent for an ordinary card. */
   kind: Schema.optionalKey(CardKindSchema),
+  /** Goals (2026-12-11): a child card's goal. Absent: the card belongs to no goal. */
+  parentId: Schema.optionalKey(Schema.String),
+  /** On a goal only: its resolved children of all (`column` is derived from them). */
+  progress: Schema.optionalKey(GoalProgress),
+  /** On a goal only: its children per column, and how many need the owner. */
+  childCounts: Schema.optionalKey(GoalChildCounts),
   /** A fractional-index key; cards sort by it within a column. */
   rank: Schema.String,
   title: Schema.String,
@@ -1172,6 +1218,16 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "uncommitted",
     /** A move of an archived card (Backlog, `cancelled`) out of Backlog: Restore it first. */
     "archived",
+    /** Goals: a goal's own move or run (its column is derived from its children); archive/restore only. */
+    "goal",
+    /** Goals: two levels only (a goal with a parent, a child that is a goal, a parent that is no goal). */
+    "goal-level",
+    /** Goals: the goal already has `board.goalChildrenMax` cards. */
+    "goal-full",
+    /** Goals: archiving a goal with open children: confirm with `withChildren` to archive them too. */
+    "goal-open-children",
+    /** Goals: only the owner (or the goal's planning run) makes goals and their cards. */
+    "goal-owner-only",
   ]),
 }) {}
 
@@ -1271,6 +1327,10 @@ export const BoardRpcs = RpcGroup.make(
       accountId: Schema.optionalKey(Schema.String),
       /** C1 dispatcher: the cards it depends on, written with it; refused: `DependencyInvalid`, nothing made. */
       dependsOn: Schema.optionalKey(Schema.Array(Schema.String)),
+      /** Goals: `goal` makes a goal (kept in Backlog; its column is derived). */
+      kind: Schema.optionalKey(Schema.Literal("goal")),
+      /** Goals: the goal this card belongs to (`CardInvalid("goal-level" | "goal-full")` when it may not). */
+      parentId: Schema.optionalKey(Schema.String),
     },
     success: BoardCard,
     error: Schema.Union([NotFound, CardInvalid, AccountNotFound, AccountInvalid, DependencyInvalid, DbError]),
@@ -1332,9 +1392,11 @@ export const BoardRpcs = RpcGroup.make(
    * `cancelled` attention: the Backlog's "Archived" group, never started or merged); `false`
    * restores an archived one to Backlog (nothing starts). A card outside Backlog fails
    * `CardInvalid("column")`; one with a live run `CardBusy`. Already so: nothing changes.
+   * Goals: archiving a goal with open children fails `CardInvalid("goal-open-children")` (the UI
+   * asks), unless `withChildren`: then its open children are archived with it.
    */
   Rpc.make("SetCardArchived", {
-    payload: { cardId: Schema.String, archived: Schema.Boolean },
+    payload: { cardId: Schema.String, archived: Schema.Boolean, withChildren: Schema.optionalKey(Schema.Boolean) },
     success: BoardCard,
     error: Schema.Union([CardNotFound, CardBusy, CardInvalid, DbError]),
   }),

@@ -290,6 +290,7 @@ import {
   turnTakesSlotNow,
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
+import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
 import {
@@ -937,6 +938,12 @@ export interface KanbanEngineShape {
     cardId: string,
     archived: boolean,
     actor?: Actor,
+    /**
+     * Goals: archiving a goal whose cards are not all Done or archived fails
+     * `CardInvalid("goal-open-children")` (the owner is asked) unless this is true: then those
+     * cards are archived with it (moved to Backlog first; any with a live run: `CardBusy`).
+     */
+    withChildren?: boolean,
   ) => Effect.Effect<boolean, CardNotFound | CardBusy | CardInvalid>;
   /**
    * 2026-12-08: the weekly follow-ups batch (a scheduled task's run, no agent turn), under the
@@ -1309,6 +1316,35 @@ export const archiveWrite = (cardId: string, archived: boolean) =>
     // its findings already live in the weekly card, so the next batch never collects it again.
     if (!archived && now.value.followUpOf !== null) yield* Cards.clearFollowUp(cardId);
     return archived ? ("archived" as const) : ("restored" as const);
+  });
+
+/**
+ * Goals, under the project lock, before the goal itself is archived: its open cards (neither Done
+ * nor archived). `ask`: there are some and the owner has not confirmed (`withChildren`): nothing
+ * is written, and the owner is asked (their titles). `busy`: one has a live run: nothing is written.
+ * Else each is moved to the top of Backlog when elsewhere (`beforeArchive` first) and archived.
+ */
+export const archiveGoalCardsWrite = <R>(p: {
+  readonly projectId: string;
+  readonly goalId: string;
+  readonly withChildren: boolean;
+  readonly busy: (cardId: string) => boolean;
+  readonly beforeArchive: (cardId: string) => Effect.Effect<void, never, R>;
+}) =>
+  Effect.gen(function* () {
+    const open = openChildrenOf(yield* Cards.listByProject(p.projectId), p.goalId);
+    if (open.length === 0) return { kind: "archived", archived: [] as ReadonlyArray<string> } as const;
+    if (!p.withChildren) return { kind: "ask", titles: open.map((c) => c.title) } as const;
+    if (open.some((c) => p.busy(c.id))) return { kind: "busy" } as const;
+    for (const child of open) {
+      yield* p.beforeArchive(child.id);
+      if (child.column !== "backlog") {
+        const rank = rankAt(yield* Cards.neighbours(p.projectId, "backlog"), 0);
+        yield* Cards.move(child.id, "backlog", rank).pipe(Effect.orDie);
+      }
+      yield* archiveWrite(child.id, true);
+    }
+    return { kind: "archived", archived: open.map((c) => c.id) } as const;
   });
 
 /** Follow-ups E (lives in follow-ups.ts so the weekly batch's archive writes it too). */
@@ -4608,6 +4644,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // Remote final wave M1: and the account behind it (an agent's: its calling turn's starter).
         const startAccountId = agent !== undefined ? agent.starterAccountId : actor?.accountId;
         const first = yield* getCard(cardId);
+        // Goals: a goal's column follows its cards; it is never moved (archive/restore only), and
+        // so it never reaches a run column, a review, a test or the merge queue.
+        if (goalMoveRefused(first, asked)) {
+          return yield* Effect.fail(
+            agent === undefined ? new CardInvalid({ reason: "goal" }) : new AgentMoveRefused({ message: GOAL_MOVE_REFUSED }),
+          );
+        }
         // Thread move follow-up (2026-12-07): while its chat moves to another machine (or arrives
         // here), the card stays put. The bundle carries its column, the move captures its worktree,
         // and a committed move deletes it: a run, a merge or a new column now would be lost or race.
@@ -5427,9 +5470,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
 
     const stop: KanbanEngineShape["stop"] = (cardId, actor) => stopCore(cardId, actor).pipe(Effect.asVoid);
 
-    const archive: KanbanEngineShape["archive"] = (cardId, archived, actor) =>
+    const archive: KanbanEngineShape["archive"] = (cardId, archived, actor, withChildren = false) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
+        /** Goals: the open cards archived with their goal. */
+        let archivedChildren: ReadonlyArray<string> = [];
         const did = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
@@ -5438,6 +5483,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return yield* Effect.fail(new CardBusy({ reason: live.phase === "running" ? "running" : "queued" }));
             }
             const before = yield* Cards.get(cardId).pipe(withDb);
+            if (archived && Option.isSome(before) && isGoal(before.value) && before.value.attention !== "cancelled") {
+              const cascade = yield* archiveGoalCardsWrite({
+                projectId: first.projectId,
+                goalId: cardId,
+                withChildren,
+                busy: (id) => liveRunOf(id) !== undefined,
+                // A test that only waits (Test column) is the owner's intent, not work: it goes first.
+                beforeArchive: (id) => cancelWaitingTest(id).pipe(Effect.asVoid),
+              }).pipe(withDb);
+              if (cascade.kind === "ask") return yield* Effect.fail(new CardInvalid({ reason: "goal-open-children" }));
+              if (cascade.kind === "busy") return yield* Effect.fail(new CardBusy({ reason: "running" }));
+              archivedChildren = cascade.archived;
+            }
             const outcome = yield* archiveWrite(cardId, archived).pipe(withDb);
             if (outcome === "gone") return yield* Effect.fail(new CardNotFound({ cardId }));
             if (outcome === "column") return yield* Effect.fail(new CardInvalid({ reason: "column" }));
@@ -5455,6 +5513,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             actor,
           ).pipe(withDb);
           if (did.cleared !== null) yield* CardActivity.add(cardId, did.cleared).pipe(withDb);
+          for (const child of archivedChildren) {
+            yield* CardActivity.add(child, `${CardActivity.ARCHIVED_LINE} with its goal “${first.title}”`).pipe(withDb);
+          }
           yield* changed(first.projectId);
         }
         return did !== null;

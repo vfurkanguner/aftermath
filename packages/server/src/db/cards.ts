@@ -91,6 +91,8 @@ export const CardRow = Schema.Struct({
   kind: Schema.NullOr(CardKindSchema),
   followUpKeys: Schema.fromJsonString(Schema.Array(Schema.String)),
   followUpOf: Schema.NullOr(Schema.String),
+  /** Goals (0055): a child card's goal (null: no goal). Two levels only (`kanban/goals.ts`). */
+  parentId: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -126,7 +128,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
     THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
-  created_at AS createdAt, updated_at AS updatedAt`;
+  parent_id AS parentId, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -251,6 +253,8 @@ export const insert = (c: {
   /** 2026-12-08: a harness follow-up card's kind and its findings' keys. */
   readonly kind?: CardKind;
   readonly followUpKeys?: ReadonlyArray<string>;
+  /** Goals (2026-12-11): the child card's goal; the caller checked the two-level rules. */
+  readonly parentId?: string | null;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -259,11 +263,11 @@ export const insert = (c: {
     const task = c.createdByTask;
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
         created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
-        created_at, updated_at)
+        parent_id, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
-        ${now}, ${now})`;
+        ${c.parentId ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 
@@ -644,11 +648,21 @@ export const remove = (id: string) =>
             FROM (SELECT value FROM json_each(cards.depends_on) WHERE value <> ${id} ORDER BY key) d)
           WHERE depends_on IS NOT NULL
             AND EXISTS (SELECT 1 FROM json_each(cards.depends_on) WHERE value = ${id})`;
+        // Goals: a deleted goal's cards stay, as ordinary cards (no foreign key does it).
+        yield* sql`UPDATE cards SET parent_id = NULL WHERE parent_id = ${id}`;
         yield* sql`DELETE FROM cards WHERE id = ${id}`;
       }),
     );
   }).pipe(Effect.orDie);
 export { remove as delete };
+
+/** Goals: how many cards belong to the goal (any column, archived ones included). */
+export const childCount = (goalId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM cards WHERE parent_id = ${goalId}`;
+    return Number(rows[0]?.n ?? 0);
+  }).pipe(Effect.orDie);
 
 /** The ranks of one column, in order: what a new rank is generated between. */
 export const neighbours = (projectId: string, column: BoardColumn) =>

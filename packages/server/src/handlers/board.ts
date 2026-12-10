@@ -111,6 +111,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       // default would be `auto`); its thread, made when a run starts, carries the card's mode.
       CreateCard: (payload) =>
         Effect.all([currentActor, isRemoteNonOwner]).pipe(
+          // Goals: only the owner makes goals and their cards (a non-owner's grant is not enough).
+          Effect.tap(([, nonOwner]) =>
+            nonOwner && (payload.kind !== undefined || payload.parentId !== undefined)
+              ? Effect.fail(new CardInvalid({ reason: "goal-owner-only" }))
+              : Effect.void,
+          ),
           Effect.flatMap(([actor, nonOwner]) =>
             board.create({
               ...payload,
@@ -156,9 +162,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             dbBoundary("MoveCard"),
           ),
       // 2026-12-07: the owner's Archive / Restore to Backlog (owner-only by the access map).
-      SetCardArchived: ({ cardId, archived }) =>
+      SetCardArchived: ({ cardId, archived, withChildren }) =>
         currentActor.pipe(
-          Effect.flatMap((actor) => engine.archive(cardId, archived, actor)),
+          Effect.flatMap((actor) => engine.archive(cardId, archived, actor, withChildren === true)),
           Effect.andThen(board.cardView(cardId)),
           dbBoundary("SetCardArchived"),
         ),

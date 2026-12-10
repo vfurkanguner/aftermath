@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
   AccountInvalid,
+  BOARD_COLUMNS,
+  BOARD_GOAL_CHILDREN_MAX_KEY,
+  isArchived,
+  needsYouOf,
+  parseGoalChildrenMax,
   ATTENTION_NOTE_MAX,
   harnessCardTitleOf,
   type AccountNotFound,
@@ -101,6 +106,7 @@ import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
+import { goalStatusOf, placementRefusal } from "./goals.js";
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -186,6 +192,16 @@ export interface BoardServiceShape {
      * recorded under the same lock (`CardRow.nonOwnerAuthor`), so the dispatcher starts it as them.
      */
     readonly nonOwnerAuthor?: string | undefined;
+    /**
+     * Goals: `goal` makes a goal, stored in Backlog whatever `column` says (its column is derived).
+     * The caller has checked who may (`mayManageGoal`).
+     */
+    readonly kind?: "goal" | undefined;
+    /**
+     * Goals: the goal the card belongs to, checked under the lock (`placementRefusal`): refused
+     * `CardInvalid("goal-level" | "goal-full")`, nothing made. The caller has checked who may.
+     */
+    readonly parentId?: string | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   readonly update: (p: {
     readonly cardId: string;
@@ -464,6 +480,7 @@ export const boardServiceLayer = (
         imageCount,
         testsPassed: card.column === "done" || card.column === "merge" ? (testsPassed.get(card.id) ?? null) : null,
         ...(card.kind === null ? {} : { kind: card.kind }),
+        ...(card.parentId === null ? {} : { parentId: card.parentId }),
         ...((card.column === "done" || card.column === "merge") && card.sandboxSkipCount > 0
           ? { sandboxSkipped: card.sandboxSkipCount }
           : {}),
@@ -489,6 +506,34 @@ export const boardServiceLayer = (
         ...(harnessCard !== null ? { harnessCard } : {}),
         updatedAt: card.updatedAt,
       };
+    };
+
+    /**
+     * Goals: each goal of the board takes its derived column, progress and child counts from its
+     * children as the board shows them (`goalStatusOf`; an archived goal stays archived in
+     * Backlog), and the board is put back in column order (a goal's place within its shown
+     * column follows its rank's order among the board's cards).
+     */
+    const withGoals = (cards: ReadonlyArray<BoardCard>): ReadonlyArray<BoardCard> => {
+      if (!cards.some((c) => c.kind === "goal")) return cards;
+      const maxRounds = engine.agentSettings().autoRounds;
+      const shown = cards.map((c) => {
+        if (c.kind !== "goal") return c;
+        // A board card shows an archived card's `cancelled` attention as its badge.
+        const status = goalStatusOf(
+          cards
+            .filter((k) => k.parentId === c.id)
+            .map((card) => ({ column: card.column, attention: isArchived(card) ? "cancelled" : null, card })),
+          (k) => needsYouOf(k.card, maxRounds) !== null,
+        );
+        return {
+          ...c,
+          column: isArchived(c) ? c.column : status.column,
+          progress: status.progress,
+          childCounts: status.childCounts,
+        };
+      });
+      return BOARD_COLUMNS.flatMap((column) => shown.filter((c) => c.column === column));
     };
 
     /** 1-based positions of the queued cards of a project, in In Progress order, then Review's (queued reviews). */
@@ -569,7 +614,7 @@ export const boardServiceLayer = (
           mergeAuto,
           autoRounds: engine.agentSettings().autoRounds,
           ...(flakyTests > 0 ? { flakyTests } : {}),
-          cards: cards.map((c) =>
+          cards: withGoals(cards.map((c) =>
             toBoardCard(
               c,
               byCard.get(c.id),
@@ -582,7 +627,7 @@ export const boardServiceLayer = (
               mergePositions,
               git?.baseBehind,
             ),
-          ),
+          )),
         };
         return board;
       });
@@ -706,6 +751,11 @@ export const boardServiceLayer = (
     const cardView: BoardServiceShape["cardView"] = (cardId) =>
       Effect.gen(function* () {
         const card = yield* getCard(cardId);
+        // Goals: a goal's column and counts come from its children, as the board shows them.
+        if (card.kind === "goal") {
+          const shown = (yield* buildBoard(card.projectId, false)).cards.find((c) => c.id === cardId);
+          if (shown !== undefined) return shown;
+        }
         const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
         const images = yield* Cards.images(cardId).pipe(withDb);
         const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
@@ -828,6 +878,13 @@ export const boardServiceLayer = (
         ? Effect.fail(new CardInvalid({ reason: "description-too-large" }))
         : Effect.succeed(description);
 
+    /** Goals: "Cards per goal" (`board.goalChildrenMax`), read when a child is made. */
+    const goalChildrenMax = Settings.get(BOARD_GOAL_CHILDREN_MAX_KEY).pipe(
+      withDb,
+      Effect.map((raw) => parseGoalChildrenMax(Option.getOrNull(raw))),
+      Effect.orElseSucceed(() => parseGoalChildrenMax(null)),
+    );
+
     const create: BoardServiceShape["create"] = (p) =>
       engine.withProject(
         p.projectId,
@@ -844,16 +901,30 @@ export const boardServiceLayer = (
             return yield* Effect.fail(new NotFound({ what: "model", id: model }));
           }
           const accountId = yield* cardAccount(agent, p.accountId);
-          const column: BoardColumn = p.column;
+          const kind = p.kind ?? null;
+          // Goals: a goal holds no code, so it is kept in Backlog (no run column ever sees it).
+          const column: BoardColumn = kind === "goal" ? "backlog" : p.column;
           // Runs start from a move only (the engine), never from a create.
           if (column === "in_progress" || column === "test") {
             return yield* Effect.fail(new CardInvalid({ reason: "column" }));
+          }
+          const parentId = p.parentId ?? null;
+          if (parentId !== null) {
+            const parent = yield* Cards.get(parentId).pipe(withDb);
+            const found = Option.isSome(parent) && parent.value.projectId === p.projectId ? parent.value : null;
+            const refusal = placementRefusal({
+              kind,
+              parent: found ?? { kind: null, parentId: null },
+              childCount: found === null ? 0 : yield* Cards.childCount(parentId).pipe(withDb),
+              max: yield* goalChildrenMax,
+            });
+            if (refusal !== null) return yield* Effect.fail(new CardInvalid({ reason: refusal.reason }));
           }
           const id = randomUUID();
           const dependsOn = p.dependsOn ?? [];
           if (dependsOn.length > 0) {
             const cards = yield* Cards.listByProject(p.projectId).pipe(withDb);
-            const refusal = checkDependsOn({ cardId: id, ids: dependsOn, cards });
+            const refusal = checkDependsOn({ cardId: id, ids: dependsOn, cards, self: { kind, parentId } });
             if (refusal !== null) return yield* Effect.fail(new DependencyInvalid({ message: refusal }));
           }
           const ranks = yield* Cards.neighbours(p.projectId, column).pipe(withDb);
@@ -877,6 +948,8 @@ export const boardServiceLayer = (
                   accountId,
                   ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
                   ...(p.createdByTask === undefined ? {} : { createdByTask: p.createdByTask }),
+                  ...(kind === null ? {} : { kind }),
+                  parentId,
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
@@ -900,7 +973,9 @@ export const boardServiceLayer = (
       ).pipe(
         Effect.tap(() => engine.changed(p.projectId)),
         // C1: a card entering Todo may start by itself.
-        Effect.tap(() => (p.column === "todo" && p.holdFromDispatch === undefined ? engine.requestDispatch() : Effect.void)),
+        Effect.tap(() =>
+          p.column === "todo" && p.kind !== "goal" && p.holdFromDispatch === undefined ? engine.requestDispatch() : Effect.void,
+        ),
         Effect.flatMap((id) => cardView(id).pipe(Effect.orDie)),
       );
 
