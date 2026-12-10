@@ -5,6 +5,7 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { useOverlayRoot } from "./overlay-root";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
 /*
  * A right-click menu with the same look as `dropdown-menu` (the macOS layer in styles.css styles
@@ -89,24 +90,54 @@ function ContextMenuContent({ className, onFocus, ...props }: React.ComponentPro
 const ITEM =
   "relative flex cursor-default items-center gap-2 px-2 py-1.5 outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-icon-md";
 
+/**
+ * `disabledReason` (with `disabled`): why the item cannot run, as a tooltip on hover and in its
+ * accessible description, so a greyed-out item never leaves the owner guessing.
+ */
 function ContextMenuItem({
   className,
   inset,
   variant = "default",
+  disabledReason,
+  children,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Item> & { inset?: boolean; variant?: "default" | "destructive" }) {
-  return (
+}: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
+  inset?: boolean;
+  variant?: "default" | "destructive";
+  disabledReason?: string;
+}) {
+  const reasonId = React.useId();
+  const explained = props.disabled === true && disabledReason !== undefined;
+  const item = (
     <ContextMenuPrimitive.Item
       data-slot="context-menu-item"
       data-inset={inset}
       data-variant={variant}
+      data-disabled-reason={explained ? disabledReason : undefined}
+      aria-describedby={explained ? reasonId : undefined}
       className={cn(
         ITEM,
         "data-[inset]:pl-8 data-[variant=destructive]:text-danger-text [&_svg:not([class*='text-'])]:text-text-muted",
+        // The tooltip needs the pointer: the item still does nothing (Radix ignores a disabled select).
+        explained && "data-[disabled]:pointer-events-auto",
         className,
       )}
       {...props}
-    />
+    >
+      {children}
+      {explained ? (
+        <span id={reasonId} hidden>
+          {disabledReason}
+        </span>
+      ) : null}
+    </ContextMenuPrimitive.Item>
+  );
+  if (!explained) return item;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{item}</TooltipTrigger>
+      <TooltipContent side="right">{disabledReason}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -167,22 +198,40 @@ function ContextMenuSub(props: React.ComponentProps<typeof ContextMenuPrimitive.
   return <ContextMenuPrimitive.Sub data-slot="context-menu-sub" {...props} />;
 }
 
+/** `disabledReason` (with `disabled`): as on `ContextMenuItem`, why the submenu cannot open. */
 function ContextMenuSubTrigger({
   className,
   inset,
   children,
+  disabledReason,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & { inset?: boolean }) {
-  return (
+}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & { inset?: boolean; disabledReason?: string }) {
+  const reasonId = React.useId();
+  const explained = props.disabled === true && disabledReason !== undefined;
+  const trigger = (
     <ContextMenuPrimitive.SubTrigger
       data-slot="context-menu-sub-trigger"
       data-inset={inset}
-      className={cn(ITEM, "data-[inset]:pl-8", className)}
+      data-disabled-reason={explained ? disabledReason : undefined}
+      aria-describedby={explained ? reasonId : undefined}
+      className={cn(ITEM, "data-[inset]:pl-8", explained && "data-[disabled]:pointer-events-auto", className)}
       {...props}
     >
       {children}
       <ChevronRightIcon className="ml-auto size-icon-md" />
+      {explained ? (
+        <span id={reasonId} hidden>
+          {disabledReason}
+        </span>
+      ) : null}
     </ContextMenuPrimitive.SubTrigger>
+  );
+  if (!explained) return trigger;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+      <TooltipContent side="right">{disabledReason}</TooltipContent>
+    </Tooltip>
   );
 }
 

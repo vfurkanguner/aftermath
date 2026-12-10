@@ -325,9 +325,18 @@ const forgetChat = (key: string): void => {
   }
 };
 
+/**
+ * Panels closed by `closeSilently` during this task: a restore's prune is no close of the owner's,
+ * so "Reopen closed tab" never offers it (`tab-actions`, whose listener runs after ours).
+ */
+const prunedNow = new Set<string>();
+export const wasClosedSilently = (panelId: string): boolean => prunedNow.has(panelId);
+
 /** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
 export const closeSilently = (panel: IDockviewPanel): void => {
   silentRemovals.add(panel.id);
+  prunedNow.add(panel.id);
+  queueMicrotask(() => prunedNow.delete(panel.id));
   panel.api.close();
   // Cleared by the removal; a close that removed nothing must not leave the id behind.
   silentRemovals.delete(panel.id);
@@ -345,6 +354,54 @@ const dockTerminalIds = (): ReadonlySet<string> => {
   return ids;
 };
 addKnownTerminalIds(dockTerminalIds);
+
+/** The dock, for the tab menu's moves and closes (`tab-actions`); `null` before it exists. */
+export const getDockApi = (): DockviewApi | null => dockApi;
+
+/**
+ * UI 6 "Reopen closed tab": adds a panel back at `groupId`/`index` when that group is still there,
+ * else in the active group. Singletons (Usage, a board, Source Control) keep their fixed id, so a
+ * second copy never opens; returns the panel id.
+ */
+export const addPanelBack = (opts: {
+  component: string;
+  params: DockPanelParams;
+  id?: string;
+  groupId?: string;
+  index?: number;
+}): string | null => {
+  const api = dockApi;
+  if (api === null) return null;
+  if (opts.id !== undefined) {
+    const existing = api.getPanel(opts.id);
+    if (existing !== undefined) {
+      existing.api.setActive();
+      return existing.id;
+    }
+  }
+  const id = opts.id ?? `${PANEL_ID_PREFIX}${crypto.randomUUID()}`;
+  const group = opts.groupId === undefined ? undefined : api.getGroup(opts.groupId);
+  const base = {
+    id,
+    component: opts.component,
+    tabComponent: opts.component,
+    params: opts.params,
+    minimumWidth: PANEL_MIN_WIDTH_PX,
+  };
+  if (group !== undefined) {
+    api.addPanel<DockPanelParams>({
+      ...base,
+      position: { referenceGroup: group.id, direction: "within", index: Math.min(opts.index ?? group.panels.length, group.panels.length) },
+    });
+  } else if (api.activeGroup !== undefined) {
+    api.addPanel<DockPanelParams>({ ...base, position: { referenceGroup: api.activeGroup, direction: "within" } });
+  } else {
+    api.addPanel<DockPanelParams>(base);
+  }
+  api.getPanel(id)?.api.setActive();
+  refresh();
+  return id;
+};
 
 export const setDockApi = (api: DockviewApi | null): void => {
   if (api === dockApi) return;

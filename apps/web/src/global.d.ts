@@ -19,6 +19,8 @@ declare global {
       onWindowShown?: (listener: (shown: boolean) => void) => () => void;
       /** Whether the window can be seen right now. */
       windowShown?: () => boolean;
+      /** The app menu's items that act in the page (File › Reopen Closed Tab); returns the remover. */
+      onMenuCommand?: (listener: (command: string) => void) => () => void;
       /** Settings → Other Macs → Connect: opens (or focuses) that paired host's window. */
       openRemoteWindow?: (hostId: string) => Promise<boolean>;
       /** Dictation in the composer: the desktop's on-device recogniser (absent in a browser). */
