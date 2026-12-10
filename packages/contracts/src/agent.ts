@@ -5,7 +5,7 @@ import { AGENT_BOARD_SERVER_NAME, REVIEW_SERVER_NAME, REVIEW_TOOL_NAME } from ".
 import { type AgentInfo, TURN_FAILURE_REASONS } from "./domain.js";
 import type { AgentEvent, QuestionAnswers, SubagentSignal } from "./events.js";
 import type { McpConnection } from "./mcp-apps.js";
-import type { MediaKind, MediaMime } from "./media.js";
+import type { AttachmentKind } from "./media.js";
 import type { UsageSnapshot } from "./usage-totals.js";
 
 /** Domain adapter interface (spec §7.4). Browser-safe: type imports, Schema and plain constants only. */
@@ -42,11 +42,20 @@ export const approvalAccess = (toolName: string): "read" | "write" | "run" =>
 export interface TurnAttachment {
   readonly id: string;
   readonly name: string;
-  readonly mime: MediaMime;
-  readonly kind: MediaKind;
+  /** The sniffed type (a `MEDIA_TYPES` key for an image or video). */
+  readonly mime: string;
+  readonly kind: AttachmentKind;
   readonly size: number;
-  /** Absolute path of the stored file in the attachments dir (server-side only). */
+  /**
+   * Absolute path of the stored file in the attachments dir (server-side only). The dir is
+   * readable to sandboxed turns (`allowRead`), so a path is how a non-inlined file reaches the agent.
+   */
   readonly path: string;
+  /**
+   * Judged at bind: a text file within the owner's inline cap, a PDF within the document limits
+   * (`planAttachmentDelivery` decides from it); true for images, false for videos and other files.
+   */
+  readonly inline: boolean;
 }
 
 export interface TurnInput {

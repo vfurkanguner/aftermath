@@ -1,23 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, constants, mkdirSync, realpathSync } from "node:fs";
-import { appendFile, lstat, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { appendFile, lstat, open, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  ATTACHMENT_DEFAULTS,
   ATTACHMENT_NAME_MAX,
+  ATTACHMENT_PREVIEW_BYTES,
+  type AttachmentKind,
+  type AttachmentPrefs,
   AttachmentRejected,
   type AttachmentRef,
   type AttachmentRejectedReason,
+  type AttachmentSecretHit,
   DbError,
   MAX_ATTACHMENTS_PER_MESSAGE,
-  MEDIA_TYPES,
-  type MediaKind,
-  type MediaMime,
+  PDF_DOCUMENT_MAX_BYTES,
+  PDF_DOCUMENT_MAX_PAGES,
+  PDF_DOCUMENT_THREAD_BYTES,
   StorageError,
   type StoredAttachmentRef,
   type TurnAttachment,
   UPLOAD_CHUNK_BYTES,
-  maxBytesFor,
-  mediaKindOf,
+  attachmentMaxBytes,
+  declaredKindOf,
+  isMediaKind,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
@@ -30,7 +36,57 @@ import {
   UPLOAD_IDLE_MS,
 } from "../config.js";
 import * as Attachments from "../db/attachments.js";
-import { SNIFF_BYTES, sniffHead } from "./sniff.js";
+import { findSecrets } from "../kanban/diff-gates.js";
+import { SNIFF_BYTES, classifyHead, looksLikeText, pdfPageCount } from "./sniff.js";
+
+/** A PDF whose pages cannot be counted (compressed object streams) is sent as a document only up to this size. */
+const PDF_UNCOUNTED_DOCUMENT_BYTES = 4_194_304;
+/** At most this many secret hits are reported for one file. */
+const SECRET_HITS_MAX = 5;
+
+/** The secrets in a text, masked, each kind and mask once, at most `SECRET_HITS_MAX`. */
+export const secretsIn = (text: string): ReadonlyArray<AttachmentSecretHit> => {
+  const seen = new Set<string>();
+  const out: AttachmentSecretHit[] = [];
+  for (const line of text.split("\n")) {
+    for (const hit of findSecrets(line)) {
+      const key = `${hit.kind}\u0000${hit.masked}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(hit);
+      if (out.length >= SECRET_HITS_MAX) return out;
+    }
+  }
+  return out;
+};
+
+/**
+ * Whether a stored attachment goes into the prompt itself (`TurnAttachment.inline`): an image
+ * always; a text file within the inline cap whose whole content reads as text; a PDF within the
+ * document limits. Read failures answer false: the file then goes as a path.
+ */
+export const inlineFor = async (
+  kind: string,
+  size: number,
+  path: string,
+  prefs: AttachmentPrefs,
+): Promise<boolean> => {
+  try {
+    if (kind === "image") return true;
+    if (kind === "text") {
+      if (size > prefs.textInlineMaxBytes) return false;
+      return looksLikeText(new Uint8Array(await readFile(path)), false);
+    }
+    if (kind === "pdf") {
+      if (size > PDF_DOCUMENT_MAX_BYTES) return false;
+      const pages = pdfPageCount(new Uint8Array(await readFile(path)));
+      return pages === 0 ? size <= PDF_UNCOUNTED_DOCUMENT_BYTES : pages <= PDF_DOCUMENT_MAX_PAGES;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
 
 /** Owner-only: nobody else on the machine may list or read the attachments. */
 const DIR_MODE = 0o700;
@@ -81,21 +137,24 @@ const removeQuietly = (path: string): Promise<boolean> =>
     () => false,
   );
 
-const isMediaMime = (mime: string): mime is MediaMime => Object.hasOwn(MEDIA_TYPES, mime);
-
 const rejected = (
   reason: AttachmentRejectedReason,
-  kind: MediaKind | null,
+  kind: AttachmentKind | null,
   attachmentId?: string,
+  maxBytes?: number,
 ): AttachmentRejected =>
-  new AttachmentRejected(
-    attachmentId === undefined ? { reason, kind } : { reason, kind, attachmentId },
-  );
+  new AttachmentRejected({
+    reason,
+    kind,
+    ...(attachmentId === undefined ? {} : { attachmentId }),
+    ...(maxBytes === undefined ? {} : { maxBytes }),
+  });
 
 interface Upload {
   readonly id: string;
   readonly name: string;
-  readonly kind: MediaKind;
+  /** The declared kind (`declaredKindOf`): the commit judges the bytes against it. */
+  readonly kind: AttachmentKind;
   readonly size: number;
   readonly partialPath: string;
   /** The RPC connection that began it; its close drops the upload and frees the slot. */
@@ -145,11 +204,19 @@ export interface AttachmentStoreShape {
    */
   readonly checkPending: (
     ids: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<StoredAttachmentRef>, AttachmentRejected>;
+  ) => Effect.Effect<ReadonlyArray<StoredAttachmentRef & { readonly kind: AttachmentKind }>, AttachmentRejected>;
   /** Returns a turn's attachments to pending: the turn they were bound to never started. */
   readonly unbindTurn: (turnId: string) => Effect.Effect<void>;
   /** Boot only, before the listener: partial uploads, expired pending rows, orphan files. */
   readonly collectGarbage: Effect.Effect<number>;
+  /** A text attachment's first `ATTACHMENT_PREVIEW_BYTES`; `not-text` for any other kind. */
+  readonly preview: (
+    attachmentId: string,
+  ) => Effect.Effect<
+    { readonly text: string; readonly truncated: boolean } | "unknown" | "not-text" | "missing"
+  >;
+  /** A stored attachment's file path; None when unknown. */
+  readonly pathOf: (attachmentId: string) => Effect.Effect<Option.Option<string>>;
   /** Diagnostics: in-progress uploads held. */
   readonly uploadCount: () => number;
   /**
@@ -170,7 +237,8 @@ const ensureDir = (path: string): string => {
   return realpathSync.native(path);
 };
 
-export const attachmentStoreLayer = (dataDir: string) =>
+/** `prefs`: the owner's caps, read on every upload and bind (Settings may change them at any time). */
+export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPrefs = () => ATTACHMENT_DEFAULTS) =>
   Layer.effect(
     AttachmentStore,
     Effect.gen(function* () {
@@ -231,10 +299,10 @@ export const attachmentStoreLayer = (dataDir: string) =>
       );
 
       /** A rejection on a known upload ends it: the client starts over with a new Begin. */
-      const reject = (upload: Upload, reason: AttachmentRejectedReason, kind: MediaKind | null) =>
+      const reject = (upload: Upload, reason: AttachmentRejectedReason, kind: AttachmentKind | null, maxBytes?: number) =>
         Effect.promise(() => drop(upload)).pipe(
           Effect.andThen(log(`upload ${upload.id} rejected: ${reason}`)),
-          Effect.andThen(Effect.fail(rejected(reason, kind, upload.id))),
+          Effect.andThen(Effect.fail(rejected(reason, kind, upload.id, maxBytes))),
         );
 
       const withUpload = <A, E>(
@@ -259,10 +327,10 @@ export const attachmentStoreLayer = (dataDir: string) =>
 
       const begin: AttachmentStoreShape["begin"] = ({ name, mime, size, clientId, accountId }) =>
         Effect.gen(function* () {
-          if (!isMediaMime(mime)) return yield* Effect.fail(rejected("unsupported-type", null));
-          const kind = mediaKindOf(mime);
-          if (kind === null) return yield* Effect.fail(rejected("unsupported-type", null));
-          if (size > maxBytesFor(kind)) return yield* Effect.fail(rejected("too-large", kind));
+          // Any file (owner request 2026-12-10): the declared type and name pick the cap only.
+          const kind = declaredKindOf(mime, name);
+          const max = attachmentMaxBytes(kind, prefs());
+          if (size > max) return yield* Effect.fail(rejected("too-large", kind, undefined, max));
           // Bounds what a token holder can park on disk before the idle drop or the next boot.
           if (uploads.size >= MAX_PENDING_UPLOADS) {
             yield* logLimit("too many uploads in progress");
@@ -334,11 +402,26 @@ export const attachmentStoreLayer = (dataDir: string) =>
               Effect.tapError(() => Effect.promise(() => drop(upload))),
             );
             if (size !== upload.size) return yield* reject(upload, "incomplete", upload.kind);
-            const sniffed = yield* Effect.promise(() => sniffHead(head));
-            if (sniffed === null) return yield* reject(upload, "unsupported-type", null);
-            if (sniffed.kind !== upload.kind) return yield* reject(upload, "type-mismatch", sniffed.kind);
+            const sniffed = yield* Effect.promise(() => classifyHead(head, upload.name, size > head.byteLength));
+            // Declared an image and found a video (or the other way): refused, as before. Declared
+            // media whose bytes are something else (a PDF or text the OS tagged image/png) is
+            // whatever the bytes say: any file attaches, judged by its content.
+            if (isMediaKind(upload.kind) && isMediaKind(sniffed.kind) && sniffed.kind !== upload.kind) {
+              return yield* reject(upload, "type-mismatch", sniffed.kind);
+            }
+            // Otherwise the bytes decide the kind, and so the cap (a "file" that is really a PDF).
+            const max = attachmentMaxBytes(sniffed.kind, prefs());
+            if (upload.size > max) return yield* reject(upload, "too-large", sniffed.kind, max);
+            // A text file that will be inlined is scanned for secrets: the composer warns before it goes.
+            const secrets =
+              sniffed.kind === "text" && upload.size <= prefs().textInlineMaxBytes
+                ? yield* storage("scan", () => readFile(upload.partialPath, "utf8")).pipe(
+                    Effect.map(secretsIn),
+                    Effect.tapError(() => Effect.promise(() => drop(upload))),
+                  )
+                : [];
 
-            const fileName = `${upload.id}.${MEDIA_TYPES[sniffed.mime]}`;
+            const fileName = `${upload.id}.${sniffed.ext}`;
             const finalPath = join(dir, fileName);
             yield* storage("commit", () => rename(upload.partialPath, finalPath)).pipe(
               Effect.tapError(() => Effect.promise(() => drop(upload))),
@@ -362,7 +445,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
               ),
             );
             yield* log(`upload ${upload.id} committed: ${sniffed.kind}, ${upload.size} bytes`);
-            return ref;
+            return secrets.length === 0 ? ref : { ...ref, secrets };
           }),
         );
 
@@ -394,9 +477,11 @@ export const attachmentStoreLayer = (dataDir: string) =>
           }
           // The transaction holds the database's one write lock, so no other send can bind
           // the same rows between the check and the update.
-          const rows = yield* sql.withTransaction(
+          const { rows, priorDocuments } = yield* sql.withTransaction(
             Effect.gen(function* () {
               const found: Array<Attachments.AttachmentRow> = [];
+              // Read before the bind: this turn's own PDFs are not "earlier" ones.
+              const priorDocuments = yield* Attachments.threadDocumentBytes(threadId, PDF_DOCUMENT_MAX_BYTES);
               for (const id of unique) {
                 const row = yield* Attachments.get(id);
                 if (Option.isNone(row)) return yield* Effect.fail(rejected("unknown", null, id));
@@ -406,20 +491,24 @@ export const attachmentStoreLayer = (dataDir: string) =>
                 found.push(row.value);
               }
               yield* Attachments.bind(unique, threadId, turnId);
-              return found;
+              return { rows: found, priorDocuments };
             }),
           ).pipe(
             Effect.catchTag("SqlError", (error) => Effect.die(error)),
             withDb,
           );
-          return rows.map(
-            (row): TurnAttachment => ({
-              id: row.id,
-              name: row.name,
-              mime: row.mime,
-              kind: row.kind,
-              size: row.size,
-              path: join(dir, row.fileName),
+          const caps = prefs();
+          // The thread's document budget: the CLI re-sends every earlier document with each request.
+          let documentBytes = priorDocuments;
+          return yield* Effect.forEach(rows, (row) =>
+            Effect.promise(async (): Promise<TurnAttachment> => {
+              const path = join(dir, row.fileName);
+              let inline = await inlineFor(row.kind, row.size, path, caps);
+              if (inline && row.kind === "pdf") {
+                inline = documentBytes + row.size <= PDF_DOCUMENT_THREAD_BYTES;
+                if (inline) documentBytes += row.size;
+              }
+              return { id: row.id, name: row.name, mime: row.mime, kind: row.kind, size: row.size, path, inline };
             }),
           );
         });
@@ -430,7 +519,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
           if (unique.length > MAX_ATTACHMENTS_PER_MESSAGE) {
             return yield* Effect.fail(rejected("too-many", null));
           }
-          const refs: Array<StoredAttachmentRef> = [];
+          const refs: Array<StoredAttachmentRef & { readonly kind: AttachmentKind }> = [];
           for (const id of unique) {
             const row = yield* Attachments.get(id).pipe(withDb);
             if (Option.isNone(row)) return yield* Effect.fail(rejected("unknown", null, id));
@@ -439,6 +528,40 @@ export const attachmentStoreLayer = (dataDir: string) =>
             refs.push({ id, name, mime, kind, size });
           }
           return refs;
+        });
+
+      const pathOf: AttachmentStoreShape["pathOf"] = (attachmentId) =>
+        Attachments.get(attachmentId).pipe(
+          withDb,
+          Effect.map(Option.map((row) => join(dir, row.fileName))),
+        );
+
+      const preview: AttachmentStoreShape["preview"] = (attachmentId) =>
+        Effect.gen(function* () {
+          const row = yield* Attachments.get(attachmentId).pipe(withDb);
+          if (Option.isNone(row)) return "unknown" as const;
+          if (row.value.kind !== "text") return "not-text" as const;
+          const path = join(dir, row.value.fileName);
+          const read = yield* Effect.promise(async () => {
+            try {
+              const handle = await open(path, READ_FLAGS);
+              try {
+                const buf = new Uint8Array(ATTACHMENT_PREVIEW_BYTES);
+                const { bytesRead } = await handle.read(buf, 0, buf.byteLength, 0);
+                return { bytes: buf.subarray(0, bytesRead) };
+              } finally {
+                await handle.close();
+              }
+            } catch {
+              return null;
+            }
+          });
+          if (read === null) return "missing" as const;
+          return {
+            // A sequence cut at the end decodes as one replacement character; nothing else is lost.
+            text: new TextDecoder("utf-8").decode(read.bytes),
+            truncated: row.value.size > read.bytes.byteLength,
+          };
         });
 
       const dropClient: AttachmentStoreShape["dropClient"] = (clientId) =>
@@ -522,6 +645,8 @@ export const attachmentStoreLayer = (dataDir: string) =>
         unbindTurn,
         collectGarbage,
         dropClient,
+        preview,
+        pathOf,
         uploadCount: () => uploads.size,
         uploaderOf: (attachmentId) =>
           Effect.suspend(() => {

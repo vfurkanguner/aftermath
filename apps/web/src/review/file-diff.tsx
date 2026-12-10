@@ -1,6 +1,6 @@
 import type { DiffFile } from "@aftermath/contracts";
 import { type FileDiffMetadata, getSingularPatch, type SelectedLineRange } from "@pierre/diffs";
-import { FileDiff } from "@pierre/diffs/react";
+import { FileDiff, MultiFileDiff } from "@pierre/diffs/react";
 import { memo, useMemo, useRef } from "react";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { useThemeScheme } from "@/settings/theme";
@@ -270,3 +270,28 @@ export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, select
     </ErrorBoundary>
   );
 }, sameBodyProps);
+
+/**
+ * Two texts of one file, diffed here (the Editor's Compare: what is on disk against the unsaved
+ * buffer), with the review pane's theme and options.
+ */
+export function TextsDiff({ name, before, after, diffStyle = "unified" }: { name: string; before: string; after: string; diffStyle?: DiffStyle }) {
+  const scheme = useThemeScheme();
+  const options = useMemo(
+    () => ({
+      diffStyle,
+      themeType: scheme,
+      theme: scheme === "light" ? PIERRE_LIGHT_THEME : PIERRE_THEME,
+      preferredHighlighter: "shiki-js" as const,
+      unsafeCSS: UNSAFE_CSS,
+      disableFileHeader: true,
+      onPostRender: markDiffScrollers,
+    }),
+    [diffStyle, scheme],
+  );
+  return (
+    <ErrorBoundary scope="compare diff" fallback={() => <Unrenderable />}>
+      <MultiFileDiff oldFile={{ name, contents: before }} newFile={{ name, contents: after }} options={options} disableWorkerPool />
+    </ErrorBoundary>
+  );
+}

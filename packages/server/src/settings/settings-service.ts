@@ -1,5 +1,11 @@
 import {
+  ATTACHMENT_CAP_CEILING,
+  ATTACHMENT_CAP_FLOOR,
+  ATTACHMENT_DEFAULTS,
+  ATTACHMENTS_SETTINGS_KEY,
+  AttachmentPrefs,
   type AppSettings,
+  TEXT_INLINE_CEILING,
   BROWSER_DEFAULTS,
   BROWSER_SETTINGS_KEY,
   BrowserPrefs,
@@ -48,6 +54,7 @@ export interface SettingsPatch {
   readonly browser?: BrowserPrefs;
   readonly power?: PowerPrefs;
   readonly selfUpdate?: SelfUpdatePrefs;
+  readonly attachments?: AttachmentPrefs;
 }
 
 export interface SettingsServiceShape {
@@ -83,7 +90,17 @@ const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePref
 const decodeBrowser = Schema.decodeUnknownOption(Schema.fromJsonString(BrowserPrefs));
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
 const decodeSelfUpdate = Schema.decodeUnknownOption(Schema.fromJsonString(SelfUpdatePrefs));
+const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
+
+const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, Math.round(value)));
+
+/** The attachment caps as stored: each within its floor and ceiling (Settings' fields are free numbers). */
+export const cleanAttachmentPrefs = (prefs: AttachmentPrefs): AttachmentPrefs => ({
+  pdfMaxBytes: clamp(prefs.pdfMaxBytes, ATTACHMENT_CAP_FLOOR, ATTACHMENT_CAP_CEILING),
+  textInlineMaxBytes: clamp(prefs.textInlineMaxBytes, ATTACHMENT_CAP_FLOOR, TEXT_INLINE_CEILING),
+  fileMaxBytes: clamp(prefs.fileMaxBytes, ATTACHMENT_CAP_FLOOR, ATTACHMENT_CAP_CEILING),
+});
 
 /**
  * The duplicate key of an accepted (already normalised) path: NFC and lower case, because APFS is
@@ -166,6 +183,7 @@ export const settingsServiceLayer = (
         browser: yield* load(BROWSER_SETTINGS_KEY, decodeBrowser, BROWSER_DEFAULTS),
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
         selfUpdate: yield* load(SELF_UPDATE_SETTINGS_KEY, decodeSelfUpdate, SELF_UPDATE_DEFAULTS),
+        attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
         keepingAwake: false,
         ...(opts.buildSha === undefined ? {} : { buildSha: opts.buildSha }),
       };
@@ -231,6 +249,7 @@ export const settingsServiceLayer = (
               browser: patch.browser === undefined ? current.browser : cleanBrowserPrefs(patch.browser),
               power: patch.power ?? current.power,
               selfUpdate: patch.selfUpdate ?? current.selfUpdate,
+              attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
               keepingAwake: current.keepingAwake ?? false,
               ...(current.buildSha === undefined ? {} : { buildSha: current.buildSha }),
               ...(current.selfUpdateStatus === undefined ? {} : { selfUpdateStatus: current.selfUpdateStatus }),
@@ -266,6 +285,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.selfUpdate !== undefined) {
                       yield* Settings.set(SELF_UPDATE_SETTINGS_KEY, encodeJson(next.selfUpdate));
+                    }
+                    if (patch.attachments !== undefined) {
+                      yield* Settings.set(ATTACHMENTS_SETTINGS_KEY, encodeJson(next.attachments));
                     }
                   }),
                 )

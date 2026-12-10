@@ -1060,6 +1060,12 @@ export const boardServiceLayer = (
             if (images.length >= CARD_IMAGES_MAX) {
               return yield* Effect.fail(new CardInvalid({ reason: "too-many-images" }));
             }
+            // Any file may be uploaded now; a card's images are images only (the drawer shows
+            // them as thumbnails, and only an image is granted as one).
+            const uploaded = yield* Attachments.get(attachmentId).pipe(withDb);
+            if (Option.isSome(uploaded) && uploaded.value.kind !== "image") {
+              return yield* Effect.fail(new AttachmentRejected({ reason: "unsupported-type", attachmentId, kind: uploaded.value.kind }));
+            }
             if (yield* Cards.addImage(cardId, attachmentId).pipe(withDb)) {
               if (nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(cardId, nonOwnerAuthor).pipe(withDb);
               if (actor !== undefined) {

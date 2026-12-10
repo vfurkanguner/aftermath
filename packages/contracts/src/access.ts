@@ -40,6 +40,8 @@ export const RESOLVER_IDS = [
   "approval",
   /** `GrantMedia`'s source: an attachment (its thread, card or uploader), a thread path or a card's report. */
   "media-source",
+  /** `attachmentId`: as `media-source`'s attachment (its thread, card or uploader). */
+  "attachment",
   /**
    * Task 12, the device panel: `chatKey`, a thread of the project (a draft chat has no project yet,
    * so it is the owner's only).
@@ -224,6 +226,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CommitAttachment: OPEN,
   DiscardAttachment: OPEN,
   GrantMedia: project("media-source"),
+  PreviewAttachment: project("attachment"),
+  // Opens the file in an app on the host: nothing a paired device could see.
+  OpenAttachment: HOST_ONLY,
   // HTML render: a thread's own files and blocks
   GrantHtmlRender: project("thread"),
   GrantHtmlBlock: project("thread"),
@@ -412,6 +417,20 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmPush: OWNER_REMOTE,
   ScmPull: OWNER_REMOTE,
   ScmFetch: OWNER_REMOTE,
+  // Editor (side panel): the owner's files, as the git panel's.
+  EditorTargets: OWNER_REMOTE,
+  EditorListDir: OWNER_REMOTE,
+  EditorGitStatus: OWNER_REMOTE,
+  EditorListFiles: OWNER_REMOTE,
+  EditorReadFile: OWNER_REMOTE,
+  EditorWriteFile: OWNER_REMOTE,
+  EditorCreate: OWNER_REMOTE,
+  EditorRename: OWNER_REMOTE,
+  EditorDelete: OWNER_REMOTE,
+  EditorReveal: OWNER_REMOTE,
+  EditorOpenExternal: OWNER_REMOTE,
+  EditorSearch: OWNER_REMOTE,
+  EditorWatch: OWNER_REMOTE,
   // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
   ListScheduledTasks: OWNER_REMOTE,
   WatchScheduledTasks: OWNER_REMOTE,

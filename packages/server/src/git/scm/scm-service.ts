@@ -293,30 +293,41 @@ const trashDir = (): string => process.env.AFTERMATH_TEST_SCM_TRASH_DIR ?? join(
 const toTrash = (path: string, full: string): Effect.Effect<void, ScmRefused> =>
   Effect.tryPromise({
     catch: () => refused("git-error", `${path} could not be moved to the Trash`),
-    try: async () => {
-    const dir = trashDir();
-    let dest = join(dir, basename(full));
-    try {
-      await lstat(dest);
-      dest = join(dir, `${basename(full)} ${Date.now()}`);
-    } catch {
-      // Free.
-    }
-    try {
-      await mkdir(dir, { recursive: true });
-      await rename(full, dest);
-      return;
-    } catch {
-      // EXDEV (another volume) or no Trash: copy, then remove.
-    }
-    try {
-      await cp(full, dest, { recursive: true, verbatimSymlinks: true });
-    } catch {
-      // The snapshot still has it.
-    }
-    await rm(full, { force: true, recursive: false });
-    },
+    try: () => moveToTrash(full),
   });
+
+/**
+ * `toTrash` without the panel's error. `strict` (the Editor's Delete, files and folders): across
+ * volumes the copy must succeed before the original (a folder too) is removed; there is no snapshot.
+ */
+export const moveToTrash = async (full: string, opts: { readonly strict?: boolean } = {}): Promise<void> => {
+  const dir = trashDir();
+  let dest = join(dir, basename(full));
+  try {
+    await lstat(dest);
+    dest = join(dir, `${basename(full)} ${Date.now()}`);
+  } catch {
+    // Free.
+  }
+  try {
+    await mkdir(dir, { recursive: true });
+    await rename(full, dest);
+    return;
+  } catch {
+    // EXDEV (another volume) or no Trash: copy, then remove.
+  }
+  if (opts.strict === true) {
+    await cp(full, dest, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+    await rm(full, { force: true, recursive: true });
+    return;
+  }
+  try {
+    await cp(full, dest, { recursive: true, verbatimSymlinks: true });
+  } catch {
+    // The snapshot still has it.
+  }
+  await rm(full, { force: true, recursive: false });
+};
 
 /**
  * Discard (git panel §5): snapshot every file first, then tracked files go back to the index and

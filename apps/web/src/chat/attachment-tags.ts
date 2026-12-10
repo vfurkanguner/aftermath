@@ -7,10 +7,10 @@
  * its text and its attachment list alone, so nothing new is persisted.
  */
 
-/** Images are named as such; anything else (a video, a file the server refuses) is a "File". */
+/** Images are named as such; anything else (a video, a PDF, any other file, one the server refuses) is a "File". */
 export type TagLabel = "Image" | "File";
 
-export const tagLabelOf = (kind: "image" | "video" | null): TagLabel => (kind === "image" ? "Image" : "File");
+export const tagLabelOf = (kind: string | null): TagLabel => (kind === "image" ? "Image" : "File");
 
 /** What a tag chip is coloured by: an image tag or any other file's. */
 export type TagKind = "image" | "file";

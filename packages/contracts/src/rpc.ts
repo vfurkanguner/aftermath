@@ -24,6 +24,7 @@ import { ThreadMoveRpcs } from "./thread-move.js";
 import { ReviewRpcs } from "./review.js";
 import { ScheduledRpcs } from "./scheduled.js";
 import { ScmRpcs } from "./scm.js";
+import { EditorRpcs } from "./editor.js";
 import { SearchRpcs } from "./search.js";
 import { SettingsRpcs } from "./settings.js";
 import { TerminalRpcs } from "./terminal.js";
@@ -310,6 +311,7 @@ export const AftermathRpcs = AppRpcs.merge(
   AccessRpcs,
   OutsideSessionRpcs,
   ScmRpcs,
+  EditorRpcs,
   ScheduledRpcs,
   ThreadMoveRpcs,
   PushRpcs,

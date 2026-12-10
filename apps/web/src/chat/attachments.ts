@@ -1,15 +1,18 @@
 import {
+  type AttachmentKind,
   type AttachmentRef,
   type AttachmentRejectedReason,
-  type MediaKind,
+  type AttachmentSecretHit,
   type QueuedAttachment,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MEDIA_TYPES,
   UPLOAD_CHUNK_BYTES,
+  declaredKindOf,
   mediaKindOf,
 } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { call } from "@/data/connection";
+import { formatBytes, kindNoun } from "./attachment-kind";
 import { formatTag, tagLabelOf, type TagLabel } from "./attachment-tags";
 
 export interface TrayItem {
@@ -18,7 +21,12 @@ export interface TrayItem {
   size: number;
   /** A `blob:` URL of the local file; empty for an attachment restored after a failed send. */
   previewUrl: string;
-  kind: "image" | "video" | null;
+  /** The declared kind until the server judged the bytes, then the server's. */
+  kind: AttachmentKind | null;
+  /** The local file, for a text preview on hover; null for an item restored or taken back. */
+  file: File | null;
+  /** Secrets the server found in a text file that will be inlined (`CommitAttachment`); masked. */
+  secrets: ReadonlyArray<AttachmentSecretHit>;
   state: "uploading" | "ready" | "error";
   error: string | null;
   ref: AttachmentRef | null;
@@ -32,6 +40,7 @@ export interface TrayItem {
 export const TRAY_FULL_ERROR = `Up to ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`;
 const COPY_IMAGE_TOO_LARGE = "Too large — images up to 3.75 MB";
 const COPY_VIDEO_TOO_LARGE = "Too large — videos up to 100 MB";
+const COPY_TOO_LARGE = "Too large";
 const COPY_UNSUPPORTED = "Not a supported image or video (PNG, JPEG, GIF, WebP, MP4, WebM)";
 const COPY_MISMATCH = "The file's content does not match its type";
 const COPY_TOO_MANY = "Too many uploads in progress";
@@ -39,15 +48,24 @@ const COPY_ALREADY_SENT = "Already sent; remove it";
 const COPY_FAILED = "Upload failed";
 const RESTORED_NAME = "Attachment";
 
-/** Copy for a rejection; the size limit is picked by the judged kind, else the `File.type` family. */
+/**
+ * Copy for a rejection; the size limit is picked by the judged kind (else the declared one, from
+ * `File.type` and the name), and names the cap the server reported.
+ */
 export const rejectionCopy = (
   reason: AttachmentRejectedReason,
-  kind: MediaKind | null,
+  kind: AttachmentKind | null,
   fileType: string,
+  maxBytes?: number,
+  fileName = "",
 ): string => {
   switch (reason) {
-    case "too-large":
-      return (kind ?? mediaKindOf(fileType)) === "video" ? COPY_VIDEO_TOO_LARGE : COPY_IMAGE_TOO_LARGE;
+    case "too-large": {
+      const judged = kind ?? declaredKindOf(fileType, fileName);
+      if (judged === "video") return COPY_VIDEO_TOO_LARGE;
+      if (judged === "image") return COPY_IMAGE_TOO_LARGE;
+      return maxBytes === undefined ? COPY_TOO_LARGE : `Too large — ${kindNoun(judged)} up to ${formatBytes(maxBytes)}`;
+    }
     case "unsupported-type":
       return COPY_UNSUPPORTED;
     case "type-mismatch":
@@ -61,13 +79,17 @@ export const rejectionCopy = (
   }
 };
 
-const errorCopy = (error: unknown, fileType: string): string => {
+const errorCopy = (error: unknown, file: File): string => {
   if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "AttachmentRejected") {
-    const e = error as unknown as { reason: AttachmentRejectedReason; kind: MediaKind | null };
-    return rejectionCopy(e.reason, e.kind, fileType);
+    const e = error as unknown as { reason: AttachmentRejectedReason; kind: AttachmentKind | null; maxBytes?: number };
+    return rejectionCopy(e.reason, e.kind, file.type, e.maxBytes, file.name);
   }
   return COPY_FAILED;
 };
+
+/** The warning a ready item with secrets shows, and the send asks to confirm. */
+export const secretWarning = (item: Pick<TrayItem, "name" | "secrets">): string =>
+  `${item.name} looks like it holds a secret (${item.secrets.map((s) => `${s.kind} ${s.masked}`).join(", ")})`;
 
 /** The image types an upload may carry, for a file input's `accept`. */
 export const IMAGE_ACCEPT = Object.keys(MEDIA_TYPES)
@@ -101,7 +123,7 @@ export const uploadAttachment = async (
       discardUpload(attachmentId);
       return { ok: false, dropped: true };
     }
-    return { ok: false, dropped: false, error: errorCopy(error, file.type), attachmentId };
+    return { ok: false, dropped: false, error: errorCopy(error, file), attachmentId };
   };
   try {
     const begun = await call((c) => c.BeginAttachment({ name: file.name, mime: file.type, size: file.size }));
@@ -131,13 +153,18 @@ export const uploadAttachment = async (
 /** A first message that failed to send keeps its uploaded ids; they come back as ready items. */
 export interface RestoredAttachments {
   ids: string[];
-  rejection: { attachmentId: string | undefined; reason: AttachmentRejectedReason; kind: MediaKind | null } | null;
+  rejection: {
+    attachmentId: string | undefined;
+    reason: AttachmentRejectedReason;
+    kind: AttachmentKind | null;
+    maxBytes?: number | undefined;
+  } | null;
   /**
    * Each id's kind and file name, by index, handed over with the ids (the store's
    * `takeUnsentAttachmentMeta`). The tags were compacted to the ids' order on send, so the n-th
    * id is `#n` with its own label, whether or not the text still holds the tag.
    */
-  meta: ReadonlyArray<{ readonly kind: MediaKind | null; readonly name: string }>;
+  meta: ReadonlyArray<{ readonly kind: AttachmentKind | null; readonly name: string }>;
 }
 
 let localCounter = 0;
@@ -157,8 +184,10 @@ const restoredItem = (id: string, index: number, restored: RestoredAttachments):
     size: 0,
     previewUrl: "",
     kind,
+    file: null,
+    secrets: [],
     state: rejected === null ? "ready" : "error",
-    error: rejected === null ? null : rejectionCopy(rejected.reason, rejected.kind, ""),
+    error: rejected === null ? null : rejectionCopy(rejected.reason, rejected.kind, "", rejected.maxBytes),
     ref: null,
     attachmentId: id,
   };
@@ -172,14 +201,16 @@ const queuedItem = (a: QueuedAttachment, tag: string, label: TagLabel): TrayItem
   name: a.name,
   size: a.size,
   previewUrl: "",
-  kind: a.kind,
+  kind: a.kind as AttachmentKind,
+  file: null,
+  secrets: [],
   state: "ready",
   error: null,
   ref: null,
   attachmentId: a.id,
 });
 
-const kindOfFile = (file: File): "image" | "video" | null => mediaKindOf(file.type);
+const kindOfFile = (file: File): AttachmentKind => declaredKindOf(file.type, file.name);
 
 export interface AttachmentTray {
   items: TrayItem[];
@@ -275,7 +306,17 @@ const disposeItem = (slot: TraySlot, item: TrayItem): void => {
 };
 
 /** The composer's tray; whatever it still holds is discarded when the composer unmounts. */
-export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTray {
+/**
+ * `onRelabel`: an upload the server judged a different label than its declared one (a file the OS
+ * called `image/png` whose bytes are a PDF): its tag changed from `from` to `to` (same number), and
+ * the composer renames it in the text, so the sent tags match what the agent receives.
+ */
+export function useAttachmentTray(
+  restored?: RestoredAttachments,
+  onRelabel?: (from: string, to: string) => void,
+): AttachmentTray {
+  const relabelRef = useRef(onRelabel);
+  relabelRef.current = onRelabel;
   const [slot] = useState<TraySlot>(() =>
     newSlot(restored === undefined ? [] : restored.ids.map((id, i) => restoredItem(id, i, restored))),
   );
@@ -330,7 +371,18 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
           onBegun: (attachmentId) => patch(localId, { attachmentId }),
         });
         if (r.ok) {
-          patch(localId, { state: "ready", ref: r.ref, kind: r.ref.kind, attachmentId: r.ref.id });
+          const item = itemsRef.current.find((i) => i.localId === localId);
+          const label = tagLabelOf(r.ref.kind);
+          const relabel = item !== undefined && item.label !== label ? { from: item.tag, to: item.tag.replace(item.label, label) } : null;
+          patch(localId, {
+            state: "ready",
+            ref: r.ref,
+            kind: r.ref.kind,
+            attachmentId: r.ref.id,
+            secrets: r.ref.secrets ?? [],
+            ...(relabel === null ? {} : { label, tag: relabel.to }),
+          });
+          if (relabel !== null) relabelRef.current?.(relabel.from, relabel.to);
         } else if (!r.dropped) {
           patch(localId, { state: "error", error: r.error });
         }
@@ -338,7 +390,7 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
         dropped.current.delete(localId);
       }
     },
-    [patch],
+    [patch, itemsRef],
   );
 
   const add = useCallback(
@@ -355,8 +407,11 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
           localId: nextLocalId(),
           name: file.name,
           size: file.size,
-          previewUrl: createPreviewUrl(file),
+          // A blob URL only for what the chip shows as a thumbnail: an image.
+          previewUrl: kindOfFile(file) === "image" ? createPreviewUrl(file) : "",
           kind: kindOfFile(file),
+          file,
+          secrets: [],
           state: "uploading",
           error: null,
           ref: null,
@@ -409,7 +464,7 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
       }
       const marked = held.map((i): TrayItem =>
         rejection?.attachmentId !== undefined && i.attachmentId === rejection.attachmentId
-          ? { ...i, state: "error", error: rejectionCopy(rejection.reason, rejection.kind, "") }
+          ? { ...i, state: "error", error: rejectionCopy(rejection.reason, rejection.kind, "", rejection.maxBytes, i.name) }
           : i,
       );
       const all = [...marked, ...itemsRef.current];

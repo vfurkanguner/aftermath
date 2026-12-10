@@ -149,6 +149,8 @@ export const ICON_NAMES = [
   "fileConfig",
   "fileImage",
   "fileVideo",
+  "filePdf",
+  "fileZip",
   "fileLock",
   "fileAdd",
   "fileEdit",

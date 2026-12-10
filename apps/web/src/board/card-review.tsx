@@ -16,6 +16,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { Meter } from "@/components/ui/progress";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { openCardThread } from "@/data/board";
+import { openInEditorLater } from "@/side/editor/open-later";
 import { cn } from "@/lib/utils";
 import { groupBySeverity, type IndexedFinding } from "./review-groups";
 
@@ -120,8 +121,12 @@ function FindingCard({ item, threadId, projectId }: { item: Indexed; threadId: s
             <button
               type="button"
               data-testid="drawer-review-finding-loc"
-              title={COPY.openDiff(loc)}
-              onClick={() => openCardThread(threadId, projectId, { review: true })}
+              title={finding.file !== undefined ? `Open ${loc} in the Editor` : COPY.openDiff(loc)}
+              onClick={() => {
+                openCardThread(threadId, projectId);
+                // The card's chat (its worktree) opens the file in its Editor tab, at the line.
+                if (finding.file !== undefined) openInEditorLater({ threadId, path: finding.file, line: finding.line ?? null });
+              }}
               className="min-h-6 w-fit max-w-full rounded-md border border-border bg-surface-2 px-2 py-0.5 text-left font-mono text-ui-sm break-all text-text hover:bg-control-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               {loc}

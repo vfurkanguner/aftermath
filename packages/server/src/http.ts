@@ -4,7 +4,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { APPLE_DISCOVERY_URL, BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
-import { REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
+import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
@@ -88,6 +88,7 @@ import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { makeScmHandlers } from "./handlers/scm.js";
+import { makeEditorHandlers } from "./handlers/editor.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
@@ -456,9 +457,12 @@ export const startServer = (
       ),
       Layer.provide(Layer.succeedContext(db)),
     );
+    let attachmentPrefs = (): AttachmentPrefs => ATTACHMENT_DEFAULTS;
     const media = yield* Layer.buildWithScope(
       mediaGrantsLayer({ testReportsDir: join(opts.dataDir, TEST_REPORTS_DIR) }).pipe(
-        Layer.provideMerge(attachmentStoreLayer(opts.dataDir)),
+        // The owner's caps live in Settings, built with the chat layer below: read through a holder
+        // set once that exists (before the listener opens, so before any upload).
+        Layer.provideMerge(attachmentStoreLayer(opts.dataDir, () => attachmentPrefs())),
         Layer.provide(Layer.succeedContext(db)),
       ),
       scope,
@@ -476,6 +480,8 @@ export const startServer = (
       chat.pipe(Layer.provide(Layer.succeedContext(media))),
       scope,
     ).pipe(Effect.onError(() => close));
+    const settingsService = Context.get(engine, SettingsService);
+    attachmentPrefs = () => settingsService.get().attachments;
     // Before the listener opens: no client can see a half-recovered thread or a stale upload.
     yield* recoverInterruptedTurns.pipe(
       Effect.provideContext(engine),
@@ -898,6 +904,11 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(kanban)),
         // Part 2 §S6: the ✨ draft runs on the default account through the agent registry.
         Layer.provide(Layer.succeedContext(engine)),
+      ),
+      // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder.
+      makeEditorHandlers(process.env.AFTERMATH_TEST_SCRIPTED_AGENT ? { onOpen: () => undefined } : {}).pipe(
+        Layer.provide(Layer.succeedContext(db)),
+        Layer.provide(Layer.succeedContext(kanban)),
       ),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).

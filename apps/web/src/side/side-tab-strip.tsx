@@ -80,8 +80,8 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   tabIndex={selected ? 0 : -1}
                   onClick={() => activateTab(chatKey, tab.id)}
                   className={cn(
-                    // The right padding is the close button's room (size-4 plus its mr-1 and a 2 px gap).
-                    "flex h-6 items-center gap-1 rounded-md pr-5.5 pl-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-border",
+                    // The right padding is the close button's room: its 24 px hit target (WCAG 2.5.8).
+                    "flex h-6 items-center gap-1 rounded-md pr-6 pl-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-border",
                     selected ? "bg-bg text-text" : "text-text-muted hover:text-text",
                   )}
                 >
@@ -101,7 +101,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                 aria-label={`Close ${tabTitle(tab.kind)}`}
                 tabIndex={-1}
                 onClick={() => close(tab.id)}
-                className="pointer-events-auto mr-1 flex size-4 items-center justify-center justify-self-end rounded-sm text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-border"
+                className="pointer-events-auto flex size-6 items-center justify-center justify-self-end rounded-md text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-border"
               >
                 <Icon name="close" className="size-3" aria-hidden />
               </button>
