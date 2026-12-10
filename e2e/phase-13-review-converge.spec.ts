@@ -16,6 +16,7 @@
 // `Continue.json` (writes tests/card.e2e.ts). Evidence holds ids, states and counts only.
 import { expect, type Page, test } from "@playwright/test";
 import { boardSnapshot, card, cardDetail, column, rpcCard, rpcMove } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
 import { storedEvents } from "./helpers/phase9";
 import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
 import {
@@ -141,6 +142,40 @@ test("converge-minor-only-approves-with-follow-up", async () => {
     dependsOn: followCard.dependsOn.length,
     findings: 2,
   });
+});
+
+// Follow-ups G (2026-12-10): a follow-up card the owner moves into To do is never auto-pulled (the
+// weekly batch collects it), and its card says why it waits instead of sitting there with no reason.
+test("converge-follow-up-in-todo-says-why-it-waits", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-minor one");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const followTitle = "Follow-ups: pipe-minor one";
+  await expectFollowUpInBacklog(e.page, e.projectId, followTitle, PIPELINE_MS);
+  const followCard = (await boardSnapshot(e.page, e.projectId)).cards.find((x) => x.title === followTitle)!;
+
+  // Auto-pull on: an ordinary To do card would be picked; this one is not.
+  const on = await rawRpc(e.page, "SetBoardAutoPull", { projectId: e.projectId, autoPull: true });
+  expect(on.ok).toBe(true);
+  await expect(e.page.getByTestId("board-auto-pull")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
+  await rpcMove(e.page, followCard.id, "todo", 0);
+
+  // Out of the Backlog's group, a board card in To do with its waiting line.
+  await expect(card(e.page, followTitle)).toHaveAttribute("data-column", "todo", { timeout: UI_MS });
+  await expect(column(e.page, "backlog").getByTestId("board-follow-ups-row").filter({ hasText: followTitle })).toHaveCount(0);
+  const line = card(e.page, followTitle).getByTestId("card-todo-waiting");
+  await expect(line).toHaveAttribute("data-kind", "follow-up", { timeout: UI_MS });
+  await expect(line).toHaveText("Follow-up: collected weekly");
+
+  // Several dispatch passes later it still waits in To do, with no run.
+  await e.page.waitForTimeout(5_000);
+  const after = (await boardSnapshot(e.page, e.projectId)).cards.find((x) => x.id === followCard.id)!;
+  expect(after.column).toBe("todo");
+  expect(after.threadId).toBeNull();
+  await expect(line).toHaveText("Follow-up: collected weekly");
+  await screenshot(e.page, "converge-follow-up-in-todo-says-why-it-waits", "board");
+  evidence("converge-follow-up-in-todo-says-why-it-waits", { followUpId: followCard.id, column: after.column, started: false });
 });
 
 // The full convergence path: changes → fix that changes nothing (the next review is skipped: same

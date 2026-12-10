@@ -112,7 +112,7 @@ export function SandboxSection({
     <>
       <Section data-testid="settings-sandbox" title="Sandbox" description={EXPLANATION}>
         <SettingRow label={NEW_CHATS_LABEL} hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}>
-          <Switch data-testid="sandbox-new-chats" checked={newChats === "on"} onCheckedChange={setNewChats} />
+          <Switch data-testid="sandbox-new-chats" data-checked={newChats === "on" ? "true" : "false"} checked={newChats === "on"} onCheckedChange={setNewChats} />
         </SettingRow>
         {switchError === null ? null : (
           <RowNote data-testid="settings-error" tone="danger">

@@ -1,4 +1,11 @@
-import { MODEL_WINDOW_PREFIX, NAME_MAX, type PlanUsageReport, type PlanUsageWindow, clampPct } from "@aftermath/contracts";
+import {
+  MODEL_WINDOW_PREFIX,
+  NAME_MAX,
+  PLAN_CHECK_WINDOWS,
+  type PlanUsageReport,
+  type PlanUsageWindow,
+  clampPct,
+} from "@aftermath/contracts";
 
 /*
  * UI 3: the SDK's `/usage` data (`Query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET`)
@@ -7,7 +14,7 @@ import { MODEL_WINDOW_PREFIX, NAME_MAX, type PlanUsageReport, type PlanUsageWind
  */
 
 /** The plain windows of `rate_limits`, in the names the rate-limit events use. */
-const PLAIN_WINDOWS = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] as const;
+const PLAIN_WINDOWS = PLAN_CHECK_WINDOWS;
 /** A cent amount is this many minor units per major unit. */
 const MINOR_PER_MAJOR = 100;
 

@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -1043,6 +1043,13 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
 
     const startSuite = () => {
       if (settled) return;
+      // Follow-ups G: a plan or go left by an earlier run whose clean-up never ran (a board crash,
+      // a force quit) is neither this suite's plan nor its answer: the board would read the old
+      // plan and the suite the old go, and a whole-suite run would start without its slot.
+      if (planned !== null) {
+        rmSync(planFile, { force: true });
+        rmSync(goFile, { force: true });
+      }
       const child = spawnGroup(spec.command, ["--output", spec.outputRel], spawnOpts);
       trees.push(new ProcessTree(child));
       if (planned !== null) watchPlan(planned);

@@ -4,7 +4,7 @@
  * below (lower the count here then). The area cards (UI 1-7) take these down to zero.
  */
 export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
-  "board/archived-group.tsx": 3,
+  "board/archived-group.tsx": 1,
   "board/board-panel-body.tsx": 1,
   "board/board-panel.tsx": 2,
   "board/board-settings.tsx": 57,

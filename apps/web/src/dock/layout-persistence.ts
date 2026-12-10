@@ -28,6 +28,7 @@ import {
   scmPanelId,
   closeSilently,
   dropEmptyGroups,
+  markPruned,
   panelParams,
 } from "./dock-store";
 
@@ -263,10 +264,29 @@ const prune = (
       seenThreads.add(p.threadId);
     }
   }
-  for (const panel of doomed) panel.api.close();
+  // Not the owner's closes: "Reopen closed tab" never offers what the restore dropped.
+  for (const panel of doomed) {
+    markPruned(panel.id);
+    panel.api.close();
+  }
   for (const panel of deadTerminals) closeSilently(panel);
   dropEmptyGroups(api);
   return doomed.length + deadTerminals.length;
+};
+
+/**
+ * UI 1: Scheduled and From terminal are the host owner's (their RPCs are owner-only, and the
+ * sidebar hides their entries for anyone else). A layout restored in a paired non-owner's window
+ * drops them, silently, once the host has said who this caller is.
+ */
+export const dropOwnerOnlyPanels = (api: DockviewApi): void => {
+  const doomed = api.panels.filter((panel) => {
+    const kind = panelParams(panel)?.kind;
+    return kind === "scheduled" || kind === "from-terminal";
+  });
+  if (doomed.length === 0) return;
+  for (const panel of doomed) closeSilently(panel);
+  dropEmptyGroups(api);
 };
 
 const UNSAVED = (outcome: RestoreOutcome): RestoreResult => ({ outcome, persistedBody: null });
@@ -296,7 +316,8 @@ export const restoreLayoutDetailed = async (
   if (api.panels.length > 0) return UNSAVED("skipped");
   // No version check here: `GetLayout` decodes the `LAYOUT_VERSION` literal, and the server
   // answers a stored row of another version with `null`.
-  // A layout that half-loads and is discarded closes nothing of the owner's (no ⇧⌘T entries).
+  // A layout that half-loads and is discarded closes nothing of the owner's (no ⇧⌘T entries):
+  // dockview's own revert and the `clear` both run inside the restore guard.
   const failure = asRestore((): { readonly error: unknown } | null => {
     try {
       api.fromJSON(layout.dockview as unknown as SerializedDockview);

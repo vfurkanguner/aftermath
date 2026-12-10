@@ -17,7 +17,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { useAccounts } from "@/data/accounts";
 import { getThreadMeta, rename, setThreadAccount, useFirstProjectId, useThreadMeta } from "@/data/store";
 import { revealInSidebar } from "@/shell/sidebar-reveal";
-import { useTerminalExited } from "@/terminal/terminal-client";
+import { useTerminalExited, useTerminalFailed } from "@/terminal/terminal-client";
 import { getDockApi, newChatInGroup, panelParams } from "./dock-store";
 import { type ShortcutId, formatShortcut } from "./shortcuts";
 import {
@@ -231,6 +231,7 @@ const REASON = {
   oneGroup: "There is no other group",
   exited: "The shell has ended",
   opening: "The shell is still starting",
+  failed: "The shell could not start",
   busy: "Stop the running turn first",
   hidden: "This chat is not listed in the sidebar",
   oneAccount: "No other account of this agent",
@@ -312,7 +313,8 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
 /** Kind items for a terminal: Rename, Clear, Kill. A shell that ends while the menu is open greys them. */
 function TerminalItems({ panelId, opening }: { panelId: string; opening: boolean }) {
   const exited = useTerminalExited(panelId);
-  const reason = exited ? REASON.exited : opening ? REASON.opening : null;
+  const failed = useTerminalFailed(panelId);
+  const reason = exited ? REASON.exited : failed ? REASON.failed : opening ? REASON.opening : null;
   return (
     <>
       <Entry testId="tab-menu-rename" icon="edit" label="Rename…" onSelect={() => setRenaming(panelId)} />
@@ -394,8 +396,8 @@ function TabMenuItems({ panelId }: { panelId: string }) {
           <Icon name="duplicate" />
           Move to new group
         </ContextMenuSubTrigger>
+        {/* No key hints: ⌘\ and ⌘⇧\ open a new chat in a split, they do not move this tab. */}
         <ContextMenuSubContent>
-          {/* No key hints: ⌘\ and ⌘⇧\ open a new chat in a split, they do not move this tab. */}
           <Entry testId="tab-menu-new-group-right" icon="sidePanel" label="Right" onSelect={() => moveTabToNewGroup(panelId, "right")} />
           <Entry testId="tab-menu-new-group-down" icon="bottomPanel" label="Down" onSelect={() => moveTabToNewGroup(panelId, "below")} />
         </ContextMenuSubContent>

@@ -8,15 +8,23 @@ import { cn } from "@/lib/utils";
  * them with it.
  */
 
-type ControlProps = { id: string; "aria-describedby"?: string; "aria-labelledby"?: string };
+type ControlProps = { id?: string; "aria-describedby"?: string; "aria-labelledby"?: string };
 
-/** Hands the control its id and describedby (the hint), whatever control it is. */
-const useIds = (hint: React.ReactNode | undefined, error: React.ReactNode | undefined) => {
+/**
+ * Hands the control its id and describedby (the hint), whatever control it is. A control that
+ * brings its own id keeps it (the label points at it), and its own describedby is kept before ours.
+ */
+const useIds = (
+  control: React.ReactElement<ControlProps> | undefined,
+  hint: React.ReactNode | undefined,
+  error: React.ReactNode | undefined,
+) => {
   const id = React.useId();
   const hintId = hint === undefined ? undefined : `${id}-hint`;
   const errorId = error === undefined ? undefined : `${id}-error`;
-  const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
-  return { id: `${id}-control`, labelId: `${id}-label`, hintId, errorId, describedBy };
+  const own = control?.props["aria-describedby"];
+  const describedBy = [own, hintId, errorId].filter(Boolean).join(" ") || undefined;
+  return { id: control?.props.id ?? `${id}-control`, labelId: `${id}-label`, hintId, errorId, describedBy };
 };
 
 const withIds = (children: React.ReactElement<ControlProps>, id: string, describedBy: string | undefined) =>
@@ -36,7 +44,7 @@ function Field({
   readonly className?: string;
   readonly children: React.ReactElement<ControlProps>;
 }) {
-  const ids = useIds(hint, error);
+  const ids = useIds(children, hint, error);
   return (
     <div data-slot="field" data-invalid={error === undefined ? undefined : true} className={cn("flex flex-col gap-1.5", className)}>
       <label htmlFor={ids.id} className="text-ui-base font-medium text-text">
@@ -77,7 +85,7 @@ function SettingRow({
   /** One control element (it gets the label), or nothing for a read-only row. */
   readonly children?: React.ReactElement<ControlProps>;
 }) {
-  const ids = useIds(hint, undefined);
+  const ids = useIds(children, hint, undefined);
   return (
     <div data-slot="setting-row" className={cn("flex min-h-12 items-center justify-between gap-4 px-4 py-2.5", className)} {...props}>
       <div className="flex min-w-0 flex-col gap-0.5">

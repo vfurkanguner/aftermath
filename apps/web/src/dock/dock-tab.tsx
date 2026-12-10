@@ -84,11 +84,15 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
     if (host === null || host === undefined) return;
     host.setAttribute("aria-haspopup", "menu");
     host.setAttribute("aria-keyshortcuts", MENU_KEYS);
+    // A pinned tab shows only its icon, and a tab's children are presentational: the host carries
+    // the name, or a screen reader would announce just "tab".
+    if (pinned) host.setAttribute("aria-label", title);
     return () => {
       host.removeAttribute("aria-haspopup");
       host.removeAttribute("aria-keyshortcuts");
+      if (pinned) host.removeAttribute("aria-label");
     };
-  }, [layoutVersion]);
+  }, [layoutVersion, pinned, title]);
 
   const close = (e: MouseEvent): void => {
     e.preventDefault();
@@ -156,7 +160,8 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
               <span
                 data-testid="dock-tab-more"
                 aria-hidden="true"
-                className="flex size-6 shrink-0 cursor-default items-center justify-center rounded text-text-muted opacity-0 group-hover/tab:opacity-100 group-data-[state=open]/tab:opacity-100 hover:bg-surface-2 hover:text-text"
+                // Takes no width until the tab is hovered (or its menu open): the title keeps it.
+                className="hidden size-6 shrink-0 cursor-default items-center justify-center rounded text-text-muted group-hover/tab:flex group-data-[state=open]/tab:flex hover:bg-surface-2 hover:text-text"
                 {...stopPress}
                 onClick={(e) => {
                   e.preventDefault();

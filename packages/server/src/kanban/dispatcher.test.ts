@@ -9,8 +9,22 @@ import {
   refreshDue,
   type StartCheck,
   startStillAllowed,
+  todoWaitingFor,
   UNKNOWN_NON_OWNER,
 } from "./dispatcher.js";
+
+describe("todoWaitingFor (a Todo card's 'why it waits')", () => {
+  const live = () => ({ kind: "login" }) as const;
+  test("a follow-up card in To do says it is collected weekly, auto-pull on or off", () => {
+    expect(todoWaitingFor({ column: "todo", kind: "follow-up" }, true, live)).toEqual({ kind: "follow-up" });
+    expect(todoWaitingFor({ column: "todo", kind: "follow-up" }, false, live)).toEqual({ kind: "follow-up" });
+  });
+  test("other cards: the picker's answer, auto-pull off, or nothing outside To do", () => {
+    expect(todoWaitingFor({ column: "todo", kind: "follow-up-batch" }, true, live)).toEqual({ kind: "login" });
+    expect(todoWaitingFor({ column: "todo", kind: null }, false, live)).toEqual({ kind: "auto-pull-off" });
+    expect(todoWaitingFor({ column: "backlog", kind: "follow-up" }, true, live)).toBeNull();
+  });
+});
 
 describe("startStillAllowed (the re-check under the project lock)", () => {
   const base: StartCheck = {

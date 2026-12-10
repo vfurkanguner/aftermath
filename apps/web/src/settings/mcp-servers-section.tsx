@@ -64,6 +64,8 @@ const errorText = (error: { readonly _tag: string; readonly message?: string }):
 
 interface Draft {
   readonly id: string | undefined;
+  /** The server's saved name (the Edit sheet's title, which does not follow the typing). */
+  readonly savedName: string;
   readonly name: string;
   readonly transport: McpTransport;
   readonly command: string;
@@ -73,10 +75,11 @@ interface Draft {
   readonly headers: ReadonlyArray<PairDraft>;
 }
 
-const EMPTY_DRAFT: Draft = { id: undefined, name: "", transport: "stdio", command: "", args: "", url: "", env: [], headers: [] };
+const EMPTY_DRAFT: Draft = { id: undefined, savedName: "", name: "", transport: "stdio", command: "", args: "", url: "", env: [], headers: [] };
 
 const draftOf = (s: ManagedMcpServer): Draft => ({
   id: s.id,
+  savedName: s.name,
   name: s.name,
   transport: s.transport,
   command: s.command,
@@ -456,7 +459,7 @@ function ServerSheet({
       {draft === null ? null : (
         <DialogContent data-testid="mcp-form" className="sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>{draft.id === undefined ? "Add server" : `Edit ${draft.name}`}</DialogTitle>
+            <DialogTitle>{draft.id === undefined ? "Add server" : `Edit ${draft.savedName}`}</DialogTitle>
             <DialogDescription>{MANAGED_NOTE}</DialogDescription>
           </DialogHeader>
           <ServerForm draft={draft} onChange={onChange} />

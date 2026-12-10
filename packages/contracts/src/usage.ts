@@ -51,6 +51,15 @@ export type RateLimitStatus = typeof RateLimitStatus.Type;
 export const MODEL_WINDOW_PREFIX = "seven_day_model:";
 
 /**
+ * The plain windows a usage check reports (in the names the rate-limit events use). With the
+ * model-scoped ones, the windows a successful check speaks for: one it leaves out is no longer
+ * current and is cleared. A turn's other windows (`overage`, …) are left alone.
+ */
+export const PLAN_CHECK_WINDOWS = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] as const;
+export const planCheckCovers = (window: string): boolean =>
+  (PLAN_CHECK_WINDOWS as ReadonlyArray<string>).includes(window) || window.startsWith(MODEL_WINDOW_PREFIX);
+
+/**
  * UI 3: an account's extra usage this month (spend beyond the plan, billed monthly), as the last
  * usage check reported it. Pro/Max plans have no monthly quota: this is the only monthly figure.
  * Amounts are in `currency` major units (dollars), `null` when not reported.

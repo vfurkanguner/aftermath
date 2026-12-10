@@ -330,7 +330,7 @@ const forgetChat = (key: string): void => {
  * A restore's prune is no close of the owner's, so "Reopen closed tab" never offers it
  * (`restore-guard`; `tab-actions`' listener runs after ours).
  */
-export { asRestore, wasClosedSilently } from "./restore-guard";
+export { asRestore, markPruned, wasClosedSilently } from "./restore-guard";
 
 /** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
 export const closeSilently = (panel: IDockviewPanel): void => {

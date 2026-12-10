@@ -10,7 +10,7 @@ import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
-import { reloadOutsideSessions, useOutsideLists } from "./global-lists";
+import { reloadOutsideSessions, useOutsideLists, useOutsidePanelOpen } from "./global-lists";
 
 /*
  * Agent import (spec 2026-12-06-agent-import-design.md §7): Claude Code sessions started outside
@@ -57,6 +57,7 @@ export function FromTerminalPanel() {
   const projects = useMemo(() => (workspace?.projects ?? []).map(({ project }) => ({ id: project.id, name: project.name })), [workspace]);
   const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
   const lists = useOutsideLists(projectIds, true);
+  useOutsidePanelOpen();
   // Opening the panel reads every project's sessions again: the sidebar's count may hold the lists
   // since before a session was written, and the next 30 s read would leave the panel stale.
   // Keyed by the ids' text: the workspace (so `projectIds`) is a new object on every update, and a
@@ -82,7 +83,17 @@ export function FromTerminalPanel() {
     })
     .sort((a, b) => b.newest - a.newest);
   const loading = projects.some((p) => lists.get(p.id) === undefined || (lists.get(p.id)?.items == null && lists.get(p.id)?.error == null));
+  // A picked session that left the lists (imported elsewhere, its file deleted) closes its preview:
+  // Continue would only fail on a session that is gone. A loading or failed read keeps it.
   const pickedKey = picked === null ? null : sessionKey(picked.projectId, picked.session);
+  const pickedList = picked === null ? undefined : lists.get(picked.projectId);
+  const pickedGone =
+    picked !== null &&
+    (!projectIds.includes(picked.projectId) ||
+      (pickedList?.error === null && pickedList.items !== null && !pickedList.items.some((s) => sessionKey(picked.projectId, s) === pickedKey)));
+  useEffect(() => {
+    if (pickedGone) setPicked(null);
+  }, [pickedGone]);
   const now = Date.now();
 
   return (
@@ -135,7 +146,7 @@ export function FromTerminalPanel() {
                     data-testid="from-terminal-row"
                     data-session-id={s.sessionId}
                     data-project-id={project.id}
-                    className="disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
+                    className="disabled:cursor-not-allowed disabled:opacity-60"
                     title={
                       <span className="flex min-w-0 items-center gap-2">
                         {s.live ? <StatusDot data-testid="from-terminal-live" tone="success" label="Active in the terminal" /> : null}

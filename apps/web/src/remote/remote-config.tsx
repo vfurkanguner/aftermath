@@ -97,7 +97,12 @@ export function useRemoteLink(): RemoteLink | null {
  * (agent import's "From terminal") are left out for a paired non-owner, whose calls would be refused.
  */
 export function useIsHostOwner(): boolean {
-  const [owner, setOwner] = useState<boolean>(() => !isRemoteWindow());
+  return useHostOwner() === true;
+}
+
+/** `useIsHostOwner`, with null while a host's window has not heard `WatchRemoteSelf` yet. */
+export function useHostOwner(): boolean | null {
+  const [owner, setOwner] = useState<boolean | null>(() => (isRemoteWindow() ? null : true));
   useEffect(() => {
     if (!isRemoteWindow()) return;
     return onConnected((client) =>

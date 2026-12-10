@@ -100,6 +100,7 @@ import { currentProjectScope } from "../remote/caller.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
+import { todoWaitingFor } from "./dispatcher.js";
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -452,7 +453,9 @@ export const boardServiceLayer = (
         failureReason: badge === "failed" ? (failureReasons.get(card.id) ?? null) : null,
         // A whole-suite run waits past its claim (its suite's plan asked), so with any badge.
         waitingFor: badge === "queued" || waiting === "whole-suite" ? waiting : null,
-        testRunsRunning: badge === "queued" && waiting === "test-run" ? engine.testRunsRunning() : null,
+        // A whole-suite run waiting while the slot is free (0 running) waits for a test slot: the
+        // card says so, with the test runs running (follow-ups G).
+        testRunsRunning: (badge === "queued" && waiting === "test-run") || waiting === "whole-suite" ? engine.testRunsRunning() : null,
         ...(waiting === "whole-suite" ? { wholeSuiteRunning: engine.wholeSuiteRunning() } : {}),
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         queuePosition: state.queuePosition,
@@ -467,8 +470,7 @@ export const boardServiceLayer = (
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
         dependsOn: card.dependsOn,
-        todoWaiting:
-          card.column !== "todo" ? null : autoPull ? engine.todoWaitingOf(card.id) : { kind: "auto-pull-off" },
+        todoWaiting: todoWaitingFor(card, autoPull, () => engine.todoWaitingOf(card.id)),
         merge:
           card.mergeState === null
             ? null

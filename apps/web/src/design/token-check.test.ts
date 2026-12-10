@@ -43,6 +43,8 @@ describe("token-check: the scanners", () => {
       `/* rgb(0 0 0) */ const x = 1;`,
       `h-[var(--tabs-strip-height)]`,
       `<a href="#footnote-1" />`,
+      `<a href="#add" />`,
+      `document.querySelector("#bed")`,
       `style={{ fill: \`var(--lane-\${n})\` }}`,
     ];
     for (const src of good) expect(rawColors(src), src).toEqual([]);
@@ -227,6 +229,12 @@ describe("token-check: Source Control is built on the primitives (UI 2)", () => 
 });
 
 describe("token-check: every theme defines the tokens", () => {
+  test("the e2e audit's DS_THEMES lists every theme (e2e cannot import theme.ts)", () => {
+    const helper = fs.readFileSync(new URL("../../../../e2e/helpers/design-system.ts", import.meta.url), "utf8");
+    const listed = [...helper.matchAll(/\{ id: "([\w-]+)", scheme: "(dark|light)" \}/g)].map((m) => `${m[1]}:${m[2]}`);
+    expect(listed).toEqual(THEMES.map((t) => `${t.id}:${t.scheme}`));
+  });
+
   const SIZE_TOKENS = ["--space-1", "--space-2", "--space-4", "--space-6", "--icon-sm", "--icon-md", "--icon-lg", "--font-size-ui-base", "--line-height-ui-base", "--font-size-ui-title"];
   for (const theme of THEMES) {
     test(`${theme.id}: status colours resolve and read (4.5:1 on their fill and on --surface)`, () => {

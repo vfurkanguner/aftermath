@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status";
 import { call } from "@/data/connection";
+import { useNow } from "@/lib/use-now";
 import { FileDiffBody } from "@/review/file-diff";
 import { fileIconOf } from "./file-icon";
 import { agoText, avatarIndex, errorText, initialOf } from "./scm-view";
@@ -76,7 +77,8 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
   };
 
   const width = Math.max(1, ...rows.map((r) => r.width)) * LANE_W;
-  const now = Date.now();
+  // Ticks, so "2 min ago" stays true while the list sits idle.
+  const now = useNow();
 
   return (
     <div data-testid="scm-history" className="flex min-h-0 flex-1 flex-col">

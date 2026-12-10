@@ -116,7 +116,23 @@ export type TodoWaiting =
   | { readonly kind: "login" }
   | { readonly kind: "attention" }
   | { readonly kind: "auto-pull-off" }
-  | { readonly kind: "depth" };
+  | { readonly kind: "depth" }
+  | { readonly kind: "follow-up" };
+
+/**
+ * A card's `BoardCard.todoWaiting`: null outside To do; a follow-up card (never auto-pulled, the
+ * weekly batch collects it) says so, so it never sits in To do with no reason; auto-pull off;
+ * else the picker's last answer (`live`).
+ */
+export const todoWaitingFor = (
+  card: { readonly column: string; readonly kind?: CardKind | null | undefined },
+  autoPull: boolean,
+  live: () => TodoWaiting | null,
+): TodoWaiting | null => {
+  if (card.column !== "todo") return null;
+  if (card.kind === "follow-up") return { kind: "follow-up" };
+  return autoPull ? live() : { kind: "auto-pull-off" };
+};
 
 export type AccountBlock = { readonly kind: "login" } | { readonly kind: "rate-limit"; readonly resetsAt: string };
 

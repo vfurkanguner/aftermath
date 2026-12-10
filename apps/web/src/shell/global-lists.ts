@@ -1,19 +1,19 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { OutsideSession, ScheduledTask } from "@aftermath/contracts";
+import { Cause, Effect, Exit, Stream } from "effect";
+import { call, onConnected } from "@/data/connection";
 import type { ProjectList, ProjectLists } from "./global-list-words";
 
 export type { ProjectList, ProjectLists };
-import { Cause, Effect, Exit, Stream } from "effect";
-import { call, onConnected } from "@/data/connection";
 
 /*
  * UI 1: the data behind the sidebar's Scheduled and From terminal entries and their dock panels.
  * Both are every project's, so each keeps one source per project, shared by whoever reads it (the
  * sidebar's count and the panel): the first reader starts it, the last one stops it.
  *  - Scheduled: the project's `WatchScheduledTasks` stream.
- *  - From terminal: the project's `ListOutsideSessions`, again every 30 s and on `reload`.
+ *  - From terminal: the project's `ListOutsideSessions`, again every 30 s while its panel is open,
+ *    every 5 min while only the sidebar's count reads it, and on `reload`.
  */
-
 
 interface Hold {
   refs: number;
@@ -118,8 +118,16 @@ const scheduled = keyedSource<ScheduledTask>((projectId, put) => {
 /** Every given project's scheduled tasks, live, while `enabled`. */
 export const useScheduledLists = scheduled.use;
 
-/** How often the From terminal lists are read again while someone shows them. */
+/** How often the From terminal lists are read again while the panel shows them. */
 export const OUTSIDE_REFRESH_MS = 30_000;
+/**
+ * How often while only the sidebar's count reads them: each read scans every Claude account's
+ * transcripts, too much work for a number nobody is looking at closely.
+ */
+export const OUTSIDE_IDLE_REFRESH_MS = 300_000;
+
+/** Open From terminal panels: while there is one, the lists are read at the fast pace. */
+let outsidePanels = 0;
 
 const outside = keyedSource<OutsideSession>((projectId, put) => {
   let live = true;
@@ -137,18 +145,37 @@ const outside = keyedSource<OutsideSession>((projectId, put) => {
       });
     }
   };
-  void load();
-  const timer = setInterval(() => void load(), OUTSIDE_REFRESH_MS);
+  let readAt = 0;
+  const tick = () => {
+    if (outsidePanels === 0 && Date.now() - readAt < OUTSIDE_IDLE_REFRESH_MS) return;
+    readAt = Date.now();
+    void load();
+  };
+  tick();
+  const timer = setInterval(tick, OUTSIDE_REFRESH_MS);
   return {
     stop: () => {
       live = false;
       clearInterval(timer);
     },
-    reload: () => void load(),
+    reload: () => {
+      readAt = Date.now();
+      void load();
+    },
   };
 });
 
 /** Every given project's Claude Code sessions from the terminal, while `enabled`. */
 export const useOutsideLists = outside.use;
+
+/** Marks a From terminal panel open while mounted: the lists are read every 30 s, not every 5 min. */
+export const useOutsidePanelOpen = (): void => {
+  useEffect(() => {
+    outsidePanels += 1;
+    return () => {
+      outsidePanels -= 1;
+    };
+  }, []);
+};
 /** Reads a project's terminal sessions again now (after an import took one). */
 export const reloadOutsideSessions = outside.reload;

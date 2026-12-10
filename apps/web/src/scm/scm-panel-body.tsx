@@ -250,9 +250,11 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const boardGit = useBoard(projectId, visible && target.kind === "project").git;
   const syncFetch =
     boardGit !== null && boardGit.status.state === "branch" && boardGit.status.remote !== null && boardGit.status.remote !== ".";
+  // `FetchProjectNow` answers ok whether or not git's fetch worked (its outcome reaches the next
+  // board snapshot as `fetchError`): no "Fetched" notice here, the sync line below says how it went.
   const fetchNow = () =>
     syncFetch
-      ? act("fetch", () => call((c) => c.FetchProjectNow({ projectId })), () => "Fetched")
+      ? act("fetch", () => call((c) => c.FetchProjectNow({ projectId })), () => null)
       : act("fetch", () => call((c) => c.ScmFetch({ projectId, target })), (r) => r.message);
   const pull = () => act("pull", () => call((c) => c.ScmPull({ projectId, target })), (r) => r.message);
   const push = () =>

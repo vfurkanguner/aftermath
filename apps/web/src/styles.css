@@ -70,7 +70,7 @@
 
   /*
    * Design system (UI 0, docs/superpowers/specs/2026-12-08-design-system.md). Every value a screen
-   * uses comes from here; `design-tokens.test.ts` fails on raw colours in `.tsx`.
+   * uses comes from here; `design/token-check.test.ts` fails on raw colours in `.tsx`.
    *
    * Spacing: one 4 px step. Tailwind's `p-1`, `gap-2`, `size-6` multiply `--spacing` (@theme
    * below); these named steps are the same values for CSS that is not a utility.
@@ -142,7 +142,7 @@
 
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
-  --brand-claude-bg: color-mix(in srgb, #d97757 15%, transparent);
+  --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
   /* Account avatars: calm fills, readable under white initials in both schemes. */
   --avatar-1: #3f9d5b;
   --avatar-2: #3b82c4;

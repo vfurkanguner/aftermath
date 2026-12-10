@@ -11,11 +11,18 @@
 // until then. Gone means: no process with that pid, or one that started at another time (the pid
 // was reused). A wait has a limit (`AFTERMATH_E2E_LOCK_TIMEOUT_MIN`, default 120): past it the
 // lane fails saying who holds the lock, never hangs the run. `<dir>` is `AFTERMATH_E2E_LOCK_DIR`,
-// else `<tmpdir>/aftermath-e2e-locks`.
+// else `defaultLockDir()`: `/tmp/aftermath-e2e-locks-<uid>`, a fixed per-user path. Not `os.tmpdir()`:
+// that follows `$TMPDIR`, which differs between the GUI-launched server (`/var/folders/…/T`) and a
+// sandboxed agent shell (`/tmp/claude-…`), so the server's device tools would not see the lane's
+// lock. The server's `device/lane-lock.ts` resolves the same path.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+/** The lock folder when `AFTERMATH_E2E_LOCK_DIR` is unset: per user, independent of `$TMPDIR`. */
+export const defaultLockDir = (platform = process.platform, uid = process.getuid?.()) =>
+  platform === "win32" || uid === undefined ? join(tmpdir(), "aftermath-e2e-locks") : `/tmp/aftermath-e2e-locks-${uid}`;
 
 export const LOCK_DIR_ENV = "AFTERMATH_E2E_LOCK_DIR";
 export const LOCK_TIMEOUT_ENV = "AFTERMATH_E2E_LOCK_TIMEOUT_MIN";
@@ -27,7 +34,7 @@ const SAME_START_MS = 2_000;
 const UNOWNED_STALE_MS = 10_000;
 const NAME = /^[a-z][a-z0-9-]{0,40}$/;
 
-export const lockDir = () => process.env[LOCK_DIR_ENV] || join(tmpdir(), "aftermath-e2e-locks");
+export const lockDir = () => process.env[LOCK_DIR_ENV] || defaultLockDir();
 const pathOf = (name, dir) => join(dir, `${name}.lock`);
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 

@@ -10,6 +10,7 @@ import {
   UsageSnapshot,
   type UsageSummary,
   type UsageTotals,
+  planCheckCovers,
 } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -401,6 +402,20 @@ export const upsertRateLimit = (
         );
       }),
     );
+  }).pipe(Effect.orDie);
+
+/**
+ * UI 3: after a successful usage check, the account's windows the check speaks for but no longer
+ * reported (`planCheckCovers`: a model-scoped window renamed or dropped, `seven_day_opus` gone)
+ * are cleared, so the card does not show a stale meter until its reset. True when any was.
+ */
+export const dropUnreportedPlanWindows = (accountId: string, reported: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const rows = yield* query(`SELECT "window" AS window FROM rate_limits WHERE account_id = ?`, [accountId]);
+    const keep = new Set(reported);
+    const stale = rows.map((r) => String(r.window)).filter((w) => planCheckCovers(w) && !keep.has(w));
+    for (const w of stale) yield* query(`DELETE FROM rate_limits WHERE account_id = ? AND "window" = ?`, [accountId, w]);
+    return stale.length > 0;
   }).pipe(Effect.orDie);
 
 const decodeRateLimit = Schema.decodeUnknownOption(RateLimitStatus);

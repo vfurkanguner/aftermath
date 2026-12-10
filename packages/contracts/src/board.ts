@@ -721,7 +721,7 @@ export type CardRunKind = typeof CardRunKind.Type;
  * `rate-limit`: its account's rate limit is rejected until `resetsAt` (ISO). `login`: its account
  * needs login. `attention`: it needs the owner (failed, secret found, …). `auto-pull-off`: the
  * project's "Auto-pull from Todo" is off. `depth`: an agent run already at `board.agentRunDepth`
- * created it.
+ * created it. `follow-up`: a follow-up card, never auto-pulled: the weekly batch collects it.
  */
 export const TodoWaiting = Schema.Union([
   Schema.Struct({
@@ -734,6 +734,7 @@ export const TodoWaiting = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("attention") }),
   Schema.Struct({ kind: Schema.Literal("auto-pull-off") }),
   Schema.Struct({ kind: Schema.Literal("depth") }),
+  Schema.Struct({ kind: Schema.Literal("follow-up") }),
 ]);
 export type TodoWaiting = typeof TodoWaiting.Type;
 

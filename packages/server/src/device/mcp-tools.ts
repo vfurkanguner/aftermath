@@ -120,7 +120,7 @@ export const DEVICE_TOOL_COPY = {
   inUse: (title: string) =>
     `That device is open in another chat ("${title}"). Aftermath never takes it from there; the owner can Take over in this chat's Device tab.`,
   lane: (h: LaneHolder) =>
-    `An e2e test run (pid ${h.pid}${h.since === null ? "" : `, since ${h.since}`}) is using the simulators now (its device lane). Aftermath does not boot, open, build, install or launch while it runs, so it never disturbs the test; try again once it has ended.`,
+    `An e2e test run (pid ${h.pid}${h.since === null ? "" : `, since ${h.since}`}) is using the simulators now (its device lane). Aftermath does not boot, open, build, install, launch, open a URL or send taps, swipes, keys or text while it runs, so it never disturbs the test; try again once it has ended.`,
   taken: (title: string) =>
     `This chat's device is now in use by "${title}". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.`,
   ended: "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.",
@@ -356,7 +356,12 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
   const { devices } = opts;
   const laneHolder = opts.laneHolder ?? (() => deviceLaneHolder());
 
-  /** Card 2026-12-08: nothing that boots, builds, installs or launches while the e2e device lane runs. */
+  /**
+   * Card 2026-12-08: nothing that boots, builds, installs, launches or acts on a device (a URL, a
+   * tap, a swipe, keys, text) while the e2e device lane runs. A device a chat opened before the lane
+   * started may not be the test's, but a deep link launches an app and input lands somewhere: the
+   * lane's run is never disturbed. Reading (screenshot, UI tree, list) stays allowed.
+   */
   const laneFree = (): void => {
     const holder = laneHolder();
     if (holder !== null) throw new Refused(DEVICE_TOOL_COPY.lane(holder));
@@ -489,6 +494,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
 
   const tap = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
     const t = await actTarget();
+    laneFree();
     const x = num(input, "x")!;
     const y = num(input, "y")!;
     checkPoint(t, x, y);
@@ -507,6 +513,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
 
   const swipe = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
     const t = await actTarget();
+    laneFree();
     const fromX = num(input, "fromX")!;
     const fromY = num(input, "fromY")!;
     const toX = num(input, "toX")!;
@@ -534,6 +541,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
 
   const type = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
     const t = await actTarget();
+    laneFree();
     const text = str(input, "text");
     if (text.length > TYPE_TEXT_MAX) throw new Refused(`text is longer than ${TYPE_TEXT_MAX} characters.`);
     if (t.android !== null && t.android.hasAdb() && !text.includes("\n")) return typeVerified(t, t.android, text);
@@ -634,6 +642,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
 
   const press = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
     const t = await actTarget();
+    laneFree();
     const button = str(input, "button");
     if (!t.buttons.includes(button as DeviceButton)) {
       const platform = t.platform === "ios" ? "This iOS simulator" : "This Android emulator";
@@ -680,6 +689,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
 
   const openUrl = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
     const t = await actTarget();
+    laneFree();
     const url = str(input, "url").trim();
     if (url.length > URL_MAX || !URL_SCHEME.test(url) || /[\s]/.test(url)) throw new Refused(`"${url.slice(0, 200)}" is not a URL (scheme://…, no spaces).`);
     stillOwned(t);
@@ -704,13 +714,13 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
    * into Aftermath's own simulator set (`simctl --set <set> install <udid>`), an Android `.apk`
    * through Aftermath's own scoped adb. The path is an absolute host path; it is never run.
    */
-  const installApp = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+  const installApp = async (input: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<TurnToolResult> => {
     const t = await actTarget();
     const project = typeof input.project === "string" ? input.project.trim() : "";
     const given = typeof input.path === "string" ? input.path.trim() : "";
     if (project !== "" && given === "") {
       laneFree();
-      return installFrom(t, await buildProject(t, project, typeof input.scheme === "string" ? input.scheme.trim() : ""), true);
+      return installFrom(t, await buildProject(t, project, typeof input.scheme === "string" ? input.scheme.trim() : "", signal), true);
     }
     const raw = str(input, "path").trim();
     laneFree();
@@ -722,8 +732,10 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
    * with `xcodebuild`, Debug, into one DerivedData per project under Aftermath's builds dir (as the
    * iPhone M6 lane does), and returns the built `.app`. Never for a sandboxed chat (the server
    * would run the project's build scripts outside its sandbox), never for an Android device.
+   * `signal`: the tool call's own, aborted when the turn or the chat is stopped, so a cold build
+   * stops with it instead of compiling on for up to `XCODE_BUILD_MS`.
    */
-  const buildProject = async (t: ToolTarget, raw: string, scheme: string): Promise<string> => {
+  const buildProject = async (t: ToolTarget, raw: string, scheme: string, signal?: AbortSignal): Promise<string> => {
     if (turn.sandboxed) throw new Refused(DEVICE_SANDBOXED_BUILD_COPY);
     if (t.android !== null) throw new Refused("This chat's device is an Android emulator: Xcode projects build for iOS simulators. Give the path of an .apk.");
     if (raw.length > PATH_MAX_CHARS || !isAbsolute(raw) || !XCODE_PROJECT.test(raw)) {
@@ -741,7 +753,9 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
       xcrun(),
       ["xcodebuild", "build", "-quiet", kind, path, "-scheme", scheme, "-configuration", BUILD_CONFIGURATION, "-sdk", "iphonesimulator", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", derived],
       XCODE_BUILD_MS,
+      signal,
     );
+    if (signal?.aborted === true) throw new Refused("The build was stopped.");
     if (!built.ok) {
       const errors = `${built.stdout}\n${built.stderr}`.split("\n").filter((l) => /error:/.test(l)).slice(0, BUILD_ERROR_LINES);
       const why = errors.length > 0 ? errors : [built.stderr.trim().split("\n").pop() ?? ""];
@@ -820,11 +834,11 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
 
   /** A handler that never fails: a refusal is its text; anything else is logged by tool name only. */
   const guarded =
-    (name: string, call: (input: Readonly<Record<string, unknown>>) => Promise<TurnToolResult>) =>
+    (name: string, call: (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<TurnToolResult>) =>
     (input: Readonly<Record<string, unknown>>): Effect.Effect<TurnToolResult> =>
       Effect.suspend(() =>
         opts.enabled()
-          ? Effect.tryPromise({ try: () => call(input), catch: (error) => error })
+          ? Effect.tryPromise({ try: (signal) => call(input, signal), catch: (error) => error })
           : Effect.succeed(refused(DEVICE_TOOL_COPY.off)),
       ).pipe(
         Effect.catchCause((cause) => {
