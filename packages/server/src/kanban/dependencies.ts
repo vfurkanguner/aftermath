@@ -5,6 +5,9 @@
  * `BoardService.setDependsOn` checks it under the project lock.
  */
 
+import type { CardKind } from "@aftermath/contracts";
+import { goalDependsRefusal } from "./goals.js";
+
 /** `BoardService.setDependsOn` refused the list: `message` is the text to show (or return to an agent). */
 export { DependencyInvalid } from "@aftermath/contracts";
 
@@ -71,12 +74,23 @@ export const checkDependsOn = (p: {
     readonly id: string;
     readonly title: string;
     readonly dependsOn: ReadonlyArray<string>;
+    readonly kind?: CardKind | null;
+    readonly parentId?: string | null;
   }>;
+  /**
+   * Goals: the card's own kind and goal when it is not one of `cards` yet (a create); else they
+   * are read from `cards`. A goal's card depends only on its siblings or on cards with no goal.
+   */
+  readonly self?: { readonly kind: CardKind | null; readonly parentId: string | null };
 }): string | null => {
   if (p.ids.length > DEPENDS_ON_MAX) return TOO_MANY;
   const byId = new Map(p.cards.map((c) => [c.id, c] as const));
   const missing = p.ids.filter((id) => !byId.has(id) && id !== p.cardId);
   if (missing.length > 0) return `No card with id ${missing.join(", ")} on this project's board.`;
+  const own = p.cardId === null ? undefined : byId.get(p.cardId);
+  const self = p.self ?? { kind: own?.kind ?? null, parentId: own?.parentId ?? null };
+  const goalRefusal = goalDependsRefusal({ self, ids: p.ids, byId });
+  if (goalRefusal !== null) return goalRefusal;
   if (p.cardId === null) return null;
   const cycle = findCycle(
     new Map(p.cards.map((c) => [c.id, c.dependsOn] as const)),

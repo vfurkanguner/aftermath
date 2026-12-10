@@ -4,6 +4,10 @@ import {
   ASK_OWNER_TO_START_MORE_COPY,
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
+  BOARD_GOAL_CHILDREN_MAX_KEY,
+  isArchived,
+  needsYouOf,
+  parseGoalChildrenMax,
   CARD_PROGRESS_MAX,
   PROGRESS_TOOL_NAME,
   type BoardColumn,
@@ -28,6 +32,22 @@ import { cardStatusOf } from "./card-status.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
+import * as Settings from "../db/settings.js";
+import {
+  childrenOf,
+  GOAL_HAS_PARENT,
+  GOAL_MOVE_REFUSED,
+  GOAL_OWNER_ONLY,
+  goalFullText,
+  goalOpenChildrenText,
+  openChildrenOf,
+  goalStatusOf,
+  isGoal,
+  mayManageGoal,
+  PARENT_NOT_GOAL,
+  placementRefusal,
+  shownColumnOf,
+} from "./goals.js";
 
 /*
  * Agent card tools (spec "Agent card tools", owner 2026-11-30: "Ajana kendi yönetimini verelim").
@@ -55,6 +75,8 @@ const DEPENDENCIES_NOT_SET = "The card's dependencies could not be saved.";
 const TITLE_INVALID = "The title must be 1 to 200 characters.";
 const BODY_TOO_LARGE = "The body is too large.";
 const TOO_MANY_CARDS = "The board is full.";
+const KIND_INVALID = "kind must be goal (or left out for an ordinary card).";
+const NOT_A_GOAL = "That card is not a goal (kind goal): use board_card_status for it.";
 /** Review I3: a move of a card this turn has not seen (no list, no earlier result) and no `fromColumn`. */
 export const LIST_FIRST = "List the board first (board_list_cards): this turn has not seen that card yet.";
 /** Review M1: the result of a move of the turn's own card from inside its run. */
@@ -125,16 +147,29 @@ const dependsOnArg = (input: Readonly<Record<string, unknown>>): ReadonlyArray<s
  * The fields of a card the tools read. A card just made but not read back is built from the
  * create result with only these, so nothing here may need more of `CardRow`.
  */
-type ToolCard = Pick<CardRow, "id" | "projectId" | "column" | "title" | "threadId" | "createdByThreadId" | "dependsOn">;
+type ToolCard = Pick<
+  CardRow,
+  "id" | "projectId" | "column" | "title" | "threadId" | "createdByThreadId" | "dependsOn" | "kind" | "parentId" | "attention"
+>;
 
-const cardView = (card: ToolCard, callerThreadId: string) => ({
-  id: card.id,
-  title: card.title,
-  column: card.column,
-  thisCard: card.threadId === callerThreadId,
-  createdByYou: card.createdByThreadId === callerThreadId,
-  dependsOn: card.dependsOn,
-});
+/**
+ * One card as the tools show it. Goals: `kind` and `parentId` when set; given the board's cards, a
+ * goal shows its derived column and its progress (`goalStatusOf`), as the board does.
+ */
+const cardView = (card: ToolCard, callerThreadId: string, cards?: ReadonlyArray<ToolCard>) => {
+  const goal = isGoal(card) && cards !== undefined ? goalStatusOf(childrenOf(cards, card.id)) : null;
+  return {
+    id: card.id,
+    title: card.title,
+    column: goal !== null && !(card.column === "backlog" && card.attention === "cancelled") ? goal.column : card.column,
+    thisCard: card.threadId === callerThreadId,
+    createdByYou: card.createdByThreadId === callerThreadId,
+    dependsOn: card.dependsOn,
+    ...(card.kind === null ? {} : { kind: card.kind }),
+    ...(card.parentId === null ? {} : { parentId: card.parentId }),
+    ...(goal === null ? {} : { progress: goal.progress }),
+  };
+};
 
 export const agentToolsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -354,11 +389,11 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (caller === null) return refused(TOOL_FAILED);
         const column = columnArg(input);
         if (column === null) return refused(UNKNOWN_COLUMN);
-        const cards = (yield* Cards.listByProject(caller.thread.projectId).pipe(withDb)).filter(
-          (c) => column === undefined || c.column === column,
-        );
+        const all = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
+        // Goals: a goal is listed in the column the board shows it in (derived from its cards).
+        const cards = all.filter((c) => column === undefined || shownColumnOf(c, all) === column);
         for (const c of cards) saw(turn, c);
-        return ok({ cards: cards.map((c) => cardView(c, turn.threadId)) });
+        return ok({ cards: cards.map((c) => cardView(c, turn.threadId, all)) });
       });
 
     /** "Needs you": one card's column, attention, rounds, last review, tests, merge and recent activity. */
@@ -374,6 +409,59 @@ export const agentToolsLayer = Layer.effectDiscard(
         return ok(cardStatusOf(detail.value, { attention: target.attention, maxRounds: engine.agentSettings().autoRounds }));
       });
 
+    /** Goals: one goal's derived column, progress, children (with their state) and needs-you list. */
+    const goalStatus = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const caller = yield* callerOf(turn.threadId);
+        if (caller === null) return refused(TOOL_FAILED);
+        const goalId = stringArg(input, "goalId");
+        if (goalId === undefined) return refused(NO_CARD);
+        const goalRow = yield* Cards.get(goalId).pipe(withDb);
+        if (Option.isNone(goalRow) || goalRow.value.projectId !== caller.thread.projectId) return refused(NO_CARD);
+        if (!isGoal(goalRow.value)) return refused(NOT_A_GOAL);
+        const snapshot = yield* board.snapshot(caller.thread.projectId).pipe(Effect.option);
+        if (Option.isNone(snapshot)) return refused(TOOL_FAILED);
+        const goal = snapshot.value.cards.find((c) => c.id === goalId);
+        if (goal === undefined) return refused(NO_CARD);
+        const maxRounds = engine.agentSettings().autoRounds;
+        const children = snapshot.value.cards.filter((c) => c.parentId === goalId);
+        saw(turn, goalRow.value);
+        const childViews = children.map((c) => {
+          const needs = needsYouOf(c, maxRounds);
+          return {
+            id: c.id,
+            title: c.title,
+            column: c.column,
+            archived: isArchived(c),
+            badge: c.badge,
+            dependsOn: c.dependsOn,
+            ...(needs === null ? {} : { needsYou: { reason: needs.reason, action: needs.actionLabel } }),
+          };
+        });
+        return ok({
+          goal: { id: goal.id, title: goal.title, column: goal.column, archived: isArchived(goal) },
+          progress: goal.progress ?? { done: 0, total: 0 },
+          childCounts: goal.childCounts,
+          children: childViews,
+          needsYou: childViews.flatMap((c) => (c.needsYou === undefined ? [] : [{ id: c.id, title: c.title, ...c.needsYou }])),
+        });
+      });
+
+    /**
+     * Goals: whether this turn may make or edit a goal or a goal's card (`goalId`: the goal it
+     * touches, null when it makes a new goal): the owner's own chat, or the goal's planning run.
+     */
+    const mayManage = (turn: TurnState, caller: Caller, goalId: string | null) =>
+      Effect.map(isOwnerChat(turn, caller), (ownerChat) =>
+        mayManageGoal({ ownerChat, callerCardId: caller.own?.id ?? null, goalId }),
+      );
+
+    const goalChildrenMax = Settings.get(BOARD_GOAL_CHILDREN_MAX_KEY).pipe(
+      withDb,
+      Effect.map((raw) => parseGoalChildrenMax(Option.getOrNull(raw))),
+      Effect.orElseSucceed(() => parseGoalChildrenMax(null)),
+    );
+
     const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) => {
       /** C1: the card staged in Todo, held from the dispatcher until this tool's own move is done. */
       let held: string | null = null;
@@ -381,21 +469,38 @@ export const agentToolsLayer = Layer.effectDiscard(
         const name = "board_create_card";
         const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
+        const kindRaw = input.kind;
+        if (kindRaw !== undefined && kindRaw !== "" && kindRaw !== "goal") return refused(KIND_INVALID);
+        const kind = kindRaw === "goal" ? ("goal" as const) : null;
+        if (input.parentId !== undefined && typeof input.parentId !== "string") return refused(NO_CARD);
+        const parentId = stringArg(input, "parentId") ?? null;
         const asked = columnArg(input);
-        if (asked === null || asked === undefined) return refused(UNKNOWN_COLUMN);
+        if (asked === null || (asked === undefined && kind !== "goal")) return refused(UNKNOWN_COLUMN);
         // 2026-12-07: a new card has no work to merge, so one made in Merge is made in Done (it
-        // would wait in Merge outside the queue otherwise).
-        const column: BoardColumn = asked === "merge" ? "done" : asked;
+        // would wait in Merge outside the queue otherwise). Goals: a goal is kept in Backlog.
+        const column: BoardColumn = kind === "goal" ? "backlog" : asked === "merge" || asked === undefined ? "done" : asked;
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
-        // Checked before the card is made, so a bad list changes nothing; `create` checks it again
-        // under the project lock and writes it with the card.
+        // Goals: only the owner's own chat makes goals, and it or the goal's planning run its cards.
+        if ((kind === "goal" || parentId !== null) && !(yield* mayManage(turn, caller, parentId))) {
+          return refused(GOAL_OWNER_ONLY);
+        }
+        // Checked before the card is made, so a bad list or place changes nothing; `create` checks
+        // them again under the project lock and writes them with the card.
         const dependsOn = dependsOnArg(input);
         if (typeof dependsOn === "string") return refused(dependsOn);
-        if (dependsOn !== undefined && dependsOn.length > 0) {
+        const max = parentId === null ? 0 : yield* goalChildrenMax;
+        if (parentId !== null || (dependsOn !== undefined && dependsOn.length > 0)) {
           const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
-          const refusal = checkDependsOn({ cardId: null, ids: dependsOn, cards });
-          if (refusal !== null) return refused(sentence(refusal));
+          if (parentId !== null) {
+            const parent = cards.find((c) => c.id === parentId) ?? { kind: null, parentId: null };
+            const placement = placementRefusal({ kind, parent, childCount: childrenOf(cards, parentId).length, max });
+            if (placement !== null) return refused(placement.text);
+          }
+          if (dependsOn !== undefined && dependsOn.length > 0) {
+            const refusal = checkDependsOn({ cardId: null, ids: dependsOn, cards, self: { kind, parentId } });
+            if (refusal !== null) return refused(sentence(refusal));
+          }
         }
         const runsOn = startsRun(column);
         // At the cap the card is still made, unstarted: then nothing runs and nothing is asked.
@@ -429,6 +534,8 @@ export const agentToolsLayer = Layer.effectDiscard(
               : {}),
             // A non-owner's turn: the dispatcher starts this card as them, never as this Mac.
             ...nonOwnerAuthorFor(turn),
+            ...(kind === null ? {} : { kind }),
+            ...(parentId === null ? {} : { parentId }),
           })
           .pipe(
             Effect.map((card) => ({ card }) as const),
@@ -436,7 +543,18 @@ export const agentToolsLayer = Layer.effectDiscard(
               DependencyInvalid: (e) => Effect.succeed({ refused: sentence(e.message) } as const),
               CardInvalid: (e) =>
                 Effect.succeed({
-                  refused: e.reason === "title" ? TITLE_INVALID : e.reason === "too-many-cards" ? TOO_MANY_CARDS : BODY_TOO_LARGE,
+                  refused:
+                    e.reason === "title"
+                      ? TITLE_INVALID
+                      : e.reason === "too-many-cards"
+                        ? TOO_MANY_CARDS
+                        : e.reason === "goal-level"
+                          ? kind === "goal"
+                            ? GOAL_HAS_PARENT
+                            : PARENT_NOT_GOAL
+                          : e.reason === "goal-full"
+                            ? goalFullText(max)
+                            : BODY_TOO_LARGE,
                 } as const),
               NotFound: () => Effect.succeed({ refused: TOOL_FAILED } as const),
               AccountNotFound: () => Effect.succeed({ refused: TOOL_FAILED } as const),
@@ -461,6 +579,9 @@ export const agentToolsLayer = Layer.effectDiscard(
                 threadId: null,
                 createdByThreadId: turn.threadId,
                 dependsOn: dependsOn ?? [],
+                kind,
+                parentId,
+                attention: null,
               } satisfies ToolCard),
           ),
         );
@@ -596,6 +717,26 @@ export const agentToolsLayer = Layer.effectDiscard(
         const column = cancel ? "backlog" : asked;
         const label = caller.label;
         const chatTitle = caller.thread.title;
+        // Goals: a goal has no run to stop; cancelling it archives it, asking first when cards of
+        // it are still open (the owner confirms that on the board, which archives them with it).
+        if (isGoal(target)) {
+          if (!cancel) return refused(GOAL_MOVE_REFUSED);
+          const all = yield* Cards.listByProject(target.projectId).pipe(withDb);
+          const open = openChildrenOf(all, target.id);
+          if (open.length > 0) return refused(`${goalOpenChildrenText(open.map((c) => c.title))} Ask the owner to archive the goal on the board (it offers to archive them with it).`);
+          const archivedNow = yield* engine.archive(target.id, true).pipe(
+            Effect.map(() => null),
+            Effect.catchTags({
+              CardNotFound: () => Effect.succeed(NO_CARD),
+              CardBusy: () => Effect.succeed(CARD_RUNNING),
+              CardInvalid: () => Effect.succeed(COLUMN_NOT_ALLOWED),
+            }),
+          );
+          if (archivedNow !== null) return refused(archivedNow);
+          const now = yield* readBack(name, target);
+          saw(turn, now);
+          return ok({ card: cardView(now, turn.threadId, all), stopped: false, cancelled: true });
+        }
         // In place: no column, or the card's own (a cancel of a card already in Backlog too).
         if (column === undefined || column === target.column) {
           const outcome = yield* engine.stopForOwner(target.id).pipe(
@@ -685,6 +826,9 @@ export const agentToolsLayer = Layer.effectDiscard(
         const dependsOn = dependsOnArg(input);
         if (typeof dependsOn === "string") return refused(dependsOn);
         if (title === undefined && body === undefined && dependsOn === undefined) return refused(NOTHING_TO_EDIT);
+        // Goals: a goal and its cards are edited by the owner's own chat or the goal's planning run only.
+        const goalOf = isGoal(target) ? target.id : target.parentId;
+        if (goalOf !== null && !(yield* mayManage(turn, caller, goalOf))) return refused(GOAL_OWNER_ONLY);
         // The list is checked before anything is written, so a bad one changes nothing.
         if (dependsOn !== undefined) {
           const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
@@ -814,7 +958,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_list_cards",
           description:
-            "Lists the cards of this project's board (read-only): id, title, column, and whether it is this turn's own card or one it created.",
+            "Lists the cards of this project's board (read-only): id, title, column, kind (goal, …) and parentId (the card's goal) when set, a goal's progress (done/total; its column follows its cards), and whether it is this turn's own card or one it created.",
           params: [{ ...COLUMN_PARAM, description: `Only this column (${BOARD_COLUMNS.join(", ")}).`, required: false }],
           call: guarded("board_list_cards", (input) => listCards(turn, input)),
         },
@@ -826,14 +970,34 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded("board_card_status", (input) => cardStatus(turn, input)),
         },
         {
+          name: "board_goal_status",
+          description:
+            "One goal's status (read-only): its column (derived from its cards: backlog while all are in backlog, in_progress once any is in todo…merge, done when all are done or archived), its progress (done/total), its cards per column, each card with its column and state, and the cards that need the owner (why, and the action that unblocks it).",
+          params: [{ name: "goalId", description: "The goal's id (from board_list_cards: kind goal).", required: true }],
+          call: guarded("board_goal_status", (input) => goalStatus(turn, input)),
+        },
+        {
           name: "board_create_card",
           description:
             `Creates a card in any column; it shows \"Created by\" this agent. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window; one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs.`,
           params: [
             { name: "title", description: "The card's title.", required: true },
             { name: "body", description: "The card's description (its task).", required: false },
-            { ...COLUMN_PARAM, required: true },
+            { ...COLUMN_PARAM, description: `${COLUMN_PARAM.description} Required, except for a goal (kept in backlog).`, required: false },
             { ...DEPENDS_ON_PARAM, description: `${DEPENDS_ON_PARAM.description} Default: none.` },
+            {
+              name: "kind",
+              description:
+                "goal: make a goal (a card with no code that groups up to a few cards; its column follows theirs and it never runs). Only the owner's own chat makes goals. Default: an ordinary card.",
+              values: ["goal"],
+              required: false,
+            },
+            {
+              name: "parentId",
+              description:
+                "The goal this card belongs to (two levels only: a goal has no parent, a goal's card is no goal). Only the owner's own chat or the goal's planning run adds cards to a goal; a card's own run never does. Such a card may depend only on cards of the same goal or on cards with no goal.",
+              required: false,
+            },
           ],
           call: guarded("board_create_card", (input) => createCard(turn, input)),
         },

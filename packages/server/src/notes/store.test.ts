@@ -11,7 +11,7 @@ import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
 import * as Notes from "./store.js";
 
-/** The side panel's Notes: migration 0055 and the note store. */
+/** The side panel's Notes: migration 0056 and the note store. */
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -26,8 +26,8 @@ const freshDir = () => {
 const boot = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> =>
   Effect.runPromise(body.pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie));
 
-const bootBefore0055 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
-  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0055"));
+const bootBefore0056 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0056"));
   const layer = Layer.provideMerge(
     SqliteMigrator.layer({ loader: Migrator.fromRecord(earlier) }),
     SqliteClient.layer({ filename: join(dataDir, DB_FILE) }),
@@ -43,14 +43,14 @@ const must = <A>(o: Option.Option<A>): A => Option.getOrThrow(o);
 /** Waits for the next millisecond, so two writes get different times. */
 const tick = Effect.promise(() => new Promise<void>((r) => setTimeout(r, 3)));
 
-test("0055 is the next migration after 0054", () => {
+test("0056 is the next migration after 0055", () => {
   const keys = Object.keys(migrations);
-  expect(keys[keys.indexOf("0054_auth_methods") + 1]).toBe("0055_notes");
+  expect(keys[keys.indexOf("0055_goal_cards") + 1]).toBe("0056_notes");
 });
 
-test("0055 adds the notes table to a database made before it, keeping its rows", async () => {
+test("0056 adds the notes table to a database made before it, keeping its rows", async () => {
   const dir = freshDir();
-  const projectId = await bootBefore0055(
+  const projectId = await bootBefore0056(
     dir,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

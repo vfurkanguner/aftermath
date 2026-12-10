@@ -4,7 +4,7 @@ import { Clock, Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 
 /*
- * Note rows (`notes`, migration 0055). Times come from the Effect clock (epoch ms). A Global note
+ * Note rows (`notes`, migration 0056). Times come from the Effect clock (epoch ms). A Global note
  * has `project_id` NULL. An edit that changes nothing keeps `updated_at`, so the list order only
  * moves when a note really changed.
  */

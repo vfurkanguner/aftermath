@@ -21,7 +21,7 @@ export const NOTES_DDL: ReadonlyArray<string> = [
   `CREATE INDEX IF NOT EXISTS notes_project_updated ON notes(project_id, updated_at)`,
 ];
 
-/** Migration `0055_notes`. Idempotent. */
+/** Migration `0056_notes`. Idempotent. */
 export const notesMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   for (const statement of NOTES_DDL) yield* sql.unsafe(statement);
