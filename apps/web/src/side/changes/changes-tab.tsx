@@ -204,7 +204,9 @@ function FileRow({ file, selected, onSelect }: { file: DiffFile; selected: boole
           <span className="flex items-center gap-2 text-ui-sm">
             {file.additions !== null && file.deletions !== null ? (
               <span data-testid="changes-row-counts">
-                <DiffCounts additions={file.additions} deletions={file.deletions} />
+                {/* On the selected row's tinted background the green and red fall under 4.5:1 in
+                    some themes (the UI audit): the counts take the row's muted text there. */}
+                <DiffCounts additions={file.additions} deletions={file.deletions} muted={selected} />
               </span>
             ) : null}
             <StatusBadge tone={badge.tone} className="w-5 justify-center px-0 font-mono" aria-label={badge.label} title={badge.label}>
