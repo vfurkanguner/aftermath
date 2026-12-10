@@ -1,8 +1,9 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
 /// A host's threads (spec §7.3): by project, approvals first then newest; running turns spin, a
-/// thread waiting for approval has an orange dot.
+/// thread waiting for approval has a warning dot.
 struct ThreadsView: View {
     let host: HostModel
     /// The new-chat sheet, open for a project (nil: it asks for one).
@@ -14,52 +15,63 @@ struct ThreadsView: View {
             if let workspace = host.workspace {
                 let sections = workspace.sections
                 if sections.isEmpty {
-                    ContentUnavailableView("No threads", systemImage: "bubble.left.and.bubble.right", description: Text("Threads you start on \(host.name) show up here."))
+                    EmptyState(icon: .chat, title: "No threads", message: "Threads you start on \(host.name) show up here.") {
+                        if host.offersNewChat {
+                            PrimaryButton("New chat", icon: .compose) {
+                                newChat = NewChatTarget(projectId: host.projects.count == 1 ? host.projects.first?.id : nil)
+                            }
+                        }
+                    }
                 } else {
-                    List {
-                        ForEach(sections) { section in
-                            Section {
-                                ForEach(section.threads) { thread in
-                                    NavigationLink {
-                                        ThreadScreen(host: host, threadId: thread.id)
-                                    } label: {
-                                        ThreadRow(thread: thread)
-                                    }
-                                    .accessibilityIdentifier("thread-\(thread.id)")
-                                }
-                            } header: {
-                                HStack {
-                                    Text(section.project.name)
-                                    Spacer()
-                                    if host.offersNewChat {
-                                        Button { newChat = NewChatTarget(projectId: section.project.id) } label: {
-                                            Image(systemName: "square.and.pencil")
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: Theme.Space.s6) {
+                            ForEach(sections) { section in
+                                VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                                    SectionHeader(section.project.name) {
+                                        if host.offersNewChat {
+                                            IconButton(.compose, label: "New chat in \(section.project.name)", size: .md) {
+                                                newChat = NewChatTarget(projectId: section.project.id)
+                                            }
+                                            .accessibilityIdentifier("new-chat-in-\(section.project.id)")
                                         }
-                                        .accessibilityLabel("New chat in \(section.project.name)")
-                                        .accessibilityIdentifier("new-chat-in-\(section.project.id)")
+                                    }
+                                    RowGroup {
+                                        ForEach(Array(section.threads.enumerated()), id: \.element.id) { i, thread in
+                                            if i > 0 { RowDivider() }
+                                            NavigationLink {
+                                                ThreadScreen(host: host, threadId: thread.id)
+                                            } label: {
+                                                ThreadRow(thread: thread)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityIdentifier("thread-\(thread.id)")
+                                        }
                                     }
                                 }
                             }
                         }
+                        .padding(Theme.Space.s4)
                     }
-                    .listStyle(.insetGrouped)
                 }
             } else if let check = host.updateNeeded {
                 UpdateBanner(hostName: host.name, check: check, contract: host.contract)
-                    .padding()
+                    .padding(Theme.Space.s4)
             } else {
-                VStack(spacing: 12) {
+                VStack(spacing: Theme.Space.s3) {
                     if host.isConnected || host.state == .connecting {
-                        ProgressView()
+                        Spinner(tone: .running)
                     }
                     Text(host.workspaceError ?? host.stateText)
-                        .foregroundStyle(.secondary)
+                        .font(Theme.Typeface.md)
+                        .foregroundStyle(Theme.textMuted)
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("threads-state")
                 }
-                .padding()
+                .padding(Theme.Space.s4)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .themedScreen()
         .navigationTitle(host.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -67,7 +79,7 @@ struct ThreadsView: View {
                 NavigationLink {
                     BoardView(host: host)
                 } label: {
-                    Label("Board", systemImage: "rectangle.split.3x1")
+                    ToolbarLabel("Board", icon: .board)
                 }
                 .disabled(host.projects.isEmpty)
                 .accessibilityIdentifier("board-button")
@@ -90,11 +102,8 @@ struct ThreadsView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if host.workspace != nil, !host.isConnected {
-                Text(host.stateText)
-                    .font(.footnote)
-                    .padding(8)
-                    .frame(maxWidth: .infinity)
-                    .background(.thinMaterial)
+                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
+                    .padding(Theme.Space.s2)
             }
         }
         .refreshable { host.reconnect() }
@@ -107,32 +116,52 @@ struct NewChatTarget: Identifiable {
     let projectId: String?
 }
 
+/// A thread: its status (a spinner while a turn runs, a warning dot while it waits for approval),
+/// its title, its card's state when it has one, and how long ago it moved.
 struct ThreadRow: View {
     let thread: ThreadSummary
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(thread.title.isEmpty ? "New chat" : thread.title)
-                    .lineLimit(2)
-                if let card = thread.card {
-                    Text(card.attention.map { "Card · \($0)" } ?? "Card · \(card.column.replacingOccurrences(of: "_", with: " "))")
-                        .font(.caption)
-                        .foregroundStyle(card.attention == nil ? Color.secondary : Color.orange)
+        HStack(alignment: .top, spacing: Theme.Space.s3) {
+            status
+                .frame(width: Theme.Space.s4, height: Theme.Space.s5)
+            VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s2) {
+                    Text(thread.title.isEmpty ? "New chat" : thread.title)
+                        .font(Theme.Typeface.body)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                    Spacer(minLength: Theme.Space.s2)
+                    Text(Self.relative(thread.updatedAt))
+                        .font(Theme.Typeface.sm)
+                        .foregroundStyle(Theme.textMuted)
+                        .monospacedDigit()
                 }
-                Text(Self.relative(thread.updatedAt))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                if let card = thread.card {
+                    HStack(spacing: Theme.Space.s1) {
+                        Icon(card.attention == nil ? .card : .warning, size: .sm)
+                        Text(card.attention.map { "Card · \($0)" } ?? "Card · \(card.column.replacingOccurrences(of: "_", with: " "))")
+                            .lineLimit(1)
+                    }
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(card.attention == nil ? Theme.textMuted : Theme.status(.warning).fg)
+                }
             }
-            Spacer(minLength: 0)
-            switch thread.status {
-            case .running:
-                ProgressView().accessibilityLabel("Running")
-            case .awaitingApproval:
-                Circle().fill(.orange).frame(width: 10, height: 10).accessibilityLabel("Waiting for approval")
-            case .idle, .other:
-                EmptyView()
-            }
+        }
+        .padding(.horizontal, Theme.Space.s4)
+        .padding(.vertical, Theme.Space.s3)
+        .frame(minHeight: Theme.Size.touch)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var status: some View {
+        switch thread.status {
+        case .running:
+            Spinner(tone: .running).accessibilityLabel("Running")
+        case .awaitingApproval:
+            StatusDot(tone: .warning, label: "Waiting for approval")
+        case .idle, .other:
+            Color.clear.accessibilityHidden(true)
         }
     }
 

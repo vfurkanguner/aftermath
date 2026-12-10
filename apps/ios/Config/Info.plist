@@ -8,6 +8,13 @@
 	<!-- The app's own group (its device key; older builds' hosts and push keys, moved out on launch). -->
 	<key>AftermathKeychainOwnGroup</key>
 	<string>$(AppIdentifierPrefix)co.getaftermath.ios</string>
+	<!-- The launch screen is the splash's first frame (Theme.bg, light or dark: the LaunchBackground
+	     colour in App/Assets.xcassets), so the animated splash starts without a flash. -->
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 	<!-- iPhone spec §5.3: the host's pairing link, from our scanner, the system Camera or `simctl openurl`. -->
 	<key>CFBundleURLTypes</key>
 	<array>
