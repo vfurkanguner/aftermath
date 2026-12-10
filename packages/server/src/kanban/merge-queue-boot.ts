@@ -114,6 +114,12 @@ export const startMergeQueue = (
           Effect.orDie,
           Effect.tap((out) => (out.harnessCardId === null ? Effect.void : board.requestDispatch())),
         ),
+      // 2026-12-10: main's post-merge install failed: the owner fixes the checkout (no card goes back).
+      mainInstallFailed: (cardId, reason) =>
+        Effect.gen(function* () {
+          yield* Cards.setAttention(cardId, "harness-error", reason);
+          yield* CardActivity.add(cardId, "Main's dependency install failed after the merge (harness error, no round spent)");
+        }).pipe(withDb, orElse<void>(undefined)),
       checksPassed: (cardId, skips) =>
         Effect.gen(function* () {
           const card = yield* Cards.get(cardId);

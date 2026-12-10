@@ -1,0 +1,513 @@
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { Effect } from "effect";
+import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
+import { INSTALL_COMMAND, installIsCurrent, PNPM_CONFIG_FILES } from "./merge-deps.js";
+import { childEnv } from "./test-run.js";
+
+/*
+ * 2026-12-10: card worktrees' `node_modules` kept in step with the project checkout's ("main").
+ *
+ * After the Editor card merged new packages, every other card's e2e build failed ("failed to
+ * resolve import"): main was not re-installed after the merge, and each card worktree's mirror of
+ * main's `node_modules` (made once, when the worktree was set up) never got the new entries; one
+ * held a broken absolute link from a sandboxed install. Three harness steps fix that:
+ *
+ * 1. `refreshMainInstall`: after a merge lands on main, `pnpm install --frozen-lockfile
+ *    --prefer-offline` in the checkout (under the git lock) when its install is not from its
+ *    current lockfile (pnpm's `node_modules/.pnpm/lock.yaml`). Main is every mirror's source.
+ * 2. `syncWorktreeModules`, before every implement, fix or test run in a card worktree:
+ *    - the card's dependency inputs (lockfile, pnpm config, every workspace package.json) are
+ *      main's: each package folder's `node_modules` is a MIRROR: a real folder whose entries are
+ *      symlinks to main's resolved entries (scoped packages per entry, under a real `@scope`
+ *      folder). Missing entries are added, broken or stale ones replaced, entries main no longer
+ *      has dropped. Workspace packages (`@aftermath/*`: main's entry links into the checkout,
+ *      outside any `node_modules`) stay LOCAL: a relative link to the worktree's own package.
+ *      Dot entries other than `.bin` and `.pnpm` (`.cache`, `.vite`, the stamp) are the
+ *      worktree's own and never touched.
+ *    - the card changes its dependencies: the harness installs for that worktree (unsandboxed,
+ *      `INSTALL_COMMAND`: no lifecycle scripts, no pnpmfile), only with main's pnpm config and no
+ *      workspace folder leading out of the worktree; otherwise, or when the install fails, a
+ *      harness error that says so ("this card adds dependencies; install outside the sandbox").
+ *    Cheap: a stamp (`node_modules/.aftermath-modules`) records the hash of main's lockfile and
+ *    install and of the card's dependency inputs; unchanged, only the links are checked (a link a
+ *    card's own install attempt broke is repaired), nothing is rewritten.
+ * 3. `missingDependencyFailure`: an e2e build that failed on "failed to resolve import" or
+ *    "Cannot find module/package" for a package that main's `node_modules` (or the card's own
+ *    package.json) has is the harness's failure (no round spent), not the card's.
+ */
+
+/** The stamp in a worktree's root `node_modules` (a dot entry: never mirrored, never dropped). */
+export const MODULES_STAMP = ".aftermath-modules";
+/** The dot entries a mirror links (pnpm's shims and virtual store); every other dot entry is local. */
+const MIRRORED_DOT_ENTRIES: ReadonlySet<string> = new Set([".bin", ".pnpm"]);
+/** The main checkout's install after a merge (the owner's own command; scripts run as when the owner installs). */
+export const MAIN_INSTALL_COMMAND = "pnpm install --frozen-lockfile --prefer-offline";
+export const MAIN_INSTALL_STEP = "main dependency install";
+
+/** Where a worktree dependency failure happened (its "Harness: …" card names it). */
+export const MODULES_HARNESS_WHERE = "Worktree dependencies";
+export const CARD_DEPS_REASON = "This card adds dependencies; install outside the sandbox";
+export const cardDepsInstallReason = (why: string): string =>
+  `${CARD_DEPS_REASON} (run \`pnpm install\` in the card's worktree): ${why}`;
+
+export type ModulesSync =
+  /** No lockfile or no installed `node_modules` in main: nothing to mirror. */
+  | { readonly kind: "none" }
+  /** The stamp matched and every link resolves: nothing written. */
+  | { readonly kind: "current" }
+  | { readonly kind: "mirrored"; readonly added: number; readonly replaced: number; readonly removed: number }
+  /** The card's own dependencies, installed for its worktree. */
+  | { readonly kind: "installed" }
+  /** The harness's failure (no round): the card's run does not start. */
+  | { readonly kind: "failed"; readonly reason: string };
+
+export interface ModulesSpec {
+  /** The project checkout (main): the mirror's source. */
+  readonly root: string;
+  /** The card's worktree. */
+  readonly worktree: string;
+  /** TEST seam: the card's own install; defaults to `INSTALL_COMMAND`, unsandboxed. */
+  readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
+}
+
+// ------------------------------------------------------------------------------------- helpers
+
+const readOrNull = (path: string) => readFile(path).catch(() => null);
+const lstatOrNull = (path: string) => lstat(path).catch(() => null);
+const isRealDir = async (path: string) => (await lstatOrNull(path))?.isDirectory() === true;
+const isFile = (path: string) => stat(path).then((s) => s.isFile(), () => false);
+const within = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
+
+const sha = (parts: ReadonlyArray<Buffer | string | null>): string => {
+  const hash = createHash("sha256");
+  for (const part of parts) {
+    hash.update(part === null ? "\u0001none" : part);
+    hash.update("\u0000");
+  }
+  return hash.digest("hex");
+};
+
+/**
+ * The workspace package folders of the tree at `root` (relative; "" for the root), from its
+ * `pnpm-workspace.yaml` `packages:` list (`dir/*` globs and plain folders): each that holds a
+ * package.json. Sorted.
+ */
+export const workspaceDirs = async (root: string): Promise<ReadonlyArray<string>> => {
+  const yaml = await readFile(join(root, "pnpm-workspace.yaml"), "utf8").catch(() => "");
+  const patterns: string[] = [];
+  let inPackages = false;
+  for (const line of yaml.split("\n")) {
+    if (/^packages:\s*$/.test(line)) {
+      inPackages = true;
+      continue;
+    }
+    if (!inPackages) continue;
+    const item = /^\s+-\s+["']?([^"'#\s]+)["']?\s*(?:#.*)?$/.exec(line);
+    if (item !== null) patterns.push(item[1] ?? "");
+    else if (/^\S/.test(line)) inPackages = false;
+  }
+  const dirs = new Set<string>([""]);
+  for (const pattern of patterns) {
+    if (pattern.startsWith("!") || pattern.includes("..") || isAbsolute(pattern)) continue;
+    const base = pattern.replace(/\/\*$/, "");
+    if (base.includes("*")) continue; // Only `dir/*` and plain folders.
+    const candidates = pattern.endsWith("/*")
+      ? (await readdir(join(root, base), { withFileTypes: true }).catch(() => []))
+          .filter((e) => e.isDirectory() && e.name !== "node_modules" && !e.name.startsWith("."))
+          .map((e) => `${base}/${e.name}`)
+      : [base];
+    for (const dir of candidates) if (await isFile(join(root, dir, "package.json"))) dirs.add(dir);
+  }
+  return [...dirs].sort();
+};
+
+/** The package.json fields that decide what pnpm installs (a `scripts` or `version` edit does not). */
+const DEPENDENCY_KEYS = [
+  "name",
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+  "peerDependenciesMeta",
+  "dependenciesMeta",
+  "bundledDependencies",
+  "bundleDependencies",
+  "overrides",
+  "resolutions",
+  "pnpm",
+  "packageManager",
+  "workspaces",
+] as const;
+
+/** A package.json's dependency fields as stable bytes; the raw bytes when it is not a JSON object. */
+const packageDependencyBytes = (bytes: Buffer | null): Buffer | null => {
+  if (bytes === null) return null;
+  try {
+    const json: unknown = JSON.parse(bytes.toString("utf8"));
+    if (typeof json !== "object" || json === null || Array.isArray(json)) return bytes;
+    const record = json as Record<string, unknown>;
+    return Buffer.from(JSON.stringify(DEPENDENCY_KEYS.map((key) => [key, record[key] ?? null])));
+  } catch {
+    return bytes;
+  }
+};
+
+/** What decides a tree's `node_modules`: the lockfile, the pnpm config, every package.json's dependency fields. */
+const dependencyInputs = async (root: string, dirs: ReadonlyArray<string>) =>
+  Promise.all([
+    ...["pnpm-lock.yaml", ...PNPM_CONFIG_FILES].map(async (rel) => [rel, await readOrNull(join(root, rel))] as const),
+    ...dirs.map(
+      async (dir) => [join(dir, "package.json"), packageDependencyBytes(await readOrNull(join(root, dir, "package.json")))] as const,
+    ),
+  ]);
+
+const inputsHash = (inputs: ReadonlyArray<readonly [string, Buffer | null]>) => sha(inputs.flatMap(([rel, bytes]) => [rel, bytes]));
+
+/** Every symlink of a mirror folder (and its `@scope` folders) resolves. */
+const linksResolve = async (nm: string): Promise<boolean> => {
+  const top = await readdir(nm, { withFileTypes: true }).catch(() => null);
+  if (top === null) return false;
+  for (const entry of top) {
+    const path = join(nm, entry.name);
+    if (entry.isSymbolicLink()) {
+      if (!(await stat(path).then(() => true, () => false))) return false;
+    } else if (entry.isDirectory() && entry.name.startsWith("@")) {
+      if (!(await linksResolve(path))) return false;
+    }
+  }
+  return true;
+};
+
+/** Removes whatever is at `path` (a link is unlinked, never followed). */
+const clear = (path: string) => rm(path, { recursive: true, force: true });
+
+interface Counts {
+  added: number;
+  replaced: number;
+  removed: number;
+}
+
+/**
+ * `wtPath` made to stand for main's entry `mainPath`. A workspace package (main's entry is a link
+ * into the checkout, outside every `node_modules`) gets the same relative link (it resolves to the
+ * worktree's own package); a worktree entry already resolving inside the worktree is kept. Any
+ * other entry: a link to main's resolved path.
+ */
+const syncEntry = async (p: {
+  readonly root: string;
+  readonly worktree: string;
+  readonly mainPath: string;
+  readonly wtPath: string;
+  readonly counts: Counts;
+}): Promise<void> => {
+  const { root, worktree, mainPath, wtPath, counts } = p;
+  const mainStat = await lstatOrNull(mainPath);
+  if (mainStat === null) return;
+  const resolved = await realpath(mainPath).catch(() => null);
+  const existing = await lstatOrNull(wtPath);
+  const place = async (target: string) => {
+    if (existing !== null) {
+      await clear(wtPath);
+      counts.replaced += 1;
+    } else counts.added += 1;
+    await symlink(target, wtPath);
+  };
+  if (resolved === null) {
+    // Main's own entry is broken: nothing to link to; a stale copy is dropped.
+    if (existing !== null) {
+      await clear(wtPath);
+      counts.removed += 1;
+    }
+    return;
+  }
+  const workspace =
+    mainStat.isSymbolicLink() && within(root, resolved) && !relative(root, resolved).split("/").includes("node_modules");
+  if (workspace) {
+    if (existing !== null) {
+      const local = await realpath(wtPath).catch(() => null);
+      if (local !== null && within(worktree, local)) return;
+    }
+    const target = relative(dirname(wtPath), join(worktree, relative(root, resolved)));
+    await place(target);
+    return;
+  }
+  if (existing?.isSymbolicLink() === true && (await readlink(wtPath).catch(() => null)) === resolved) return;
+  await place(resolved);
+};
+
+/** The names of a folder (empty when unreadable). */
+const names = async (dir: string) => (await readdir(dir).catch(() => [] as string[])).sort();
+
+const mirrored = (name: string) => !name.startsWith(".") || MIRRORED_DOT_ENTRIES.has(name);
+
+/** One package folder's mirror of `mainNm` at `wtNm` (a real folder; made when missing). */
+const syncMirror = async (root: string, worktree: string, mainNm: string, wtNm: string, counts: Counts) => {
+  const at = await lstatOrNull(wtNm);
+  if (at !== null && !at.isDirectory()) {
+    // A link (to main's whole folder: its workspace links would be main's packages) or a file.
+    await clear(wtNm);
+    counts.replaced += 1;
+  }
+  await mkdir(wtNm, { recursive: true });
+  const mainNames = (await names(mainNm)).filter(mirrored);
+  const keep = new Set(mainNames);
+  for (const name of await names(wtNm)) {
+    if (mirrored(name) && !keep.has(name)) {
+      await clear(join(wtNm, name));
+      counts.removed += 1;
+    }
+  }
+  for (const name of mainNames) {
+    const mainPath = join(mainNm, name);
+    const wtPath = join(wtNm, name);
+    if (name.startsWith("@") && (await isRealDir(mainPath))) {
+      // A scope: a real folder with one link per package (a link to main's scope folder would
+      // carry main's workspace packages, and hides what is missing).
+      const scopeAt = await lstatOrNull(wtPath);
+      if (scopeAt !== null && !scopeAt.isDirectory()) {
+        await clear(wtPath);
+        counts.replaced += 1;
+      }
+      await mkdir(wtPath, { recursive: true });
+      const subs = await names(mainPath);
+      const subSet = new Set(subs);
+      for (const sub of await names(wtPath)) {
+        if (!subSet.has(sub)) {
+          await clear(join(wtPath, sub));
+          counts.removed += 1;
+        }
+      }
+      for (const sub of subs) {
+        await syncEntry({ root, worktree, mainPath: join(mainPath, sub), wtPath: join(wtPath, sub), counts });
+      }
+      continue;
+    }
+    await syncEntry({ root, worktree, mainPath, wtPath, counts });
+  }
+};
+
+interface Stamp {
+  readonly mode: "mirror" | "install";
+  readonly key: string;
+}
+
+const readStamp = async (worktree: string): Promise<Stamp | null> => {
+  const text = await readFile(join(worktree, "node_modules", MODULES_STAMP), "utf8").catch(() => null);
+  if (text === null) return null;
+  try {
+    const parsed = JSON.parse(text) as Partial<Stamp>;
+    return (parsed.mode === "mirror" || parsed.mode === "install") && typeof parsed.key === "string"
+      ? { mode: parsed.mode, key: parsed.key }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeStamp = async (worktree: string, stamp: Stamp) => {
+  await mkdir(join(worktree, "node_modules"), { recursive: true });
+  await writeFile(join(worktree, "node_modules", MODULES_STAMP), `${JSON.stringify(stamp)}\n`);
+};
+
+const defaultInstall = (cwd: string): Effect.Effect<CheckOutcome> =>
+  runGroup({ cwd, command: INSTALL_COMMAND, env: childEnv({ CI: "1" }), timeoutMs: MERGE_CHECK_TIMEOUT_MS });
+
+const failedTail = (outcome: Extract<CheckOutcome, { kind: "failed" }>) => {
+  const how = outcome.timedOut ? "timed out" : outcome.exitCode === null ? "failed" : `exit ${outcome.exitCode}`;
+  const tail = tailLines(outcome.tail, 10);
+  return tail === "" ? `pnpm install ${how}` : `pnpm install ${how}\n\n${tail}`;
+};
+
+// ------------------------------------------------------------------------------------- 2. sync
+
+/**
+ * Before a run in a card worktree: its `node_modules` made to match main's (a mirror), or the
+ * card's own dependencies installed (above). Never fails: a problem is `{ kind: "failed" }`.
+ */
+export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSync> =>
+  Effect.promise(async (): Promise<ModulesSync> => {
+    const root = await realpath(spec.root).catch(() => null);
+    const worktree = await realpath(spec.worktree).catch(() => null);
+    if (root === null || worktree === null) return { kind: "none" };
+    const mainLock = await readOrNull(join(root, "pnpm-lock.yaml"));
+    if (mainLock === null || !(await isRealDir(join(root, "node_modules")))) return { kind: "none" };
+    const [mainDirs, wtDirs] = await Promise.all([workspaceDirs(root), workspaceDirs(worktree)]);
+    // No symlink on the way to a folder this step writes in (a card could point one elsewhere).
+    for (const dir of wtDirs) {
+      if ((await realpath(join(worktree, dir)).catch(() => null)) !== join(worktree, dir)) {
+        return { kind: "failed", reason: `${CARD_DEPS_REASON}: the workspace folder ${dir} is a symlink` };
+      }
+    }
+    const [mainInputs, wtInputs] = await Promise.all([dependencyInputs(root, mainDirs), dependencyInputs(worktree, wtDirs)]);
+    const sameDeps =
+      mainDirs.length === wtDirs.length &&
+      mainDirs.every((d, i) => d === wtDirs[i]) &&
+      mainInputs.every(([rel, bytes], i) => {
+        const other = wtInputs[i];
+        return other !== undefined && other[0] === rel && (bytes === null ? other[1] === null : other[1]?.equals(bytes) === true);
+      });
+    const stamp = await readStamp(worktree);
+
+    if (sameDeps) {
+      const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
+      const key = sha([mainLock, installed, inputsHash(mainInputs)]);
+      const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
+      if (stamp?.mode === "mirror" && stamp.key === key) {
+        let whole = true;
+        for (const dir of nms) {
+          if (!(await isRealDir(join(root, dir, "node_modules")))) continue;
+          if (!(await linksResolve(join(worktree, dir, "node_modules")))) {
+            whole = false;
+            break;
+          }
+        }
+        if (whole) return { kind: "current" };
+      }
+      const counts: Counts = { added: 0, replaced: 0, removed: 0 };
+      for (const dir of nms) {
+        const mainNm = join(root, dir, "node_modules");
+        if (!(await isRealDir(mainNm))) continue;
+        await syncMirror(root, worktree, mainNm, join(worktree, dir, "node_modules"), counts);
+      }
+      await writeStamp(worktree, { mode: "mirror", key });
+      return { kind: "mirrored", ...counts };
+    }
+
+    // The card's own dependencies.
+    const key = inputsHash(wtInputs);
+    if (stamp?.mode === "install" && stamp.key === key) return { kind: "current" };
+    for (const rel of PNPM_CONFIG_FILES) {
+      const [a, b] = await Promise.all([readOrNull(join(root, rel)), readOrNull(join(worktree, rel))]);
+      if (a === null ? b !== null : b === null || !a.equals(b)) {
+        return { kind: "failed", reason: cardDepsInstallReason(`the card changes ${rel}`) };
+      }
+    }
+    // A mirror's links lead into main's store: never installed over (pnpm would write through them).
+    for (const dir of wtDirs) await clear(join(worktree, dir, "node_modules"));
+    const outcome = await Effect.runPromise((spec.install ?? defaultInstall)(worktree));
+    if (outcome.kind === "failed") return { kind: "failed", reason: cardDepsInstallReason(failedTail(outcome)) };
+    await writeStamp(worktree, { mode: "install", key });
+    return { kind: "installed" };
+  }).pipe(
+    Effect.catchCause(() =>
+      Effect.succeed<ModulesSync>({ kind: "failed", reason: "The harness could not sync the worktree's node_modules with main's" }),
+    ),
+  );
+
+// ------------------------------------------------------------------------------------- 1. main
+
+export type MainInstall =
+  | { readonly kind: "none" }
+  | { readonly kind: "current" }
+  | { readonly kind: "installed" }
+  | { readonly kind: "failed"; readonly reason: string };
+
+/**
+ * After a merge landed on main (called under the git lock): the checkout's install brought up to
+ * its lockfile when pnpm's record of the last install differs. No lockfile: nothing to do.
+ */
+export const refreshMainInstall = (p: {
+  readonly root: string;
+  /** TEST seam: defaults to `MAIN_INSTALL_COMMAND` with the owner's env. */
+  readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
+}): Effect.Effect<MainInstall> =>
+  Effect.gen(function* () {
+    const [lock, installed] = yield* Effect.promise(() =>
+      Promise.all([
+        readFile(join(p.root, "pnpm-lock.yaml"), "utf8").catch(() => null),
+        readFile(join(p.root, "node_modules", ".pnpm", "lock.yaml"), "utf8").catch(() => null),
+      ]),
+    );
+    // Never installed (no `node_modules`): not the harness's to start; main only STAYS installed.
+    if (lock === null || !(yield* Effect.promise(() => isRealDir(join(p.root, "node_modules"))))) return { kind: "none" } as const;
+    if (installed !== null && installIsCurrent(lock, installed)) return { kind: "current" } as const;
+    const run =
+      p.install ??
+      ((cwd: string) => runGroup({ cwd, command: MAIN_INSTALL_COMMAND, env: childEnv({ CI: "1" }), timeoutMs: MERGE_CHECK_TIMEOUT_MS }));
+    const outcome = yield* run(p.root);
+    if (outcome.kind === "failed") {
+      return { kind: "failed", reason: `The main checkout's dependency install failed after the merge: ${failedTail(outcome)}` } as const;
+    }
+    return { kind: "installed" } as const;
+  });
+
+// ------------------------------------------------------------------------------------- 3. class
+
+// Vite: `Failed to resolve import "x" from "src/a.ts"`; Rolldown: `Could not resolve 'x'`; Node:
+// `Cannot find module 'x'`, `Cannot find package 'x'`; TypeScript: `Cannot find module 'x' or its`.
+const MISSING_IMPORT = [
+  /\bfailed to resolve import\s+["'`]([^"'`\s]+)["'`]/i,
+  /\bcould not resolve\s+["'`]([^"'`\s]+)["'`]/i,
+  /\bcannot find (?:module|package)\s+["'`]([^"'`\s]+)["'`]/i,
+];
+
+/** The package an import specifier names (`@a/b/c` → `@a/b`, `x/y` → `x`); null for a relative or absolute path or a builtin. */
+export const packageOf = (specifier: string): string | null => {
+  if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("node:") || /^[a-z]:/i.test(specifier)) return null;
+  const parts = specifier.split("/");
+  const name = specifier.startsWith("@") ? (parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null) : (parts[0] ?? null);
+  return name === null || name === "" || /[\s\\]/.test(name) ? null : name;
+};
+
+/** The packages a build's output says it could not find, in order, de-duplicated. */
+export const missingPackages = (tail: string): ReadonlyArray<string> => {
+  const found = new Set<string>();
+  for (const line of tail.split("\n")) {
+    for (const pattern of MISSING_IMPORT) {
+      const m = pattern.exec(line);
+      const name = m === null ? null : packageOf(m[1] ?? "");
+      if (name !== null) found.add(name);
+    }
+  }
+  return [...found];
+};
+
+const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
+
+/** Whether the package.json in `dir` declares `name`. */
+const declares = async (root: string, dir: string, name: string) => {
+  const text = await readFile(join(root, dir, "package.json"), "utf8").catch(() => null);
+  if (text === null) return false;
+  try {
+    const json = JSON.parse(text) as Record<string, unknown>;
+    return DEP_FIELDS.some((f) => typeof json[f] === "object" && json[f] !== null && name in (json[f] as object));
+  } catch {
+    return false; // An unreadable package.json declares nothing.
+  }
+};
+
+/** Whether anything (even a dangling link) is at `path`; a dangling link counts as missing. */
+const resolves = (path: string) => stat(path).then(() => true, () => false);
+
+/**
+ * A suite that could not run because an import was not found, where the worktree's own install is
+ * what is short: in some workspace folder, main's `node_modules` has the package (or the card's
+ * package.json there declares it) while the worktree's `node_modules` in that same folder lacks
+ * it (or holds a broken link). The harness's failure; the detail names the package. Null when the
+ * output says nothing of the kind, or the package is where it should be (the import is the card's
+ * bug: a package used from a folder that does not depend on it).
+ */
+export const missingDependencyFailure = (p: {
+  readonly tail: string;
+  readonly root: string;
+  readonly worktree: string;
+}): Effect.Effect<string | null> =>
+  Effect.promise(async () => {
+    const missing = missingPackages(p.tail);
+    if (missing.length === 0) return null;
+    const [mainDirs, wtDirs] = await Promise.all([workspaceDirs(p.root), workspaceDirs(p.worktree)]);
+    for (const name of missing) {
+      for (const dir of wtDirs) {
+        if (await resolves(resolve(p.worktree, dir, "node_modules", name))) continue;
+        if (mainDirs.includes(dir) && (await lstatOrNull(resolve(p.root, dir, "node_modules", name))) !== null) {
+          return `the worktree's node_modules lacks ${name} (main's has it)`;
+        }
+        if (await declares(p.worktree, dir, name)) {
+          return `the worktree's node_modules lacks ${name} (the card's package.json declares it)`;
+        }
+      }
+    }
+    return null;
+  }).pipe(Effect.catchCause(() => Effect.succeed(null)));

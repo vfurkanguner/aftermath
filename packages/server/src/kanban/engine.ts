@@ -292,6 +292,7 @@ import {
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 import { harnessFailureWrite } from "./harness-write.js";
+import { missingDependencyFailure, MODULES_HARNESS_WHERE, syncWorktreeModules } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
@@ -2013,6 +2014,55 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         ),
       ).pipe(Effect.andThen(changed(run.projectId)));
 
+    /**
+     * 2026-12-10: a run whose worktree's `node_modules` could not be brought in step with main's
+     * (`syncWorktreeModules`): failed before any turn, and the card gets a harness error (its
+     * streak, a "Harness: …" card after repeats), never a round.
+     */
+    const failRunOnModules = (run: LiveRun, message: string) =>
+      withProject(
+        run.projectId,
+        settle(
+          run,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const opened = yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const ok = yield* CardRuns.setState(run.id, ["pending", "queued", "running"], "failed", {
+                    error: message,
+                    failureClass: NOT_RETRIED,
+                    endedAt: now(),
+                    ...(run.turnId === null ? { startedAt: null } : {}),
+                  });
+                  if (!ok) return false;
+                  const card = yield* Cards.get(run.cardId);
+                  if (Option.isNone(card)) return false;
+                  const out = yield* harnessFailureWrite(card.value, {
+                    origin: "harness",
+                    where: MODULES_HARNESS_WHERE,
+                    reason: "deps-install",
+                    detail: message,
+                    retried: false,
+                  });
+                  return out.harnessCardId !== null;
+                }),
+              )
+              .pipe(withDb, Effect.orDie);
+            yield* logRun(run.id, "failed:harness-modules");
+            if (opened) yield* Effect.suspend(() => requestDispatch());
+          }).pipe(withDb),
+        ),
+      ).pipe(Effect.andThen(changed(run.projectId)));
+
+    /** 2026-12-10: the suite's missing-dependency detail when main has the package (`missingDependencyFailure`), else null. */
+    const suiteMissingDeps = (projectId: string, worktree: string, tail: string) =>
+      Effect.gen(function* () {
+        const project = yield* Projects.get(projectId).pipe(withDb, Effect.option, Effect.map(Option.flatten));
+        if (Option.isNone(project)) return null;
+        return yield* missingDependencyFailure({ tail, root: project.value.path, worktree });
+      });
+
     /** Whether `run` is still this engine's claimed start (not cancelled meanwhile). */
     const stillStarting = (run: LiveRun) => runs.get(run.id) === run && run.phase === "starting";
 
@@ -2660,8 +2710,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
             const checked = suiteOutcome.kind === "passed" ? yield* suiteGate(run) : null;
+            // 2026-12-10: a build that could not find a package main has (or the card declares)
+            // is the worktree's missing install: the harness's, never a round.
+            const missingDeps =
+              suiteOutcome.kind === "error" && suiteOutcome.tail !== undefined
+                ? yield* suiteMissingDeps(run.projectId, setup.worktree, suiteOutcome.tail)
+                : null;
             const outcome: SuiteOutcome =
-              checked !== null && "unread" in checked ? { kind: "error", message: checked.unread } : suiteOutcome;
+              checked !== null && "unread" in checked
+                ? { kind: "error", message: checked.unread }
+                : suiteOutcome.kind === "error" && missingDeps !== null
+                ? { kind: "error", message: suiteOutcome.message, harness: missingDeps }
+                : suiteOutcome;
             const gate = checked !== null && "gate" in checked ? checked.gate : null;
             // C0 §4: a pass headed for Done commits the card's uncommitted work first (git, here,
             // outside the project lock); a commit that cannot be made refuses Done.
@@ -2972,6 +3032,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     retried: false,
                   });
                   if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+                } else if (outcome.kind === "error" && outcome.harness !== undefined) {
+                  // 2026-12-10: the worktree lacked a dependency: the harness's, never a round.
+                  const out = yield* harnessFailureWrite(card, {
+                    origin: "harness",
+                    where: SUITE_HARNESS_WHERE,
+                    reason: "deps-install",
+                    detail: `${outcome.message} (${outcome.harness})`,
+                    retried: false,
+                  });
+                  if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
                 } else {
                   yield* Cards.setAttention(card.id, "test-error", outcome.message);
                 }
@@ -3232,6 +3302,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A branch that exists takes what landed on main first (outside every lock, bounded).
         const worktree = yield* updateFromMainBeforeRun(run, project.value.path, ensured);
         if (worktree === null || !stillStarting(run)) return;
+        // 2026-12-10: the worktree's node_modules in step with main's before an implement, fix or
+        // test run (a stamp makes an unchanged one cheap). A review builds nothing.
+        if (run.kind !== "review") {
+          const modules = yield* syncWorktreeModules({ root: project.value.path, worktree: worktree.path });
+          yield* logRun(run.id, `modules:${modules.kind}`);
+          if (modules.kind === "failed") {
+            yield* failRunOnModules(run, modules.reason);
+            yield* promote;
+            return;
+          }
+          if (!stillStarting(run)) return;
+        }
         /** Review convergence: the last `changes` verdict this review checks first (set below). */
         let anchor: ReviewAnchor | null = null;
         if (run.kind === "review") {
