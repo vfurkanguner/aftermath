@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import PhotosUI
 import SwiftUI
@@ -12,14 +13,14 @@ struct OpenedThread: Hashable, Identifiable {
     var id: String { "\(hostId)/\(threadId)" }
 }
 
-/// The compose button (`square.and.pencil`) that opens a new chat (spec §12). Hidden when no host
+/// The compose button that opens a new chat (spec §12). Hidden when no host
 /// offers it (contract < 1.2).
 struct NewChatButton: View {
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Label("New chat", systemImage: "square.and.pencil")
+            ToolbarLabel("New chat", icon: .compose)
         }
         .accessibilityIdentifier("new-chat-button")
     }
@@ -53,6 +54,7 @@ struct NewChatSheet: View {
                     compose
                 }
             }
+            .themedScreen()
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -64,7 +66,7 @@ struct NewChatSheet: View {
                     Button {
                         Task { await send() }
                     } label: {
-                        if model.sending { ProgressView() } else { Text("Send").bold() }
+                        if model.sending { Spinner(tone: .running) } else { Text("Send").bold() }
                     }
                     .disabled(!model.canSend)
                     .accessibilityIdentifier("new-chat-send")
@@ -89,24 +91,45 @@ struct NewChatSheet: View {
     // MARK: step 1: the project
 
     private var projectList: some View {
-        List {
-            if hosts.count > 1 {
-                Section("Mac") { hostPicker }
-            }
-            Section("Project") {
-                if model.host.projects.isEmpty {
-                    Text(model.host.isConnected ? "No projects on \(model.host.name)." : model.host.stateText)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(model.host.projects) { p in
-                    Button {
-                        model.draft.projectId = p.id
-                    } label: {
-                        Label(p.name, systemImage: "folder")
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.s6) {
+                if hosts.count > 1 {
+                    VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                        SectionHeader("Mac")
+                        RowGroup {
+                            hostPicker
+                                .padding(.horizontal, Theme.Space.s4)
+                                .frame(minHeight: Theme.Size.touch)
+                        }
                     }
-                    .accessibilityIdentifier("new-chat-project-\(p.id)")
+                }
+                VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                    SectionHeader("Project")
+                    if model.host.projects.isEmpty {
+                        Card {
+                            Text(model.host.isConnected ? "No projects on \(model.host.name)." : model.host.stateText)
+                                .font(Theme.Typeface.md)
+                                .foregroundStyle(Theme.textMuted)
+                        }
+                    } else {
+                        RowGroup {
+                            ForEach(Array(model.host.projects.enumerated()), id: \.element.id) { i, p in
+                                if i > 0 { RowDivider() }
+                                Button {
+                                    model.draft.projectId = p.id
+                                } label: {
+                                    ListRow(icon: .folder, title: p.name, titleLines: 1) {
+                                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("new-chat-project-\(p.id)")
+                            }
+                        }
+                    }
                 }
             }
+            .padding(Theme.Space.s4)
         }
     }
 
@@ -116,6 +139,7 @@ struct NewChatSheet: View {
         })) {
             ForEach(hosts.filter(\.offersNewChat)) { h in Text(h.name).tag(h.id) }
         }
+        .tint(Theme.text)
         .accessibilityIdentifier("new-chat-host")
     }
 
@@ -124,52 +148,56 @@ struct NewChatSheet: View {
     private var compose: some View {
         @Bindable var model = model
         return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Theme.Space.s4) {
                 Button {
                     model.draft.projectId = nil
                 } label: {
-                    Label(projectName, systemImage: "folder")
-                        .font(.subheadline)
+                    Chip(text: projectName, icon: .folder)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .accessibilityHint("Choose another project")
                 .accessibilityIdentifier("new-chat-project")
 
                 TextField("Message", text: $model.draft.text, axis: .vertical)
                     .lineLimit(4 ... 14)
                     .focused($focused)
-                    .padding(12)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .themedField()
                     .accessibilityIdentifier("new-chat-input")
 
                 if !model.draft.attachments.isEmpty { photoStrip }
 
-                HStack(spacing: 14) {
+                HStack(spacing: Theme.Space.s1) {
                     PhotosPicker(selection: $picked, maxSelectionCount: 5, matching: .images) {
-                        Image(systemName: "photo.on.rectangle")
+                        Icon(.addImage, size: .lg)
+                            .foregroundStyle(Theme.textMuted)
+                            .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
                     }
                     .accessibilityLabel("Add photos")
                     .accessibilityIdentifier("new-chat-photos")
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        Button { showCamera = true } label: { Image(systemName: "camera") }
-                            .accessibilityLabel("Take a photo")
+                        IconButton(.camera, label: "Take a photo", size: .lg) { showCamera = true }
                             .accessibilityIdentifier("new-chat-camera")
                     }
                     Spacer()
                 }
-                .font(.title3)
 
                 ChoiceRow(loader: model.options, choice: model.choice, modes: ChatMode.allCases, showsWorktree: true) { update in
                     model.setChoice(update)
                 }
 
                 if let status = model.status {
-                    Label(status, systemImage: "arrow.up.circle").font(.footnote).foregroundStyle(.secondary)
+                    HStack(spacing: Theme.Space.s1_5) {
+                        Spinner(tone: .running)
+                        Text(status)
+                    }
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(Theme.textMuted)
                 }
                 if let error = model.error ?? (model.host.isConnected ? nil : model.host.stateText) {
                     InlineError(text: error) { model.clearError() }
                 }
             }
-            .padding()
+            .padding(Theme.Space.s4)
         }
         .scrollDismissesKeyboard(.interactively)
         .task {
@@ -185,14 +213,20 @@ struct NewChatSheet: View {
 
     private var photoStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.Space.s2) {
                 ForEach(model.draft.attachments) { a in
                     ZStack(alignment: .topTrailing) {
                         DraftThumb(attachment: a)
                         Button { model.removePhoto(a) } label: {
-                            Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6))
+                            Icon(.close, size: .sm)
+                                .foregroundStyle(Theme.text)
+                                .padding(Theme.Space.s1)
+                                .background(Circle().fill(Theme.surface2))
+                                .overlay(Circle().strokeBorder(Theme.border, lineWidth: Theme.hairline))
+                                .padding(Theme.Space.s1)
+                                .contentShape(Rectangle())
                         }
-                        .padding(4)
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Remove photo")
                     }
                 }
@@ -232,13 +266,13 @@ struct ChoiceRow: View {
     var body: some View {
         if let options = loader.options, let choice {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.Space.s2) {
                     if options.agents.count > 1 {
                         Menu {
                             Picker("Agent", selection: Binding(get: { choice.agent }, set: { a in set { $0.agent = a; $0.model = options.agent(a)?.models.first?.id ?? $0.model; $0.accountId = nil } })) {
                                 ForEach(options.agents) { Text($0.label).tag($0.id) }
                             }
-                        } label: { Chip(text: options.agent(choice.agent)?.label ?? choice.agent, icon: "cpu") }
+                        } label: { Chip(text: options.agent(choice.agent)?.label ?? choice.agent, icon: .agent) }
                             .accessibilityIdentifier("choice-agent")
                     }
                     Menu {
@@ -246,7 +280,7 @@ struct ChoiceRow: View {
                             ForEach(options.agent(choice.agent)?.models ?? []) { Text($0.label).tag($0.id) }
                         }
                     } label: {
-                        Chip(text: options.agent(choice.agent)?.models.first { $0.id == choice.model }?.label ?? choice.model, icon: "sparkles")
+                        Chip(text: options.agent(choice.agent)?.models.first { $0.id == choice.model }?.label ?? choice.model, icon: .ai)
                     }
                     .accessibilityIdentifier("choice-model")
                     let accounts = options.accounts(of: choice.agent)
@@ -258,7 +292,7 @@ struct ChoiceRow: View {
                                 }
                             }
                         } label: {
-                            Chip(text: options.account(for: choice)?.label ?? "Account", icon: "person.crop.circle", warn: options.account(for: choice)?.needsLogin == true)
+                            Chip(text: options.account(for: choice)?.label ?? "Account", icon: .account, warn: options.account(for: choice)?.needsLogin == true)
                         }
                         .accessibilityIdentifier("choice-account")
                     }
@@ -266,11 +300,11 @@ struct ChoiceRow: View {
                         Picker("Mode", selection: Binding(get: { choice.mode }, set: { m in set { $0.mode = m } })) {
                             ForEach(modes) { Text($0.label).tag($0) }
                         }
-                    } label: { Chip(text: choice.mode.label, icon: "hand.raised") }
+                    } label: { Chip(text: choice.mode.label, icon: choice.mode.icon) }
                         .accessibilityIdentifier("choice-mode")
                     if showsWorktree {
                         Button { set { $0.worktree.toggle() } } label: {
-                            Chip(text: "Worktree", icon: "arrow.triangle.branch", on: choice.worktree)
+                            Chip(text: "Worktree", icon: .worktree, on: choice.worktree)
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(choice.worktree ? .isSelected : [])
@@ -282,48 +316,23 @@ struct ChoiceRow: View {
         } else if let error = loader.error {
             InlineError(text: error, dismiss: nil)
         } else {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Reading the Mac's options…").font(.footnote).foregroundStyle(.secondary)
+            HStack(spacing: Theme.Space.s2) {
+                Spinner(tone: .running)
+                Text("Reading the Mac's options…").font(Theme.Typeface.base).foregroundStyle(Theme.textMuted)
             }
         }
     }
 }
 
-struct Chip: View {
-    let text: String
-    let icon: String
-    var on = false
-    var warn = false
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-            Text(text).lineLimit(1)
-            if warn { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-        }
-        .font(.footnote)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .foregroundStyle(on ? Color.white : Color.primary)
-        .background(Capsule().fill(on ? Color.accentColor : Color(.secondarySystemFill)))
-    }
-}
-
+/// An error inline in a sheet, with its dismiss button.
 struct InlineError: View {
     let text: String
     let dismiss: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .top) {
-            Label(text, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
-            Spacer()
-            if let dismiss {
-                Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("new-chat-error")
+        InlineNotice(text: text, dismiss: dismiss)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("new-chat-error")
     }
 }
 
@@ -335,11 +344,12 @@ struct DraftThumb: View {
             if let data = DraftStore.data(attachment), let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Image(systemName: "photo").foregroundStyle(.secondary)
+                Icon(.image).foregroundStyle(Theme.textMuted)
             }
         }
-        .frame(width: 72, height: 72)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .frame(width: Theme.Size.thumb, height: Theme.Size.thumb)
+        .background(Theme.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
     }
 }
 
@@ -389,5 +399,16 @@ struct CameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
+extension ChatMode {
+    /// The mode's icon (the desktop's: Auto a bolt, Ask a hand, Plan a clipboard).
+    var icon: IconName {
+        switch self {
+        case .auto: return .auto
+        case .ask: return .ask
+        case .plan: return .plan
+        }
     }
 }

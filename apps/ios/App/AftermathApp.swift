@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import Network
 import SwiftUI
@@ -7,18 +8,28 @@ struct AftermathApp: App {
     /// iPhone M4: the APNs token and the notification categories (set up before any scene).
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @State private var splashing = true
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(model)
-                .onOpenURL { model.open($0) }
-                .onChange(of: scenePhase) { old, new in
-                    // Any background → active transition treats the sockets as dead (spec §7.2).
-                    if new == .active, old != .active { model.reconnectAll() }
+            // The splash plays over the first screen, then cross-fades into it.
+            ZStack {
+                RootView()
+                if splashing {
+                    SplashView { withAnimation(SplashView.fade) { splashing = false } }
+                        .transition(.opacity)
+                        .zIndex(1)
                 }
-                .task { model.watchNetwork() }
+            }
+            .tint(Theme.tint)
+            .environment(model)
+            .onOpenURL { model.open($0) }
+            .onChange(of: scenePhase) { old, new in
+                // Any background → active transition treats the sockets as dead (spec §7.2).
+                if new == .active, old != .active { model.reconnectAll() }
+            }
+            .task { model.watchNetwork() }
         }
     }
 }
@@ -32,7 +43,8 @@ struct RootView: View {
         NavigationStack {
             Group {
                 if let failure = model.keyFailure {
-                    ContentUnavailableView("Can't make this iPhone's key", systemImage: "key.slash", description: Text(failure))
+                    EmptyState(icon: .lock, title: "Can't make this iPhone's key", message: failure)
+                        .themedScreen()
                 } else if model.hosts.count == 1, let only = model.hosts.first, !model.showHostList {
                     ThreadsView(host: only)
                         .toolbar {

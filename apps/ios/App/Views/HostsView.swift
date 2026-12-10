@@ -1,7 +1,8 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// Paired hosts with their state, and "Add a Mac" (spec §7.3).
+/// Paired hosts with their state, and "Add a Mac" (spec §7.3): one card per Mac.
 struct HostsView: View {
     @Environment(AppModel.self) private var model
     @State private var newChat = false
@@ -11,33 +12,39 @@ struct HostsView: View {
     private var newChatHosts: [HostModel] { model.hosts.filter(\.offersNewChat) }
 
     var body: some View {
-        List {
-            if !model.hosts.isEmpty {
-                Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                if model.hosts.isEmpty {
+                    EmptyState(icon: .computer, title: "No Mac yet", message: "Pair this iPhone with a Mac running Aftermath.")
+                        .padding(.top, Theme.Space.s12)
+                } else {
+                    SectionHeader("Macs")
                     ForEach(model.hosts) { host in
                         NavigationLink {
                             ThreadsView(host: host)
                         } label: {
-                            HostRow(host: host)
+                            HostCard(host: host)
                         }
+                        .buttonStyle(.plain)
                         .disabled(!host.canOpen)
                         .accessibilityIdentifier("host-\(host.id)")
                     }
                 }
-            }
-            Section {
-                Button {
-                    model.addMac()
-                } label: {
-                    Label("Add a Mac", systemImage: "plus.viewfinder")
+                VStack(spacing: Theme.Space.s3) {
+                    PrimaryButton("Add a Mac", icon: .scan, fullWidth: true) { model.addMac() }
+                        .accessibilityIdentifier("add-mac")
+                    if model.hosts.isEmpty {
+                        Text("On your Mac, open Aftermath → Settings → Remote access → Pair a phone, then scan the code.")
+                            .font(Theme.Typeface.base)
+                            .foregroundStyle(Theme.textMuted)
+                            .multilineTextAlignment(.center)
+                    }
                 }
-                .accessibilityIdentifier("add-mac")
-            } footer: {
-                if model.hosts.isEmpty {
-                    Text("On your Mac, open Aftermath → Settings → Remote access → Pair a phone, then scan the code.")
-                }
+                .padding(.top, Theme.Space.s2)
             }
+            .padding(Theme.Space.s4)
         }
+        .themedScreen()
         .navigationTitle("Aftermath")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
@@ -56,41 +63,44 @@ struct HostsView: View {
                 ThreadScreen(host: host, threadId: o.threadId, unsent: o.unsent, unsentError: o.unsentError)
             }
         }
-        .overlay {
-            if model.hosts.isEmpty {
-                ContentUnavailableView("No Mac yet", systemImage: "laptopcomputer.and.iphone", description: Text("Pair this iPhone with a Mac running Aftermath."))
-                    .allowsHitTesting(false)
-                    .padding(.bottom, 200)
-            }
-        }
     }
 }
 
-struct HostRow: View {
+/// A Mac: its name, its connection as a badge, and how the phone reaches it (Tailscale or LAN,
+/// end-to-end encrypted with Noise) as chips.
+struct HostCard: View {
     let host: HostModel
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(color)
-                .frame(width: 10, height: 10)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(host.name).font(.headline)
+        Card {
+            VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                HStack(spacing: Theme.Space.s3) {
+                    Icon(.computer, size: .lg)
+                        .foregroundStyle(Theme.text)
+                    Text(host.name)
+                        .font(Theme.Typeface.title)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    StatusBadge(text: host.stateBadge, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
+                    if host.canOpen {
+                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+                    }
+                }
                 Text(host.stateText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(Theme.textMuted)
                     .lineLimit(2)
                     .accessibilityIdentifier("host-state")
+                if host.isConnected {
+                    HStack(spacing: Theme.Space.s2) {
+                        if let route = host.routeKind {
+                            Chip(text: route == .tailnet ? "Tailscale" : "LAN", icon: route == .tailnet ? .remote : .lan)
+                        }
+                        Chip(text: "Encrypted", icon: .lock, tone: .success)
+                    }
+                }
             }
-        }
-    }
-
-    var color: Color {
-        switch host.state {
-        case .connected: return .green
-        case .connecting: return .yellow
-        case .updateNeeded, .unpaired: return .red
-        case .unreachable, .stopped: return .gray
         }
     }
 }
@@ -103,7 +113,7 @@ struct SettingsButton: View {
         Button {
             model.showSettings = true
         } label: {
-            Label("Settings", systemImage: "gearshape")
+            ToolbarLabel("Settings", icon: .settings)
         }
         .accessibilityIdentifier("settings-button")
     }
@@ -116,5 +126,44 @@ extension HostModel {
         case .updateNeeded, .unpaired: return false
         default: return true
         }
+    }
+
+    /// The connection in a word or two (the badge; `stateText` says the rest).
+    var stateBadge: String {
+        switch state {
+        case .connected: return "Connected"
+        case .connecting: return "Connecting"
+        case .unreachable: return "Unreachable"
+        case .updateNeeded: return "Update needed"
+        case .unpaired: return "Not paired"
+        case .stopped: return "Stopped"
+        }
+    }
+
+    var stateTone: StatusTone {
+        switch state {
+        case .connected: return .success
+        case .connecting: return .running
+        case .updateNeeded, .unpaired: return .danger
+        case .unreachable: return .warning
+        case .stopped: return .neutral
+        }
+    }
+
+    var stateIcon: IconName {
+        switch state {
+        case .connected: return .success
+        case .connecting: return .running
+        case .updateNeeded: return .update
+        case .unpaired: return .unpair
+        case .unreachable: return .warning
+        case .stopped: return .stop
+        }
+    }
+
+    /// LAN or tailnet, from the live route.
+    var routeKind: RouteKind? {
+        if case let .connected(route) = state { return RouteKind(route: route) }
+        return nil
     }
 }
