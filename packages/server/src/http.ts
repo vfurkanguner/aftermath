@@ -104,6 +104,7 @@ import { Presence, presenceLayer } from "./notify/presence.js";
 import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
+import { notesHandlersLayer } from "./notes/handlers.js";
 import { searchHandlersLayer } from "./search/handlers.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
@@ -922,6 +923,7 @@ export const startServer = (
       threadMoveHandlersLayer.pipe(Layer.provide(Layer.succeedContext(threadMove))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
