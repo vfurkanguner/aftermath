@@ -1,10 +1,11 @@
 import { accountLabel, CARD_TITLE_MAX } from "@aftermath/contracts";
-import { type KeyboardEvent, useCallback, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAccounts } from "@/data/accounts";
 import { createCard } from "@/data/board";
 import { useAgents } from "@/data/store";
 import { Icon } from "@/components/ui/icon";
+import { useNewCardRequest } from "./board-ui-store";
 
 /**
  * `+` in the Backlog and To Do headers: an inline title input. Enter creates the card at the top
@@ -20,6 +21,14 @@ export function NewCard({
   label: string;
 }) {
   const [editing, setEditing] = useState(false);
+  // The toolbar's "New card" (UI 7) opens this form; only presses after mount count.
+  const request = useNewCardRequest(projectId, column);
+  const seenRequest = useRef(request);
+  useEffect(() => {
+    if (request === seenRequest.current) return;
+    seenRequest.current = request;
+    setEditing(true);
+  }, [request]);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,9 +82,9 @@ export function NewCard({
         data-testid="new-card"
         aria-label={`New card in ${label}`}
         onClick={() => setEditing(true)}
-        className="ml-auto flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
+        className="ml-auto flex size-6 items-center justify-center rounded-md text-text-muted hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
       >
-        <Icon name="add" aria-hidden="true" />
+        <Icon name="add" size="sm" aria-hidden="true" />
       </button>
     );
   }
@@ -94,7 +103,7 @@ export function NewCard({
         onBlur={() => {
           if (!busy && !pickerOpen && title.trim() === "") close();
         }}
-        className="h-8 w-full rounded-md border border-border bg-surface-2 px-2 text-[13px] text-text outline-none placeholder:text-text-muted focus:border-text-muted"
+        className="h-8 w-full rounded-md border border-border bg-surface-2 px-2 text-ui-base text-text outline-none placeholder:text-text-muted focus:border-text-muted"
       />
       {account === undefined ? null : (
         <div className="mt-1">
@@ -113,7 +122,7 @@ export function NewCard({
         </div>
       )}
       {error !== null ? (
-        <div data-testid="new-card-error" role="alert" className="mt-1 text-[11px] text-danger">
+        <div data-testid="new-card-error" role="alert" className="mt-1 text-ui-xs text-danger">
           {error}
         </div>
       ) : null}

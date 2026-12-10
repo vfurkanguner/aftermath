@@ -13,6 +13,8 @@ export const REVERT_NEEDS_CARD = "Revert needs a card";
 export const PAUSE_MERGE_QUEUE = "Pause merge queue";
 export const RESUME_MERGE_QUEUE = "Resume merge queue";
 export const MERGE_QUEUE_PAUSED = "Merge queue paused";
+/** UI 7: the queue chip's "merge the next card that waits for the owner". */
+export const MERGE_NOW = "Merge now";
 /** 2026-12-07: the Merge column's header with auto merge off: cards go straight to Done. */
 export const MERGE_PASSED_THROUGH = "Auto merge off: passed through";
 export const REVERT_TITLE = "Revert this merge?";

@@ -717,9 +717,10 @@ test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", asy
 
   await expect(mergeBadge(e.page, "merge one card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
   await expect(mergeBadge(e.page, "merge two card")).toHaveText("Queued for merge (2nd)", { timeout: UI_MS });
-  // UI 2: the queue's length is on the Merge column's header (the board's git line is gone).
-  await expect(e.page.getByTestId("board-merge-queue")).toHaveText("merge queue 2", { timeout: UI_MS });
+  // UI 7: the queue's length and its pause are on the toolbar's merge queue chip; Pause in its popover.
+  await expect(e.page.getByTestId("board-merge-queue")).toHaveText("· 2", { timeout: UI_MS });
   await expect(e.page.getByTestId("board-merge-paused")).toHaveText("Merge queue paused");
+  await e.page.getByTestId("board-merge-chip").click();
   const pause = e.page.getByTestId("board-merge-pause");
   await expect(pause).toHaveText("Resume merge queue");
   // Auto-pull on: the dependent card waits for "merge one card" to reach the branch.
@@ -731,7 +732,7 @@ test("merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", asy
   expect(await runsOf(e, dep.id)).toEqual([]);
   await screenshot(e.page, "merge-queue-board-merges-two-cards-in-order-and-the-dependent-starts", "queued");
 
-  // Resume from the Merge column's header: both merge, the first first; the second lands on top of it.
+  // Resume from the merge queue chip's popover: both merge, the first first; the second lands on top of it.
   await pause.click();
   await expect(pause).toHaveText("Pause merge queue", { timeout: UI_MS });
   await expect
@@ -823,6 +824,8 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   const e = await setupP13(tr);
 
   // The Merge settings: auto merge on and the default checks, until changed here.
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await e.page.getByTestId("board-menu").click();
   await e.page.getByTestId("board-merge-settings-open").click();
   const dialog = e.page.getByTestId("board-merge-settings");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
@@ -859,9 +862,10 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   await expect(mergeBadge(e.page, "merge button card")).toHaveText("Queued for merge (1st)", { timeout: UI_MS });
   await expect(merge).toHaveCount(0);
   expect(brief((await mergeOf(e.page, e.projectId)).get("merge button card"))).toBe("queued:owner:1");
-  await expect(e.page.getByTestId("board-merge-queue")).toHaveText("merge queue 1", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-merge-queue")).toHaveText("· 1", { timeout: UI_MS });
 
-  // Pause and resume from the Merge column's header; the snapshot carries it.
+  // Pause and resume from the merge queue chip's popover (UI 7); the snapshot carries it.
+  await e.page.getByTestId("board-merge-chip").click();
   const pause = e.page.getByTestId("board-merge-pause");
   await expect(pause).toHaveText("Pause merge queue");
   await pause.click();
@@ -904,7 +908,7 @@ test("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", async 
   expect(autoPull.ok).toBe(true);
 
   // The owner drags the card from Code Review onto Done: it lands in Merge, queued as the owner's.
-  await expect(column(e.page, "merge").getByTestId("board-merge-paused")).toHaveText("Merge queue paused", { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-merge-paused")).toHaveText("Merge queue paused", { timeout: UI_MS });
   await dragCard(e.page, "merge column card", "done", 0);
   await waitColumn(e.page, "merge column card", "merge");
   await expect(column(e.page, "merge").getByText("merge column card", { exact: true })).toBeVisible({ timeout: UI_MS });
@@ -918,8 +922,10 @@ test("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", async 
   expect(await runsOf(e, dep.id)).toEqual([]);
   await screenshot(e.page, "merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", "in-merge");
 
-  // Resume from the Merge column's header: merged, then moved into Done by the queue.
-  await column(e.page, "merge").getByTestId("board-merge-pause").click();
+  // Resume from the merge queue chip (UI 7): merged, then moved into Done by the queue.
+  await e.page.getByTestId("board-merge-chip").click();
+  await e.page.getByTestId("board-merge-pause").click();
+  await e.page.keyboard.press("Escape");
   await waitColumn(e.page, "merge column card", "done", MERGE_MS);
   const merged = (await mergeOf(e.page, e.projectId)).get("merge column card")!;
   expect(merged.state).toBe("merged");

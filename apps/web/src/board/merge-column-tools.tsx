@@ -1,53 +1,116 @@
 import { useCallback, useState } from "react";
-import { setMergeQueuePaused, useBoardMergeAuto, useBoardMergePaused, useBoardMergeQueue } from "@/data/board";
-import { MERGE_PASSED_THROUGH, MERGE_QUEUE_PAUSED, mergeQueueText, PAUSE_MERGE_QUEUE, RESUME_MERGE_QUEUE } from "./merge-view";
-
-const BUTTON_CLASS =
-  "h-6 shrink-0 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { StatusDot } from "@/components/ui/status";
+import {
+  getBoardCard,
+  mergeCard,
+  setMergeQueuePaused,
+  useBoardMergeAuto,
+  useBoardMergePaused,
+  useBoardMergeQueue,
+  useColumnIds,
+} from "@/data/board";
+import { cn } from "@/lib/utils";
+import {
+  canMerge,
+  MERGE_NOW,
+  MERGE_PASSED_THROUGH,
+  MERGE_QUEUE_PAUSED,
+  mergeQueueText,
+  PAUSE_MERGE_QUEUE,
+  RESUME_MERGE_QUEUE,
+} from "./merge-view";
 
 /**
- * 2026-12-07: the Merge column's header tools. The queue's Pause/Resume (C3 §4) lives here with the
- * queue, with "Merge queue paused" while it is; with auto merge off the column is passed through
- * (cards go straight to Done), and the header says so. Each card in the column shows its own place
- * in the queue, the check running and the last result (its merge badge), and Merge.
+ * UI 7: the merge queue as one toolbar chip ("Merge queue · 2"), in place of the Merge column's
+ * header tools. Its popover holds Pause/Resume (C3 §4) and "Merge now", which sends the first card
+ * of the Merge column that waits for the owner. The chip itself says when the queue is paused or
+ * passed through (auto merge off: cards go straight to Done), so neither hides behind the popover.
  */
-export function MergeColumnTools({ projectId }: { projectId: string }) {
+const AUTO_MERGE_OFF = "Auto merge off";
+
+export function MergeQueueChip({ projectId }: { projectId: string }) {
   const paused = useBoardMergePaused(projectId);
   const auto = useBoardMergeAuto(projectId);
-  // UI 2: the queue's length moved here from the board header's git line (gone with Source Control).
-  const queue = mergeQueueText(useBoardMergeQueue(projectId));
+  const count = useBoardMergeQueue(projectId);
+  const queue = mergeQueueText(count);
+  const mergeIds = useColumnIds(projectId, "merge");
   const [pausing, setPausing] = useState(false);
+  const [merging, setMerging] = useState(false);
   const onPause = useCallback(() => {
     setPausing(true);
     void setMergeQueuePaused(projectId, !paused).finally(() => setPausing(false));
   }, [projectId, paused]);
+  // Read when the chip renders (each queue or column change re-renders it).
+  const next = mergeIds
+    .map((id) => getBoardCard(projectId, id))
+    .find((card) => card !== undefined && canMerge(card.column, card.merge, auto));
+  const onMergeNow = useCallback(() => {
+    if (next === undefined) return;
+    setMerging(true);
+    void mergeCard(next.id).finally(() => setMerging(false));
+  }, [next]);
   return (
-    <span data-testid="board-merge-tools" className="ml-auto flex items-center gap-2 text-[11px]">
-      {queue !== null ? (
-        <span data-testid="board-merge-queue" className="text-text-muted tabular-nums">
-          {queue}
-        </span>
-      ) : null}
-      {paused ? (
-        <span data-testid="board-merge-paused" className="text-warn">
-          {MERGE_QUEUE_PAUSED}
-        </span>
-      ) : null}
-      {auto === false ? (
-        <span data-testid="board-merge-passed-through" className="text-text-muted">
-          {MERGE_PASSED_THROUGH}
-        </span>
-      ) : null}
-      <button
-        type="button"
-        data-testid="board-merge-pause"
-        aria-pressed={paused}
-        disabled={pausing}
-        onClick={onPause}
-        className={BUTTON_CLASS}
+    <Popover>
+      <PopoverTrigger
+        data-testid="board-merge-chip"
+        data-paused={paused ? "true" : undefined}
+        className={cn(
+          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border px-2.5 text-ui-sm text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-2 data-[state=open]:text-text",
+          paused && "border-status-warning-border text-status-warning",
+        )}
       >
-        {paused ? RESUME_MERGE_QUEUE : PAUSE_MERGE_QUEUE}
-      </button>
-    </span>
+        <Icon name="merge" size="sm" aria-hidden="true" />
+        {paused ? (
+          <span data-testid="board-merge-paused">{MERGE_QUEUE_PAUSED}</span>
+        ) : auto === false ? (
+          <span data-testid="board-merge-passed-through" title={MERGE_PASSED_THROUGH}>
+            {AUTO_MERGE_OFF}
+          </span>
+        ) : (
+          <span className="@max-3xl:sr-only">Merge queue</span>
+        )}
+        {queue !== null ? (
+          <span data-testid="board-merge-queue" className="tabular-nums">
+            {`· ${count}`}
+          </span>
+        ) : null}
+      </PopoverTrigger>
+      <PopoverContent align="end" data-testid="board-merge-tools" className="flex w-64 flex-col gap-2 p-3">
+        <div className="flex items-center gap-2 text-ui-sm text-text">
+          <StatusDot tone={paused ? "warning" : count > 0 ? "running" : "neutral"} />
+          <span>{paused ? MERGE_QUEUE_PAUSED : count > 0 ? `${count} waiting to merge` : "Nothing waiting to merge"}</span>
+        </div>
+        {auto === false ? <p className="text-ui-xs text-text-muted">{MERGE_PASSED_THROUGH}</p> : null}
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            data-testid="board-merge-pause"
+            aria-pressed={paused}
+            disabled={pausing}
+            onClick={onPause}
+          >
+            <Icon name={paused ? "play" : "pause"} aria-hidden="true" />
+            {paused ? RESUME_MERGE_QUEUE : PAUSE_MERGE_QUEUE}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            data-testid="board-merge-now"
+            disabled={next === undefined || merging}
+            title={next === undefined ? "No card in Merge waits for you" : `Merge “${next.title}”`}
+            onClick={onMergeNow}
+          >
+            <Icon name="merge" aria-hidden="true" />
+            {MERGE_NOW}
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

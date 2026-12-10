@@ -1182,6 +1182,8 @@ test("pipeline-settings-dialog", async () => {
   const defaults = (await getPresets(e.page, e.projectId)).defaults;
   const dialog = e.page.getByTestId("board-pipeline-settings");
   const open = async () => {
+    // UI 7: the board's settings are in the toolbar's `…` menu.
+    await e.page.getByTestId("board-menu").click();
     await e.page.getByTestId("board-pipeline-open").click();
     await expect(dialog).toBeVisible({ timeout: UI_MS });
   };
@@ -1419,6 +1421,8 @@ test("agent-env-allow-setting", async () => {
   const save = dialog.getByTestId("agent-settings-env-save");
   const note = dialog.getByTestId("agent-settings-env-note");
   const open = async () => {
+    // UI 7: the board's settings are in the toolbar's `…` menu.
+    await e.page.getByTestId("board-menu").click();
     await e.page.getByTestId("board-agent-settings-open").click();
     await expect(dialog).toBeVisible({ timeout: UI_MS });
     await expect(field).toBeEnabled({ timeout: UI_MS });

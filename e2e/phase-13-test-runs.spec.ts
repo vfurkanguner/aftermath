@@ -923,6 +923,8 @@ test("test-run-settings-rows", async () => {
   const before = await read();
   expect(before).toMatchObject({ e2eCommand: "", appStartCommand: "", appUrl: "", timeoutMin: 15, detected: "e2e.config.ts" });
   // The board settings' rows write the same settings.
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await e.page.getByTestId("board-menu").click();
   await e.page.getByTestId("board-test-settings-open").click();
   await e.page.getByTestId("test-settings-e2e-command").fill("pnpm exec e2e run --tag smoke");
   await e.page.getByTestId("test-settings-timeout").fill("20");
@@ -936,6 +938,8 @@ test("test-run-settings-rows", async () => {
   expect((await read()).e2eCommand).toBe("pnpm exec e2e run --tag smoke");
   expect((await read()).suiteUnsandboxed).toBe(true);
   // Reopened: the toggle reads back on, and turning it off saves off.
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await e.page.getByTestId("board-menu").click();
   await e.page.getByTestId("board-test-settings-open").click();
   await expect(unsandboxed).toBeChecked({ timeout: UI_MS });
   await screenshot(e.page, "test-run-settings-rows", "settings");
@@ -986,6 +990,8 @@ test("test-run-suite-only-setting", async () => {
   const e = await setupP13E2e(tr);
   await setWindowSize(e, WINDOW_WIDE);
   // Board › Tests: the suite outside the sandbox (a skipped turn needs it), then "Run the suite only".
+  // UI 7: the board's settings are in the toolbar's `…` menu.
+  await e.page.getByTestId("board-menu").click();
   await e.page.getByTestId("board-test-settings-open").click();
   const dialog = e.page.getByTestId("board-test-settings");
   await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });

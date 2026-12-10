@@ -43,7 +43,7 @@ import {
   type TestSettings,
   type TestTurnMode,
 } from "@aftermath/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -61,66 +61,52 @@ import { call } from "@/data/connection";
 import { ConfirmDialog } from "./confirm-dialog";
 import { Icon } from "@/components/ui/icon";
 
+/**
+ * UI 7: the board's settings open from the toolbar's `…` menu. A dialog cannot live inside that
+ * menu (the menu unmounts as it closes), so each settings component stays mounted in the toolbar
+ * and the menu bumps its `signal`: each new value opens it as its own button did. With a signal,
+ * the component draws no button of its own.
+ */
+export type OpenSignal = number | undefined;
+function useOpenSignal(signal: OpenSignal, open: () => void): void {
+  const seen = useRef(signal);
+  const latest = useRef(open);
+  latest.current = open;
+  useEffect(() => {
+    if (signal === undefined || signal === seen.current) return;
+    seen.current = signal;
+    latest.current();
+  }, [signal]);
+}
+
 const STEP_CLASS =
   "flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-40";
 
+/** Which settings dialog the toolbar's menu asks to open, and how often it has (`OpenSignal`). */
+export type BoardDialog = "tests" | "agents" | "pipeline" | "merge" | "folders" | "orphans";
+export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
+
 /**
- * The max running stepper (`board-settings`): agents allowed at once across every project.
- * Lowering it never stops anything; it only holds later starts in the queue.
+ * The board's settings dialogs, mounted in the toolbar without buttons of their own: the `…` menu
+ * opens each one through `signals` (UI 7). The max running stepper is in that menu itself.
  */
-export function BoardSettings({ projectId, maxRunning }: { projectId: string; maxRunning: number }) {
-  const [busy, setBusy] = useState(false);
-  const change = (next: number): void => {
-    if (busy || next < MAX_RUNNING_MIN || next > MAX_RUNNING_MAX) return;
-    setBusy(true);
-    void setMaxRunning(projectId, next).finally(() => setBusy(false));
-  };
+export function BoardSettingsDialogs({ projectId, signals }: { projectId: string; signals: BoardDialogSignals }) {
   return (
     <>
-    <div
-      data-testid="board-settings"
-      role="group"
-      aria-label="Agents running at once"
-      title="Agents running at once, across every project"
-      className="flex items-center gap-1 px-1"
-    >
-      <span className="pl-1 text-[12px] text-text-muted">Max</span>
-      <button
-        type="button"
-        data-testid="board-settings-dec"
-        aria-label="Fewer agents at once"
-        disabled={busy || maxRunning <= MAX_RUNNING_MIN}
-        onClick={() => change(maxRunning - 1)}
-        className={STEP_CLASS}
-      >
-        <Icon name="minus" size="sm" aria-hidden="true" />
-      </button>
-      <span
-        data-testid="board-settings-value"
-        aria-live="polite"
-        className="min-w-4 text-center text-[12px] text-text tabular-nums"
-      >
-        {maxRunning}
-      </span>
-      <button
-        type="button"
-        data-testid="board-settings-inc"
-        aria-label="More agents at once"
-        disabled={busy || maxRunning >= MAX_RUNNING_MAX}
-        onClick={() => change(maxRunning + 1)}
-        className={STEP_CLASS}
-      >
-        <Icon name="add" size="sm" aria-hidden="true" />
-      </button>
-    </div>
-    <TestSettingsButton projectId={projectId} />
-    <AgentSettingsButton projectId={projectId} />
-    <PipelineSettingsButton projectId={projectId} />
-    <MergeSettingsButton projectId={projectId} />
-    <AllowedFoldersButton projectId={projectId} />
+      <TestSettingsButton projectId={projectId} signal={signals.tests ?? 0} />
+      <AgentSettingsButton projectId={projectId} signal={signals.agents ?? 0} />
+      <PipelineSettingsButton projectId={projectId} signal={signals.pipeline ?? 0} />
+      <MergeSettingsButton projectId={projectId} signal={signals.merge ?? 0} />
+      <AllowedFoldersButton projectId={projectId} signal={signals.folders ?? 0} />
+      <OrphanWorktrees projectId={projectId} signal={signals.orphans ?? 0} />
     </>
   );
 }
+
+/** Agents allowed at once across every project. Lowering it never stops anything. */
+export const changeMaxRunning = (projectId: string, next: number): Promise<unknown> | null =>
+  next < MAX_RUNNING_MIN || next > MAX_RUNNING_MAX ? null : setMaxRunning(projectId, next);
+export { MAX_RUNNING_MAX, MAX_RUNNING_MIN };
 
 const TEST_COPY = {
   open: "Tests",
@@ -166,7 +152,7 @@ type TestForm = {
 type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn">;
 
 /** "Tests": the project's test settings (E2E command, App start command, App URL, Test run timeout). */
-function TestSettingsButton({ projectId }: { projectId: string }) {
+function TestSettingsButton({ projectId, signal }: { projectId: string; signal?: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState<TestSettings | null>(null);
   const [form, setForm] = useState<TestForm | null>(null);
@@ -274,21 +260,25 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
     </label>
   );
 
+  const show = () => {
+    // Reopened: the last open's edits never show over the stored settings while they load.
+    setForm(null);
+    setSettings(null);
+    setOpen(true);
+  };
+  useOpenSignal(signal, show);
   return (
     <>
-      <button
-        type="button"
-        data-testid="board-test-settings-open"
-        onClick={() => {
-          // Reopened: the last open's edits never show over the stored settings while they load.
-          setForm(null);
-          setSettings(null);
-          setOpen(true);
-        }}
-        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        {TEST_COPY.open}
-      </button>
+      {signal === undefined ? (
+        <button
+          type="button"
+          data-testid="board-test-settings-open"
+          onClick={show}
+          className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {TEST_COPY.open}
+        </button>
+      ) : null}
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
         <DialogContent data-testid="board-test-settings" className="max-w-lg">
           <DialogHeader>
@@ -430,7 +420,7 @@ const envInvalidName = (name: string): string =>
  * "Agents": "Let agents manage cards" and "Agent-started run depth" (across every project; saved
  * at once), and the project's extra environment for sandboxed agents (saved with its own button).
  */
-function AgentSettingsButton({ projectId }: { projectId: string }) {
+function AgentSettingsButton({ projectId, signal }: { projectId: string; signal?: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState<BoardSettingsData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -510,16 +500,20 @@ function AgentSettingsButton({ projectId }: { projectId: string }) {
   };
   const depth = settings?.agentRunDepth ?? null;
 
+  const show = () => setOpen(true);
+  useOpenSignal(signal, show);
   return (
     <>
-      <button
-        type="button"
-        data-testid="board-agent-settings-open"
-        onClick={() => setOpen(true)}
-        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        {AGENT_COPY.open}
-      </button>
+      {signal === undefined ? (
+        <button
+          type="button"
+          data-testid="board-agent-settings-open"
+          onClick={show}
+          className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {AGENT_COPY.open}
+        </button>
+      ) : null}
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
         <DialogContent data-testid="board-agent-settings" className="max-h-[85vh] max-w-lg overflow-y-auto">
           <DialogHeader>
@@ -679,7 +673,7 @@ const shownPreset = (presets: BoardPresets, kind: PresetKind): string =>
  * (Implement, Review, Test), saved together with Save. A preset box holds the default text when
  * nothing is stored; a box saved with the default's text stores nothing (it stays the default).
  */
-function PipelineSettingsButton({ projectId }: { projectId: string }) {
+function PipelineSettingsButton({ projectId, signal }: { projectId: string; signal?: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState<{ settings: BoardSettingsData; presets: BoardPresets } | null>(null);
   const [form, setForm] = useState<PipelineForm | null>(null);
@@ -757,16 +751,20 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
     setForm((f) => (f === null ? f : { ...f, presets: { ...f.presets, [kind]: text } }));
   const rounds = form?.rounds ?? null;
 
+  const show = () => setOpen(true);
+  useOpenSignal(signal, show);
   return (
     <>
-      <button
-        type="button"
-        data-testid="board-pipeline-open"
-        onClick={() => setOpen(true)}
-        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        {PIPELINE_COPY.open}
-      </button>
+      {signal === undefined ? (
+        <button
+          type="button"
+          data-testid="board-pipeline-open"
+          onClick={show}
+          className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {PIPELINE_COPY.open}
+        </button>
+      ) : null}
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
         <DialogContent data-testid="board-pipeline-settings" className="max-h-[85vh] max-w-lg overflow-y-auto">
           <DialogHeader>
@@ -961,7 +959,7 @@ type RemoveStep = { readonly id: string; readonly branch: string; readonly step:
  * removed with the same guarded flow as a card's own (no `--force` unless the owner confirms
  * the discard; the branch deleted with `-d` only when ticked).
  */
-export function OrphanWorktrees({ projectId }: { projectId: string }) {
+export function OrphanWorktrees({ projectId, signal }: { projectId: string; signal?: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<readonly OrphanWorktree[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1020,19 +1018,23 @@ export function OrphanWorktrees({ projectId }: { projectId: string }) {
     await load();
   };
 
+  const show = () => {
+    setNote(null);
+    setOpen(true);
+  };
+  useOpenSignal(signal, show);
   return (
     <>
-      <button
-        type="button"
-        data-testid="board-orphans-open"
-        onClick={() => {
-          setNote(null);
-          setOpen(true);
-        }}
-        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
-      >
-        {ORPHAN_COPY.open}
-      </button>
+      {signal === undefined ? (
+        <button
+          type="button"
+          data-testid="board-orphans-open"
+          onClick={show}
+          className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
+        >
+          {ORPHAN_COPY.open}
+        </button>
+      ) : null}
       <Dialog open={open && remove === null} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
         <DialogContent data-testid="board-orphans" className="max-w-lg">
           <DialogHeader>
@@ -1135,7 +1137,7 @@ const FOLDERS_COPY = {
 } as const;
 
 /** The board settings' "Folders" list (`board-allowed-folders`): the folders remembered for the project, each removable. */
-export function AllowedFoldersButton({ projectId }: { projectId: string }) {
+export function AllowedFoldersButton({ projectId, signal }: { projectId: string; signal?: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<readonly AllowedFolder[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1163,20 +1165,24 @@ export function AllowedFoldersButton({ projectId }: { projectId: string }) {
     else await load();
   };
 
+  const show = () => {
+    setRows(null);
+    setError(null);
+    setOpen(true);
+  };
+  useOpenSignal(signal, show);
   return (
     <>
-      <button
-        type="button"
-        data-testid="board-allowed-folders-open"
-        onClick={() => {
-          setRows(null);
-          setError(null);
-          setOpen(true);
-        }}
-        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
-      >
-        {FOLDERS_COPY.open}
-      </button>
+      {signal === undefined ? (
+        <button
+          type="button"
+          data-testid="board-allowed-folders-open"
+          onClick={show}
+          className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
+        >
+          {FOLDERS_COPY.open}
+        </button>
+      ) : null}
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
         <DialogContent data-testid="board-allowed-folders" className="max-w-lg">
           <DialogHeader>
@@ -1247,7 +1253,7 @@ const checksOf = (text: string): string[] =>
     .filter((c) => c !== "");
 
 /** "Merge": the project's merge queue settings (`merge.auto`, `merge.checks`); owner only. */
-function MergeSettingsButton({ projectId }: { projectId: string }) {
+function MergeSettingsButton({ projectId, signal }: { projectId: string; signal?: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState<MergeSettings | null>(null);
   const [auto, setAuto] = useState(true);
@@ -1292,20 +1298,24 @@ function MergeSettingsButton({ projectId }: { projectId: string }) {
   };
 
   const loading = settings === null || busy;
+  const show = () => {
+    setSettings(null);
+    setError(null);
+    setOpen(true);
+  };
+  useOpenSignal(signal, show);
   return (
     <>
-      <button
-        type="button"
-        data-testid="board-merge-settings-open"
-        onClick={() => {
-          setSettings(null);
-          setError(null);
-          setOpen(true);
-        }}
-        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        {MERGE_COPY.open}
-      </button>
+      {signal === undefined ? (
+        <button
+          type="button"
+          data-testid="board-merge-settings-open"
+          onClick={show}
+          className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {MERGE_COPY.open}
+        </button>
+      ) : null}
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
         <DialogContent data-testid="board-merge-settings" className="max-w-lg">
           <DialogHeader>

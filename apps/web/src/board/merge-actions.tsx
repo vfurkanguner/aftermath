@@ -14,7 +14,7 @@ import {
 } from "./merge-view";
 
 const BUTTON_CLASS =
-  "h-6 min-w-6 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50";
+  "h-6 min-w-6 rounded-md border border-border px-2 text-ui-xs text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50";
 
 /** C3 §4 Merge (`card-merge`): a Done card the queue does not hold joins it as the owner's. */
 export function CardMergeButton({ cardId }: { cardId: string }) {

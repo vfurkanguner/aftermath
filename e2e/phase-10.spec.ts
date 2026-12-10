@@ -2467,8 +2467,9 @@ test("worktree-chat-not-orphan", async () => {
   await e.page.keyboard.press("Meta+KeyB");
   const board = e.page.locator('[data-testid="board-panel"][data-state="ready"]');
   await expect(board).toBeVisible({ timeout: UI_MS });
-  const openOrphans = board.getByTestId("board-orphans-open");
-  if (await openOrphans.isVisible().catch(() => false)) await openOrphans.click();
+  // UI 7: Orphaned worktrees is in the board toolbar's `…` menu.
+  await board.getByTestId("board-menu").click();
+  await e.page.getByTestId("board-orphans-open").click();
   await expect(e.page.getByTestId("board-orphan").filter({ hasText: chatSlug("Live chat not orphan") })).toHaveCount(0);
   await shot(e.page, t, "board-orphans");
   evidence(t, { downgradedTo0011: true, oldRowsCard: true, cardOrphanListed: true, liveChatNotListed: true, removeOrphanRefused: true });
