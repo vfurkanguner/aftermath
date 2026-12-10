@@ -83,6 +83,7 @@ import {
   type VisibleItem,
 } from "./sidebar-tree";
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
+import { SIDEBAR_REVEAL_EVENT, type SidebarRevealTarget } from "./sidebar-reveal";
 import { useToasts } from "@/board/toast-store";
 import { useOutsideLists, useScheduledLists } from "./global-lists";
 import { outsideCount, scheduledCount } from "./global-list-words";
@@ -181,6 +182,13 @@ const toggleCollapsed = (projectId: string): void => {
     // Storage full or unavailable: the state still holds for this session.
   }
   for (const l of collapsedListeners) l();
+};
+/** A dock tab's "Reveal in sidebar" unfolds the project (and a card chat's parent) first. */
+const onReveal = (e: Event): void => {
+  const t = (e as CustomEvent<SidebarRevealTarget>).detail;
+  if (t.kind !== "thread" && t.kind !== "project") return;
+  if (collapsed.has(t.projectId)) toggleCollapsed(t.projectId);
+  if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
 const useCollapsedProjects = (): ReadonlySet<string> =>
   useSyncExternalStore(
@@ -903,6 +911,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const { leftOpen } = useSideLayout();
   const projects = workspace?.projects ?? [];
   const collapsedProjects = useCollapsedProjects();
+  useEffect(() => {
+    window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
+    return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
+  }, []);
   const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
@@ -1070,7 +1082,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                             size="icon"
                             aria-label={`Open board for ${project.name}`}
                             onClick={() => openBoard(project.id)}
-                            className="size-6 text-text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100"
+                            className="size-6 text-text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 data-revealed:opacity-100"
                           >
                             <LayoutDashboardIcon className="size-4" />
                           </Button>

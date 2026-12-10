@@ -22,6 +22,7 @@ import {
   type DictationEvent,
   type DictationReadiness,
   GOOGLE_CLIENT_CONFIGURED_CHANNEL,
+  MENU_COMMAND_CHANNEL,
   OPEN_AUTH_URL_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
@@ -81,6 +82,16 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   windowShown: (): boolean => windowShown,
   /** Settings → Other Macs → Connect: opens (or focuses) the paired host's window; `false` when refused. */
   openRemoteWindow: (hostId: string): Promise<boolean> => ipcRenderer.invoke(OPEN_REMOTE_WINDOW_CHANNEL, { hostId }),
+  /** Calls `listener` with each app menu item that acts in the page (File › Reopen Closed Tab); returns its remover. */
+  onMenuCommand: (listener: (command: string) => void): (() => void) => {
+    const handler = (_event: unknown, command: unknown): void => {
+      if (typeof command === "string") listener(command);
+    };
+    ipcRenderer.on(MENU_COMMAND_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(MENU_COMMAND_CHANNEL, handler);
+    };
+  },
   /** Calls `listener` with whether the window can be seen, on every minimise/hide/restore/show; returns its remover. */
   onWindowShown: (listener: (shown: boolean) => void): (() => void) => {
     const handler = (_event: unknown, shown: unknown): void => listener(shown === true);

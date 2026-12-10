@@ -26,6 +26,14 @@ export interface RemoteWindowConfig {
  */
 export const WINDOW_SHOWN_CHANNEL = "aftermath:window-shown";
 
+/**
+ * Main → renderer: an app menu item that acts in the page (`MENU_COMMANDS`), sent to the focused
+ * window. The page owns what it does (the dock's "Reopen closed tab").
+ */
+export const MENU_COMMAND_CHANNEL = "aftermath:menu-command";
+export const MENU_COMMANDS = ["reopen-closed-tab"] as const;
+export type MenuCommand = (typeof MENU_COMMANDS)[number];
+
 /** Synchronous preload → main query: whether the window can be seen right now (the same value). */
 export const WINDOW_SHOWN_QUERY_CHANNEL = "aftermath:window-shown-query";
 
