@@ -18,7 +18,7 @@ function ThreadBadge({ threadId, projectId, worktree }: { threadId: string; proj
       data-testid="changes-badge"
       data-count={files}
       aria-label={`${files} changed ${files === 1 ? "file" : "files"}${stale ? " (out of date)" : ""}`}
-      className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-2 px-1 font-mono text-[10px] text-text tabular-nums"
+      className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-2 px-1 font-mono text-ui-xs text-text tabular-nums"
     >
       {text}
     </span>
