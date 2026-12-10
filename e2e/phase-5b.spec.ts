@@ -379,6 +379,11 @@ test("subagent-shown-in-sidebar", async () => {
   const stop = lines.getByTestId("thread-subagent-stop");
   await expect(stop).toHaveCount(1);
   await expect(stop).toHaveAttribute("aria-label", "Stop subagent: Find the config file");
+  // Its glyph: the filled Phosphor stop square, decorative (the button carries the name).
+  const stopGlyph = stop.locator('svg[data-slot="icon"]');
+  await expect(stopGlyph).toHaveAttribute("data-icon", "stop");
+  await expect(stopGlyph).toHaveAttribute("aria-hidden", "true");
+  await expect(stop.locator("svg.lucide")).toHaveCount(0);
   await expect(stop).toHaveCSS("opacity", "0");
   await line.hover();
   await expect(stop).toHaveCSS("opacity", "1");

@@ -2,6 +2,9 @@
 // built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
 //  - ds-primitives-every-theme: every primitive renders in all ten themes, the six status badges
 //    take six distinct colours from their tokens, and their text reads (4.5:1) on their fill.
+//  - ds-icons-sizes-and-weights (2026-12-10, Lucide → Phosphor): in every theme the `Icon` size row
+//    draws 14/16/20 px, centred in its row, regular weight, decorative; EmptyState draws duotone at
+//    20 px; toolbar icons stay 16 px and centred; no Lucide markup is left.
 //  - ds-keyboard-switch: Space and Enter toggle a Switch; Tab reaches it.
 //  - ds-keyboard-segmented: the arrows move and choose in a SegmentedControl (looping), and in Tabs.
 //  - ds-keyboard-context-menu: Shift+F10 and the Menu key open the ContextMenu at its trigger; the
@@ -77,6 +80,65 @@ test("ds-primitives-every-theme", async () => {
     await screenshot(page, "ds-primitives-every-theme", theme.id);
   }
   evidence("ds-primitives-every-theme", { minStatusContrast: perTheme });
+  await closeGallery(page);
+});
+
+/** Each matched icon: its name, size, rendered box and where it sits in its row. */
+const iconBoxes = (page: Page, svgSelector: string) =>
+  page.evaluate((sel) => {
+    return [...document.querySelectorAll(sel)].map((svg) => {
+      const r = svg.getBoundingClientRect();
+      const row = (svg.parentElement as HTMLElement).getBoundingClientRect();
+      return {
+        name: svg.getAttribute("data-icon"),
+        size: svg.getAttribute("data-size"),
+        w: r.width,
+        h: r.height,
+        // Vertical centre against its row's: an icon sits on the text line, not above or below it.
+        offset: r.top + r.height / 2 - (row.top + row.height / 2),
+        hidden: svg.getAttribute("aria-hidden"),
+        duotone: svg.querySelector('path[opacity="0.2"]') !== null,
+      };
+    });
+  }, svgSelector);
+
+test("ds-icons-sizes-and-weights", async () => {
+  const page = await launchGallery();
+  // The gallery's size row: the same glyph at sm, md and lg.
+  const SIZE_ROW = '[data-testid="design-gallery"] svg[data-slot="icon"][data-icon="folderOpen"]';
+  await expect(page.locator(SIZE_ROW)).toHaveCount(3);
+  const px: Record<string, number> = {};
+  for (const theme of DS_THEMES) {
+    await applyTheme(page, theme);
+    const boxes = await iconBoxes(page, SIZE_ROW);
+    // The token scale: sm 14, md 16, lg 20, in every theme.
+    expect(boxes.map((b) => [b.size, b.w, b.h]), theme.id).toEqual([
+      ["sm", 14, 14],
+      ["md", 16, 16],
+      ["lg", 20, 20],
+    ]);
+    for (const b of boxes) {
+      expect(Math.abs(b.offset), `${theme.id} ${b.name} ${b.size} centred in its row`).toBeLessThanOrEqual(1);
+      expect(b.hidden, `${theme.id} ${b.name} decorative`).toBe("true");
+      // Regular weight: no duotone layer.
+      expect(b.duotone, `${theme.id} ${b.name} regular`).toBe(false);
+    }
+    px[theme.id] = boxes.length;
+  }
+  // EmptyState draws its illustration in duotone (its 20 % layer) at lg (20 px).
+  const empty = await iconBoxes(page, '[data-testid="ds-empty"] svg[data-slot="icon"]');
+  expect(empty.map((b) => [b.name, b.size, b.w, b.h, b.duotone])).toEqual([["inbox", "lg", 20, 20, true]]);
+  await expect(page.getByTestId("ds-empty").locator('svg[data-icon="inbox"] path[opacity="0.2"]')).toHaveCount(1);
+  // Toolbar icon buttons: their icons stay md (16 px), centred in the button.
+  const toolbar = await iconBoxes(page, '[data-testid="ds-toolbar"] svg[data-slot="icon"]');
+  expect(toolbar.length).toBeGreaterThan(0);
+  for (const b of toolbar) {
+    expect([b.w, b.h], `toolbar ${b.name}`).toEqual([16, 16]);
+    expect(Math.abs(b.offset), `toolbar ${b.name} centred`).toBeLessThanOrEqual(1);
+  }
+  // No Lucide markup is left anywhere in the gallery.
+  await expect(page.locator("svg.lucide")).toHaveCount(0);
+  evidence("ds-icons-sizes-and-weights", { iconsPerTheme: px, toolbarIcons: toolbar.length });
   await closeGallery(page);
 });
 

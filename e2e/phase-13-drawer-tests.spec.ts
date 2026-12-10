@@ -560,6 +560,11 @@ test("drawer-test-error-setup", async () => {
   // An errored Test card: "Run tests again", never "Resume".
   await expect(d.getByTestId("drawer-resume")).toHaveCount(0);
   await expect(d.getByTestId("drawer-run-tests")).toHaveText(RUN_TESTS_AGAIN);
+  // Its icon (Phosphor, 2026-12-10): the `test` flask, decorative, 16 px from the button's own rule.
+  const runIcon = d.getByTestId("drawer-run-tests").locator('svg[data-slot="icon"]');
+  await expect(runIcon).toHaveAttribute("data-icon", "test");
+  await expect(runIcon).toHaveAttribute("aria-hidden", "true");
+  expect(await runIcon.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([16, 16]);
   await screenshot(e.page, "drawer-test-error-setup", "test-error");
 
   // Set up: an agent turn (it takes an agent slot) that runs e2e's own setup; no test starts.

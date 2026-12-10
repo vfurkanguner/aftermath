@@ -861,6 +861,58 @@ export const AUDIT_RULES: readonly AuditRule[] = [
       }),
   },
   {
+    // Desktop icons (2026-12-10, Lucide → Phosphor through `ui/icon.tsx`): every drawn icon keeps
+    // its size and sits on its row. A token size (`size-icon-sm|md|lg`) renders at exactly 14, 16
+    // or 20 px; any icon is a square of 8–24 px (a missing size would fall back to 1em or the SVG
+    // default 300×150); no Lucide markup is left; an icon in a centred flex row is centred in it.
+    id: "icon-size",
+    run: async (page) =>
+      page.evaluate(() => {
+        const path = (window as unknown as PathWindow).__amPath;
+        const out: { selector: string; severity: "major"; detail: string; rule: string }[] = [];
+        const TOKEN: Record<string, number> = { "size-icon-sm": 14, "size-icon-md": 16, "size-icon-lg": 20 };
+        for (const svg of Array.from(document.querySelectorAll<SVGElement>("svg.lucide"))) {
+          out.push({ rule: "icon-size", selector: path(svg), severity: "major", detail: "a Lucide icon is still drawn" });
+        }
+        for (const svg of Array.from(document.querySelectorAll<SVGElement>('svg[data-slot="icon"]'))) {
+          const r = svg.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          const cs = getComputedStyle(svg);
+          if (cs.visibility === "hidden" || cs.display === "none") continue;
+          const name = svg.getAttribute("data-icon") ?? "?";
+          // Layout size, before any rotate/scale transform (a chevron turns, its box stays).
+          const w = (svg as unknown as SVGGraphicsElement & { clientWidth: number }).clientWidth || r.width;
+          const h = (svg as unknown as SVGGraphicsElement & { clientHeight: number }).clientHeight || r.height;
+          const token = Array.from(svg.classList).find((c) => c in TOKEN);
+          if (token !== undefined && (Math.abs(w - TOKEN[token]!) > 0.5 || Math.abs(h - TOKEN[token]!) > 0.5)) {
+            out.push({ rule: "icon-size", selector: path(svg), severity: "major", detail: `${name}: ${token} drawn at ${w.toFixed(1)}×${h.toFixed(1)}` });
+            continue;
+          }
+          if (Math.abs(w - h) > 0.5 || w < 8 || w > 24) {
+            out.push({ rule: "icon-size", selector: path(svg), severity: "major", detail: `${name}: drawn at ${w.toFixed(1)}×${h.toFixed(1)}` });
+            continue;
+          }
+          // Alignment: only where the row centres its items and the icon is not nudged on purpose.
+          const parent = svg.parentElement;
+          if (parent === null || cs.position === "absolute" || cs.position === "fixed") continue;
+          const pcs = getComputedStyle(parent);
+          const centred = (pcs.display === "flex" || pcs.display === "inline-flex") && pcs.flexDirection.startsWith("row") && pcs.alignItems === "center";
+          // A translate (the last matrix term) is a nudge too; a rotate keeps the centre.
+          const ty = cs.transform === "none" ? 0 : Number(/,\s*(-?[\d.]+)\)$/.exec(cs.transform)?.[1] ?? 0);
+          const nudged = parseFloat(cs.marginTop) !== 0 || parseFloat(cs.marginBottom) !== 0 || cs.alignSelf !== "auto" || cs.translate !== "none" || ty !== 0;
+          if (!centred || nudged) continue;
+          const p = parent.getBoundingClientRect();
+          const inner = p.top + parseFloat(pcs.borderTopWidth) + parseFloat(pcs.paddingTop);
+          const innerH = p.height - parseFloat(pcs.borderTopWidth) - parseFloat(pcs.borderBottomWidth) - parseFloat(pcs.paddingTop) - parseFloat(pcs.paddingBottom);
+          const offset = r.top + r.height / 2 - (inner + innerH / 2);
+          if (Math.abs(offset) > 1.5) {
+            out.push({ rule: "icon-align", selector: path(svg), severity: "major", detail: `${name}: ${offset.toFixed(1)} px off its row's centre` });
+          }
+        }
+        return out;
+      }),
+  },
+  {
     id: "console-or-csp",
     run: async (page) => {
       const s = states.get(page);

@@ -1112,6 +1112,12 @@ test("pin-thread", async () => {
   await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([older, newer]);
   await expect(rowOf(page, older)).toHaveAttribute("data-pinned", "true");
   await expect(page.getByTestId("thread-pinned-icon")).toHaveCount(1);
+  // The pin is the Phosphor `pin` icon (2026-12-10), named for assistive tech, at 14 px.
+  const pinIcon = page.getByTestId("thread-pinned-icon");
+  await expect(pinIcon).toHaveAttribute("data-icon", "pin");
+  await expect(pinIcon).toHaveAccessibleName("Pinned");
+  await expect(pinIcon).not.toHaveAttribute("aria-hidden", "true");
+  expect(await pinIcon.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([14, 14]);
   const pinDb = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
   const pinnedAt = pinDb.prepare("SELECT pinned_at AS p, updated_at AS u FROM threads WHERE id = ?").get(older) as {
     p: string | null;
