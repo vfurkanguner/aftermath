@@ -25,6 +25,7 @@ import { NeedsYouStrip } from "./needs-you-strip";
 
 /*
  * UI 7: the board's one toolbar row. Left: the project, how many agents run, and the filter.
+ * (Narrow, under 48rem: icon-only buttons and tighter gaps, so the row fits a 760 px dock.)
  * Right: the view (Flat or Group by goal), New card and New goal, Auto-pull, the merge queue chip
  * and `…` (the board's settings and the rarely used actions). Under it, only when there is
  * something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
@@ -60,7 +61,7 @@ function ViewToggle({ projectId }: { projectId: string }) {
       className="h-7 shrink-0"
     >
       {VIEWS.map((v) => (
-        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm">
+        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm @max-4xl:px-1.5">
           <Icon name={v.icon} size="sm" weight={view === v.value ? "fill" : "regular"} aria-hidden="true" />
           <span className="@max-4xl:sr-only">{v.label}</span>
         </SegmentedControlItem>
@@ -301,7 +302,7 @@ export function BoardToolbar({
   return (
     <header data-testid="board-toolbar" className="@container shrink-0">
       <Toolbar aria-label="Board" className="h-12 gap-3 px-4">
-        <ToolbarGroup className="gap-3">
+        <ToolbarGroup className="gap-3 @max-3xl:gap-2">
           <h2 data-testid="board-title" className="min-w-0 truncate text-ui-md font-medium text-text">
             {project?.name ?? "Board"}
           </h2>
@@ -334,7 +335,7 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-new-card"
             onClick={() => requestNewCard(projectId, "backlog")}
-            className="h-7 px-2.5"
+            className="h-7 px-2.5 @max-3xl:px-1.5"
           >
             <Icon name="add" aria-hidden="true" />
             <span className="@max-3xl:sr-only">{NEW_CARD}</span>
@@ -345,7 +346,7 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-new-goal"
             onClick={() => requestNewGoal(projectId)}
-            className="h-7 px-2.5"
+            className="h-7 px-2.5 @max-3xl:px-1.5"
           >
             <Icon name="goal" aria-hidden="true" />
             <span className="@max-3xl:sr-only">{NEW_GOAL}</span>

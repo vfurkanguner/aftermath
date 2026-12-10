@@ -78,7 +78,8 @@ test("goals-ui-strip-filter-and-child-chips", async () => {
   await expect(card(e.page, "docs a")).toBeHidden({ timeout: UI_MS });
   await expect(card(e.page, "plain card")).toBeHidden();
   await expect(card(e.page, "ship b")).toBeVisible();
-  await expect(column(e.page, "backlog").getByTestId("board-column-count")).toHaveText("1/2");
+  // Backlog holds "ship b", "docs a" and "plain card" ("ship a" is Done): only "ship b" shows.
+  await expect(column(e.page, "backlog").getByTestId("board-column-count")).toHaveText("1/3");
   await screenshot(e.page, "goals-ui-strip-filter-and-child-chips", "filtered");
   await chip(e, "Ship goals").getByTestId("goal-chip-filter").click();
   await expect(card(e.page, "plain card")).toBeVisible({ timeout: UI_MS });
@@ -90,7 +91,7 @@ test("goals-ui-strip-filter-and-child-chips", async () => {
   await expect(chip(e, "Write the docs")).toHaveCount(0);
   await e.page.getByTestId("goals-done-toggle").click();
   await expect(e.page.getByTestId("goals-done-row")).toHaveAttribute("data-goal-id", docs.id);
-  evidence("goals-ui-strip-filter-and-child-chips", { chips: 2, filteredBacklog: "1/2", doneGoals: 1 });
+  evidence("goals-ui-strip-filter-and-child-chips", { chips: 2, filteredBacklog: "1/3", doneGoals: 1 });
 });
 
 test("goals-ui-new-goal-add-card-and-drawer", async () => {
