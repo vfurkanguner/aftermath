@@ -1,6 +1,5 @@
 import type { ScmConflictSides, ScmResolution } from "@aftermath/contracts";
 import { useEffect, useMemo, useState } from "react";
-import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icon";
@@ -57,7 +56,7 @@ export default function ConflictEditor({
   return (
     <div data-testid="scm-conflict-editor" data-path={sides.path} className="flex flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
-        <Icon icon={fileIconOf(sides.path)} className="text-text-muted" />
+        <Icon name={fileIconOf(sides.path)} className="text-text-muted" />
         <span className="min-w-0 flex-1 truncate font-mono text-ui-base text-text">{sides.path}</span>
         <Button type="button" size="xs" variant="secondary" data-testid="scm-conflict-ours" disabled={readOnly} onClick={() => onResolve({ kind: "ours" })}>
           {labels.takeOurs}
@@ -66,7 +65,7 @@ export default function ConflictEditor({
           {labels.takeTheirs}
         </Button>
         <Button type="button" size="icon-xs" variant="ghost" aria-label="Close the merge editor" onClick={onClose}>
-          <Icon icon={XIcon} size="sm" />
+          <Icon name="close" size="sm" />
         </Button>
       </div>
       {!textual ? (

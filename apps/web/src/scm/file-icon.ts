@@ -1,13 +1,4 @@
-import {
-  FileBracesIcon,
-  FileCodeIcon,
-  FileCogIcon,
-  FileIcon,
-  FileImageIcon,
-  FileLockIcon,
-  FileTextIcon,
-  type LucideIcon,
-} from "lucide-react";
+import { type IconName } from "@/components/ui/icon";
 
 /*
  * UI 2 (pure): a file row's icon from its name. A few families, not one icon per language: code,
@@ -25,17 +16,17 @@ const CONFIG = new Set(["yml", "yaml", "toml", "ini", "conf", "cfg", "env", "pli
 const LOCK = new Set(["lock"]);
 const LOCK_NAMES = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "cargo.lock", "gemfile.lock", "podfile.lock"]);
 
-export const fileIconOf = (path: string): LucideIcon => {
+export const fileIconOf = (path: string): IconName => {
   const name = (path.split("/").at(-1) ?? path).toLowerCase();
-  if (LOCK_NAMES.has(name)) return FileLockIcon;
+  if (LOCK_NAMES.has(name)) return "fileLock";
   const dot = name.lastIndexOf(".");
   // A dotfile's name is its kind (`.env`, `.gitignore`).
   const ext = dot < 0 ? "" : name.slice(dot + 1);
-  if (LOCK.has(ext)) return FileLockIcon;
-  if (CODE.has(ext)) return FileCodeIcon;
-  if (DATA.has(ext)) return FileBracesIcon;
-  if (TEXT.has(ext)) return FileTextIcon;
-  if (IMAGE.has(ext)) return FileImageIcon;
-  if (CONFIG.has(ext) || name === "dockerfile" || name === "makefile") return FileCogIcon;
-  return FileIcon;
+  if (LOCK.has(ext)) return "fileLock";
+  if (CODE.has(ext)) return "fileCode";
+  if (DATA.has(ext)) return "fileData";
+  if (TEXT.has(ext)) return "fileText";
+  if (IMAGE.has(ext)) return "fileImage";
+  if (CONFIG.has(ext) || name === "dockerfile" || name === "makefile") return "fileConfig";
+  return "file";
 };

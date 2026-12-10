@@ -1,10 +1,10 @@
-import { CheckIcon, CircleIcon, ContrastIcon } from "lucide-react";
 import { memo, useMemo, useRef } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
 import { type AgentTask, latestTaskList, type TaskList, type TaskStatus } from "@/data/task-list";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
 import { useWindowShown } from "../device/device-view";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The Tasks side-panel kind: the agent's task list for the chat (`latestTaskList`: the latest
@@ -24,9 +24,9 @@ const STATUS_LABEL: Record<TaskStatus, string> = {
 };
 
 function StatusGlyph({ status }: { status: TaskStatus }) {
-  if (status === "completed") return <CheckIcon className="size-3.5 text-ok" aria-hidden />;
-  if (status === "in_progress") return <ContrastIcon className="size-3.5 text-text" aria-hidden />;
-  return <CircleIcon className="size-3.5 text-text-muted" aria-hidden />;
+  if (status === "completed") return <Icon name="check" size="sm" className="text-ok" aria-hidden />;
+  if (status === "in_progress") return <Icon name="inProgress" size="sm" className="text-text" aria-hidden />;
+  return <Icon name="dot" size="sm" className="text-text-muted" aria-hidden />;
 }
 
 function TaskRow({ task }: { task: AgentTask }) {

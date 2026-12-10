@@ -1,9 +1,9 @@
-import { EllipsisIcon } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { setThreadSandbox, useThreadMeta } from "@/data/store";
+import { Icon } from "@/components/ui/icon";
 
 const COPY = {
   menu: "Chat options",
@@ -83,7 +83,7 @@ export function SandboxControl({ threadId }: { threadId: string }) {
             aria-label={COPY.menu}
             className="size-6 shrink-0 text-text-muted"
           >
-            <EllipsisIcon className="size-4" />
+            <Icon name="more" />
           </Button>
         </DropdownMenu.Trigger>
         {/* Not portaled: the item stays inside this chat's panel, where its own tests look for it.

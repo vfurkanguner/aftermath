@@ -1,39 +1,373 @@
-import type { LucideIcon, LucideProps } from "lucide-react";
+/*
+ * The one icon component (design-system doc, "Icons"). It is the only module that imports
+ * `@phosphor-icons/react` (token-check.test.ts enforces it). Each glyph is imported from its own
+ * entry (`@phosphor-icons/react/<Name>`), so the bundle holds only the glyphs named below.
+ */
+import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor-icons/react/lib";
+import { AlarmIcon } from "@phosphor-icons/react/Alarm";
+import { ArchiveIcon } from "@phosphor-icons/react/Archive";
+import { ArrowClockwiseIcon } from "@phosphor-icons/react/ArrowClockwise";
+import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClockwise";
+import { ArrowDownIcon } from "@phosphor-icons/react/ArrowDown";
+import { ArrowElbowDownLeftIcon } from "@phosphor-icons/react/ArrowElbowDownLeft";
+import { ArrowLeftIcon } from "@phosphor-icons/react/ArrowLeft";
+import { ArrowLineDownIcon } from "@phosphor-icons/react/ArrowLineDown";
+import { ArrowLineUpIcon } from "@phosphor-icons/react/ArrowLineUp";
+import { ArrowRightIcon } from "@phosphor-icons/react/ArrowRight";
+import { ArrowSquareOutIcon } from "@phosphor-icons/react/ArrowSquareOut";
+import { ArrowUUpLeftIcon } from "@phosphor-icons/react/ArrowUUpLeft";
+import { ArrowUpIcon } from "@phosphor-icons/react/ArrowUp";
+import { ArrowsClockwiseIcon } from "@phosphor-icons/react/ArrowsClockwise";
+import { ArrowsInIcon } from "@phosphor-icons/react/ArrowsIn";
+import { ArrowsLeftRightIcon } from "@phosphor-icons/react/ArrowsLeftRight";
+import { ArrowsOutIcon } from "@phosphor-icons/react/ArrowsOut";
+import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
+import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
+import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
+import { BroadcastIcon } from "@phosphor-icons/react/Broadcast";
+import { BugIcon } from "@phosphor-icons/react/Bug";
+import { CalendarDotsIcon } from "@phosphor-icons/react/CalendarDots";
+import { CardsIcon } from "@phosphor-icons/react/Cards";
+import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
+import { CaretLeftIcon } from "@phosphor-icons/react/CaretLeft";
+import { CaretRightIcon } from "@phosphor-icons/react/CaretRight";
+import { CaretUpIcon } from "@phosphor-icons/react/CaretUp";
+import { CellTowerIcon } from "@phosphor-icons/react/CellTower";
+import { ChartBarIcon } from "@phosphor-icons/react/ChartBar";
+import { ChatCenteredTextIcon } from "@phosphor-icons/react/ChatCenteredText";
+import { ChatIcon } from "@phosphor-icons/react/Chat";
+import { CheckIcon } from "@phosphor-icons/react/Check";
+import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
+import { CircleIcon } from "@phosphor-icons/react/Circle";
+import { CircleDashedIcon } from "@phosphor-icons/react/CircleDashed";
+import { CircleHalfIcon } from "@phosphor-icons/react/CircleHalf";
+import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
+import { ClipboardTextIcon } from "@phosphor-icons/react/ClipboardText";
+import { ClockIcon } from "@phosphor-icons/react/Clock";
+import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/ClockCounterClockwise";
+import { CloudIcon } from "@phosphor-icons/react/Cloud";
+import { CloudArrowUpIcon } from "@phosphor-icons/react/CloudArrowUp";
+import { CloudSlashIcon } from "@phosphor-icons/react/CloudSlash";
+import { CodeIcon } from "@phosphor-icons/react/Code";
+import { CoffeeIcon } from "@phosphor-icons/react/Coffee";
+import { ColumnsIcon } from "@phosphor-icons/react/Columns";
+import { CopyIcon } from "@phosphor-icons/react/Copy";
+import { CpuIcon } from "@phosphor-icons/react/Cpu";
+import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
+import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
+import { DevicesIcon } from "@phosphor-icons/react/Devices";
+import { DotsThreeIcon } from "@phosphor-icons/react/DotsThree";
+import { DownloadSimpleIcon } from "@phosphor-icons/react/DownloadSimple";
+import { EraserIcon } from "@phosphor-icons/react/Eraser";
+import { EyeIcon } from "@phosphor-icons/react/Eye";
+import { FileIcon } from "@phosphor-icons/react/File";
+import { FileCodeIcon } from "@phosphor-icons/react/FileCode";
+import { FileImageIcon } from "@phosphor-icons/react/FileImage";
+import { FileIniIcon } from "@phosphor-icons/react/FileIni";
+import { FileLockIcon } from "@phosphor-icons/react/FileLock";
+import { FilePlusIcon } from "@phosphor-icons/react/FilePlus";
+import { FileTextIcon } from "@phosphor-icons/react/FileText";
+import { FileVideoIcon } from "@phosphor-icons/react/FileVideo";
+import { FilmStripIcon } from "@phosphor-icons/react/FilmStrip";
+import { FlaskIcon } from "@phosphor-icons/react/Flask";
+import { FolderIcon } from "@phosphor-icons/react/Folder";
+import { FolderDashedIcon } from "@phosphor-icons/react/FolderDashed";
+import { FolderLockIcon } from "@phosphor-icons/react/FolderLock";
+import { FolderOpenIcon } from "@phosphor-icons/react/FolderOpen";
+import { FolderPlusIcon } from "@phosphor-icons/react/FolderPlus";
+import { GaugeIcon } from "@phosphor-icons/react/Gauge";
+import { GearIcon } from "@phosphor-icons/react/Gear";
+import { GitBranchIcon } from "@phosphor-icons/react/GitBranch";
+import { GitCommitIcon } from "@phosphor-icons/react/GitCommit";
+import { GitDiffIcon } from "@phosphor-icons/react/GitDiff";
+import { GitForkIcon } from "@phosphor-icons/react/GitFork";
+import { GitMergeIcon } from "@phosphor-icons/react/GitMerge";
+import { GitPullRequestIcon } from "@phosphor-icons/react/GitPullRequest";
+import { GlobeIcon } from "@phosphor-icons/react/Globe";
+import { HandIcon } from "@phosphor-icons/react/Hand";
+import { ImageIcon } from "@phosphor-icons/react/Image";
+import { ImageSquareIcon } from "@phosphor-icons/react/ImageSquare";
+import { InfoIcon } from "@phosphor-icons/react/Info";
+import { KanbanIcon } from "@phosphor-icons/react/Kanban";
+import { KeyIcon } from "@phosphor-icons/react/Key";
+import { LaptopIcon } from "@phosphor-icons/react/Laptop";
+import { LightbulbIcon } from "@phosphor-icons/react/Lightbulb";
+import { LightningIcon } from "@phosphor-icons/react/Lightning";
+import { LinkSimpleIcon } from "@phosphor-icons/react/LinkSimple";
+import { ListChecksIcon } from "@phosphor-icons/react/ListChecks";
+import { ListNumbersIcon } from "@phosphor-icons/react/ListNumbers";
+import { ListPlusIcon } from "@phosphor-icons/react/ListPlus";
+import { LockIcon } from "@phosphor-icons/react/Lock";
+import { LockOpenIcon } from "@phosphor-icons/react/LockOpen";
+import { MagnifyingGlassIcon } from "@phosphor-icons/react/MagnifyingGlass";
+import { MicrophoneIcon } from "@phosphor-icons/react/Microphone";
+import { MinusIcon } from "@phosphor-icons/react/Minus";
+import { MinusCircleIcon } from "@phosphor-icons/react/MinusCircle";
+import { MonitorIcon } from "@phosphor-icons/react/Monitor";
+import { MoonIcon } from "@phosphor-icons/react/Moon";
+import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
+import { PaletteIcon } from "@phosphor-icons/react/Palette";
+import { PaperPlaneRightIcon } from "@phosphor-icons/react/PaperPlaneRight";
+import { PaperPlaneTiltIcon } from "@phosphor-icons/react/PaperPlaneTilt";
+import { PaperclipIcon } from "@phosphor-icons/react/Paperclip";
+import { PauseIcon } from "@phosphor-icons/react/Pause";
+import { PencilLineIcon } from "@phosphor-icons/react/PencilLine";
+import { PencilSimpleIcon } from "@phosphor-icons/react/PencilSimple";
+import { PencilSimpleLineIcon } from "@phosphor-icons/react/PencilSimpleLine";
+import { PlayIcon } from "@phosphor-icons/react/Play";
+import { PlugIcon } from "@phosphor-icons/react/Plug";
+import { PlusIcon } from "@phosphor-icons/react/Plus";
+import { PowerIcon } from "@phosphor-icons/react/Power";
+import { ProhibitIcon } from "@phosphor-icons/react/Prohibit";
+import { PulseIcon } from "@phosphor-icons/react/Pulse";
+import { PushPinIcon } from "@phosphor-icons/react/PushPin";
+import { PushPinSlashIcon } from "@phosphor-icons/react/PushPinSlash";
+import { QuotesIcon } from "@phosphor-icons/react/Quotes";
+import { RobotIcon } from "@phosphor-icons/react/Robot";
+import { RowsIcon } from "@phosphor-icons/react/Rows";
+import { ShieldCheckIcon } from "@phosphor-icons/react/ShieldCheck";
+import { ShieldWarningIcon } from "@phosphor-icons/react/ShieldWarning";
+import { SidebarSimpleIcon } from "@phosphor-icons/react/SidebarSimple";
+import { SkipForwardIcon } from "@phosphor-icons/react/SkipForward";
+import { SparkleIcon } from "@phosphor-icons/react/Sparkle";
+import { SquareIcon } from "@phosphor-icons/react/Square";
+import { SquareHalfIcon } from "@phosphor-icons/react/SquareHalf";
+import { SquareHalfBottomIcon } from "@phosphor-icons/react/SquareHalfBottom";
+import { StackIcon } from "@phosphor-icons/react/Stack";
+import { StopIcon } from "@phosphor-icons/react/Stop";
+import { TagIcon } from "@phosphor-icons/react/Tag";
+import { TerminalIcon } from "@phosphor-icons/react/Terminal";
+import { TerminalWindowIcon } from "@phosphor-icons/react/TerminalWindow";
+import { TrashIcon } from "@phosphor-icons/react/Trash";
+import { TrayIcon } from "@phosphor-icons/react/Tray";
+import { UserIcon } from "@phosphor-icons/react/User";
+import { UsersIcon } from "@phosphor-icons/react/Users";
+import { WarningIcon } from "@phosphor-icons/react/Warning";
+import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
+import { WarningOctagonIcon } from "@phosphor-icons/react/WarningOctagon";
+import { WrenchIcon } from "@phosphor-icons/react/Wrench";
+import { XIcon } from "@phosphor-icons/react/X";
+import { XCircleIcon } from "@phosphor-icons/react/XCircle";
 import { cn } from "@/lib/utils";
+import { type IconName } from "./icon-names";
+import { type IconWeightName } from "./icon-weights";
 
-/** The three icon sizes (`--icon-sm|md|lg`: 14, 16, 20 px). */
-export type IconSize = "sm" | "md" | "lg";
+export { ICON_NAMES, isIconName, type IconName } from "./icon-names";
 
-const SIZE: Record<IconSize, string> = {
+/** Semantic name → Phosphor glyph. The names are the iPhone app's too (design-system doc). */
+export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
+  approve: CheckIcon,
+  deny: XIcon,
+  branch: GitBranchIcon,
+  board: KanbanIcon,
+  card: CardsIcon,
+  terminal: TerminalWindowIcon,
+  chat: ChatIcon,
+  settings: GearIcon,
+  usage: ChartBarIcon,
+  scheduled: CalendarDotsIcon,
+  fromTerminal: TerminalIcon,
+  sourceControl: GitDiffIcon,
+  merge: GitMergeIcon,
+  review: EyeIcon,
+  test: FlaskIcon,
+  inbox: TrayIcon,
+  backlog: TrayIcon,
+  todo: CircleDashedIcon,
+  inProgress: CircleHalfIcon,
+  done: CheckCircleIcon,
+  warning: WarningIcon,
+  danger: WarningOctagonIcon,
+  info: InfoIcon,
+  success: CheckCircleIcon,
+  running: CircleNotchIcon,
+  failed: XCircleIcon,
+  skipped: MinusCircleIcon,
+  cancelled: ProhibitIcon,
+  error: WarningCircleIcon,
+  agent: RobotIcon,
+  account: UserIcon,
+  accounts: UsersIcon,
+  phone: DeviceMobileIcon,
+  remote: CellTowerIcon,
+  worktree: GitForkIcon,
+  dependency: LinkSimpleIcon,
+  lock: LockIcon,
+  unlock: LockOpenIcon,
+  archive: ArchiveIcon,
+  followUps: ListChecksIcon,
+  tasks: ListChecksIcon,
+  history: ClockCounterClockwiseIcon,
+  note: NotePencilIcon,
+  plan: ClipboardTextIcon,
+  ask: HandIcon,
+  auto: LightningIcon,
+  trusted: ShieldCheckIcon,
+  unsafe: ShieldWarningIcon,
+  approveFolder: FolderOpenIcon,
+  tip: LightbulbIcon,
+
+  add: PlusIcon,
+  close: XIcon,
+  check: CheckIcon,
+  minus: MinusIcon,
+  edit: PencilSimpleIcon,
+  rename: PencilSimpleLineIcon,
+  delete: TrashIcon,
+  copy: CopyIcon,
+  duplicate: StackIcon,
+  search: MagnifyingGlassIcon,
+  send: PaperPlaneTiltIcon,
+  sendNow: PaperPlaneRightIcon,
+  enter: ArrowElbowDownLeftIcon,
+  play: PlayIcon,
+  pause: PauseIcon,
+  stop: StopIcon,
+  skip: SkipForwardIcon,
+  refresh: ArrowsClockwiseIcon,
+  reload: ArrowClockwiseIcon,
+  retry: ArrowClockwiseIcon,
+  undo: ArrowCounterClockwiseIcon,
+  discard: ArrowUUpLeftIcon,
+  download: DownloadSimpleIcon,
+  pull: ArrowLineDownIcon,
+  push: ArrowLineUpIcon,
+  publish: CloudArrowUpIcon,
+  external: ArrowSquareOutIcon,
+  attach: PaperclipIcon,
+  addImage: ImageSquareIcon,
+  mic: MicrophoneIcon,
+  pin: PushPinIcon,
+  unpin: PushPinSlashIcon,
+  clear: EraserIcon,
+  move: ArrowsLeftRightIcon,
+  locate: CrosshairIcon,
+  maximize: ArrowsOutIcon,
+  minimize: ArrowsInIcon,
+  more: DotsThreeIcon,
+  power: PowerIcon,
+  compose: NotePencilIcon,
+  queue: ListNumbersIcon,
+  queueAdd: ListPlusIcon,
+  ai: SparkleIcon,
+  commit: GitCommitIcon,
+  newBranch: GitBranchIcon,
+  pullRequest: GitPullRequestIcon,
+  newPullRequest: GitPullRequestIcon,
+  diff: GitDiffIcon,
+  tag: TagIcon,
+  cloud: CloudIcon,
+  cloudOff: CloudSlashIcon,
+  preview: EyeIcon,
+  bookmark: BookmarkSimpleIcon,
+  keepAwake: CoffeeIcon,
+  sleep: MoonIcon,
+  runs: ListChecksIcon,
+  important: ChatCenteredTextIcon,
+  theme: PaletteIcon,
+  alarm: AlarmIcon,
+  clock: ClockIcon,
+
+  chevronDown: CaretDownIcon,
+  chevronUp: CaretUpIcon,
+  chevronLeft: CaretLeftIcon,
+  chevronRight: CaretRightIcon,
+  arrowDown: ArrowDownIcon,
+  arrowUp: ArrowUpIcon,
+  arrowLeft: ArrowLeftIcon,
+  arrowRight: ArrowRightIcon,
+  sidebar: SidebarSimpleIcon,
+  sidePanel: SquareHalfIcon,
+  bottomPanel: SquareHalfBottomIcon,
+  bottomPanelClose: SquareHalfBottomIcon,
+  splitRight: ColumnsIcon,
+  splitDown: RowsIcon,
+  overview: SquareIcon,
+  dot: CircleIcon,
+  spinner: CircleNotchIcon,
+
+  folder: FolderIcon,
+  folderOpen: FolderOpenIcon,
+  folderAdd: FolderPlusIcon,
+  folderLock: FolderLockIcon,
+  folderMissing: FolderDashedIcon,
+  file: FileIcon,
+  fileText: FileTextIcon,
+  fileCode: FileCodeIcon,
+  fileData: BracketsCurlyIcon,
+  fileConfig: FileIniIcon,
+  fileImage: FileImageIcon,
+  fileVideo: FileVideoIcon,
+  fileLock: FileLockIcon,
+  fileAdd: FilePlusIcon,
+  fileEdit: PencilLineIcon,
+  image: ImageIcon,
+  video: FilmStripIcon,
+  code: CodeIcon,
+  web: GlobeIcon,
+  bug: BugIcon,
+  tool: WrenchIcon,
+  mcp: PlugIcon,
+  stream: BroadcastIcon,
+  computer: LaptopIcon,
+  monitor: MonitorIcon,
+  devices: DevicesIcon,
+  key: KeyIcon,
+  turn: QuotesIcon,
+  claude: AsteriskIcon,
+  model: CpuIcon,
+  activity: PulseIcon,
+  quota: GaugeIcon,
+};
+
+/**
+ * The three icon sizes (`--icon-sm|md|lg`: 14, 16, 20 px), or `auto`: no size class, so the
+ * parent (`[&_svg]:size-4`) or the caller's `className` sets it (24 px when nothing does).
+ */
+export type IconSize = "sm" | "md" | "lg" | "auto";
+
+const SIZE: Record<Exclude<IconSize, "auto">, string> = {
   sm: "size-icon-sm",
   md: "size-icon-md",
   lg: "size-icon-lg",
 };
 
+/** The width/height attributes behind the class (what shows if no CSS applies). */
+const PX: Record<IconSize, number> = { sm: 14, md: 16, lg: 20, auto: 24 };
+
 /**
- * A Lucide icon at one of the theme's sizes, with the theme's one stroke width (`.am-icon`).
- * Decorative unless it gets a `label`: then it is an image with that name.
+ * One weight per role: `regular` (default), `fill` for a selected/active state, `duotone` for
+ * empty-state illustrations. The build keeps only these three (`icon-weights.ts`).
  */
-function Icon({
-  icon: Glyph,
-  size = "md",
-  label,
-  className,
-  ...props
-}: Omit<LucideProps, "size" | "strokeWidth"> & {
-  readonly icon: LucideIcon;
+export type IconTone = IconWeightName;
+
+export type IconProps = Omit<PhosphorProps, "size" | "weight" | "ref"> & {
+  readonly name: IconName;
   readonly size?: IconSize;
+  readonly weight?: IconTone;
+  /** Makes the icon an image with this name; without it the icon is decorative (`aria-hidden`). */
   readonly label?: string;
-}) {
+};
+
+/**
+ * `<Icon name="branch" size="md" />`: a semantic icon at one of the theme's sizes, drawn with
+ * Phosphor. Decorative unless it gets a `label` (or an `aria-label`, as Lucide's did).
+ */
+function Icon({ name, size = "md", weight = "regular", label, className, "aria-label": ariaLabel, ...props }: IconProps) {
+  const Glyph = GLYPHS[name];
+  const named = label ?? ariaLabel;
   return (
     <Glyph
       data-slot="icon"
+      data-icon={name}
       data-size={size}
-      aria-hidden={label === undefined ? true : undefined}
-      aria-label={label}
-      role={label === undefined ? undefined : "img"}
-      className={cn("am-icon shrink-0", SIZE[size], className)}
+      aria-hidden={named === undefined ? true : undefined}
+      aria-label={named}
+      role={named === undefined ? undefined : "img"}
       {...props}
+      size={PX[size]}
+      weight={weight}
+      className={cn("shrink-0", size === "auto" ? undefined : SIZE[size], className)}
     />
   );
 }

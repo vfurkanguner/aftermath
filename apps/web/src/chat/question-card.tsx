@@ -1,4 +1,3 @@
-import { BanIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, SkipForwardIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
@@ -15,6 +14,7 @@ import {
   type Question,
   toggle,
 } from "./question-answers";
+import { Icon } from "@/components/ui/icon";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -108,17 +108,17 @@ export function QuestionCard({ threadId, part, agentLabel }: { threadId: string;
       <div className="sticky bottom-0 -mx-5 -mb-4 flex items-center gap-1.5 border-t border-border bg-surface px-5 py-3">
         {step > 0 ? (
           <Button data-testid="question-back" size="sm" variant="ghost" className="text-text-muted" disabled={sending} onClick={() => go(step - 1)}>
-            <ChevronLeftIcon aria-hidden="true" />
+            <Icon name="chevronLeft" size="auto" aria-hidden="true" />
             Back
           </Button>
         ) : null}
         <Button data-testid="question-skip" size="sm" variant="ghost" className="ml-auto text-text-muted" disabled={sending} onClick={() => send("deny")}>
-          <SkipForwardIcon aria-hidden="true" />
+          <Icon name="skip" size="auto" aria-hidden="true" />
           Skip
         </Button>
         {last ? (
           <Button data-testid="question-submit" size="sm" disabled={answers === null || sending} onClick={() => send("approve")}>
-            <CheckIcon aria-hidden="true" />
+            <Icon name="check" size="auto" aria-hidden="true" />
             Submit
           </Button>
         ) : (
@@ -129,7 +129,7 @@ export function QuestionCard({ threadId, part, agentLabel }: { threadId: string;
             onClick={() => go(step + 1)}
           >
             Next
-            <ChevronRightIcon aria-hidden="true" />
+            <Icon name="chevronRight" size="auto" aria-hidden="true" />
           </Button>
         )}
       </div>
@@ -211,7 +211,7 @@ function QuestionField({
                   )}
                 >
                   {checked ? (
-                    question.multiSelect ? <CheckIcon className="size-3" strokeWidth={3} /> : <span className="size-2 rounded-full bg-current" />
+                    question.multiSelect ? <Icon name="check" className="size-3" /> : <span className="size-2 rounded-full bg-current" />
                   ) : null}
                 </span>
                 {/* The label, its description under it. */}
@@ -255,10 +255,10 @@ export function QuestionDecided({ part, decision }: { part: ApprovalPart; decisi
   const questions = parseQuestions(part.input);
   // Approved is answered, with or without stored answers (a question approved before the card existed).
   const answered = decision !== "deny" && decision !== "cancelled";
-  const Mark = answered ? CheckIcon : decision === "deny" ? SkipForwardIcon : BanIcon;
+  const mark = answered ? "check" : decision === "deny" ? "skip" : "cancelled";
   return (
     <div data-testid="approval-card" data-question="" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
-      <Mark aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", answered ? "text-ok" : "text-text-muted")} />
+      <Icon name={mark} aria-hidden="true" className={cn("mt-0.5 shrink-0", answered ? "text-ok" : "text-text-muted")} />
       <div className="flex min-w-0 flex-1 flex-col">
         <span data-testid="approval-decision">{answered ? "Answered" : decision === "deny" ? "Skipped" : "Cancelled"}</span>
         {answered && part.answers !== null

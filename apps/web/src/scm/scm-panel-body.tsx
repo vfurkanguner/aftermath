@@ -11,17 +11,6 @@ import {
   type ScmTarget,
   type ScmUndoEntry,
 } from "@aftermath/contracts";
-import {
-  CheckIcon,
-  CircleCheckIcon,
-  CircleXIcon,
-  FolderXIcon,
-  GitCommitHorizontalIcon,
-  LockIcon,
-  ShieldAlertIcon,
-  SparklesIcon,
-  TriangleAlertIcon,
-} from "lucide-react";
 import { type KeyboardEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
@@ -445,7 +434,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
             role="status"
             className={`flex items-start gap-2 px-3 pb-3 text-ui-sm ${notice.kind === "error" ? "text-status-danger" : "text-text-muted"}`}
           >
-            <Icon icon={notice.kind === "error" ? CircleXIcon : CheckIcon} size="sm" className="mt-0.5" />
+            <Icon name={notice.kind === "error" ? "failed" : "check"} size="sm" className="mt-0.5" />
             <span className="min-w-0 whitespace-pre-wrap break-words">{notice.text}</span>
           </div>
         ) : null}
@@ -460,7 +449,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         <EmptyState
           data-testid="scm-unavailable"
           className="flex-1"
-          icon={status.state === "unsafe-repo" ? ShieldAlertIcon : FolderXIcon}
+          icon={status.state === "unsafe-repo" ? "unsafe" : "folderMissing"}
           title={status.state === "missing" ? "The folder is gone" : status.state === "unsafe-repo" ? "This repository is not trusted" : "Not a git repository"}
           description={
             status.state === "missing"
@@ -490,7 +479,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                 role="status"
                 className="flex items-start gap-2 rounded-xl border border-status-warning-border bg-status-warning-bg px-3 py-2 text-ui-sm text-status-warning"
               >
-                <Icon icon={LockIcon} size="sm" className="mt-0.5" />
+                <Icon name="lock" size="sm" className="mt-0.5" />
                 <span>{ok.writeBlock}</span>
               </div>
             ) : null}
@@ -519,7 +508,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                       disabled={ok.writeBlock !== null || staged === 0 || drafting || busy !== null}
                       onClick={() => void draft()}
                     >
-                      {drafting ? <Spinner className="size-icon-sm" /> : <Icon icon={SparklesIcon} size="sm" />}
+                      {drafting ? <Spinner className="size-icon-sm" /> : <Icon name="ai" size="sm" />}
                       {drafting ? "Drafting…" : "Draft"}
                     </Button>
                   </TooltipTrigger>
@@ -536,7 +525,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                       disabled={readOnly || staged === 0 || message.trim() === ""}
                       onClick={() => void commit()}
                     >
-                      {busy === "commit" ? <Spinner className="size-icon-sm" /> : <Icon icon={GitCommitHorizontalIcon} size="sm" />}
+                      {busy === "commit" ? <Spinner className="size-icon-sm" /> : <Icon name="commit" size="sm" />}
                       {busy === "commit" ? "Committing…" : staged > 0 ? `Commit ${staged}` : "Commit"}
                     </Button>
                   </TooltipTrigger>
@@ -558,7 +547,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                 className="flex flex-col gap-2 rounded-xl border border-status-danger-border bg-status-danger-bg p-3"
               >
                 <div className="flex items-center gap-2 text-ui-base font-medium text-status-danger">
-                  <Icon icon={TriangleAlertIcon} />
+                  <Icon name="warning" />
                   <span className="min-w-0 flex-1">
                     {conflicts.operation === null ? "Conflicts" : `${conflicts.operation[0]?.toUpperCase()}${conflicts.operation.slice(1)}`}
                     {conflicts.otherLabel !== null ? `: ${conflicts.otherLabel}` : ""} · {conflicts.files.length} conflicted file
@@ -572,7 +561,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                       <li key={f.path} className="flex items-center gap-2">
                         <ListItem
                           className="px-0 py-1"
-                          icon={<Icon icon={fileIconOf(f.path)} />}
+                          icon={<Icon name={fileIconOf(f.path)} />}
                           title={
                             <span title={f.path}>
                               <span className="font-medium">{name}</span>
@@ -598,7 +587,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                   })}
                 </ul>
                 <Button type="button" size="xs" variant="ghost" data-testid="scm-ask-agent" className="self-start" disabled={busy !== null} onClick={askAgent}>
-                  <Icon icon={SparklesIcon} size="sm" />
+                  <Icon name="ai" size="sm" />
                   Ask an agent to resolve
                 </Button>
               </div>
@@ -608,7 +597,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
             {groups.length === 0 ? (
               <EmptyState
                 data-testid="scm-clean"
-                icon={CircleCheckIcon}
+                icon="success"
                 title="No changes"
                 description={`The working tree matches ${ok.header.branch ?? "HEAD"}.`}
                 className="py-6"
@@ -647,7 +636,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
           {selected !== null && diff !== null ? (
             <div data-testid="scm-diff" data-path={diff.file.path} className="border-t border-border @2xl:min-h-0 @2xl:flex-1 @2xl:overflow-auto @2xl:border-t-0">
               <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-bg px-3 py-2 text-ui-sm">
-                <Icon icon={fileIconOf(diff.file.path)} size="sm" className="text-text-muted" />
+                <Icon name={fileIconOf(diff.file.path)} size="sm" className="text-text-muted" />
                 <span className="min-w-0 truncate font-mono text-text">{diff.file.path}</span>
                 <span className="shrink-0 text-text-muted">{selected.side === "staged" ? "Staged" : "Working tree"}</span>
               </div>

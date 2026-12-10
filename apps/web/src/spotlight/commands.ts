@@ -12,25 +12,9 @@ import {
 } from "@/dock/dock-store";
 import type { ShortcutId } from "@/dock/shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
-import {
-  ChartColumnIcon,
-  Columns2Icon,
-  FileDiffIcon,
-  FolderPlusIcon,
-  GitBranchIcon,
-  LayoutDashboardIcon,
-  PaletteIcon,
-  PanelLeftIcon,
-  PanelRightIcon,
-  Rows2Icon,
-  SettingsIcon,
-  SquarePenIcon,
-  SquareTerminalIcon,
-  XIcon,
-  type LucideIcon,
-} from "lucide-react";
 import { peekProjectHead } from "@/data/project-head";
 import { THEMES, getTheme, setTheme } from "@/settings/theme";
+import { type IconName } from "@/components/ui/icon";
 
 /*
  * The Spotlight's commands (phase 10, R12): client-side, filtered locally, never sent to the
@@ -60,8 +44,8 @@ export interface SpotlightCommand {
   readonly id: string;
   readonly title: string;
   readonly shortcut: ShortcutId | null;
-  /** The same lucide icon the sidebar or menus show for this action. */
-  readonly icon: LucideIcon;
+  /** The same icon the sidebar or menus show for this action. */
+  readonly icon: IconName;
   readonly keywords: ReadonlyArray<string>;
   run(ctx: CommandContext): void;
   enabled?(ctx: CommandContext): boolean;
@@ -95,7 +79,7 @@ const worktreeProject = (ctx: CommandContext): string | null => {
 export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   {
     id: "new-chat",
-    icon: SquarePenIcon,
+    icon: "compose",
     title: "New chat",
     shortcut: "new-tab",
     keywords: ["new tab", "draft", "conversation"],
@@ -103,7 +87,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "new-chat-worktree",
-    icon: GitBranchIcon,
+    icon: "branch",
     title: "New chat in a worktree",
     shortcut: null,
     keywords: ["branch", "git", "isolated"],
@@ -115,7 +99,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "split-right",
-    icon: Columns2Icon,
+    icon: "splitRight",
     title: "Split right",
     shortcut: "split-right",
     keywords: ["new chat", "pane", "side"],
@@ -123,7 +107,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "split-down",
-    icon: Rows2Icon,
+    icon: "splitDown",
     title: "Split down",
     shortcut: "split-down",
     keywords: ["new chat", "pane", "below"],
@@ -131,7 +115,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "new-terminal",
-    icon: SquareTerminalIcon,
+    icon: "terminal",
     title: "New terminal",
     shortcut: "terminal",
     keywords: ["shell", "console"],
@@ -140,7 +124,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "open-board",
-    icon: LayoutDashboardIcon,
+    icon: "board",
     title: "Open board",
     shortcut: "board",
     keywords: ["cards", "kanban"],
@@ -149,7 +133,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "open-usage",
-    icon: ChartColumnIcon,
+    icon: "usage",
     title: "Open usage",
     shortcut: "usage",
     keywords: ["tokens", "cost", "limits"],
@@ -157,7 +141,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "open-settings",
-    icon: SettingsIcon,
+    icon: "settings",
     title: "Open settings",
     shortcut: "settings",
     keywords: ["preferences", "accounts"],
@@ -165,7 +149,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "close-tab",
-    icon: XIcon,
+    icon: "close",
     title: "Close tab",
     shortcut: "close-tab",
     keywords: ["close panel"],
@@ -174,7 +158,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "toggle-review",
-    icon: FileDiffIcon,
+    icon: "diff",
     title: "Toggle review pane",
     shortcut: null,
     keywords: ["diff", "changes"],
@@ -183,7 +167,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "toggle-sidebar",
-    icon: PanelLeftIcon,
+    icon: "sidebar",
     title: "Toggle sidebar",
     shortcut: "toggle-sidebar",
     keywords: ["hide", "show", "left", "collapse"],
@@ -191,7 +175,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "toggle-side-panel",
-    icon: PanelRightIcon,
+    icon: "sidePanel",
     title: "Toggle side panel",
     shortcut: "toggle-side-panel",
     keywords: ["hide", "show", "right", "column", "terminal"],
@@ -199,7 +183,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "add-project",
-    icon: FolderPlusIcon,
+    icon: "folderAdd",
     title: "Add project",
     shortcut: null,
     keywords: ["folder", "open", "repository"],
@@ -209,7 +193,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   ...THEMES.map(
     (t): SpotlightCommand => ({
       id: `theme-${t.id}`,
-      icon: PaletteIcon,
+      icon: "theme",
       title: `Theme: ${t.label}`,
       shortcut: null,
       keywords: ["theme", "appearance", "colors", "tema"],

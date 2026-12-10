@@ -1,10 +1,10 @@
-import { ChevronDown, ChevronUp, Eye, FileText, Pencil } from "lucide-react";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { TextOnlyImage } from "@/media/agent-media";
 import { DrawerSection } from "./drawer-section";
+import { Icon } from "@/components/ui/icon";
 
 export type DescriptionMode = "preview" | "edit";
 
@@ -79,7 +79,7 @@ export function DescriptionSection({
 
   return (
     <DrawerSection
-      icon={FileText}
+      icon="fileText"
       title="Description"
       action={
         <div role="group" aria-label="Description view" className="inline-flex rounded-md border border-border p-0.5">
@@ -90,7 +90,7 @@ export function DescriptionSection({
             onClick={() => onModeChange("preview")}
             className={SEGMENT}
           >
-            <Eye className="size-3" aria-hidden="true" />
+            <Icon name="preview" className="size-3" aria-hidden="true" />
             Preview
           </button>
           <button
@@ -100,7 +100,7 @@ export function DescriptionSection({
             onClick={toEdit}
             className={SEGMENT}
           >
-            <Pencil className="size-3" aria-hidden="true" />
+            <Icon name="edit" className="size-3" aria-hidden="true" />
             Edit
           </button>
         </div>
@@ -152,9 +152,9 @@ export function DescriptionSection({
                 className="inline-flex h-6 w-fit items-center gap-1 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
               >
                 {expanded ? (
-                  <ChevronUp className="size-3.5" aria-hidden="true" />
+                  <Icon name="chevronUp" size="sm" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="size-3.5" aria-hidden="true" />
+                  <Icon name="chevronDown" size="sm" aria-hidden="true" />
                 )}
                 {expanded ? COPY.less : COPY.more}
               </button>

@@ -1,3 +1,4 @@
+import { Icon } from "@/components/ui/icon";
 import type { ActiveChat } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { SIDE_KINDS, type SideKindId } from "./side-kinds";
@@ -19,7 +20,7 @@ export function NewTabPage({
       <div className="grid grid-cols-2 gap-2">
         {SIDE_KINDS.map((kind) => {
           const enabled = kind.enabled(chat);
-          const Icon = kind.icon;
+          const glyph = kind.icon;
           return (
             <button
               key={kind.id}
@@ -35,7 +36,7 @@ export function NewTabPage({
                 enabled ? "text-text hover:bg-bg" : "cursor-not-allowed text-text-muted opacity-70",
               )}
             >
-              <Icon className="size-4" aria-hidden />
+              <Icon name={glyph} aria-hidden />
               <span className="text-sm">{kind.title}</span>
               {!enabled && kind.disabledNote !== undefined ? (
                 <span className="text-text-muted">{kind.disabledNote}</span>

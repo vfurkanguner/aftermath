@@ -1,5 +1,4 @@
 import { ARCHIVE_LABEL, BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
-import { MoreHorizontal } from "lucide-react";
 import { forwardRef, type ComponentProps } from "react";
 import {
   DropdownMenu,
@@ -12,6 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { setCardArchived } from "@/data/board";
 import { useBoardActions } from "./board-context";
+import { Icon } from "@/components/ui/icon";
 
 const stop = (e: { stopPropagation(): void }): void => e.stopPropagation();
 
@@ -28,7 +28,7 @@ const MenuButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { ti
         className="flex size-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
         {...props}
       >
-        <MoreHorizontal className="size-4" aria-hidden="true" />
+        <Icon name="more" aria-hidden="true" />
       </button>
     );
   },

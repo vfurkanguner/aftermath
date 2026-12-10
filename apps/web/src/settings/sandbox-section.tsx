@@ -4,7 +4,6 @@ import {
   type SandboxPrefs,
   type SettingsInvalidReason,
 } from "@aftermath/contracts";
-import { FolderIcon, FolderLockIcon, FolderPlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
@@ -126,7 +125,7 @@ export function SandboxSection({
           {FIXED_PATHS.map((p) => (
             <li key={p}>
               <ListItem
-                icon={<Icon icon={FolderLockIcon} size="md" />}
+                icon={<Icon name="folderLock" size="md" />}
                 title={p}
                 trailing={<StatusBadge tone="neutral">Built in</StatusBadge>}
                 className="rounded-none px-4 py-2.5"
@@ -146,7 +145,7 @@ export function SandboxSection({
             onClick={() => void add()}
             disabled={busy || paths.length >= SANDBOX_EXTRA_PATHS_MAX}
           >
-            <Icon icon={FolderPlusIcon} size="sm" />
+            <Icon name="folderAdd" size="sm" />
             Add folder…
           </Button>
         }
@@ -165,7 +164,7 @@ export function SandboxSection({
                 className={cn(invalid && "bg-status-danger-bg")}
               >
                 <ListItem
-                  icon={<Icon icon={FolderIcon} size="md" className={invalid ? "text-status-danger" : undefined} />}
+                  icon={<Icon name="folder" size="md" className={invalid ? "text-status-danger" : undefined} />}
                   title={
                     <span className="font-mono" title={p}>
                       {p}
@@ -193,7 +192,7 @@ export function SandboxSection({
                         )
                       }
                     >
-                      <Icon icon={XIcon} size="sm" />
+                      <Icon name="close" size="sm" />
                     </Button>
                   }
                   className="rounded-none px-4 py-2.5"

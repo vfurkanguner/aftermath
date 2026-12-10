@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { CopyIcon, FolderOpenIcon, GitBranchIcon, InboxIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, TrashIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardBody, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -42,20 +41,20 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
           <Toolbar aria-label="Gallery actions">
             <ToolbarGroup>
               <ToolbarButton aria-label="New">
-                <Icon icon={PlusIcon} />
+                <Icon name="add" />
               </ToolbarButton>
               <ToolbarButton aria-label="Refresh">
-                <Icon icon={RefreshCwIcon} />
+                <Icon name="refresh" />
               </ToolbarButton>
               <ToolbarSeparator />
               <ToolbarButton>
-                <Icon icon={GitBranchIcon} />
+                <Icon name="branch" />
                 main
               </ToolbarButton>
             </ToolbarGroup>
             <ToolbarGroup align="end">
               <ToolbarButton aria-label="Search">
-                <Icon icon={SearchIcon} />
+                <Icon name="search" />
               </ToolbarButton>
               <ToolbarOverflow>
                 <DropdownMenuItem>Rename</DropdownMenuItem>
@@ -117,9 +116,9 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
             <Kbd>K</Kbd>
           </KbdGroup>
           <span className="flex items-center gap-2 text-text-muted">
-            <Icon icon={FolderOpenIcon} size="sm" />
-            <Icon icon={FolderOpenIcon} size="md" />
-            <Icon icon={FolderOpenIcon} size="lg" />
+            <Icon name="folderOpen" size="sm" />
+            <Icon name="folderOpen" size="md" />
+            <Icon name="folderOpen" size="lg" />
           </span>
         </div>
 
@@ -159,35 +158,35 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
           <div data-testid="ds-list" className="flex flex-col gap-0.5 rounded-xl border border-border bg-surface p-1">
             <ContextMenu>
               <ContextMenuTrigger asChild>
-                <ListItem asChild data-testid="ds-context-trigger" icon={<Icon icon={GitBranchIcon} />} title="fix/login-redirect" meta="2 ahead, 0 behind" trailing={<Kbd>⇧F10</Kbd>}>
+                <ListItem asChild data-testid="ds-context-trigger" icon={<Icon name="branch" />} title="fix/login-redirect" meta="2 ahead, 0 behind" trailing={<Kbd>⇧F10</Kbd>}>
                   <button type="button" />
                 </ListItem>
               </ContextMenuTrigger>
               <ContextMenuContent data-testid="ds-context-menu">
                 <ContextMenuItem onSelect={() => setLastAction("rename")}>
-                  <PencilIcon />
+                  <Icon name="edit" size="auto" />
                   Rename
                   <ContextMenuShortcut>⌘R</ContextMenuShortcut>
                 </ContextMenuItem>
                 <ContextMenuItem onSelect={() => setLastAction("copy")}>
-                  <CopyIcon />
+                  <Icon name="copy" size="auto" />
                   Copy name
                 </ContextMenuItem>
                 <ContextMenuSeparator />
                 <ContextMenuItem variant="destructive" onSelect={() => setLastAction("delete")}>
-                  <TrashIcon />
+                  <Icon name="delete" size="auto" />
                   Delete
                 </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenu>
-            <ListItem selected icon={<Icon icon={GitBranchIcon} />} title="main" meta="Default branch" trailing={<StatusDot tone="success" label="Up to date" />} />
+            <ListItem selected icon={<Icon name="branch" />} title="main" meta="Default branch" trailing={<StatusDot tone="success" label="Up to date" />} />
             <span data-testid="ds-context-last" className="px-3 py-1 text-ui-xs text-text-muted">
               Last action: {lastAction}
             </span>
           </div>
           <div data-testid="ds-empty" className="rounded-xl border border-border">
             <EmptyState
-              icon={InboxIcon}
+              icon="inbox"
               title="No cards in review"
               description="Cards move here when their run finishes."
               action={<Button size="sm" variant="secondary">New card</Button>}

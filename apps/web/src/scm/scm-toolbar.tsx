@@ -1,18 +1,6 @@
 import type { ScmBranchHeader } from "@aftermath/contracts";
-import {
-  ArrowDownIcon,
-  ArrowDownToLineIcon,
-  ArrowUpFromLineIcon,
-  ArrowUpIcon,
-  ChevronDownIcon,
-  CloudUploadIcon,
-  GitBranchIcon,
-  type LucideIcon,
-  RefreshCwIcon,
-  Undo2Icon,
-} from "lucide-react";
 import type { ReactNode } from "react";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/ui/status";
@@ -67,7 +55,7 @@ function ActionButton({
 }: {
   readonly testId: string;
   readonly label: string;
-  readonly icon: LucideIcon;
+  readonly icon: IconName;
   readonly keys?: ReadonlyArray<string>;
   readonly busy: boolean;
   readonly disabled: boolean;
@@ -85,7 +73,7 @@ function ActionButton({
         onClick={onClick}
         className={children === undefined ? "w-7 px-0" : undefined}
       >
-        {busy ? <Spinner className="size-icon-md" /> : <Icon icon={icon} />}
+        {busy ? <Spinner className="size-icon-md" /> : <Icon name={icon} />}
         {children}
       </ToolbarButton>
     </Tip>
@@ -138,26 +126,26 @@ export function ScmToolbar({
               onClick={onBranch}
               className="min-w-0 text-text"
             >
-              <Icon icon={GitBranchIcon} />
+              <Icon name="branch" />
               <span className="min-w-0 truncate font-mono">{branch}</span>
-              <Icon icon={ChevronDownIcon} size="sm" className="text-text-muted" />
+              <Icon name="chevronDown" size="sm" className="text-text-muted" />
             </ToolbarButton>
           </Tip>
         ) : (
           <span className="flex min-w-0 items-center gap-1.5 px-2 text-ui-base text-text">
-            <Icon icon={GitBranchIcon} className="text-text-muted" />
+            <Icon name="branch" className="text-text-muted" />
             <span className="min-w-0 truncate font-mono">{branch}</span>
           </span>
         )}
         {header.ahead > 0 && !unpublished ? (
           <StatusBadge data-testid="scm-ahead" tone="info" aria-label={`${header.ahead} to push`} className="tabular-nums">
-            <Icon icon={ArrowUpIcon} />
+            <Icon name="arrowUp" />
             {header.ahead}
           </StatusBadge>
         ) : null}
         {header.behind > 0 && !unpublished ? (
           <StatusBadge data-testid="scm-behind" tone="warning" aria-label={`${header.behind} to pull`} className="tabular-nums">
-            <Icon icon={ArrowDownIcon} />
+            <Icon name="arrowDown" />
             {header.behind}
           </StatusBadge>
         ) : null}
@@ -170,11 +158,11 @@ export function ScmToolbar({
       <ToolbarGroup align="end">
         {project ? (
           <>
-            <ActionButton testId="scm-fetch" label="Fetch" icon={RefreshCwIcon} keys={SCM_KEYS.fetch} busy={busy === "fetch"} disabled={busy !== null} onClick={onFetch} />
+            <ActionButton testId="scm-fetch" label="Fetch" icon="refresh" keys={SCM_KEYS.fetch} busy={busy === "fetch"} disabled={busy !== null} onClick={onFetch} />
             <ActionButton
               testId="scm-pull"
               label={header.behind > 0 ? `Pull ${header.behind}` : "Pull"}
-              icon={ArrowDownToLineIcon}
+              icon="pull"
               keys={SCM_KEYS.pull}
               busy={busy === "pull"}
               disabled={readOnly}
@@ -183,7 +171,7 @@ export function ScmToolbar({
             <ActionButton
               testId="scm-push"
               label={publish ? "Publish the branch" : header.ahead > 0 ? `Push ${header.ahead}` : "Push"}
-              icon={publish ? CloudUploadIcon : ArrowUpFromLineIcon}
+              icon={publish ? "publish" : "push"}
               keys={SCM_KEYS.push}
               busy={busy === "push"}
               disabled={readOnly || header.branch === null || header.oid === null}
@@ -197,7 +185,7 @@ export function ScmToolbar({
         <ActionButton
           testId="scm-undo"
           label={undoLabel === null ? "Nothing to undo" : `Undo: ${undoLabel}`}
-          icon={Undo2Icon}
+          icon="discard"
           busy={busy === "undo"}
           disabled={readOnly || undoLabel === null}
           onClick={onUndo}

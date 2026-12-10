@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { ChevronDownIcon, MicIcon, SquareIcon, XIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +26,7 @@ import { languageName, languageNames, useEngineLocales } from "./dictation-local
 import { setDictationPrefs, useDictationPrefs } from "./dictation-prefs";
 import { formatHotkey, parseHotkey } from "./hotkey";
 import { transcriptSeparator } from "./transcript";
+import { Icon } from "@/components/ui/icon";
 
 /** The dictation key as shown (`⌥Space`), or `null` when it is off. */
 const useHotkeyLabel = (): string | null => {
@@ -79,7 +79,7 @@ function DictationLanguageMenu({ disabled }: { disabled: boolean }) {
               disabled={disabled}
               className="-ml-1 w-6 shrink-0 text-text-muted hover:text-text @max-[360px]/panel:hidden"
             >
-              <ChevronDownIcon className="size-3" aria-hidden="true" />
+              <Icon name="chevronDown" className="size-3" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
@@ -138,7 +138,7 @@ export function DictationButton({ panelId, disabled }: { panelId: string | null;
             className={cn("shrink-0", mine && "text-danger")}
             onClick={() => panelId !== null && toggleDictation(panelId)}
           >
-            {mine ? <SquareIcon className="size-3.5 fill-current" /> : <MicIcon className="size-4" />}
+            {mine ? <Icon name="stop" size="sm" weight="fill" /> : <Icon name="mic" />}
           </Button>
         </TooltipTrigger>
         <TooltipContent side="top">
@@ -261,7 +261,7 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
         data-testid="dictation-error"
         className="absolute inset-x-0 bottom-full z-10 mb-2 flex items-start gap-2 rounded-xl border border-border bg-surface-2 px-3 py-2 text-[13px] text-text shadow-lg"
       >
-        <MicIcon className="mt-0.5 size-3.5 shrink-0 text-danger" aria-hidden="true" />
+        <Icon name="mic" size="sm" className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
         <span className="flex-1">{error}</span>
         <button
           type="button"
@@ -269,7 +269,7 @@ export function DictationStrip({ panelId }: { panelId: string | null }) {
           className="rounded-sm text-text-muted hover:text-text focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
           onClick={dismissDictationError}
         >
-          <XIcon className="size-3.5" />
+          <Icon name="close" size="sm" />
         </button>
       </div>
     );

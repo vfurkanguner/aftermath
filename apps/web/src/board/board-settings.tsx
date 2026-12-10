@@ -43,7 +43,6 @@ import {
   type TestSettings,
   type TestTurnMode,
 } from "@aftermath/contracts";
-import { Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -60,6 +59,7 @@ import {
 } from "@/data/board";
 import { call } from "@/data/connection";
 import { ConfirmDialog } from "./confirm-dialog";
+import { Icon } from "@/components/ui/icon";
 
 const STEP_CLASS =
   "flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-40";
@@ -93,7 +93,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
         onClick={() => change(maxRunning - 1)}
         className={STEP_CLASS}
       >
-        <Minus className="size-3.5" aria-hidden="true" />
+        <Icon name="minus" size="sm" aria-hidden="true" />
       </button>
       <span
         data-testid="board-settings-value"
@@ -110,7 +110,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
         onClick={() => change(maxRunning + 1)}
         className={STEP_CLASS}
       >
-        <Plus className="size-3.5" aria-hidden="true" />
+        <Icon name="add" size="sm" aria-hidden="true" />
       </button>
     </div>
     <TestSettingsButton projectId={projectId} />
@@ -321,7 +321,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
                   onClick={() => testRuns !== null && void changeTestRuns(testRuns - 1)}
                   className={STEP_CLASS}
                 >
-                  <Minus className="size-3.5" aria-hidden="true" />
+                  <Icon name="minus" size="sm" aria-hidden="true" />
                 </button>
                 <span
                   data-testid="test-settings-test-runs"
@@ -338,7 +338,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
                   onClick={() => testRuns !== null && void changeTestRuns(testRuns + 1)}
                   className={STEP_CLASS}
                 >
-                  <Plus className="size-3.5" aria-hidden="true" />
+                  <Icon name="add" size="sm" aria-hidden="true" />
                 </button>
               </div>
               <span className="text-[11px] text-text-muted">{TEST_COPY.testRunsHint}</span>
@@ -552,7 +552,7 @@ function AgentSettingsButton({ projectId }: { projectId: string }) {
                   onClick={() => depth !== null && void save({ agentRunDepth: depth - 1 })}
                   className={STEP_CLASS}
                 >
-                  <Minus className="size-3.5" aria-hidden="true" />
+                  <Icon name="minus" size="sm" aria-hidden="true" />
                 </button>
                 <span
                   data-testid="agent-settings-depth"
@@ -569,7 +569,7 @@ function AgentSettingsButton({ projectId }: { projectId: string }) {
                   onClick={() => depth !== null && void save({ agentRunDepth: depth + 1 })}
                   className={STEP_CLASS}
                 >
-                  <Plus className="size-3.5" aria-hidden="true" />
+                  <Icon name="add" size="sm" aria-hidden="true" />
                 </button>
               </div>
               <span className="text-[11px] text-text-muted">{AGENT_COPY.depthHint}</span>
@@ -825,7 +825,7 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
                   onClick={() => setForm((f) => (f === null ? f : { ...f, rounds: f.rounds - 1 }))}
                   className={STEP_CLASS}
                 >
-                  <Minus className="size-3.5" aria-hidden="true" />
+                  <Icon name="minus" size="sm" aria-hidden="true" />
                 </button>
                 <span data-testid="pipeline-rounds" aria-live="polite" className="min-w-4 text-center text-[12px] text-text tabular-nums">
                   {rounds ?? ""}
@@ -838,7 +838,7 @@ function PipelineSettingsButton({ projectId }: { projectId: string }) {
                   onClick={() => setForm((f) => (f === null ? f : { ...f, rounds: f.rounds + 1 }))}
                   className={STEP_CLASS}
                 >
-                  <Plus className="size-3.5" aria-hidden="true" />
+                  <Icon name="add" size="sm" aria-hidden="true" />
                 </button>
               </div>
               <span className="text-[11px] text-text-muted">{PIPELINE_COPY.roundsHint}</span>

@@ -1,6 +1,5 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
-import { TriangleAlertIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -58,7 +57,7 @@ function ScmPanelShell({ projectId, visible }: { projectId: string; visible: boo
         <EmptyState
           role="alert"
           className="h-full"
-          icon={TriangleAlertIcon}
+          icon="warning"
           title="Could not load Source Control"
           action={
             <Button type="button" size="sm" variant="secondary" onClick={retry}>

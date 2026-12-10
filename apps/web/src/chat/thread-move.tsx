@@ -1,11 +1,11 @@
 import { MOVE_COPY, type MoveRefusal, type PairedHost, type Thread, type ThreadMoveView } from "@aftermath/contracts";
-import { ArrowRightLeftIcon } from "lucide-react";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { call, onConnected } from "@/data/connection";
 import { isRemoteWindow, localCall, remoteHost, watchLocal } from "@/remote/remote-config";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * Thread move (spec 2026-12-07-thread-move-design). In a host's window the header offers "Continue
@@ -101,7 +101,7 @@ export function MoveMenu({ thread, running }: { thread: Thread; running: boolean
               disabled={running || busy}
               className="h-6 shrink-0 gap-1 px-1.5 text-[12px]"
             >
-              <ArrowRightLeftIcon className="size-3.5" aria-hidden />
+              <Icon name="move" size="sm" aria-hidden />
               {MOVE_COPY.move}
             </Button>
           </DropdownMenuTrigger>

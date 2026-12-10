@@ -1,16 +1,6 @@
 import { DEVICE_PATH, DEVICE_WIDTH_PARAM, type DeviceButton, type DeviceInputEvent, type DeviceScreen, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { remoteBase } from "@/rpc/client";
 import {
-  ArrowLeftIcon,
-  CircleIcon,
-  LockIcon,
-  PowerIcon,
-  RotateCwIcon,
-  SquareIcon,
-  XIcon,
-  type LucideIcon,
-} from "lucide-react";
-import {
   type KeyboardEvent,
   type PointerEvent,
   type WheelEvent,
@@ -42,6 +32,7 @@ import {
   nextOrientation,
   toDevicePoint,
 } from "./input-map";
+import { Icon, type IconName } from "@/components/ui/icon";
 
 /*
  * A live device: one canvas sized by the device's aspect (letterboxed in the body), the stream's
@@ -51,17 +42,17 @@ import {
  * and the server pauses the device's stream (contracts: "with no socket the stream is paused").
  */
 
-const BUTTONS: Record<DeviceRef["platform"], readonly { name: "home" | "lock" | "back" | "overview" | "power"; label: string; icon: LucideIcon }[]> = {
+const BUTTONS: Record<DeviceRef["platform"], readonly { name: "home" | "lock" | "back" | "overview" | "power"; label: string; icon: IconName }[]> = {
   // Siri stays off the row (spec Goals 3).
   ios: [
-    { name: "home", label: "Home", icon: CircleIcon },
-    { name: "lock", label: "Lock", icon: LockIcon },
+    { name: "home", label: "Home", icon: "dot" },
+    { name: "lock", label: "Lock", icon: "lock" },
   ],
   android: [
-    { name: "back", label: "Back", icon: ArrowLeftIcon },
-    { name: "home", label: "Home", icon: CircleIcon },
-    { name: "overview", label: "Overview", icon: SquareIcon },
-    { name: "power", label: "Power", icon: PowerIcon },
+    { name: "back", label: "Back", icon: "arrowLeft" },
+    { name: "home", label: "Home", icon: "dot" },
+    { name: "overview", label: "Overview", icon: "overview" },
+    { name: "power", label: "Power", icon: "power" },
   ],
 };
 
@@ -468,7 +459,7 @@ export function DeviceView({
           {device.name}
         </span>
         {BUTTONS[device.platform].filter((b) => buttons.includes(b.name)).map((b) => {
-          const Icon = b.icon;
+          const glyph = b.icon;
           return (
             <Button
               key={b.name}
@@ -481,7 +472,7 @@ export function DeviceView({
               onClick={() => sendReported(deviceSessionId, { type: "button", name: b.name }, setNotice)}
               className="text-text-muted hover:text-text"
             >
-              <Icon aria-hidden />
+              <Icon name={glyph} size="auto" aria-hidden />
             </Button>
           );
         })}
@@ -494,7 +485,7 @@ export function DeviceView({
           onClick={rotate}
           className="text-text-muted hover:text-text"
         >
-          <RotateCwIcon aria-hidden />
+          <Icon name="reload" size="auto" aria-hidden />
         </Button>
         <Button
           data-testid="device-close"
@@ -505,7 +496,7 @@ export function DeviceView({
           onClick={() => closeDevice(tabId)}
           className="text-text-muted hover:text-text"
         >
-          <XIcon aria-hidden />
+          <Icon name="close" size="auto" aria-hidden />
         </Button>
       </div>
       {notice !== null && (

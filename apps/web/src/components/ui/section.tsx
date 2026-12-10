@@ -1,5 +1,4 @@
 import * as React from "react";
-import { ChevronRightIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Icon } from "./icon";
 
@@ -108,7 +107,7 @@ function CollapsibleSection({
             className="flex max-w-full min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <Icon
-              icon={ChevronRightIcon}
+              name="chevronRight"
               size="sm"
               className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")}
             />

@@ -1,23 +1,4 @@
 import { actorLine, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
-import {
-  BanIcon,
-  BotIcon,
-  CheckIcon,
-  FilePenLineIcon,
-  FilePlus2Icon,
-  FolderCheckIcon,
-  FileTextIcon,
-  GlobeIcon,
-  NotebookPenIcon,
-  PlugIcon,
-  SearchIcon,
-  ShieldCheckIcon,
-  SmartphoneIcon,
-  SquareTerminalIcon,
-  WrenchIcon,
-  XIcon,
-  type LucideIcon,
-} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
@@ -26,6 +7,7 @@ import { folderLine, reasonLine } from "./approval-copy";
 import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
 import { toolSummary } from "./tool-summary";
+import { Icon, type IconName } from "@/components/ui/icon";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -38,12 +20,12 @@ const DECISION_LABEL: Record<Decision, string> = {
 };
 
 /** The decided record's mark and its tone: what happened, at a glance. */
-const DECISION_ICON: Record<Decision, LucideIcon> = {
-  approve: CheckIcon,
-  "approve-always": ShieldCheckIcon,
-  "approve-folder": FolderCheckIcon,
-  deny: XIcon,
-  cancelled: BanIcon,
+const DECISION_ICON: Record<Decision, IconName> = {
+  approve: "approve",
+  "approve-always": "trusted",
+  "approve-folder": "approveFolder",
+  deny: "deny",
+  cancelled: "cancelled",
 };
 const DECISION_TONE: Record<Decision, string> = {
   approve: "text-ok",
@@ -53,26 +35,26 @@ const DECISION_TONE: Record<Decision, string> = {
   cancelled: "text-text-muted",
 };
 
-const TOOL_ICON: Readonly<Record<string, LucideIcon>> = {
-  Bash: SquareTerminalIcon,
-  Edit: FilePenLineIcon,
-  MultiEdit: FilePenLineIcon,
-  Write: FilePlus2Icon,
-  Read: FileTextIcon,
-  NotebookEdit: NotebookPenIcon,
-  Glob: SearchIcon,
-  Grep: SearchIcon,
-  WebSearch: SearchIcon,
-  WebFetch: GlobeIcon,
-  Task: BotIcon,
-  Agent: BotIcon,
+const TOOL_ICON: Readonly<Record<string, IconName>> = {
+  Bash: "terminal",
+  Edit: "fileEdit",
+  MultiEdit: "fileEdit",
+  Write: "fileAdd",
+  Read: "fileText",
+  NotebookEdit: "note",
+  Glob: "search",
+  Grep: "search",
+  WebSearch: "search",
+  WebFetch: "web",
+  Task: "agent",
+  Agent: "agent",
 };
 
 /** The tool's own icon: what kind of action is asked for, before any text is read. */
-const toolIcon = (part: ApprovalPart): LucideIcon =>
+const toolIcon = (part: ApprovalPart): IconName =>
   part.reason === "device-install"
-    ? SmartphoneIcon
-    : (TOOL_ICON[part.toolName] ?? (part.toolName.startsWith("mcp__") ? PlugIcon : WrenchIcon));
+    ? "phone"
+    : (TOOL_ICON[part.toolName] ?? (part.toolName.startsWith("mcp__") ? "mcp" : "tool"));
 
 /**
  * One permission request. Pending, it is a row of the tray docked on the composer
@@ -121,7 +103,7 @@ export function ApprovalCard({
   }
   const decide = (decision: "approve" | "approve-always" | "approve-folder" | "deny") =>
     void respond(threadId, part.requestId, decision);
-  const Tool = toolIcon(part);
+  const tool = toolIcon(part);
   // "Always allow this folder" (an outside-cwd ask the server offers to remember): the folder it
   // grants, maybe a whole repo, writes included, is spelled out under the request.
   const folder = part.allowAlways === "folder" ? part.folder : null;
@@ -132,7 +114,7 @@ export function ApprovalCard({
       className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 text-sm"
     >
       <div className="flex min-w-[14rem] flex-1 items-start gap-2.5">
-        <Tool aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
+        <Icon name={tool} aria-hidden="true" className="mt-0.5 shrink-0 text-warn" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div data-testid="approval-title" data-tool={part.toolName} className="text-[12px] leading-5 text-text-muted">
             {agentLabel} wants to run <span className="text-text">{part.toolName}</span>
@@ -158,7 +140,7 @@ export function ApprovalCard({
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <Button data-testid="approval-deny" size="sm" variant="ghost" className="text-text-muted" onClick={() => decide("deny")}>
-          <XIcon aria-hidden="true" />
+          <Icon name="close" size="auto" aria-hidden="true" />
           Deny
         </Button>
         {folder === null ? null : (
@@ -171,7 +153,7 @@ export function ApprovalCard({
             aria-label="Always allow this folder"
             onClick={() => decide("approve-folder")}
           >
-            <FolderCheckIcon aria-hidden="true" />
+            <Icon name="approveFolder" size="auto" aria-hidden="true" />
             Allow folder
           </Button>
         )}
@@ -184,12 +166,12 @@ export function ApprovalCard({
             title="Always allow this tool in this thread"
             onClick={() => decide("approve-always")}
           >
-            <ShieldCheckIcon aria-hidden="true" />
+            <Icon name="trusted" size="auto" aria-hidden="true" />
             Always
           </Button>
         ) : null}
         <Button data-testid="approval-approve" size="sm" onClick={() => decide("approve")}>
-          <CheckIcon aria-hidden="true" />
+          <Icon name="check" size="auto" aria-hidden="true" />
           Approve
         </Button>
       </div>
@@ -214,10 +196,10 @@ function DecidedLine({
   reason: string | null;
   decision: Decision;
 }) {
-  const Mark = DECISION_ICON[decision];
+  const mark = DECISION_ICON[decision];
   return (
     <div data-testid="approval-card" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
-      <Mark aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", DECISION_TONE[decision])} />
+      <Icon name={mark} aria-hidden="true" className={cn("mt-0.5 shrink-0", DECISION_TONE[decision])} />
       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
         <span data-testid="approval-title" data-tool={part.toolName} className="sr-only">
           {agentLabel} wants to run {part.toolName}

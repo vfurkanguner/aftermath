@@ -1,8 +1,8 @@
-import { FilmIcon, XIcon } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { AttachmentTray as Tray, TrayItem } from "./attachments";
 import { tagKindOf } from "./attachment-tags";
+import { Icon } from "@/components/ui/icon";
 
 /**
  * A tag (`[Image #1]`) as a small inline chip: on a tray chip, in the `@` menu, and in a sent
@@ -38,7 +38,7 @@ function Chip({ item, onRemove }: { item: TrayItem; onRemove: () => void }) {
         <img src={item.previewUrl} alt={item.name} className="size-10 shrink-0 rounded-md object-cover" />
       ) : (
         <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-surface text-text-muted">
-          {item.kind === "video" ? <FilmIcon className="size-4" /> : null}
+          {item.kind === "video" ? <Icon name="video" /> : null}
         </span>
       )}
       <span className="flex min-w-0 flex-col items-start gap-0.5">
@@ -62,7 +62,7 @@ function Chip({ item, onRemove }: { item: TrayItem; onRemove: () => void }) {
         onClick={onRemove}
         className="absolute right-1.5 top-1.5 rounded-full p-0.5 text-text-muted hover:text-text"
       >
-        <XIcon className="size-3.5" />
+        <Icon name="close" size="sm" />
       </button>
     </div>
   );

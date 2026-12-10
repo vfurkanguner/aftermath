@@ -1,9 +1,9 @@
-import { PlusIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SIDE_TABPANEL_ID, sideTabElementId } from "./ids";
 import { refocusColumn } from "./side-keys";
 import { kindOf, tabTitle } from "./side-kinds";
 import { activateTab, closeTab, openNewTab, useSideTabs } from "./side-tabs-store";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The column's tab strip: a `tablist` of the chat's tabs and the "+" that opens a New tab page.
@@ -64,7 +64,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
           >
             {tabs.map((tab) => {
               const selected = tab.id === activeId;
-              const Icon = kindOf(tab.kind)?.icon;
+              const glyph = kindOf(tab.kind)?.icon;
               return (
                 <button
                   key={tab.id}
@@ -85,7 +85,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                     selected ? "bg-bg text-text" : "text-text-muted hover:text-text",
                   )}
                 >
-                  {Icon === undefined ? null : <Icon className="size-3.5" aria-hidden />}
+                  {glyph === undefined ? null : <Icon name={glyph} size="sm" aria-hidden />}
                   <span>{tabTitle(tab.kind)}</span>
                 </button>
               );
@@ -103,7 +103,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                 onClick={() => close(tab.id)}
                 className="pointer-events-auto mr-1 flex size-4 items-center justify-center justify-self-end rounded-sm text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-border"
               >
-                <XIcon className="size-3" aria-hidden />
+                <Icon name="close" className="size-3" aria-hidden />
               </button>
             ))}
           </div>
@@ -116,7 +116,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
         onClick={() => openNewTab(chatKey)}
         className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-border"
       >
-        <PlusIcon className="size-3.5" aria-hidden />
+        <Icon name="add" size="sm" aria-hidden />
       </button>
     </div>
   );

@@ -1,7 +1,7 @@
 import { useOverlayRoot } from "@/components/ui/overlay-root";
-import { PaperclipIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { Icon } from "@/components/ui/icon";
 
 const FILES_DRAG_TYPE = "Files";
 const hasFiles = (e: DragEvent): boolean => (e.dataTransfer?.types ?? []).includes(FILES_DRAG_TYPE);
@@ -173,7 +173,7 @@ export function ChatDropOverlay({
           }}
         >
           <div className="flex size-12 items-center justify-center rounded-full bg-surface-2 text-text">
-            <PaperclipIcon className="size-5" aria-hidden />
+            <Icon name="attach" size="lg" aria-hidden />
           </div>
           <p className="font-medium text-lg text-text">Drop to attach</p>
           <p className="px-4 text-center text-sm text-text-muted">Images and files are added to this chat's message.</p>

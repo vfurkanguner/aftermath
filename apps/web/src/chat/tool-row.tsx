@@ -2,9 +2,9 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput } from "@/components/ai-elements/tool";
 import type { PartView } from "@/data/thread-view";
 import { Spinner } from "@/components/ui/spinner";
-import { BotIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toolSummary } from "./tool-summary";
+import { Icon } from "@/components/ui/icon";
 
 export type ToolPart = Extract<PartView, { kind: "tool" }>;
 type RowState = "running" | "done" | "error";
@@ -88,9 +88,11 @@ export function CommandGroup({ parts }: { parts: ToolPart[] }) {
       <CollapsibleTrigger className="-mx-1 mb-1.5 flex items-center gap-1.5 rounded-sm px-1 text-[13px] text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring">
         <span>{heading}</span>
         {failed > 0 ? <span className="text-danger">· {failed} failed</span> : null}
-        <ChevronRightIcon
+        <Icon
+          name="chevronRight"
+          size="sm"
           aria-hidden
-          className="size-3.5 transition-transform duration-[var(--motion-fast)] group-data-[state=open]/commands:rotate-90"
+          className="transition-transform duration-[var(--motion-fast)] group-data-[state=open]/commands:rotate-90"
         />
       </CollapsibleTrigger>
       <CollapsibleContent className="divide-y divide-border overflow-hidden rounded-md border border-border">
@@ -149,7 +151,7 @@ export function SubagentGroup({
         data-testid="subagent-toggle"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left text-[13px] outline-none hover:bg-surface focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
       >
-        <BotIcon aria-hidden className="size-4 shrink-0 text-text-muted" />
+        <Icon name="agent" aria-hidden className="shrink-0 text-text-muted" />
         <span data-testid="subagent-title" className="min-w-0 truncate text-text" title={description}>
           {description}
         </span>
@@ -170,9 +172,11 @@ export function SubagentGroup({
             `Done · ${stepsLabel}`
           )}
         </span>
-        <ChevronRightIcon
+        <Icon
+          name="chevronRight"
+          size="sm"
           aria-hidden
-          className="size-3.5 shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/subagent:rotate-90"
+          className="shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/subagent:rotate-90"
         />
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-3 border-t border-border px-3 py-3">

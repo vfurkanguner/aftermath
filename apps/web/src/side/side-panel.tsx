@@ -1,4 +1,3 @@
-import { Maximize2Icon, Minimize2Icon } from "lucide-react";
 import {
   Fragment,
   type KeyboardEvent,
@@ -30,6 +29,7 @@ import {
   toggleRightMaximised,
   useSideLayout,
 } from "./side-layout-store";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * The right column's frame (Task 1): a header strip with the maximise button, a drag handle on its
@@ -232,9 +232,9 @@ export function SidePanel() {
             className="size-6 text-text-muted hover:text-text"
           >
             {rightMaximised ? (
-              <Minimize2Icon className="size-3.5" />
+              <Icon name="minimize" size="sm" />
             ) : (
-              <Maximize2Icon className="size-3.5" />
+              <Icon name="maximize" size="sm" />
             )}
           </Button>
         </div>

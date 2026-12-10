@@ -9,13 +9,12 @@ import {
   type McpTransport,
   mcpInputProblem,
 } from "@aftermath/contracts";
-import { GlobeIcon, type LucideIcon, PlugIcon, PlusIcon, RadioIcon, SquareTerminalIcon, XIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field, SettingRow } from "@/components/ui/field";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
@@ -53,7 +52,7 @@ const FAILED = "Could not reach Aftermath. Try again.";
 
 /** Each transport's mark: a command on this Mac, or a server at a URL. */
 type AnyTransport = ConfiguredMcpServer["transport"];
-const TRANSPORT_ICON: Record<AnyTransport, LucideIcon> = { stdio: SquareTerminalIcon, http: GlobeIcon, sse: RadioIcon, other: PlugIcon };
+const TRANSPORT_ICON: Record<AnyTransport, IconName> = { stdio: "terminal", http: "web", sse: "stream", other: "mcp" };
 const TRANSPORT_LABEL: Record<AnyTransport, string> = { stdio: "Command", http: "HTTP", sse: "SSE", other: "Other transport" };
 
 /** The CLI's status words (`mcp-servers.ts`) as a lamp. */
@@ -127,7 +126,7 @@ export function McpServersSection() {
   }, [refresh]);
 
   if (projectId === undefined) {
-    return <EmptyState icon={PlugIcon} title="No project yet" description="Add a project to manage its MCP servers." />;
+    return <EmptyState icon="mcp" title="No project yet" description="Add a project to manage its MCP servers." />;
   }
 
   const save = (d: Draft): void => {
@@ -206,7 +205,7 @@ export function McpServersSection() {
         actions={
           list === null ? undefined : (
             <Button data-testid="mcp-add" variant="default" size="sm" onClick={() => setDraft(EMPTY_DRAFT)}>
-              <Icon icon={PlusIcon} size="sm" />
+              <Icon name="add" size="sm" />
               Add server
             </Button>
           )
@@ -215,7 +214,7 @@ export function McpServersSection() {
         {list === null ? (
           <RowNote>Loading…</RowNote>
         ) : list.managed.length === 0 ? (
-          <EmptyState icon={PlugIcon} title={NONE_MANAGED} description={NONE_MANAGED_HINT} className="py-6" />
+          <EmptyState icon="mcp" title={NONE_MANAGED} description={NONE_MANAGED_HINT} className="py-6" />
         ) : (
           list.managed.map((s) => (
             <ManagedRow
@@ -250,7 +249,7 @@ export function McpServersSection() {
 
 /** A transport's icon. */
 function TransportIcon({ transport }: { readonly transport: AnyTransport }) {
-  return <Icon icon={TRANSPORT_ICON[transport]} size="md" label={TRANSPORT_LABEL[transport]} />;
+  return <Icon name={TRANSPORT_ICON[transport]} size="md" label={TRANSPORT_LABEL[transport]} />;
 }
 
 /** What a chat saw of the server: its status as a lamp and word, and the tools that have a view. */
@@ -419,7 +418,7 @@ function PairsEditor({
             size="icon-sm"
             onClick={() => onChange(pairs.filter((_, j) => j !== i))}
           >
-            <Icon icon={XIcon} size="sm" />
+            <Icon name="close" size="sm" />
           </Button>
         </div>
       ))}
@@ -430,7 +429,7 @@ function PairsEditor({
           size="sm"
           onClick={() => onChange([...pairs, newPairDraft()])}
         >
-          <Icon icon={PlusIcon} size="sm" />
+          <Icon name="add" size="sm" />
           {kind === "env" ? "Add variable" : "Add header"}
         </Button>
       </div>
@@ -495,7 +494,7 @@ function ServerForm({ draft, onChange }: { readonly draft: Draft; readonly onCha
         >
           {(["stdio", "http", "sse"] as const).map((t) => (
             <SegmentedControlItem key={t} value={t} data-testid={`mcp-form-transport-${t}`}>
-              <Icon icon={TRANSPORT_ICON[t]} size="sm" />
+              <Icon name={TRANSPORT_ICON[t]} size="sm" />
               {t === "stdio" ? "stdio (a command)" : t}
             </SegmentedControlItem>
           ))}

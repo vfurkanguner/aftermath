@@ -1,5 +1,4 @@
 import type { ScmBranch } from "@aftermath/contracts";
-import { CheckIcon, GitBranchIcon, GitBranchPlusIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -38,7 +37,7 @@ export function ScmBranchMenu({
           className="h-8 font-mono text-ui-base"
         />
         <Button type="button" size="sm" variant="secondary" data-testid="scm-branch-create" disabled={busy || trimmed === ""} onClick={() => onSwitch(trimmed, true)}>
-          <Icon icon={GitBranchPlusIcon} size="sm" />
+          <Icon name="newBranch" size="sm" />
           Create
         </Button>
       </div>
@@ -48,7 +47,7 @@ export function ScmBranchMenu({
             <ListItem
               asChild
               selected={b.current}
-              icon={<Icon icon={b.current ? CheckIcon : GitBranchIcon} />}
+              icon={<Icon name={b.current ? "check" : "branch"} />}
               title={<span className="font-mono">{b.name}</span>}
               trailing={b.upstream ?? undefined}
               className="py-1.5"

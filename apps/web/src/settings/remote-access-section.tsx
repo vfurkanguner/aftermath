@@ -1,6 +1,5 @@
 import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { ChevronRightIcon, LaptopIcon, LockIcon, LockOpenIcon, SmartphoneIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
@@ -85,11 +84,11 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
           host.pairing === null ? (
             <>
               <Button data-testid="remote-pair-phone" variant="secondary" size="sm" onClick={() => void call((c) => c.OpenPairingWindow({ phone: true }))}>
-                <Icon icon={SmartphoneIcon} size="sm" />
+                <Icon name="phone" size="sm" />
                 {PAIRING_COPY.pairAPhone}
               </Button>
               <Button data-testid="remote-pair-open" variant="default" size="sm" onClick={() => void call((c) => c.OpenPairingWindow({}))}>
-                <Icon icon={LaptopIcon} size="sm" />
+                <Icon name="computer" size="sm" />
                 {PAIRING_COPY.pairADevice}
               </Button>
             </>
@@ -139,7 +138,7 @@ const problemCopy = (host: RemoteHostState): string => {
 function PathChip({ testId, encrypted, children }: { readonly testId: string; readonly encrypted: boolean; readonly children: string }) {
   return (
     <StatusBadge data-testid={testId} tone={encrypted ? "success" : "neutral"}>
-      <Icon icon={encrypted ? LockIcon : LockOpenIcon} size="sm" />
+      <Icon name={encrypted ? "lock" : "unlock"} size="sm" />
       {children}
     </StatusBadge>
   );
@@ -204,7 +203,7 @@ function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
         onClick={() => setOpen(!open)}
         className="flex min-h-12 w-full items-center gap-2 px-4 py-2.5 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
       >
-        <Icon icon={ChevronRightIcon} size="sm" className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")} />
+        <Icon name="chevronRight" size="sm" className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")} />
         {open ? "Hide the network options" : "Show the network options"}
       </button>
       {open ? (

@@ -1,4 +1,3 @@
-import { CheckIcon } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { SettingRow } from "@/components/ui/field";
@@ -137,7 +136,7 @@ export function AppearanceSection() {
                         <span className="absolute bottom-2 left-4 h-1.5 w-8 rounded-full" style={{ background: t.swatch[2] }} />
                         {checked ? (
                           <span className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded-full bg-tint-fill text-tint-foreground">
-                            <Icon icon={CheckIcon} size="sm" className="size-3" />
+                            <Icon name="check" size="sm" className="size-3" />
                           </span>
                         ) : null}
                       </span>

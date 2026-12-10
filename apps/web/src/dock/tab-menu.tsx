@@ -1,24 +1,4 @@
 import { accountLabel, type DockPanelParams } from "@aftermath/contracts";
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  CheckIcon,
-  CopyIcon,
-  EraserIcon,
-  LocateFixedIcon,
-  type LucideIcon,
-  PanelBottomIcon,
-  PanelRightIcon,
-  PencilIcon,
-  PinIcon,
-  PinOffIcon,
-  PlusIcon,
-  PowerIcon,
-  RotateCcwIcon,
-  SquareStackIcon,
-  UserRoundIcon,
-  XIcon,
-} from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +11,7 @@ import {
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { useAccounts } from "@/data/accounts";
@@ -62,7 +42,7 @@ import { bulkCloseIndexes, moveIndex } from "./tab-order";
 /*
  * UI 6: the dock tab menu (right click, Shift+F10 / the Menu key on the focused tab, and the tab's
  * "…") and the group's menu (a right click on the empty strip after the tabs). The UI 0
- * `ContextMenu` look: a Lucide icon per item, the keys on the right, separators between groups,
+ * `ContextMenu` look: an `Icon` per item, the keys on the right, separators between groups,
  * and a disabled item says why on hover.
  */
 
@@ -82,7 +62,7 @@ function Keys({ id }: { id: ShortcutId }) {
 
 interface EntryProps {
   readonly testId: string;
-  readonly icon: LucideIcon;
+  readonly icon: IconName;
   readonly label: string;
   readonly onSelect: () => void;
   /** Why it cannot run now; the item is disabled when set. */
@@ -103,7 +83,7 @@ function Entry({ testId, icon, label, onSelect, disabledReason, shortcut, destru
       variant={destructive === true ? "destructive" : "default"}
       onSelect={onSelect}
     >
-      <Icon icon={icon} />
+      <Icon name={icon} />
       {label}
       {shortcut === undefined ? null : <Keys id={shortcut} />}
     </ContextMenuItem>
@@ -273,7 +253,7 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
   const running = thread !== undefined && thread.status !== "idle";
   return (
     <>
-      <Entry testId="tab-menu-rename" icon={PencilIcon} label="Rename…" onSelect={() => setRenaming(panelId)} />
+      <Entry testId="tab-menu-rename" icon="edit" label="Rename…" onSelect={() => setRenaming(panelId)} />
       {/*
         * No "Copy link to thread": nothing opens a thread from a URL yet (the app registers no
         * scheme; `aftermath://` is the phone pairing link only), so the ID is what can be shared.
@@ -281,13 +261,13 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
         */}
       <Entry
         testId="tab-menu-copy-id"
-        icon={CopyIcon}
+        icon="copy"
         label="Copy thread ID"
         onSelect={() => void navigator.clipboard?.writeText(threadId)}
       />
       <Entry
         testId="tab-menu-reveal"
-        icon={LocateFixedIcon}
+        icon="locate"
         label="Reveal in sidebar"
         disabledReason={thread?.hidden === true ? REASON.hidden : null}
         onSelect={() => {
@@ -306,7 +286,7 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
             data-testid="tab-menu-account"
             {...unless(running ? REASON.busy : ofKind.length < 2 ? REASON.oneAccount : null)}
           >
-            <Icon icon={UserRoundIcon} />
+            <Icon name="account" />
             Move to account
           </ContextMenuSubTrigger>
           <ContextMenuSubContent data-testid="tab-menu-account-list">
@@ -318,7 +298,7 @@ function ChatItems({ panelId, threadId }: { panelId: string; threadId: string })
                 {...unless(a.id === thread.accountId ? "The chat is on this account" : null)}
                 onSelect={() => void setThreadAccount(threadId, a.id)}
               >
-                {a.id === thread.accountId ? <Icon icon={CheckIcon} /> : <span className="size-icon-md shrink-0" />}
+                {a.id === thread.accountId ? <Icon name="check" /> : <span className="size-icon-md shrink-0" />}
                 {accountLabel(a)}
               </ContextMenuItem>
             ))}
@@ -335,11 +315,11 @@ function TerminalItems({ panelId, opening }: { panelId: string; opening: boolean
   const reason = exited ? REASON.exited : opening ? REASON.opening : null;
   return (
     <>
-      <Entry testId="tab-menu-rename" icon={PencilIcon} label="Rename…" onSelect={() => setRenaming(panelId)} />
-      <Entry testId="tab-menu-clear" icon={EraserIcon} label="Clear" disabledReason={reason} onSelect={() => clearTerminalTab(panelId)} />
+      <Entry testId="tab-menu-rename" icon="edit" label="Rename…" onSelect={() => setRenaming(panelId)} />
+      <Entry testId="tab-menu-clear" icon="clear" label="Clear" disabledReason={reason} onSelect={() => clearTerminalTab(panelId)} />
       <Entry
         testId="tab-menu-kill"
-        icon={PowerIcon}
+        icon="power"
         label="Kill"
         destructive
         disabledReason={reason}
@@ -358,14 +338,14 @@ function kindItems(panelId: string, p: DockPanelParams | null): ReactNode {
       return <TerminalItems panelId={panelId} opening={p.terminalId === undefined} />;
     case "board":
       return (
-        <Entry testId="tab-menu-reveal" icon={LocateFixedIcon} label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "board", projectId: p.projectId })} />
+        <Entry testId="tab-menu-reveal" icon="locate" label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "board", projectId: p.projectId })} />
       );
     case "scm":
       return (
-        <Entry testId="tab-menu-reveal" icon={LocateFixedIcon} label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "project", projectId: p.projectId })} />
+        <Entry testId="tab-menu-reveal" icon="locate" label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "project", projectId: p.projectId })} />
       );
     case "usage":
-      return <Entry testId="tab-menu-reveal" icon={LocateFixedIcon} label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "usage" })} />;
+      return <Entry testId="tab-menu-reveal" icon="locate" label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "usage" })} />;
     // No "settings": Settings is a modal now, and a saved Settings panel is dropped on restore
     // (`RetiredPanel`), so no Settings tab is ever there to reveal.
     default:
@@ -402,21 +382,21 @@ function TabMenuItems({ panelId }: { panelId: string }) {
   const kind = kindItems(panelId, p);
   return (
     <>
-      <Entry testId="tab-menu-close" icon={XIcon} label="Close" shortcut="close-tab" onSelect={() => closeTab(panelId)} />
-      <Entry testId="tab-menu-close-others" icon={XIcon} label="Close others" disabledReason={none("others") ? REASON.noOthers : null} onSelect={() => closeTabs(panelId, "others")} />
-      <Entry testId="tab-menu-close-right" icon={XIcon} label="Close tabs to the right" disabledReason={none("right") ? REASON.noRight : null} onSelect={() => closeTabs(panelId, "right")} />
-      <Entry testId="tab-menu-close-all" icon={XIcon} label="Close all in this group" disabledReason={none("all") ? REASON.allPinned : null} onSelect={() => closeTabs(panelId, "all")} />
+      <Entry testId="tab-menu-close" icon="close" label="Close" shortcut="close-tab" onSelect={() => closeTab(panelId)} />
+      <Entry testId="tab-menu-close-others" icon="close" label="Close others" disabledReason={none("others") ? REASON.noOthers : null} onSelect={() => closeTabs(panelId, "others")} />
+      <Entry testId="tab-menu-close-right" icon="close" label="Close tabs to the right" disabledReason={none("right") ? REASON.noRight : null} onSelect={() => closeTabs(panelId, "right")} />
+      <Entry testId="tab-menu-close-all" icon="close" label="Close all in this group" disabledReason={none("all") ? REASON.allPinned : null} onSelect={() => closeTabs(panelId, "all")} />
       <ContextMenuSeparator />
-      <Entry testId="tab-menu-move-left" icon={ArrowLeftIcon} label="Move left" shortcut="move-tab-left" disabledReason={moveReason(flags, index, -1)} onSelect={() => moveTab(panelId, -1)} />
-      <Entry testId="tab-menu-move-right" icon={ArrowRightIcon} label="Move right" shortcut="move-tab-right" disabledReason={moveReason(flags, index, 1)} onSelect={() => moveTab(panelId, 1)} />
+      <Entry testId="tab-menu-move-left" icon="arrowLeft" label="Move left" shortcut="move-tab-left" disabledReason={moveReason(flags, index, -1)} onSelect={() => moveTab(panelId, -1)} />
+      <Entry testId="tab-menu-move-right" icon="arrowRight" label="Move right" shortcut="move-tab-right" disabledReason={moveReason(flags, index, 1)} onSelect={() => moveTab(panelId, 1)} />
       <ContextMenuSub>
         <ContextMenuSubTrigger data-testid="tab-menu-new-group" {...unless(onlyTab ? REASON.onlyTab : null)}>
-          <Icon icon={SquareStackIcon} />
+          <Icon name="duplicate" />
           Move to new group
         </ContextMenuSubTrigger>
         <ContextMenuSubContent>
-          <Entry testId="tab-menu-new-group-right" icon={PanelRightIcon} label="Right" shortcut="split-right" onSelect={() => moveTabToNewGroup(panelId, "right")} />
-          <Entry testId="tab-menu-new-group-down" icon={PanelBottomIcon} label="Down" shortcut="split-down" onSelect={() => moveTabToNewGroup(panelId, "below")} />
+          <Entry testId="tab-menu-new-group-right" icon="sidePanel" label="Right" shortcut="split-right" onSelect={() => moveTabToNewGroup(panelId, "right")} />
+          <Entry testId="tab-menu-new-group-down" icon="bottomPanel" label="Down" shortcut="split-down" onSelect={() => moveTabToNewGroup(panelId, "below")} />
         </ContextMenuSubContent>
       </ContextMenuSub>
       <ContextMenuSub>
@@ -424,7 +404,7 @@ function TabMenuItems({ panelId }: { panelId: string }) {
           data-testid="tab-menu-to-group"
           {...unless(otherGroups.length === 0 ? REASON.oneGroup : null)}
         >
-          <Icon icon={ArrowRightIcon} />
+          <Icon name="arrowRight" />
           Move to group
         </ContextMenuSubTrigger>
         <ContextMenuSubContent data-testid="tab-menu-group-list">
@@ -439,7 +419,7 @@ function TabMenuItems({ panelId }: { panelId: string }) {
       <ContextMenuSeparator />
       <Entry
         testId="tab-menu-pin"
-        icon={pinned ? PinOffIcon : PinIcon}
+        icon={pinned ? "unpin" : "pin"}
         label={pinned ? "Unpin tab" : "Pin tab"}
         onSelect={() => setTabPinned(panelId, !pinned)}
       />
@@ -474,10 +454,10 @@ function GroupMenuItems({ groupId }: { groupId: string }) {
   const noneToClose = bulkCloseIndexes(flags, -1, "all").length === 0;
   return (
     <>
-      <Entry testId="group-menu-new-chat" icon={PlusIcon} label="New chat" shortcut="new-tab" onSelect={() => newChatInGroup(groupId, fallback)} />
+      <Entry testId="group-menu-new-chat" icon="add" label="New chat" shortcut="new-tab" onSelect={() => newChatInGroup(groupId, fallback)} />
       <Entry
         testId="group-menu-reopen"
-        icon={RotateCcwIcon}
+        icon="undo"
         label="Reopen closed tab"
         shortcut="reopen-tab"
         disabledReason={closedCount === 0 ? "No closed tab to reopen" : null}
@@ -486,7 +466,7 @@ function GroupMenuItems({ groupId }: { groupId: string }) {
       <ContextMenuSeparator />
       <Entry
         testId="group-menu-close-all"
-        icon={XIcon}
+        icon="close"
         label="Close all in this group"
         disabledReason={noneToClose ? (flags.length === 0 ? "No tab in this group" : REASON.allPinned) : null}
         onSelect={() => closeAllInGroup(groupId)}

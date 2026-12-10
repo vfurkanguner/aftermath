@@ -1,5 +1,4 @@
 import type { BoardGit } from "@aftermath/contracts";
-import { CloudOffIcon, HistoryIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import {
@@ -59,7 +58,7 @@ export function ScmSyncLine({ projectId, git, onUndone }: { readonly projectId: 
     <div data-testid="scm-sync" data-state={git.status.state} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 text-ui-sm text-text-muted">
       {fetched !== null ? (
         <span data-testid="scm-sync-line" className="flex items-center gap-1.5 tabular-nums">
-          <Icon icon={HistoryIcon} size="sm" />
+          <Icon name="history" size="sm" />
           {fetched}
         </span>
       ) : null}
@@ -70,19 +69,19 @@ export function ScmSyncLine({ projectId, git, onUndone }: { readonly projectId: 
       ) : null}
       {view.error !== null ? (
         <span data-testid="scm-sync-error" role="status" className="flex min-w-0 items-center gap-1.5 text-status-danger" title={view.error}>
-          <Icon icon={TriangleAlertIcon} size="sm" />
+          <Icon name="warning" size="sm" />
           <span className="truncate">{view.error}</span>
         </span>
       ) : null}
       {git.fetchPaused ? (
         <span data-testid="scm-sync-paused" className="flex items-center gap-1.5 text-status-warning">
-          <Icon icon={CloudOffIcon} size="sm" />
+          <Icon name="cloudOff" size="sm" />
           {FETCH_PAUSED}
         </span>
       ) : null}
       {git.canUndo ? (
         <Button type="button" variant="ghost" size="xs" data-testid="scm-sync-undo" disabled={undoing} onClick={() => setConfirming(true)} className="ml-auto">
-          <Icon icon={Undo2Icon} size="sm" />
+          <Icon name="discard" size="sm" />
           {UNDO_LAST_SYNC}
         </Button>
       ) : null}

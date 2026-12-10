@@ -1,5 +1,4 @@
 import type { RemoveWorktreeResult } from "@aftermath/contracts";
-import { GitBranchIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
@@ -12,6 +11,7 @@ import {
 import { call } from "@/data/connection";
 import { invalidateWorkdir } from "@/data/diff";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
+import { Icon } from "@/components/ui/icon";
 
 /*
  * A worktree chat's header menu (phase 10 T12, ruling 11.6.21): "Remove worktree…" through the
@@ -172,7 +172,7 @@ export function WorktreeMenu({
             title={COPY.options}
             className="size-6 shrink-0 text-text-muted"
           >
-            <GitBranchIcon className="size-3.5" aria-hidden="true" />
+            <Icon name="branch" size="sm" aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">

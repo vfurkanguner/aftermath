@@ -1,18 +1,6 @@
 import "./composer.css";
 import { accountLabel, type Account, type AgentInfo, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
 import {
-  CheckIcon,
-  ClipboardListIcon,
-  GitBranchIcon,
-  ListPlusIcon,
-  MessageSquareTextIcon,
-  PanelBottomCloseIcon,
-  PaperclipIcon,
-  HandIcon,
-  ShieldCheckIcon,
-  UserRoundIcon,
-} from "lucide-react";
-import {
   useEffect,
   useId,
   useLayoutEffect,
@@ -89,6 +77,7 @@ import { DictationButton, DictationStrip } from "@/voice/dictation-ui";
 import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
+import { Icon } from "@/components/ui/icon";
 
 export interface DraftValues {
   agent: AgentInfo["id"];
@@ -187,7 +176,7 @@ function AccountPicker({
         className={cn(CONTROL_CLASS, MARK_CONTROL_CLASS, removed && current === undefined && "text-warn")}
       >
         {current === undefined ? (
-          <UserRoundIcon className="size-4 shrink-0 text-warn" aria-hidden="true" />
+          <Icon name="account" className="shrink-0 text-warn" aria-hidden="true" />
         ) : (
           <AccountAvatar name={label} seed={current.id} />
         )}
@@ -298,9 +287,9 @@ function WorktreeToggle({
             if (!disabled) onToggle();
           }}
         >
-          <GitBranchIcon className="size-3.5" aria-hidden="true" />
+          <Icon name="branch" size="sm" aria-hidden="true" />
           <span className="@max-[440px]/panel:sr-only">{WORKTREE_LABEL}</span>
-          {on ? <CheckIcon className="size-3.5 @max-[440px]/panel:hidden" aria-hidden="true" /> : null}
+          {on ? <Icon name="check" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" /> : null}
         </Button>
       </TooltipTrigger>
       <TooltipContent side="top">{reason ?? (on ? WORKTREE_ON_HINT : WORKTREE_HINT)}</TooltipContent>
@@ -1010,7 +999,7 @@ export function Composer({
                 onBlur={(e) => e.currentTarget.removeAttribute(QUIET_FOCUS_ATTR)}
                 onClick={() => reveal(true)}
               >
-                <MessageSquareTextIcon className="size-[18px]" aria-hidden="true" />
+                <Icon name="chat" className="size-[18px]" aria-hidden="true" />
                 {draftKept ? (
                   <span
                     data-testid="composer-show-kept"
@@ -1141,7 +1130,7 @@ export function Composer({
                       fold.set(true);
                     }}
                   >
-                    <PanelBottomCloseIcon className="size-4" aria-hidden="true" />
+                    <Icon name="bottomPanelClose" aria-hidden="true" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="top">{HIDE_LABEL}</TooltipContent>
@@ -1173,7 +1162,7 @@ export function Composer({
                 className="shrink-0"
                 onClick={() => fileInput.current?.click()}
               >
-                <PaperclipIcon className="size-4" />
+                <Icon name="attach" />
               </Button>
               {isDraft ? (
                 <Select
@@ -1314,11 +1303,11 @@ export function Composer({
               >
                 {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
                 {values.mode === "auto" ? (
-                  <ShieldCheckIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                  <Icon name="trusted" size="sm" className="text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
                 ) : values.mode === "plan" ? (
-                  <ClipboardListIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                  <Icon name="plan" size="sm" className="text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
                 ) : (
-                  <HandIcon className="size-3.5 text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                  <Icon name="ask" size="sm" className="text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
                 )}
                 {MODE_LABEL[values.mode]}
               </Button>
@@ -1338,7 +1327,7 @@ export function Composer({
                       className="shrink-0 rounded-full"
                       variant="ghost"
                     >
-                      <ListPlusIcon className="size-4" />
+                      <Icon name="queueAdd" />
                     </PromptInputSubmit>
                   </TooltipTrigger>
                   <TooltipContent side="top">{QUEUE_HINT}</TooltipContent>

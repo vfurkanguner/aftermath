@@ -1,7 +1,6 @@
 import { type AuthAttemptState, type AuthState, GOOGLE_CLIENT_FIELD_MAX, type PasskeyInfo, type SignInOptions } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
-import { KeyRoundIcon, UserRoundIcon } from "lucide-react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { Field, SettingRow } from "@/components/ui/field";
@@ -161,7 +160,7 @@ function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
             <AccountAvatar name={state.name ?? state.email ?? "?"} seed={state.email ?? ""} className="size-8 text-ui-xs" />
           ) : (
             <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-full bg-surface-2 text-text-muted">
-              <Icon icon={UserRoundIcon} size="md" />
+              <Icon name="account" size="md" />
             </span>
           )
         }
@@ -247,7 +246,7 @@ function PasskeyList({
           data-testid="passkey-row"
           data-credential={p.credentialId}
           className="rounded-none px-4 py-2.5"
-          icon={<Icon icon={KeyRoundIcon} size="md" />}
+          icon={<Icon name="key" size="md" />}
           title={COPY_PASSKEY}
           meta={p.createdAt === null ? undefined : `${COPY_PASSKEY_ADDED_ON} ${new Date(p.createdAt).toLocaleDateString()}`}
           trailing={

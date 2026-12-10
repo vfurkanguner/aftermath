@@ -1,4 +1,3 @@
-import { CheckIcon, CircleAlertIcon, CircleCheckIcon, ClockIcon, FlaskConicalIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
 import {
   dismissToast,
@@ -11,6 +10,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useSideLayout } from "@/side/side-layout-store";
 import { toastColumnClass } from "./toast-layout";
+import { Icon, type IconName } from "@/components/ui/icon";
 
 /**
  * The board's toasts: a start toast per run started from this window (with Undo and its
@@ -47,7 +47,7 @@ export function ToastHost() {
             onClick={() => dismissToast(toast.id)}
             className={cn(CARD, "items-center gap-2.5 px-3 py-2 text-left")}
           >
-            {toast.tone === "done" ? <CircleCheckIcon {...ICON} /> : <CircleAlertIcon {...ICON} />}
+            {toast.tone === "done" ? <Icon name="success" {...ICON} /> : <Icon name="error" {...ICON} />}
             {/* Notice copy can run to two sentences (a dropped move): it wraps, never cut. */}
             <span className="min-w-0 flex-1 break-words text-[13px] leading-[18px] text-text">{toast.text}</span>
           </button>
@@ -65,14 +65,14 @@ export function ToastHost() {
 /** Every toast's card: the same rounded surface; the bar is clipped to its corners. */
 const CARD =
   "pointer-events-auto relative flex shrink-0 overflow-hidden rounded-lg border border-border bg-surface-2 text-text shadow-lg";
-const ICON = { size: 14, "aria-hidden": true, className: "shrink-0 text-text-muted" } as const;
+const ICON = { size: "sm", "aria-hidden": true, className: "shrink-0 text-text-muted" } as const;
 
-const VERB_ICON: Record<StartToastVerb, typeof PlayIcon> = {
-  Starting: PlayIcon,
-  Queued: ClockIcon,
-  Testing: FlaskConicalIcon,
-  "Already started": CheckIcon,
-  "Could not undo": CircleAlertIcon,
+const VERB_ICON: Record<StartToastVerb, IconName> = {
+  Starting: "play",
+  Queued: "clock",
+  Testing: "test",
+  "Already started": "check",
+  "Could not undo": "error",
 };
 
 /**
@@ -81,11 +81,11 @@ const VERB_ICON: Record<StartToastVerb, typeof PlayIcon> = {
  * e2e read; the two drawn lines are hidden from the accessibility tree so it is said once.
  */
 function StartToastCard({ toast }: { toast: StartToast }) {
-  const Icon = VERB_ICON[toast.verb];
+  const glyph = VERB_ICON[toast.verb];
   const open = toast.undoable && (toast.phase === "pending" || toast.phase === "undoing" || toast.phase === "failed");
   return (
     <div data-testid="start-toast" data-run-id={toast.runId} data-phase={toast.phase} className={cn(CARD, "items-center gap-2.5 py-2 pr-2 pl-3")}>
-      <Icon {...ICON} />
+      <Icon name={glyph} {...ICON} />
       <span data-testid="start-toast-text" className="sr-only">
         {toast.text}
       </span>

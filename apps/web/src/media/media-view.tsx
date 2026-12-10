@@ -1,9 +1,9 @@
 import type { MediaGrant } from "@aftermath/contracts";
-import { ChevronLeftIcon, ChevronRightIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { type KeyboardEvent, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { usePanZoom, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "./use-pan-zoom";
+import { Icon } from "@/components/ui/icon";
 
 const STAGE_W = "90vw";
 const STAGE_H = "90vh";
@@ -187,7 +187,7 @@ export function MediaView({
               className={`${NAV_BUTTON_CLASS} left-3`}
               onClick={() => step(-1)}
             >
-              <ChevronLeftIcon className="size-5" />
+              <Icon name="chevronLeft" size="lg" />
             </button>
           ) : null}
           {hasNext ? (
@@ -198,7 +198,7 @@ export function MediaView({
               className={`${NAV_BUTTON_CLASS} right-3`}
               onClick={() => step(1)}
             >
-              <ChevronRightIcon className="size-5" />
+              <Icon name="chevronRight" size="lg" />
             </button>
           ) : null}
           <div className={`${PILL_CLASS} absolute bottom-3 left-1/2 -translate-x-1/2`}>
@@ -210,7 +210,7 @@ export function MediaView({
               className={PILL_BUTTON_CLASS}
               onClick={() => zoomed && zoom.zoomBy(1 / ZOOM_STEP)}
             >
-              <MinusIcon className="size-3.5" />
+              <Icon name="minus" size="sm" />
             </button>
             <button
               type="button"
@@ -230,7 +230,7 @@ export function MediaView({
               className={PILL_BUTTON_CLASS}
               onClick={() => scale < ZOOM_MAX && zoom.zoomBy(ZOOM_STEP)}
             >
-              <PlusIcon className="size-3.5" />
+              <Icon name="add" size="sm" />
             </button>
             {shown !== null && shown.total > 1 ? (
               <>

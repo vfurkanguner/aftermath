@@ -1,6 +1,5 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
-import { LayoutDashboardIcon } from "lucide-react";
 import { useCardAwaitsApproval, useProject } from "@/data/store";
 import { RunLamp } from "@/components/run-lamp";
 import { DockTab } from "./dock-tab";
@@ -19,7 +18,7 @@ export function BoardTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPar
   return (
     <DockTab
       api={api}
-      icon={LayoutDashboardIcon}
+      icon="board"
       title={title}
       attrs={{ "data-kind": "board", "data-project-id": projectId || undefined }}
       leading={

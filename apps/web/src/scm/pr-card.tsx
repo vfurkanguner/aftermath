@@ -1,20 +1,10 @@
 import { SCM_PR_POLL_MS, type ScmPr } from "@aftermath/contracts";
-import {
-  CircleCheckIcon,
-  CircleDashedIcon,
-  CircleMinusIcon,
-  CircleXIcon,
-  ExternalLinkIcon,
-  GitPullRequestCreateIcon,
-  GitPullRequestIcon,
-  type LucideIcon,
-} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardBody, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { Spinner } from "@/components/ui/spinner";
@@ -32,11 +22,11 @@ import { canCreatePr, type CheckOutcome, checkOutcome, checksSummary, checksText
  * changes (after a push). A missing or signed-out `gh` is a quiet hint; nothing else waits for it.
  */
 
-const CHECK_ICON: Readonly<Record<CheckOutcome, { readonly icon: LucideIcon; readonly className: string; readonly label: string }>> = {
-  pass: { icon: CircleCheckIcon, className: "text-status-success", label: "Passed" },
-  fail: { icon: CircleXIcon, className: "text-status-danger", label: "Failed" },
-  pending: { icon: CircleDashedIcon, className: "text-status-warning", label: "Running" },
-  skipped: { icon: CircleMinusIcon, className: "text-status-neutral", label: "Skipped" },
+const CHECK_ICON: Readonly<Record<CheckOutcome, { readonly icon: IconName; readonly className: string; readonly label: string }>> = {
+  pass: { icon: "success", className: "text-status-success", label: "Passed" },
+  fail: { icon: "failed", className: "text-status-danger", label: "Failed" },
+  pending: { icon: "todo", className: "text-status-warning", label: "Running" },
+  skipped: { icon: "skipped", className: "text-status-neutral", label: "Skipped" },
 };
 
 export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: string; visible: boolean; nonce: number; readOnly: boolean }) {
@@ -97,7 +87,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       <EmptyState
         data-testid="scm-pr"
         data-state={pr.state}
-        icon={GitPullRequestIcon}
+        icon="pullRequest"
         title="No branch checked out"
         description="Switch to a branch to see or open its pull request."
       />
@@ -108,7 +98,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       <EmptyState
         data-testid="scm-pr"
         data-state={pr.state}
-        icon={GitPullRequestIcon}
+        icon="pullRequest"
         title="Pull requests are unavailable"
         description={<span data-testid="scm-pr-hint">{pr.hint}</span>}
       />
@@ -119,7 +109,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       return (
         <div data-testid="scm-pr" data-state={pr.state}>
           <EmptyState
-            icon={GitPullRequestCreateIcon}
+            icon="newPullRequest"
             title={pr.isBase ? "No pull request" : `No pull request for ${pr.branch}`}
             description={
               pr.isBase ? `${pr.branch} is the base branch.` : pr.pushed ? `Open one into ${pr.base}.` : `Push ${pr.branch} to open a pull request.`
@@ -127,7 +117,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
             action={
               !pr.isBase ? (
                 <Button type="button" size="sm" data-testid="scm-pr-new" disabled={busy || readOnly || !pr.pushed} onClick={() => void openForm()}>
-                  <Icon icon={GitPullRequestCreateIcon} size="sm" />
+                  <Icon name="newPullRequest" size="sm" />
                   Create pull request
                 </Button>
               ) : undefined
@@ -140,7 +130,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
     return (
       <Card data-testid="scm-pr" data-state={pr.state}>
         <CardHeader>
-          <Icon icon={GitPullRequestCreateIcon} className="mt-0.5 text-text-muted" />
+          <Icon name="newPullRequest" className="mt-0.5 text-text-muted" />
           <div className="flex min-w-0 flex-col gap-0.5">
             <CardTitle>New pull request</CardTitle>
             <CardDescription>
@@ -195,7 +185,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
   return (
     <Card data-testid="scm-pr" data-state={pr.state}>
       <CardHeader>
-        <Icon icon={GitPullRequestIcon} className="mt-0.5 text-text-muted" />
+        <Icon name="pullRequest" className="mt-0.5 text-text-muted" />
         <div className="flex min-w-0 flex-col gap-0.5">
           <CardTitle className="truncate">
             <a data-testid="scm-pr-link" href={pr.url} target="_blank" rel="noreferrer" className="hover:underline">
@@ -227,11 +217,11 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
             {pr.checks.map((c) => {
               const outcome = CHECK_ICON[checkOutcome(c.bucket)];
               const name = `${c.workflow !== "" ? `${c.workflow} / ` : ""}${c.name}`;
-              const icon = <Icon icon={outcome.icon} label={outcome.label} className={outcome.className} />;
+              const icon = <Icon name={outcome.icon} label={outcome.label} className={outcome.className} />;
               return (
                 <li key={`${c.workflow}/${c.name}`} data-testid="scm-pr-check" data-bucket={c.bucket}>
                   {c.link !== "" ? (
-                    <ListItem asChild icon={icon} title={name} trailing={<Icon icon={ExternalLinkIcon} size="sm" />} className="py-1.5">
+                    <ListItem asChild icon={icon} title={name} trailing={<Icon name="external" size="sm" />} className="py-1.5">
                       <a href={c.link} target="_blank" rel="noreferrer" />
                     </ListItem>
                   ) : (
@@ -246,7 +236,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       <CardFooter>
         <Button asChild size="sm" variant="secondary">
           <a data-testid="scm-pr-open" href={pr.url} target="_blank" rel="noreferrer">
-            <Icon icon={ExternalLinkIcon} size="sm" />
+            <Icon name="external" size="sm" />
             Open on GitHub
           </a>
         </Button>

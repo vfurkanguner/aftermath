@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { SquareTerminalIcon } from "lucide-react";
 import { elsewhereCopy, type OutsideSession, type OutsideSessionPreview, type ThreadEvent } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -99,7 +98,7 @@ export function FromTerminalPanel() {
           ) : (
             <EmptyState
               data-testid="from-terminal-empty"
-              icon={SquareTerminalIcon}
+              icon="terminal"
               title="No sessions from the terminal"
               description="Claude Code sessions you start in a project's folder show up here, ready to continue in Aftermath."
             />
@@ -172,7 +171,7 @@ export function FromTerminalPanel() {
         <div className="flex min-w-0 flex-1 items-center justify-center">
           <EmptyState
             data-testid="from-terminal-pick"
-            icon={SquareTerminalIcon}
+            icon="terminal"
             title="Pick a session"
             description="Its messages show here before you continue it in Aftermath."
           />

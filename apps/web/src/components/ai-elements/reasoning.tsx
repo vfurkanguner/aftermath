@@ -7,11 +7,11 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
-import { ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import { TextOnlyImage } from "@/media/agent-media";
 import { RichMarkdown } from "@/markdown/rich-markdown";
+import { Icon } from "@/components/ui/icon";
 
 /** Reasoning never loads an image: it renders as text (alt plus the url). */
 const reasoningComponents = { img: TextOnlyImage };
@@ -148,7 +148,9 @@ export const ReasoningTrigger = memo(
         {children ?? (
           <>
             {/* Same column and turn as a tool row's chevron, so the two read as one list. */}
-            <ChevronRightIcon
+            <Icon
+              name="chevronRight"
+              size="auto"
               aria-hidden
               className={cn(
                 "size-3.5 shrink-0 transition-transform duration-[var(--motion-fast)]",

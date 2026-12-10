@@ -1,5 +1,4 @@
 import { type CardActivity, type CardRunSummary, CARD_RUNS_SHOWN } from "@aftermath/contracts";
-import { History, ListChecks, NotebookPen } from "lucide-react";
 import { useMemo } from "react";
 import { DrawerSection } from "./drawer-section";
 
@@ -32,7 +31,7 @@ export function ActivitySection({ activity }: ActivitySectionProps) {
   const now = useMemo(() => Date.now(), [activity]);
   if (activity.length === 0) return null;
   return (
-    <DrawerSection icon={History} title="Activity" data-testid="drawer-activity">
+    <DrawerSection icon="history" title="Activity" data-testid="drawer-activity">
       <ol className="flex flex-col gap-1">
         {activity.map((line, i) => (
           <li key={`${line.at}-${i}`} className="flex gap-2 text-[12px] text-text-muted">
@@ -59,7 +58,7 @@ export interface ProgressSectionProps {
 export function ProgressSection({ progress }: ProgressSectionProps) {
   if (progress === null || progress.trim() === "") return null;
   return (
-    <DrawerSection icon={NotebookPen} title="Progress note" data-testid="drawer-progress">
+    <DrawerSection icon="note" title="Progress note" data-testid="drawer-progress">
       <p data-testid="drawer-progress-text" className="text-[12px] leading-relaxed whitespace-pre-wrap text-text">
         {progress}
       </p>
@@ -77,7 +76,7 @@ export function RunsSection({ runs, lastError }: RunsSectionProps) {
   const now = useMemo(() => Date.now(), [runs]);
   if (runs.length === 0 && lastError === null) return null;
   return (
-    <DrawerSection icon={ListChecks} title="Runs" data-testid="drawer-runs">
+    <DrawerSection icon="runs" title="Runs" data-testid="drawer-runs">
       {lastError !== null ? (
         <p data-testid="drawer-last-error" className="text-[12px] whitespace-pre-wrap text-danger">
           {lastError}

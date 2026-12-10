@@ -1,4 +1,3 @@
-import { CheckIcon, ClipboardListIcon, PencilLineIcon, ShieldCheckIcon, HandIcon, SendIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
@@ -6,6 +5,7 @@ import { respond } from "@/data/store";
 import type { Decision, PartView } from "@/data/thread-view";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { cn } from "@/lib/utils";
+import { Icon } from "@/components/ui/icon";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -39,7 +39,7 @@ export function PlanCard({ threadId, part, agentLabel }: { threadId: string; par
           {agentLabel}'s plan is ready
         </span>
         <span className="ml-auto flex items-center gap-1.5">
-          <ClipboardListIcon aria-hidden="true" className="size-3.5" />
+          <Icon name="plan" size="sm" aria-hidden="true" />
           Plan mode
         </span>
       </div>
@@ -75,7 +75,7 @@ export function PlanCard({ threadId, part, agentLabel }: { threadId: string; par
         {revising ? (
           <>
             <Button data-testid="plan-revise-cancel" size="sm" variant="ghost" className="text-text-muted" disabled={sending} onClick={() => setRevising(false)}>
-              <XIcon aria-hidden="true" />
+              <Icon name="close" size="auto" aria-hidden="true" />
               Cancel
             </Button>
             <Button
@@ -85,14 +85,14 @@ export function PlanCard({ threadId, part, agentLabel }: { threadId: string; par
               disabled={feedback.trim() === "" || sending}
               onClick={() => send("deny", { feedback: feedback.trim() })}
             >
-              <SendIcon aria-hidden="true" />
+              <Icon name="send" size="auto" aria-hidden="true" />
               Send changes
             </Button>
           </>
         ) : (
           <>
             <Button data-testid="plan-revise" size="sm" variant="ghost" className="text-text-muted" disabled={sending} onClick={() => setRevising(true)}>
-              <PencilLineIcon aria-hidden="true" />
+              <Icon name="rename" size="auto" aria-hidden="true" />
               Revise
             </Button>
             <Button
@@ -104,7 +104,7 @@ export function PlanCard({ threadId, part, agentLabel }: { threadId: string; par
               disabled={sending}
               onClick={() => send("approve", { mode: "ask" })}
             >
-              <HandIcon aria-hidden="true" />
+              <Icon name="ask" size="auto" aria-hidden="true" />
               Start with Ask
             </Button>
             <Button
@@ -114,7 +114,7 @@ export function PlanCard({ threadId, part, agentLabel }: { threadId: string; par
               disabled={sending}
               onClick={() => send("approve", { mode: "auto" })}
             >
-              <ShieldCheckIcon aria-hidden="true" />
+              <Icon name="trusted" size="auto" aria-hidden="true" />
               Start with Auto
             </Button>
           </>
@@ -129,7 +129,7 @@ export function PlanDecided({ part, decision }: { part: ApprovalPart; decision: 
   const plan = planTextOf(part.input);
   const approved = decision !== "deny" && decision !== "cancelled";
   const [open, setOpen] = useState(false);
-  const Mark = approved ? CheckIcon : decision === "deny" ? PencilLineIcon : XIcon;
+  const mark = approved ? "check" : decision === "deny" ? "rename" : "close";
   const label = approved
     ? `Plan approved${part.planMode === "auto" ? " · started with Auto" : part.planMode === "ask" ? " · started with Ask" : ""}`
     : decision === "deny"
@@ -137,7 +137,7 @@ export function PlanDecided({ part, decision }: { part: ApprovalPart; decision: 
       : "Cancelled";
   return (
     <div data-testid="approval-card" data-plan="" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
-      <Mark aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", approved ? "text-ok" : "text-text-muted")} />
+      <Icon name={mark} aria-hidden="true" className={cn("mt-0.5 shrink-0", approved ? "text-ok" : "text-text-muted")} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-center gap-2">
           <span data-testid="approval-decision">{label}</span>

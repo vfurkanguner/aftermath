@@ -1,10 +1,10 @@
-import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { IconLabel } from "./icon-label";
+import { type IconName } from "@/components/ui/icon";
 
 export interface FieldRowProps {
-  readonly icon: LucideIcon;
+  readonly icon: IconName;
   readonly label: string;
   readonly children: ReactNode;
   readonly className?: string;

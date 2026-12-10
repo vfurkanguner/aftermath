@@ -10,7 +10,6 @@ import {
   waitingForTestSlotCopy,
   waitingForWholeSuiteCopy,
 } from "@aftermath/contracts";
-import { CircleAlert, LockIcon, RotateCw } from "lucide-react";
 import { memo, useCallback, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { resumeCard, useBoardGitBranch } from "@/data/board";
@@ -19,6 +18,7 @@ import { baseBehindText } from "./git-line";
 import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText } from "./badge-view";
 import { passedMeta } from "./card-tests";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
+import { Icon } from "@/components/ui/icon";
 
 /**
  * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In
@@ -135,7 +135,7 @@ export const CardBadges = memo(function CardBadges({
           className={cn(STATE_CLASS, failedTone(badge) && "text-danger", NEEDS_YOU_BADGES.has(badge) && !failedTone(badge) && "text-warn")}
         >
           {NEEDS_YOU_BADGES.has(badge) ? (
-            <CircleAlert data-testid="card-attention-icon" className="size-3 shrink-0" aria-hidden="true" />
+            <Icon name="error" data-testid="card-attention-icon" className="size-3 shrink-0" aria-hidden="true" />
           ) : (
             <RunLamp state={BADGE_LAMP[badge]} aria-hidden="true" />
           )}
@@ -180,7 +180,7 @@ export const CardBadges = memo(function CardBadges({
           title={dependsOnLabel(dependencyCount)}
           className={STATE_CLASS}
         >
-          <LockIcon className="size-3 shrink-0" aria-hidden="true" />
+          <Icon name="lock" className="size-3 shrink-0" aria-hidden="true" />
         </span>
       ) : null}
       {waitingText !== null && todoWaiting !== null ? (
@@ -190,7 +190,7 @@ export const CardBadges = memo(function CardBadges({
           className={cn(STATE_CLASS, "h-auto min-h-5 leading-snug", todoWaiting.kind !== "dependency" && "text-warn")}
         >
           {todoWaiting.kind === "dependency" ? (
-            <LockIcon data-testid="card-dependency-lock" className="size-3 shrink-0" aria-hidden="true" />
+            <Icon name="lock" data-testid="card-dependency-lock" className="size-3 shrink-0" aria-hidden="true" />
           ) : null}
           {waitingText}
         </span>
@@ -204,7 +204,7 @@ export const CardBadges = memo(function CardBadges({
           aria-label={roundsLabel(rounds, maxRounds)}
           className={cn(STATE_CLASS, "font-mono", rounds >= maxRounds && "text-warn")}
         >
-          <RotateCw className="size-3 shrink-0" aria-hidden="true" />
+          <Icon name="reload" className="size-3 shrink-0" aria-hidden="true" />
           {roundsText(rounds, maxRounds)}
         </span>
       ) : null}

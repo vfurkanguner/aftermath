@@ -13,7 +13,6 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
-import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import {
   createContext,
@@ -22,6 +21,7 @@ import {
   useEffect,
   useState,
 } from "react";
+import { Icon } from "@/components/ui/icon";
 
 export type InlineCitationProps = ComponentProps<"span">;
 
@@ -224,7 +224,7 @@ export const InlineCitationCarouselPrev = ({
       type="button"
       {...props}
     >
-      <ArrowLeftIcon className="size-4 text-muted-foreground" />
+      <Icon name="arrowLeft" className="text-muted-foreground" />
     </button>
   );
 };
@@ -251,7 +251,7 @@ export const InlineCitationCarouselNext = ({
       type="button"
       {...props}
     >
-      <ArrowRightIcon className="size-4 text-muted-foreground" />
+      <Icon name="arrowRight" className="text-muted-foreground" />
     </button>
   );
 };
