@@ -1,0 +1,91 @@
+import type { CardRunSummary } from "@aftermath/contracts";
+import { describe, expect, test } from "vite-plus/test";
+import { defaultTab, drawerStatus, elapsedText, primaryAction, secondaryActions, type DrawerActionSet } from "./drawer-status";
+
+const NOW = Date.parse("2026-12-10T12:00:00.000Z");
+const run = (state: CardRunSummary["state"], startedAt: string | null): CardRunSummary => ({
+  id: `r-${state}`,
+  seq: 1,
+  kind: "first",
+  state,
+  turnId: null,
+  error: null,
+  requestedAt: "2026-12-10T11:00:00.000Z",
+  startedAt,
+  endedAt: null,
+});
+const card = (over: Partial<Parameters<typeof drawerStatus>[0]> = {}): Parameters<typeof drawerStatus>[0] => ({
+  column: "todo",
+  badge: null,
+  queuePosition: null,
+  liveKind: null,
+  ...over,
+});
+const rounds = { used: 0, max: 3 };
+
+describe("drawer-status: the header's one status line", () => {
+  test("a card at rest is its column and Idle; Done reads as success", () => {
+    expect(drawerStatus(card(), [], rounds, NOW)).toMatchObject({ column: "To do", state: "Idle", tone: "neutral", extra: null });
+    expect(drawerStatus(card({ column: "done" }), [], rounds, NOW).tone).toBe("success");
+  });
+
+  test("a running card says how long its live run has run", () => {
+    const s = drawerStatus(card({ column: "test", badge: "running" }), [run("running", "2026-12-10T11:48:00.000Z")], rounds, NOW);
+    expect(s).toMatchObject({ column: "Test (e2e)", tone: "running", extra: "12 m" });
+  });
+
+  test("a card stuck on its rounds is the owner's turn, with the rounds used", () => {
+    const s = drawerStatus(card({ column: "in_progress", badge: "rounds-exhausted" }), [], { used: 3, max: 3 }, NOW);
+    expect(s).toMatchObject({ state: "Rounds used up", tone: "warning", extra: "rounds 3/3" });
+  });
+
+  test("a failed run is danger", () => {
+    expect(drawerStatus(card({ column: "in_progress", badge: "tests-failed" }), [], rounds, NOW).tone).toBe("danger");
+  });
+
+  test("elapsed time reads in minutes, then hours", () => {
+    expect(elapsedText(20_000)).toBe("just started");
+    expect(elapsedText(5 * 60_000)).toBe("5 m");
+    expect(elapsedText(60 * 60_000)).toBe("1 h");
+    expect(elapsedText(65 * 60_000)).toBe("1 h 5 m");
+  });
+});
+
+describe("drawer-status: the tab the drawer opens on", () => {
+  const review = { review: { runId: "r", state: "completed", threadId: null, report: null, error: null, endedAt: null }, testReport: null } as const;
+  test("failed tests open Tests, a stuck review opens Review, else Overview", () => {
+    expect(defaultTab({ column: "in_progress", badge: "tests-failed" }, null)).toBe("tests");
+    expect(defaultTab({ column: "test", badge: "test-error" }, null)).toBe("tests");
+    expect(defaultTab({ column: "test", badge: "running" }, null)).toBe("tests");
+    expect(defaultTab({ column: "in_progress", badge: "rounds-exhausted" }, review)).toBe("review");
+    expect(defaultTab({ column: "review", badge: null }, review)).toBe("review");
+    expect(defaultTab({ column: "review", badge: null }, { review: null, testReport: null })).toBe("overview");
+    expect(defaultTab({ column: "todo", badge: null }, null)).toBe("overview");
+  });
+});
+
+describe("drawer-status: one primary action, the rest in the menu", () => {
+  const none: DrawerActionSet = {
+    canResumeNow: false,
+    canResume: false,
+    canRetryReview: false,
+    canRunTests: false,
+    canMerge: false,
+    canStop: false,
+    canRemoveWorktree: false,
+  };
+  test("a paused retry: Resume now first, Stop in the menu", () => {
+    const set = { ...none, canResumeNow: true, canStop: true };
+    expect(primaryAction(set)).toBe("resume-now");
+    expect(secondaryActions(set)).toEqual(["stop"]);
+  });
+  test("a Done card that can merge: Merge now first, Remove worktree in the menu", () => {
+    const set = { ...none, canMerge: true, canRemoveWorktree: true };
+    expect(primaryAction(set)).toBe("merge");
+    expect(secondaryActions(set)).toEqual(["remove-worktree"]);
+  });
+  test("nothing to do: no primary action", () => {
+    expect(primaryAction(none)).toBeNull();
+    expect(secondaryActions(none)).toEqual([]);
+  });
+});

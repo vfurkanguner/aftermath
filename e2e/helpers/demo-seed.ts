@@ -168,8 +168,53 @@ function seedTestCards(
         { name: "tests/checkout.e2e.ts › a coupon lowers the total", message: "Timed out after 5000 ms waiting for getByRole('button', { name: 'Apply' })" },
       ],
       reportPath: join(dir, "report.html"),
+      // UI 5: a failure that fails on main too, with a long name and a long message (the
+      // drawer's long-failure layout: the message folds to six lines, nothing scrolls sideways).
+      preExisting: [
+        {
+          name: `tests/a-very-long-folder-name/checkout-and-payment-flows.e2e.ts › the cart › ${"keeps every line item when the page reloads ".repeat(3).trim()}`,
+          message: Array.from({ length: 40 }, (_, i) => `  at Object.<anonymous> (tests/checkout-and-payment-flows.e2e.ts:${i + 10}:${i + 3}) ${"x".repeat(i % 3 === 0 ? 140 : 20)}`).join("\n"),
+        },
+      ],
     };
     insertRun.run(runId, id, "failed", title, DEMO_TEST_COPY.failed, at, at, at, JSON.stringify(report));
+  }
+  {
+    // UI 5: a card whose review used up its rounds, with findings of every severity, long texts
+    // and a long path (the drawer's Review tab and its long-findings layout), and some activity.
+    const title = "Tidy the cart totals";
+    const id = card("reviewStuck", "in_progress", title, { threadId: cardThread(title), attention: "rounds-exhausted" });
+    db.prepare("UPDATE cards SET auto_rounds = 3 WHERE id = ?").run(id);
+    const longText = (lead: string) =>
+      `${lead} ${"The total is computed twice, once in the cart and once in the summary, and the two can drift apart when a coupon applies after the quantity changes. ".repeat(4).trim()}`;
+    const review = {
+      verdict: "changes",
+      summary: `Three things block this change and two are smaller. ${"The cart now rounds each line before summing, which changes totals for multi-quantity items; the summary still sums first. ".repeat(3).trim()}`,
+      findings: [
+        { severity: "minor", file: "src/cart/summary.tsx", line: 88, text: longText("The label reads oddly.") },
+        { severity: "blocker", file: "src/cart/a-really-long-directory-name/with-more-nesting/totals-computation-helpers.ts", line: 1204, text: longText("Totals drift.") },
+        { severity: "nit", text: "Trailing whitespace in the test name." },
+        { severity: "major", file: "src/cart/coupon.ts", line: 12, text: longText("The coupon applies twice.") },
+        { severity: "blocker", file: "src/cart/totals.ts", line: 40, text: "Rounding happens per line." },
+      ],
+      previous: [
+        { finding: 1, status: "fixed" },
+        { finding: 2, status: "not-fixed", note: "still rounds per line" },
+      ],
+    };
+    db.prepare(
+      `INSERT INTO card_runs (id, card_id, seq, kind, state, title_snapshot, description_snapshot, content_rev, error, requested_at, started_at, ended_at, review_report)
+       VALUES (?, ?, 1, 'review', 'completed', ?, '', 0, NULL, ?, ?, ?, ?)`,
+    ).run(randomUUID(), id, title, at, at, at, JSON.stringify(review));
+    const activity = db.prepare("INSERT INTO card_activity (id, card_id, at, text, actor) VALUES (?, ?, ?, ?, NULL)");
+    const lines = [
+      "Created in To do",
+      "Moved to In progress",
+      "Review requested changes → fix run 1/3",
+      `Review requested changes: ${"the totals still drift when a coupon applies after the quantity changes; ".repeat(3).trim()}`,
+      "Moved to In progress by Claude for the owner",
+    ];
+    lines.forEach((text, i) => activity.run(randomUUID(), id, new Date(now - (lines.length - i) * 20 * 60 * 1000).toISOString(), text));
   }
   card("testError", "test", "Add the cart smoke test", { attention: "test-error", lastError: DEMO_TEST_COPY.setUp });
   {

@@ -10,31 +10,38 @@ import {
   type TestReport,
   type TestSkip,
 } from "@aftermath/contracts";
-import { memo, useEffect, useState } from "react";
+import { memo, type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { RunLamp } from "@/components/run-lamp";
+import { Card } from "@/components/ui/card";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { openTestReport, setUpE2e } from "@/data/board";
 import { call } from "@/data/connection";
+import { cn } from "@/lib/utils";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
-import { reportCounts, skippedCount } from "./test-counts";
+import { formatDuration, skippedCount } from "./test-counts";
 
 export { formatDuration, passedMeta, reportCounts, skippedCount } from "./test-counts";
 
 /*
- * The card drawer's "Tests" section (phase 13): the newest test report Aftermath kept (counts,
- * duration, the failing tests with their messages and screenshots), the test error of a card that
- * could not run its suite, and the report's actions. Every name and message is the output of
- * agent-written tests: it is shown as plain text (no markdown, no HTML, nothing that links or
- * loads), capped until the owner asks for all of it. Screenshots come only from a `/files?cap=`
- * grant of Aftermath's kept copy, which the server checks against the card's own report.
+ * The card drawer's Tests tab (phase 13; UI 5 layout): the newest test report Aftermath kept, as
+ * stat chips (passed, failed, skipped, flaky), its duration and slot, the failing tests as cards
+ * (spec › test, the message in a mono block folded to six lines, the screenshot as a thumbnail),
+ * the failures that fail on main too, the test error of a card that could not run its suite, and
+ * the report's actions. Every name and message is the output of agent-written tests: it is shown
+ * as plain text (no markdown, no HTML, nothing that links or loads), capped until the owner asks
+ * for all of it. Screenshots come only from a `/files?cap=` grant of Aftermath's kept copy, which
+ * the server checks against the card's own report.
  */
 
-/** A failure message longer than this shows its first part until "Show all". */
+/** A failure message longer than this (or than `MESSAGE_SHOWN_LINES`) shows its first part until "Show all". */
 const MESSAGE_SHOWN_MAX = 600;
+const MESSAGE_SHOWN_LINES = 6;
 /** The kept HTML report's file name (`<dataDir>/test-reports/<runId>/report.html`). */
 const HTML_REPORT_SUFFIX = ".html";
+/** How a test's name is joined (`spec.ts › describe › test`). */
+const NAME_SEPARATOR = " › ";
 const COPY = {
-  title: "Tests",
   testError: "Test error",
   openReport: "Open report",
   noHtmlReport: "This project writes no HTML report. Add e2e's htmlReporter() to its config to get one.",
@@ -42,6 +49,15 @@ const COPY = {
   showLess: "Show less",
   setUpBusy: "Asking the agent…",
   flaky: "Flaky (passed on retry)",
+  failures: "Failures",
+  preExisting: "Pre-existing on main",
+  preExistingHint: "These fail at main's head too: they do not count against this change.",
+  skipped: "Skipped",
+  wholeSuite: "whole suite",
+  affected: "affected tests",
+  incomplete: "incomplete: time budget",
+  enlarge: "Show the screenshot full size",
+  shrink: "Show the screenshot small",
 } as const;
 
 /** A flaky test's first failure, in one line (the whole message is in the report). */
@@ -66,71 +82,163 @@ function useSetUpMissing(projectId: string, active: boolean): string | null {
   return active ? missing : null;
 }
 
-const clipped = (text: string): string => (text.length <= MESSAGE_SHOWN_MAX ? text : `${text.slice(0, MESSAGE_SHOWN_MAX)}…`);
+/** Whether a message is folded: more than six lines or 600 characters. */
+export const messageIsLong = (text: string): boolean =>
+  text.length > MESSAGE_SHOWN_MAX || text.split("\n").length > MESSAGE_SHOWN_LINES;
+
+/** A long message's first six lines, at most 600 characters, then `…`. */
+export const clippedMessage = (text: string): string => {
+  if (!messageIsLong(text)) return text;
+  const lines = text.split("\n").slice(0, MESSAGE_SHOWN_LINES).join("\n");
+  return `${lines.slice(0, MESSAGE_SHOWN_MAX)}…`;
+};
+
+/** `spec.ts › describe › test`: the spec file (quiet), and the test's own title. */
+export const splitTestName = (name: string): { readonly spec: string | null; readonly test: string } => {
+  const parts = name.split(NAME_SEPARATOR);
+  return parts.length < 2 ? { spec: null, test: name } : { spec: parts[0]!, test: parts.slice(1).join(NAME_SEPARATOR) };
+};
 
 const FailureShot = memo(function FailureShot({ cardId, path, name }: { cardId: string; path: string; name: string }) {
+  const [large, setLarge] = useState(false);
   const source = { kind: "test-screenshot", cardId, path } as const;
   const grant = useMediaGrant(source);
   if (grant.state !== "ready" || grant.grant.kind !== "image") return null;
   return (
-    <img
-      src={grant.src}
-      alt={`Screenshot: ${name}`}
-      data-testid="drawer-test-shot"
-      onError={() => mediaLoadFailed(source, grant.src)}
-      className="mt-1 max-h-60 w-auto max-w-full rounded-md border border-border object-contain"
-    />
+    <button
+      type="button"
+      data-testid="drawer-test-shot-toggle"
+      aria-expanded={large}
+      aria-label={large ? COPY.shrink : COPY.enlarge}
+      onClick={() => setLarge((v) => !v)}
+      className="w-fit max-w-full rounded-md focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+    >
+      <img
+        src={grant.src}
+        alt={`Screenshot: ${name}`}
+        data-testid="drawer-test-shot"
+        onError={() => mediaLoadFailed(source, grant.src)}
+        className={cn(
+          "w-auto max-w-full rounded-md border border-border object-contain object-left-top",
+          large ? "max-h-96" : "max-h-28",
+        )}
+      />
+    </button>
   );
 });
 
-function FailureItem({ cardId, failure }: { cardId: string; failure: TestFailure }) {
-  const [all, setAll] = useState(false);
-  const long = failure.message.length > MESSAGE_SHOWN_MAX;
+function TestName({ name }: { name: string }) {
+  const { spec, test } = splitTestName(name);
   return (
-    <li data-testid="drawer-test-failure" className="flex flex-col gap-1">
-      <span data-testid="drawer-test-name" className="text-[12px] break-words text-text">
-        {failure.name}
-      </span>
-      <pre
-        data-testid="drawer-test-message"
-        className="max-h-80 overflow-auto rounded-md bg-surface-2 px-2 py-1.5 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-text-muted"
-      >
-        {all ? failure.message : clipped(failure.message)}
-      </pre>
-      {long ? (
-        <span>
-          <button
+    <span data-testid="drawer-test-name" className="flex min-w-0 flex-col gap-0.5">
+      {/* The text reads as the whole name (`spec › test`); the spec sits on its own quiet line. */}
+      {spec !== null ? <span className="font-mono text-ui-sm break-all text-text-muted">{`${spec}${NAME_SEPARATOR.trimEnd()}`}</span> : null}
+      <span className="text-ui-base font-medium break-words text-text">{spec !== null ? ` ${test}` : test}</span>
+    </span>
+  );
+}
+
+function FailureCard({
+  cardId,
+  failure,
+  preExisting = false,
+}: {
+  cardId: string;
+  failure: TestFailure;
+  preExisting?: boolean;
+}) {
+  const [all, setAll] = useState(false);
+  const long = messageIsLong(failure.message);
+  return (
+    <Card
+      data-testid={preExisting ? "drawer-test-preexisting" : "drawer-test-failure"}
+      className="flex-row gap-3 px-3 py-3"
+    >
+      <Icon
+        name={preExisting ? "warning" : "failed"}
+        size="md"
+        weight="fill"
+        className={cn("mt-0.5 shrink-0", preExisting ? "text-status-warning" : "text-status-danger")}
+        aria-hidden="true"
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <TestName name={failure.name} />
+        {preExisting ? (
+          <StatusBadge tone="warning" data-testid="drawer-test-preexisting-badge">
+            {COPY.preExisting}
+          </StatusBadge>
+        ) : null}
+        <pre
+          data-testid="drawer-test-message"
+          className="max-h-96 overflow-auto rounded-md border border-border bg-surface-2 px-2.5 py-2 font-mono text-ui-sm leading-relaxed break-words whitespace-pre-wrap text-text"
+        >
+          {all ? failure.message : clippedMessage(failure.message)}
+        </pre>
+        {long ? (
+          <Button
             type="button"
+            size="xs"
+            variant="ghost"
             data-testid="drawer-test-message-more"
             aria-expanded={all}
             onClick={() => setAll((v) => !v)}
-            className="h-6 min-w-6 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface-2 hover:text-text"
+            className="w-fit text-ui-sm"
           >
+            <Icon name={all ? "chevronUp" : "chevronDown"} size="sm" aria-hidden="true" />
             {all ? COPY.showLess : COPY.showAll}
-          </button>
-        </span>
-      ) : null}
-      {failure.screenshot !== undefined ? <FailureShot cardId={cardId} path={failure.screenshot} name={failure.name} /> : null}
-    </li>
+          </Button>
+        ) : null}
+        {failure.screenshot !== undefined ? <FailureShot cardId={cardId} path={failure.screenshot} name={failure.name} /> : null}
+      </div>
+    </Card>
   );
 }
 
 function SkipList({ testId, tests, more }: { testId: string; tests: ReadonlyArray<TestSkip>; more: number }) {
   if (tests.length === 0 && more === 0) return null;
   return (
-    <ul data-testid={testId} className="flex flex-col gap-0.5">
+    <ul data-testid={testId} className="flex flex-col gap-1.5">
       {tests.map((t, i) => (
-        <li key={i} data-testid="drawer-test-skip" className="text-[12px] break-words text-text-muted">
+        <li key={i} data-testid="drawer-test-skip" className="max-w-[72ch] text-ui-base break-words text-text-muted">
           <span className="text-text">{t.name}</span>
           {` — ${t.reason}`}
         </li>
       ))}
-      {more > 0 ? <li className="text-[12px] text-text-muted">{`And ${more} more not named.`}</li> : null}
+      {more > 0 ? <li className="text-ui-base text-text-muted">{`And ${more} more not named.`}</li> : null}
     </ul>
   );
 }
 
+/** One count as a chip: a mark, the number, the word (`2 passed`). */
+function StatChip({ tone, icon, children, testId }: { tone: StatusTone; icon: IconName; children: ReactNode; testId: string }) {
+  return (
+    <StatusBadge tone={tone} data-testid={testId} className="h-7 px-2.5 text-ui-sm tabular-nums [&_svg]:size-icon-sm">
+      <Icon name={icon} size="sm" aria-hidden="true" />
+      {children}
+    </StatusBadge>
+  );
+}
+
+/** A titled group of the tab (Failures, Pre-existing on main, Flaky…). */
+function Group({ title, icon, count, children, testId }: { title: string; icon: IconName; count?: number; children: ReactNode; testId?: string }) {
+  return (
+    <section aria-label={title} data-testid={testId} className="flex flex-col gap-2">
+      <h4 className="inline-flex items-center gap-1.5 text-ui-base font-semibold text-text">
+        <Icon name={icon} size="sm" className="text-text-muted" aria-hidden="true" />
+        {title}
+        {count !== undefined ? <span className="font-normal text-text-muted tabular-nums">{count}</span> : null}
+      </h4>
+      {children}
+    </section>
+  );
+}
+
 type Result = "passed" | "failed" | "error";
+const RESULT_VIEW: Readonly<Record<Result, { readonly label: string; readonly tone: StatusTone; readonly icon: IconName }>> = {
+  passed: { label: TESTS_PASSED_COPY, tone: "success", icon: "success" },
+  failed: { label: TESTS_FAILED_COPY, tone: "danger", icon: "failed" },
+  error: { label: COPY.testError, tone: "danger", icon: "error" },
+};
 
 /**
  * Shown when the card has a kept report or a test error. `card`: the live card (its badge and
@@ -156,7 +264,11 @@ export function CardTests({
   const missing = useSetUpMissing(card.projectId, setUp);
   if (report === null && !errored && sandboxSkips === null) return null;
   const result: Result = errored ? "error" : report !== null && report.failed > 0 ? "failed" : "passed";
-  const reportSkips = report === null || errored ? 0 : skippedCount(report);
+  const view = RESULT_VIEW[result];
+  const shown = report !== null && !errored ? report : null;
+  const reportSkips = shown === null ? 0 : skippedCount(shown);
+  const flaky = shown?.flaky ?? [];
+  const preExisting = shown?.preExisting ?? [];
   const html = report?.reportPath?.endsWith(HTML_REPORT_SUFFIX) === true;
   const act = async (fn: () => Promise<string | null>) => {
     setBusy(true);
@@ -165,23 +277,55 @@ export function CardTests({
     if (error !== null) onError(error);
   };
   return (
-    <section data-testid="drawer-tests" data-result={result} className="flex flex-col gap-1.5">
-      <h4 className="text-xs font-medium text-text-muted">{COPY.title}</h4>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="inline-flex items-center gap-1.5 text-[12px] text-text">
-          {result === "passed" ? null : <RunLamp state="failed" aria-hidden="true" />}
-          <span data-testid="drawer-tests-result">
-            {result === "error" ? COPY.testError : result === "failed" ? TESTS_FAILED_COPY : TESTS_PASSED_COPY}
-          </span>
-        </span>
-        {report !== null && !errored ? (
-          <span data-testid="drawer-tests-counts" className="font-mono text-[11px] text-text-muted">
-            {reportCounts(report)}
+    <section data-testid="drawer-tests" data-result={result} aria-label="Tests" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <StatusBadge tone={view.tone} className="h-6 px-2.5 text-ui-sm [&_svg]:size-icon-sm">
+          <Icon name={view.icon} size="sm" aria-hidden="true" />
+          <span data-testid="drawer-tests-result">{view.label}</span>
+        </StatusBadge>
+        {shown !== null ? (
+          <span data-testid="drawer-tests-meta" className="inline-flex flex-wrap items-center gap-x-2 text-ui-base text-text-muted tabular-nums">
+            <span className="inline-flex items-center gap-1">
+              <Icon name="clock" size="sm" aria-hidden="true" />
+              {formatDuration(shown.durationMs)}
+            </span>
+            {shown.slot !== undefined ? <span>{`· ${shown.slot === "whole-suite" ? COPY.wholeSuite : COPY.affected}`}</span> : null}
+            {shown.incomplete !== undefined ? <span className="text-status-warning">{`· ${COPY.incomplete}`}</span> : null}
           </span>
         ) : null}
+        {shown !== null && html ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="drawer-open-report"
+            className="ml-auto"
+            disabled={busy}
+            onClick={() => void act(() => openTestReport(card.id))}
+          >
+            <Icon name="external" size="sm" aria-hidden="true" />
+            {COPY.openReport}
+          </Button>
+        ) : null}
       </div>
+      {shown !== null ? (
+        <div data-testid="drawer-tests-counts" className="flex flex-wrap items-center gap-1.5">
+          <StatChip tone="success" icon="success" testId="drawer-tests-passed-count">{`${shown.passed} passed`}</StatChip>
+          <StatChip tone={shown.failed > 0 ? "danger" : "neutral"} icon="failed" testId="drawer-tests-failed-count">
+            {`${shown.failed} failed`}
+          </StatChip>
+          {reportSkips > 0 ? (
+            <StatChip tone="neutral" icon="skipped" testId="drawer-tests-skipped-count">{`${reportSkips} skipped`}</StatChip>
+          ) : null}
+          {flaky.length + (shown.flakyOmitted ?? 0) > 0 ? (
+            <StatChip tone="warning" icon="refresh" testId="drawer-tests-flaky-count">
+              {`${flaky.length + (shown.flakyOmitted ?? 0)} flaky`}
+            </StatChip>
+          ) : null}
+        </div>
+      ) : null}
       {setUp && missing !== null ? (
-        <p data-testid="drawer-set-up-missing" className="text-[12px] text-text-muted">
+        <p data-testid="drawer-set-up-missing" className="max-w-[72ch] text-ui-base text-text">
           {missing}
         </p>
       ) : null}
@@ -189,70 +333,76 @@ export function CardTests({
         <span>
           <Button
             type="button"
-            size="xs"
-            variant="outline"
+            size="sm"
+            variant="default"
             data-testid="drawer-set-up-e2e"
             disabled={busy}
             onClick={() => void act(() => setUpE2e(card.id))}
           >
+            <Icon name="settings" size="sm" aria-hidden="true" />
             {busy ? COPY.setUpBusy : SET_UP_E2E_COPY}
           </Button>
         </span>
       ) : null}
-      {report !== null && !errored && report.failures.length > 0 ? (
-        <ol data-testid="drawer-test-failures" className="flex flex-col gap-3">
-          {report.failures.map((failure, i) => (
-            <FailureItem key={i} cardId={card.id} failure={failure} />
-          ))}
-        </ol>
+      {shown !== null && shown.failures.length > 0 ? (
+        <Group title={COPY.failures} icon="failed" count={shown.failed}>
+          <ol data-testid="drawer-test-failures" className="flex flex-col gap-2">
+            {shown.failures.map((failure, i) => (
+              <li key={i}>
+                <FailureCard cardId={card.id} failure={failure} />
+              </li>
+            ))}
+          </ol>
+          {shown.failuresOmitted !== undefined ? (
+            <p data-testid="drawer-test-omitted" className="text-ui-base text-text-muted">
+              {`And ${shown.failuresOmitted} more failing ${shown.failuresOmitted === 1 ? "test" : "tests"} in the report.`}
+            </p>
+          ) : null}
+        </Group>
       ) : null}
-      {report !== null && !errored && report.failuresOmitted !== undefined ? (
-        <p data-testid="drawer-test-omitted" className="text-[12px] text-text-muted">
-          {`And ${report.failuresOmitted} more failing ${report.failuresOmitted === 1 ? "test" : "tests"} in the report.`}
-        </p>
+      {preExisting.length > 0 ? (
+        <Group title={COPY.preExisting} icon="warning" count={preExisting.length + (shown?.preExistingOmitted ?? 0)} testId="drawer-test-preexisting-group">
+          <p className="max-w-[72ch] text-ui-base text-text-muted">{COPY.preExistingHint}</p>
+          <ol className="flex flex-col gap-2">
+            {preExisting.map((failure, i) => (
+              <li key={i}>
+                <FailureCard cardId={card.id} failure={failure} preExisting />
+              </li>
+            ))}
+          </ol>
+        </Group>
       ) : null}
-      {report !== null && !errored && (report.flaky ?? []).length > 0 ? (
-        <div data-testid="drawer-test-flaky" className="flex flex-col gap-0.5">
-          <p className="text-ui-sm text-text">{COPY.flaky}</p>
-          <SkipList
-            testId="drawer-test-flaky-list"
-            tests={(report.flaky ?? []).map((f) => ({ name: f.name, reason: firstLine(f.message) }))}
-            more={report.flakyOmitted ?? 0}
-          />
+      {flaky.length > 0 ? (
+        <div data-testid="drawer-test-flaky">
+          <Group title={COPY.flaky} icon="refresh">
+            <SkipList
+              testId="drawer-test-flaky-list"
+              tests={flaky.map((f) => ({ name: f.name, reason: firstLine(f.message) }))}
+              more={shown?.flakyOmitted ?? 0}
+            />
+          </Group>
         </div>
       ) : null}
-      {report !== null && reportSkips > 0 ? (
-        <SkipList testId="drawer-test-skips" tests={report.skipped ?? []} more={report.skippedOmitted ?? 0} />
+      {shown !== null && reportSkips > 0 ? (
+        <Group title={COPY.skipped} icon="skipped" count={reportSkips}>
+          <SkipList testId="drawer-test-skips" tests={shown.skipped ?? []} more={shown.skippedOmitted ?? 0} />
+        </Group>
       ) : null}
       {sandboxSkips !== null ? (
-        <div data-testid="drawer-sandbox-skips" className="flex flex-col gap-0.5">
-          <p className="text-[12px] text-text">{sandboxSkipsCopy(sandboxSkips.count)}</p>
-          <SkipList
-            testId="drawer-sandbox-skip-list"
-            tests={sandboxSkips.tests}
-            more={Math.max(0, sandboxSkips.count - sandboxSkips.tests.length)}
-          />
+        <div data-testid="drawer-sandbox-skips">
+          <Group title={sandboxSkipsCopy(sandboxSkips.count)} icon="skipped">
+            <SkipList
+              testId="drawer-sandbox-skip-list"
+              tests={sandboxSkips.tests}
+              more={Math.max(0, sandboxSkips.count - sandboxSkips.tests.length)}
+            />
+          </Group>
         </div>
       ) : null}
-      {report !== null && !errored ? (
-        html ? (
-          <span>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              data-testid="drawer-open-report"
-              disabled={busy}
-              onClick={() => void act(() => openTestReport(card.id))}
-            >
-              {COPY.openReport}
-            </Button>
-          </span>
-        ) : (
-          <p data-testid="drawer-report-note" className="text-[12px] text-text-muted">
-            {COPY.noHtmlReport}
-          </p>
-        )
+      {shown !== null && !html ? (
+        <p data-testid="drawer-report-note" className="max-w-[72ch] text-ui-base text-text-muted">
+          {COPY.noHtmlReport}
+        </p>
       ) : null}
     </section>
   );

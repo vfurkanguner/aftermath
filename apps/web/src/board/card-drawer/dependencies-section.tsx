@@ -9,9 +9,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getBoardCard, getShownLists, useBoardCard } from "@/data/board";
-import { COLUMN_ICON } from "./card-meta-bar";
-import { DrawerSection } from "./drawer-section";
 import { Icon } from "@/components/ui/icon";
+import { DetailRow } from "./detail-row";
+import { COLUMN_ICON } from "./drawer-header";
 
 /** The server's limit (`DependencyInvalid` past it). */
 const DEPENDS_ON_MAX = 10;
@@ -19,7 +19,8 @@ const DEPENDS_ON_MAX = 10;
 const COPY = {
   heading: "Depends on",
   add: "Add",
-  none: "Nothing. With auto-pull on, it starts as soon as a slot is free.",
+  none: "None",
+  noneHint: "With auto-pull on, it starts as soon as a slot is free.",
   noCards: "No other cards on this board.",
   remove: (title: string) => `Remove dependency on ${title}`,
 };
@@ -41,24 +42,24 @@ function DependencyChip({
     <span
       data-testid="drawer-dependency"
       data-card-id={id}
-      className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-border pr-0.5 pl-2 text-[12px] text-text"
+      title={dep !== undefined ? `${title} (${BOARD_COLUMN_LABELS[dep.column]})` : title}
+      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border border-border bg-surface-2 pr-0.5 pl-2.5 text-ui-sm text-text"
     >
-      <Icon name="lock" className="size-3 shrink-0 text-text-muted" aria-hidden="true" />
+      {columnIcon !== null ? (
+        <Icon name={columnIcon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+      ) : (
+        <Icon name="dependency" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+      )}
       <span className="truncate">{title}</span>
-      {dep !== undefined && columnIcon !== null ? (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-text-muted">
-          <Icon name={columnIcon} className="size-3" aria-hidden="true" />
-          {BOARD_COLUMN_LABELS[dep.column]}
-        </span>
-      ) : null}
+      {dep !== undefined ? <span className="shrink-0 text-text-muted">{BOARD_COLUMN_LABELS[dep.column]}</span> : null}
       <button
         type="button"
         data-testid="drawer-dependency-remove"
         aria-label={COPY.remove(title)}
         onClick={() => onRemove(id)}
-        className="flex size-5 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
+        className="flex size-6 shrink-0 items-center justify-center rounded-full text-text-muted hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
       >
-        <Icon name="close" className="size-3" aria-hidden="true" />
+        <Icon name="close" size="sm" aria-hidden="true" />
       </button>
     </span>
   );
@@ -124,53 +125,48 @@ export function DependenciesSection({ projectId, cardId, dependsOn, onChange }: 
     send(on ? (now.includes(id) ? now : [...now, id]) : now.filter((d) => d !== id));
   };
 
+  const count = shown.length === 0 ? COPY.none : `${shown.length} card${shown.length === 1 ? "" : "s"}`;
   return (
-    <DrawerSection
+    <DetailRow
       icon="dependency"
-      title={COPY.heading}
+      label={COPY.heading}
+      hint={<span data-testid="drawer-meta-depends">{count}</span>}
       data-testid="drawer-depends-on"
-      action={
-        <DropdownMenu onOpenChange={(open) => (open ? setCandidates(candidatesOf(projectId, cardId)) : undefined)}>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" size="xs" variant="ghost" data-testid="drawer-depends-on-add">
-              <Icon name="add" size="auto" aria-hidden="true" />
-              {COPY.add}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" data-testid="drawer-depends-on-menu" className="max-w-72">
-            {candidates.length === 0 ? <DropdownMenuLabel className="text-[12px]">{COPY.noCards}</DropdownMenuLabel> : null}
-            {candidates.map((c) => {
-              const checked = shown.includes(c.id);
-              return (
-                <DropdownMenuCheckboxItem
-                  key={c.id}
-                  data-testid="drawer-depends-on-option"
-                  data-card-id={c.id}
-                  checked={checked}
-                  disabled={!checked && shown.length >= DEPENDS_ON_MAX}
-                  // Stays open: several can be picked in a row.
-                  onSelect={(e) => e.preventDefault()}
-                  onCheckedChange={(on) => toggle(c.id, on === true)}
-                  className="text-[12px]"
-                >
-                  <span className="min-w-0 flex-1 truncate">{c.title}</span>
-                  <span className="shrink-0 text-[11px] text-text-muted">{BOARD_COLUMN_LABELS[c.column]}</span>
-                </DropdownMenuCheckboxItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      }
     >
-      {shown.length === 0 ? (
-        <p className="text-[12px] text-text-muted">{COPY.none}</p>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">
-          {shown.map((id) => (
-            <DependencyChip key={id} projectId={projectId} id={id} onRemove={(d) => toggle(d, false)} />
-          ))}
-        </div>
-      )}
-    </DrawerSection>
+      {shown.length === 0 ? <span className="text-text-muted">{COPY.noneHint}</span> : null}
+      {shown.map((id) => (
+        <DependencyChip key={id} projectId={projectId} id={id} onRemove={(d) => toggle(d, false)} />
+      ))}
+      <DropdownMenu onOpenChange={(open) => (open ? setCandidates(candidatesOf(projectId, cardId)) : undefined)}>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" size="xs" variant="ghost" data-testid="drawer-depends-on-add" className="text-ui-sm">
+            <Icon name="add" size="sm" aria-hidden="true" />
+            {COPY.add}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" data-testid="drawer-depends-on-menu" className="max-w-72">
+          {candidates.length === 0 ? <DropdownMenuLabel className="text-ui-base">{COPY.noCards}</DropdownMenuLabel> : null}
+          {candidates.map((c) => {
+            const checked = shown.includes(c.id);
+            return (
+              <DropdownMenuCheckboxItem
+                key={c.id}
+                data-testid="drawer-depends-on-option"
+                data-card-id={c.id}
+                checked={checked}
+                disabled={!checked && shown.length >= DEPENDS_ON_MAX}
+                // Stays open: several can be picked in a row.
+                onSelect={(e) => e.preventDefault()}
+                onCheckedChange={(on) => toggle(c.id, on === true)}
+                className="text-ui-base"
+              >
+                <span className="min-w-0 flex-1 truncate">{c.title}</span>
+                <span className="shrink-0 text-ui-sm text-text-muted">{BOARD_COLUMN_LABELS[c.column]}</span>
+              </DropdownMenuCheckboxItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </DetailRow>
   );
 }

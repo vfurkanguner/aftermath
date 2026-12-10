@@ -36,7 +36,7 @@ import { connect as netConnect, createServer as createNetServer, type Server as 
 import WebSocket from "ws";
 import { expect, type ElectronApplication, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { boardTabs, card as boardCard, createCard, dragCard, git as boardGit, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
+import { boardTabs, card as boardCard, createCard, dragCard, drawerTab, git as boardGit, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
@@ -1920,6 +1920,8 @@ test("link-test-report-viewer", async () => {
   await boardCard(remote, "report card").getByTestId("board-card-handle").click();
   const drawer = remote.getByTestId("card-drawer");
   await expect(drawer).toBeVisible({ timeout: UI_MS });
+  // UI 5: a Backlog card's drawer opens on Overview; its report is under Tests.
+  await drawerTab(remote, "tests");
   await drawer.getByTestId("drawer-open-report").click();
   await expect.poll(openedUrls, { timeout: UI_MS }).toHaveLength(1);
   const url = new URL((await openedUrls())[0]!);

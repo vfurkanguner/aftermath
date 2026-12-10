@@ -388,6 +388,14 @@ export const TestReport = Schema.Struct({
    */
   flaky: Schema.optionalKey(Schema.Array(TestFailure)),
   flakyOmitted: Schema.optionalKey(NonNegativeInt),
+  /**
+   * UI 5 (owner 2026-12-08): the failures the adapter saw fail at main's head too ("pre-existing
+   * on main", scripts/board-e2e). Listed for the owner with that badge, never counted in `failed`
+   * nor in `failures`. At most `TEST_FAILURES_KEPT_MAX`; the rest are counted in
+   * `preExistingOmitted`. No screenshots.
+   */
+  preExisting: Schema.optionalKey(Schema.Array(TestFailure)),
+  preExistingOmitted: Schema.optionalKey(NonNegativeInt),
   /** The branch's commit the suite ran at, when the suite said (the flaky ledger's `sha`). */
   commit: Schema.optionalKey(Schema.String),
   /**

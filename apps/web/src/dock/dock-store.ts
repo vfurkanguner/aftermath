@@ -1138,15 +1138,18 @@ export const boardShortcut = (fallbackProjectId?: string): void => {
  * group to the right of the board's group (made the first time), so starting four cards never
  * makes four panes.
  */
-export const openThreadBesideBoard = (threadId: string, projectId: string): void => {
+export const openThreadBesideBoard = (threadId: string, projectId: string, opts?: { readonly review?: boolean }): void => {
   const api = dockApi;
   if (api === null) return;
+  const review = opts?.review === true;
   const existing = findThreadPanel(api, threadId);
   if (existing !== undefined) {
+    const p = panelParams(existing);
+    if (review && p?.kind === "thread" && p.reviewOpen !== true) existing.api.updateParameters({ ...p, reviewOpen: true });
     existing.api.setActive();
     return;
   }
-  const params: DockPanelParams = { kind: "thread", projectId, threadId };
+  const params: DockPanelParams = { kind: "thread", projectId, threadId, ...(review ? { reviewOpen: true } : {}) };
   const boardGroup = api.getPanel(boardPanelId(projectId))?.group;
   if (boardGroup === undefined) {
     addChatPanel(api, params);

@@ -1,0 +1,215 @@
+// UI 5 (owner request 2026-12-08): the card drawer, readable. A header with the title and one
+// status line ("Review · Rounds used up · rounds 3/3") and the one action for that state, the
+// rest in a `…` menu; four tabs (Overview · Review · Tests · Activity) that open on the one the
+// card's state calls for; findings as cards grouped by severity; failures as cards with their
+// message folded to six lines; an Activity timeline whose long lines wrap. On the real built app.
+//
+// How this can fail (written before the code):
+// - the drawer opens on Overview for a card stuck on its review, so the owner must hunt for why;
+// - the status line shows a second action button, or none for a state that has one;
+// - Delete card is loose in the drawer instead of in `…`;
+// - findings come in the reviewer's order, not most severe first, or a long path or text makes
+//   the drawer scroll sideways;
+// - a 40-line failure message shows in full (a wall of text), or "Show all" does not bring it back;
+// - a failure that fails on main too is dropped, or shown without saying so;
+// - a long activity line runs off the drawer;
+// - body text is smaller than the 13 px base.
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import { expect, type Locator, test } from "@playwright/test";
+import { card, drawerMenuItem, drawerTab, rpcCard } from "./helpers/board";
+import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
+
+const { screenshot, evidence, record, writeReport } = p13;
+const tr = newP13Tracker();
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+const withDb = (e: P13Env, run: (db: DatabaseSync) => void): void => {
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    run(db);
+  } finally {
+    db.close();
+  }
+};
+
+const LONG = "The total is computed twice, once in the cart and once in the summary, and the two drift apart. ".repeat(5).trim();
+const LONG_PATH = "src/cart/a-really-long-directory-name/with-more-nesting/and-even-more/totals-computation-helpers.ts";
+const REVIEW = {
+  verdict: "changes",
+  summary: `Two things block this change. ${LONG}`,
+  findings: [
+    { severity: "minor", file: "src/cart/summary.tsx", line: 88, text: `MINOR ${LONG}` },
+    { severity: "blocker", file: LONG_PATH, line: 1204, text: `BLOCKER-A ${LONG}` },
+    { severity: "nit", text: "NIT trailing whitespace" },
+    { severity: "major", file: "src/cart/coupon.ts", line: 12, text: `MAJOR ${LONG}` },
+    { severity: "blocker", file: "src/cart/totals.ts", line: 40, text: "BLOCKER-B rounding happens per line" },
+  ],
+  previous: [
+    { finding: 1, status: "fixed" },
+    { finding: 2, status: "not-fixed", note: "still rounds per line" },
+  ],
+};
+const MESSAGE_LINES = 40;
+const MESSAGE = Array.from({ length: MESSAGE_LINES }, (_, i) => `line ${i + 1}: ${"x".repeat(i % 4 === 0 ? 160 : 24)}`).join("\n");
+const REPORT = {
+  passed: 3,
+  failed: 1,
+  durationMs: 12_400,
+  slot: "whole-suite",
+  failures: [{ name: `tests/checkout.e2e.ts › the cart › ${"keeps every line item when the page reloads ".repeat(3).trim()}`, message: MESSAGE }],
+  preExisting: [{ name: "tests/menu.e2e.ts › the menu opens", message: "Timed out after 5000 ms" }],
+};
+const ACTIVITY_LONG = `Review requested changes: ${"the totals still drift when a coupon applies after the quantity changes; ".repeat(5).trim()}`;
+
+/** No part of the drawer scrolls sideways, and every element of `items` stays inside it. */
+const expectNoSidewaysOverflow = async (drawer: Locator, items: Locator, what: string): Promise<void> => {
+  const overflow = await drawer.evaluate((el) => {
+    const out: string[] = [];
+    for (const node of [el, ...Array.from(el.querySelectorAll<HTMLElement>("*"))]) {
+      if (!(node instanceof HTMLElement) || node.offsetParent === null) continue;
+      const s = getComputedStyle(node);
+      if (s.overflowX === "hidden" || s.textOverflow === "ellipsis") continue;
+      if (node.scrollWidth > node.clientWidth + 1 && (s.overflowX === "auto" || s.overflowX === "scroll" || node === el)) {
+        out.push(`${node.tagName.toLowerCase()}[${node.dataset.testid ?? node.className.toString().slice(0, 40)}] ${node.scrollWidth}>${node.clientWidth}`);
+      }
+    }
+    return out;
+  });
+  expect(overflow, `${what}: nothing scrolls sideways`).toEqual([]);
+  const box = (await drawer.boundingBox())!;
+  for (const b of await items.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right))) {
+    expect(b, `${what}: inside the drawer`).toBeLessThanOrEqual(box.x + box.width + 1);
+  }
+};
+
+test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr);
+  const stuck = await rpcCard(e.page, e.projectId, "stuck review card", { column: "backlog" });
+  const failed = await rpcCard(e.page, e.projectId, "failed tests card", { column: "backlog" });
+  await rpcCard(e.page, e.projectId, "idle card", { column: "todo" });
+  await closeP13(tr, e);
+  withDb(e, (db) => {
+    const set = db.prepare("UPDATE cards SET column_id = ?, attention = ?, last_error = ?, auto_rounds = ? WHERE id = ?");
+    set.run("in_progress", "rounds-exhausted", "Automatic rounds used up; waiting for the owner.", 3, stuck.id);
+    set.run("in_progress", "tests-failed", "Tests failed", 0, failed.id);
+    const now = Date.now();
+    const at = new Date(now - 60_000).toISOString();
+    db.prepare(
+      `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot,
+         content_rev, requested_at, started_at, ended_at, review_report)
+       VALUES (?, ?, 1, 'review', 'completed', 'in_progress', 'a0', 'stuck review card', '', 0, ?, ?, ?, ?)`,
+    ).run("ui5-review-1", stuck.id, at, at, at, JSON.stringify(REVIEW));
+    db.prepare(
+      `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot,
+         content_rev, requested_at, started_at, ended_at, test_report)
+       VALUES (?, ?, 1, 'test', 'failed', 'test', 'a0', 'failed tests card', '', 0, ?, ?, ?, ?)`,
+    ).run("ui5-test-1", failed.id, at, at, at, JSON.stringify(REPORT));
+    const activity = db.prepare("INSERT INTO card_activity (id, card_id, at, text, actor) VALUES (?, ?, ?, ?, NULL)");
+    activity.run("ui5-a1", stuck.id, new Date(now - 3_600_000).toISOString(), "Created in To do");
+    activity.run("ui5-a2", stuck.id, new Date(now - 1_800_000).toISOString(), "Moved to In progress");
+    activity.run("ui5-a3", stuck.id, new Date(now - 600_000).toISOString(), ACTIVITY_LONG);
+  });
+  e = await relaunchP13(tr, e);
+  const drawer = e.page.getByTestId("card-drawer");
+
+  // The stuck card: its drawer opens on Review; one status line and one action.
+  await card(e.page, "stuck review card").getByTestId("board-card-handle").click();
+  await expect(drawer).toHaveAttribute("data-tab", "review", { timeout: UI_MS });
+  const status = drawer.getByTestId("drawer-status");
+  await expect(status.getByTestId("drawer-meta-column")).toHaveText("In progress");
+  await expect(status.getByTestId("drawer-meta-status")).toHaveText("Rounds used up");
+  await expect(status.getByTestId("drawer-status-extra")).toHaveText("· rounds 3/3");
+  await expect(status).toHaveAttribute("data-tone", "warning");
+  await expect(status.locator('[data-primary="true"]')).toHaveCount(1);
+  await expect(status.getByTestId("drawer-resume")).toBeVisible();
+  // Delete card is in `…`, not loose in the drawer.
+  await expect(drawer.getByTestId("drawer-delete")).toHaveCount(0);
+  await expect(await drawerMenuItem(e.page, "drawer-delete")).toHaveText("Delete card");
+  await e.page.keyboard.press("Escape");
+  await expect(e.page.getByTestId("drawer-more-menu")).toHaveCount(0);
+  await expect(drawer, "Escape closed the menu, not the drawer").toBeVisible();
+
+  // Findings: most severe first, each a card with its severity; the long path and text stay inside.
+  const groups = drawer.getByTestId("drawer-review-group");
+  await expect(groups).toHaveCount(4);
+  expect(await groups.evaluateAll((els) => els.map((el) => el.getAttribute("data-severity")))).toEqual(["blocker", "major", "minor", "nit"]);
+  const findings = drawer.getByTestId("drawer-review-finding");
+  await expect(findings).toHaveCount(5);
+  await expect(findings.nth(0).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-A");
+  await expect(findings.nth(1).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-B");
+  await expect(findings.nth(0).getByTestId("drawer-review-finding-loc")).toHaveText(`${LONG_PATH}:1204`);
+  await expect(findings.nth(0).getByTestId("drawer-review-finding-round")).toHaveText(/^(new|still not fixed)$/);
+  await expectNoSidewaysOverflow(drawer, findings, "long findings");
+  const fontPx = await findings.nth(0).getByTestId("drawer-review-finding-text").evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(fontPx, "finding text at the 13 px base").toBeGreaterThanOrEqual(13);
+  // The previous round is folded until asked for.
+  await expect(drawer.getByTestId("drawer-review-previous")).toBeHidden();
+  await drawer.getByTestId("drawer-review-previous-toggle").click();
+  await expect(drawer.getByTestId("drawer-review-previous-check")).toHaveCount(2);
+  await expect(drawer.getByTestId("drawer-review-previous-check").first()).toBeVisible();
+  await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "review");
+
+  // Activity: a timeline, oldest first; the long line wraps inside the drawer.
+  await drawerTab(e.page, "activity");
+  const lines = drawer.getByTestId("drawer-activity-line");
+  await expect(lines).toHaveText(["Created in To do", "Moved to In progress", ACTIVITY_LONG]);
+  const lineBox = (await lines.nth(2).boundingBox())!;
+  expect(lineBox.height, "the long line wraps onto several lines").toBeGreaterThan(30);
+  await expectNoSidewaysOverflow(drawer, lines, "long activity");
+  await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "activity");
+  // A picked tab stays picked.
+  await drawerTab(e.page, "overview");
+  // An empty description opens in its editor.
+  await expect(drawer.getByTestId("drawer-tab-overview")).toBeVisible();
+  await expect(drawer.getByTestId("drawer-description")).toBeVisible();
+  await drawer.getByTestId("drawer-close").click();
+
+  // The failed card: Tests; counts as chips; the 40-line message folded to six lines until asked.
+  await card(e.page, "failed tests card").getByTestId("board-card-handle").click();
+  await expect(drawer).toHaveAttribute("data-tab", "tests", { timeout: UI_MS });
+  await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("3 passed");
+  await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("1 failed");
+  await expect(drawer.getByTestId("drawer-tests-meta")).toContainText("whole suite");
+  const failure = drawer.getByTestId("drawer-test-failure");
+  await expect(failure).toHaveCount(1);
+  const message = failure.getByTestId("drawer-test-message");
+  const folded = ((await message.textContent()) ?? "").split("\n").length;
+  expect(folded, "folded to six lines").toBeLessThanOrEqual(6);
+  await failure.getByTestId("drawer-test-message-more").click();
+  await expect.poll(async () => ((await message.textContent()) ?? "").split("\n").length, { timeout: UI_MS }).toBe(MESSAGE_LINES);
+  // A failure that fails on main too is listed apart, saying so.
+  const pre = drawer.getByTestId("drawer-test-preexisting");
+  await expect(pre).toHaveCount(1);
+  await expect(pre.getByTestId("drawer-test-preexisting-badge")).toHaveText("Pre-existing on main");
+  await expectNoSidewaysOverflow(drawer, drawer.locator('[data-testid="drawer-test-failure"], [data-testid="drawer-test-preexisting"]'), "long failure");
+  await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "tests");
+  await drawer.getByTestId("drawer-close").click();
+
+  // An idle card: Overview, "To do · Idle", no action button.
+  await card(e.page, "idle card").getByTestId("board-card-handle").click();
+  await expect(drawer).toHaveAttribute("data-tab", "overview", { timeout: UI_MS });
+  await expect(drawer.getByTestId("drawer-meta-column")).toHaveText("To do");
+  await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("Idle");
+  await expect(drawer.getByTestId("drawer-status").locator('[data-primary="true"]')).toHaveCount(0);
+  await expect(drawer.getByTestId("drawer-meta-agent")).toBeVisible();
+  await expect(drawer.getByTestId("drawer-meta-rounds")).toHaveText("0/3");
+  await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "overview");
+
+  evidence("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", {
+    stuck: stuck.id,
+    failed: failed.id,
+    findingsOrder: ["blocker", "blocker", "major", "minor", "nit"],
+    foldedLines: folded,
+  });
+});

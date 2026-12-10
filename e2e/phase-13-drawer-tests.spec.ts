@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { card, cardDetail, git, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { card, cardDetail, drawerAction, type DrawerTabId, drawerTab, git, rpcCard, rpcMove, startToast } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { storedEvents } from "./helpers/phase9";
 import {
@@ -94,9 +94,11 @@ const prompts = (e: P13Env, threadId: string): string[] =>
     .map((ev) => String(ev.body.text ?? ""));
 
 const drawer = (e: P13Env) => e.page.getByTestId("card-drawer");
-const openDrawer = async (e: P13Env, title: string) => {
+/** UI 5: `tab` shows that drawer tab (a Done card's drawer opens on Overview, its report is under Tests). */
+const openDrawer = async (e: P13Env, title: string, tab?: DrawerTabId) => {
   await card(e.page, title).getByTestId("board-card-handle").click();
   await expect(drawer(e)).toBeVisible({ timeout: UI_MS });
+  if (tab !== undefined) await drawerTab(e.page, tab);
   return drawer(e);
 };
 
@@ -314,7 +316,7 @@ test("drawer-tests-pass", async () => {
   await expect(note).toContainText(/\d+(\.\d)? s|\d+ min/);
   await screenshot(e.page, "drawer-tests-pass", "done-card");
 
-  const d = await openDrawer(e, "e2e-pass drawer");
+  const d = await openDrawer(e, "e2e-pass drawer", "tests");
   const tests = d.getByTestId("drawer-tests");
   await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
   await expect(tests.getByTestId("drawer-tests-result")).toHaveText(COPY_TESTS_PASSED);
@@ -353,7 +355,7 @@ test("drawer-tests-flaky", async () => {
   ]);
 
   // The drawer lists it apart, with its first failure; the Test column's badge counts it.
-  const d = await openDrawer(e, "echo flaky report");
+  const d = await openDrawer(e, "echo flaky report", "tests");
   const tests = d.getByTestId("drawer-tests");
   await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
   await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
@@ -387,7 +389,7 @@ test("drawer-tests-quarantined", async () => {
   expect(report.skipped ?? []).toEqual([]);
   expect(flakeRows(e.dataDir)).toEqual([]);
 
-  const d = await openDrawer(e, "echo quarantined report");
+  const d = await openDrawer(e, "echo quarantined report", "tests");
   const tests = d.getByTestId("drawer-tests");
   await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
   await expect(tests.getByTestId("drawer-tests-result")).toHaveText(COPY_TESTS_PASSED);
@@ -647,7 +649,7 @@ test("badge-tests-failed", async () => {
   // A failure that waits for the owner: the attention icon (not a lamp), in the danger tone.
   await expect(badge.getByTestId("card-attention-icon")).toBeVisible();
   await expect(badge.locator("[data-run-lamp]")).toHaveCount(0);
-  await expect(badge).toHaveClass(/\btext-danger\b/);
+  await expect(badge).toHaveClass(/\btext-status-danger\b/);
   // In progress: the agent can be resumed with the report.
   await expect(el.getByTestId("card-resume")).toHaveText("Resume");
   await expect(el.getByTestId("card-run-tests")).toHaveCount(0);
@@ -670,7 +672,7 @@ test("badge-test-error", async () => {
   // A failure that waits for the owner: the attention icon (not a lamp), in the danger tone.
   await expect(badge.getByTestId("card-attention-icon")).toBeVisible();
   await expect(badge.locator("[data-run-lamp]")).toHaveCount(0);
-  await expect(badge).toHaveClass(/\btext-danger\b/);
+  await expect(badge).toHaveClass(/\btext-status-danger\b/);
   // In Test: "Run tests again", never "Resume".
   await expect(el.getByTestId("card-run-tests")).toHaveText(RUN_TESTS_AGAIN);
   await expect(el.getByTestId("card-resume")).toHaveCount(0);
@@ -829,7 +831,7 @@ test("drawer-remove-terminal-open", async () => {
   expect(await listed()).toBe(1);
 
   const d = await openDrawer(e, "echo terminal card");
-  await d.getByTestId("drawer-remove-worktree").click();
+  await (await drawerAction(e.page, "drawer-remove-worktree", UI_MS)).click();
   await e.page.getByTestId("drawer-remove-dialog-confirm").click();
   await expect(d.getByTestId("drawer-action-error")).toHaveText(TERMINAL_OPEN, { timeout: UI_MS });
   expect(existsSync(wtPath)).toBe(true);

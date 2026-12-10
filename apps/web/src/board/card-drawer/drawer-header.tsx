@@ -1,6 +1,20 @@
-import { CARD_TITLE_MAX } from "@aftermath/contracts";
+import { CARD_TITLE_MAX, type BoardColumn } from "@aftermath/contracts";
 import type { ReactNode, RefObject } from "react";
-import { Icon } from "@/components/ui/icon";
+import { Button } from "@/components/ui/button";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { StatusBadge } from "@/components/ui/status";
+import type { DrawerStatus } from "./drawer-status";
+
+/** Each column's mark: the same one wherever a column is named in the board. */
+export const COLUMN_ICON: Readonly<Record<BoardColumn, IconName>> = {
+  backlog: "backlog",
+  todo: "todo",
+  in_progress: "inProgress",
+  review: "review",
+  test: "test",
+  merge: "merge",
+  done: "done",
+};
 
 export interface DrawerHeaderProps {
   readonly title: string;
@@ -8,15 +22,43 @@ export interface DrawerHeaderProps {
   readonly onTitleChange: (title: string) => void;
   readonly onTitleBlur: () => void;
   readonly onClose: () => void;
-  /** Under the title: the card's properties (`CardMetaBar`). */
+  /** Open the card's chat; null when it has none yet. */
+  readonly onOpenThread: (() => void) | null;
+  /** The `…` menu. */
+  readonly menu: ReactNode;
+  /** The card's column (its mark) and its status line; null until the card is known. */
+  readonly column: BoardColumn | null;
+  readonly status: DrawerStatus | null;
+  /** The one action for the card's state, at the status line's end. */
+  readonly primary: ReactNode;
+  /** Under the status line: the last error, the last action's notes. */
   readonly children?: ReactNode;
 }
 
-/** The drawer's fixed top: the editable title, the close button, and the card's properties. */
-export function DrawerHeader({ title, titleRef, onTitleChange, onTitleBlur, onClose, children }: DrawerHeaderProps) {
+const OPEN_THREAD = "Open thread";
+const CLOSE = "Close card";
+
+/**
+ * The drawer's fixed top: the editable title with the chat, `…` and close buttons; one status line
+ * (`To do · Idle`, `Test · Running · 12 m`) with the one action for that state; then what went
+ * wrong, when something did.
+ */
+export function DrawerHeader({
+  title,
+  titleRef,
+  onTitleChange,
+  onTitleBlur,
+  onClose,
+  onOpenThread,
+  menu,
+  column,
+  status,
+  primary,
+  children,
+}: DrawerHeaderProps) {
   return (
-    <header className="flex shrink-0 flex-col gap-3 border-b border-border px-4 pt-3 pb-4">
-      <div className="flex items-start gap-2">
+    <header className="flex shrink-0 flex-col gap-3 px-4 pt-3 pb-3">
+      <div className="flex items-start gap-1">
         <input
           ref={titleRef}
           data-testid="drawer-title"
@@ -25,19 +67,71 @@ export function DrawerHeader({ title, titleRef, onTitleChange, onTitleBlur, onCl
           maxLength={CARD_TITLE_MAX}
           onChange={(e) => onTitleChange(e.target.value)}
           onBlur={onTitleBlur}
-          className="-mx-1.5 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[15px] leading-snug font-medium text-text outline-none hover:border-border focus:border-text-muted"
+          className="-mx-1.5 mr-1 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-ui-title font-semibold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
         />
-        <button
-          type="button"
-          data-testid="drawer-close"
-          aria-label="Close card"
-          onClick={onClose}
-          className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-2 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-        >
+        {onOpenThread !== null ? (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            data-testid="drawer-open-thread"
+            aria-label={OPEN_THREAD}
+            title={OPEN_THREAD}
+            onClick={onOpenThread}
+          >
+            <Icon name="chat" aria-hidden="true" />
+          </Button>
+        ) : null}
+        {menu}
+        <Button type="button" size="icon-sm" variant="ghost" data-testid="drawer-close" aria-label={CLOSE} title={CLOSE} onClick={onClose}>
           <Icon name="close" aria-hidden="true" />
-        </button>
+        </Button>
       </div>
+      {status !== null && column !== null ? (
+        <div data-testid="drawer-status" data-tone={status.tone} className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1.5">
+          <StatusBadge tone="neutral" className="h-6 px-2.5 text-ui-sm [&_svg]:size-icon-sm">
+            <Icon name={COLUMN_ICON[column]} size="sm" aria-hidden="true" />
+            <span data-testid="drawer-meta-column" data-state={column}>
+              {status.column}
+            </span>
+          </StatusBadge>
+          <StatusBadge
+            tone={status.tone}
+            dot
+            title={status.state}
+            className="h-6 max-w-full min-w-0 px-2.5 text-ui-sm"
+          >
+            <span data-testid="drawer-meta-status" className="min-w-0 truncate">
+              {status.state}
+            </span>
+            {status.extra !== null ? (
+              <span data-testid="drawer-status-extra" className="font-normal tabular-nums">
+                {`· ${status.extra}`}
+              </span>
+            ) : null}
+          </StatusBadge>
+          {primary !== null ? <div className="ml-auto">{primary}</div> : null}
+        </div>
+      ) : null}
       {children}
     </header>
+  );
+}
+
+/** The card's last error, said once under the status line (agent or harness words: plain text). */
+export function DrawerLastError({ error }: { error: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-lg border border-status-danger-border bg-status-danger-bg px-3 py-2"
+    >
+      <Icon name="error" size="sm" className="mt-0.5 text-status-danger" aria-hidden="true" />
+      <p
+        data-testid="drawer-last-error"
+        className="max-h-32 min-w-0 flex-1 overflow-y-auto text-ui-base break-words whitespace-pre-wrap text-text"
+      >
+        {error}
+      </p>
+    </div>
   );
 }

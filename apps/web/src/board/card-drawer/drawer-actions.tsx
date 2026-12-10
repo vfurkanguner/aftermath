@@ -1,178 +1,186 @@
 import { LET_RULE_FILES_THROUGH_COPY, RETRY_REVIEW_COPY } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
-import { RUN_TESTS_AGAIN } from "../badge-view";
-import { Icon } from "@/components/ui/icon";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { RESUME, RUN_TESTS_AGAIN } from "../badge-view";
+import { MERGE_NOW, MERGING_BUTTON } from "../merge-view";
+import type { DrawerAction } from "./drawer-status";
 
-export interface DrawerActionsProps {
-  readonly busy: boolean;
-  readonly canOpenThread: boolean;
-  readonly canResume: boolean;
-  readonly canRetryReview: boolean;
-  /** The retry is "Let rule files through & review" (a `rule-file` badge). */
-  readonly ruleFile: boolean;
-  readonly canRunTests: boolean;
-  readonly canStop: boolean;
-  /** A queued run paused by a retry's backoff or a rate limit: "Resume now". */
-  readonly canResumeNow: boolean;
-  readonly canRemoveWorktree: boolean;
-  /** The removal is a retry of one that did not finish. */
-  readonly retryRemoval: boolean;
-  readonly removeNote: string | null;
-  readonly actionError: string | null;
-  /** A removal was refused while the chat has a terminal open: offer to close them. */
-  readonly showCloseTerminals: boolean;
-  readonly onOpenThread: () => void;
+export const RESUME_NOW_COPY = "Resume now";
+const CLOSE_TERMINALS = "Close terminals";
+const MORE = "More actions";
+const DELETE = "Delete card";
+
+export interface DrawerActionHandlers {
   /** Resume, retry review and run tests again all resume the card. */
   readonly onResume: () => void;
   readonly onStop: () => void;
   readonly onResumeNow: () => void;
+  readonly onMerge: () => void;
   readonly onRemoveWorktree: () => void;
-  readonly onCloseTerminals: () => void;
-  readonly onDelete: () => void;
 }
 
-const CLOSE_TERMINALS = "Close terminals";
-export const RESUME_NOW_COPY = "Resume now";
+export interface DrawerActionWords {
+  /** The retry is "Let rule files through & review" (a `rule-file` badge). */
+  readonly ruleFile: boolean;
+  /** The removal is a retry of one that did not finish. */
+  readonly retryRemoval: boolean;
+  readonly merging: boolean;
+}
 
-/** The drawer's pinned footer: what went wrong last, then what can be done to the card now. */
-export function DrawerActions({
+interface ActionView {
+  readonly testId: string;
+  readonly icon: IconName;
+  readonly label: string;
+  /** A go-ahead (the accent) or a stop/clean-up (a push button). */
+  readonly go: boolean;
+  readonly run: (h: DrawerActionHandlers) => void;
+}
+
+/** Each action's words, mark and test id (the ids the e2e specs hold on to). */
+const actionView = (action: DrawerAction, w: DrawerActionWords): ActionView => {
+  switch (action) {
+    case "resume-now":
+      return { testId: "drawer-resume-now", icon: "play", label: RESUME_NOW_COPY, go: true, run: (h) => h.onResumeNow() };
+    case "resume":
+      return { testId: "drawer-resume", icon: "play", label: RESUME, go: true, run: (h) => h.onResume() };
+    case "retry-review":
+      return {
+        testId: "drawer-retry-review",
+        icon: "undo",
+        label: w.ruleFile ? LET_RULE_FILES_THROUGH_COPY : RETRY_REVIEW_COPY,
+        go: true,
+        run: (h) => h.onResume(),
+      };
+    case "run-tests":
+      return { testId: "drawer-run-tests", icon: "test", label: RUN_TESTS_AGAIN, go: true, run: (h) => h.onResume() };
+    case "merge":
+      return { testId: "drawer-merge", icon: "merge", label: w.merging ? MERGING_BUTTON : MERGE_NOW, go: true, run: (h) => h.onMerge() };
+    case "stop":
+      return { testId: "drawer-stop", icon: "stop", label: "Stop", go: false, run: (h) => h.onStop() };
+    case "remove-worktree":
+      return {
+        testId: "drawer-remove-worktree",
+        icon: "folderMissing",
+        label: w.retryRemoval ? "Retry removal" : "Remove worktree",
+        go: false,
+        run: (h) => h.onRemoveWorktree(),
+      };
+  }
+};
+
+/** The header's one action for the card's state (Resume now, Resume, Let through, Merge now…). */
+export function DrawerPrimaryAction({
+  action,
   busy,
-  canOpenThread,
-  canResume,
-  canRetryReview,
-  ruleFile,
-  canRunTests,
-  canStop,
-  canResumeNow,
-  canRemoveWorktree,
-  retryRemoval,
+  words,
+  handlers,
+}: {
+  action: DrawerAction;
+  busy: boolean;
+  words: DrawerActionWords;
+  handlers: DrawerActionHandlers;
+}) {
+  const view = actionView(action, words);
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant={view.go ? "default" : "outline"}
+      data-testid={view.testId}
+      data-primary="true"
+      disabled={busy || (action === "merge" && words.merging)}
+      onClick={() => view.run(handlers)}
+    >
+      <Icon name={view.icon} size="auto" aria-hidden="true" />
+      {view.label}
+    </Button>
+  );
+}
+
+/** `…`: the actions besides the primary one, then Delete card (always last, in the danger colour). */
+export function DrawerMoreMenu({
+  actions,
+  busy,
+  words,
+  handlers,
+  onDelete,
+}: {
+  actions: ReadonlyArray<DrawerAction>;
+  busy: boolean;
+  words: DrawerActionWords;
+  handlers: DrawerActionHandlers;
+  onDelete: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" size="icon-sm" variant="ghost" data-testid="drawer-more" aria-label={MORE} title={MORE}>
+          <Icon name="more" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" data-testid="drawer-more-menu" className="min-w-48">
+        {actions.map((action) => {
+          const view = actionView(action, words);
+          return (
+            <DropdownMenuItem key={action} data-testid={view.testId} disabled={busy} onSelect={() => view.run(handlers)} className="text-ui-base">
+              <Icon name={view.icon} size="sm" aria-hidden="true" />
+              {view.label}
+            </DropdownMenuItem>
+          );
+        })}
+        {actions.length > 0 ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuItem variant="destructive" data-testid="drawer-delete" disabled={busy} onSelect={onDelete} className="text-ui-base">
+          <Icon name="delete" size="sm" aria-hidden="true" />
+          {DELETE}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** What the last action said: a removal's note, an action's error, and "Close terminals" when a terminal blocked it. */
+export function DrawerNotices({
   removeNote,
   actionError,
   showCloseTerminals,
-  onOpenThread,
-  onResume,
-  onStop,
-  onResumeNow,
-  onRemoveWorktree,
+  busy,
   onCloseTerminals,
-  onDelete,
-}: DrawerActionsProps) {
-  const notices = removeNote !== null || actionError !== null || showCloseTerminals;
+}: {
+  removeNote: string | null;
+  actionError: string | null;
+  showCloseTerminals: boolean;
+  busy: boolean;
+  onCloseTerminals: () => void;
+}) {
+  if (removeNote === null && actionError === null && !showCloseTerminals) return null;
   return (
-    <footer className="flex shrink-0 flex-col gap-2 border-t border-border px-4 py-3">
-      {notices ? (
-        <div className="flex flex-col gap-1.5">
-          {removeNote !== null ? (
-            <p data-testid="drawer-remove-note" className="text-[12px] text-text-muted">
-              {removeNote}
-            </p>
-          ) : null}
-          {actionError !== null ? (
-            <p data-testid="drawer-action-error" role="alert" className="text-[12px] text-danger">
-              {actionError}
-            </p>
-          ) : null}
-          {showCloseTerminals ? (
-            <span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                data-testid="drawer-close-terminals"
-                disabled={busy}
-                onClick={onCloseTerminals}
-              >
-                <Icon name="terminal" size="auto" aria-hidden="true" />
-                {CLOSE_TERMINALS}
-              </Button>
-            </span>
-          ) : null}
-        </div>
+    <div className="flex flex-col gap-1.5">
+      {removeNote !== null ? (
+        <p data-testid="drawer-remove-note" role="status" className="text-ui-base text-text">
+          {removeNote}
+        </p>
       ) : null}
-      <div data-testid="drawer-actions" className="flex flex-wrap items-center gap-1.5">
-        {canOpenThread ? (
-          <Button type="button" size="sm" variant="outline" data-testid="drawer-open-thread" onClick={onOpenThread}>
-            <Icon name="chat" size="auto" aria-hidden="true" />
-            Open thread
+      {actionError !== null ? (
+        <p data-testid="drawer-action-error" role="alert" className="flex items-start gap-1.5 text-ui-base text-status-danger">
+          <Icon name="error" size="sm" className="mt-0.5" aria-hidden="true" />
+          <span className="min-w-0 break-words">{actionError}</span>
+        </p>
+      ) : null}
+      {showCloseTerminals ? (
+        <span>
+          <Button type="button" size="xs" variant="outline" data-testid="drawer-close-terminals" disabled={busy} onClick={onCloseTerminals}>
+            <Icon name="terminal" size="auto" aria-hidden="true" />
+            {CLOSE_TERMINALS}
           </Button>
-        ) : null}
-        {canResume ? (
-          <Button type="button" size="sm" variant="outline" data-testid="drawer-resume" disabled={busy} onClick={onResume}>
-            <Icon name="play" size="auto" aria-hidden="true" />
-            Resume
-          </Button>
-        ) : null}
-        {canRetryReview ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="drawer-retry-review"
-            disabled={busy}
-            onClick={onResume}
-          >
-            <Icon name="undo" size="auto" aria-hidden="true" />
-            {ruleFile ? LET_RULE_FILES_THROUGH_COPY : RETRY_REVIEW_COPY}
-          </Button>
-        ) : null}
-        {canRunTests ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="drawer-run-tests"
-            disabled={busy}
-            onClick={onResume}
-          >
-            <Icon name="test" size="auto" aria-hidden="true" />
-            {RUN_TESTS_AGAIN}
-          </Button>
-        ) : null}
-        {canResumeNow ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="drawer-resume-now"
-            disabled={busy}
-            onClick={onResumeNow}
-          >
-            <Icon name="play" size="auto" aria-hidden="true" />
-            {RESUME_NOW_COPY}
-          </Button>
-        ) : null}
-        {canStop ? (
-          <Button type="button" size="sm" variant="outline" data-testid="drawer-stop" disabled={busy} onClick={onStop}>
-            <Icon name="stop" size="auto" aria-hidden="true" />
-            Stop
-          </Button>
-        ) : null}
-        {canRemoveWorktree ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="drawer-remove-worktree"
-            disabled={busy}
-            onClick={onRemoveWorktree}
-          >
-            <Icon name="folderMissing" size="auto" aria-hidden="true" />
-            {retryRemoval ? "Retry removal" : "Remove worktree"}
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          data-testid="drawer-delete"
-          disabled={busy}
-          onClick={onDelete}
-          className="ml-auto text-danger hover:text-danger"
-        >
-          <Icon name="delete" size="auto" aria-hidden="true" />
-          Delete card
-        </Button>
-      </div>
-    </footer>
+        </span>
+      ) : null}
+    </div>
   );
 }

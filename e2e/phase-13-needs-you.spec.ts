@@ -131,12 +131,17 @@ test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", 
   await row(e, rounds.id).getByTestId("needs-you-open").click();
   const drawer = e.page.getByTestId("card-drawer");
   await expect(drawer).toHaveAttribute("data-card-id", rounds.id, { timeout: UI_MS });
+  // UI 5: the drawer opens on its Review tab; findings are grouped by severity, most severe first
+  // (the blocker that is still not fixed, then the new major).
+  await expect(drawer).toHaveAttribute("data-tab", "review");
   const findings = drawer.getByTestId("drawer-review-finding");
   await expect(findings).toHaveCount(2);
-  await expect(findings.nth(0)).toHaveAttribute("data-round", "new");
-  await expect(findings.nth(1)).toHaveAttribute("data-round", "not-fixed");
-  await expect(findings.nth(1).getByTestId("drawer-review-finding-round")).toHaveText("still not fixed");
-  await expect(findings.nth(0).getByTestId("drawer-review-finding-loc")).toHaveText("src/new.ts:3");
+  await expect(findings.nth(0)).toHaveAttribute("data-severity", "blocker");
+  await expect(findings.nth(0)).toHaveAttribute("data-round", "not-fixed");
+  await expect(findings.nth(1)).toHaveAttribute("data-round", "new");
+  await expect(findings.nth(0).getByTestId("drawer-review-finding-round")).toHaveText("still not fixed");
+  await expect(findings.nth(1).getByTestId("drawer-review-finding-loc")).toHaveText("src/new.ts:3");
+  await expect(findings.nth(1)).toBeVisible();
   await expect(drawer.getByTestId("drawer-review-rounds")).toHaveText("Automatic rounds 3/3");
   await expect(drawer.getByTestId("drawer-review-previous-check")).toHaveCount(2);
   await screenshot(e.page, "needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", "drawer");

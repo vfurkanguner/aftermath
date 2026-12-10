@@ -802,6 +802,23 @@ export const reportFlaky = (doc: ReportDocument): { readonly flaky: ReadonlyArra
 };
 
 /**
+ * UI 5: the failures the adapter saw at main's head too, each with its last attempt's message (no
+ * screenshot), at most `TEST_FAILURES_KEPT_MAX`, and how many more. Listed, never counted.
+ */
+export const reportPreExisting = (
+  doc: ReportDocument,
+): { readonly failures: ReadonlyArray<TestFailure>; readonly omitted: number } => {
+  const results = doc.run.results.filter(
+    (r) => r.selected !== false && FAILED_STATUSES.has(r.status) && r.preExistingOnMain === true,
+  );
+  const failures = results.slice(0, TEST_FAILURES_KEPT_MAX).map((result) => ({
+    name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
+    message: clip(result.attempts?.at(-1)?.error?.message ?? result.status, MESSAGE_MAX),
+  }));
+  return { failures, omitted: results.length - failures.length };
+};
+
+/**
  * Keeps the report: `report.json` (and `report.html`, when the project writes one) and the failure
  * screenshots copied into `reportDir`; every stored path points there. The worktree's copy is
  * deleted afterwards (by the caller). Capped (review M1); `failed` never reads lower than the
@@ -838,6 +855,7 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     });
   }
   const omitted = failing.length - failures.length;
+  const preExisting = reportPreExisting(doc);
   const skips = reportSkips(doc);
   const flaky = reportFlaky(doc);
   return {
@@ -850,6 +868,8 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
     ...(flaky.flaky.length > 0 ? { flaky: flaky.flaky } : {}),
     ...(flaky.omitted > 0 ? { flakyOmitted: flaky.omitted } : {}),
+    ...(preExisting.failures.length > 0 ? { preExisting: preExisting.failures } : {}),
+    ...(preExisting.omitted > 0 ? { preExistingOmitted: preExisting.omitted } : {}),
     ...(doc.commit !== undefined && COMMIT_SHA.test(doc.commit) ? { commit: doc.commit.toLowerCase() } : {}),
     ...(skips.skipped.length > 0 ? { skipped: skips.skipped } : {}),
     ...(skips.omitted > 0 ? { skippedOmitted: skips.omitted } : {}),
