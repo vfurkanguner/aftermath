@@ -44,7 +44,7 @@ import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcr
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
 import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
 import { createSimulator, deleteSimulator, SIM_SET_DIR, simulatorOptions } from "./simulators.js";
-import { SIM_REAP_EVERY_MS, sessionIdle, type SimView, simsToShutDown } from "./sim-reaper.js";
+import { SIM_IDLE_MS, SIM_REAP_EVERY_MS, sessionIdle, type SimView, simsToShutDown } from "./sim-reaper.js";
 
 /*
  * The device service (plan 2026-11-30-device-panel, Task 2): discovery, lifecycle, per-chat
@@ -116,6 +116,8 @@ const IMAGE_DEFLATE_LEVEL = 1;
 /** The Android stream's width when the socket names none (device pixels). */
 const DEFAULT_PANEL_WIDTH = 432;
 const LIVENESS_MS = 2_000;
+/** How often a run's end deferred by a live turn is retried (`retryPendingReleases`). */
+const RELEASE_RETRY_MS = 2_000;
 const IDENTIFY_ATTEMPTS = 10;
 const IDENTIFY_RETRY_MS = 500;
 /** A screenshot stream that ended waits this long for its emulator's exit to show. */
@@ -329,6 +331,9 @@ export class DeviceManager {
   private reaping = false;
   /** Whether a chat has a live turn (set by the chat wiring); none known: never live. */
   private chatLive: (chatKey: string) => boolean = () => false;
+  /** Releases a run's end deferred because its chat's turn was live: chat → give up after (ms). */
+  private readonly pendingRelease = new Map<string, number>();
+  private releaseRetry: NodeJS.Timeout | null = null;
 
   /**
    * Review round 3 (owner rule: a finished test closes everything it started): `chatKey`'s test
@@ -338,7 +343,15 @@ export class DeviceManager {
    * Resolves how many were shut down.
    */
   releaseChat(chatKey: string): number {
-    if (this.stopping || this.chatLive(chatKey)) return 0;
+    if (this.stopping) return 0;
+    if (this.chatLive(chatKey)) {
+      // Follow-ups batch 4: the run ended while a turn of its chat was still settling (a stop or
+      // cancel with the interrupt in flight). The run's end fires once, so the release is retried
+      // once that turn is over (`retryPendingReleases`), not left to the idle reaper.
+      if (this.holdsIos(chatKey)) this.pendRelease(chatKey);
+      return 0;
+    }
+    this.pendingRelease.delete(chatKey);
     let released = 0;
     for (const session of [...this.sessions.values()]) {
       if (session.platform !== "ios" || session.ended || session.chatKey !== chatKey) continue;
@@ -358,6 +371,44 @@ export class DeviceManager {
   /** The chat service says which chats have a live turn: their sessions are never reaped. */
   setChatLive(live: (chatKey: string) => boolean): void {
     this.chatLive = live;
+  }
+
+  /** Whether `chatKey` holds an open iOS session. */
+  private holdsIos(chatKey: string): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.platform === "ios" && !session.ended && session.chatKey === chatKey) return true;
+    }
+    return false;
+  }
+
+  /** Remembers a release a live turn deferred; a short timer retries it while any is pending. */
+  private pendRelease(chatKey: string): void {
+    this.pendingRelease.set(chatKey, Date.now() + (this.opts.simIdleMs ?? SIM_IDLE_MS));
+    if (this.releaseRetry !== null) return;
+    this.releaseRetry = setInterval(() => this.retryPendingReleases(), RELEASE_RETRY_MS);
+    this.releaseRetry.unref();
+  }
+
+  /**
+   * Releases each deferred chat whose turn has settled (see `releaseChat`). One still live past the
+   * idle time is dropped: the reaper owns it then. Resolves how many simulators were shut down.
+   */
+  retryPendingReleases(now: number = Date.now()): number {
+    let released = 0;
+    for (const [chatKey, until] of [...this.pendingRelease]) {
+      if (this.stopping || now >= until) this.pendingRelease.delete(chatKey);
+      else if (!this.chatLive(chatKey)) released += this.releaseChat(chatKey);
+    }
+    if (this.pendingRelease.size === 0 && this.releaseRetry !== null) {
+      clearInterval(this.releaseRetry);
+      this.releaseRetry = null;
+    }
+    return released;
+  }
+
+  /** Whether a run's end left `chatKey`'s release for its turn to settle (tests). */
+  releasePending(chatKey: string): boolean {
+    return this.pendingRelease.has(chatKey);
   }
 
   constructor(private readonly opts: DeviceManagerOptions) {
@@ -485,6 +536,8 @@ export class DeviceManager {
    */
   async open(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false): Promise<DeviceOpened> {
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
+    // A chat that opens a device again claims it anew: a release its ended run deferred is off.
+    this.pendingRelease.delete(chatKey);
     const key = deviceKey(platform, id);
     // Serialised per device: a second chat waits for a boot in progress, then sees its owner.
     const previous = this.opening.get(key) ?? Promise.resolve();
@@ -886,7 +939,8 @@ export class DeviceManager {
   }
 
   private async recordProcess(pid: number): Promise<void> {
-    const proc = await identify(pid);
+    // A `ps` that cannot even spawn (a sandbox denying it) is no answer, as its failure is.
+    const proc = await identify(pid).catch(() => null);
     if (proc !== null) this.opts.record.add(proc);
   }
 
@@ -1256,6 +1310,9 @@ export class DeviceManager {
   async stop(): Promise<void> {
     this.stopping = true;
     if (this.reaper !== null) clearInterval(this.reaper);
+    if (this.releaseRetry !== null) clearInterval(this.releaseRetry);
+    this.releaseRetry = null;
+    this.pendingRelease.clear();
     if (this.liveness !== null) clearInterval(this.liveness);
     this.liveness = null;
     for (const booting of this.booting.values()) booting.abort.abort();

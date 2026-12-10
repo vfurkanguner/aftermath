@@ -23,12 +23,29 @@ function* specsOf(suite, titles) {
   for (const child of suite.suites ?? []) yield* specsOf(child, [...titles, child.title]);
 }
 
+const FAILED_ATTEMPT = new Set(["failed", "timedOut"]);
+
+/**
+ * The result that decides a test's outcome: its last, unless that one was interrupted after an
+ * earlier attempt failed (a retry cut by the stop time): then that failure, so an interrupt never
+ * hides a real failure (review of 2026-12-10).
+ */
+export function decidingResultOf(test) {
+  const results = test.results ?? [];
+  const last = results.at(-1);
+  if (last?.status !== "interrupted") return last;
+  return results.findLast((r) => FAILED_ATTEMPT.has(r?.status)) ?? last;
+}
+
 /** A Playwright test's outcome as a `report-1` status. */
 function statusOf(test) {
-  const last = test.results?.at(-1);
-  // Interrupted (the run's time budget ran out under it, or a stop): it did not finish, so it is
-  // neither a pass nor a failure of the card's; it did not run.
+  const last = decidingResultOf(test);
+  // Interrupted (the run's time budget ran out under it, or a stop) with no failed attempt before
+  // it: it did not finish, so it is neither a pass nor a failure of the card's; it did not run.
   if (last?.status === "interrupted") return "skipped";
+  if (test.results?.at(-1)?.status === "interrupted") {
+    return last.status === "timedOut" ? "timed-out" : "failed";
+  }
   switch (test.status) {
     case "expected":
       return "passed";
@@ -66,7 +83,7 @@ const teardownNote = (message) => {
     .map((l) => l.trim())
     .filter((l) => l !== "");
   const tests = lines.filter((l) => /\.spec\.ts:\d+:\d+ › /.test(l)).map((l) => l.split(" › ").slice(1).join(" › "));
-  return `${lines[0]} Not counted: every test of the lane passed (${tests.length > 0 ? tests.join(", ") : "the worker's tests"}), and Playwright passes such a run; the machine was likely overloaded.`;
+  return `${lines[0]} Not counted as a test failure: every test of the lane passed (${tests.length > 0 ? tests.join(", ") : "the worker's tests"}); the machine was likely overloaded, or a process the tests started never exited. Playwright still exits non-zero for it, so a run with no other failure ends as a harness error, not a pass.`;
 };
 
 /**
@@ -104,7 +121,7 @@ export function toReportDocument(
       for (const { spec, titles } of specsOf(fileSuite, [])) {
         for (const test of spec.tests ?? []) {
           const status = statusOf(test);
-          const last = test.results?.at(-1);
+          const last = decidingResultOf(test);
           const attempt = {};
           if (status === "failed" || status === "timed-out") {
             const message = plain(last?.error?.message ?? last?.errors?.[0]?.message ?? status);
@@ -134,8 +151,10 @@ export function toReportDocument(
     }
     // Errors outside any test (global setup, a spec that does not load): a failure of the run.
     // Except a worker's teardown that ran out of time in a lane where no test failed (owner
-    // 2026-12-09, a loaded Mac): Playwright itself passes that run (exit 0), every test it ran
-    // passed, so it is noted, not counted. With any failing test in the lane it still counts.
+    // 2026-12-09, a loaded Mac): every test it ran passed, so it is noted, not counted against the
+    // card. It is not hidden either: Playwright (1.65) marks the run failed for it (worker errors),
+    // so run.mjs exits non-zero and board-e2e.mjs ends with a harness error that names the note
+    // (no round spent, the card is not blamed). With any failing test in the lane it still counts.
     const laneFailed = summary.failed > failedBefore;
     for (const error of report?.errors ?? []) {
       const message = plain(error?.message ?? error?.value ?? "error");

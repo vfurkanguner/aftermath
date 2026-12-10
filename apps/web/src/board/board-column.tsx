@@ -8,11 +8,11 @@ import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { getBoardCard, useBoardFlakyTests, useColumnIds, useDropIndicator } from "@/data/board";
+import { useBoardFlakyTests, useBoardSelect, useColumnIds, useDropIndicator } from "@/data/board";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
-import { matchesFilter, useBoardFilter } from "./board-ui-store";
+import { columnCountText, shownCount, useBoardFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
 
 /** UI 7: each column's icon in its header. */
@@ -104,9 +104,11 @@ export const BoardColumn = memo(function BoardColumn({
   });
   const label = BOARD_COLUMN_LABELS[column];
   const headingId = `board-col-${projectId}-${column}`;
-  // The filter hides cards (each card reads it itself); the column only needs to know if any show.
+  // The filter hides cards (each card reads it itself); the column counts the ones that show, live:
+  // a card renamed into or out of the filter counts at once.
   const query = useBoardFilter(projectId);
-  const anyShown = query === "" ? ids.length > 0 : ids.some((id) => matchesFilter(getBoardCard(projectId, id)?.title ?? "", query));
+  const shown = useBoardSelect(projectId, (lists, card) => shownCount(lists[column], (id) => card(id)?.title, query));
+  const anyShown = shown > 0;
   // The indicator's index counts the cards with the dragged one left out.
   let others = 0;
   let lineShown = false;
@@ -128,9 +130,11 @@ export const BoardColumn = memo(function BoardColumn({
           </h3>
           <span
             data-testid="board-column-count"
+            data-shown={shown === ids.length ? undefined : shown}
+            title={shown === ids.length ? undefined : `${shown} of ${ids.length} match the filter`}
             className="min-w-5 rounded-full bg-surface-2 px-1.5 text-center text-ui-xs text-text-muted tabular-nums"
           >
-            {ids.length}
+            {columnCountText(shown, ids.length)}
           </span>
         </span>
         {column === "test" ? <FlakyBadge projectId={projectId} /> : null}

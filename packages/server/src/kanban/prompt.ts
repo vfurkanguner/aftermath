@@ -122,11 +122,20 @@ const TEST_INSTRUCTIONS_OUTRO =
 
 /** One test instruction as a prompt line (the note fenced: the reviewer's text is data here). */
 const instructionLines = (t: TestInstruction): string[] => {
-  const head = [t.spec === undefined ? null : `spec \`${t.spec}\``, t.repeat === undefined ? null : `repeat ${t.repeat}×`]
+  // The review tool refuses a spec with whitespace or backticks; one stored before that rule is
+  // fenced like the note, never inlined as free prompt text.
+  const inline = t.spec !== undefined && !SPEC_UNSAFE.test(t.spec);
+  const head = [inline ? `spec \`${t.spec}\`` : t.spec === undefined ? null : "spec (below)", t.repeat === undefined ? null : `repeat ${t.repeat}×`]
     .filter((s) => s !== null)
     .join(", ");
-  return [`- ${head === "" ? "verify" : head}`, ...(t.note === undefined ? [] : [fenced(t.note)])];
+  return [
+    `- ${head === "" ? "verify" : head}`,
+    ...(t.spec === undefined || inline ? [] : [fenced(t.spec)]),
+    ...(t.note === undefined ? [] : [fenced(t.note)]),
+  ];
 };
+/** What a spec path never holds: whitespace (a newline would start free prompt text) or backticks. */
+const SPEC_UNSAFE = /[\s`]/;
 
 const ANCHOR_INTRO = "This card was reviewed before, and that review requested changes. Its findings are listed below.";
 /** 2026-12-08: a follow-up card's re-review after its own polish round. */

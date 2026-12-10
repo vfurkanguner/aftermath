@@ -23,7 +23,9 @@ import { suiteCommand } from "./retry.mjs";
 import {
   AUDIT_SPEC,
   changedTokens,
+  isRelevantPath,
   overShare,
+  quarantineChanges,
   renderSites,
   selectionNotes,
   selectSpecs,
@@ -124,6 +126,37 @@ test("a spec left with no test is dropped; a run left with nothing runs the smok
   assert.equal(none.grepInvert, null);
 });
 
+test("a change to the quarantine list runs the tests it takes off or puts on, not the ones it only edits", () => {
+  const before = formatQuarantine({ releaseAfter: 5, tests: QUARANTINE });
+  const after = formatQuarantine({
+    releaseAfter: 5,
+    tests: [{ ...QUARANTINE[1], reason: "reworded" }, Q("phase-6.spec.ts", "drag-two")],
+  });
+  // A -U0 diff of the two (the file has one entry per line).
+  const patch = [
+    "--- a/e2e/quarantine.json",
+    "+++ b/e2e/quarantine.json",
+    "@@ -4,2 +4,2 @@",
+    ...before.split("\n").slice(3, 5).map((l) => `-${l}`),
+    ...after.split("\n").slice(3, 5).map((l) => `+${l}`),
+  ].join("\n");
+  assert.ok(isRelevantPath("e2e/quarantine.json"));
+  assert.deepEqual(
+    quarantineChanges(patch, after).map((e) => `${e.spec} › ${e.title}`).sort(),
+    ["phase-6.spec.ts › drag-two", "phase-6.spec.ts › reply-moves-back"],
+  );
+  const s = selectSpecs({ changed: [change("e2e/quarantine.json", after, patch)], specs: SPECS, captureBrowserInstalled: true });
+  assert.equal(s.smoke, false);
+  assert.deepEqual(s.whole, []);
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests.map((t) => t.title).sort()]),
+    [["phase-6.spec.ts", ["drag-two", "reply-moves-back"]]],
+  );
+  assert.match(s.run[0].why[0], /quarantine list changed/);
+  // No diff (a new list): every entry on it.
+  assert.equal(quarantineChanges(null, after).length, 2);
+});
+
 // ---------------------------------------------------------------- the nightly
 
 test("the nightly runs the whole suite, quarantined tests too, and reports them apart", () => {
@@ -181,8 +214,17 @@ test("a quarantined test leaves the list after 5 clean nightly runs in a row", (
   const fifth = night(state, passed("reply-moves-back", "e2e/phase-6.spec.ts"));
   assert.deepEqual(fifth.released.map((t) => t.title), ["reply-moves-back"]);
   assert.deepEqual(fifth.tests.map((t) => t.title), ["pipeline-switch-off"]);
-  assert.equal(fifth.state["phase-6.spec.ts › reply-moves-back"], undefined);
+  // Its count is kept while the (committed) list still has it: the nightly's own copy of the
+  // shrunk list is lost with its worktree, so the next clean night releases it again, never from 0.
+  assert.equal(fifth.state["phase-6.spec.ts › reply-moves-back"].clean, RELEASE_AFTER);
   assert.match(fifth.notes[0], /^Released from quarantine after 5 clean nightly runs: phase-6\.spec\.ts › reply-moves-back/);
+  assert.match(fifth.notes[0], /Remove it from e2e\/quarantine\.json on main and commit/);
+  const sixth = night(fifth.state, passed("reply-moves-back", "e2e/phase-6.spec.ts"));
+  assert.deepEqual(sixth.released.map((t) => t.title), ["reply-moves-back"]);
+  assert.equal(sixth.state["phase-6.spec.ts › reply-moves-back"].clean, RELEASE_AFTER + 1);
+  // Once the committed list drops it, it leaves the counts.
+  const dropped = nightlyRelease([QUARANTINE[1]], sixth.state, [], { now: "2026-12-11T03:00:00Z" });
+  assert.equal(dropped.state["phase-6.spec.ts › reply-moves-back"], undefined);
   // A failure or a flaky pass starts the count again.
   const four = { "phase-6.spec.ts › reply-moves-back": { clean: 4 } };
   for (const status of ["failed", "timed-out", "flaky"]) {

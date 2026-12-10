@@ -107,7 +107,8 @@ test("board-toolbar-is-one-row-with-new-card-filter-and-menu", async () => {
   await expect(card(e.page, "alpha toolbar card")).toBeVisible();
   await expect(card(e.page, "beta toolbar card")).toBeHidden();
   await expect(column(e.page, "todo").getByTestId("board-column-empty")).toHaveText("No matching cards");
-  await expect(column(e.page, "todo").getByTestId("board-column-count")).toHaveText("1");
+  // While filtering, the header says how many of the column's cards show: none of its one.
+  await expect(column(e.page, "todo").getByTestId("board-column-count")).toHaveText("0/1");
   await screenshot(e.page, "board-toolbar-is-one-row-with-new-card-filter-and-menu", "filtered");
   await filter.press("Escape");
   await expect(filter).toHaveValue("");

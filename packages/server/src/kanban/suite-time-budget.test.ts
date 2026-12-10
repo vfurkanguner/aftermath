@@ -97,7 +97,7 @@ test("history: the project's whole-suite runs, newest first, with their run time
   const history = reports.flatMap((r) => suiteRunSampleOf(r) ?? []);
   expect(history).toEqual([
     { workers: 4, ms: 42 * MIN },
-    { workers: 4, ms: 41 * MIN },
+    { workers: 4, ms: 41 * MIN, incomplete: true },
     { workers: 4, ms: 40 * MIN },
   ]);
   // The limit from it: p90 42 min × 1.3 + the main check's 15 min (was a flat 45 min).

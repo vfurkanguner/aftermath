@@ -63,6 +63,15 @@ export const since = (projectId: string, sinceIso: string, names: ReadonlyArray<
     return rows.map(toFlake);
   }).pipe(Effect.orDie);
 
+/** The time (ISO) of the project's oldest row since `sinceIso`; null: none. */
+export const oldestSince = (projectId: string, sinceIso: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly at: string | null }>`SELECT MIN(at) AS at
+      FROM test_flakes WHERE project_id = ${projectId} AND at >= ${sinceIso}`;
+    return rows[0]?.at ?? null;
+  }).pipe(Effect.orDie);
+
 /** How many distinct tests of the project were flaky since `sinceIso` (the Test column's badge). */
 export const distinctSince = (projectId: string, sinceIso: string) =>
   Effect.gen(function* () {

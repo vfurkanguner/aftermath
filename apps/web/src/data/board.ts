@@ -155,6 +155,8 @@ interface Entry {
   readonly cardListeners: Map<string, Set<() => void>>;
   readonly columnListeners: Map<BoardColumn, Set<() => void>>;
   readonly indicatorListeners: Map<BoardColumn, Set<() => void>>;
+  /** `useBoardSelect`: told when any card or any shown list changes. */
+  readonly selectListeners: Set<() => void>;
   /** First runs started from this window, by card id → run id: their chat opens beside the board. */
   readonly pendingOpens: Map<string, string>;
 }
@@ -168,6 +170,7 @@ const perColumn = <T>(value: () => T): Record<BoardColumn, T> =>
 const cardRendersByColumn: Record<BoardColumn, number> = perColumn(() => 0);
 
 const emptyLists = (): Record<BoardColumn, readonly string[]> => perColumn(() => EMPTY_IDS);
+const EMPTY_LISTS: ColumnLists = Object.freeze(emptyLists());
 
 const entryFor = (projectId: string): Entry => {
   let entry = entries.get(projectId);
@@ -187,6 +190,7 @@ const entryFor = (projectId: string): Entry => {
       cardListeners: new Map(),
       columnListeners: new Map(),
       indicatorListeners: new Map(),
+      selectListeners: new Set(),
       pendingOpens: new Map(),
     };
     entries.set(projectId, entry);
@@ -195,7 +199,7 @@ const entryFor = (projectId: string): Entry => {
 };
 
 const listenerCount = (entry: Entry): number => {
-  let n = entry.metaListeners.size;
+  let n = entry.metaListeners.size + entry.selectListeners.size;
   for (const set of entry.cardListeners.values()) n += set.size;
   for (const set of entry.columnListeners.values()) n += set.size;
   for (const set of entry.indicatorListeners.values()) n += set.size;
@@ -316,6 +320,7 @@ const showLists = (entry: Entry, next: ColumnLists): void => {
     changed.push(column);
   }
   for (const column of changed) notifySet(entry.columnListeners.get(column));
+  if (changed.length > 0) notifySet(entry.selectListeners);
 };
 
 /**
@@ -465,6 +470,7 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
+  if (changedCards.length > 0) notifySet(entry.selectListeners);
   checkPendingOpens(entry);
 };
 
@@ -475,6 +481,7 @@ const upsertCard = (entry: Entry, card: BoardCard): void => {
   if (prev !== undefined && sameCard(prev, card)) return;
   entry.cards.set(card.id, card);
   notifySet(entry.cardListeners.get(card.id));
+  notifySet(entry.selectListeners);
 };
 
 const failureTag = (cause: Cause.Cause<unknown>): string | null => {
@@ -645,6 +652,32 @@ export const useDropIndicator = (projectId: string, column: BoardColumn): DropIn
     const indicator = entries.get(projectId)?.indicator ?? null;
     return indicator !== null && indicator.column === column ? indicator : null;
   });
+
+/** What `useBoardSelect`'s selector reads: the shown lists and a card by id. */
+export type BoardLookup = (id: string) => BoardCard | undefined;
+
+/**
+ * A value derived from the shown lists and the cards, kept live: it is read again on every card or
+ * list change, and the caller re-renders only when the value itself changes. `select` must return
+ * a primitive (or a stable reference), not a new object or array on each call.
+ */
+export const useBoardSelect = <T>(projectId: string, select: (shown: ColumnLists, card: BoardLookup) => T): T => {
+  const sub = useCallback(
+    (cb: () => void) => {
+      const entry = entryFor(projectId);
+      entry.selectListeners.add(cb);
+      return () => {
+        entry.selectListeners.delete(cb);
+        maybeDrop(entry);
+      };
+    },
+    [projectId],
+  );
+  return useSyncExternalStore(sub, () => {
+    const entry = entries.get(projectId);
+    return select(entry?.shown ?? EMPTY_LISTS, (id) => entry?.cards.get(id));
+  });
+};
 
 // ---------------------------------------------------------------------------------------------
 // Reads outside React (drag handlers, announcements).

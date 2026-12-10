@@ -47,6 +47,35 @@ export const matchesFilter = (title: string, query: string): boolean => {
   return q === "" || title.toLocaleLowerCase().includes(q);
 };
 
+/** The filter as typed, outside React (drag handlers, reveal). */
+export const getBoardFilter = (projectId: string): string => filters.get(projectId) ?? "";
+
+/**
+ * How many of a column's cards pass the filter (all of them with no filter). Read through
+ * `useBoardSelect`, so a rename that makes a card match, or stop matching, counts at once.
+ */
+export const shownCount = (ids: readonly string[], title: (id: string) => string | undefined, query: string): number =>
+  query.trim() === "" ? ids.length : ids.filter((id) => matchesFilter(title(id) ?? "", query)).length;
+
+/** The column header's count: `shown/total` while the filter hides some of its cards. */
+export const columnCountText = (shown: number, total: number): string => (shown === total ? `${total}` : `${shown}/${total}`);
+
+/**
+ * Bringing a card into view (the "N need approval" button, a newly created card) when the filter
+ * may hide it. `show`: it passes the filter. `clear`: the owner asked for it, so the filter goes and
+ * the card shows. `skip`: an automatic reveal never clears what the owner typed.
+ */
+export type RevealPlan = "show" | "clear" | "skip";
+export const revealPlan = (title: string, query: string, asked: boolean): RevealPlan =>
+  matchesFilter(title, query) ? "show" : asked ? "clear" : "skip";
+
+/** Clears the filter when it hides `title`; true when it did. */
+export const unfilterFor = (projectId: string, title: string): boolean => {
+  if (revealPlan(title, getBoardFilter(projectId), true) !== "clear") return false;
+  setBoardFilter(projectId, "");
+  return true;
+};
+
 /** Whether this card's title passes the board's filter. */
 export const useCardMatches = (projectId: string, title: string): boolean => {
   const sub = useCallback((cb: Listener) => listen(filterListeners, projectId, cb), [projectId]);

@@ -1,0 +1,11 @@
+export declare const SLOT_AIM_FRACTION: number;
+export declare const SLOT_BEFORE_FRACTIONS: readonly number[];
+export declare const SLOT_AFTER_FRACTIONS: readonly number[];
+export declare function expectedSlot(toIndex: number, n: number): number;
+export declare function aimCycle(toIndex: number, n: number): number;
+export type AimKind = { kind: "empty" } | { kind: "below" } | { kind: "before" | "after"; fraction: number };
+export declare function aimOf(toIndex: number, n: number, attempt: number): AimKind;
+export type ShownIndicator = { column: string | null; index: number | null } | null;
+export declare function indicatorMatches(shown: ShownIndicator | undefined, toColumn: string, toIndex: number | "any", n: number): boolean;
+export declare function dragVerdict(boardDisagreed: number, cycle: number): string;
+export declare function missedDrop(announced: string, title: string, label: string): boolean;

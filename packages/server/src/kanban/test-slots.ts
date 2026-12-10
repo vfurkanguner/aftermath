@@ -291,7 +291,16 @@ export const SUITE_HISTORY_MARGIN = 1.3;
 export interface SuiteRunSample {
   readonly workers: number;
   readonly ms: number;
+  /** Stopped on its time budget: `ms` is a lower bound of what the suite needs. */
+  readonly incomplete?: true;
 }
+
+/**
+ * A sample's time on `workers`: only its test part scales with the workers; its set-up (install,
+ * build: `SETUP_SHARE`, as `suiteBudgetMs` models it) does not.
+ */
+const scaledSampleMs = (s: SuiteRunSample, workers: number): number =>
+  s.ms * SETUP_SHARE + (s.ms * (1 - SETUP_SHARE) * s.workers) / Math.max(1, workers);
 
 /** The `p` percentile of `values` (nearest rank); null when empty. */
 export const percentile = (values: ReadonlyArray<number>, p: number): number | null => {
@@ -304,18 +313,28 @@ export const percentile = (values: ReadonlyArray<number>, p: number): number | n
 /**
  * A whole-suite run's expected time on `workers` from history (newest first): the p90 of the last
  * `SUITE_HISTORY_RUNS` runs at the same worker count × `SUITE_HISTORY_MARGIN`. Too few at that
- * count: every run's time scaled to it (2 workers take twice what 4 do). Too few at all: null.
+ * count: every run's time scaled to it (its test part only: 2 workers take twice as long for the
+ * tests, the same for the set-up). Too few at all: null.
+ * Runs stopped on their budget, newer than every run that finished, are lower bounds: the expected
+ * time is at least the largest of them, so a p90 that would ignore one (the max of ten samples)
+ * cannot keep the limit where runs no longer fit (review of 2026-12-10).
  */
 export const historyWholeSuiteMs = (history: ReadonlyArray<SuiteRunSample>, workers: number): number | null => {
   const valid = history.filter((s) => Number.isFinite(s.ms) && s.ms > 0 && Number.isInteger(s.workers) && s.workers > 0);
   const same = valid.filter((s) => s.workers === workers).slice(0, SUITE_HISTORY_RUNS);
-  const samples =
+  const chosen =
     same.length >= SUITE_HISTORY_MIN_RUNS
-      ? same.map((s) => s.ms)
-      : valid.slice(0, SUITE_HISTORY_RUNS).map((s) => (s.ms * s.workers) / Math.max(1, workers));
-  if (samples.length < SUITE_HISTORY_MIN_RUNS) return null;
-  const p90 = percentile(samples, SUITE_HISTORY_PERCENTILE);
-  return p90 === null ? null : p90 * SUITE_HISTORY_MARGIN;
+      ? same
+      : valid.slice(0, SUITE_HISTORY_RUNS).map((s) => ({ ...s, ms: scaledSampleMs(s, workers) }));
+  if (chosen.length < SUITE_HISTORY_MIN_RUNS) return null;
+  const p90 = percentile(
+    chosen.map((s) => s.ms),
+    SUITE_HISTORY_PERCENTILE,
+  );
+  if (p90 === null) return null;
+  const firstDone = chosen.findIndex((s) => s.incomplete !== true);
+  const newestStops = chosen.slice(0, firstDone === -1 ? chosen.length : firstDone);
+  return Math.max(p90, ...newestStops.map((s) => s.ms)) * SUITE_HISTORY_MARGIN;
 };
 
 /**
@@ -336,7 +355,7 @@ export const suiteBudgetMs = (p: {
   readonly tests: number | null;
   readonly suiteTests: number | null;
   readonly reserveMs: number;
-  /** The project's measured whole-suite runs, newest first (`CardRuns.wholeSuiteHistory`). */
+  /** The project's measured whole-suite runs, newest first (`CardRuns.wholeSuiteReports`, mapped through `suiteRunSampleOf`). */
   readonly history: ReadonlyArray<SuiteRunSample>;
 }): number => {
   const share =
@@ -361,9 +380,10 @@ export const suiteBudgetMs = (p: {
 
 /**
  * A stored report as a history sample: a whole-suite run that says its workers and its time
- * (`runMs`), less its main check. A run stopped on its time budget counts with the time it had (a
- * lower bound): the next limit is then at least 1.3× it, so a budget that is too short grows until
- * runs fit. Anything else (an affected run, an older report without `runMs`) is no sample.
+ * (`runMs`), less its main check. A run stopped on its time budget counts with the time it had,
+ * marked `incomplete` (a lower bound): while no newer run finished, the next limit is at least
+ * 1.3× it (`historyWholeSuiteMs`), so a budget that is too short grows until runs fit. Anything
+ * else (an affected run, an older report without `runMs`) is no sample.
  */
 export const suiteRunSampleOf = (report: {
   readonly slot?: string;
@@ -376,7 +396,8 @@ export const suiteRunSampleOf = (report: {
   if (report.slot !== "whole-suite") return null;
   if (report.workers === undefined || report.runMs === undefined) return null;
   const ms = report.runMs - (report.mainCheckMs ?? 0);
-  return ms > 0 ? { workers: report.workers, ms } : null;
+  if (!(ms > 0)) return null;
+  return report.incomplete === undefined ? { workers: report.workers, ms } : { workers: report.workers, ms, incomplete: true };
 };
 
 /**

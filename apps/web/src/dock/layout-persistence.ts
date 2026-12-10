@@ -23,6 +23,7 @@ import {
   USAGE_PANEL_ID,
   SCHEDULED_COMPONENT,
   FROM_TERMINAL_COMPONENT,
+  asRestore,
   boardPanelId,
   scmPanelId,
   closeSilently,
@@ -295,11 +296,18 @@ export const restoreLayoutDetailed = async (
   if (api.panels.length > 0) return UNSAVED("skipped");
   // No version check here: `GetLayout` decodes the `LAYOUT_VERSION` literal, and the server
   // answers a stored row of another version with `null`.
-  try {
-    api.fromJSON(layout.dockview as unknown as SerializedDockview);
-  } catch (e) {
-    api.clear();
-    console.warn("[aftermath] layout discarded:", errorName(e));
+  // A layout that half-loads and is discarded closes nothing of the owner's (no ⇧⌘T entries).
+  const failure = asRestore((): { readonly error: unknown } | null => {
+    try {
+      api.fromJSON(layout.dockview as unknown as SerializedDockview);
+      return null;
+    } catch (error) {
+      api.clear();
+      return { error };
+    }
+  });
+  if (failure !== null) {
+    console.warn("[aftermath] layout discarded:", errorName(failure.error));
     return UNSAVED("discarded");
   }
   const pruned = prune(api, workspace, fetched.liveTerminals);

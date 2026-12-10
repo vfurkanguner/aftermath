@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import WebSocket from "ws";
+import { aimCycle, aimOf, dragVerdict, indicatorMatches, missedDrop, SLOT_AIM_FRACTION } from "./drag-rules.mjs";
 import { type Launched, SCRATCH_GITCONFIG_TEXT } from "./launch";
 import { rawRpc, rpcSession, type RpcDetailedExit } from "./observe";
 import { launchTerminalApp } from "./terminal";
@@ -33,12 +34,7 @@ const STILL_TIMEOUT_MS = 5_000;
 const DRAG_CLICK_GUARD_MS = 300;
 const KEY_GAP_MS = 150;
 const BELOW_LAST_PX = 24;
-/** `slotPoint` aims this far down the card now at the slot (its first attempt). */
-const SLOT_AIM_FRACTION = 0.25;
-/** The dragged card's centre this far down card k, per attempt: all above its middle (slot k). */
-const SLOT_BEFORE_FRACTIONS = [SLOT_AIM_FRACTION, 0.1, 0.4] as const;
-/** For the end slot after the first attempt (below the last card): below the last card's middle. */
-const SLOT_AFTER_FRACTIONS = [0.75, 0.9] as const;
+// The aim fractions, the indicator check and the verdict are drag-rules.mjs's (unit-tested).
 /** `@dnd-kit`'s AutoScroller edge zone (its default `threshold`, 0.2 of the strip's width). */
 const AUTOSCROLL_ZONE = 0.2;
 /** How deep into that zone the pointer sits while auto-scrolling: shallow, so the strip scrolls slowly. */
@@ -511,6 +507,8 @@ type Aim = {
   centreY: number;
   /** The card the slot is judged against: before it (`toIndex` < n) or after it (the last). */
   ref: Box | null;
+  /** The cards in the target column, the dragged one left out (a `toIndex` past them is the end, n). */
+  n: number;
 };
 
 /**
@@ -533,28 +531,26 @@ async function slotPoint(page: Page, title: string, toColumn: string, toIndex: n
     .locator('[data-testid="board-card"]')
     .filter({ hasNot: page.locator('[data-testid="card-title"]').getByText(title, { exact: true }) });
   const n = await others.count();
-  if (n === 0) return { x, y: body.y + EMPTY_BODY_PX, centreY: body.y + EMPTY_BODY_PX + offsetY, ref: null };
+  const aim = aimOf(toIndex, n, attempt);
+  if (aim.kind === "empty") return { x, y: body.y + EMPTY_BODY_PX, centreY: body.y + EMPTY_BODY_PX + offsetY, ref: null, n };
   const onto = (b: Box, fraction: number): Aim => {
     const centreY = b.y + b.height * fraction;
     const y = Math.min(Math.max(centreY - offsetY, b.y + 2), b.y + b.height - 2);
-    return { x, y, centreY: y + offsetY, ref: b };
+    return { x, y, centreY: y + offsetY, ref: b, n };
   };
-  if (toIndex < n) {
-    const b = await boxOf(others.nth(toIndex));
-    if (b === null) return null;
-    return onto(b, SLOT_BEFORE_FRACTIONS[attempt % SLOT_BEFORE_FRACTIONS.length]!);
-  }
-  const last = await boxOf(others.nth(n - 1));
-  if (last === null) return null;
-  const pick = attempt % (SLOT_AFTER_FRACTIONS.length + 1);
-  if (pick > 0) return onto(last, SLOT_AFTER_FRACTIONS[pick - 1]!);
-  const y = Math.min(last.y + last.height + BELOW_LAST_PX, body.y + body.height - 4);
-  return { x, y, centreY: y + offsetY, ref: last };
+  const b = await boxOf(others.nth(aim.kind === "before" ? toIndex : n - 1));
+  if (b === null) return null;
+  if (aim.kind !== "below") return onto(b, aim.fraction);
+  const y = Math.min(b.y + b.height + BELOW_LAST_PX, body.y + body.height - 4);
+  return { x, y, centreY: y + offsetY, ref: b, n };
 }
 
 /**
  * The board's drop indicator: the column it is in and its index there (the dragged card left
- * out), or null when no column shows one.
+ * out), or null when no column shows one. A column still mounting its cards in steps
+ * (board-column.tsx) draws a line past its mounted cards after the last mounted one, so the index
+ * then reads as the mounted count; `slotPoint` counts the same rendered cards, and the steps end
+ * within a few tasks of the board's first render, long before a drag.
  */
 function dropIndicator(page: Page): Promise<{ column: string | null; index: number | null } | null> {
   return page.evaluate(() => {
@@ -579,7 +575,9 @@ function dropIndicator(page: Page): Promise<{ column: string | null; index: numb
  * scrolls the strip so the source and `toColumn` both sit in its middle 60 % when they fit, else
  * so the source's column sits in the middle; scrolls the source's column body so the card sits in
  * its middle, and `toColumn`'s body so the point `slotPoint` aims at does (its end, for a slot
- * below the last card). The browser clamps every scroll at its ends. Why the middle: `@dnd-kit`'s
+ * below the last card). A reorder in the card's own column centres the midpoint of the card and
+ * the slot when both fit in the body's middle 60 %, else the card (the press needs it; the body's
+ * own auto-scroll brings the slot in). The browser clamps every scroll at its ends. Why the middle: `@dnd-kit`'s
  * AutoScroller scrolls a container while the pointer is within 20 % of its width (or height) of an
  * edge it can still scroll towards (its default `threshold`, 0.2); the middle 60 % never scrolls.
  *
@@ -590,11 +588,16 @@ function dropIndicator(page: Page): Promise<{ column: string | null; index: numb
  */
 async function centreForPress(page: Page, title: string, toColumn: string, toIndex: number): Promise<void> {
   await card(page, title).evaluate(
-    (el, { toColumn, title, toIndex, fraction }) => {
+    (el, { toColumn, title, toIndex, fraction, belowLast }) => {
       const strip = el.closest('[data-testid="board-columns"]');
       const col = el.closest('[data-testid="board-column"]');
       const body = el.closest('[data-testid="board-column-body"]');
       const target = strip?.querySelector(`[data-testid="board-column"][data-column="${toColumn}"]`) ?? null;
+      const tBody = target?.querySelector('[data-testid="board-column-body"]') ?? null;
+      const othersIn = (b: Element): Element[] =>
+        [...b.querySelectorAll('[data-testid="board-card"]')].filter(
+          (c) => c.querySelector('[data-testid="card-title"]')?.textContent?.trim() !== title,
+        );
       if (strip !== null && col !== null) {
         const s = strip.getBoundingClientRect();
         const c = col.getBoundingClientRect();
@@ -608,13 +611,19 @@ async function centreForPress(page: Page, title: string, toColumn: string, toInd
       if (body !== null) {
         const b = body.getBoundingClientRect();
         const r = el.getBoundingClientRect();
-        body.scrollTop += r.top + r.height / 2 - (b.top + b.height / 2);
+        const cardY = r.top + r.height / 2;
+        let goal = cardY;
+        if (tBody === body) {
+          // A reorder in the card's own column: the slot's aim point too, when both fit.
+          const others = othersIn(body);
+          const k = others[Math.min(toIndex, others.length - 1)]?.getBoundingClientRect();
+          const slotY = k === undefined ? null : toIndex < others.length ? k.top + k.height * fraction : k.bottom + belowLast;
+          if (slotY !== null && Math.abs(slotY - cardY) / 2 <= b.height * 0.3) goal = (slotY + cardY) / 2;
+        }
+        body.scrollTop += goal - (b.top + b.height / 2);
       }
-      const tBody = target?.querySelector('[data-testid="board-column-body"]') ?? null;
       if (tBody === null || tBody === body) return;
-      const others = [...tBody.querySelectorAll('[data-testid="board-card"]')].filter(
-        (c) => c.querySelector('[data-testid="card-title"]')?.textContent?.trim() !== title,
-      );
+      const others = othersIn(tBody);
       if (toIndex >= others.length) {
         tBody.scrollTop = tBody.scrollHeight;
         return;
@@ -623,7 +632,7 @@ async function centreForPress(page: Page, title: string, toColumn: string, toInd
       const b = tBody.getBoundingClientRect();
       tBody.scrollTop += r.top + r.height * fraction - (b.top + b.height / 2);
     },
-    { toColumn, title, toIndex, fraction: SLOT_AIM_FRACTION },
+    { toColumn, title, toIndex, fraction: SLOT_AIM_FRACTION, belowLast: BELOW_LAST_PX },
   );
 }
 
@@ -724,14 +733,15 @@ function columnAt(page: Page, at: { x: number; y: number }): Promise<string | nu
  * `toIndex` before the release; if not, it aims again at another point of the same valid zone
  * (`slotPoint`'s attempts). When every try put the dragged card's centre where the board's rule
  * means that slot and the board still showed another one, the error says "product drag bug?":
- * reported as one, not re-aimed away. `beforeDrop` runs with the pointer over the slot.
+ * reported as one, not re-aimed away. `beforeDrop` runs with the pointer over the slot. `anySlot`:
+ * the indicator only has to show `toColumn` (for a spec that checks the column, not the slot).
  */
 export async function dragCard(
   page: Page,
   title: string,
   toColumn: string,
   toIndex: number,
-  opts: { beforeDrop?: () => Promise<void> } = {},
+  opts: { beforeDrop?: () => Promise<void>; anySlot?: boolean } = {},
   /** This is the one retry of a drop that missed its column (below). */
   retried = false,
 ): Promise<number> {
@@ -791,7 +801,9 @@ export async function dragCard(
     const header = await boxOf(column(page, fromColumn).getByTestId("board-column-header"));
     if (header !== null) await page.mouse.move(header.x + 12, header.y + header.height / 2, { steps: 2 });
     await page.mouse.up();
-    await page.keyboard.press("Escape");
+    // Escape only when a drag did start late (its overlay is up): with no drag, it would go to
+    // whatever has focus and close a drawer or dialog the spec opened.
+    if ((await page.getByTestId("board-card-overlay").count()) > 0) await page.keyboard.press("Escape");
     await page.waitForTimeout(DRAG_CLICK_GUARD_MS);
     pressMisses.push(`a press on the handle at (${Math.round(at.x)}, ${Math.round(at.y)}) started no drag`);
   }
@@ -811,6 +823,8 @@ export async function dragCard(
   const misses: string[] = [];
   /** Tries where the pointer held still over toColumn, the dragged card's centre sat in the zone that means slot toIndex, and the board still showed another drop. */
   let boardDisagreed = 0;
+  /** How many different aims `slotPoint` cycles through for this slot (the verdict needs that many disagreements). */
+  let cycle = 0;
   for (let i = 0; aimed === null && i < AIM_TRIES; i++) {
     // Out of every auto-scroll zone first; then the board's own auto-scroll brings the target in.
     await park(4);
@@ -846,17 +860,20 @@ export async function dragCard(
     // Where the dragged card's centre really is now; a different offset than assumed: aim again with it.
     const measured = await offsetY(target.y);
     const centreY = target.y + measured;
-    // The board's own drop indicator must show toColumn at toIndex.
+    // The board's own drop indicator must show toColumn at toIndex (the end, n, for any toIndex
+    // past the column's cards; any index with `anySlot`).
+    const want = opts.anySlot === true ? "any" : toIndex;
     let shown = await dropIndicator(page);
     const until = Date.now() + INDICATOR_MS;
-    while ((shown?.column !== toColumn || shown.index !== toIndex) && Date.now() < until) {
+    while (!indicatorMatches(shown, toColumn, want, target.n) && Date.now() < until) {
       await page.waitForTimeout(50);
       shown = await dropIndicator(page);
     }
-    if (shown?.column === toColumn && shown.index === toIndex) {
+    if (indicatorMatches(shown, toColumn, want, target.n)) {
       aimed = target;
       break;
     }
+    cycle = aimCycle(toIndex, target.n);
     const ref = target.ref;
     const inZone =
       ref === null ||
@@ -876,7 +893,7 @@ export async function dragCard(
     await page.mouse.up();
     // Every try put the dragged card's centre where the board's own rule means toColumn[toIndex]
     // and the board showed another slot: a product bug, reported, not re-aimed away.
-    const verdict = boardDisagreed > 0 && boardDisagreed >= SLOT_BEFORE_FRACTIONS.length ? "product drag bug? " : "";
+    const verdict = dragVerdict(boardDisagreed, cycle);
     throw new Error(`dragCard: ${verdict}could not drop "${title}" at ${toColumn}[${toIndex}] in ${AIM_TRIES} tries: ${misses.join("; ")}`);
   }
   if (opts.beforeDrop !== undefined) await opts.beforeDrop();
@@ -896,7 +913,12 @@ export async function dragCard(
     const said = await dropAnnouncement(page, title, before);
     // A drop the board asks to confirm holds the board behind its dialog: no second drag under it.
     const confirming = await page.getByTestId("confirm-dialog").isVisible().catch(() => false);
-    if (said !== null && !confirming && missedDrop(said, title, label)) return dragCard(page, title, toColumn, toIndex, opts, true);
+    if (said !== null && !confirming && missedDrop(said, title, label)) {
+      // Not silently absorbed: a board that really drops into the wrong column shows up in the
+      // report (and the run's log) every time this fires.
+      noteMissedDrop(`"${title}" aimed at ${label}: ${said} (dragged again once)`);
+      return dragCard(page, title, toColumn, toIndex, opts, true);
+    }
   }
   return droppedAt;
 }
@@ -929,12 +951,19 @@ async function dropAnnouncement(page: Page, title: string, before: Record<string
   }
 }
 
-/**
- * A "Dropped “<title>” in <column>…" announcement of this card naming another column than `label`
- * (another card's line is an earlier drag's, not yet replaced: no miss).
- */
-export const missedDrop = (announced: string, title: string, label: string): boolean =>
-  announced.startsWith(`Dropped “${title}” in `) && !announced.includes(` in ${label}, `) && !announced.endsWith(` in ${label}.`);
+/** The annotation `dragCard` adds to the running test when a drop missed its column and it dragged again. */
+export const MISSED_DROP_ANNOTATION = "dragCard-missed-drop";
+
+function noteMissedDrop(description: string): void {
+  console.warn(`dragCard: missed drop: ${description}`);
+  try {
+    test.info().annotations.push({ type: MISSED_DROP_ANNOTATION, description });
+  } catch {
+    // Outside a test (a script driving the board): the log line above is the record.
+  }
+}
+
+export { missedDrop };
 
 /** Focuses the card's handle and presses `keys` one by one. */
 export async function keyboardMove(page: Page, title: string, keys: readonly string[]): Promise<void> {

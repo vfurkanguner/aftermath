@@ -99,6 +99,14 @@ export const addAfter = (cardId: string, text: string, actor?: Actor) =>
     ),
   );
 
+/** Whether the card has a line with exactly this text (a marker the harness wrote, never edited). */
+export const hasLine = (cardId: string, text: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly one: number }>`SELECT 1 AS one FROM card_activity WHERE card_id = ${cardId} AND text = ${text} LIMIT 1`;
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
+
 /** The card's newest `limit` lines, oldest first. */
 export const list = (cardId: string, limit: number) =>
   listOf({ cardId, limit }).pipe(

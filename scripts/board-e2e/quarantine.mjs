@@ -186,7 +186,11 @@ export function markQuarantined(doc, tests) {
  * After a nightly run: each quarantined test's clean-run count (`state`, kept outside the tree),
  * and the tests that leave quarantine. A pass (first attempt) counts one more; a failure or a
  * flaky pass sets it back to 0; a test the night did not run keeps its count. At `releaseAfter`
- * it is released: dropped from the list (and from `state`).
+ * it is released: dropped from the list. Its count stays in `state` until the list itself no
+ * longer has it (review of 2026-12-10): the board's nightly runs in a scratch worktree that is
+ * removed after it, so the shrunk list it writes is lost until someone removes the test from the
+ * committed list; meanwhile every clean night releases it again (and says so) instead of counting
+ * from 0. A test no longer in the list leaves `state`.
  * @param {Array<object>} tests the list
  * @param {Record<string, {clean: number, last?: string, lastStatus?: string}>} state
  * @param {Array<object>} results the night's `report-1` results
@@ -206,16 +210,16 @@ export function nightlyRelease(tests, state, results, { releaseAfter = RELEASE_A
       const clean = r.status === "passed" && r.flakyOnRetry !== true;
       entry = { clean: clean ? (before.clean ?? 0) + 1 : 0, last: now, lastStatus: r.status };
     }
+    next[key] = entry;
     if (entry.clean >= releaseAfter) {
       released.push(t);
       continue;
     }
     keep.push(t);
-    next[key] = entry;
   }
   if (released.length > 0)
     notes.push(
-      `Released from quarantine after ${releaseAfter} clean nightly runs: ${released.map((t) => quarantineKey(t.spec, t.title)).join("; ")} (${QUARANTINE_FILE} updated; commit it).`,
+      `Released from quarantine after ${releaseAfter} clean nightly runs: ${released.map((t) => quarantineKey(t.spec, t.title)).join("; ")}. Remove ${released.length === 1 ? "it" : "them"} from ${QUARANTINE_FILE} on main and commit: this checkout's updated copy may not be kept (the board's nightly worktree is removed after the run); until then each clean night releases ${released.length === 1 ? "it" : "them"} again.`,
     );
   return { tests: keep, state: next, released, notes };
 }

@@ -20,9 +20,17 @@ import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { formatDuration, skippedCount } from "./test-counts";
+import {
+  clippedMessage,
+  messageIsLong,
+  moreFailingText,
+  moreFlakyText,
+  moreNotNamedText,
+  NAME_SEPARATOR,
+  splitTestName,
+} from "./test-messages";
 
 export { formatDuration, passedMeta, reportCounts, skippedCount } from "./test-counts";
-
 /*
  * The card drawer's Tests tab (phase 13; UI 5 layout): the newest test report Aftermath kept, as
  * stat chips (passed, failed, skipped, flaky), its duration and slot, the failing tests as cards
@@ -34,13 +42,8 @@ export { formatDuration, passedMeta, reportCounts, skippedCount } from "./test-c
  * the server checks against the card's own report.
  */
 
-/** A failure message longer than this (or than `MESSAGE_SHOWN_LINES`) shows its first part until "Show all". */
-const MESSAGE_SHOWN_MAX = 600;
-const MESSAGE_SHOWN_LINES = 6;
 /** The kept HTML report's file name (`<dataDir>/test-reports/<runId>/report.html`). */
 const HTML_REPORT_SUFFIX = ".html";
-/** How a test's name is joined (`spec.ts › describe › test`). */
-const NAME_SEPARATOR = " › ";
 const COPY = {
   testError: "Test error",
   openReport: "Open report",
@@ -81,23 +84,6 @@ function useSetUpMissing(projectId: string, active: boolean): string | null {
   }, [projectId, active]);
   return active ? missing : null;
 }
-
-/** Whether a message is folded: more than six lines or 600 characters. */
-export const messageIsLong = (text: string): boolean =>
-  text.length > MESSAGE_SHOWN_MAX || text.split("\n").length > MESSAGE_SHOWN_LINES;
-
-/** A long message's first six lines, at most 600 characters, then `…`. */
-export const clippedMessage = (text: string): string => {
-  if (!messageIsLong(text)) return text;
-  const lines = text.split("\n").slice(0, MESSAGE_SHOWN_LINES).join("\n");
-  return `${lines.slice(0, MESSAGE_SHOWN_MAX)}…`;
-};
-
-/** `spec.ts › describe › test`: the spec file (quiet), and the test's own title. */
-export const splitTestName = (name: string): { readonly spec: string | null; readonly test: string } => {
-  const parts = name.split(NAME_SEPARATOR);
-  return parts.length < 2 ? { spec: null, test: name } : { spec: parts[0]!, test: parts.slice(1).join(NAME_SEPARATOR) };
-};
 
 const FailureShot = memo(function FailureShot({ cardId, path, name }: { cardId: string; path: string; name: string }) {
   const [large, setLarge] = useState(false);
@@ -194,20 +180,39 @@ function FailureCard({
   );
 }
 
-function SkipList({ testId, tests, more }: { testId: string; tests: ReadonlyArray<TestSkip>; more: number }) {
+/**
+ * A list of tests with a reason each (skips, flakes). `rowTestId` names each row, so a flaky test
+ * never reads as a skip; `moreText` says what the cut part is.
+ */
+function TestList({
+  testId,
+  rowTestId,
+  tests,
+  more,
+  moreText,
+}: {
+  testId: string;
+  rowTestId: string;
+  tests: ReadonlyArray<TestSkip>;
+  more: number;
+  moreText: (n: number) => string;
+}) {
   if (tests.length === 0 && more === 0) return null;
   return (
     <ul data-testid={testId} className="flex flex-col gap-1.5">
       {tests.map((t, i) => (
-        <li key={i} data-testid="drawer-test-skip" className="max-w-[72ch] text-ui-base break-words text-text-muted">
+        <li key={i} data-testid={rowTestId} className="max-w-[72ch] text-ui-base break-words text-text-muted">
           <span className="text-text">{t.name}</span>
           {` — ${t.reason}`}
         </li>
       ))}
-      {more > 0 ? <li className="text-ui-base text-text-muted">{`And ${more} more not named.`}</li> : null}
+      {more > 0 ? <li className="text-ui-base text-text-muted">{moreText(more)}</li> : null}
     </ul>
   );
 }
+
+const SKIP_ROW = "drawer-test-skip";
+const FLAKY_ROW = "drawer-test-flaky-row";
 
 /** One count as a chip: a mark, the number, the word (`2 passed`). */
 function StatChip({ tone, icon, children, testId }: { tone: StatusTone; icon: IconName; children: ReactNode; testId: string }) {
@@ -355,7 +360,7 @@ export function CardTests({
           </ol>
           {shown.failuresOmitted !== undefined ? (
             <p data-testid="drawer-test-omitted" className="text-ui-base text-text-muted">
-              {`And ${shown.failuresOmitted} more failing ${shown.failuresOmitted === 1 ? "test" : "tests"} in the report.`}
+              {moreFailingText(shown.failuresOmitted)}
             </p>
           ) : null}
         </Group>
@@ -370,31 +375,46 @@ export function CardTests({
               </li>
             ))}
           </ol>
+          {(shown?.preExistingOmitted ?? 0) > 0 ? (
+            <p data-testid="drawer-test-preexisting-omitted" className="text-ui-base text-text-muted">
+              {moreFailingText(shown?.preExistingOmitted ?? 0)}
+            </p>
+          ) : null}
         </Group>
       ) : null}
       {flaky.length > 0 ? (
         <div data-testid="drawer-test-flaky">
           <Group title={COPY.flaky} icon="refresh">
-            <SkipList
+            <TestList
               testId="drawer-test-flaky-list"
+              rowTestId={FLAKY_ROW}
               tests={flaky.map((f) => ({ name: f.name, reason: firstLine(f.message) }))}
               more={shown?.flakyOmitted ?? 0}
+              moreText={moreFlakyText}
             />
           </Group>
         </div>
       ) : null}
       {shown !== null && reportSkips > 0 ? (
         <Group title={COPY.skipped} icon="skipped" count={reportSkips}>
-          <SkipList testId="drawer-test-skips" tests={shown.skipped ?? []} more={shown.skippedOmitted ?? 0} />
+          <TestList
+            testId="drawer-test-skips"
+            rowTestId={SKIP_ROW}
+            tests={shown.skipped ?? []}
+            more={shown.skippedOmitted ?? 0}
+            moreText={moreNotNamedText}
+          />
         </Group>
       ) : null}
       {sandboxSkips !== null ? (
         <div data-testid="drawer-sandbox-skips">
           <Group title={sandboxSkipsCopy(sandboxSkips.count)} icon="skipped">
-            <SkipList
+            <TestList
               testId="drawer-sandbox-skip-list"
+              rowTestId={SKIP_ROW}
               tests={sandboxSkips.tests}
               more={Math.max(0, sandboxSkips.count - sandboxSkips.tests.length)}
+              moreText={moreNotNamedText}
             />
           </Group>
         </div>

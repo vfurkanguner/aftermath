@@ -49,13 +49,14 @@ test("a server launched while the Keychain was locked never wipes the other serv
   const k = await load();
   lock();
   expect(k.readMcpSecrets()).toEqual({});
-  // A save now posts only what that server knows: nothing is written while the Keychain fails.
-  k.writeMcpSecrets({ "c/env/NEW": "ccc" });
+  // A save now posts only what that server knows: nothing is written while the Keychain fails,
+  // and the save says so (the main tells the server: Settings shows the values are not kept).
+  expect(k.writeMcpSecrets({ "c/env/NEW": "ccc" })).toBe(false);
   unlock();
   expect((await load()).readMcpSecrets()).toEqual({ "a/env/TOKEN": "aaa", "b/env/KEY": "bbb" });
 
   // Unlocked before the save: the file's other values are kept beside the new one, on every save.
-  k.writeMcpSecrets({ "c/env/NEW": "ccc" });
+  expect(k.writeMcpSecrets({ "c/env/NEW": "ccc" })).toBe(true);
   k.writeMcpSecrets({ "c/env/NEW": "ccc2" });
   expect((await load()).readMcpSecrets()).toEqual({ "a/env/TOKEN": "aaa", "b/env/KEY": "bbb", "c/env/NEW": "ccc2" });
 });
@@ -82,4 +83,14 @@ test("once a server starts with the whole map, its saves replace the file again"
   expect(k.launchSecrets().mcpSecrets).toEqual({ "a/env/TOKEN": "aaa", "b/env/KEY": "bbb" });
   k.writeMcpSecrets({ "b/env/KEY": "bbb" });
   expect((await load()).readMcpSecrets()).toEqual({ "b/env/KEY": "bbb" });
+});
+
+test("a save the Keychain refuses after a good launch reports it was not saved", async () => {
+  // Follow-ups batch 4: the server started with the Keychain working; it locks before a save.
+  const k = await load();
+  expect(k.writeMcpSecrets({ "a/env/TOKEN": "aaa" })).toBe(true);
+  lock();
+  expect(k.writeMcpSecrets({ "a/env/TOKEN": "new" })).toBe(false);
+  unlock();
+  expect((await load()).readMcpSecrets()).toEqual({ "a/env/TOKEN": "aaa" });
 });

@@ -4,21 +4,21 @@ import { Icon } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { StatusDot } from "@/components/ui/status";
 import {
-  getBoardCard,
   mergeCard,
   setMergeQueuePaused,
+  useBoardCard,
   useBoardMergeAuto,
   useBoardMergePaused,
   useBoardMergeQueue,
-  useColumnIds,
+  useBoardSelect,
 } from "@/data/board";
 import { cn } from "@/lib/utils";
 import {
-  canMerge,
   MERGE_NOW,
   MERGE_PASSED_THROUGH,
   MERGE_QUEUE_PAUSED,
   mergeQueueText,
+  nextMergeableId,
   PAUSE_MERGE_QUEUE,
   RESUME_MERGE_QUEUE,
 } from "./merge-view";
@@ -36,17 +36,15 @@ export function MergeQueueChip({ projectId }: { projectId: string }) {
   const auto = useBoardMergeAuto(projectId);
   const count = useBoardMergeQueue(projectId);
   const queue = mergeQueueText(count);
-  const mergeIds = useColumnIds(projectId, "merge");
   const [pausing, setPausing] = useState(false);
   const [merging, setMerging] = useState(false);
   const onPause = useCallback(() => {
     setPausing(true);
     void setMergeQueuePaused(projectId, !paused).finally(() => setPausing(false));
   }, [projectId, paused]);
-  // Read when the chip renders (each queue or column change re-renders it).
-  const next = mergeIds
-    .map((id) => getBoardCard(projectId, id))
-    .find((card) => card !== undefined && canMerge(card.column, card.merge, auto));
+  // Live: a Merge card's merge state changing (queued → conflict) re-reads it, not only the queue.
+  const nextId = useBoardSelect(projectId, (shown, card) => nextMergeableId(shown.merge, card, auto));
+  const next = useBoardCard(projectId, nextId ?? "");
   const onMergeNow = useCallback(() => {
     if (next === undefined) return;
     setMerging(true);

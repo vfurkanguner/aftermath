@@ -14,7 +14,11 @@ import { arbitraryLengths, contrast, over, rawColors, resolveColor, stripComment
  * Vitest hands CSS imports back empty (even `?raw`), so the stylesheet is read from disk. The web
  * package has no Node types: the one builtin is typed here.
  */
-type Fs = { readFileSync: (path: URL, encoding: "utf8") => string };
+type Fs = {
+  readFileSync: (path: URL, encoding: "utf8") => string;
+  readdirSync: (path: URL, options: { withFileTypes: true }) => { name: string; isDirectory: () => boolean; isFile: () => boolean }[];
+};
+const LUCIDE = /(?:from|import)\s*\(?\s*["']lucide-react(?:\/[^"']*)?["']/;
 const fs = (globalThis as unknown as { process: { getBuiltinModule: (id: "node:fs") => Fs } }).process.getBuiltinModule("node:fs");
 const css = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 
@@ -111,6 +115,41 @@ describe("token-check: icons are Phosphor, through the one Icon module", () => {
     const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as Record<string, Record<string, string> | undefined>;
     expect(pkg.dependencies?.["lucide-react"]).toBeUndefined();
     expect(pkg.devDependencies?.["lucide-react"]).toBeUndefined();
+  });
+
+  test("no lucide-react import or dependency anywhere in the workspace, not only apps/web/src", () => {
+    // Every app and package, e2e, scripts and the root configs (`vite.config.ts`, …): a hoisted or
+    // transitive copy would let a stray import build. Build output and installs are left out.
+    const root = new URL("../../../../", import.meta.url);
+    const SKIP = new Set(["node_modules", "dist", "out", "build", "release", "test-results", "coverage", ".git", ".vite", ".aftermath", "DerivedData", "Pods"]);
+    const CODE = /\.(?:[cm]?[jt]sx?)$/;
+    const hits: string[] = [];
+    const manifests: string[] = [];
+    const walk = (rel: string): void => {
+      for (const entry of fs.readdirSync(new URL(rel, root), { withFileTypes: true })) {
+        const path = `${rel}${entry.name}`;
+        if (entry.isDirectory()) {
+          if (!SKIP.has(entry.name)) walk(`${path}/`);
+        } else if (entry.name === "package.json") {
+          manifests.push(path);
+        } else if (CODE.test(entry.name) && path !== "apps/web/src/design/token-check.test.ts") {
+          if (LUCIDE.test(stripComments(fs.readFileSync(new URL(path, root), "utf8")))) hits.push(path);
+        }
+      }
+    };
+    for (const top of ["apps/", "packages/", "e2e/", "scripts/"]) walk(top);
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (entry.isFile() && CODE.test(entry.name) && LUCIDE.test(stripComments(fs.readFileSync(new URL(entry.name, root), "utf8")))) hits.push(entry.name);
+    }
+    manifests.push("package.json");
+    expect(hits).toEqual([]);
+    expect(manifests).toContain("apps/desktop/package.json");
+    for (const path of manifests) {
+      const pkg = JSON.parse(fs.readFileSync(new URL(path, root), "utf8")) as Record<string, Record<string, string> | undefined>;
+      for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+        expect(pkg[field]?.["lucide-react"], `${path} ${field}`).toBeUndefined();
+      }
+    }
   });
 
   test("@phosphor-icons/react is imported only by components/ui/icon.tsx, and pinned", () => {

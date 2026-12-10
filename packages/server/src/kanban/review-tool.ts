@@ -96,16 +96,31 @@ const EVIDENCE_CARRIED_NOTE = "carried from the last review";
  * check ("the webhook signature is never verified", "token verification is missing", "no cleanup
  * runs") is never read as asking for a test run.
  */
-const TEST_RUN_WORDS = String.raw`(?:e2e|end-to-end|test|tests|suite|playwright|ci|runtime)`;
+const TEST_RUN_WORDS = String.raw`(?:e2e|end-to-end|test|tests|suite|playwright|ci)`;
+/** An absence word, then at most a few words of the same clause. */
+const ABSENT = String.raw`\b(?:no|missing|without|lacks?|lacking|absent)\b[^.;:]{0,30}`;
+/**
+ * Where an absence claim about a run ends: the clause stops, or only says where or that nothing
+ * exists ("… exists on this HEAD", "… for the drag fix"). A run noun followed by a verb with an
+ * object is a claim about code ("no test runs the error path", "no CI run catches this", "missing
+ * test results are reported as passed", "the e2e run is missing the --repeat-each flag").
+ */
+const CLAUSE_END = String.raw`(?=\s*$|\s*[.;:,!?)]|\s+(?:exists?|on|for|at|against|yet|so\s+far|(?:has|have)\s+been|(?:was|were)\s+(?:done|made|recorded|attached))\b)`;
 /**
  * Phrases that claim only that tests were not run or their evidence is missing. A finding anchored
- * at a line points at code, so it is never read as one.
+ * at a line points at code, so it is never read as one. "Runtime" names a test run only before
+ * evidence or proof ("runtime verification of the token signature is missing" is a code claim).
  */
 const EVIDENCE_PATTERNS: ReadonlyArray<RegExp> = [
-  // "no e2e run exists", "missing test results", "without runtime evidence".
-  new RegExp(String.raw`\b(no|missing|without|lacks?|lacking|absent)\b[^.;]{0,30}\b${TEST_RUN_WORDS}\s+(runs?|results?|evidence|verification|proof|pass(es)?)\b`, "i"),
-  // "e2e evidence is missing", "test verification is required".
-  new RegExp(String.raw`\b${TEST_RUN_WORDS}\s+(evidence|verification|proof|results?|runs?)\b[^.;]{0,30}\b(missing|absent|lacking|required|needed)\b`, "i"),
+  // "missing test evidence", "without runtime evidence".
+  new RegExp(String.raw`${ABSENT}\b(?:${TEST_RUN_WORDS}|runtime)\s+(?:evidence|proof)\b`, "i"),
+  // "no e2e run exists", "missing test results:", "no e2e run on this HEAD".
+  new RegExp(String.raw`${ABSENT}\b${TEST_RUN_WORDS}\s+(?:runs?|results?|verification|pass(?:es)?)\b${CLAUSE_END}`, "i"),
+  // "e2e evidence is missing for the drag fix", "test verification is required".
+  new RegExp(
+    String.raw`\b(?:${TEST_RUN_WORDS}\s+(?:evidence|verification|proof|results?|runs?)|runtime\s+(?:evidence|proof))\b[^.;:]{0,30}\b(?:missing|absent|lacking|required|needed)\b${CLAUSE_END}`,
+    "i",
+  ),
   // "the required 5× verification is missing" (a repeat count names a test run).
   /\b\d+\s*[x×]\s*(verification|runs?|repeats?)\b[^.;]{0,30}\b(missing|absent|lacking|required|needed|not)\b/i,
   // "has not been run on this HEAD", "never ran against the branch".
@@ -127,6 +142,8 @@ const parseInstruction = (raw: unknown, i: number): TestInstruction | string => 
   if (item.spec !== undefined && item.spec !== null && typeof item.spec !== "string") return instructionInvalid(i, "spec must be a path string.");
   const spec = typeof item.spec === "string" ? item.spec.trim() : "";
   if (spec.length > REVIEW_TEXT_MAX) return instructionInvalid(i, "spec is too long.");
+  // The spec is inlined in the test turn's prompt: a path, never free text (put that in note).
+  if (/[\s`]/.test(spec)) return instructionInvalid(i, "spec must be one path, without spaces, newlines or backticks (put prose in note).");
   if (spec !== "" && (spec.startsWith("/") || spec.split(/[\\/]/).includes(".."))) {
     return instructionInvalid(i, "spec must be a path inside the worktree (relative, no ..).");
   }

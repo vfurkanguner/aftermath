@@ -262,8 +262,7 @@ const subscribeClosed = (cb: () => void): (() => void) => {
   closedListeners.add(cb);
   return () => closedListeners.delete(cb);
 };
-/** How many closed tabs "Reopen closed tab" could bring back (deleted threads included). */
-/** Only those `reopenClosedTab` would still bring back (read when a menu opens). */
+/** How many closed tabs `reopenClosedTab` would still bring back (deleted ones left out; read when a menu opens). */
 const reopenableCount = (): number => closed.filter(stillThere).length;
 export const useClosedTabCount = (): number => useSyncExternalStore(subscribeClosed, reopenableCount);
 
@@ -282,7 +281,6 @@ const subscribeLayout = (cb: () => void): (() => void) => {
   return () => layoutListeners.delete(cb);
 };
 export const useDockLayoutVersion = (): number => useSyncExternalStore(subscribeLayout, () => layoutVersion);
-export const closedTabCount = (): number => reopenableCount();
 
 /**
  * Remembers each closed tab (and where it was), and keeps every group pinned-first after adds and
@@ -326,6 +324,3 @@ export const installTabActions = (api: DockviewApi): (() => void) => {
     for (const s of subs) s.dispose();
   };
 };
-
-/** For tests and diagnostics: forget every closed tab. */
-export const forgetClosedTabs = (): void => setClosed([]);

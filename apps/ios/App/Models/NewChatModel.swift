@@ -138,7 +138,9 @@ final class NewCardModel {
     init(host: HostModel, projectId: String) {
         self.host = host
         // Each project keeps its own card draft: opening '+' elsewhere never wipes this one.
-        var d = DraftStore.card(host.id, projectId: projectId) ?? NewCardDraft(projectId: projectId)
+        // A project with none starts from the host's last column and agent/model choice.
+        var d = DraftStore.card(host.id, projectId: projectId)
+            ?? NewCardDraft.fresh(projectId: projectId, seed: DraftStore.cardSeed(host.id))
         d.projectId = projectId
         draft = d
     }

@@ -5,7 +5,6 @@ import {
   findingRounds,
   type PreviousFindingStatus,
   REVIEW_NO_VERDICT_COPY,
-  REVIEW_SEVERITIES,
   type ReviewFinding,
   type ReviewSeverity,
   ROUNDS_EXHAUSTED_COPY,
@@ -18,6 +17,7 @@ import { Meter } from "@/components/ui/progress";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { openCardThread } from "@/data/board";
 import { cn } from "@/lib/utils";
+import { groupBySeverity, type IndexedFinding } from "./review-groups";
 
 /*
  * The card drawer's Review tab (pipeline; UI 5 layout): the newest review run's verdict, its
@@ -86,21 +86,7 @@ const SHOWN_VIEW: Readonly<Record<Shown, { readonly label: string; readonly tone
   reviewing: { label: COPY.reviewing, tone: "running", icon: "review" },
 };
 
-interface Indexed {
-  readonly finding: ReviewFinding;
-  readonly round: FindingRound;
-  /** 1-based, as the reviewer numbered them (the previous round's checks name these). */
-  readonly n: number;
-}
-
-/** The findings by severity, most severe first, each group in the reviewer's order. */
-export const groupBySeverity = (findings: ReadonlyArray<ReviewFinding>, rounds: ReadonlyArray<FindingRound>) =>
-  REVIEW_SEVERITIES.map((severity) => ({
-    severity,
-    items: findings
-      .map((finding, i): Indexed => ({ finding, round: rounds[i] ?? "new", n: i + 1 }))
-      .filter((x) => x.finding.severity === severity),
-  })).filter((g) => g.items.length > 0);
+type Indexed = IndexedFinding;
 
 function FindingCard({ item, threadId, projectId }: { item: Indexed; threadId: string | null; projectId: string }) {
   const { finding, round } = item;

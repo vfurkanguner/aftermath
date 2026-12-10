@@ -70,6 +70,35 @@ test("an interrupted test is not run, never a failure, whatever outcome Playwrig
   assert.equal(marked.run.results.find((r) => r.titlePath.at(-1) === "cut mid-test").status, "skipped");
 });
 
+test("a retry interrupted after a failed attempt stays a failure, with that attempt's error", () => {
+  const lanes = [
+    {
+      lane: "functional",
+      report: lane(
+        [
+          [
+            "failed then cut",
+            "unexpected",
+            [
+              { status: "failed", error: { message: "expect(badge).toBeVisible() failed" } },
+              { status: "interrupted", error: { message: "Test was interrupted." } },
+            ],
+          ],
+          ["timed out then cut", "unexpected", [{ status: "timedOut" }, { status: "interrupted" }]],
+        ],
+        [BUDGET_ERROR],
+      ),
+    },
+  ];
+  const marked = markIncomplete(toReportDocument(lanes).doc, lanes);
+  const byTitle = (t) => marked.run.results.find((r) => r.titlePath.at(-1) === t);
+  assert.equal(byTitle("failed then cut").status, "failed");
+  assert.match(byTitle("failed then cut").attempts[0].error.message, /toBeVisible/);
+  assert.equal(byTitle("timed out then cut").status, "timed-out");
+  assert.equal(marked.run.summary.failed, 2);
+  assert.equal(marked.run.incomplete.notRun, 0);
+});
+
 test("a budget error is dropped whatever its result's shape (a file set, or none)", () => {
   const doc = {
     notes: [],

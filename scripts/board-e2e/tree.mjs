@@ -26,11 +26,38 @@ export function descendantsOf(pid, pairs) {
   return out;
 }
 
-/** `pid` and every process under it now, deepest first (one `ps` snapshot). */
-export function treeOf(pid) {
+const psAll = () => spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).stdout;
+const pgrepChildren = (pid) => spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).stdout;
+
+/** `pgrep -P` output → pids. */
+const parsePids = (out) =>
+  String(out ?? "")
+    .split("\n")
+    .map((l) => Number(l.trim()))
+    .filter((p) => Number.isInteger(p) && p > 0);
+
+/**
+ * `pid` and every process under it now, deepest first (one `ps` snapshot). Where `ps` does not list
+ * `pid` itself (a sandbox that hides the process table from `ps -A`), the tree is walked with
+ * `pgrep -P`, child by child, so Playwright and Electron under run.mjs are still stopped.
+ * `ps`/`pgrep`: the commands' output (tests pass fakes).
+ */
+export function treeOf(pid, { ps = psAll, pgrep = pgrepChildren } = {}) {
   if (pid === undefined || pid === null) return [];
-  const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
-  return [...descendantsOf(pid, parsePs(ps.stdout)), pid];
+  const pairs = parsePs(ps());
+  if (pairs.some(([p]) => p === pid)) return [...descendantsOf(pid, pairs), pid];
+  const out = [];
+  const seen = new Set([pid]);
+  const walk = (p) => {
+    for (const c of parsePids(pgrep(p))) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      walk(c);
+      out.push(c);
+    }
+  };
+  walk(pid);
+  return [...out, pid];
 }
 
 /**

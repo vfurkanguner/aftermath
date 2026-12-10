@@ -20,9 +20,12 @@ import {
   defaultTab,
   drawerStatus,
   LAMP_TONE,
+  openingTab,
   primaryAction,
+  reviewCountTone,
   secondaryActions,
 } from "./card-drawer/drawer-status";
+import { cn } from "@/lib/utils";
 import { ActivitySection, ProgressSection, RunsSection } from "./card-drawer/history-sections";
 import { ImagesSection } from "./card-drawer/images-section";
 import { DRAWER_COPY, useCardDrawer } from "./card-drawer/use-card-drawer";
@@ -63,6 +66,13 @@ const mergeStatusTone = (merge: CardMerge): StatusTone => {
   return merge.state === "merged" ? "success" : LAMP_TONE[MERGE_LAMP[merge.state]];
 };
 
+/** A tab's count chip by tone: failed tests are danger; a review's findings warn only with changes. */
+const COUNT_TONE_CLASS: Readonly<Partial<Record<StatusTone, string>>> = {
+  danger: "bg-status-danger-bg text-status-danger",
+  warning: "bg-status-warning-bg text-status-warning",
+  neutral: "bg-status-neutral-bg text-status-neutral",
+};
+
 /** While a run is going, the header's "running 12 m" is re-read every half minute. */
 const TICK_MS = 30_000;
 const useNow = (ticking: boolean): number => {
@@ -80,7 +90,8 @@ const useNow = (ticking: boolean): number => {
  * The card drawer (`card-drawer`): a sheet at the right of the board panel (UI 5). The header
  * holds the title, one status line with the one action for the card's state, and what went
  * wrong; under it four tabs (Overview · Review · Tests · Activity) scroll. It opens on the tab
- * that explains the card's state until the owner picks one. Its state lives in `useCardDrawer`;
+ * that explains the card's state, picked once as it opens (`openingTab`): a later state change
+ * never switches tabs under the owner. Its state lives in `useCardDrawer`;
  * the parts under `card-drawer/` only draw it. Escape closes it; focus stays inside it while it is
  * open and goes back to the card when it closes.
  */
@@ -91,15 +102,20 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const { detail, live, shown, worktree, actions } = d;
   const maxRounds = useBoardAutoRounds(projectId);
   const mergeAuto = useBoardMergeAuto(projectId);
+  // Per card: the board mounts a new drawer for each card (`key={cardId}`), so neither carries over.
   const [picked, setPicked] = useState<DrawerTab | null>(null);
   const [merging, setMerging] = useState(false);
-  useEffect(() => setPicked(null), [cardId]);
 
   const rounds = { used: detail?.autoRounds ?? 0, max: maxRounds };
   const running = live?.badge === "running" || live?.badge === "reviewing";
   const now = useNow(running);
   const status = live !== undefined ? drawerStatus(live, detail?.runs ?? [], rounds, now) : null;
-  const tab: DrawerTab = picked ?? (live !== undefined ? defaultTab(live, detail) : "overview");
+  // The opening tab is picked once, when the card and its detail are read; until then, the live guess.
+  const opening = openingTab(live, detail, detail !== null || d.loadError !== null);
+  useEffect(() => {
+    if (picked === null && opening !== null) setPicked(opening);
+  }, [picked, opening]);
+  const tab: DrawerTab = picked ?? opening ?? (live !== undefined ? defaultTab(live, detail) : "overview");
 
   const mergeable = live !== undefined && canMerge(live.column, live.merge, mergeAuto);
   const set = { ...actions, canMerge: mergeable };
@@ -120,6 +136,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const words = { ruleFile: actions.ruleFile, retryRemoval: actions.retryRemoval, merging };
   const lastError = detail !== null ? runsError(detail) : null;
   const findings = detail?.review?.report?.findings.length ?? 0;
+  const reviewTone = reviewCountTone(detail?.review?.report?.verdict);
   const failed = detail?.testReport?.failed ?? 0;
   const activity = detail !== null ? activityShown(detail, live?.badge) : [];
   const cardMerge = live?.merge ?? null;
@@ -178,11 +195,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
                   {count > 0 ? (
                     <span
                       data-testid="drawer-tab-count"
-                      className={
-                        t === "tests"
-                          ? "rounded-full bg-status-danger-bg px-1.5 text-ui-xs text-status-danger tabular-nums"
-                          : "rounded-full bg-status-warning-bg px-1.5 text-ui-xs text-status-warning tabular-nums"
-                      }
+                      data-tone={t === "tests" ? "danger" : reviewTone}
+                      className={cn("rounded-full px-1.5 text-ui-xs tabular-nums", COUNT_TONE_CLASS[t === "tests" ? "danger" : reviewTone])}
                     >
                       {count}
                     </span>

@@ -12,7 +12,9 @@ import * as Projects from "../db/projects.js";
 import * as TestFlakes from "../db/test-flakes.js";
 import {
   FLAKY_CARD_OPENED_LINE,
+  flakyBadgeExpiresInMs,
   flakyCardDescription,
+  flakyCardListed,
   flakyCardNames,
   flakyCardTitle,
   flakyCount,
@@ -98,6 +100,8 @@ describe("the kept report", () => {
     expect(outcome.report.failures).toEqual([]);
     expect(outcome.report.flaky).toEqual([{ name: WOBBLY, message: "rpc GetCard: no Exit within 5000 ms" }]);
     expect(outcome.report.commit).toBe(SHA);
+    // The ledger's input: every flaky test, uncapped.
+    expect(outcome.flakyAll).toEqual([{ name: WOBBLY, message: "rpc GetCard: no Exit within 5000 ms" }]);
   });
 
   test("a real failure beside a flaky one: the run fails, and the report still lists the flaky one", async () => {
@@ -227,10 +231,95 @@ describe("the flaky ledger", () => {
         expect(cards[0]?.title).toBe("Flaky tests: drops the card, scroll keeps its place");
         expect(flakyCardNames(cards[0]?.description ?? "")).toEqual([WOBBLY, OTHER]);
 
-        // A test already on the card flaking again changes nothing.
-        expect(yield* flakyLedgerWrite(yield* card(), "r6", report(WOBBLY), day(9))).toBeNull();
-        expect(yield* flakyCards()).toHaveLength(1);
+        // A test already on the card flaking again refreshes its evidence (no second card, no
+        // "added" line).
+        const linesBefore = (yield* CardActivity.list(id ?? "", 20)).length;
+        expect(yield* flakyLedgerWrite(yield* card(), "r6", report(WOBBLY), day(9))).toBe(id);
+        cards = yield* flakyCards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]?.description).toContain("Flaky 4 times in the last 7 days:");
+        expect((yield* CardActivity.list(id ?? "", 20)).length).toBe(linesBefore);
         expect(yield* flakyCount(projectId, day(9))).toBe(2);
+      }),
+    );
+  });
+
+  test("the card's tests are its keys: an edited heading or a hand-made 'Flaky tests: …' card changes nothing", async () => {
+    await boot(
+      Effect.gen(function* () {
+        // The owner's own card, titled like the policy's: never taken over.
+        yield* Cards.insert({
+          id: "mine",
+          projectId,
+          column: "todo",
+          rank: "a0",
+          title: "Flaky tests: investigate the drag",
+          description: "My notes.",
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: "claude-default",
+        });
+        for (const [i, d] of [3, 4, 5].entries()) yield* flakyLedgerWrite(yield* card(), `a${i}`, report(WOBBLY), day(d));
+        const mine = Option.getOrThrow(yield* Cards.get("mine"));
+        expect(mine.description).toBe("My notes.");
+        const policy = (yield* flakyCards()).find((c) => c.id !== "mine");
+        expect(flakyCardListed(policy!)).toEqual([WOBBLY]);
+        expect(policy?.followUpKeys).toEqual([`flaky:${WOBBLY}`]);
+        // Someone edits the heading while it waits: the next flake is not appended as a new test.
+        yield* Cards.update(policy!.id, { description: "Rewritten by hand." });
+        yield* flakyLedgerWrite(yield* card(), "a4", report(WOBBLY), day(6));
+        const after = Option.getOrThrow(yield* Cards.get(policy!.id));
+        expect(flakyCardNames(after.description)).toEqual([WOBBLY]);
+        expect((yield* CardActivity.list(policy!.id, 20)).map((a) => a.text).filter((t) => t.startsWith("Flaky tests added"))).toEqual([]);
+        expect(yield* flakyCards()).toHaveLength(2);
+      }),
+    );
+  });
+
+  test("after its flaky card is Done, only flakes since then count for a test", async () => {
+    await boot(
+      Effect.gen(function* () {
+        for (const [i, d] of [1, 2, 3].entries()) yield* flakyLedgerWrite(yield* card(), `a${i}`, report(WOBBLY), day(d));
+        const first = (yield* flakyCards())[0];
+        yield* Cards.move(first?.id ?? "", "done", "a9");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE cards SET updated_at = ${day(4).toISOString()} WHERE id = ${first?.id ?? ""}`;
+        // One flake after the fix: no new card, though 4 are in the window.
+        expect(yield* flakyLedgerWrite(yield* card(), "b0", report(WOBBLY), day(5))).toBeNull();
+        expect(yield* flakyCards()).toHaveLength(1);
+        // Three since the fix: a new card, with only those as evidence.
+        yield* flakyLedgerWrite(yield* card(), "b1", report(WOBBLY), day(6));
+        const id = yield* flakyLedgerWrite(yield* card(), "b2", report(WOBBLY), day(7));
+        expect(id).not.toBeNull();
+        const fresh = Option.getOrThrow(yield* Cards.get(id ?? ""));
+        expect(fresh.description).toContain("Flaky 3 times in the last 7 days:");
+        expect(fresh.description).not.toContain("2026-12-02");
+      }),
+    );
+  });
+
+  test("every flaky test of the run is recorded, past the report's cap", async () => {
+    await boot(
+      Effect.gen(function* () {
+        const names = Array.from({ length: 55 }, (_, i) => `phase-${i}.spec.ts › t${i}`);
+        const all = names.map((name) => ({ name, message: "boom" }));
+        const capped: TestReport = { ...report(...names.slice(0, 50)), flakyOmitted: 5 };
+        yield* flakyLedgerWrite(yield* card(), "r", capped, day(9), all);
+        expect(yield* flakyCount(projectId, day(9))).toBe(55);
+        expect((yield* CardActivity.list("card-1", 10)).map((a) => a.text)).toContain(flakyRunLine(55));
+      }),
+    );
+  });
+
+  test("the badge's next change: when the oldest flake in the window leaves it", async () => {
+    await boot(
+      Effect.gen(function* () {
+        expect(yield* flakyBadgeExpiresInMs(projectId, day(9))).toBeNull();
+        yield* flakyLedgerWrite(yield* card(), "r1", report(WOBBLY), day(3));
+        yield* flakyLedgerWrite(yield* card(), "r2", report(OTHER), day(5));
+        // Day 3's flake leaves the 7-day window on day 10.
+        expect(yield* flakyBadgeExpiresInMs(projectId, day(9))).toBe(24 * 60 * 60_000);
       }),
     );
   });
@@ -294,5 +383,7 @@ describe("the card's copy", () => {
     const description = flakyCardDescription(names, flakes);
     expect(Buffer.byteLength(description, "utf8")).toBeLessThanOrEqual(CARD_DESCRIPTION_MAX_BYTES);
     expect(description).toContain("Never skip a test, add retries, or raise a timeout to hide it.");
+    // The tests cut for size are still named (or counted), not silently dropped.
+    expect(description).toMatch(/Also flaky, evidence left out \(the description's size limit\): /);
   });
 });

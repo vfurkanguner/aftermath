@@ -1,4 +1,5 @@
-import type { McpSecrets, SERVER_TO_SHELL } from "@aftermath/contracts";
+import type { McpSecrets, SERVER_TO_SHELL, SHELL_TO_SERVER } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
 
 /*
  * MCP servers (Settings, per project): the managed servers' secret values. The desktop main keeps
@@ -11,8 +12,13 @@ import type { McpSecrets, SERVER_TO_SHELL } from "@aftermath/contracts";
 export type SecretKind = "env" | "header";
 
 export interface McpSecretStore {
-  /** Whether a change outlives this process (the Keychain is reachable). */
+  /**
+   * Whether a change outlives this process: a desktop main holds them, and its Keychain saved the
+   * last change (follow-ups batch 4: a locked Keychain at save time is told, not silent).
+   */
   readonly kept: boolean;
+  /** The main's answer to the last change (`mcp-secrets-kept`). */
+  readonly setKept: (kept: boolean) => void;
   readonly get: (serverId: string, kind: SecretKind, key: string) => string | undefined;
   readonly has: (serverId: string, kind: SecretKind, key: string) => boolean;
   /**
@@ -36,8 +42,14 @@ export const makeMcpSecretStore = (
 ): McpSecretStore => {
   const values = new Map<string, string>(Object.entries(initial ?? {}));
   const persist = () => post?.({ type: "mcp-secrets", values: Object.fromEntries(values) });
+  let saved = true;
   return {
-    kept: post !== null,
+    get kept() {
+      return post !== null && saved;
+    },
+    setKept: (kept) => {
+      saved = kept;
+    },
     get: (serverId, kind, key) => values.get(keyOf(serverId, kind, key)),
     has: (serverId, kind, key) => values.has(keyOf(serverId, kind, key)),
     update: (serverId, set, drop) => {
@@ -63,3 +75,11 @@ export const makeMcpSecretStore = (
     },
   };
 };
+
+/** Applies the main's Keychain answers (`mcp-secrets-kept`) to `store` until interrupted. */
+export const followMcpSecretsKept = (store: McpSecretStore, messages: Stream.Stream<SHELL_TO_SERVER>): Effect.Effect<void> =>
+  Stream.runForEach(messages, (message) =>
+    Effect.sync(() => {
+      if (message.type === "mcp-secrets-kept") store.setKept(message.kept);
+    }),
+  );

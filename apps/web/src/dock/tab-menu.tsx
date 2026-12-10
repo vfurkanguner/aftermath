@@ -395,8 +395,9 @@ function TabMenuItems({ panelId }: { panelId: string }) {
           Move to new group
         </ContextMenuSubTrigger>
         <ContextMenuSubContent>
-          <Entry testId="tab-menu-new-group-right" icon="sidePanel" label="Right" shortcut="split-right" onSelect={() => moveTabToNewGroup(panelId, "right")} />
-          <Entry testId="tab-menu-new-group-down" icon="bottomPanel" label="Down" shortcut="split-down" onSelect={() => moveTabToNewGroup(panelId, "below")} />
+          {/* No key hints: ⌘\ and ⌘⇧\ open a new chat in a split, they do not move this tab. */}
+          <Entry testId="tab-menu-new-group-right" icon="sidePanel" label="Right" onSelect={() => moveTabToNewGroup(panelId, "right")} />
+          <Entry testId="tab-menu-new-group-down" icon="bottomPanel" label="Down" onSelect={() => moveTabToNewGroup(panelId, "below")} />
         </ContextMenuSubContent>
       </ContextMenuSub>
       <ContextMenuSub>

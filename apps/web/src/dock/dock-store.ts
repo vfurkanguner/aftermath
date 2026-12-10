@@ -17,6 +17,7 @@ import {
   write as writeTerminal,
 } from "@/terminal/terminal-client";
 import { dropSideTabs, rekeySideTabs } from "@/side/side-tabs-store";
+import { markPruned } from "./restore-guard";
 import {
   ACCOUNT_TERMINAL_TITLE,
   releaseAccountPanel,
@@ -326,17 +327,15 @@ const forgetChat = (key: string): void => {
 };
 
 /**
- * Panels closed by `closeSilently` during this task: a restore's prune is no close of the owner's,
- * so "Reopen closed tab" never offers it (`tab-actions`, whose listener runs after ours).
+ * A restore's prune is no close of the owner's, so "Reopen closed tab" never offers it
+ * (`restore-guard`; `tab-actions`' listener runs after ours).
  */
-const prunedNow = new Set<string>();
-export const wasClosedSilently = (panelId: string): boolean => prunedNow.has(panelId);
+export { asRestore, wasClosedSilently } from "./restore-guard";
 
 /** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
 export const closeSilently = (panel: IDockviewPanel): void => {
   silentRemovals.add(panel.id);
-  prunedNow.add(panel.id);
-  queueMicrotask(() => prunedNow.delete(panel.id));
+  markPruned(panel.id);
   panel.api.close();
   // Cleared by the removal; a close that removed nothing must not leave the id behind.
   silentRemovals.delete(panel.id);

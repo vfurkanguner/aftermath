@@ -4,6 +4,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { CollapsibleSection } from "@/components/ui/section";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { DrawerSection } from "./drawer-section";
+import { RUN_STATE_LABEL } from "./drawer-status";
 
 const RELATIVE_UNITS: readonly [number, string][] = [
   [86_400_000, "d"],
@@ -167,7 +168,7 @@ export function RunsSection({ runs }: RunsSectionProps) {
             >
               <Icon name={kind.icon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{kind.label}</span>
-              <StatusBadge tone={RUN_STATE_TONE[run.state] ?? "neutral"}>{run.state}</StatusBadge>
+              <StatusBadge tone={RUN_STATE_TONE[run.state] ?? "neutral"}>{RUN_STATE_LABEL[run.state] ?? run.state}</StatusBadge>
               <time dateTime={at} title={fullTime(at)} className="w-20 shrink-0 text-right text-ui-sm text-text-muted tabular-nums">
                 {relativeTime(at, now)}
               </time>

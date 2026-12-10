@@ -141,7 +141,7 @@ import {
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
-import { setLiveWorktrees } from "../agents/orphan-suites.js";
+import { type CardWorktreeView, ownWorktrees, setLiveWorktrees } from "../agents/orphan-suites.js";
 import { testRunEnded } from "./run-ended.js";
 import {
   accountRateLimit,
@@ -273,6 +273,8 @@ import {
   LONE_RUN_WORKERS,
   promotable,
   refreshedAppKey,
+  historyWholeSuiteMs,
+  SUITE_HISTORY_MIN_RUNS,
   SUITE_HISTORY_RUNS,
   suiteBudgetMs,
   suiteRunSampleOf,
@@ -1608,18 +1610,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     // in an existing card worktree only when it is one of THIS server's card worktrees (review
     // round 3: another Aftermath, an e2e instance or a second dev server, knows nothing of the
     // owner's runs) and no live run of this server uses it; unknown (a failed read) kills none.
-    setLiveWorktrees(() =>
+    // Follow-ups batch 4: a card worktree whose card's chat has a live turn (the owner's, not a run)
+    // is live too; the reader is cleared when this engine's scope closes.
+    const clearLiveWorktrees = setLiveWorktrees(() =>
       Effect.runPromise(
         Effect.gen(function* () {
           const all = yield* Worktrees.listCardWorktrees().pipe(withDb);
           const liveCards = new Set([...runs.values()].map((r) => r.cardId));
-          return {
-            known: new Set(all.map((w) => w.path)) as ReadonlySet<string>,
-            live: new Set(all.filter((w) => w.cardId !== null && liveCards.has(w.cardId)).map((w) => w.path)) as ReadonlySet<string>,
-          };
+          const views: CardWorktreeView[] = [];
+          for (const w of all) {
+            const card = w.cardId === null || liveCards.has(w.cardId) ? Option.none() : yield* Cards.get(w.cardId).pipe(withDb);
+            views.push({ path: w.path, cardId: w.cardId, chats: [Option.isSome(card) ? card.value.threadId : null, w.threadId] });
+          }
+          return ownWorktrees(views, liveCards, (threadId) => chat.turnActivity(threadId) !== null);
         }).pipe(Effect.catchCause(() => Effect.succeed(null))),
       ),
     );
+    yield* Effect.addFinalizer(() => Effect.sync(clearLiveWorktrees));
     const projectLocks = new Map<string, Semaphore.Semaphore>();
     const gitLocks = new Map<string, Semaphore.Semaphore>();
     const promoteLock = yield* Semaphore.make(1);
@@ -2515,23 +2522,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * machine's parallelism and the suites running now (`suiteWorkers`: fewer beside a whole-suite
      * run), its time limit from the project's measured whole-suite runs (their `runMs`), the
      * selection's size and the workers, with the main check's reserve (`suiteBudgetMs`); the limit
-     * starts at the go, so queue time never counts.
+     * starts at the go, so queue time never counts. The run joins the whole-suite queue at once, in
+     * the order the plans asked; the history is read at its go (review of 2026-12-10: read first,
+     * two runs joined in the order their reads finished).
      */
     const requestSuiteSlot = (run: SuiteHolder, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
-      Effect.runPromise(
-        CardRuns.wholeSuiteReports(run.projectId, SUITE_HISTORY_RUNS * 2).pipe(
-          withDb,
-          Effect.map((reports) => reports.flatMap((r) => suiteRunSampleOf(r) ?? [])),
-          // No history readable: the owner's timeout, scaled, as with too few runs.
-          Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<SuiteRunSample>)),
+      grantSuiteSlot(run, plan, baseMs, () =>
+        Effect.runPromise(
+          CardRuns.wholeSuiteReports(run.projectId, SUITE_HISTORY_RUNS * 2).pipe(
+            withDb,
+            Effect.map((reports) => reports.flatMap((r) => suiteRunSampleOf(r) ?? [])),
+            // No history readable: as with too few runs.
+            Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<SuiteRunSample>)),
+          ),
         ),
-      ).then((history) => grantSuiteSlot(run, plan, baseMs, history));
+      );
 
     const grantSuiteSlot = (
       run: SuiteHolder,
       plan: SuitePlan,
       baseMs: number,
-      history: ReadonlyArray<SuiteRunSample>,
+      readHistory: () => Promise<ReadonlyArray<SuiteRunSample>>,
     ): Promise<SuiteGrant> =>
       new Promise<SuiteGrant>((resolve) => {
         const go = () => {
@@ -2547,10 +2558,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             whole: plan.wholeSuite,
           });
           run.workers = workers;
-          resolve({
-            slot: plan.wholeSuite ? "whole-suite" : "test",
-            workers,
-            timeoutMs: suiteBudgetMs({
+          void readHistory().then((history) => {
+            const timeoutMs = suiteBudgetMs({
               baseMs,
               workers,
               wholeSuite: plan.wholeSuite,
@@ -2558,7 +2567,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               suiteTests: plan.suiteTests,
               reserveMs: plan.reserveMs,
               history,
-            }),
+            });
+            // Review of 2026-12-10: say why a whole-suite run may hold its slot this long (a hung
+            // suite holds it up to the ceiling while nothing is measured yet).
+            if (plan.wholeSuite && historyWholeSuiteMs(history, workers) === null) {
+              Effect.runFork(
+                log(`suite run ${run.id} gets the ${Math.round(timeoutMs / 60_000)} min ceiling: fewer than ${SUITE_HISTORY_MIN_RUNS} measured whole-suite runs`),
+              );
+            }
+            resolve({ slot: plan.wholeSuite ? "whole-suite" : "test", workers, timeoutMs });
           });
         };
         // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
@@ -2876,7 +2893,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // ledger, whatever the outcome; enough of them open the "Flaky tests" Todo card.
               decided.flakyCard =
                 outcome.kind !== "error" && Option.isSome(current)
-                  ? yield* flakyLedgerWrite(current.value, run.id, outcome.report)
+                  ? yield* flakyLedgerWrite(current.value, run.id, outcome.report, new Date(), outcome.flakyAll)
                   : null;
               const card =
                 Option.isSome(current) && current.value.column === "test" && (!retry || liveRunOf(run.cardId) === undefined)

@@ -2,12 +2,12 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ManagedMcpServerInput, SERVER_TO_SHELL } from "@aftermath/contracts";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
-import { makeMcpSecretStore } from "./secrets.js";
+import { followMcpSecretsKept, makeMcpSecretStore } from "./secrets.js";
 import { mcpServersLayer, McpServersService } from "./service.js";
 
 const root = mkdtempSync(join(tmpdir(), "aftermath-mcp-servers-"));
@@ -206,4 +206,18 @@ test("values of servers that no longer exist are dropped at start", async () => 
   const t = setup("orphans", { "gone/env/X": "1" });
   await t.run((s, pid) => s.list(pid));
   expect(t.secrets.has("gone", "env", "X")).toBe(false);
+});
+
+test("a save the Keychain refused shows as not kept until a later save is kept", async () => {
+  // Follow-ups batch 4: the main answers every save; a locked Keychain is told, not silent.
+  const t = setup("kept");
+  expect((await t.run((s, pid) => s.list(pid))).secretsKept).toBe(true);
+  await Effect.runPromise(followMcpSecretsKept(t.secrets, Stream.make({ type: "mcp-secrets-kept" as const, kept: false })));
+  expect((await t.run((s, pid) => s.list(pid))).secretsKept).toBe(false);
+  await Effect.runPromise(followMcpSecretsKept(t.secrets, Stream.make({ type: "mcp-secrets-kept" as const, kept: true })));
+  expect((await t.run((s, pid) => s.list(pid))).secretsKept).toBe(true);
+  // Without a desktop main nothing is ever kept, whatever is said.
+  const alone = makeMcpSecretStore(undefined, null);
+  alone.setKept(true);
+  expect(alone.kept).toBe(false);
 });

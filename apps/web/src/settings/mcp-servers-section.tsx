@@ -43,7 +43,7 @@ const SOURCE_LABEL: Record<McpConfigSource, string> = {
 const CONFIGURED_NOTE = "Found in your Claude config and the repo's .mcp.json. Change them there.";
 const MANAGED_NOTE =
   "Servers you add here run on your own chats in this project. Values marked secret are kept in the macOS Keychain.";
-const NOT_KEPT_NOTE = "This server has no Keychain: secret values last until it stops.";
+const NOT_KEPT_NOTE = "Secret values are not saved in the Keychain (none here, or it refused the last save): they last until this server stops.";
 const NONE_CONFIGURED = "No servers in your Claude config or .mcp.json for this project.";
 const NONE_MANAGED = "No servers added here yet";
 const NONE_MANAGED_HINT = "Add one to run it on your own chats in this project.";
