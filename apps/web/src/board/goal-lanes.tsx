@@ -8,7 +8,8 @@ import { useBoardCard, useBoardSelect, useColumnIds, useDropIndicator, useGoalId
 import { BoardCard } from "./board-card";
 import { useBoardActions } from "./board-context";
 import { COLUMN_ICON } from "./card-drawer/drawer-header";
-import { toggleLane, useCollapsedLanes, useGoalFilter } from "./board-ui-store";
+import { columnCountText, shownCount, toggleLane, useBoardFilter, useCollapsedLanes, useGoalFilter } from "./board-ui-store";
+import { NewCard } from "./new-card";
 import {
   goalNeedsYou,
   goalProgressOf,
@@ -135,6 +136,11 @@ const Lane = memo(function Lane({
   collapsed: boolean;
 }) {
   const count = BOARD_COLUMNS.reduce((n, c) => n + lists[c].length, 0);
+  // As the columns count: `shown/total` while the toolbar's filter hides some of the lane's cards.
+  const query = useBoardFilter(projectId);
+  const shown = useBoardSelect(projectId, (_lists, card) =>
+    BOARD_COLUMNS.reduce((n, c) => n + shownCount(lists[c], (id) => card(id)?.title, query), 0),
+  );
   const goal = useBoardCard(projectId, laneId);
   const name = laneId === NO_GOAL_LANE ? NO_GOAL_LABEL : (goal?.title ?? "");
   const bodyId = `lane-${projectId}-${laneId === NO_GOAL_LANE ? "none" : laneId}`;
@@ -165,8 +171,12 @@ const Lane = memo(function Lane({
         ) : (
           <GoalLaneTitle projectId={projectId} goalId={laneId} />
         )}
-        <span data-testid="lane-count" className="min-w-5 rounded-full bg-surface-2 px-1.5 text-center text-ui-xs text-text-muted tabular-nums">
-          {count}
+        <span
+          data-testid="lane-count"
+          data-shown={shown === count ? undefined : shown}
+          title={shown === count ? undefined : `${shown} of ${count} match the filter`}
+          className="min-w-5 rounded-full bg-surface-2 px-1.5 text-center text-ui-xs text-text-muted tabular-nums">
+          {columnCountText(shown, count)}
         </span>
       </header>
       {collapsed ? null : (
@@ -180,14 +190,28 @@ const Lane = memo(function Lane({
   );
 });
 
-/** The columns' names once, above the lanes, so each lane needs no header of its own. */
-function LaneColumnHeads() {
+/**
+ * The columns' names once, above the lanes, so each lane needs no header of its own. Backlog and
+ * To do keep their `+` form here, so the toolbar's New card and the goal drawer's "Add card to this
+ * goal" open it in this view too (the new card shows in its goal's lane).
+ */
+function LaneColumnHeads({ projectId }: { projectId: string }) {
   return (
-    <div aria-hidden="true" className="sticky top-0 z-10 flex gap-3 bg-bg pb-1">
+    <div className="sticky top-0 z-10 flex gap-3 bg-bg pb-1">
       {BOARD_COLUMNS.map((column) => (
-        <div key={column} className="board-lane-cell flex h-8 flex-1 basis-0 items-center gap-2 px-3 text-ui-sm font-medium text-text">
-          <Icon name={COLUMN_ICON[column]} size="sm" className="text-text-muted" />
-          <span className="truncate">{BOARD_COLUMN_LABELS[column]}</span>
+        <div
+          key={column}
+          data-testid="lane-column-head"
+          data-column={column}
+          className="board-lane-cell flex min-h-8 flex-1 basis-0 flex-wrap items-center gap-x-2 px-3 text-ui-sm font-medium text-text"
+        >
+          <span className="flex h-8 min-w-0 items-center gap-2">
+            <Icon name={COLUMN_ICON[column]} size="sm" className="text-text-muted" aria-hidden="true" />
+            <span className="truncate">{BOARD_COLUMN_LABELS[column]}</span>
+          </span>
+          {column === "backlog" || column === "todo" ? (
+            <NewCard projectId={projectId} column={column} label={BOARD_COLUMN_LABELS[column]} />
+          ) : null}
         </div>
       ))}
     </div>
@@ -219,7 +243,7 @@ export function GoalLanes({ projectId }: { projectId: string }) {
       data-testid="board-lanes"
       className="board-columns flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-4 pt-1 pb-4"
     >
-      <LaneColumnHeads />
+      <LaneColumnHeads projectId={projectId} />
       {shownLanes.map(([laneId, lists]) => (
         <Lane key={laneId === NO_GOAL_LANE ? "none" : laneId} projectId={projectId} laneId={laneId} lists={lists} collapsed={collapsed.has(laneId)} />
       ))}

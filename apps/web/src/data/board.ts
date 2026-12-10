@@ -356,7 +356,12 @@ const isGoalId = (entry: Entry, id: string): boolean => {
 };
 
 /** The goals of `entry` in board order (column by column, as the server lists them). */
-const goalIdsOf = (entry: Entry): string[] => BOARD_COLUMNS.flatMap((c) => entry.server[c].filter((id) => isGoalId(entry, id)));
+const goalIdsOf = (entry: Entry): string[] => {
+  const ids = BOARD_COLUMNS.flatMap((c) => entry.server[c].filter((id) => isGoalId(entry, id)));
+  // A goal made in this window before a snapshot lists it (`createCard`) stays, at the end.
+  for (const id of entry.meta.goals) if (!ids.includes(id) && isGoalId(entry, id)) ids.push(id);
+  return ids;
+};
 
 const isFollowUpId = (entry: Entry, id: string): boolean => {
   const card = entry.cards.get(id);

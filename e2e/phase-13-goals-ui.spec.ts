@@ -155,6 +155,24 @@ test("goals-ui-swimlanes-persisted", async () => {
   await expect(lane.getByTestId("card-goal-chip")).toHaveCount(0);
   await screenshot(e.page, "goals-ui-swimlanes-persisted", "lanes");
 
+  // "Add card to this goal" works in this view too: the Backlog form above the lanes opens with
+  // the goal picked, and the card lands in the goal's lane. The toolbar's New card opens it too.
+  await lane.getByTestId("lane-open-goal").click();
+  await e.page.locator('[data-testid="card-drawer"][data-kind="goal"]').getByTestId("goal-add-card").click();
+  const head = e.page.locator('[data-testid="lane-column-head"][data-column="backlog"]');
+  await expect(head.getByTestId("new-card-goal")).toHaveAttribute("data-goal-id", goal.id, { timeout: UI_MS });
+  await head.getByTestId("new-card-input").fill("lane added");
+  await head.getByTestId("new-card-input").press("Enter");
+  await expect(lane.getByTestId("board-card").filter({ hasText: "lane added" })).toHaveCount(1, { timeout: UI_MS });
+  await expect(lane.getByTestId("lane-progress")).toHaveText("0/2");
+  await e.page.getByTestId("board-new-card").click();
+  await expect(head.getByTestId("new-card-input")).toBeVisible({ timeout: UI_MS });
+  await head.getByTestId("new-card-input").press("Escape");
+  // The text filter: a lane's count says how many of its cards show.
+  await e.page.getByTestId("board-filter").fill("lane added");
+  await expect(lane.getByTestId("lane-count")).toHaveText("1/2", { timeout: UI_MS });
+  await e.page.getByTestId("board-filter-clear").click();
+
   // A lane folds away.
   await lane.getByTestId("lane-toggle").click();
   await expect(lane).toHaveAttribute("data-collapsed", "true");
