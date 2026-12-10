@@ -1,3 +1,4 @@
+import AftermathDesign
 import AftermathKit
 import SwiftUI
 
@@ -13,60 +14,41 @@ struct ComposerBar: View {
     var body: some View {
         @Bindable var model = model
         let queues = model.queues(summary)
-        VStack(alignment: .leading, spacing: 6) {
+        ComposerBarShell {
             if !host.isConnected {
-                Text(host.stateText).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
+                    .frame(maxWidth: .infinity)
             }
             if let error = model.actionError {
-                HStack {
-                    Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
-                    Spacer()
-                    Button { model.clearActionError() } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                }
-                .accessibilityIdentifier("composer-error")
+                InlineNotice(text: error) { model.clearActionError() }
+                    .accessibilityIdentifier("composer-error")
             }
             QueueList(host: host, model: model)
             if model.lastQueued {
-                Label("Queued: it's sent when the running turn ends", systemImage: "clock")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("composer-queued")
+                HStack(spacing: Theme.Space.s1) {
+                    Icon(.clock, size: .sm)
+                    Text("Queued: it's sent when the running turn ends")
+                }
+                .font(Theme.Typeface.sm)
+                .foregroundStyle(Theme.textMuted)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("composer-queued")
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(queues ? "Queue a message" : "Message", text: $model.draft, axis: .vertical)
-                    .lineLimit(1 ... 6)
-                    .focused($focused)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
-                    .accessibilityIdentifier("composer-input")
-                if model.turnRunning {
-                    Button { model.stopTurn(on: host.connection) } label: {
-                        Image(systemName: "stop.fill").frame(width: 34, height: 34)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.circle)
-                    .tint(.red)
+        } field: {
+            ComposerField(placeholder: queues ? "Queue a message" : "Message", text: $model.draft, focused: $focused)
+                .accessibilityIdentifier("composer-input")
+        } actions: {
+            if model.turnRunning {
+                RoundAction(icon: .stop, label: "Stop", destructive: true) { model.stopTurn(on: host.connection) }
                     .disabled(model.stopping || !host.isConnected)
-                    .accessibilityLabel("Stop")
                     .accessibilityIdentifier("composer-stop")
-                }
-                Button { model.send(on: host.connection, summary: summary) } label: {
-                    Group {
-                        if model.sending { ProgressView() } else { Image(systemName: queues ? "text.badge.plus" : "arrow.up") }
-                    }
-                    .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.circle)
-                .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.sending || !host.isConnected)
-                .accessibilityLabel(queues ? "Queue" : "Send")
-                .accessibilityIdentifier("composer-send")
             }
+            RoundAction(icon: queues ? .queue : .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending) {
+                model.send(on: host.connection, summary: summary)
+            }
+            .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.sending || !host.isConnected)
+            .accessibilityIdentifier("composer-send")
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
     }
 }
 
@@ -77,29 +59,38 @@ struct QueueList: View {
 
     var body: some View {
         if let summary = host.thread(model.threadId), !summary.queue.isEmpty {
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: Theme.Space.s1) {
                 if let paused = summary.queuePaused {
                     HStack {
-                        Text(pausedText(paused)).font(.caption).foregroundStyle(.orange)
+                        Text(pausedText(paused)).font(Theme.Typeface.sm).foregroundStyle(Theme.status(.warning).fg)
                         Spacer()
                         Button("Send now") { model.sendQueuedNow(on: host.connection) }
-                            .font(.caption)
+                            .buttonStyle(.text)
                             .accessibilityIdentifier("queue-send-now")
                     }
                 }
                 ForEach(summary.queue) { q in
-                    HStack(alignment: .top, spacing: 6) {
-                        Spacer(minLength: 40)
-                        VStack(alignment: .trailing, spacing: 2) {
+                    HStack(alignment: .top, spacing: Theme.Space.s1) {
+                        Spacer(minLength: Theme.Size.bubbleGutter)
+                        VStack(alignment: .trailing, spacing: Theme.Space.s0_5) {
                             Text(q.text).lineLimit(3)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                            Label("Queued", systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
+                                .font(Theme.Typeface.md)
+                                .foregroundStyle(Theme.text)
+                                .padding(.horizontal, Theme.Space.s3)
+                                .padding(.vertical, Theme.Space.s1_5)
+                                .background(Theme.selection, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                                        .strokeBorder(Theme.tint, style: StrokeStyle(lineWidth: Theme.hairline, dash: [Theme.Space.s1, Theme.Space.s1]))
+                                )
+                            HStack(spacing: Theme.Space.s1) {
+                                Icon(.clock, size: .sm)
+                                Text("Queued")
+                            }
+                            .font(Theme.Typeface.xs)
+                            .foregroundStyle(Theme.textMuted)
                         }
-                        Button { model.removeQueued(q.id, on: host.connection) } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(.tertiary)
-                            .accessibilityLabel("Remove queued message")
+                        IconButton(.close, label: "Remove queued message", size: .sm) { model.removeQueued(q.id, on: host.connection) }
                             .accessibilityIdentifier("queue-remove-\(q.id)")
                     }
                     .accessibilityElement(children: .contain)

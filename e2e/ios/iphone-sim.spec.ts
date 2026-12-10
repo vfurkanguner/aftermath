@@ -541,6 +541,31 @@ test("ios-sim-notification-switches", async () => {
   await expect.poll(prefs, { timeout: UI_MS, message: "turning it back on reached push_prefs" }).toEqual([{ approvals: 1, turns: 1, cards: 1 }]);
 });
 
+// iPhone UI uplift (2026-12-08): a screenshot of each main screen in light and in dark, for the
+// report. The phone walks the screens (`testSnapshots`) and waits at each for the rig's own
+// `simctl io` shot (`<screen>-<appearance>`), kept in the flow's evidence beside the XCUITest's.
+// How this can fail: a screen's identifier lost in the restyle (the walk stops there), the splash
+// never giving way to the threads, the appearance switch not applying.
+const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-chat", "settings", "hosts"];
+test("ios-sim-ui-snapshots", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-ui-snapshots";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const thread = await usedThread("Phone sim snapshots");
+  const { phone, simShot } = startFlow(t, "testSnapshots", { AFTERMATH_E2E_LISTED_THREAD_ID: listedId, AFTERMATH_E2E_THREAD_ID: thread.id });
+  for (const appearance of ["light", "dark"]) {
+    for (const screen of SNAPSHOT_SCREENS) {
+      const name = `${screen}-${appearance}`;
+      await phone.says(`shot-${name}`);
+      simShot(name);
+      rig!.toPhone(`taken-${name}`);
+    }
+  }
+  await phone.says("done");
+  await phone.passed();
+  expect(phoneEvidence.get(t)!.screenshots).toHaveLength(SNAPSHOT_SCREENS.length * 2);
+});
+
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
 // protected by the code and the owner's Approve), registered its static once (`POST /noise-key`),
 // then every connection of the flows above was Noise. Read from the tap the whole run wrote.
