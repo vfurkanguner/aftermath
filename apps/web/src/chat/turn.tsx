@@ -151,7 +151,7 @@ function FileCard({ attachment, tag }: { attachment: StoredAttachmentRef; tag: s
       {preview === null || preview === "loading" ? null : (
         <pre
           data-testid="message-file-preview-text"
-          className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-2 p-2 font-mono text-[11px] leading-4 text-text"
+          className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-2 p-2 font-mono text-ui-xs leading-4 text-text"
         >
           {preview === "failed" ? PREVIEW_FAILED_COPY : `${preview.text}${preview.truncated ? "\n…" : ""}`}
         </pre>

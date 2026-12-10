@@ -10,7 +10,7 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "board/board-settings.tsx": 57,
   "board/merge-actions.tsx": 3,
   "chat/approval-card.tsx": 6,
-  "chat/attachment-tray.tsx": 3,
+  "chat/attachment-tray.tsx": 2,
   "chat/chat-area.tsx": 4,
   "chat/chat-header.tsx": 15,
   "chat/composer.tsx": 20,

@@ -48,7 +48,7 @@ function TextPreview({ file }: { file: File }) {
   return (
     <pre
       data-testid="attachment-preview"
-      className="max-h-48 overflow-hidden whitespace-pre-wrap break-words font-mono text-[11px] leading-4 text-text-muted"
+      className="max-h-48 overflow-hidden whitespace-pre-wrap break-words font-mono text-ui-xs leading-4 text-text-muted"
     >
       {text ?? ""}
     </pre>
@@ -76,7 +76,7 @@ function Chip({ item, onRemove }: { item: TrayItem; onRemove: () => void }) {
       data-tag={item.tag}
       data-kind={item.kind ?? "file"}
       data-secret={warned ? "true" : undefined}
-      className="relative flex max-w-[240px] items-center gap-2 rounded-lg border border-border bg-surface-2 p-1.5 pr-7 text-xs"
+      className="relative flex max-w-60 items-center gap-2 rounded-lg border border-border bg-surface-2 p-1.5 pr-7 text-xs"
     >
       {thumb}
       <span className="flex min-w-0 flex-col items-start gap-0.5">
