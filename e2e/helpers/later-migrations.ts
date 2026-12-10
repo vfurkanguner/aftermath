@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0054_auth_methods: an `auth_binding` rebuild only (its method CHECK gains `apple` and
+ *   `magic-link`); the table goes with 0016's `auth_*` tables below, and the rebuild re-runs on any
+ *   `auth_binding` it finds;
  * - 0053_follow_up_kinds: `cards.kind`, `cards.follow_up_keys`, `cards.follow_up_of`
  *   (`scheduled_tasks.action` goes with 0039's table);
  * - 0052_test_flakes: `test_flakes` (its index goes with it);
@@ -67,8 +70,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0053_follow_up_kinds`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 53;
+/** The newest migration this helper undoes (`0054_auth_methods`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 54;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
