@@ -9,6 +9,7 @@ import {
   BROWSER_DEFAULTS,
   BROWSER_SETTINGS_KEY,
   BrowserPrefs,
+  clampBrowserTabCap,
   DEVICE_DEFAULTS,
   POWER_DEFAULTS,
   POWER_SETTINGS_KEY,
@@ -122,7 +123,7 @@ export const cleanBrowserPrefs = (prefs: BrowserPrefs): BrowserPrefs => {
     seen.add(entry);
     agentAllowlist.push(entry);
   }
-  return { claudeUsesBrowser: prefs.claudeUsesBrowser, agentAllowlist };
+  return { claudeUsesBrowser: prefs.claudeUsesBrowser, agentAllowlist, tabCap: clampBrowserTabCap(prefs.tabCap) };
 };
 
 /** The first refused path, or none. */

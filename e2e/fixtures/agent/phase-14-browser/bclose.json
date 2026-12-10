@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_close_tab", "input": { "id": "{{promptWord.1}}" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

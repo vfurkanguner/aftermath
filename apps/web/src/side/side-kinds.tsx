@@ -1,5 +1,6 @@
 import { lazy, type ReactNode, Suspense } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
+import { atCapNote, browserTabCap, canOpenBrowserTab } from "./browser/browser-store";
 import { BROWSER_KIND_TITLE, BrowserTab } from "./browser/browser-tab";
 import { DEVICE_KIND_TITLE, DeviceTab } from "./device/device-tab";
 import { SideTerminal } from "./side-terminal";
@@ -26,7 +27,8 @@ export interface SideKind {
   readonly title: string;
   readonly icon: IconName;
   enabled(chat: ActiveChat): boolean;
-  readonly disabledNote?: string;
+  /** Why the card is disabled (a function: it depends on the chat). */
+  readonly disabledNote?: string | ((chat: ActiveChat) => string);
   render(props: { chat: ActiveChat; tab: SideTab }): ReactNode;
 }
 
@@ -61,8 +63,9 @@ export const SIDE_KINDS: readonly SideKind[] = [
     title: BROWSER_KIND_TITLE,
     icon: "web",
     // The view is drawn by this Mac's desktop main: a host's window (or a plain browser) has none.
-    enabled: () => window.aftermathShell?.browser !== undefined,
-    disabledNote: "Available in this Mac's own window",
+    // Several per chat, up to the cap (Settings › Browser).
+    enabled: (chat) => window.aftermathShell?.browser !== undefined && canOpenBrowserTab(chat.key),
+    disabledNote: () => (window.aftermathShell?.browser === undefined ? "Available in this Mac's own window" : atCapNote(browserTabCap())),
     render: ({ chat, tab }) => <BrowserTab chat={chat} tab={tab} />,
   },
   {
@@ -81,6 +84,10 @@ export const SIDE_KINDS: readonly SideKind[] = [
 ];
 
 export const kindOf = (id: SideKindId): SideKind | undefined => SIDE_KINDS.find((k) => k.id === id);
+
+/** A disabled kind's note for `chat`, if it has one. */
+export const disabledNoteOf = (kind: SideKind, chat: ActiveChat): string | undefined =>
+  typeof kind.disabledNote === "function" ? kind.disabledNote(chat) : kind.disabledNote;
 
 export const tabTitle = (kind: SideKindId): string =>
   kind === "new" ? NEW_TAB_TITLE : (kindOf(kind)?.title ?? kind);

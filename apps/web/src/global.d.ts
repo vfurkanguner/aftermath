@@ -58,25 +58,39 @@ declare global {
   }
   interface BrowserState {
     readonly chatKey: string;
+    readonly tabId: string;
     readonly url: string;
     readonly title: string;
     readonly loading: boolean;
     readonly canGoBack: boolean;
     readonly canGoForward: boolean;
     readonly error: string | null;
+    readonly favicon: string | null;
+    readonly discarded: boolean;
+  }
+  interface BrowserTabHint {
+    readonly id: string;
+    readonly url?: string;
+    readonly title?: string;
   }
   type BrowserEvent =
     | { readonly type: "state"; readonly state: BrowserState }
-    | { readonly type: "agent-opened"; readonly chatKey: string };
+    | { readonly type: "tab-opened"; readonly chatKey: string; readonly tabId: string; readonly activate: boolean }
+    | { readonly type: "tab-closed"; readonly chatKey: string; readonly tabId: string }
+    | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
+    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" };
   type BrowserAction = "back" | "forward" | "reload" | "stop" | "devtools";
+  /** Every call names one browser tab: the chat's key and the Browser side tab's id. */
   interface BrowserBridge {
-    show: (chatKey: string, projectId: string, rect: BrowserRect) => void;
-    hide: (chatKey: string) => void;
-    navigate: (chatKey: string, projectId: string, url: string) => Promise<boolean>;
-    action: (chatKey: string, action: BrowserAction) => void;
-    close: (chatKey: string) => void;
+    show: (chatKey: string, tabId: string, projectId: string, rect: BrowserRect) => void;
+    hide: (chatKey: string, tabId: string) => void;
+    navigate: (chatKey: string, tabId: string, projectId: string, url: string) => Promise<boolean>;
+    action: (chatKey: string, tabId: string, action: BrowserAction) => void;
+    close: (chatKey: string, tabId: string) => void;
     rekey: (from: string, to: string) => void;
-    state: (chatKey: string) => Promise<BrowserState | null>;
+    state: (chatKey: string, tabId: string) => Promise<BrowserState | null>;
+    /** Registers the chat's Browser side tabs (in order), the active one and the tab cap. */
+    tabs: (chatKey: string, tabs: readonly BrowserTabHint[], active: string | null, cap: number) => void;
     onEvent: (listener: (event: BrowserEvent) => void) => () => void;
   }
 

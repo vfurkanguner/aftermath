@@ -1,22 +1,32 @@
+import { randomUUID } from "node:crypto";
 import {
   BROWSER_KEYS,
   BROWSER_SCREENSHOT_MAX,
+  BROWSER_TAB_CAP_DEFAULT,
   BROWSER_TEXT_MAX,
   type BrowserKey,
+  clampBrowserTabCap,
   type SERVER_TO_SHELL,
   type SHELL_TO_SERVER,
   urlAllowed,
 } from "@aftermath/contracts";
-import { type BrowserWindow, nativeImage, WebContentsView, type WebContents } from "electron";
-import type { BrowserAction, BrowserEvent, BrowserRect, BrowserState } from "../ipc.js";
+import { type BrowserWindow, type NavigationEntry, nativeImage, WebContentsView, type WebContents } from "electron";
+import type { BrowserAction, BrowserEvent, BrowserRect, BrowserState, BrowserTabHint } from "../ipc.js";
 import { type AxNode, formatAxTree, formatConsole, KEY_TABLE, makeConsoleRing } from "./ax-outline.js";
 import { browserSession } from "./session.js";
 
 /*
- * The browser views (spec 2026-12-07 §3.2): one `WebContentsView` per chat key, on the window only
- * while the chat's Browser tab shows it, at the rect the renderer reports. A view has no preload and
- * its own per-project session; it never opens a window. The agent's ops run here, through the
- * view's own `webContents.debugger` (CDP), attached on the first op that needs it.
+ * The browser views (spec 2026-12-07 §3.2; several tabs per chat, 2026-12-10): one
+ * `WebContentsView` per Browser side tab, keyed by chat key + side-tab id, on the window only while
+ * its tab shows it, at the rect the renderer reports. A view has no preload and its project's own
+ * session (cookies shared by a project's tabs); it never opens a window: a page's `window.open`, a
+ * `target=_blank` link, a middle- or ⌘-click opens another tab of the chat instead (same rules).
+ *
+ * A tab exists before its view: the renderer registers its tabs (`sync`), a restored or discarded
+ * tab keeps its last page (and history) and loads again when it is shown or used. Hidden tabs are
+ * throttled; a tab unused for `discardAfterMs` is unloaded. The agent's ops run on the chat's
+ * selected tab, through the view's own `webContents.debugger` (CDP), attached on the first op that
+ * needs it.
  */
 
 type Command = Extract<SERVER_TO_SHELL, { type: "browser-command" }>;
@@ -31,6 +41,24 @@ const OFFSCREEN = { x: 0, y: 0, width: 1280, height: 800 };
 const KEY_MAX = 200;
 /** The longest one CDP command may take (under the server's own 30 s per tool call). */
 const CDP_TIMEOUT_MS = 15_000;
+/** A tab unused this long (not shown, no op) is unloaded; it loads again when shown or used. */
+export const DISCARD_AFTER_MS = 30 * 60_000;
+const SWEEP_MS = 60_000;
+/** The most a favicon may weigh, and how long its fetch may take. */
+const FAVICON_MAX_BYTES = 64 * 1024;
+const FAVICON_TIMEOUT_MS = 5_000;
+const FAVICON_TYPES = new Set([
+  "image/png",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "image/svg+xml",
+  "image/gif",
+  "image/jpeg",
+  "image/webp",
+]);
+const TITLE_MAX = 300;
+/** Ids the main makes for the tabs it opens (the renderer's own have the same shape). */
+const TAB_ID_PREFIX = "st-";
 
 export const BROWSER_COPY = {
   noWindow: "Aftermath's window is closed, so its browser is not available. Ask the owner to open it.",
@@ -42,6 +70,10 @@ export const BROWSER_COPY = {
   staleRef: (ref: string) => `[ref=${ref}] is not on the page any more. Take a new browser_snapshot.`,
   password: "That is a password field: the browser tools never type into one. Ask the owner to type it.",
   failed: (why: string) => `The browser could not do that: ${why}`,
+  atCap: (cap: number) =>
+    `This chat already has ${cap} browser tabs, the most it may hold (Settings › Browser). Close one with browser_close_tab, or open the page in the selected tab.`,
+  noTab: (id: string) => `This chat has no browser tab ${id}. Use browser_tabs to list them.`,
+  noTabs: "This chat has no browser tabs.",
 } as const;
 
 const isWeb = (url: string): boolean => {
@@ -54,21 +86,38 @@ const isWeb = (url: string): boolean => {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** One agent op in flight on a pane: its allowlist, and a navigation that allowlist stopped. */
+/** One agent op in flight on a tab: its allowlist, a navigation that allowlist stopped, tabs the page opened. */
 interface AgentOp {
   readonly allowlist: ReadonlyArray<string>;
   refused: string | null;
+  readonly opened: string[];
 }
 
-interface Pane {
+/** What a tab without a view shows, and loads when it gets one. */
+interface SavedPage {
+  readonly url: string;
+  readonly title: string;
+  readonly history: { readonly entries: NavigationEntry[]; readonly index: number } | null;
+}
+
+const NO_PAGE: SavedPage = { url: "", title: "", history: null };
+
+interface Tab {
+  readonly id: string;
   /** Moves from a draft's key to its thread's (`rekey`). */
   chatKey: string;
-  readonly projectId: string;
-  readonly view: WebContentsView;
+  /** Known from the first show, navigate or agent op (a registered tab may not have one yet). */
+  projectId: string | null;
+  /** `null`: never loaded, or discarded (unloaded). */
+  view: WebContentsView | null;
+  saved: SavedPage;
   attached: boolean;
   /** Shown by its tab right now (the agent's ops then report nothing to the renderer). */
   shown: boolean;
   error: string | null;
+  favicon: string | null;
+  faviconUrl: string | null;
+  lastUsed: number;
   readonly console: ReturnType<typeof makeConsoleRing>;
   /**
    * The agent ops running now (each until it has settled): a page-started navigation must stay on
@@ -77,29 +126,98 @@ interface Pane {
   readonly ops: Set<AgentOp>;
 }
 
+interface Chat {
+  /** In the tab strip's order. */
+  readonly tabs: Tab[];
+  /** The tab the agent's ops act on: the one the owner last showed, or the agent selected. */
+  selected: string | null;
+}
+
 /** The first op whose allowlist refuses `url`, or none. */
-const refusingOp = (pane: Pane, url: string): AgentOp | undefined => {
-  for (const op of pane.ops) if (!urlAllowed(url, op.allowlist)) return op;
+const refusingOp = (tab: Tab, url: string): AgentOp | undefined => {
+  for (const op of tab.ops) if (!urlAllowed(url, op.allowlist)) return op;
   return undefined;
 };
 
+const live = (tab: Tab): WebContents | null => {
+  const wc = tab.view?.webContents;
+  return wc === undefined || wc.isDestroyed() ? null : wc;
+};
+
+export interface BrowserPanesOptions {
+  /** Unused this long, a hidden tab is unloaded (tests shorten it). */
+  readonly discardAfterMs?: number;
+  readonly sweepMs?: number;
+}
+
 export class BrowserPanes {
-  private readonly panes = new Map<string, Pane>();
+  private readonly chats = new Map<string, Chat>();
+  private cap = BROWSER_TAB_CAP_DEFAULT;
+  private readonly discardAfterMs: number;
+  private readonly sweeper: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly win: BrowserWindow,
     private readonly send: (event: BrowserEvent) => void,
+    options: BrowserPanesOptions = {},
   ) {
+    this.discardAfterMs = options.discardAfterMs ?? DISCARD_AFTER_MS;
+    const sweepMs = options.sweepMs ?? Math.min(SWEEP_MS, Math.max(250, Math.floor(this.discardAfterMs / 4)));
+    this.sweeper = setInterval(() => this.sweep(), sweepMs);
     win.on("closed", () => this.destroyAll());
   }
 
-  /** The chat's pane, created on first use (in its project's session). */
-  private ensure(chatKey: string, projectId: string): Pane {
-    const existing = this.panes.get(chatKey);
-    if (existing !== undefined) return existing;
+  // ------------------------------------------------------------ tabs
+
+  private find(chatKey: string, tabId: string): Tab | undefined {
+    return this.chats.get(chatKey)?.tabs.find((t) => t.id === tabId);
+  }
+
+  private chatOf(chatKey: string): Chat {
+    let chat = this.chats.get(chatKey);
+    if (chat === undefined) {
+      chat = { tabs: [], selected: null };
+      this.chats.set(chatKey, chat);
+    }
+    return chat;
+  }
+
+  /** The chat's selected tab: its `selected`, else its last tab. */
+  private selectedTab(chat: Chat): Tab | undefined {
+    return chat.tabs.find((t) => t.id === chat.selected) ?? chat.tabs.at(-1);
+  }
+
+  private addTab(chatKey: string, id: string, projectId: string | null, saved: SavedPage = NO_PAGE): Tab {
+    const chat = this.chatOf(chatKey);
+    const tab: Tab = {
+      id,
+      chatKey,
+      projectId,
+      view: null,
+      saved,
+      attached: false,
+      shown: false,
+      error: null,
+      favicon: null,
+      faviconUrl: null,
+      lastUsed: Date.now(),
+      console: makeConsoleRing(),
+      ops: new Set(),
+    };
+    chat.tabs.push(tab);
+    chat.selected ??= id;
+    return tab;
+  }
+
+  /** The tab's view, made (in its project's session) and its saved page loaded when it has none. */
+  private ensureView(tab: Tab, projectId: string | null): WebContentsView | null {
+    if (live(tab) !== null) return tab.view;
+    const project = tab.projectId ?? projectId;
+    if (project === null || this.win.isDestroyed()) return null;
+    tab.projectId = project;
     const view = new WebContentsView({
       webPreferences: {
-        session: browserSession(projectId),
+        session: browserSession(project),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -108,36 +226,45 @@ export class BrowserPanes {
         spellcheck: false,
         // The one web content in the app with DevTools in a packaged build (decision 2026-12-06).
         devTools: true,
-        backgroundThrottling: false,
+        // Hidden tabs are throttled; a shown tab, or one an op runs on, is not (`throttle`).
+        backgroundThrottling: true,
       },
     });
     view.setBounds(OFFSCREEN);
-    const pane: Pane = {
-      chatKey,
-      projectId,
-      view,
-      attached: false,
-      shown: false,
-      error: null,
-      console: makeConsoleRing(),
-      ops: new Set(),
-    };
-    this.wire(pane);
-    this.panes.set(chatKey, pane);
-    return pane;
+    tab.view = view;
+    tab.attached = false;
+    this.wire(tab, view);
+    const saved = tab.saved;
+    const wc = view.webContents;
+    const entries = saved.history?.entries.filter((e) => isWeb(e.url)) ?? [];
+    if (saved.history !== null && entries.length === saved.history.entries.length && entries.length > 0) {
+      const index = Math.min(Math.max(0, saved.history.index), entries.length - 1);
+      void wc.navigationHistory.restore({ entries, index }).catch(() => undefined);
+    } else if (isWeb(saved.url)) {
+      void wc.loadURL(saved.url).catch(() => undefined);
+    }
+    this.throttle(tab);
+    return view;
   }
 
-  private wire(pane: Pane): void {
-    const wc = pane.view.webContents;
+  private throttle(tab: Tab): void {
+    const wc = live(tab);
+    if (wc !== null) wc.setBackgroundThrottling(!(tab.shown || tab.ops.size > 0));
+  }
+
+  private wire(tab: Tab, view: WebContentsView): void {
+    const wc = view.webContents;
+    /** Whether `view` is still the tab's (a discarded view's late events are dropped). */
+    const current = (): boolean => tab.view === view;
     const guard = (event: { preventDefault(): void }, url: string): void => {
       if (url === "about:blank") return;
       if (!isWeb(url)) {
         event.preventDefault();
         return;
       }
-      if (refusingOp(pane, url) !== undefined) {
+      if (refusingOp(tab, url) !== undefined) {
         event.preventDefault();
-        for (const op of pane.ops) if (!urlAllowed(url, op.allowlist)) op.refused = url;
+        for (const op of tab.ops) if (!urlAllowed(url, op.allowlist)) op.refused = url;
       }
     };
     wc.on("will-navigate", (event) => guard(event, event.url));
@@ -146,36 +273,57 @@ export class BrowserPanes {
       // Subframes may be anything web; never another scheme.
       if (!event.isMainFrame && event.url !== "about:blank" && event.url !== "about:srcdoc" && !isWeb(event.url)) event.preventDefault();
     });
-    // A page's window.open loads in this same view (web URLs only); no window ever opens.
-    wc.setWindowOpenHandler(({ url }) => {
-      if (isWeb(url) && refusingOp(pane, url) === undefined) {
-        void wc.loadURL(url).catch(() => undefined);
-      }
+    // A page's window.open, a target=_blank link, a middle- or ⌘-click: another tab of the chat
+    // (web URLs on every running op's allowlist only); at the cap, this same tab. Never a window.
+    wc.setWindowOpenHandler(({ url, disposition }) => {
+      if (current() && isWeb(url) && refusingOp(tab, url) === undefined) this.openFromPage(tab, wc, url, disposition !== "background-tab");
       return { action: "deny" };
     });
-    const tell = (): void => this.tell(pane);
+    // ⌘T / ⌘W in a page are the tab strip's, as they are everywhere else in the column.
+    wc.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown" || input.alt || input.shift) return;
+      const mod = process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
+      const key = input.key.toLowerCase();
+      const id = !mod ? null : key === "t" ? "new-tab" : key === "w" ? "close-tab" : null;
+      if (id === null || !current()) return;
+      event.preventDefault();
+      // The keyboard goes back to the app's page (the new tab's address field, or the strip).
+      if (!this.win.isDestroyed()) this.win.webContents.focus();
+      this.send({ type: "shortcut", chatKey: tab.chatKey, tabId: tab.id, id });
+    });
+    const tell = (): void => {
+      if (current()) this.tell(tab);
+    };
     wc.on("did-start-loading", tell);
     wc.on("did-stop-loading", tell);
     wc.on("did-navigate", () => {
-      pane.error = null;
-      pane.console.clear();
+      if (!current()) return;
+      tab.error = null;
+      tab.favicon = null;
+      tab.faviconUrl = null;
+      tab.console.clear();
       tell();
     });
     wc.on("did-navigate-in-page", tell);
     wc.on("page-title-updated", tell);
+    wc.on("page-favicon-updated", (_event, favicons) => {
+      const url = favicons.find(isWeb);
+      if (current() && url !== undefined) void this.fetchFavicon(tab, view, url);
+    });
     wc.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
       // -3 is ERR_ABORTED: a navigation replaced by another, or stopped by the guard.
-      if (!isMainFrame || code === -3) return;
-      pane.error = description || `Error ${code}`;
+      if (!isMainFrame || code === -3 || !current()) return;
+      tab.error = description || `Error ${code}`;
       tell();
     });
     wc.on("render-process-gone", (_event, details) => {
-      pane.error = `The page stopped (${details.reason}).`;
+      if (!current()) return;
+      tab.error = `The page stopped (${details.reason}).`;
       tell();
     });
     wc.on("console-message", (event) => {
       const e = event as unknown as { level?: unknown; message?: unknown; sourceId?: unknown; lineNumber?: unknown };
-      pane.console.push(
+      tab.console.push(
         typeof e.level === "string" ? e.level : "info",
         typeof e.message === "string" ? e.message : "",
         typeof e.sourceId === "string" ? e.sourceId : "",
@@ -184,76 +332,207 @@ export class BrowserPanes {
     });
   }
 
-  private stateOf(pane: Pane): BrowserState {
-    const wc = pane.view.webContents;
+  /**
+   * A page asked for a new window: a new tab of its chat loads `url` (in its project's session),
+   * selected and shown when `foreground` and the opener is on screen; at the cap the opener loads it.
+   */
+  private openFromPage(opener: Tab, wc: WebContents, url: string, foreground: boolean): void {
+    const chat = this.chats.get(opener.chatKey);
+    if (chat === undefined || chat.tabs.length >= this.cap || opener.projectId === null) {
+      void wc.loadURL(url).catch(() => undefined);
+      return;
+    }
+    const tab = this.addTab(opener.chatKey, `${TAB_ID_PREFIX}${randomUUID()}`, opener.projectId, { url, title: "", history: null });
+    // Next to its opener, as browsers do.
+    chat.tabs.splice(chat.tabs.indexOf(tab), 1);
+    chat.tabs.splice(chat.tabs.indexOf(opener) + 1, 0, tab);
+    this.ensureView(tab, opener.projectId);
+    for (const op of opener.ops) op.opened.push(tab.id);
+    if (foreground) chat.selected = tab.id;
+    this.send({ type: "tab-opened", chatKey: tab.chatKey, tabId: tab.id, activate: foreground && opener.shown });
+    if (foreground) this.send({ type: "selected", chatKey: tab.chatKey, tabId: tab.id });
+    this.tell(tab);
+  }
+
+  /** The page's icon, fetched in its own session and kept as a small `data:` URL (the app's CSP takes no remote image). */
+  private async fetchFavicon(tab: Tab, view: WebContentsView, url: string): Promise<void> {
+    if (tab.faviconUrl === url) return;
+    tab.faviconUrl = url;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FAVICON_TIMEOUT_MS);
+    try {
+      const response = await view.webContents.session.fetch(url, { signal: controller.signal });
+      const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      const length = Number(response.headers.get("content-length") ?? "0");
+      if (!response.ok || !FAVICON_TYPES.has(type) || length > FAVICON_MAX_BYTES) return;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length === 0 || bytes.length > FAVICON_MAX_BYTES || tab.view !== view || tab.faviconUrl !== url) return;
+      tab.favicon = `data:${type};base64,${bytes.toString("base64")}`;
+      this.tell(tab);
+    } catch {
+      // No icon: the tab strip shows the web glyph.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private stateOf(tab: Tab): BrowserState {
+    const wc = live(tab);
+    const base = { chatKey: tab.chatKey, tabId: tab.id, error: tab.error, favicon: tab.favicon };
+    if (wc === null) {
+      const h = tab.saved.history;
+      return {
+        ...base,
+        url: tab.saved.url,
+        title: tab.saved.title,
+        loading: false,
+        canGoBack: h !== null && h.index > 0,
+        canGoForward: h !== null && h.index < h.entries.length - 1,
+        discarded: tab.saved.url !== "",
+      };
+    }
     return {
-      chatKey: pane.chatKey,
-      url: wc.getURL(),
-      title: wc.getTitle(),
+      ...base,
+      // A view still loading its first (restored) page has no URL yet: its saved one stands in.
+      url: wc.getURL() || tab.saved.url,
+      title: (wc.getTitle() || tab.saved.title).slice(0, TITLE_MAX),
       loading: wc.isLoading(),
       canGoBack: wc.navigationHistory.canGoBack(),
       canGoForward: wc.navigationHistory.canGoForward(),
-      error: pane.error,
+      discarded: false,
     };
   }
 
-  private tell(pane: Pane): void {
-    if (pane.view.webContents.isDestroyed()) return;
-    this.send({ type: "state", state: this.stateOf(pane) });
-  }
-
-  // ------------------------------------------------------------ the owner's tab
-
-  state(chatKey: string): BrowserState | null {
-    const pane = this.panes.get(chatKey);
-    return pane === undefined ? null : this.stateOf(pane);
-  }
-
-  show(chatKey: string, projectId: string, rect: BrowserRect): void {
+  private tell(tab: Tab): void {
     if (this.win.isDestroyed()) return;
-    const pane = this.ensure(chatKey, projectId);
-    // One chat's browser on the window at a time.
-    for (const other of this.panes.values()) if (other !== pane && other.attached) this.detach(other);
-    if (!pane.attached) {
-      this.win.contentView.addChildView(pane.view);
-      pane.attached = true;
+    this.send({ type: "state", state: this.stateOf(tab) });
+  }
+
+  /** Unloads tabs unused for `discardAfterMs` (never a shown one, nor one an op runs on). */
+  private sweep(): void {
+    const now = Date.now();
+    for (const chat of this.chats.values()) {
+      for (const tab of chat.tabs) {
+        if (!tab.shown && tab.ops.size === 0 && live(tab) !== null && now - tab.lastUsed >= this.discardAfterMs) this.discard(tab);
+      }
     }
-    pane.shown = true;
-    pane.view.setBounds({
+  }
+
+  private discard(tab: Tab): void {
+    const wc = live(tab);
+    if (wc === null) return;
+    const url = wc.getURL();
+    const history = wc.navigationHistory;
+    const entries = history.getAllEntries();
+    tab.saved = {
+      url: isWeb(url) ? url : tab.saved.url,
+      title: wc.getTitle().slice(0, TITLE_MAX),
+      history: entries.length > 0 ? { entries, index: history.getActiveIndex() } : null,
+    };
+    this.destroyView(tab);
+    this.tell(tab);
+  }
+
+  private destroyView(tab: Tab): void {
+    this.detach(tab);
+    const wc = live(tab);
+    tab.view = null;
+    if (wc !== null) wc.close();
+  }
+
+  // ------------------------------------------------------------ the owner's tabs
+
+  /**
+   * The renderer's Browser side tabs of a chat, in order: unknown ones are registered (without a
+   * view; a restored one with its last page), the order follows the strip, `active` becomes the
+   * selected tab. A tab the renderer does not list is kept (the main may have just opened it).
+   */
+  sync(chatKey: string, hints: ReadonlyArray<BrowserTabHint>, active: string | null, cap: number): void {
+    this.cap = clampBrowserTabCap(cap);
+    if (hints.length === 0 && !this.chats.has(chatKey)) return;
+    const chat = this.chatOf(chatKey);
+    for (const hint of hints) {
+      if (chat.tabs.some((t) => t.id === hint.id)) continue;
+      const url = hint.url !== undefined && isWeb(hint.url) ? hint.url : "";
+      const tab = this.addTab(chatKey, hint.id, null, url === "" ? NO_PAGE : { url, title: (hint.title ?? "").slice(0, TITLE_MAX), history: null });
+      this.tell(tab);
+    }
+    const order = new Map(hints.map((h, i) => [h.id, i] as const));
+    chat.tabs.sort((a, b) => (order.get(a.id) ?? hints.length) - (order.get(b.id) ?? hints.length));
+    if (active !== null && chat.tabs.some((t) => t.id === active)) chat.selected = active;
+    if (chat.tabs.length === 0) this.chats.delete(chatKey);
+  }
+
+  state(chatKey: string, tabId: string): BrowserState | null {
+    const tab = this.find(chatKey, tabId);
+    return tab === undefined ? null : this.stateOf(tab);
+  }
+
+  show(chatKey: string, tabId: string, projectId: string, rect: BrowserRect): void {
+    if (this.win.isDestroyed()) return;
+    const tab = this.find(chatKey, tabId) ?? this.addTab(chatKey, tabId, projectId);
+    const view = this.ensureView(tab, projectId);
+    if (view === null) return;
+    // One browser tab on the window at a time.
+    for (const chat of this.chats.values()) for (const other of chat.tabs) if (other !== tab && other.attached) this.detach(other);
+    if (!tab.attached) {
+      this.win.contentView.addChildView(view);
+      tab.attached = true;
+    }
+    const wasShown = tab.shown;
+    tab.shown = true;
+    tab.lastUsed = Date.now();
+    this.chatOf(chatKey).selected = tabId;
+    view.setBounds({
       x: Math.round(rect.x),
       y: Math.round(rect.y),
       width: Math.max(1, Math.round(rect.width)),
       height: Math.max(1, Math.round(rect.height)),
     });
-    pane.view.setVisible(true);
-    this.tell(pane);
+    view.setVisible(true);
+    if (!wasShown) this.throttle(tab);
+    this.tell(tab);
   }
 
-  private detach(pane: Pane): void {
-    pane.shown = false;
-    if (!pane.attached) return;
-    pane.attached = false;
-    if (!this.win.isDestroyed()) this.win.contentView.removeChildView(pane.view);
+  private detach(tab: Tab): void {
+    if (tab.shown) tab.lastUsed = Date.now();
+    tab.shown = false;
+    this.throttle(tab);
+    if (!tab.attached) return;
+    tab.attached = false;
+    const view = tab.view;
+    if (view !== null && !this.win.isDestroyed()) this.win.contentView.removeChildView(view);
   }
 
-  hide(chatKey: string): void {
-    const pane = this.panes.get(chatKey);
-    if (pane !== undefined) this.detach(pane);
+  hide(chatKey: string, tabId: string): void {
+    const tab = this.find(chatKey, tabId);
+    if (tab !== undefined) this.detach(tab);
   }
 
   /** The owner's URL field: web URLs only (the allowlist is the agent's, never the owner's). */
-  navigate(chatKey: string, projectId: string, url: string): boolean {
+  navigate(chatKey: string, tabId: string, projectId: string, url: string): boolean {
     if (!isWeb(url)) return false;
-    const pane = this.ensure(chatKey, projectId);
-    pane.error = null;
-    void pane.view.webContents.loadURL(url).catch(() => undefined);
+    const tab = this.find(chatKey, tabId) ?? this.addTab(chatKey, tabId, projectId);
+    // The typed address replaces a saved page: never load that first.
+    tab.saved = NO_PAGE;
+    const view = this.ensureView(tab, projectId);
+    if (view === null) return false;
+    tab.error = null;
+    tab.lastUsed = Date.now();
+    void view.webContents.loadURL(url).catch(() => undefined);
     return true;
   }
 
-  action(chatKey: string, action: BrowserAction): void {
-    const pane = this.panes.get(chatKey);
-    if (pane === undefined) return;
-    const wc = pane.view.webContents;
+  action(chatKey: string, tabId: string, action: BrowserAction): void {
+    const tab = this.find(chatKey, tabId);
+    if (tab === undefined) return;
+    tab.lastUsed = Date.now();
+    const wc = live(tab);
+    if (wc === null) {
+      // An unloaded tab: reload brings its page (and history) back; the rest waits for it.
+      if (action === "reload") this.ensureView(tab, null);
+      return;
+    }
     switch (action) {
       case "back":
         if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
@@ -274,36 +553,64 @@ export class BrowserPanes {
     }
   }
 
-  close(chatKey: string): void {
-    const pane = this.panes.get(chatKey);
-    if (pane === undefined) return;
-    this.detach(pane);
-    this.panes.delete(chatKey);
-    if (!pane.view.webContents.isDestroyed()) pane.view.webContents.close();
+  /** Closes a tab (its view, page, history and DevTools); the selection moves to a neighbour. */
+  close(chatKey: string, tabId: string): boolean {
+    const chat = this.chats.get(chatKey);
+    const index = chat?.tabs.findIndex((t) => t.id === tabId) ?? -1;
+    if (chat === undefined || index < 0) return false;
+    const [tab] = chat.tabs.splice(index, 1);
+    this.destroyView(tab!);
+    if (chat.selected === tabId) chat.selected = (chat.tabs[Math.max(0, index - 1)] ?? null)?.id ?? null;
+    if (chat.tabs.length === 0) this.chats.delete(chatKey);
+    return true;
   }
 
   /**
-   * A draft became a thread: its browser moves to the thread's key (the renderer moved the tab the
-   * same way). When the thread already has one, the draft's is closed instead.
+   * A draft became a thread: its browser tabs move to the thread's key (the renderer moved the side
+   * tabs the same way), after the tabs the thread already has.
    */
   rekey(from: string, to: string): void {
-    const pane = this.panes.get(from);
-    if (pane === undefined || from === to) return;
-    if (this.panes.has(to)) {
-      this.close(from);
-      return;
+    const moved = this.chats.get(from);
+    if (moved === undefined || from === to) return;
+    this.chats.delete(from);
+    const target = this.chats.get(to);
+    if (target === undefined) this.chats.set(to, moved);
+    else {
+      target.tabs.push(...moved.tabs);
+      target.selected ??= moved.selected;
     }
-    this.panes.delete(from);
-    pane.chatKey = to;
-    this.panes.set(to, pane);
-    this.tell(pane);
+    for (const tab of moved.tabs) {
+      tab.chatKey = to;
+      this.tell(tab);
+    }
+  }
+
+  /** How many views are alive now (tests: none is left after a chat or the window closes). */
+  liveViews(chatKey?: string): number {
+    let n = 0;
+    for (const [key, chat] of this.chats) if (chatKey === undefined || key === chatKey) for (const tab of chat.tabs) if (live(tab) !== null) n += 1;
+    return n;
   }
 
   destroyAll(): void {
-    for (const key of [...this.panes.keys()]) this.close(key);
+    clearInterval(this.sweeper);
+    for (const chat of this.chats.values()) for (const tab of chat.tabs) this.destroyView(tab);
+    this.chats.clear();
   }
 
   // ------------------------------------------------------------ the agent's ops
+
+  /** One line per tab for the agent: id, selection, title (untrusted), URL. */
+  private listing(chat: Chat | undefined): string {
+    if (chat === undefined || chat.tabs.length === 0) return BROWSER_COPY.noTabs;
+    const selected = this.selectedTab(chat);
+    const lines = chat.tabs.map((tab) => {
+      const s = this.stateOf(tab);
+      const marks = [tab === selected ? "selected" : null, s.discarded ? "unloaded: it loads again when used" : null].filter((m) => m !== null);
+      return `- ${tab.id}${marks.length > 0 ? ` (${marks.join("; ")})` : ""}: ${s.url || "about:blank"} — title ${JSON.stringify(s.title)}`;
+    });
+    return `${chat.tabs.length} of at most ${this.cap} browser tabs:\n${lines.join("\n")}`;
+  }
 
   /** Runs one `browser-command`; never throws. */
   async run(command: Command): Promise<Result> {
@@ -315,36 +622,86 @@ export class BrowserPanes {
       ...extra,
     });
     if (this.win.isDestroyed()) return answer(false, BROWSER_COPY.noWindow);
-    const fresh = !this.panes.has(command.chatKey);
-    const pane = this.ensure(command.chatKey, command.projectId);
-    if (fresh || !pane.shown) this.send({ type: "agent-opened", chatKey: command.chatKey });
-    const wc = pane.view.webContents;
-    const record: AgentOp = { allowlist: command.allowlist, refused: null };
-    pane.ops.add(record);
+    this.cap = clampBrowserTabCap(command.tabCap);
+    const chatKey = command.chatKey;
+    const args = command.args;
+
+    // The chat's tabs themselves.
+    if (command.op === "tabs") return answer(true, this.listing(this.chats.get(chatKey)));
+    if (command.op === "select_tab" || command.op === "close_tab") {
+      const id = args["id"] ?? "";
+      const tab = this.find(chatKey, id);
+      if (tab === undefined) return answer(false, `${BROWSER_COPY.noTab(id)}\n${this.listing(this.chats.get(chatKey))}`);
+      if (command.op === "select_tab") {
+        this.chatOf(chatKey).selected = id;
+        tab.lastUsed = Date.now();
+        this.send({ type: "selected", chatKey, tabId: id });
+        return answer(true, `Selected browser tab ${id}.\n${this.listing(this.chats.get(chatKey))}`);
+      }
+      this.close(chatKey, id);
+      this.send({ type: "tab-closed", chatKey, tabId: id });
+      return answer(true, `Closed browser tab ${id}.\n${this.listing(this.chats.get(chatKey))}`);
+    }
+
+    const chat = this.chatOf(chatKey);
+    const newTab = command.op === "open" && args["newTab"] === "true";
+    let tab = newTab ? undefined : this.selectedTab(chat);
+    const fresh = tab === undefined;
+    if (tab === undefined) {
+      if (newTab && chat.tabs.length >= this.cap) return answer(false, BROWSER_COPY.atCap(this.cap));
+      tab = this.addTab(chatKey, `${TAB_ID_PREFIX}${randomUUID()}`, command.projectId);
+      chat.selected = tab.id;
+    }
+    // `open` replaces whatever page an unloaded tab would bring back.
+    if (command.op === "open") tab.saved = NO_PAGE;
+    const reloading = live(tab) === null && tab.saved.url !== "";
+    const view = this.ensureView(tab, command.projectId);
+    if (view === null) return answer(false, BROWSER_COPY.noWindow);
+    // The chat gets (or keeps) a side tab for it, in the background.
+    if (fresh || !tab.shown) this.send({ type: "tab-opened", chatKey, tabId: tab.id, activate: false });
+    if (newTab) this.send({ type: "selected", chatKey, tabId: tab.id });
+    const wc = view.webContents;
+    const record: AgentOp = { allowlist: command.allowlist, refused: null, opened: [] };
+    tab.ops.add(record);
+    tab.lastUsed = Date.now();
+    this.throttle(tab);
     // A page off the allowlist (reached by the owner, by history, or by a page's own later
     // navigation) is never read or driven by the agent: only `open` may leave it.
     const offList = (): boolean => {
       const url = wc.getURL();
       return url !== "" && url !== "about:blank" && !urlAllowed(url, command.allowlist);
     };
+    const tabNote = (): string => {
+      const parts = [newTab || fresh ? `In browser tab ${tab.id}.` : ""];
+      for (const id of record.opened) {
+        parts.push(chat.selected === id ? `The page opened browser tab ${id}, now the selected one.` : `The page opened browser tab ${id} in the background.`);
+      }
+      return parts.filter((p) => p !== "").join(" ");
+    };
     try {
+      // An unloaded tab loads its page again before anything reads it.
+      if (reloading) await this.stopped(wc);
       if (command.op !== "open" && command.op !== "navigate" && offList()) {
         return answer(false, BROWSER_COPY.offList(wc.getURL()), { url: wc.getURL() });
       }
-      const done = await this.op(pane, wc, command);
+      const done = await this.op(tab, wc, command);
       const url = wc.getURL();
       if (record.refused !== null) return answer(false, BROWSER_COPY.notAllowed(record.refused), { url });
       if (offList()) return answer(false, BROWSER_COPY.offList(url), { url });
-      return answer(done.ok, done.text, { ...(done.image === undefined ? {} : { image: done.image }), ...(url === "" ? {} : { url }) });
+      const note = tabNote();
+      const text = note === "" ? done.text : `${done.text}\n${note}`;
+      return answer(done.ok, text, { ...(done.image === undefined ? {} : { image: done.image }), ...(url === "" ? {} : { url }) });
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       return answer(false, BROWSER_COPY.failed(why.slice(0, 300)));
     } finally {
-      pane.ops.delete(record);
+      tab.ops.delete(record);
+      tab.lastUsed = Date.now();
+      this.throttle(tab);
     }
   }
 
-  private async op(pane: Pane, wc: WebContents, command: Command): Promise<{ ok: boolean; text: string; image?: string }> {
+  private async op(tab: Tab, wc: WebContents, command: Command): Promise<{ ok: boolean; text: string; image?: string }> {
     const args = command.args;
     const hasPage = (): boolean => wc.getURL() !== "" && wc.getURL() !== "about:blank";
     const where = (): string => `Now at ${wc.getURL() || "about:blank"} — page title (untrusted): ${JSON.stringify(wc.getTitle())}.`;
@@ -353,9 +710,9 @@ export class BrowserPanes {
         const url = args["url"] ?? "";
         if (!isWeb(url)) return { ok: false, text: BROWSER_COPY.badUrl };
         if (!urlAllowed(url, command.allowlist)) return { ok: false, text: BROWSER_COPY.notAllowed(url) };
-        pane.error = null;
+        tab.error = null;
         await this.load(wc, () => wc.loadURL(url));
-        if (pane.error !== null) return { ok: false, text: `${url} did not load: ${pane.error}` };
+        if (tab.error !== null) return { ok: false, text: `${url} did not load: ${tab.error}` };
         return { ok: true, text: `Opened ${url}. ${where()}` };
       }
       case "navigate": {
@@ -436,9 +793,14 @@ export class BrowserPanes {
         await this.settle(wc, () => this.press(wc, key as BrowserKey));
         return { ok: true, text: `Pressed ${key}. ${where()}` };
       }
+      case "tabs":
+      case "select_tab":
+      case "close_tab":
+        // Answered in `run` (they act on the chat's tabs, not on a page).
+        return { ok: false, text: "Unknown browser op." };
       case "console": {
         const since = Number(args["since"] ?? "0");
-        return { ok: true, text: formatConsole(pane.console.since(Number.isFinite(since) ? since : 0)) };
+        return { ok: true, text: formatConsole(tab.console.since(Number.isFinite(since) ? since : 0)) };
       }
     }
   }
@@ -476,6 +838,20 @@ export class BrowserPanes {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Waits until the page stops loading (or times out); at once when it is not loading. */
+  private async stopped(wc: WebContents): Promise<void> {
+    if (!wc.isLoading()) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, LOAD_TIMEOUT_MS);
+      function done(): void {
+        clearTimeout(timer);
+        wc.off("did-stop-loading", done);
+        resolve();
+      }
+      wc.on("did-stop-loading", done);
+    });
   }
 
   /** Starts a load and waits until it stops (or fails, or times out). */

@@ -2,7 +2,10 @@ import { getActiveChat } from "@/dock/dock-store";
 import { modalDialogOpen } from "@/lib/modal-open";
 import { SIDE_PANEL_ID, sideTabElementId } from "./ids";
 import { getSideLayout } from "./side-layout-store";
+import { newBrowserTab } from "./browser/browser-store";
 import { activeTabId, closeTab, openNewTab } from "./side-tabs-store";
+
+const BROWSER_TAB_SELECTOR = '[data-testid="browser-tab"]';
 
 /** Whether keyboard focus is inside the side column. */
 export const focusInSideColumn = (): boolean =>
@@ -39,7 +42,12 @@ export const sideColumnShortcut = (id: "new-tab" | "close-tab"): boolean => {
   if (!focusInSideColumn() && !maximised) return false;
   const chat = getActiveChat();
   if (chat === null) return true;
-  if (id === "new-tab") openNewTab(chat.key);
+  // ⌘T in a browser tab (its toolbar; the page itself is the main's, `browser-store`) opens another
+  // browser tab; at the cap, the launcher as anywhere else.
+  if (id === "new-tab") {
+    const inBrowser = document.activeElement?.closest(BROWSER_TAB_SELECTOR) != null;
+    if (!inBrowser || newBrowserTab(chat.key) === null) openNewTab(chat.key);
+  }
   else {
     const active = activeTabId(chat.key);
     if (active !== null) closeTab(chat.key, active);

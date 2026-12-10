@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_open", "input": { "url": "{{promptWord.1}}", "newTab": true } },
+    { "type": "text", "text": "Done." }
+  ]
+}
