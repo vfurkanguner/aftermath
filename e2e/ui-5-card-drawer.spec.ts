@@ -170,7 +170,9 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "activity");
   // A picked tab stays picked.
   await drawerTab(e.page, "overview");
-  await expect(drawer.getByTestId("drawer-description-rendered")).toBeVisible();
+  // An empty description opens in its editor.
+  await expect(drawer.getByTestId("drawer-tab-overview")).toBeVisible();
+  await expect(drawer.getByTestId("drawer-description")).toBeVisible();
   await drawer.getByTestId("drawer-close").click();
 
   // The failed card: Tests; counts as chips; the 40-line message folded to six lines until asked.

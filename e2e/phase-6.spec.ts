@@ -757,11 +757,11 @@ test("failure-shows-red", async () => {
   await dragCard(page, "fail z", "in_progress", 0);
   await waitBadge(page, "fail z", "failed", WITHIN_START_MS + UI_TIMEOUT_MS);
   expect(await card(page, "fail z").getAttribute("data-column")).toBe("in_progress");
-  // UI 7: the badge takes the theme's danger status colour (`--status-danger`), not a fixed red.
+  // UI 7: the badge takes the theme's danger status colour (`text-status-danger`), not a fixed red.
   const color = await card(page, "fail z").getByTestId("card-badge").evaluate((el) => getComputedStyle(el).color);
   const danger = await page.evaluate(() => {
     const probe = document.createElement("span");
-    probe.style.color = "var(--status-danger)";
+    probe.className = "text-status-danger";
     document.body.append(probe);
     const c = getComputedStyle(probe).color;
     probe.remove();
