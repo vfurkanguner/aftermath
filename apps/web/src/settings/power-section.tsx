@@ -10,7 +10,7 @@ import { RowNote } from "./row-note";
 export const KEEP_AWAKE_LABEL = "Keep the Mac awake";
 const LABEL = KEEP_AWAKE_LABEL;
 const HINT =
-  "So Claude and card runs keep going when you step away. The display may still sleep, and closing the lid on battery still puts the Mac to sleep.";
+  "So Claude and card runs keep going when you step away. The display stays on too (no screen saver), and closing the lid on battery still puts the Mac to sleep.";
 /** What closing the lid does whatever the mode (macOS does not let an app stop it). */
 export const KEEP_AWAKE_LID_NOTE = "Closing the lid on battery still puts the Mac to sleep.";
 export const KEEP_AWAKE_MODE_LABEL: Readonly<Record<KeepAwakeMode, string>> = {
