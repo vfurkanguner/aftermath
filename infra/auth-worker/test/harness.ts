@@ -21,17 +21,17 @@ class Statement implements D1PreparedStatement {
     return new Statement(this.db, this.sql, values);
   }
   async first<T>(): Promise<T | null> {
-    const row = this.db.prepare(this.sql).get(...this.values);
+    const row = this.db.prepare(this.sql).get(...(this.values as never[]));
     return row === undefined ? null : ({ ...row } as T);
   }
   async all<T>(): Promise<D1Result<T>> {
-    return { results: this.db.prepare(this.sql).all(...this.values).map((row) => ({ ...row }) as T), meta: { changes: 0 } };
+    return { results: this.db.prepare(this.sql).all(...(this.values as never[])).map((row) => ({ ...row }) as T), meta: { changes: 0 } };
   }
   async run(): Promise<D1Result> {
     return { results: [], meta: { changes: Number(this.runSync()) } };
   }
   runSync(): number | bigint {
-    return this.db.prepare(this.sql).run(...this.values).changes;
+    return this.db.prepare(this.sql).run(...(this.values as never[])).changes;
   }
 }
 
