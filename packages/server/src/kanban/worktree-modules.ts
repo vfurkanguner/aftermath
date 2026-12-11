@@ -78,6 +78,13 @@ export interface ModulesSpec {
   readonly baseSha?: string;
   /** TEST seam: the card's own install; defaults to `INSTALL_COMMAND`, unsandboxed. */
   readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
+  /**
+   * Follow-ups 5.3: runs `read` under the project's git lock (main's post-merge install and every
+   * merge take it). Everything that reads main's checkout runs in it (the mirror included); the
+   * card's own install, which reads nothing of main's, runs after it, so a slow install never
+   * holds up the other cards' merges and starts. Absent: no lock (tests).
+   */
+  readonly mainLock?: <A>(read: () => Promise<A>) => Promise<A>;
 }
 
 // ------------------------------------------------------------------------------------- helpers
@@ -364,75 +371,85 @@ const failedTail = (outcome: Extract<CheckOutcome, { kind: "failed" }>) => {
  */
 export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSync> =>
   Effect.promise(async (): Promise<ModulesSync> => {
-    const root = await realpath(spec.root).catch(() => null);
-    const worktree = await realpath(spec.worktree).catch(() => null);
-    if (root === null || worktree === null) return { kind: "none" };
-    const mainLock = await readOrNull(join(root, "pnpm-lock.yaml"));
-    if (mainLock === null || !(await isRealDir(join(root, "node_modules")))) return { kind: "none" };
-    const [mainDirs, wtDirs] = await Promise.all([workspaceDirs(root), workspaceDirs(worktree)]);
-    // No symlink on the way to a folder this step writes in (a card could point one elsewhere).
-    for (const dir of wtDirs) {
-      if ((await realpath(join(worktree, dir)).catch(() => null)) !== join(worktree, dir)) {
-        return { kind: "failed", reason: `${CARD_DEPS_REASON}: the workspace folder ${dir} is a symlink` };
-      }
-    }
-    const wtInputs = await dependencyInputs(worktree, wtDirs);
-    // What the card itself changed: its inputs against its base commit's (or main's, no base).
-    const baseInputs =
-      spec.baseSha === undefined
-        ? await dependencyInputs(root, wtDirs)
-        : await baseDependencyInputs(worktree, spec.baseSha, wtDirs);
-    if (baseInputs === null) return { kind: "failed", reason: "The harness could not read the card's base commit to compare its dependencies" };
-    const changed = wtInputs.filter(([rel, bytes], i) => !sameBytes(bytes, baseInputs[i]?.[1] ?? null)).map(([rel]) => rel);
-    const stamp = await readStamp(worktree);
-
-    if (changed.length === 0) {
-      // The card's dependencies are main's (its lockfile may lag behind: main's install is the source).
-      const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
-      const key = sha([mainLock, installed]);
-      const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
-      if (stamp?.mode === "mirror" && stamp.key === key) {
-        let whole = true;
-        for (const dir of nms) {
-          if (!(await isRealDir(join(root, dir, "node_modules")))) continue;
-          if (!(await linksResolve(join(worktree, dir, "node_modules")))) {
-            whole = false;
-            break;
-          }
-        }
-        if (whole) return { kind: "current" };
-      }
-      const counts: Counts = { added: 0, replaced: 0, removed: 0 };
-      for (const dir of nms) {
-        const mainNm = join(root, dir, "node_modules");
-        if (!(await isRealDir(mainNm))) continue;
-        await syncMirror(root, worktree, mainNm, join(worktree, dir, "node_modules"), counts);
-      }
-      await writeStamp(worktree, { mode: "mirror", key });
-      return { kind: "mirrored", ...counts };
-    }
-
-    // The card's own dependencies.
-    const key = inputsHash(wtInputs);
-    if (stamp?.mode === "install" && stamp.key === key) return { kind: "current" };
-    // pnpm runs unsandboxed: never with a config the card changed, and only with main's.
-    for (const rel of PNPM_CONFIG_FILES) {
-      if (changed.includes(rel)) return { kind: "failed", reason: cardDepsInstallReason(`the card changes ${rel}`) };
-      const [a, b] = await Promise.all([readOrNull(join(root, rel)), readOrNull(join(worktree, rel))]);
-      // Main's own untracked config (an ignored `.npmrc` with a token) is absent from the worktree: fine.
-      if (b !== null && !sameBytes(a, b)) return { kind: "failed", reason: cardDepsInstallReason(`${rel} differs from main's`) };
-    }
-    // A mirror's links lead into main's store: never installed over (pnpm would write through them).
-    for (const dir of wtDirs) await clear(join(worktree, dir, "node_modules"));
-    const outcome = await Effect.runPromise((spec.install ?? defaultInstall)(worktree));
+    const step = await (spec.mainLock ?? ((read) => read()))(() => prepareModules(spec));
+    if (step.kind !== "install") return step;
+    // Out of the lock: only the worktree is written. A mirror's links lead into main's store:
+    // never installed over (pnpm would write through them).
+    for (const dir of step.wtDirs) await clear(join(step.worktree, dir, "node_modules"));
+    const outcome = await Effect.runPromise((spec.install ?? defaultInstall)(step.worktree));
     if (outcome.kind === "failed") return { kind: "failed", reason: cardDepsInstallReason(failedTail(outcome)) };
-    await writeStamp(worktree, { mode: "install", key });
+    await writeStamp(step.worktree, { mode: "install", key: step.key });
     return { kind: "installed" };
   }).pipe(
     Effect.catchCause(() =>
       Effect.succeed<ModulesSync>({ kind: "failed", reason: "The harness could not sync the worktree's node_modules with main's" }),
     ),
   );
+
+/** What `syncWorktreeModules` does under main's lock: the mirror, done; or the card's own install, to run after. */
+const prepareModules = async (
+  spec: ModulesSpec,
+): Promise<ModulesSync | { readonly kind: "install"; readonly worktree: string; readonly wtDirs: readonly string[]; readonly key: string }> => {
+  const root = await realpath(spec.root).catch(() => null);
+  const worktree = await realpath(spec.worktree).catch(() => null);
+  if (root === null || worktree === null) return { kind: "none" };
+  const mainLock = await readOrNull(join(root, "pnpm-lock.yaml"));
+  if (mainLock === null || !(await isRealDir(join(root, "node_modules")))) return { kind: "none" };
+  const [mainDirs, wtDirs] = await Promise.all([workspaceDirs(root), workspaceDirs(worktree)]);
+  // No symlink on the way to a folder this step writes in (a card could point one elsewhere).
+  for (const dir of wtDirs) {
+    if ((await realpath(join(worktree, dir)).catch(() => null)) !== join(worktree, dir)) {
+      return { kind: "failed", reason: `${CARD_DEPS_REASON}: the workspace folder ${dir} is a symlink` };
+    }
+  }
+  const wtInputs = await dependencyInputs(worktree, wtDirs);
+  // What the card itself changed: its inputs against its base commit's (or main's, no base).
+  const baseInputs =
+    spec.baseSha === undefined
+      ? await dependencyInputs(root, wtDirs)
+      : await baseDependencyInputs(worktree, spec.baseSha, wtDirs);
+  if (baseInputs === null) return { kind: "failed", reason: "The harness could not read the card's base commit to compare its dependencies" };
+  const changed = wtInputs.filter(([rel, bytes], i) => !sameBytes(bytes, baseInputs[i]?.[1] ?? null)).map(([rel]) => rel);
+  const stamp = await readStamp(worktree);
+
+  if (changed.length === 0) {
+    // The card's dependencies are main's (its lockfile may lag behind: main's install is the source).
+    const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
+    const key = sha([mainLock, installed]);
+    const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
+    if (stamp?.mode === "mirror" && stamp.key === key) {
+      let whole = true;
+      for (const dir of nms) {
+        if (!(await isRealDir(join(root, dir, "node_modules")))) continue;
+        if (!(await linksResolve(join(worktree, dir, "node_modules")))) {
+          whole = false;
+          break;
+        }
+      }
+      if (whole) return { kind: "current" };
+    }
+    const counts: Counts = { added: 0, replaced: 0, removed: 0 };
+    for (const dir of nms) {
+      const mainNm = join(root, dir, "node_modules");
+      if (!(await isRealDir(mainNm))) continue;
+      await syncMirror(root, worktree, mainNm, join(worktree, dir, "node_modules"), counts);
+    }
+    await writeStamp(worktree, { mode: "mirror", key });
+    return { kind: "mirrored", ...counts };
+  }
+
+  // The card's own dependencies.
+  const key = inputsHash(wtInputs);
+  if (stamp?.mode === "install" && stamp.key === key) return { kind: "current" };
+  // pnpm runs unsandboxed: never with a config the card changed, and only with main's.
+  for (const rel of PNPM_CONFIG_FILES) {
+    if (changed.includes(rel)) return { kind: "failed", reason: cardDepsInstallReason(`the card changes ${rel}`) };
+    const [a, b] = await Promise.all([readOrNull(join(root, rel)), readOrNull(join(worktree, rel))]);
+    // Main's own untracked config (an ignored `.npmrc` with a token) is absent from the worktree: fine.
+    if (b !== null && !sameBytes(a, b)) return { kind: "failed", reason: cardDepsInstallReason(`${rel} differs from main's`) };
+  }
+  return { kind: "install", worktree, wtDirs, key };
+};
 
 // ------------------------------------------------------------------------------------- 1. main
 

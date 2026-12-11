@@ -3355,12 +3355,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // 2026-12-10: the worktree's node_modules in step with main's before an implement, fix or
         // test run (a stamp makes an unchanged one cheap). A review builds nothing.
         if (run.kind !== "review") {
-          // Under the git lock: main's post-merge install (`afterMergeInstall`) takes it, so a
-          // mirror is never read from a half-installed checkout.
-          const modules = yield* withGit(
-            run.projectId,
-            syncWorktreeModules({ root: project.value.path, worktree: worktree.path, baseSha: worktree.baseSha }),
-          );
+          // Main's checkout is read under the git lock: main's post-merge install
+          // (`afterMergeInstall`) takes it, so a mirror is never read from a half-installed
+          // checkout. A card's own install runs after the lock is released (it reads nothing of main's).
+          const modules = yield* syncWorktreeModules({
+            root: project.value.path,
+            worktree: worktree.path,
+            baseSha: worktree.baseSha,
+            mainLock: (read) => Effect.runPromise(withGit(run.projectId, Effect.promise(read))),
+          });
           yield* logRun(run.id, `modules:${modules.kind}`);
           const modulesFailure = modulesHarnessFailure(modules);
           if (modulesFailure !== null) {
