@@ -23,7 +23,7 @@ import type { ChangeRisk } from "./risk-policy.js";
  * and type (Bug · Feature · Chore), and what the board does with them. Pure: the engine, the board
  * service, the agent tools and the notices call these.
  *
- * - Defaults: an owner's or a chat's card is Medium; a follow-up card Low; the harness's own cards
+ * - Defaults: an owner's or a chat's card is Medium; a follow-up card (the weekly one too) Low; the harness's own cards
  *   ("main is red", "Harness: …") Urgent bugs; a goal's card takes its goal's priority.
  * - The dispatcher starts ready To do cards by priority, then rank; a card waiting
  *   `PRIORITY_AGING_MS` in To do is raised one level (never to Urgent, which stays the owner's and
@@ -53,7 +53,7 @@ export const defaultPriority = (p: {
   readonly parentPriority: CardPriority | null;
 }): CardPriority => {
   if (p.asked !== undefined) return p.asked;
-  if (p.kind === "follow-up") return "low";
+  if (p.kind === "follow-up" || p.kind === "follow-up-batch") return "low";
   return p.parentPriority ?? "medium";
 };
 
@@ -72,6 +72,15 @@ export const agedPriority = (priority: CardPriority, waitingSinceMs: number | nu
 /** `board_create_card` / `board_update_card`: an agent may not set Urgent. */
 export const agentPriorityRefusal = (priority: CardPriority | undefined): string | null =>
   priority === "urgent" ? AGENT_PRIORITY_REFUSED_COPY : null;
+
+/**
+ * An agent infers a card's type only while it is empty: a type the owner or the harness set (or an
+ * earlier run's) stays, so a bug cannot become a feature (no regression test) or a chore (light
+ * path) by its own agent's word. Only the owner changes it.
+ */
+export const TYPE_KEPT = "This card's type is already set: it stays (only the owner changes it). A bug needs its regression test (board_record_bug_test).";
+export const agentTypeRefusal = (current: CardType | null, asked: CardType | undefined): string | null =>
+  asked !== undefined && current !== null && asked !== current ? TYPE_KEPT : null;
 
 /** `board_update_card` lowering an Urgent card: the owner's or the harness's word stands. */
 export const URGENT_KEPT = "This card is Urgent (set by the owner or the harness): its priority stays. Ask the owner to change it.";

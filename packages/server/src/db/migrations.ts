@@ -759,7 +759,7 @@ const cardFieldsMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "priority")) yield* sql`ALTER TABLE cards ADD COLUMN priority TEXT`;
   if (!columns.some((c) => c.name === "card_type")) yield* sql`ALTER TABLE cards ADD COLUMN card_type TEXT`;
   if (!columns.some((c) => c.name === "bug_proof")) yield* sql`ALTER TABLE cards ADD COLUMN bug_proof TEXT`;
-  yield* sql`UPDATE cards SET priority = CASE WHEN kind = 'follow-up' THEN 'low' ELSE 'medium' END WHERE priority IS NULL`;
+  yield* sql`UPDATE cards SET priority = CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END WHERE priority IS NULL`;
 });
 
 const cardProgressMigration = Effect.gen(function* () {

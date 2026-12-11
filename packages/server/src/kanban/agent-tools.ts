@@ -79,6 +79,7 @@ import {
 import { GoalPlanner } from "./goal-planner.js";
 import {
   agentPriorityRefusal,
+  agentTypeRefusal,
   BUG_RUN_ASK,
   BUG_TEST_NOT_A_BUG,
   BUG_TEST_RECORDED_NOTE,
@@ -925,6 +926,9 @@ export const agentToolsLayer = Layer.effectDiscard(
         // Card fields: an agent never sets Urgent, nor lowers a card the owner or the harness made Urgent.
         const priorityRefused = agentPriorityRefusal(priority) ?? (priority !== undefined && target.priority === "urgent" && priority !== "urgent" ? URGENT_KEPT : null);
         if (priorityRefused !== null) return refused(priorityRefused);
+        // Card fields: an agent only fills an empty type; the owner's or the harness's stays.
+        const typeRefused = agentTypeRefusal(target.cardType, cardType);
+        if (typeRefused !== null) return refused(typeRefused);
         // Goals: a goal and its cards are edited by the owner's own chat or the goal's planning run only.
         const goalOf = isGoal(target) ? target.id : target.parentId;
         if (goalOf !== null && !(yield* mayManage(turn, caller, goalOf))) return refused(GOAL_OWNER_ONLY);
@@ -995,6 +999,8 @@ export const agentToolsLayer = Layer.effectDiscard(
         const type = typeArg(input.type);
         if (type === undefined) return refused(TYPE_INVALID);
         if (typeof type === "object") return refused(type.refused);
+        const typeRefused = agentTypeRefusal(own.cardType, type);
+        if (typeRefused !== null) return refused(typeRefused);
         const caller = yield* callerOf(turn.threadId);
         const card = yield* board
           .setFields({ cardId: own.id, type, by: caller === null ? "by the card's agent" : byLine(caller, own) })
@@ -1281,7 +1287,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         problemTool,
         {
           name: TYPE_TOOL_NAME,
-          description: `Sets this card's type: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Set it at the card's first run when it has none, from what the card asks. A bug is done only with a regression test (${BUG_TEST_TOOL_NAME}); a chore may take the light review path.`,
+          description: `Sets this card's type: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Set it at the card's first run when it has none, from what the card asks; a type already set stays (only the owner changes it). A bug is done only with a regression test (${BUG_TEST_TOOL_NAME}); a chore may take the light review path.`,
           params: [{ name: "type", description: `One of: ${CARD_TYPES.join(", ")}.`, values: CARD_TYPES, required: true }],
           call: guarded(TYPE_TOOL_NAME, (input) => setType(turn, input), true),
         },
@@ -1403,7 +1409,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             },
             {
               name: "type",
-              description: `What kind of work it is: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Omit it to leave the type alone.`,
+              description: `What kind of work it is: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Only an empty type may be set: one already set stays (the owner changes it). Omit it to leave the type alone.`,
               values: CARD_TYPES,
               required: false,
             },

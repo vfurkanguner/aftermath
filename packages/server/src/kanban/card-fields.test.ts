@@ -3,6 +3,8 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   agedPriority,
   agentPriorityRefusal,
+  agentTypeRefusal,
+  TYPE_KEPT,
   BUG_PROOF_MISSING_COPY,
   BUG_RUN_ASK,
   bugApproveRefusal,
@@ -41,7 +43,7 @@ describe("defaults", () => {
     expect(defaultPriority({ kind: "follow-up", parentPriority: "high" })).toBe("low");
     expect(defaultPriority({ kind: null, parentPriority: "high" })).toBe("high");
     expect(defaultPriority({ kind: null, parentPriority: "high", asked: "none" })).toBe("none");
-    expect(defaultPriority({ kind: "follow-up-batch", parentPriority: null })).toBe("medium");
+    expect(defaultPriority({ kind: "follow-up-batch", parentPriority: null })).toBe("low");
   });
   test("the harness's own cards are urgent bugs", () => {
     expect(HARNESS_CARD_FIELDS).toEqual({ priority: "urgent", cardType: "bug" });
@@ -75,6 +77,17 @@ describe("tool arguments", () => {
     expect(priorityArg("p1")).toEqual({ refused: PRIORITY_INVALID });
     expect(typeArg("chore")).toBe("chore");
     expect(typeArg("epic")).toHaveProperty("refused");
+  });
+});
+
+describe("agents and the type", () => {
+  test("an agent fills an empty type; a set type (a bug above all) is not its to change", () => {
+    expect(agentTypeRefusal(null, "feature")).toBeNull();
+    expect(agentTypeRefusal("bug", "bug")).toBeNull();
+    expect(agentTypeRefusal("bug", undefined)).toBeNull();
+    expect(agentTypeRefusal("bug", "feature")).toBe(TYPE_KEPT);
+    expect(agentTypeRefusal("bug", "chore")).toBe(TYPE_KEPT);
+    expect(agentTypeRefusal("feature", "chore")).toBe(TYPE_KEPT);
   });
 });
 

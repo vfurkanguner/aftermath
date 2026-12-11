@@ -145,7 +145,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
     THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
   parent_id AS parentId, risk, risk_raised AS riskRaised,
-  COALESCE(priority, CASE WHEN kind = 'follow-up' THEN 'low' ELSE 'medium' END) AS priority,
+  COALESCE(priority, CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END) AS priority,
   card_type AS cardType, bug_proof AS bugProof, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
@@ -288,7 +288,7 @@ export const insert = (c: {
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
-        ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" ? "low" : "medium")}, ${c.cardType ?? null}, ${now}, ${now})`;
+        ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 
