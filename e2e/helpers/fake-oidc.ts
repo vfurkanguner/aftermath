@@ -1,21 +1,23 @@
-import { generateKeyPairSync, verify } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
 
 /*
- * The fake Google (phase 14, Task 2): an `oidc-provider` issuer on loopback that every sign-in
- * test points the app at (`AFTERMATH_TEST_OIDC_DISCOVERY`). No real Google account is ever used.
+ * The fake auth Worker (spec 2026-12-11; it stood in for Google before): an `oidc-provider` issuer
+ * on loopback that every sign-in test points the app at (`AFTERMATH_AUTH_URL` = `authUrl`), the way
+ * the real Worker (`infra/auth-worker`) answers the app: OIDC discovery, JWKS, authorize, token,
+ * revocation, plus the account directory (`/directory/macs`). No real account is ever used.
  *
- * - One client, registered as a Desktop-app ("native") client the way Google's Desktop clients
- *   are: its redirect `http://localhost/api/auth/oauth2/callback/google` matches on any port
- *   (RFC 8252 loopback), so every instance's server port works.
+ * - The Worker's two public clients: `aftermath-desktop` (no secret, PKCE, its loopback redirect
+ *   `http://localhost/api/auth/oauth2/callback/aftermath` on any port, RFC 8252; refresh tokens,
+ *   rotated on use) and `aftermath-ios` (the phone's, `aftermath://auth/callback`).
  * - Three accounts with fixed `sub`, `name`, `email` and `email_verified`.
  * - The login step waits on its own page until the test calls `setNextLogin`; the page asks the
  *   issuer every `WAIT_POLL_MS` and reloads once a login is set, so a ceremony a test left open
  *   finishes then (or never, when the test closes the page). Each login is used once. Consent is
  *   granted without a page.
- * - Every ID token the token endpoint issues is kept (`lastIdTokens`), for the secret scans.
+ * - Every ID token the token endpoint issues is kept (`lastIdTokens`), for the secret scans; every
+ *   refresh token too (`refreshTokens`), and the directory's rows (`macs`).
  */
 
 export type FakeAccountName = "owner" | "ayse" | "stranger";
@@ -27,71 +29,23 @@ export const FAKE_ACCOUNTS: Record<FakeAccountName, FakeAccount> = {
   stranger: { sub: "e2e-sub-stranger-0003", name: "Sam Stranger", email: "stranger@e2e.aftermath.test", email_verified: true },
 };
 
-/** The client the tests save in Settings → Sign-in (made up; it exists only in this issuer). */
-export const FAKE_CLIENT = {
-  clientId: "e2e-fake-google-client.apps.googleusercontent.com",
-  clientSecret: "GOCSPX-e2e-fake-issuer-client-secret-0000",
-} as const;
+/** The Worker's client ids (contracts `ACCOUNT_DESKTOP_CLIENT`, `ACCOUNT_IOS_CLIENT`). */
+export const DESKTOP_CLIENT_ID = "aftermath-desktop";
+export const IOS_CLIENT_ID = "aftermath-ios";
 
-/**
- * A second, unrelated client at the same issuer (remote-access Task 5, review I1): Google's `sub` is
- * the same for every client, so a token this client gets for the owner carries the owner's `sub`
- * with another `aud`. A host must never class it as its owner.
- */
-export const FAKE_CLIENT_2 = {
-  clientId: "e2e-fake-google-client-2.apps.googleusercontent.com",
-  clientSecret: "GOCSPX-e2e-fake-issuer-client-secret-0002",
-} as const;
+/** A row of the fake directory: this account's Mac, as the app last wrote it. */
+export type FakeMac = { hostId: string; sub: string; name: string; noisePub: string; routes: unknown };
 
-/**
- * Sign in with Apple's stand-in (amendment 2026-12-10): a client at the same issuer whose
- * "secret" is the ES256 JWT the app mints from the `.p8` key. The issuer checks that JWT (signature
- * by this key, Apple's claims) and only then hands the request on with the static secret it was
- * registered with. The key is made per run; the test pastes it in Settings → Sign-in → Apple.
- */
-const appleKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
-export const FAKE_APPLE = {
-  servicesId: "com.aftermath.e2e.signin",
-  teamId: "E2ETEAM001",
-  keyId: "E2EKEY0001",
-  privateKey: appleKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-  /** Never contacted in E2E: the app goes straight to the issuer (`appleDirect`). */
-  returnUrl: "https://relay.e2e.aftermath.test/apple/callback",
-} as const;
-const APPLE_STATIC_SECRET = "e2e-apple-static-secret-after-jwt-check";
-const APPLE_REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/apple";
-
-/** Whether `jwt` is the client secret Apple would accept from this Services ID. */
-const appleSecretOk = (jwt: string): boolean => {
-  const [header, payload, signature] = jwt.split(".");
-  if (header === undefined || payload === undefined || signature === undefined) return false;
-  try {
-    const h = JSON.parse(Buffer.from(header, "base64url").toString("utf8")) as { alg?: string; kid?: string };
-    const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { iss?: string; sub?: string; aud?: string; exp?: number };
-    const signed = verify("sha256", Buffer.from(`${header}.${payload}`), { key: appleKeys.publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"));
-    return (
-      signed &&
-      h.alg === "ES256" &&
-      h.kid === FAKE_APPLE.keyId &&
-      c.iss === FAKE_APPLE.teamId &&
-      c.sub === FAKE_APPLE.servicesId &&
-      c.aud === "https://appleid.apple.com" &&
-      typeof c.exp === "number" &&
-      c.exp * 1000 > Date.now()
-    );
-  } catch {
-    return false;
-  }
-};
-
-const REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/google";
+const REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/aftermath";
+const IOS_REDIRECT_URI = "aftermath://auth/callback";
+const DIRECTORY_PREFIX = "/directory/macs";
 const DISCOVERY_PATH = "/.well-known/openid-configuration";
 const INTERACTION_PREFIX = "/interaction/";
 /** How often the waiting login page asks whether a login is set. */
 const WAIT_POLL_MS = 250;
 /** `<interaction>/ready`: "1" once a login is set. */
 const READY_SUFFIX = "/ready";
-const SCOPES = "openid email profile";
+const SCOPES = "openid email profile directory offline_access";
 const HTTP_OK = 200;
 const HTTP_SERVER_ERROR = 500;
 const LOOPBACK = "127.0.0.1";
@@ -99,22 +53,28 @@ const LOOPBACK = "127.0.0.1";
 const ARTIFACT_TTL_S = 600;
 
 export type FakeIssuer = {
+  /** `http://127.0.0.1:<port>`: what the app gets as `AFTERMATH_AUTH_URL`. */
+  authUrl: string;
   /** `http://127.0.0.1:<port>/.well-known/openid-configuration`. */
   discoveryUrl: string;
   /** The account the next login step signs in as (used once). */
   setNextLogin(account: FakeAccountName): void;
   /** Every ID token issued so far, oldest first. */
   lastIdTokens(): string[];
-  /** Token requests from the Apple client whose minted secret checked out, and those refused. */
-  appleSecrets(): { ok: number; refused: number };
+  /** Every refresh token issued so far, oldest first (for the secret scans and revocation checks). */
+  refreshTokens(): string[];
+  /** Refresh tokens the app revoked (`/revoke`). */
+  revoked(): string[];
+  /** The directory's rows now. */
+  macs(): FakeMac[];
   /** Every request this issuer got (path only), for the "no network when off" check. */
   requests(): string[];
   close(): Promise<void>;
 };
 
 const waitingPage = (): string =>
-  `<!doctype html><meta charset="utf-8"><title>Fake Google</title>` +
-  `<p data-testid="fake-google-waiting">Choose an account</p>` +
+  `<!doctype html><meta charset="utf-8"><title>Fake Aftermath account</title>` +
+  `<p data-testid="fake-worker-waiting">Continue with Apple · Continue with Google</p>` +
   `<script>setInterval(async () => { const r = await fetch(location.pathname + "${READY_SUFFIX}").catch(() => null);` +
   ` if (r !== null && (await r.text()) === "1") location.reload(); }, ${WAIT_POLL_MS});</script>`;
 
@@ -125,45 +85,40 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
   const issuer = `http://${LOOPBACK}:${port}`;
   let nextLogin: FakeAccountName | null = null;
   const idTokens: string[] = [];
-  const apple = { ok: 0, refused: 0 };
+  const refreshTokens: string[] = [];
+  const revoked: string[] = [];
+  const macs = new Map<string, FakeMac>();
   const seen: string[] = [];
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
 
   const provider = new Provider(issuer, {
     clients: [
       {
-        client_id: FAKE_CLIENT.clientId,
-        client_secret: FAKE_CLIENT.clientSecret,
+        client_id: DESKTOP_CLIENT_ID,
         application_type: "native",
         redirect_uris: [REDIRECT_URI],
-        grant_types: ["authorization_code"],
+        grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
-        token_endpoint_auth_method: "client_secret_post",
+        token_endpoint_auth_method: "none",
       },
       {
-        client_id: FAKE_APPLE.servicesId,
-        client_secret: APPLE_STATIC_SECRET,
+        client_id: IOS_CLIENT_ID,
         application_type: "native",
-        redirect_uris: [APPLE_REDIRECT_URI],
-        grant_types: ["authorization_code"],
+        redirect_uris: [IOS_REDIRECT_URI],
+        grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
-        token_endpoint_auth_method: "client_secret_post",
-      },
-      {
-        client_id: FAKE_CLIENT_2.clientId,
-        client_secret: FAKE_CLIENT_2.clientSecret,
-        application_type: "native",
-        redirect_uris: [REDIRECT_URI],
-        grant_types: ["authorization_code"],
-        response_types: ["code"],
-        token_endpoint_auth_method: "client_secret_post",
+        token_endpoint_auth_method: "none",
       },
     ],
+    scopes: ["openid", "offline_access", "email", "profile", "directory"],
+    // Like the Worker: every code exchange of a client allowed to refresh gets a refresh token.
+    issueRefreshToken: async (_ctx, client) => client.grantTypeAllowed("refresh_token"),
+    pkce: { required: () => true },
     // `name` is Apple's scope for the name (its ID token carries it here as `name`).
-    claims: { openid: ["sub"], email: ["email", "email_verified"], profile: ["name"], name: ["name"] },
+    claims: { openid: ["sub"], email: ["email", "email_verified"], profile: ["name"] },
     // The ID token carries the profile claims too (as Google's does).
     conformIdTokenClaims: false,
-    features: { devInteractions: { enabled: false } },
+    features: { devInteractions: { enabled: false }, revocation: { enabled: true } },
     ttl: { Interaction: ARTIFACT_TTL_S, Grant: ARTIFACT_TTL_S, Session: ARTIFACT_TTL_S },
     interactions: { url: (_ctx, interaction) => `${INTERACTION_PREFIX}${interaction.uid}` },
     findAccount: (_ctx, sub) => {
@@ -184,9 +139,11 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
       return grant;
     },
   });
-  provider.on("grant.success", (ctx: { body?: { id_token?: unknown } }) => {
+  provider.on("grant.success", (ctx: { body?: { id_token?: unknown; refresh_token?: unknown } }) => {
     const token = ctx.body?.id_token;
     if (typeof token === "string") idTokens.push(token);
+    const refresh = ctx.body?.refresh_token;
+    if (typeof refresh === "string") refreshTokens.push(refresh);
   });
   const callback = provider.callback();
 
@@ -210,32 +167,67 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     res.end(waitingPage());
   };
 
-  /** A token request: an Apple client's minted secret is checked, then swapped for the registered one. */
-  const tokenRequest = (req: IncomingMessage, res: ServerResponse): void => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
-      const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
-      if (form.get("client_id") === FAKE_APPLE.servicesId) {
-        if (!appleSecretOk(form.get("client_secret") ?? "")) {
-          apple.refused++;
-          res.writeHead(401, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "invalid_client" }));
-          return;
-        }
-        apple.ok++;
-        form.set("client_secret", APPLE_STATIC_SECRET);
-      }
-      // oidc-provider reads an already-consumed request's `body` (its documented fallback).
-      (req as IncomingMessage & { body?: string }).body = form.toString();
-      callback(req, res);
+  /** A body, read whole. */
+  const bodyOf = (req: IncomingMessage): Promise<string> =>
+    new Promise((resolve) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     });
+
+  /** A request oidc-provider answers after its body was read here (its documented `body` fallback). */
+  const handOn = (req: IncomingMessage, res: ServerResponse, body: string): void => {
+    (req as IncomingMessage & { body?: string }).body = body;
+    callback(req, res);
+  };
+
+  const json = (res: ServerResponse, status: number, value: unknown): void => {
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+    res.end(JSON.stringify(value));
+  };
+
+  /** The Worker's directory: a bearer access token of this issuer, the account's own rows only. */
+  const directory = async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const token = bearer === undefined ? undefined : await provider.AccessToken.find(bearer);
+    const sub = token?.accountId;
+    if (sub === undefined) return json(res, 401, { error: "invalid_token" });
+    const hostId = decodeURIComponent(path.slice(DIRECTORY_PREFIX.length + 1));
+    if (req.method === "GET" && path === DIRECTORY_PREFIX) return json(res, 200, { macs: [...macs.values()].filter((m) => m.sub === sub) });
+    if (req.method === "PUT" && hostId !== "") {
+      const owned = macs.get(hostId);
+      if (owned !== undefined && owned.sub !== sub) return json(res, 403, { error: "forbidden" });
+      const body = JSON.parse(await bodyOf(req)) as { name: string; noisePub: string; routes: unknown };
+      macs.set(hostId, { hostId, sub, name: body.name, noisePub: body.noisePub, routes: body.routes });
+      return json(res, 200, { mac: macs.get(hostId) });
+    }
+    if (req.method === "DELETE" && hostId !== "") {
+      if (macs.get(hostId)?.sub !== sub) return json(res, 404, { error: "not_found" });
+      macs.delete(hostId);
+      res.writeHead(204).end();
+      return;
+    }
+    json(res, 404, { error: "not_found" });
   };
 
   server.on("request", (req: IncomingMessage, res: ServerResponse) => {
     seen.push((req.url ?? "").split("?")[0] ?? "");
-    if (req.method === "POST" && (req.url ?? "").split("?")[0] === "/token") {
-      tokenRequest(req, res);
+    const path = (req.url ?? "").split("?")[0] ?? "";
+    if (path === DIRECTORY_PREFIX || path.startsWith(`${DIRECTORY_PREFIX}/`)) {
+      directory(req, res, path).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
+    if (req.method === "POST" && (path === "/token" || path === "/token/revocation")) {
+      void bodyOf(req).then((body) => {
+        if (path === "/token/revocation") {
+          const token = new URLSearchParams(body).get("token");
+          if (token !== null) revoked.push(token);
+        }
+        handOn(req, res, body);
+      });
       return;
     }
     if ((req.url ?? "").startsWith(INTERACTION_PREFIX) && (req.url ?? "").endsWith(READY_SUFFIX)) {
@@ -254,12 +246,15 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
   });
 
   return {
+    authUrl: issuer,
     discoveryUrl: `${issuer}${DISCOVERY_PATH}`,
     setNextLogin: (account) => {
       nextLogin = account;
     },
     lastIdTokens: () => [...idTokens],
-    appleSecrets: () => ({ ...apple }),
+    refreshTokens: () => [...refreshTokens],
+    revoked: () => [...revoked],
+    macs: () => [...macs.values()],
     requests: () => [...seen],
     close: () =>
       new Promise<void>((resolve) => {

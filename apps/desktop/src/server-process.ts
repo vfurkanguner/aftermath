@@ -53,10 +53,12 @@ export interface ServerLaunch {
   readonly profile: Profile;
   readonly dataDir: string;
   /**
-   * Remote access: the Keychain's data key and Google client, read for every child (a respawn
-   * gets the client as it is now). Throwing fails that start.
+   * The Keychain's data key, account token and MCP secrets, read for every child (a respawn gets
+   * them as they are now). Throwing fails that start.
    */
-  readonly secrets?: () => Pick<SERVER_CONFIG, "dataKey" | "googleClient">;
+  readonly secrets?: () => Pick<SERVER_CONFIG, "dataKey" | "accountToken" | "mcpSecrets">;
+  /** Account sign-in: the auth Worker's URL (`auth-url.ts`); absent: no account sign-in. */
+  readonly authUrl?: string | undefined;
 }
 
 /** Resolves the server entry: the monorepo build output next to the desktop app. */
@@ -132,6 +134,7 @@ export const startServerProcess = (
       ...(port === undefined ? {} : { port }),
       dataDir: launch.dataDir,
       profile: launch.profile,
+      ...(launch.authUrl === undefined ? {} : { authUrl: launch.authUrl }),
       ...secrets,
     };
     child.postMessage(config);

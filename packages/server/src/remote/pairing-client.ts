@@ -36,8 +36,9 @@ import { commit, idTokenNonce, sas } from "./sas.js";
  * it lists the hosts discovery sees, pairs with one by address, and keeps what an approval hands
  * back (`paired_hosts`: the host's pinned key and the device key made for it, sealed with the
  * Keychain data key). The device key is made per pairing and never leaves this server; the
- * renderer sees only the phases. The Google step is a fresh, nonce-bound ID token from a short
- * browser round (`AuthService.freshIdToken`), sent when the signed-in account has Google.
+ * renderer sees only the phases. The account step is a fresh, nonce-bound Worker ID token from a
+ * short browser round (`AuthService.freshIdToken`), sent when the signed-in account has its
+ * Aftermath account connected.
  *
  * A pin is stored only after this Mac's user said "Codes match" **and** the host answered `paired`
  * (the host owner's Approve). A host that answers `paired` before the user confirmed broke the
@@ -222,8 +223,8 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
           const { privateKey, publicKey } = generateKeyPairSync("ed25519");
           const devicePub = (publicKey.export({ format: "jwk" }) as { x: string }).x;
           const clientNonce = randomBytes(NONCE_BYTES).toString(B64URL);
-          const google = await Effect.runPromise(auth.googleVerification);
-          const hasGoogle = account.googleSub !== null && google.clientId !== undefined;
+          const verification = await Effect.runPromise(auth.accountVerification);
+          const hasAccount = account.accountSub !== null && verification.discoveryUrl !== undefined;
           conn.send({
             v: PAIR_PROTOCOL_VERSION,
             deviceName: config.testDeviceName ?? (await deviceName()),
@@ -245,7 +246,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
           if (pinned !== undefined && pinned.hostPub !== hostPub) return emit({ phase: "refused", reason: "identity-changed", hostName: pinned.name });
 
           // Step 3: a fresh ID token bound to this device key and this host nonce.
-          if (hasGoogle) {
+          if (hasAccount) {
             const round = await Effect.runPromiseExit(auth.freshIdToken(idTokenNonce(devicePub, hostNonce)));
             if (Exit.isSuccess(round)) {
               emit({ phase: "browser", url: round.value.url });
@@ -262,7 +263,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
                 return emit({ phase: "refused", reason: refusalOf(token.value?.refused) });
               }
               // Without a token (the round was cancelled) the pairing goes on, "not verified".
-              if (token.value !== undefined) conn.send({ googleIdToken: token.value });
+              if (token.value !== undefined) conn.send({ accountIdToken: token.value });
               conn.send({ clientNonce });
               return await afterCode(early);
             }

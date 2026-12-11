@@ -145,7 +145,7 @@ function AccountBlock({ account, projects }: { readonly account: RemoteAccountVi
           <>
             <span data-testid="remote-account-email">{account.email}</span>
             {" · "}
-            <span data-testid="remote-account-verified">{account.verified ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified}</span>
+            <span data-testid="remote-account-verified">{account.verified ? PAIRING_COPY.verifiedByAccount : PAIRING_COPY.notVerified}</span>
           </>
         }
         trailing={
