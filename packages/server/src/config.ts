@@ -186,6 +186,12 @@ export interface ServerConfig {
    */
   readonly testNewChatSandbox: "on" | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_ONBOARDING=off`, what every e2e launch sets): onboarding counts as
+   * done while none is stored, so specs written before it never see it; an onboarding spec passes
+   * `""`. Always `undefined` when packaged.
+   */
+  readonly testOnboarding: "off" | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
    * service lists, boots and streams instead of the default one, so fixtures never sit among the
    * owner's simulators (ruling D-R1). Always `undefined` when packaged.
@@ -336,6 +342,7 @@ export const readConfig = (
       testPipelineDefault: undefined,
       testMergeQueue: undefined,
       testNewChatSandbox: undefined,
+      testOnboarding: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
       testXcrun: undefined,
@@ -390,6 +397,7 @@ export const readConfig = (
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
     testMergeQueue: testMergeQueueOf(env.AFTERMATH_TEST_MERGE_QUEUE, env.AFTERMATH_TEST_PIPELINE_DEFAULT),
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
+    testOnboarding: env.AFTERMATH_TEST_ONBOARDING === "off" ? "off" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),

@@ -160,6 +160,8 @@ export interface StartServerOptions {
   readonly testMergeQueue?: boolean | undefined;
   /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
   readonly testNewChatSandbox?: "on" | undefined;
+  /** E2E only: onboarding counts as done until stored (see `ServerConfig.testOnboarding`). */
+  readonly testOnboarding?: "off" | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -435,7 +437,11 @@ export const startServer = (
         const service = yield* AccountService;
         return settingsServiceLayer(
           (path) => validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
-          { newChatSandboxDefault: opts.testNewChatSandbox, buildSha: opts.selfUpdate?.buildSha },
+          {
+            newChatSandboxDefault: opts.testNewChatSandbox,
+            buildSha: opts.selfUpdate?.buildSha,
+            onboardingDefault: opts.testOnboarding === "off" ? { status: "done", step: "welcome", finished: [] } : undefined,
+          },
         );
       }),
     );

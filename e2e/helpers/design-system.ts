@@ -34,6 +34,7 @@ export const DS_PRIMITIVES = [
   "ds-list",
   "ds-context-trigger",
   "ds-empty",
+  "ds-stepper",
 ] as const;
 
 /** `apps/web/src/components/ui/status.tsx`. */

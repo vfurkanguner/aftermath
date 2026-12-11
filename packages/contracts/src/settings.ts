@@ -146,6 +146,29 @@ export type SelfUpdatePrefs = typeof SelfUpdatePrefs.Type;
 export const SELF_UPDATE_DEFAULTS: SelfUpdatePrefs = { repoPath: null };
 
 /**
+ * Desktop onboarding (spec 2026-12-11, "Desktop"): Welcome → agent accounts → a project → sign-in
+ * (only when this build has an auth Worker) → your phone. `status`: `new` (never shown or offered),
+ * `open` (shown and not finished: the next launch reopens it at `step`), `done` (finished, skipped
+ * whole, or its one-time offer to an existing user dismissed). Settings → "Run setup again" sets
+ * it `open` at the first step. `finished` lists the steps the owner went through (each step is
+ * skippable, so a step absent here was skipped or never reached).
+ */
+export const ONBOARDING_SETTINGS_KEY = "onboarding";
+export const ONBOARDING_STEPS = ["welcome", "agents", "project", "sign-in", "phone"] as const;
+export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
+export const ONBOARDING_STATUSES = ["new", "open", "done"] as const;
+export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
+export const OnboardingPrefs = Schema.Struct({
+  status: Schema.Literals(ONBOARDING_STATUSES),
+  step: Schema.Literals(ONBOARDING_STEPS),
+  finished: Schema.Array(Schema.Literals(ONBOARDING_STEPS)).check(Schema.isMaxLength(ONBOARDING_STEPS.length)),
+});
+export type OnboardingPrefs = typeof OnboardingPrefs.Type;
+export const ONBOARDING_DEFAULTS: OnboardingPrefs = { status: "new", step: "welcome", finished: [] };
+/** What a host from before onboarding answers with: nothing to show. */
+const ONBOARDING_ABSENT: OnboardingPrefs = { status: "done", step: "welcome", finished: [] };
+
+/**
  * Why a sandbox write path is refused: `empty`; `relative` (not absolute); `not-normalised`
  * (`.`/`..` segments, doubled or trailing separators); `too-long` (over `SANDBOX_PATH_MAX`);
  * `root` (`/` or a top-level dir); `home` (`$HOME` itself or above it); `protected` (is, holds or
@@ -181,6 +204,8 @@ export const AppSettings = Schema.Struct({
   keepingAwake: Schema.optionalKey(Schema.Boolean),
   /** Absent from an older host: self-update off. */
   selfUpdate: SelfUpdatePrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SelfUpdatePrefs>({ repoPath: null }))),
+  /** Desktop onboarding's progress; absent from an older host: nothing to show. */
+  onboarding: OnboardingPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<OnboardingPrefs>(ONBOARDING_ABSENT))),
   /** The commit the running app was packaged from (absent: a dev run, or an older host). Not stored. */
   buildSha: Schema.optionalKey(Schema.String),
   /** The self-update loop's last state line ("Up to date", "Building abc1234…"). Not stored. */
@@ -222,6 +247,7 @@ export const SettingsRpcs = RpcGroup.make(
       power: Schema.optionalKey(PowerPrefs),
       selfUpdate: Schema.optionalKey(SelfUpdatePrefs),
       attachments: Schema.optionalKey(AttachmentPrefs),
+      onboarding: Schema.optionalKey(OnboardingPrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),

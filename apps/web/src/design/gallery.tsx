@@ -21,6 +21,7 @@ import { Meter, Progress } from "@/components/ui/progress";
 import { Section } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { STATUS_TONES, StatusBadge, StatusDot } from "@/components/ui/status";
+import { Stepper } from "@/components/ui/stepper";
 import { Switch } from "@/components/ui/switch";
 import { Toolbar, ToolbarButton, ToolbarGroup, ToolbarOverflow, ToolbarSeparator } from "@/components/ui/toolbar";
 
@@ -153,6 +154,19 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
           </div>
           <Meter aria-label="Weekly usage" value={82} warnAt={75} dangerAt={95} valueText="82 percent" />
         </div>
+
+        <Stepper
+          data-testid="ds-stepper"
+          aria-label="Setup steps"
+          steps={[
+            { id: "welcome", label: "Welcome" },
+            { id: "agent", label: "Agent" },
+            { id: "project", label: "Project" },
+            { id: "phone", label: "Phone" },
+          ]}
+          current="project"
+          done={["welcome"]}
+        />
 
         <div className="grid grid-cols-2 gap-6">
           <div data-testid="ds-list" className="flex flex-col gap-0.5 rounded-xl border border-border bg-surface p-1">

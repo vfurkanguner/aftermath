@@ -93,6 +93,9 @@ export default defineConfig({
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
+  // Onboarding's "Get Aftermath for iPhone" link, baked in at build time like the desktop's
+  // `AFTERMATH_AUTH_URL` (empty: the step says to install it, with no link). Public, never a secret.
+  define: { __AFTERMATH_IPHONE_APP_URL__: JSON.stringify(process.env.AFTERMATH_IPHONE_APP_URL ?? "") },
   server: { port: DEV_PORT, strictPort: true },
   build: { outDir: "dist", emptyOutDir: true },
 });
