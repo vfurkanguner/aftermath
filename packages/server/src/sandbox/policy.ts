@@ -3,7 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
 import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
-import { ATTACHMENTS_DIR } from "../config.js";
+import { ATTACHMENTS_DIR, attachmentThreadFolder } from "../config.js";
 import { childPathDirs } from "../login-path.js";
 
 /**
@@ -482,6 +482,11 @@ export interface SandboxPolicyInput {
    */
   readonly turnConfigDir: string | null;
   /**
+   * The turn's thread: its attachment folder (`<dataDir>/attachments/<threadId>`) is re-allowed
+   * for reads, and no other part of the attachments dir. Null outside a thread (harness checks).
+   */
+  readonly threadId: string | null;
+  /**
    * Review P9-I2: the project roots whose `PROJECT_CLAUDE_DENIED` files are denied (the project
    * root and every worktree of the project); the cwd is always added.
    */
@@ -510,8 +515,9 @@ export type SandboxPolicyResult =
  * - `denyRead` (C0 §2 "Reads"): `READ_DENIED_HOME_PATHS` under `home` and the OS account's home,
  *   every account config dir and the data dir, each with its realpath when that differs.
  * - `allowRead`: re-opened inside `denyRead`: the turn's own `TURN_CONFIG_READ_DIRS` (the CLI runs
- *   them in every Bash command) and `<dataDir>/attachments` (a video attachment reaches the agent
- *   only as a path there, for its tools), each with its realpath when that differs; then this
+ *   them in every Bash command) and the thread's own `<dataDir>/attachments/<threadId>` (an
+ *   attachment not inlined reaches the agent only as a path there, for its tools), each with its
+ *   realpath when that differs; then this
  *   project's folders in the turn account's `projects` (`projectFolderReads`).
  *
  * Every entry is checked again here, every turn, uncached except the cwd (R9-3). A failure is
@@ -554,19 +560,16 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
   );
   const turnDir = input.turnConfigDir;
+  // Only this thread's own attachment folder, never the attachments dir itself: since any file
+  // attaches (2026-12-10) the store may hold a `.env` attached in another project's chat. The
+  // folder is allowed up front: this turn's own files are moved into it by `bindForTurn`, after
+  // the policy is built (it need not exist yet). Pending uploads (flat in the dir) and every other
+  // thread's folder stay under the data dir's `denyRead`, and the dir cannot be listed.
+  const attachmentFolder = input.threadId === null ? null : attachmentThreadFolder(input.threadId);
   const allowRead = dedupe([
     ...withRealpaths([
       ...(turnDir === null ? [] : TURN_CONFIG_READ_DIRS.map((rel) => join(turnDir, rel))),
-      // The whole attachments dir, not this thread's files only (second pre-merge review item 3):
-      // files sit flat in it as `<fileName>` with the thread kept only in the DB, so this thread's
-      // set needs a query of every earlier turn's rows, and this turn's own files are bound to the
-      // thread (`bindForTurn`) after the policy is built. One read rule per file would also grow
-      // the seatbelt profile every turn. Since any file attaches (2026-12-10) the dir may hold what the
-      // owner attached anywhere, a `.env` included: a sandboxed agent of any project can read (and
-      // list) every attachment, never anything else of the data dir. Accepted for now (every
-      // upload comes from this Mac's owner or an account they paired); scoping this to the thread's
-      // own files (per-thread folders) is a follow-up card.
-      join(input.dataDir, ATTACHMENTS_DIR),
+      ...(attachmentFolder === null ? [] : [join(input.dataDir, ATTACHMENTS_DIR, attachmentFolder)]),
     ]),
     ...(turnDir === null ? [] : projectFolderReads(turnDir, [input.cwd, ...input.projectRoots])),
   ]);

@@ -14,6 +14,8 @@ import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicy
 let R = "";
 let home = "";
 const p = (rel: string): string => join(R, rel);
+/** The turn's thread (a UUID, as thread ids are). */
+const THREAD = "0b9f6c1e-4d2a-4f7e-9a51-2c8d3e7f1a60";
 
 beforeAll(() => {
   R = physicalPath(mkdtempSync(join(tmpdir(), "policy-extra-")));
@@ -52,6 +54,7 @@ const policyFor = (extraWritePaths: ReadonlyArray<string>) =>
     accountConfigDirs: [],
     dataDir: p("data"),
     turnConfigDir: null,
+    threadId: THREAD,
     projectRoots: [p("repo")],
   });
 
@@ -75,6 +78,7 @@ test("C0 §1: denyWrite holds the top-level rule files under the cwd and each pr
     accountConfigDirs: [],
     dataDir: p("data"),
     turnConfigDir: null,
+    threadId: THREAD,
     projectRoots: [p("repo"), p("repo/.aftermath/worktrees/b")],
   });
   expect(result.ok).toBe(true);
@@ -101,6 +105,7 @@ test("C0 §2 Reads: denyRead holds every credential location, each account confi
     accountConfigDirs: [accountA, accountB],
     dataDir: p("data"),
     turnConfigDir: null,
+    threadId: THREAD,
     projectRoots: [p("repo")],
   });
   expect(result.ok).toBe(true);
@@ -122,11 +127,11 @@ test("C0 §2 Reads: denyRead holds every credential location, each account confi
   expect(result.policy.denyRead).not.toContain(p("repo"));
   expect(result.policy.denyRead).not.toContain(p("repo/src"));
   expect(new Set(result.policy.denyRead).size).toBe(result.policy.denyRead.length);
-  // No turn account dir (the default account): only the attachments dir is re-allowed.
-  expect(result.policy.allowRead).toEqual([p("data/attachments")]);
+  // No turn account dir (the default account): only the thread's own attachment folder is re-allowed.
+  expect(result.policy.allowRead).toEqual([p(`data/attachments/${THREAD}`)]);
 });
 
-test("allowRead re-opens the turn account's shell snapshot and session env, and the attachments dir", () => {
+test("allowRead re-opens the turn account's shell snapshot and session env, and the thread's attachment folder", () => {
   const own = p("data/accounts/a/config");
   const other = p("data/accounts/b/config");
   const result = sandboxPolicyFor({
@@ -138,6 +143,7 @@ test("allowRead re-opens the turn account's shell snapshot and session env, and 
     accountConfigDirs: [own, other],
     dataDir: p("data"),
     turnConfigDir: own,
+    threadId: THREAD,
     projectRoots: [p("repo")],
   });
   expect(result.ok).toBe(true);
@@ -147,7 +153,7 @@ test("allowRead re-opens the turn account's shell snapshot and session env, and 
     join(own, "session-env"),
     join(own, "skills"),
     join(own, "plugins"),
-    p("data/attachments"),
+    p(`data/attachments/${THREAD}`),
     // Oversized tool output: only this project's folders (cwd and project root), as the CLI names them.
     join(own, "projects", cliProjectFolderName(p("repo/src"))),
     join(own, "projects", cliProjectFolderName(p("repo"))),
@@ -161,6 +167,43 @@ test("allowRead re-opens the turn account's shell snapshot and session env, and 
   // The dirs themselves stay denied, and nothing of another account is re-opened.
   expect(result.policy.denyRead).toEqual(expect.arrayContaining([own, other, p("data")]));
   expect(result.policy.allowRead.some((path) => path.startsWith(other))).toBe(false);
+});
+
+test("only the turn's own thread attachment folder is readable: not another thread's, a pending upload or the dir", () => {
+  // Any file attaches: another project's chat may have sent a `.env` (card: scope attachment reads).
+  const other = "7c1d2e3f-0000-4aaa-8bbb-123456789abc";
+  const policy = (threadId: string | null) =>
+    sandboxPolicyFor({
+      cwd: p("repo/src"),
+      worktreeGitCommonDir: null,
+      excluded: [],
+      prefs: { extraWritePaths: [] },
+      home,
+      accountConfigDirs: [],
+      dataDir: p("data"),
+      turnConfigDir: null,
+      threadId,
+      projectRoots: [p("repo")],
+    });
+  const result = policy(THREAD);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const readable = (path: string) =>
+    result.policy.denyRead.some((d) => path === d || path.startsWith(`${d}/`)) &&
+    result.policy.allowRead.some((a) => path === a || path.startsWith(`${a}/`));
+  expect(readable(p(`data/attachments/${THREAD}/a.env`))).toBe(true);
+  expect(readable(p(`data/attachments/${other}/a.env`))).toBe(false);
+  expect(readable(p("data/attachments/pending.json"))).toBe(false);
+  expect(readable(p("data/attachments"))).toBe(false);
+  expect(result.policy.allowRead).not.toContain(p("data/attachments"));
+  // The data dir stays denied as a whole: nothing was widened.
+  expect(result.policy.denyRead).toContain(p("data"));
+  // No thread (a harness check), or an id that is no single safe path segment: no attachment read at all.
+  for (const id of [null, "..", "a/b", ".partial", ""]) {
+    const r = policy(id);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.policy.allowRead.some((a) => a.startsWith(p("data/attachments")))).toBe(false);
+  }
 });
 
 test("this project's folder is re-allowed by its real path when the config dir is reached through a symlink", () => {
@@ -179,6 +222,7 @@ test("this project's folder is re-allowed by its real path when the config dir i
     accountConfigDirs: [link],
     dataDir: p("data"),
     turnConfigDir: link,
+    threadId: THREAD,
     projectRoots: [p("repo")],
   });
   expect(result.ok).toBe(true);
@@ -208,6 +252,7 @@ test("a project folder name the CLI would hash (over 200 chars) re-allows the wh
     accountConfigDirs: [own],
     dataDir: p("data"),
     turnConfigDir: own,
+    threadId: THREAD,
     projectRoots: [p("repo")],
   });
   expect(result.ok).toBe(true);
@@ -227,6 +272,7 @@ test("denyRead holds the credential locations of the OS account's home too, when
     accountConfigDirs: [],
     dataDir: p("data"),
     turnConfigDir: null,
+    threadId: THREAD,
     projectRoots: [p("repo")],
   });
   expect(result.ok).toBe(true);

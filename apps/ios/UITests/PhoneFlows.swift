@@ -198,7 +198,8 @@ final class PhoneFlows: XCTestCase {
         let files = element("new-chat-files")
         XCTAssertTrue(files.exists, "Attach files sits next to the photo picker")
         files.tap()
-        let chip = element("new-chat-file-\(name)")
+        // Chips are named by the draft attachment's id (two picked README.md stay apart): found by label.
+        let chip = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'new-chat-file-' AND label CONTAINS %@", name)).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the picked PDF shows as a file chip")
         XCTAssertTrue(chip.label.contains(name), "the chip names the file: \(chip.label)")
         XCTAssertTrue(chip.label.contains(try Rig.env("AFTERMATH_E2E_PDF_SIZE")), "the chip shows its size: \(chip.label)")

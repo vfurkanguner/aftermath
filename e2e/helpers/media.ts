@@ -31,7 +31,6 @@ export const media = (name: string): string => join(MEDIA_DIR, name);
 
 const SHA_PREFIX_HEX = 12;
 const ATTACHMENTS_DIR = "attachments";
-const PARTIAL_DIR = ".partial";
 const DB_FILE = "aftermath.db";
 /** What `shots/fake.png` holds: text, not an image. */
 export const FAKE_PNG_TEXT = "not an image";
@@ -159,15 +158,18 @@ export function seedMediaRepo(repo: string): void {
   symlinkSync("../../outside.png", join(shots, "escape.png"));
 }
 
-/** Regular files under `attachments/` and `attachments/.partial/` (the latter prefixed). */
+/**
+ * Files under `attachments/`: pending ones flat, `.partial/<id>` and a sent one's
+ * `<threadId>/<id>.<ext>` (its thread's folder) prefixed by their folder.
+ */
 export function attachmentFiles(dataDir: string): string[] {
   const dir = join(dataDir, ATTACHMENTS_DIR);
   if (!existsSync(dir)) return [];
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
     const path = join(dir, entry);
-    if (entry === PARTIAL_DIR && lstatSync(path).isDirectory()) {
-      for (const p of readdirSync(path)) out.push(`${PARTIAL_DIR}/${p}`);
+    if (lstatSync(path).isDirectory()) {
+      for (const p of readdirSync(path)) out.push(`${entry}/${p}`);
       continue;
     }
     out.push(entry);

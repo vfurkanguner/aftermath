@@ -4,7 +4,9 @@ import { AttachmentRef } from "@aftermath/contracts";
 
 /**
  * An attachment as stored. `threadId`/`turnId` are null while it is pending (uploaded,
- * not yet bound to a sent message). `fileName` is `<id>.<MEDIA_TYPES[mime]>`.
+ * not yet bound to a sent message). `fileName` is the path under the attachments dir:
+ * `<id>.<ext>` while pending, `<threadFolder>/<id>.<ext>` once bound (`bindForTurn` moves it);
+ * a row returned to pending keeps its folder until it is bound again.
  */
 export const AttachmentRow = Schema.Struct({
   ...AttachmentRef.fields,
@@ -149,7 +151,25 @@ export const removeUnlinkedPending = (id: string) =>
  */
 export const pendingOlderThan = (iso: string) => pendingBefore(iso).pipe(Effect.orDie);
 
-/** Every stored file name, bound or pending: what the attachments dir may legitimately hold. */
+/** A row's file name (its path relative to the attachments dir): set when its file moves folder. */
+export const setFileName = (id: string, fileName: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE attachments SET file_name = ${fileName} WHERE id = ${id}`;
+  }).pipe(Effect.orDie);
+
+/** Every row's id, thread and file name: the boot sweep's per-thread folder reconcile. */
+export const listPlacements = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{ readonly id: string; readonly threadId: string | null; readonly fileName: string }>`
+      SELECT id, thread_id AS threadId, file_name AS fileName FROM attachments`;
+  }).pipe(Effect.orDie);
+
+/**
+ * Every stored file name (relative to the attachments dir: `<id>.<ext>` pending, `<thread>/<id>.<ext>`
+ * once sent), bound or pending: what the attachments dir may legitimately hold.
+ */
 export const listFileNames = () =>
   fileNames(undefined).pipe(
     Effect.map((rows) => rows.map((r) => r.fileName)),

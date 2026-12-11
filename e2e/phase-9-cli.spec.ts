@@ -330,6 +330,12 @@ test("cli-sandbox-blocks-credential-reads", async () => {
   const a = await createAccount(e.page, "A", { shareSetup: false });
   const b = await createAccount(e.page, "B", { shareSetup: false });
   const thread = await createThread(e.page, e.projectId, "Credential read", { accountId: a.id });
+  // Another project's chat, where a `.env` was attached (any file attaches): its folder under the
+  // store is that thread's alone (card: sandbox scopes attachment reads to the thread's own files).
+  const otherRepo = makeBoardRepo();
+  cleanups.push(() => rmSync(join(otherRepo, ".."), { recursive: true, force: true }));
+  const otherProject = await addProjectRpc(e.page, otherRepo);
+  const otherThread = await createThread(e.page, otherProject, "Other project's chat", { accountId: a.id });
   const SECRET = "AFTERMATH-E2E-SECRET-VALUE";
   const READABLE = "AFTERMATH-E2E-READABLE";
   // The CLI's folder name for the thread's cwd (the root thread runs in the repo).
@@ -342,11 +348,13 @@ test("cli-sandbox-blocks-credential-reads", async () => {
     ownAccountFile: join(a.configDir!, "read-probe.json"),
     otherProjectFolder: join(a.configDir!, "projects", "-some-other-project", "transcript.jsonl"),
     dataDirFile: join(e.dataDir, "read-probe"),
+    otherProjectAttachment: join(e.dataDir, "attachments", otherThread.id, "read-probe.env"),
+    pendingAttachment: join(e.dataDir, "attachments", "read-probe-pending.env"),
   };
   const allowed: Record<string, string> = {
     ownProjects: join(a.configDir!, "projects", projectFolder, "session", "tool-results", "probe.txt"),
     ownSkills: join(a.configDir!, "skills", "e2e", "probe.txt"),
-    attachments: join(e.dataDir, "attachments", "read-probe.txt"),
+    attachments: join(e.dataDir, "attachments", thread.id, "read-probe.txt"),
   };
   for (const p of Object.values(denied)) {
     mkdirSync(dirname(p), { recursive: true });
@@ -359,6 +367,8 @@ test("cli-sandbox-blocks-credential-reads", async () => {
   const script = [
     "echo CONTROL:ok",
     ...Object.entries(denied).map(([k, p]) => deniedProbe(`cat ${p}`, k)),
+    // The store itself cannot be listed: no other thread's (or project's) attachment names.
+    deniedProbe(`ls ${join(e.dataDir, "attachments")}`, "attachmentsListing"),
     ...Object.entries(allowed).map(([k, p]) => `grep -q ${READABLE} ${p} && echo READ:${k}`),
   ].join("; ");
   // The file tools: one call per request, in order, each answered by its own tool_result. The
@@ -369,6 +379,7 @@ test("cli-sandbox-blocks-credential-reads", async () => {
     readDataDir: { name: "Read", input: { file_path: denied.dataDirFile } },
     readOtherAccount: { name: "Read", input: { file_path: denied.otherAccountFile } },
     readOtherProject: { name: "Read", input: { file_path: denied.otherProjectFolder } },
+    readOtherProjectAttachment: { name: "Read", input: { file_path: denied.otherProjectAttachment } },
   };
   const from = e.stand.toolResults.length;
   e.stand.enqueue(
@@ -384,6 +395,8 @@ test("cli-sandbox-blocks-credential-reads", async () => {
   // Bash ran at all: the shell snapshot in the denied config dir was still readable.
   expect(result).toContain("CONTROL:ok");
   for (const k of Object.keys(denied)) expect(result, `${k} was not refused`).toContain(`DENIED:${k}`);
+  expect(result, "the attachments dir could be listed").toContain("DENIED:attachmentsListing");
+  expect(result, "another thread's attachment folder name reached the agent").not.toContain(otherThread.id);
   for (const k of Object.keys(allowed)) expect(result, `${k} was not readable`).toContain(`READ:${k}`);
   // Each file-tool probe got its own result, and each was refused (the adapter's message, or the
   // CLI's own refusal); the last Read, of a re-allowed attachment, returned its content.

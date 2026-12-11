@@ -83,6 +83,8 @@ enum DraftStore {
 
     /// Keeps a copy of a picked document (any type), so the draft survives the picker's URL going
     /// away; nil when it can't be read or written. `url` may be security-scoped (Files, iCloud).
+    /// The read is coordinated (`PickedFile.copy`): an iCloud Drive file not yet on the phone is
+    /// downloaded first, never copied as its placeholder.
     static func keep(fileAt url: URL) -> DraftAttachment? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -91,14 +93,8 @@ enum DraftStore {
         let ext = url.pathExtension
         let file = ext.isEmpty ? id : "\(id).\(ext)"
         let dest = folder.appendingPathComponent(file)
-        do {
-            try FileManager.default.copyItem(at: url, to: dest)
-            try? (dest as NSURL).setResourceValue(URLFileProtection.completeUntilFirstUserAuthentication, forKey: .fileProtectionKey)
-        } catch {
-            try? FileManager.default.removeItem(at: dest)
-            return nil
-        }
-        let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard let size = PickedFile.copy(url, to: dest) else { return nil }
+        try? (dest as NSURL).setResourceValue(URLFileProtection.completeUntilFirstUserAuthentication, forKey: .fileProtectionKey)
         return DraftAttachment(id: id, file: file, name: name, mime: AttachmentKinds.mime(forName: name), size: size)
     }
 
