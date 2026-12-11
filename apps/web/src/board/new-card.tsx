@@ -1,7 +1,7 @@
 import { accountLabel, CARD_TITLE_MAX } from "@aftermath/contracts";
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useAccounts } from "@/data/accounts";
+import { selectAccount, useAccounts } from "@/data/accounts";
 import { createCard, useBoardCard, useGoalIds } from "@/data/board";
 import { useAgents } from "@/data/store";
 import { Icon } from "@/components/ui/icon";
@@ -127,7 +127,16 @@ export function NewCard({
       />
       {account === undefined ? null : (
         <div className="mt-1">
-          <Select value={account.id} disabled={busy} onValueChange={setAccountId} onOpenChange={setPickerOpen}>
+          <Select
+            value={account.id}
+            disabled={busy}
+            onValueChange={(id) => {
+              setAccountId(id);
+              // The card sheet's pick is the owner's "last selected account" too (the Usage chip, new chats).
+              if (id !== null) selectAccount(id);
+            }}
+            onOpenChange={setPickerOpen}
+          >
             <SelectTrigger data-testid="card-account" aria-label="Account" size="sm" className="w-full">
               <SelectValue />
             </SelectTrigger>

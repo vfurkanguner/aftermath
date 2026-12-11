@@ -114,17 +114,32 @@ export const refreshAccounts = async (): Promise<void> => {
 };
 
 /**
- * The owner picked `accountId` (the composer's account picker, a draft's or a chat's): it becomes
- * its kind's default account, the one global "last selected account" (persisted server-side as
- * `accounts.default.<kind>`, the same value Settings → Accounts' "Default" sets). New chats start
- * on it and the sidebar's Usage chip shows its plan. Already the default: nothing is sent. A
- * refusal (a paired device may not change it) leaves the default as it was, silently: the pick
- * itself still applies to that chat.
+ * `list` with `accountId` as its kind's default (and no other account of that kind); the same
+ * array when it already is, or when there is no such account.
+ */
+export const withDefault = (list: ReadonlyArray<Account>, accountId: string): ReadonlyArray<Account> => {
+  const picked = list.find((a) => a.id === accountId);
+  if (picked === undefined || picked.isDefault) return list;
+  return list.map((a) => (a.kind !== picked.kind || a.isDefault === (a.id === accountId) ? a : { ...a, isDefault: a.id === accountId }));
+};
+
+/**
+ * The owner picked `accountId` (the composer's account picker, a draft's or a chat's, the new-card
+ * sheet's): it becomes its kind's default account, the one global "last selected account"
+ * (persisted server-side as `accounts.default.<kind>`, the same value Settings → Accounts'
+ * "Default" sets). New chats start on it and the sidebar's Usage chip shows its plan. Already the
+ * default: nothing is sent. The shared snapshot takes the pick at once, so quick picks never wait
+ * for the server's push; a refusal (a paired device may not change it) reads the server's
+ * snapshot again, putting the default back. The pick itself still applies to that chat.
  */
 export const selectAccount = (accountId: string): void => {
-  const account = accounts.value?.find((a) => a.id === accountId);
-  if (account === undefined || account.isDefault) return;
-  void call((c) => c.SetDefaultAccount({ kind: account.kind, accountId }));
+  const list = accounts.value;
+  const account = list?.find((a) => a.id === accountId);
+  if (list === null || account === undefined || account.isDefault) return;
+  publish(accounts, withDefault(list, accountId));
+  void call((c) => c.SetDefaultAccount({ kind: account.kind, accountId })).then((r) => {
+    if (!r.ok) void refreshAccounts();
+  });
 };
 
 /** Every non-removed account; `null` until the first snapshot arrives. */

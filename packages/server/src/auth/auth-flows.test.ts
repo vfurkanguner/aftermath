@@ -374,6 +374,62 @@ describe("email magic links", () => {
     expect(rig.mails).toHaveLength(3);
   });
 
+  it("says the minutes the link really has left, and that it opens only in this browser", async () => {
+    rig = await makeRig({ email: true, attemptTtlMs: 5 * 60_000 });
+    await Effect.runPromise(rig.auth.setAllowSignUp(true));
+    const jar = new Jar();
+    const sent = await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
+    // The attempt started a moment before the send: under 5 whole minutes are left.
+    expect(sent.html).toContain("expires in 4 minutes");
+    expect(rig.mails[0]!.text).toContain("expires in 4 minutes");
+    expect(sent.html).not.toContain("Hide My Email");
+    const elsewhere = await follow(rig, new Jar(), linkOf(rig.mails[0]!.text));
+    expect(elsewhere.html).toContain("only in the browser where you started");
+  });
+
+  it("warns that Apple's Hide My Email relay needs the sender registered", async () => {
+    rig = await makeRig({ email: true });
+    await Effect.runPromise(rig.auth.setAllowSignUp(true));
+    const sent = await follow(rig, new Jar(), await startUrl(rig, "magic-link", "sign-in", "abc123@privaterelay.appleid.com"));
+    expect(sent.html).toContain("Check your inbox");
+    expect(sent.html).toContain("Hide My Email");
+  });
+
+  it("a magic-link owner may delete their only passkey while email links are set up", async () => {
+    rig = await makeRig({ email: true });
+    await Effect.runPromise(rig.auth.setAllowSignUp(true));
+    const jar = new Jar();
+    await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
+    expect((await follow(rig, jar, linkOf(rig.mails[0]!.text))).html).toContain("re signed in to Aftermath");
+    const me = (await Effect.runPromise(rig.auth.account))!;
+    const addPasskey = (id: string) => {
+      const db = new DatabaseSync(join(rig!.dataDir, DB_FILE));
+      db.prepare(
+        `INSERT INTO auth_passkey (id, publicKey, userId, credentialID, counter, deviceType, backedUp) VALUES (?, 'pk', ?, ?, 0, 'singleDevice', 0)`,
+      ).run(id, me.userId, `cred-${id}`);
+      db.close();
+    };
+    addPasskey("p1");
+    await Effect.runPromise(rig.auth.deletePasskey("p1"));
+    expect(await Effect.runPromise(rig.auth.listPasskeys)).toEqual([]);
+
+    // With the sender cleared, the email link is no way in: the last passkey stays.
+    addPasskey("p2");
+    rig.email.set(null);
+    expect((await Effect.runPromise(Effect.flip(rig.auth.deletePasskey("p2")))).reason).toBe("last-credential");
+  });
+
+  it("refused sends are capped per Mac too, so a revoked token cannot make unbounded calls", async () => {
+    rig = await makeRig({ email: true });
+    rig.emailRefuses = true;
+    for (let i = 0; i < 20; i++) {
+      expect((await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail(`owner${i}@example.com`)))).reason).toBe("rejected");
+    }
+    const calls = rig.calls.length;
+    expect((await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail("owner@example.com")))).reason).toBe("rate-limited");
+    expect(rig.calls.length).toBe(calls);
+  });
+
   it("a passkey-first owner verifies their email before magic-link sign-in", async () => {
     rig = await makeRig({ email: true });
     // A passkey-first owner, signed in: a self-asserted email, not verified.

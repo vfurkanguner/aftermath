@@ -25,7 +25,7 @@ const ROWS: ReadonlyArray<CapRow> = [
   {
     key: "textInlineMaxBytes",
     label: "Text put in the message",
-    hint: "JSON, logs, code and other text up to this size go into the message; a bigger file is handed over as a file.",
+    hint: "JSON, logs, code and other text up to this size go into the message (256 KB per message in all); a bigger file is handed over as a file.",
   },
   {
     key: "fileMaxBytes",

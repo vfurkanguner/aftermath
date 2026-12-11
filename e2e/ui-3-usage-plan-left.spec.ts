@@ -23,6 +23,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { disposeTracker, homeOf, launchTracked, newTracker, p10, relaunchP10, setupP10, UI_MS } from "./helpers/phase10";
 import { createAccount, DEFAULT_ACCOUNT_NAME } from "./helpers/phase9";
+// The scripted agent's per-account plan windows: used % per window, in this file of a config dir.
+import { PLAN_USAGE_OVERRIDE_FILE } from "../packages/agent-scripted/src/plan-usage-override";
 
 const { evidence, record, writeReport, screenshot } = p10;
 const tr = newTracker();
@@ -38,9 +40,6 @@ test.afterAll(() => writeReport());
 
 const row = (scope: Page | Locator, window: string): Locator =>
   scope.locator(`[data-testid="usage-rate-limit"][data-window="${window}"]`);
-
-/** The scripted agent's per-account plan windows (`PLAN_USAGE_OVERRIDE_FILE`): used % per window. */
-const PLAN_USAGE_OVERRIDE_FILE = ".scripted-plan-usage.json";
 
 const chipOf = (page: Page): Locator => page.getByTestId("usage-plan-chip");
 

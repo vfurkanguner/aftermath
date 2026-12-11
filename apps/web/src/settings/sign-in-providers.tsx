@@ -171,7 +171,13 @@ const EMAIL_STEPS: readonly React.ReactNode[] = [
   <>
     Your <b>Account ID</b> is on the account's home page. The sender is any address on the onboarded domain.
   </>,
+  <>
+    Signed up with Apple's <b>Hide My Email</b>? Apple's relay delivers only from senders registered in your Apple developer account (
+    <b>Sign in with Apple for Email Communication</b>). Register this sender there, or the link never arrives.
+  </>,
 ];
+const COPY_CLEAR_LAST =
+  "If email links are your only way to sign in (no passkey, no Google or Apple), clearing the sender leaves this Mac's account with none until you set it up again.";
 
 const EMAIL_LABELS: Readonly<Record<EmailField, string>> = { accountId: "Account ID", apiToken: "API token", from: "Sender address" };
 
@@ -193,6 +199,7 @@ export function EmailSection({ configured, onChange }: { readonly configured: bo
   const [failed, setFailed] = useState(false);
   const [testTo, setTestTo] = useState("");
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
   const { value, errors } = checkEmailSender(values);
   const valid = Object.keys(errors).length === 0;
 
@@ -211,6 +218,24 @@ export function EmailSection({ configured, onChange }: { readonly configured: bo
         () => setFailed(true),
       )
       .finally(() => setBusy(false));
+  };
+  // Clearing the sender may leave a magic-link owner no way in: ask first when nothing else is seen.
+  const clear = () => {
+    setBusy(true);
+    void Promise.all([call((c) => c.GetSignInOptions({})), call((c) => c.ListPasskeys({}))])
+      .then(([options, passkeys]) => {
+        const emailOnly =
+          options.ok &&
+          options.value.ownerExists &&
+          options.value.ownerEmailVerified &&
+          !options.value.accountHasGoogle &&
+          !options.value.accountHasApple &&
+          passkeys.ok &&
+          passkeys.value.length === 0;
+        setBusy(false);
+        if (emailOnly) setConfirmClear(true);
+        else apply(null);
+      }, () => setBusy(false));
   };
   const sendTest = () => {
     setTestResult(null);
@@ -255,13 +280,37 @@ export function EmailSection({ configured, onChange }: { readonly configured: bo
               {COPY_SAVE_FAILED}
             </span>
           ) : null}
-          <Button data-testid="email-sender-clear" variant="danger" size="sm" disabled={busy || !configured} onClick={() => apply(null)}>
+          <Button data-testid="email-sender-clear" variant="danger" size="sm" disabled={busy || !configured || confirmClear} onClick={clear}>
             Clear
           </Button>
           <Button data-testid="email-sender-save" variant="secondary" size="sm" disabled={busy || !valid} onClick={() => apply(value)}>
             {configured ? "Replace" : "Save"}
           </Button>
         </div>
+        {confirmClear ? (
+          <div data-testid="email-sender-clear-confirm" className="flex flex-col gap-2">
+            <span role="alert" className="text-ui-sm text-status-danger">
+              {COPY_CLEAR_LAST}
+            </span>
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setConfirmClear(false)}>
+                Keep
+              </Button>
+              <Button
+                data-testid="email-sender-clear-anyway"
+                variant="danger"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmClear(false);
+                  apply(null);
+                }}
+              >
+                Clear anyway
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
       {configured ? (
         <div className="flex flex-col gap-2 px-4 py-3">

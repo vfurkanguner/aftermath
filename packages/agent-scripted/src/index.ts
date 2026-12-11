@@ -29,8 +29,9 @@ import type { FileOp, FixtureCumulativeUsage, FixtureUsage, Step } from "./fixtu
 import { echoOptionsFrames, failWithFrames, type EchoOptionsView } from "./sdk-frames.js";
 import { resolveCommand, resultText, runMcpApp } from "./mcp-app-step.js";
 
-/** E2E: a config-dir file that sets an account's scripted plan windows (see `planUsage`). */
-export const PLAN_USAGE_OVERRIDE_FILE = ".scripted-plan-usage.json";
+import { PLAN_USAGE_OVERRIDE_FILE } from "./plan-usage-override.js";
+
+export { PLAN_USAGE_OVERRIDE_FILE } from "./plan-usage-override.js";
 
 export { ECHO_OPTIONS_PREFIX, echoOptionsText, type EchoOptionsView } from "./sdk-frames.js";
 
@@ -902,18 +903,22 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
    * UI 3 stand-in for the no-turn usage check: fixed percentages, resets relative to now, extra
    * usage on with a spend, so e2e can check "Check now" and the cards without a CLI. An account
    * whose config dir has `PLAN_USAGE_OVERRIDE_FILE` (`{ "<window>": <used %>, ... }`) reports
-   * those windows instead, so two accounts can differ.
+   * those windows instead, so two accounts can differ. An unreadable or malformed override (a
+   * write caught halfway) is a typed `AgentError`, never a defect.
    */
   const planUsage: NonNullable<AgentAdapter["planUsage"]> = (account) =>
-    Effect.sync(() => {
+    Effect.try({
+      try: () => {
+        const override = account.configDir === null ? null : join(account.configDir, PLAN_USAGE_OVERRIDE_FILE);
+        return override !== null && existsSync(override)
+          ? (JSON.parse(readFileSync(override, "utf8")) as Record<string, number>)
+          : { five_hour: 30, seven_day: 38, seven_day_opus: 85 };
+      },
+      catch: () => new AgentError({ message: `Could not read ${PLAN_USAGE_OVERRIDE_FILE}` }),
+    }).pipe(Effect.map((used: Readonly<Record<string, number>>) => {
       const at = (ms: number) => new Date(Date.now() + ms).toISOString();
       const hour = 3_600_000;
       const resets: Readonly<Record<string, number>> = { five_hour: 2 * hour + 10 * 60_000 };
-      const override = account.configDir === null ? null : join(account.configDir, PLAN_USAGE_OVERRIDE_FILE);
-      const used: Readonly<Record<string, number>> =
-        override !== null && existsSync(override)
-          ? (JSON.parse(readFileSync(override, "utf8")) as Record<string, number>)
-          : { five_hour: 30, seven_day: 38, seven_day_opus: 85 };
       return {
         available: true,
         windows: Object.entries(used).map(([window, usedPct]) => ({
@@ -923,7 +928,7 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         })),
         extraUsage: { enabled: true, spent: 12.5, limit: 50, currency: "USD" },
       };
-    });
+    }));
 
   return { info, startTurn, interrupt, accountRecipe, draftText, planUsage };
 };
