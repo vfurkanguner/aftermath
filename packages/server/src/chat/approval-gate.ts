@@ -12,6 +12,7 @@ import {
   PLAN_TOOL,
   PRECHECK_TOOL,
   PROGRESS_TOOL,
+  FINDING_OUTCOME_TOOL,
   type ApproveOutcome,
   type QuestionAnswers,
   foreignMcpCall,
@@ -664,6 +665,8 @@ export const decide = (d: DecideInput): Decision => {
   }
   // C1 §7: a card turn's progress note only writes that card's own note (the tool checks it): never asked.
   if (d.cardTurn === true && d.toolName === PROGRESS_TOOL) return { kind: "allow" };
+  // 2026-12-12: so are its finding outcomes (only the findings that card holds).
+  if (d.cardTurn === true && d.toolName === FINDING_OUTCOME_TOOL) return { kind: "allow" };
   // 2026-12-11: an owner's card turn runs its affected e2e tests without asking (the owner's "Run
   // the test suite outside the sandbox" already let the Test stage run them; the engine checks the
   // rest). A non-owner's turn falls through to its own rules (never allowed outright).

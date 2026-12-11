@@ -14,7 +14,7 @@
       "input": {
         "verdict": "approve",
         "summary": "Good; one small thing in this change, one in older code.",
-        "findings": "[{\"file\":\"src/polish.ts\",\"line\":1,\"severity\":\"minor\",\"text\":\"POLISH-MINOR: the name is vague\"},{\"file\":\"src/old.ts\",\"severity\":\"nit\",\"text\":\"POLISH-OLDER: an older typo\",\"origin\":\"older\"}]"
+        "findings": "[{\"file\":\"src/polish.ts\",\"line\":1,\"severity\":\"minor\",\"text\":\"POLISH-MINOR: the name is vague\"},{\"file\":\"src/old.ts\",\"severity\":\"minor\",\"text\":\"POLISH-OLDER: an older typo\",\"origin\":\"older\"}]"
       }
     },
     {

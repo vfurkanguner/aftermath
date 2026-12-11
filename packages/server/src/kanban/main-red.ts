@@ -11,6 +11,8 @@ import { Effect, Option } from "effect";
 import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
+import * as Outcomes from "../db/outcomes.js";
+import { culpritsOf } from "./outcomes.js";
 import { rankAt } from "./ranks.js";
 
 /*
@@ -145,6 +147,29 @@ export const openMainRedTitle = (projectId: string, cardId: string) =>
  * None open: a new To do card. Returns its id, or null when the board is full.
  */
 export const mainRedWrite = (p: MainRedInput) =>
+  mainRedCardWrite(p).pipe(Effect.tap((out) => recordNightlyRed(p, out)));
+
+/**
+ * 2026-12-12 (outcome metrics): the red night as an outcome event, traced to the merged cards whose
+ * merge commits are among the merges since main was last green (none known: not traced).
+ */
+const recordNightlyRed = (p: MainRedInput, out: { readonly id: string; readonly opened: boolean } | null) =>
+  Effect.gen(function* () {
+    const culprits = p.lastGreen === null ? [] : culpritsOf(p.merges.map((m) => m.sha), yield* Outcomes.mergedCards(p.projectId));
+    const card = out === null ? null : Option.getOrNull(yield* Cards.get(out.id));
+    yield* Outcomes.recordMainRed({
+      projectId: p.projectId,
+      source: "nightly",
+      sha: p.sha,
+      mainRedCardId: out?.id ?? null,
+      cardTitle: card?.title ?? null,
+      opened: out?.opened ?? false,
+      culprits,
+      at: p.at,
+    });
+  });
+
+const mainRedCardWrite = (p: MainRedInput) =>
   Effect.gen(function* () {
     const count = p.failures.length + p.failuresOmitted;
     const title = mainRedTitle(p.failures);

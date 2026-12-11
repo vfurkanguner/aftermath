@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 import {
   cardsBehind,
+  findingRows,
   loadMetrics,
   loadReports,
   METRICS_RANGE_LABELS,
@@ -71,6 +72,7 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
   const numbers = panelNumbers(m);
   const stalls = stallRows(m);
   const risks = riskRows(m);
+  const findings = findingRows(m);
   const opened = open === null ? null : cardsBehind(m, open);
   const toggle = (key: string) => onOpen(open === key ? null : key);
   return (
@@ -118,6 +120,36 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
                   <td className="px-2 py-1 text-right tabular-nums text-text">{r.cards}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-text">{r.firstPass}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-text">{r.perCard}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {findings.length === 0 ? null : (
+        <section aria-label="Review findings" data-testid="metrics-findings" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Review findings</h3>
+          <table className="w-full text-ui-sm">
+            <thead>
+              <tr className="text-left text-ui-xs text-text-muted">
+                <th className="px-2 py-1 font-normal">Severity</th>
+                <th className="px-2 py-1 text-right font-normal">Left open</th>
+                <th className="px-2 py-1 text-right font-normal">Follow-up</th>
+                <th className="px-2 py-1 text-right font-normal">Led to a change</th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <tr
+                  key={f.severity}
+                  data-testid="metrics-finding-row"
+                  data-severity={f.severity}
+                  title={`${f.worked}${f.note > 0 ? ` · ${f.note} kept in the progress note` : ""}`}
+                >
+                  <td className="px-2 py-1 text-text">{f.severity}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{f.raised}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{f.followUp}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{f.ledToChange}</td>
                 </tr>
               ))}
             </tbody>

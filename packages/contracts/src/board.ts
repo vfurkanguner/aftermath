@@ -154,6 +154,8 @@ export const BOARD_TOOL_NAMES = [
   "board_metrics",
   // 2026-12-11: a card's implement or fix turn runs the e2e tests its change affects before review.
   "board_run_e2e",
+  // 2026-12-12: a follow-up card's turn records what each review finding came to.
+  "board_finding_outcome",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -175,6 +177,16 @@ export const PRECHECK_TOOL_NAME = "board_run_e2e";
 export const PRECHECK_RUNS_PER_ROUND = 2;
 /** Its full tool name, as the approval gate sees it. */
 export const PRECHECK_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PRECHECK_TOOL_NAME}`;
+/**
+ * 2026-12-12 (review precision): a follow-up card's turn records each of its review findings'
+ * outcome (fixed, or skipped and why), so Metrics can show which findings led to a change. Every
+ * card turn gets it, like the progress note; it only writes findings the card holds.
+ */
+export const FINDING_OUTCOME_TOOL_NAME = "board_finding_outcome";
+/** Its full tool name, as the approval gate sees it. */
+export const FINDING_OUTCOME_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${FINDING_OUTCOME_TOOL_NAME}`;
+export const FINDING_OUTCOMES = ["fixed", "skipped"] as const;
+export type FindingOutcome = (typeof FINDING_OUTCOMES)[number];
 /** Spec copy: the heading the note goes under at the start of every run's prompt. */
 export const PROGRESS_HEADING = "Progress so far (written by earlier runs):";
 /** How the prompt's previous-run failure line starts (after the note, or first when there is none). */
@@ -1574,6 +1586,55 @@ export const RiskLevelMetrics = Schema.Struct({
 });
 export type RiskLevelMetrics = typeof RiskLevelMetrics.Type;
 
+/*
+ * 2026-12-12 (review precision and outcome metrics): what the reviews' findings came to, and what
+ * broke after a merge. Review comments are subjective; outcomes (main red after a merge, a
+ * fix-forward, a revert) are not.
+ */
+
+/** One severity's open findings of approved reviews, and what the ones on follow-up cards came to. */
+export const FindingOutcomeCounts = Schema.Struct({
+  severity: Schema.Literals(REVIEW_SEVERITIES),
+  /** Left open by an approve in the period. */
+  raised: NonNegativeInt,
+  /** Put on a follow-up card. */
+  followUp: NonNegativeInt,
+  /** Kept in the reviewed card's progress note (nits: no follow-up card). */
+  note: NonNegativeInt,
+  /** Of the follow-up ones: recorded fixed, and recorded skipped (with why). */
+  fixed: NonNegativeInt,
+  skipped: NonNegativeInt,
+  /** fixed / (fixed + skipped), 0..100; null: none recorded yet. */
+  ledToChangePct: Schema.NullOr(Schema.Number),
+});
+export type FindingOutcomeCounts = typeof FindingOutcomeCounts.Type;
+
+/** A merged card that later broke: reverted, or traced by main going red after its merge (a fix-forward). */
+export const BrokeLaterCard = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+  why: Schema.Literals(["reverted", "fix-forward"]),
+  /** What traced it (a fix-forward): the "main is red" card's title, or the merge check at main's commit. */
+  by: Schema.optionalKey(Schema.String),
+});
+export type BrokeLaterCard = typeof BrokeLaterCard.Type;
+
+export const BoardOutcomes = Schema.Struct({
+  /** Nights the whole e2e suite found main red (one per main commit). */
+  mainRedNightly: NonNegativeInt,
+  /** Merge checks that failed on main alone too (one per main commit). */
+  mainRedMergeCheck: NonNegativeInt,
+  /** "main is red" cards the nightly opened. */
+  mainRedCards: NonNegativeInt,
+  /** Of the red events, those traced to at least one merged card. */
+  traced: NonNegativeInt,
+  /** Merged cards that later needed a fix-forward or a revert. */
+  brokeLater: Schema.Array(BrokeLaterCard),
+  /** blocker → nit, every severity (blocker and major never leave an approve: 0). */
+  findings: Schema.Array(FindingOutcomeCounts),
+});
+export type BoardOutcomes = typeof BoardOutcomes.Type;
+
 export const BoardMetricsAggregates = Schema.Struct({
   cards: NonNegativeInt,
   finished: NonNegativeInt,
@@ -1609,6 +1670,8 @@ export const BoardMetricsAggregates = Schema.Struct({
   behind: Schema.Record(Schema.String, Schema.Array(Schema.String)),
   /** Risk policy: first-pass yield and cost split by risk level, light → strict (every level, even with no card). */
   byRisk: Schema.Array(RiskLevelMetrics),
+  /** 2026-12-12: outcomes in the window (what broke after a merge, what findings came to). Absent: not read. */
+  outcomes: Schema.optionalKey(BoardOutcomes),
 });
 export type BoardMetricsAggregates = typeof BoardMetricsAggregates.Type;
 
@@ -1627,6 +1690,8 @@ export const METRICS_LINK_KEYS = [
   "testAffected",
   "cost",
   "rateLimit",
+  // 2026-12-12: merged cards that later needed a fix-forward or a revert.
+  "brokeLater",
 ] as const;
 export type MetricsLinkKey = (typeof METRICS_LINK_KEYS)[number];
 /** The `behind` key of a stall reason's cards. */
@@ -1685,6 +1750,8 @@ export const BoardReport = Schema.Struct({
   rateLimit: CardRateLimit,
   /** $ the period's turns cost (known costs). */
   costUsd: Schema.Number,
+  /** 2026-12-12: the period's outcomes. Absent on a report made before them. */
+  outcomes: Schema.optionalKey(BoardOutcomes),
   /** "6 merged, 1 stuck". */
   headline: Schema.String,
   /** The plain-text summary (the notification's and the phone's). */
