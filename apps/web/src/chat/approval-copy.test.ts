@@ -1,10 +1,16 @@
 import { expect, test } from "vite-plus/test";
-import { folderLine, reasonLine } from "./approval-copy";
+import { folderLine, reasonLine, worktreesLine } from "./approval-copy";
 
 // The folder "Always allow this folder" remembers, in the card's visible text; a read ask grants
 // writes there too, so the line says so.
 test("folderLine names the folder and that writes stop asking too", () =>
   expect(folderLine("/Users/me/repo")).toBe("Remembers /Users/me/repo: reads and writes there stop asking."));
+
+// "Always allow all worktrees of this repo": the `.claude/worktrees` folder, later worktrees too.
+test("worktreesLine names the worktrees folder and that new worktrees stop asking", () =>
+  expect(worktreesLine("/r/.claude/worktrees")).toBe(
+    "All worktrees remembers /r/.claude/worktrees, new ones included.",
+  ));
 
 test.each([
   [{ reason: "outside-cwd", toolName: "Write", path: "/x/a" }, "Writes outside the project: /x/a"],

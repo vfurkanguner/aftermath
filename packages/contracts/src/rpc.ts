@@ -72,8 +72,10 @@ export { OwnerOnlySetting } from "./errors.js";
  * `approve-always` on a request whose `allowAlways` is false (e.g. an
  * outside-cwd write) is treated as a single `approve`: nothing is remembered. `approve-folder`
  * (auto-mode approvals) remembers the request's `folder` when its `allowAlways` is `"folder"`.
+ * `approve-worktrees` remembers its `worktreesFolder` (all Claude Code worktrees of the repo), else
+ * is a single `approve`; it is recorded as `approve-folder`.
  */
-export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "approve-folder", "deny"]);
+export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "approve-folder", "approve-worktrees", "deny"]);
 export type ApprovalDecision = typeof ApprovalDecision.Type;
 
 /** One account a new chat may run on, as `GetNewChatOptions` shows it (no paths, no identity). */

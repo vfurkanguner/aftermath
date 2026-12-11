@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
-import { folderLine, reasonLine } from "./approval-copy";
+import { folderLine, reasonLine, worktreesLine } from "./approval-copy";
 import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
 import { toolSummary } from "./tool-summary";
@@ -101,12 +101,14 @@ export function ApprovalCard({
   if (decision !== null) {
     return <DecidedLine part={part} agentLabel={agentLabel} summary={summary} reason={reason} decision={decision} />;
   }
-  const decide = (decision: "approve" | "approve-always" | "approve-folder" | "deny") =>
+  const decide = (decision: "approve" | "approve-always" | "approve-folder" | "approve-worktrees" | "deny") =>
     void respond(threadId, part.requestId, decision);
   const tool = toolIcon(part);
   // "Always allow this folder" (an outside-cwd ask the server offers to remember): the folder it
   // grants, maybe a whole repo, writes included, is spelled out under the request.
   const folder = part.allowAlways === "folder" ? part.folder : null;
+  // A Claude Code worktree's ask also offers every worktree of its repo (`<repo>/.claude/worktrees`).
+  const worktrees = folder === null ? null : part.worktreesFolder;
   return (
     <div
       data-testid="approval-card"
@@ -134,6 +136,11 @@ export function ApprovalCard({
           {folder === null ? null : (
             <div data-testid="approval-folder" className="break-all text-[12px] leading-5 text-text-muted">
               {folderLine(folder)}
+              {worktrees === null ? null : (
+                <span data-testid="approval-worktrees" className="block">
+                  {worktreesLine(worktrees)}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -155,6 +162,20 @@ export function ApprovalCard({
           >
             <Icon name="approveFolder" size="auto" aria-hidden="true" />
             Allow folder
+          </Button>
+        )}
+        {worktrees === null ? null : (
+          <Button
+            data-testid="approval-allow-worktrees"
+            size="sm"
+            variant="ghost"
+            className="text-text-muted"
+            title={worktrees}
+            aria-label="Always allow all worktrees of this repo"
+            onClick={() => decide("approve-worktrees")}
+          >
+            <Icon name="approveFolder" size="auto" aria-hidden="true" />
+            All worktrees
           </Button>
         )}
         {part.allowAlways === true && part.reason !== "outside-cwd" ? (
