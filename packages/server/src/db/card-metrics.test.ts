@@ -144,6 +144,8 @@ test("BoardMetrics: runs, usage by run (review threads included), stalls; finish
       yield* Cards.setAttention("c1", "harness-error", "x");
       yield* CardActivity.add("c1", "Resumed now by the owner");
       yield* Cards.setAttention("c1", null, null);
+      yield* Cards.move("c1", "merge", "y0");
+      yield* Cards.setMerge("c1", { state: "merged", reason: null, mergedSha: "abc" });
       yield* Cards.move("c1", "done", "z0");
       // A goal has no metrics.
       yield* seed(dir, "g1", "backlog");
@@ -167,13 +169,15 @@ test("BoardMetrics: runs, usage by run (review threads included), stalls; finish
   expect(result.recorded).toEqual([{ card_id: "c1" }]);
 });
 
-test("a finished card's metrics outlive its deletion; an unfinished card's do not", async () => {
+test("a deleted card keeps its final metrics, finished or not", async () => {
   const dir = freshDir();
   const m = await boot(
     dir,
     Effect.gen(function* () {
       const projectId = yield* seed(dir, "c1");
       yield* seed(dir, "c2");
+      yield* Cards.move("c1", "merge", "y0");
+      yield* Cards.setMerge("c1", { state: "merged", reason: null, mergedSha: "abc" });
       yield* Cards.move("c1", "done", "z0");
       yield* addRun("c1", "fix", "turn-1");
       yield* recordBeforeDelete("c1", projectId);
@@ -185,8 +189,38 @@ test("a finished card's metrics outlive its deletion; an unfinished card's do no
       return yield* boardMetrics(projectId, null);
     }),
   );
-  expect(m.cards.map((c) => [c.cardId, c.recorded, c.rounds, c.firstPassYield])).toEqual([["c1", true, 1, false]]);
+  expect(m.cards.map((c) => [c.cardId, c.recorded, c.rounds, c.firstPassYield]).sort()).toEqual([
+    ["c1", true, 1, false],
+    ["c2", true, 0, null],
+  ]);
   expect(m.aggregates.firstPassYieldPct).toBe(0);
+});
+
+test("a card recorded in Done, then reverted, parked in Backlog and deleted, counts as reverted", async () => {
+  const dir = freshDir();
+  const m = await boot(
+    dir,
+    Effect.gen(function* () {
+      const projectId = yield* seed(dir, "c1");
+      yield* Cards.move("c1", "merge", "y0");
+      yield* Cards.setMerge("c1", { state: "merged", reason: null, mergedSha: "abc" });
+      yield* Cards.move("c1", "done", "z0");
+      // Read in Done: its first-pass row is recorded.
+      const before = yield* boardMetrics(projectId, null);
+      expect(before.cards[0]).toMatchObject({ reverted: false, firstPassYield: true });
+      // C3 revert: parked in Backlog with the `reverted` merge state, then deleted.
+      yield* Cards.move("c1", "backlog", "a1");
+      yield* Cards.setMerge("c1", { state: "reverted", reason: null });
+      yield* recordBeforeDelete("c1", projectId);
+      yield* Cards.remove("c1");
+      const rows = yield* sqlRun(`SELECT COUNT(*) AS n FROM card_metrics`);
+      expect(rows[0]!.n).toBe(2);
+      return yield* boardMetrics(projectId, Date.now() - 60_000);
+    }),
+  );
+  expect(m.cards).toHaveLength(1);
+  expect(m.cards[0]).toMatchObject({ cardId: "c1", recorded: true, reverted: true, merged: true, column: "backlog" });
+  expect(m.aggregates.reverted).toBe(1);
 });
 
 test("since keeps the cards finished in the window and the ones on the way", async () => {

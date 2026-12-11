@@ -1438,7 +1438,7 @@ export const CardMetrics = Schema.Struct({
   createdAt: Schema.String,
   /** The last move into Done; null while it is not there. */
   finishedAt: Schema.NullOr(Schema.String),
-  /** On main: the merge queue merged it, or it reached Done. */
+  /** On main: the merge queue merged it (a card already in Done before 0058 counts too). Done without a merge is finished, not merged. */
   merged: Schema.Boolean,
   mergedAt: Schema.NullOr(Schema.String),
   /** Merged and later reverted (C3 §3). */
@@ -1465,7 +1465,7 @@ export const CardMetrics = Schema.Struct({
   testRuns: Schema.Array(CardTestRunMetrics),
   cost: CardCost,
   stalls: Schema.Array(CardStall),
-  /** True: from the append-only `card_metrics` record (the card itself is gone). */
+  /** True: the card is gone; this is its last `card_metrics` row (appended when it was deleted). */
   recorded: Schema.Boolean,
 });
 export type CardMetrics = typeof CardMetrics.Type;

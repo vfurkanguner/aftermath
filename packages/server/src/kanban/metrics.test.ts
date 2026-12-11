@@ -104,7 +104,15 @@ describe("deriveCardMetrics", () => {
   test("fix rounds: not first pass; a whole-suite failing run; unknown costs stay partial", () => {
     const m = deriveCardMetrics(
       input({
-        transitions: [col(0, "in_progress"), col(20, "review"), col(25, "in_progress"), col(40, "review"), col(50, "done")],
+        transitions: [
+          col(0, "in_progress"),
+          col(20, "review"),
+          col(25, "in_progress"),
+          col(40, "review"),
+          col(49.5, "merge"),
+          merge(50, "merged"),
+          col(50, "done"),
+        ],
         runs: [
           run("first", 0, 20, { usage: usage(1) }),
           run("review", 20, 25, { verdict: "changes", usage: usage(null) }),
@@ -124,9 +132,25 @@ describe("deriveCardMetrics", () => {
     expect(m.testRuns[0]).toMatchObject({ durationMs: 120_000, scope: "whole", passed: false });
     expect(m.cost.costUsd).toBe(3);
     expect(m.cost.unknownCostTurns).toBe(1);
-    // No merge queue: merged by reaching Done; the last test ended at 49, Done at 50.
+    // The last test ended at 49, merged at 50.
     expect(m.merged).toBe(true);
     expect(m.testToMergeMs).toBe(60_000);
+  });
+
+  test("Done without a merge is finished, not merged (no yield); a card seeded in Done by 0058 counts as merged", () => {
+    const dragged = deriveCardMetrics(
+      input({ transitions: [col(0, "in_progress"), col(20, "done")], runs: [run("first", 0, 10), run("test", 12, 15)] }),
+      T0 + 30 * 60_000,
+    );
+    expect(dragged.finishedAt).toBe(min(20));
+    expect(dragged.merged).toBe(false);
+    expect(dragged.mergedAt).toBeNull();
+    expect(dragged.firstPassYield).toBeNull();
+    expect(dragged.testToMergeMs).toBeNull();
+    const seeded = deriveCardMetrics(input({ transitions: [{ ...col(20, "done"), seeded: true }] }), T0 + 30 * 60_000);
+    expect(seeded.merged).toBe(true);
+    expect(seeded.firstPassYield).toBe(true);
+    expect(seeded.mergedAt).toBe(min(20));
   });
 
   test("a card on the way: not merged, yield unknown, its current column counted to now", () => {
@@ -277,6 +301,9 @@ describe("aggregates", () => {
     expect(inWindow(card({ column: "backlog", createdAt: min(0) }), since)).toBe(false);
     expect(inWindow(card({ column: "backlog", createdAt: min(16) }), since)).toBe(true);
     expect(inWindow(card({ finishedAt: min(10) }), null)).toBe(true);
+    // Reverted in the window: parked in Backlog, made long before.
+    expect(inWindow(card({ column: "backlog", createdAt: min(0), reverted: true, revertedAt: min(20) }), since)).toBe(true);
+    expect(inWindow(card({ column: "backlog", createdAt: min(0), reverted: true, revertedAt: min(10) }), since)).toBe(false);
   });
 });
 

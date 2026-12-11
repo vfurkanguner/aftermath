@@ -23,6 +23,8 @@ export interface MetricsTransition {
   readonly field: "column" | "attention" | "merge" | "owner";
   /** The new value; null: the attention or merge state was cleared. */
   readonly value: string | null;
+  /** Seeded by 0058 from the card's state then (its history before 0058 is not known). */
+  readonly seeded?: boolean;
 }
 
 /** One run of the card, with the parts of its reports the metrics read and its turn's usage. */
@@ -123,7 +125,9 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
   const revertedMove = [...transitions].reverse().find((t) => t.field === "merge" && t.value === "reverted");
   const reverted = revertedMove !== undefined || card.mergeState === "reverted";
   const mergedAt = mergedMove?.at ?? null;
-  const merged = mergedAt !== null || reverted || card.column === "done";
+  // On main: the merge queue merged it. A card in Done without a merge (dragged there, nothing to
+  // merge) is finished, not merged, except one already there before 0058 (its merge not known).
+  const merged = mergedAt !== null || reverted || (card.column === "done" && lastDone?.seeded === true);
   const firstPassYield = merged ? runs.fix === 0 : null;
 
   // Review approved → the next test run's start (the last approval that has one).
@@ -311,11 +315,13 @@ export const byNewest = (a: CardMetrics, b: CardMetrics): number =>
   (ms(b.finishedAt ?? b.createdAt) ?? 0) - (ms(a.finishedAt ?? a.createdAt) ?? 0);
 
 /**
- * Whether a row belongs to a window starting at `since` (epoch ms; null: no window): a finished
- * card that finished in it; one not finished while it is on the way (To do … Merge), or made in it.
+ * Whether a row belongs to a window starting at `since` (epoch ms; null: no window): a card
+ * reverted in it (a reverted card is parked in Backlog); a finished card that finished in it; one
+ * not finished while it is on the way (To do … Merge), or made in it.
  */
 export const inWindow = (c: CardMetrics, since: number | null): boolean => {
   if (since === null) return true;
+  if ((ms(c.revertedAt) ?? -Infinity) >= since) return true;
   if (c.finishedAt !== null) return (ms(c.finishedAt) ?? 0) >= since;
   return c.column !== "backlog" || (ms(c.createdAt) ?? 0) >= since;
 };

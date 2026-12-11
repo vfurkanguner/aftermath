@@ -1,5 +1,5 @@
 import { BoardColumn, type BoardMetrics, CardMetrics } from "@aftermath/contracts";
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
   aggregateMetrics,
@@ -22,12 +22,13 @@ import {
  *   A later migration that rebuilds `cards` must save and restore it and re-create the triggers
  *   (as `card_activity` is saved, see 0028).
  * - `card_metrics`: append-only, one row per finished card (`card_id`, `finished_at`: the move into
- *   Done it describes), the card's `CardMetrics` as JSON. Written when the metrics are read and
- *   before a card is deleted, so a deleted card still counts. A card that leaves Done and finishes
- *   again gets another row. Goes with its project.
+ *   Done it describes), the card's `CardMetrics` as JSON, written when the metrics are read. A
+ *   card that leaves Done and finishes again gets another row. Deleting a card appends its final
+ *   row, keyed on the delete time (`<ISO>~deleted`; finished or not: a card reverted and parked in Backlog keeps
+ *   its revert), and a deleted card is read from its newest row. Goes with its project.
  *
  * Existing cards are seeded with their current column, attention and merge state at
- * `updated_at`: what happened before 0058 is not known.
+ * `updated_at` (`seeded` = 1): what happened before 0058 is not known.
  */
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -39,7 +40,8 @@ export const CARD_METRICS_DDL: ReadonlyArray<string> = [
     card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
     at TEXT NOT NULL,
     field TEXT NOT NULL CHECK (field IN ('column', 'attention', 'merge', 'owner')),
-    value TEXT
+    value TEXT,
+    seeded INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE INDEX IF NOT EXISTS card_transitions_card ON card_transitions (card_id, at)`,
   `CREATE TABLE IF NOT EXISTS card_metrics (
@@ -51,14 +53,14 @@ export const CARD_METRICS_DDL: ReadonlyArray<string> = [
     PRIMARY KEY (card_id, finished_at)
   )`,
   `CREATE INDEX IF NOT EXISTS card_metrics_project ON card_metrics (project_id, finished_at)`,
-  `INSERT INTO card_transitions (card_id, at, field, value)
-    SELECT id, updated_at, 'column', column_id FROM cards
+  `INSERT INTO card_transitions (card_id, at, field, value, seeded)
+    SELECT id, updated_at, 'column', column_id, 1 FROM cards
     WHERE NOT EXISTS (SELECT 1 FROM card_transitions t WHERE t.card_id = cards.id)`,
-  `INSERT INTO card_transitions (card_id, at, field, value)
-    SELECT id, updated_at, 'attention', attention FROM cards
+  `INSERT INTO card_transitions (card_id, at, field, value, seeded)
+    SELECT id, updated_at, 'attention', attention, 1 FROM cards
     WHERE attention IS NOT NULL AND NOT EXISTS (SELECT 1 FROM card_transitions t WHERE t.card_id = cards.id AND t.field = 'attention')`,
-  `INSERT INTO card_transitions (card_id, at, field, value)
-    SELECT id, updated_at, 'merge', merge_state FROM cards
+  `INSERT INTO card_transitions (card_id, at, field, value, seeded)
+    SELECT id, updated_at, 'merge', merge_state, 1 FROM cards
     WHERE merge_state IS NOT NULL AND NOT EXISTS (SELECT 1 FROM card_transitions t WHERE t.card_id = cards.id AND t.field = 'merge')`,
   `DROP TRIGGER IF EXISTS cards_transitions_ai`,
   `CREATE TRIGGER cards_transitions_ai AFTER INSERT ON cards BEGIN
@@ -138,7 +140,7 @@ const loadInputs = (scope: Scope) =>
       [param],
     );
     const transitions = yield* query(
-      `SELECT t.card_id AS cardId, t.at, t.field, t.value FROM card_transitions t JOIN cards c ON c.id = t.card_id
+      `SELECT t.card_id AS cardId, t.at, t.field, t.value, t.seeded FROM card_transitions t JOIN cards c ON c.id = t.card_id
        WHERE ${cond} ORDER BY t.card_id, t.at, t.rowid`,
       [param],
     );
@@ -186,6 +188,7 @@ const loadInputs = (scope: Scope) =>
       at: String(r.at),
       field: String(r.field) as MetricsTransition["field"],
       value: str(r.value),
+      ...(num(r.seeded) === 1 ? { seeded: true } : {}),
     }));
     const ownerOf = group(ownerLines, (r) => ({ at: String(r.at) }));
 
@@ -206,24 +209,43 @@ const loadInputs = (scope: Scope) =>
 const encode = Schema.encodeSync(Schema.fromJsonString(CardMetrics));
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(CardMetrics));
 
+const insertRow = (verb: "INSERT OR IGNORE" | "INSERT OR REPLACE", projectId: string, m: CardMetrics, key: string, now: string) =>
+  query(`${verb} INTO card_metrics (card_id, project_id, finished_at, recorded_at, metrics) VALUES (?, ?, ?, ?, ?)`, [
+    m.cardId,
+    projectId,
+    key,
+    now,
+    encode(m),
+  ]);
+
 /** Records each finished card's metrics once per finish (`INSERT OR IGNORE` on card and finish). */
 const record = (projectId: string, rows: ReadonlyArray<CardMetrics>, now: string) =>
   Effect.forEach(
     rows.filter((m) => m.finishedAt !== null),
-    (m) =>
-      query(
-        `INSERT OR IGNORE INTO card_metrics (card_id, project_id, finished_at, recorded_at, metrics) VALUES (?, ?, ?, ?, ?)`,
-        [m.cardId, projectId, m.finishedAt!, now, encode(m)],
-      ),
+    (m) => insertRow("INSERT OR IGNORE", projectId, m, m.finishedAt!, now),
     { discard: true },
   );
 
-/** The card's metrics recorded before it is deleted (when it is finished). */
+/**
+ * The card's final metrics, appended before it is deleted (keyed on the delete time, so it is the
+ * newest row: a revert or a send-back since its finish is what stays). Never fails the delete: a
+ * failure is logged and the card goes without it.
+ */
 export const recordBeforeDelete = (cardId: string, projectId: string, now = Date.now()) =>
   Effect.gen(function* () {
-    const inputs = yield* loadInputs({ cardId });
-    yield* record(projectId, inputs.map((i) => deriveCardMetrics(i, now)), new Date(now).toISOString());
-  }).pipe(Effect.orDie);
+    const at = new Date(now).toISOString();
+    for (const input of yield* loadInputs({ cardId })) {
+      // Its own key, sorting after a finish recorded in the same millisecond (never replacing it).
+      yield* insertRow("INSERT OR REPLACE", projectId, deriveCardMetrics(input, now), `${at}~deleted`, at);
+    }
+  }).pipe(
+    Effect.orDie,
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.sync(() => console.error(`[server] card ${cardId} metrics not recorded before delete`)),
+    ),
+  );
 
 /**
  * The project's metrics at `now`: live rows for its cards (recording the finished ones), plus the
@@ -236,7 +258,7 @@ export const boardMetrics = (projectId: string, since: number | null, now = Date
     yield* record(projectId, live, at);
     const liveIds = new Set(live.map((m) => m.cardId));
     const stored = yield* query(
-      `SELECT card_id AS cardId, metrics FROM card_metrics WHERE project_id = ? ORDER BY finished_at`,
+      `SELECT card_id AS cardId, metrics FROM card_metrics WHERE project_id = ? ORDER BY finished_at, recorded_at`,
       [projectId],
     );
     const gone = new Map<string, CardMetrics>();
