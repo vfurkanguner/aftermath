@@ -140,6 +140,18 @@ describe("the email limiter", () => {
     for (let i = 0; i < 9; i++) expect(limiter.take(`other${i}@example.com`, t + 600_002).ok).toBe(true);
     expect(limiter.take("one-more@example.com", t + 600_003).ok).toBe(false);
   });
+
+  it("caps failed (refunded) sends per Mac too, more loosely", () => {
+    const limiter = makeEmailLimiter({ perAddress: 3, perMac: 10, windowMs: 600_000, failedPerMac: 5 });
+    for (let i = 0; i < 5; i++) {
+      expect(limiter.take("owner@example.com", 1 + i).ok).toBe(true);
+      limiter.refund("owner@example.com", 1 + i);
+    }
+    expect(limiter.take("owner@example.com", 10)).toEqual({ ok: false, retryInMs: 600_000 + 1 - 10 });
+    expect(limiter.take("other@example.com", 10).ok).toBe(false);
+    // The window moves past the failures: sends are allowed again.
+    expect(limiter.take("owner@example.com", 600_002).ok).toBe(true);
+  });
 });
 
 describe("the Apple relay", () => {

@@ -155,6 +155,15 @@ const SIGN_UP_OFF = "sign_up_off";
 const LINK_INVALID = "link_invalid";
 /** Better Auth's magic-link verify answers these for a used or unknown token. */
 const LINK_INVALID_CODES: ReadonlySet<string> = new Set([LINK_INVALID, "INVALID_TOKEN"]);
+const MS_PER_MINUTE = 60_000;
+/**
+ * The whole minutes a magic-link or verify-email attempt has left: the link dies with its attempt,
+ * which started before the mail went out, so the copy never promises more than is left.
+ */
+const minutesLeft = (attempt: Attempt, now: number = Date.now()): number =>
+  Math.max(1, Math.min(MAGIC_LINK_TTL_S / 60, Math.floor((attempt.expiresAt - now) / MS_PER_MINUTE)));
+/** Apple's Hide My Email relay: it forwards mail only from senders registered with Apple. */
+const isPrivateRelay = (address: string): boolean => address.trim().toLowerCase().endsWith("@privaterelay.appleid.com");
 /** `auth_meta` key of "Allow sign-up" ("1" on; absent or anything else off). */
 const ALLOW_SIGN_UP_KEY = "allow_sign_up";
 /** Aftermath's own verify-email token. */
@@ -619,7 +628,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           if (attempt === undefined || sender === null) throw new Error("no magic-link attempt");
           // This attempt's flow is now this token: the verify request must carry exactly it.
           attempts.setState(attempt.id, token);
-          const result = await sendEmail(sender, magicLinkMessage(email, url, MAGIC_LINK_TTL_S / 60), { apiBase: config.emailApiBase, fetch: config.emailFetch });
+          const result = await sendEmail(sender, magicLinkMessage(email, url, minutesLeft(attempt)), { apiBase: config.emailApiBase, fetch: config.emailFetch });
           if (!result.ok) {
             console.error(`[auth] magic link to ${maskEmail(email)} not sent (${result.reason}${result.detail === null ? "" : `: ${result.detail}`})`);
             throw new Error("send failed");
@@ -797,7 +806,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           const token = randomBytes(VERIFY_TOKEN_BYTES).toString("base64url");
           attempts.setState(attempt.id, sha256(token));
           const link = `http://localhost:${port}${VERIFY_EMAIL_PATH}?token=${token}`;
-          const result = await sendEmail(sender, verifyEmailMessage(address, link, MAGIC_LINK_TTL_S / 60), { apiBase: config.emailApiBase, fetch: config.emailFetch });
+          const result = await sendEmail(sender, verifyEmailMessage(address, link, minutesLeft(attempt)), { apiBase: config.emailApiBase, fetch: config.emailFetch });
           if (!result.ok) console.error(`[auth] verify-email to ${maskEmail(address)} not sent (${result.reason})`);
           sent = result.ok;
         } else {
@@ -823,7 +832,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.linkNotSent, PAGE_COPY.didntFinishNote));
         }
         // The link opens from a mail app: a cross-site top-level navigation, which `Lax` lets carry the cookie.
-        return page(HTTP_OK, ceremonyPage(PAGE_COPY.checkInbox, PAGE_COPY.checkInboxNote(maskEmail(address), MAGIC_LINK_TTL_S / 60)), attemptCookies(attempt, "Lax"));
+        return page(HTTP_OK, ceremonyPage(PAGE_COPY.checkInbox, PAGE_COPY.checkInboxNote(maskEmail(address), minutesLeft(attempt), isPrivateRelay(address))), attemptCookies(attempt, "Lax"));
       };
 
       /** Apple's authorize URL goes through the owner's relay (Apple refuses localhost return URLs). */
@@ -1212,7 +1221,12 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
               }
               const count = Number((db.prepare(`SELECT count(*) AS n FROM ${AUTH_TABLES.passkey} WHERE userId = ?`).get(me.userId) as { n: number }).n);
               const accounts = Number((db.prepare(`SELECT count(*) AS n FROM ${AUTH_TABLES.account} WHERE userId = ?`).get(me.userId) as { n: number }).n);
-              if (count <= 1 && accounts === 0) {
+              // A magic-link owner (`magic_owner`, still the owner without a passkey) with a verified
+              // email and a sender set up still has the email link.
+              const owner = readOwner();
+              const magicOwner = (db.prepare(`SELECT value FROM auth_meta WHERE key = 'magic_owner'`).get() as { value: string } | undefined)?.value;
+              const emailLink = emailSet() && owner?.userId === me.userId && owner.emailVerified && magicOwner === me.userId;
+              if (count <= 1 && accounts === 0 && !emailLink) {
                 refusal = "last-credential";
                 return;
               }

@@ -8,6 +8,7 @@ import { dbLayer } from "../db/client.js";
 import * as Attachments from "../db/attachments.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
+import { PDF_DOCUMENT_THREAD_BYTES, UPLOAD_CHUNK_BYTES } from "@aftermath/contracts";
 import { AttachmentStore, attachmentStoreLayer } from "./attachment-store.js";
 
 /**
@@ -53,6 +54,20 @@ const upload = (name: string, text: string) =>
     const bytes = new TextEncoder().encode(text);
     const { attachmentId } = yield* store.begin({ name, mime: "text/plain", size: bytes.byteLength, clientId: 1 });
     yield* store.append({ attachmentId, offset: 0, bytes });
+    yield* store.commit(attachmentId);
+    return attachmentId;
+  });
+
+/** Uploads a one-page PDF padded to `size` bytes, in upload-sized chunks; returns its id. */
+const uploadPdf = (name: string, size: number) =>
+  Effect.gen(function* () {
+    const store = yield* AttachmentStore;
+    const bytes = new Uint8Array(size).fill(0x20);
+    bytes.set(new TextEncoder().encode("%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n"));
+    const { attachmentId } = yield* store.begin({ name, mime: "application/pdf", size, clientId: 1 });
+    for (let offset = 0; offset < size; offset += UPLOAD_CHUNK_BYTES) {
+      yield* store.append({ attachmentId, offset, bytes: bytes.subarray(offset, offset + UPLOAD_CHUNK_BYTES) });
+    }
     yield* store.commit(attachmentId);
     return attachmentId;
   });
@@ -156,4 +171,26 @@ test("boot sweep: a bind whose move never ran gets its file; unknown files in a 
   expect(readFileSync(join(out.dir, fileName), "utf8")).toBe("kept\n");
   expect(existsSync(join(out.dir, THREAD_B))).toBe(false);
   expect(existsSync(join(out.dir, "a1b2c3d4-0000-4000-8000-0000000000ff"))).toBe(false);
+});
+
+test("the thread's document budget counts earlier turns' PDFs: one past it goes as a path", async () => {
+  const dataDir = freshDir();
+  const first = 7_000_000;
+  const second = 6_000_000;
+  expect(first + second).toBeGreaterThan(PDF_DOCUMENT_THREAD_BYTES);
+  const out = await run(
+    dataDir,
+    Effect.gen(function* () {
+      yield* seedThreads;
+      const store = yield* AttachmentStore;
+      const [turn1] = yield* store.bindForTurn([yield* uploadPdf("a.pdf", first)], THREAD_A, "turn-1");
+      const [turn2] = yield* store.bindForTurn([yield* uploadPdf("b.pdf", second)], THREAD_A, "turn-2");
+      // Another thread's budget is its own.
+      const [other] = yield* store.bindForTurn([yield* uploadPdf("c.pdf", second)], THREAD_B, "turn-3");
+      return { turn1: turn1!, turn2: turn2!, other: other! };
+    }),
+  );
+  expect(out.turn1.inline).toBe(true);
+  expect(out.turn2.inline).toBe(false);
+  expect(out.other.inline).toBe(true);
 });

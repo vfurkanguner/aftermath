@@ -74,6 +74,16 @@ describe("pdfPageCount", () => {
     const outline = Buffer.concat([pdf(10), Buffer.from("9 0 obj << /Type /Outlines /First 10 0 R /Count 150 >> endobj\n", "latin1")]);
     expect(pdfPageCount(outline)).toBe(10);
   });
+  it("reads a page tree node's /Count past a nested /Resources dictionary, before or after /Type", () => {
+    // Page objects in compressed object streams: only the tree's /Count tells the pages.
+    const after = Buffer.from("%PDF-1.7\n2 0 obj << /Type /Pages /Resources << /Font 5 0 R >> /Kids [3 0 R] /Count 120 >> endobj\n", "latin1");
+    const before = Buffer.from("%PDF-1.7\n2 0 obj << /Resources << /Font << /F1 6 0 R >> >> /Type /Pages /Kids [3 0 R] /Count 120 >> endobj\n", "latin1");
+    expect(pdfPageCount(after)).toBe(120);
+    expect(pdfPageCount(before)).toBe(120);
+    // A /Count inside the nested dictionary is not the node's.
+    const nested = Buffer.from("%PDF-1.7\n2 0 obj << /Type /Pages /Resources << /Count 999 >> /Count 4 >> endobj\n", "latin1");
+    expect(pdfPageCount(nested)).toBe(4);
+  });
 });
 
 describe("inlineFor", () => {

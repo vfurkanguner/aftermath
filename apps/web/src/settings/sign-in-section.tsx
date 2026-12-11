@@ -70,7 +70,7 @@ const COPY_PASSKEYS = "Passkeys";
 const COPY_PASSKEY = "Passkey";
 const COPY_PASSKEY_ADDED_ON = "added";
 const COPY_DELETE = "Delete";
-const COPY_LAST_CREDENTIAL = "This is your only way to sign in. Add another passkey or link Google first.";
+const COPY_LAST_CREDENTIAL = "This is your only way to sign in. Add another passkey, or link Google or Apple first.";
 const COPY_DELETE_FAILED = "Could not delete the passkey. Try again.";
 const NO_OPTIONS: SignInOptions = {
   google: false,
