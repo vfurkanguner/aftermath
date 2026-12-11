@@ -1,0 +1,13 @@
+{
+  "name": "aftermath-auth-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "migrate": "wrangler d1 migrations apply aftermath-auth --remote",
+    "signing-key": "node scripts/generate-signing-key.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.50.0"
+  }
+}

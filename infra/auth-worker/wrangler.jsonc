@@ -1,0 +1,35 @@
+// Aftermath's auth Worker (spec 2026-12-11). Deploy steps, every secret and the Apple/Google console
+// settings: README.md in this folder. Secrets are never written here: `wrangler secret put`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aftermath-auth",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  // Replace with your own host, e.g. [{ "pattern": "auth.example.com", "custom_domain": true }].
+  // The host is the issuer: the app is built with AFTERMATH_AUTH_URL=https://<that host>.
+  "routes": [],
+  // No logs, no traces: nothing about a request (tokens, codes, emails, IPs) is kept.
+  "observability": { "enabled": false },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aftermath-auth",
+      // From `npx wrangler d1 create aftermath-auth`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Cloudflare Email Sending (Workers Paid). Used only when EMAIL_ENABLED is "1".
+  "send_email": [{ "name": "EMAIL" }],
+  // Workers Rate Limiting, per client IP (IPs are never stored). Periods may be 10 or 60 seconds.
+  "ratelimits": [
+    { "name": "EMAIL_IP_LIMITER", "namespace_id": "4101", "simple": { "limit": 5, "period": 60 } },
+    { "name": "TOKEN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } }
+  ],
+  // Ended links and refresh tokens, and Macs 30 days unrefreshed, are deleted daily.
+  "triggers": { "crons": ["17 3 * * *"] },
+  "vars": {
+    "EMAIL_ENABLED": "0"
+  }
+}
