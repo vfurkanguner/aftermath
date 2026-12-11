@@ -35,6 +35,7 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
       DecidePairing: ({ requestId, decision, grants, sameAs }) =>
         remote.decidePairing(requestId, decision, grants, sameAs).pipe(dbBoundary("DecidePairing")),
       WatchDiscoveredHosts: () => client.discovered.pipe(dbBoundaryStream("WatchDiscoveredHosts")),
+      WatchLocalNetwork: () => client.localNetwork.pipe(dbBoundaryStream("WatchLocalNetwork")),
       StartPairing: ({ address, port }) => client.start(address, port).pipe(dbBoundaryStream("StartPairing")),
       RejectCode: ({ pairingId }) => client.rejectCode(pairingId).pipe(dbBoundary("RejectCode")),
       ConfirmCode: ({ pairingId }) => client.confirmCode(pairingId).pipe(dbBoundary("ConfirmCode")),

@@ -11,6 +11,7 @@ import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
+import { OnboardingHost } from "@/onboarding/onboarding";
 import { PairingPrompt } from "@/settings/pairing-prompt";
 import { SettingsDialog } from "@/settings/settings-dialog";
 import { RemoteChrome } from "@/remote/link-overlay";
@@ -91,6 +92,8 @@ export function App() {
           <SpotlightHost />
           <PairingPrompt />
           <SettingsDialog />
+          {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
+          <OnboardingHost />
           {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}
           <DesignGalleryHost />
         </div>

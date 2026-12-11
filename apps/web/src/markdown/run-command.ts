@@ -18,7 +18,10 @@
  *  - every line ends with Enter (`\r`, what a key press sends), so the shell runs the lines in
  *    order, and in a plain block `\` continuations and heredocs work as typed;
  *  - nothing runs while the fence is still streaming, and a block that holds no command (blank,
- *    comments only) gets no button.
+ *    comments only) gets no button;
+ *  - an unlabeled fence gets ▶ only when it passes all of the above and every command word in it
+ *    (`shellBlock().heads`) is a shell builtin or keyword, or an executable on the owner's PATH
+ *    (asked of the server); a fence labeled with any other language never does.
  * When in doubt the block gets no ▶ (it can still be copied).
  */
 
@@ -63,6 +66,8 @@ const KEEP_COMMAND_START: ReadonlySet<string> = new Set([
   "time",
   "{",
 ]);
+/** `NAME=value` before a command. */
+const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 /** `<<` + optional `-` + the delimiter word: `EOF`, `'EOF'`, `"EOF"`, `\EOF`. */
 const HEREDOC_DELIM = /^<<(-?)[ ]*\\?(?:'([^']+)'|"([^"]+)"|([^\s;&|<>()'"]+))/;
 
@@ -73,6 +78,8 @@ interface Lexed {
   readonly open: boolean;
   /** Holds a heredoc. */
   readonly heredoc: boolean;
+  /** Each simple command's first word (after `VAR=value` prefixes), as written. */
+  readonly heads: string[];
 }
 
 /**
@@ -94,9 +101,17 @@ const lex = (text: string): Lexed => {
   let commandStart = true;
   let continued = false;
   let word = "";
+  const heads: string[] = [];
   const endWord = (): void => {
     if (word === "") return;
+    if (commandStart && ASSIGNMENT.test(word)) {
+      // `FOO=1 cmd`: the command is the next word.
+      word = "";
+      return;
+    }
     if (commandStart) {
+      // Inside `$((…))` a word is a number or a variable, not a command.
+      if (arith.length === 0) heads.push(word);
       if (OPEN_WORDS.has(word)) opens += 1;
       else if (CLOSE_WORDS.has(word)) closes += 1;
       commandStart = KEEP_COMMAND_START.has(word);
@@ -195,7 +210,9 @@ const lex = (text: string): Lexed => {
       }
       if (WORD_END.test(c)) {
         endWord();
-        if (c === ";" || c === "&" || c === "|" || c === "(") commandStart = true;
+        // `2>&1`, `&>file`, `>|file` are redirections, not a new command.
+        const redirect = (c === "&" || c === "|") && (line[i - 1] === ">" || line[i - 1] === "<" || (c === "&" && line[i + 1] === ">"));
+        if ((c === ";" || c === "&" || c === "|" || c === "(") && !redirect) commandStart = true;
         built += c;
         continue;
       }
@@ -228,7 +245,7 @@ const lex = (text: string): Lexed => {
     opens > closes ||
     heredocs.length > 0 ||
     (last !== undefined && OPEN_AT_END.test(last.trimEnd()));
-  return { lines: out, open, heredoc: sawHeredoc };
+  return { lines: out, open, heredoc: sawHeredoc, heads };
 };
 
 const isBlank = (line: string): boolean => line.trim() === "";
@@ -242,7 +259,16 @@ const isComment = (line: string): boolean => line.trim().startsWith("#");
  * block runs as bash reads it, and must end complete. Only CRLF is normalised: a trailing `\ ` is
  * an escaped space, never trimmed.
  */
-export const commandLines = (code: string): string[] | null => {
+export const commandLines = (code: string): string[] | null => shellBlock(code)?.lines ?? null;
+
+/** A runnable block: the lines a click types, and the command words in them. */
+export interface ShellBlock {
+  readonly lines: string[];
+  readonly heads: string[];
+}
+
+/** `commandLines`, with each command's first word (for an unlabeled fence's check). */
+export const shellBlock = (code: string): ShellBlock | null => {
   // Trailing blank lines are never typed, so they must not end a `\` continuation in the lexer either.
   const normalised = code.replace(/\r\n?/g, "\n").replace(/(?:\n[ ]*)+$/, "");
   if (CONTROL.test(normalised)) return null;
@@ -250,6 +276,7 @@ export const commandLines = (code: string): string[] | null => {
   const firstLine = lines.find((line) => !isBlank(line) && !isComment(line));
   if (firstLine === undefined) return null;
   let picked: string[];
+  const heads: string[] = [];
   if (PROMPT.test(firstLine)) {
     picked = [];
     for (const line of lines) {
@@ -257,6 +284,7 @@ export const commandLines = (code: string): string[] | null => {
       const lexed = lex(line.replace(PROMPT, ""));
       if (lexed.open || lexed.heredoc) return null;
       picked.push(...lexed.lines);
+      heads.push(...lexed.heads);
     }
   } else if (lines.some((line) => PROMPT.test(line))) {
     return null;
@@ -264,10 +292,37 @@ export const commandLines = (code: string): string[] | null => {
     const lexed = lex(normalised);
     if (lexed.open) return null;
     picked = lexed.lines;
+    heads.push(...lexed.heads);
   }
   while (picked.length > 0 && isBlank(picked[picked.length - 1]!)) picked.pop();
   while (picked.length > 0 && isBlank(picked[0]!)) picked.shift();
-  return picked.length > 0 ? picked : null;
+  return picked.length > 0 ? { lines: picked, heads } : null;
+};
+
+/** Shell keywords and builtins (bash and zsh): a command word that needs no PATH lookup. */
+const SHELL_WORDS: ReadonlySet<string> = new Set([
+  "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done",
+  "{", "}", "!", "time", "function", "[[", "[", ":", ".",
+  "alias", "unalias", "bg", "fg", "jobs", "builtin", "command", "cd", "pushd", "popd", "dirs", "declare",
+  "typeset", "local", "readonly", "export", "unset", "set", "setopt", "unsetopt", "echo", "printf", "eval",
+  "exec", "exit", "return", "false", "true", "hash", "rehash", "history", "kill", "wait", "trap", "type",
+  "whence", "where", "which", "let", "pwd", "read", "shift", "source", "test", "ulimit", "umask", "getopts",
+  "disown", "shopt", "enable", "logout", "times", "compgen", "complete", "noglob",
+]);
+
+/**
+ * For an unlabeled fence: the command words still to look up on the owner's PATH, or null when
+ * one cannot be a command at all (quoted, expanded, a relative path). An empty list: all are
+ * shell words, nothing to ask.
+ */
+export const commandsToLookUp = (heads: readonly string[]): string[] | null => {
+  const names = new Set<string>();
+  for (const head of heads) {
+    if (SHELL_WORDS.has(head)) continue;
+    if (/^[\w.+-]+$/.test(head) || /^(?:\/|~\/)[\w./+@-]+$/.test(head)) names.add(head);
+    else return null;
+  }
+  return [...names];
 };
 
 /** The terminal input for `lines`: each line followed by Enter. */

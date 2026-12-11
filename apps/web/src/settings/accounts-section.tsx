@@ -54,14 +54,15 @@ function ProviderMark({ kind }: { readonly kind: AccountKind | "codex" }) {
  * config dir (the owner's setup shared) and opens its login terminal at once, so the login always
  * lands in the new account, never in an existing one's.
  */
-function useAddAccount(kind: AccountKind, accounts: ReadonlyArray<Account>) {
+export function useAddAccount(kind: AccountKind, accounts: ReadonlyArray<Account>) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Accounts this button just created: the watched list may not hold them yet, and a quick second
   // click must not pick the same name again.
   const created = useRef<Account[]>([]);
 
-  const add = async (): Promise<void> => {
+  /** Resolves to whether the account was made (and its login terminal opened). */
+  const add = async (): Promise<boolean> => {
     setBusy(true);
     setError(null);
     const known = [...accounts, ...created.current.filter((c) => !accounts.some((a) => a.id === c.id))];
@@ -71,10 +72,11 @@ function useAddAccount(kind: AccountKind, accounts: ReadonlyArray<Account>) {
     setBusy(false);
     if (!r.ok) {
       setError(failureCopy(r.error));
-      return;
+      return false;
     }
     created.current = [...created.current, r.value];
     openAccountTerminal(r.value.id, "login");
+    return true;
   };
   return { add, busy, error };
 }

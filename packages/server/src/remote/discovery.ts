@@ -25,7 +25,38 @@ export interface DiscoveryConfig {
   readonly testBind: string | undefined;
   /** The host ids this Mac holds a pairing with, read on every change. */
   readonly pairedHostIds: Effect.Effect<ReadonlySet<string>>;
+  /** This Mac's own host id (undefined before its first On), read on every change: never listed. */
+  readonly ownHostId: Effect.Effect<string | undefined>;
 }
+
+const LOCAL_TARGET = /\.local\.?$/;
+const targetName = (target: string): string => target.replace(LOCAL_TARGET, "").replace(/\.$/, "");
+
+/**
+ * The list the dialog shows (2026-12-11, two Macs both named "Furkan's MacBook Pro"): one row per
+ * host id, never this Mac itself (its own advert, which only leads to its own refusal), hosts with no
+ * address left out. Macs that share a name each get a `hint`: the host name they advertise under
+ * when those differ, else their address and port.
+ */
+export const listHosts = (
+  found: readonly { readonly host: Browsed; readonly addresses: readonly string[] }[],
+  paired: ReadonlySet<string>,
+  ownHostId: string | undefined,
+): DiscoveredHost[] => {
+  const byId = new Map<string, { host: Browsed; row: DiscoveredHost }>();
+  for (const { host, addresses } of found) {
+    if (addresses.length === 0 || byId.has(host.hostId) || host.hostId === ownHostId) continue;
+    byId.set(host.hostId, { host, row: { hostId: host.hostId, name: host.name, addresses: [...addresses], port: host.port, paired: paired.has(host.hostId) } });
+  }
+  const entries = [...byId.values()];
+  return entries.map(({ host, row }) => {
+    const sameName = entries.filter((e) => e.row.name === row.name);
+    if (sameName.length < 2) return row;
+    const targets = new Set(sameName.map((e) => targetName(e.host.target)));
+    const hint = targets.size === sameName.length && targetName(host.target) !== "" ? targetName(host.target) : `${row.addresses[0]}:${row.port}`;
+    return { ...row, hint };
+  });
+};
 
 const resolveTarget = async (target: string): Promise<string[]> => {
   const name = target.replace(/\.$/, "");
@@ -56,14 +87,10 @@ export const discoverHosts = (config: DiscoveryConfig): Stream.Stream<readonly D
     Stream.mapEffect((hosts) =>
       Effect.gen(function* () {
         const paired = yield* config.pairedHostIds;
-        const withAddresses = yield* Effect.promise(() => Promise.all(hosts.map(async (h) => ({ h, addresses: await addressesOf(h) }))));
+        const own = yield* config.ownHostId;
+        const found = yield* Effect.promise(() => Promise.all(hosts.map(async (host) => ({ host, addresses: await addressesOf(host) }))));
         // One row per host id (an instance seen on two interfaces is one host).
-        const byId = new Map<string, DiscoveredHost>();
-        for (const { h, addresses } of withAddresses) {
-          if (addresses.length === 0 || byId.has(h.hostId)) continue;
-          byId.set(h.hostId, { hostId: h.hostId, name: h.name, addresses, port: h.port, paired: paired.has(h.hostId) });
-        }
-        return [...byId.values()];
+        return listHosts(found, paired, own);
       }),
     ),
   );

@@ -15,7 +15,10 @@ import type { BoardServiceShape } from "./board-service.js";
 import { projectKey } from "./e2e-config.js";
 import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrite } from "./engine.js";
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
+import { MAIN_RED_STALL, recordStewardStall } from "../db/card-metrics.js";
+import { openMainRedTitle } from "./main-red.js";
 import {
+  mainRedHoldLine,
   makeMergeQueue,
   type MergeCard,
   type MergeQueue,
@@ -63,6 +66,7 @@ export const startMergeQueue = (
           title: row.title,
           column: row.column,
           mergeState: row.mergeState,
+          mergeReason: row.mergeReason,
           queuedBy: row.mergeQueuedBy,
           mergeQueuedAt: row.mergeQueuedAt,
           hadWorktree: Option.isSome(w),
@@ -129,6 +133,13 @@ export const startMergeQueue = (
           // The harness failure is behind it: its flag goes with it.
           if (card.value.attention === "harness-error") yield* Cards.setAttention(cardId, null, null);
         }).pipe(withDb),
+      // 2026-12-11 (board steward): a merge held while main is red.
+      mainRed: (projectId, cardId) => openMainRedTitle(projectId, cardId).pipe(withDb, orElse<string | null>(null)),
+      held: (cardId, why) =>
+        Effect.gen(function* () {
+          yield* CardActivity.add(cardId, mainRedHoldLine(why));
+          yield* recordStewardStall(cardId, "merge", MAIN_RED_STALL);
+        }).pipe(withDb, orElse<void>(undefined)),
       checks: (projectId) =>
         Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),

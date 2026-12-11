@@ -14,8 +14,49 @@ const errorCopy = (error: unknown): string => {
   const tag = (error as { _tag?: unknown } | null)?._tag;
   if (tag === "NotSignedIn") return PAIRING_COPY.notSignedIn;
   if (tag === "RemoteUnavailable") return PAIRING_COPY.noKeychain;
-  return PAIRING_COPY.refused.closed;
+  return pairingCopy(PAIRING_COPY.failed.unexpected, { detail: "" });
 };
+
+/** ": detail" after a sentence, or nothing. */
+const withDetail = (detail: string | undefined): string => (detail === undefined || detail === "" ? "" : `: ${detail}`);
+
+/**
+ * A pairing that ended on this side (2026-12-11): what happened, and for a Mac that could not be
+ * reached, what the OS said and what to check (Local Network permission, firewall, same network).
+ */
+function PairingFailed({ view, name }: { readonly view: Extract<PairingPhase, { phase: "failed" }>; readonly name: string }) {
+  const detail = withDetail(view.detail);
+  const title = pairingCopy(PAIRING_COPY.failed[view.reason], { hostName: name, detail });
+  if (view.reason !== "unreachable") {
+    return (
+      <p data-testid="pairing-result" data-failure={view.reason} className="text-sm text-danger">
+        {title}
+      </p>
+    );
+  }
+  const error = view.error ?? "other";
+  return (
+    <div data-testid="pairing-result" data-failure={view.reason} data-error={error} className="flex flex-col items-center gap-2">
+      <p className="text-sm text-danger">{title}</p>
+      <p data-testid="pairing-os-error" className="text-xs text-text">
+        {pairingCopy(PAIRING_COPY.connectErrors[error], { detail })}
+      </p>
+      <p data-testid="pairing-unreachable-help" className="text-xs text-text-muted">
+        {PAIRING_COPY.unreachableHelp}
+      </p>
+      {window.aftermathShell?.openLocalNetworkSettings !== undefined ? (
+        <Button
+          data-testid="pairing-open-local-network"
+          variant="secondary"
+          size="sm"
+          onClick={() => void window.aftermathShell?.openLocalNetworkSettings?.().catch(() => false)}
+        >
+          {PAIRING_COPY.openLocalNetwork}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * The client's pairing with one host (remote-access spec, "Pairing protocol", client screen):
@@ -47,7 +88,7 @@ export function PairingScreen({
     // One pairing per mount: a reconnect of this window's own server link does not start another.
     let ran = false;
     return onConnected((client) => {
-      if (ran) return Effect.sync(() => setView({ phase: "refused", reason: "closed" }));
+      if (ran) return Effect.sync(() => setView({ phase: "failed", reason: "unexpected", detail: "this window lost its connection to Aftermath" }));
       ran = true;
       return Stream.runForEach(client.StartPairing({ address, port }), (next) =>
         Effect.sync(() => {
@@ -121,6 +162,7 @@ export function PairingScreen({
           {pairingCopy(PAIRING_COPY.refused[view.reason], { hostName: view.hostName ?? name })}
         </p>
       ) : null}
+      {view.phase === "failed" ? <PairingFailed view={view} name={name} /> : null}
       {view.phase === "error" ? (
         <p data-testid="pairing-result" className="text-sm text-danger">
           {view.message}

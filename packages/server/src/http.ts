@@ -34,7 +34,7 @@ import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { LanTcpDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import * as Cards from "./db/cards.js";
 import * as Events from "./db/events.js";
 import * as Projects from "./db/projects.js";
@@ -128,6 +128,8 @@ import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 const HTTP_UNAUTHORIZED = 401;
 /** E2E with the fake tailnet interface: the tailnet poll runs this often, so a test sees a change quickly. */
 const TEST_TAILNET_POLL_MS = 500;
+/** E2E (scripted agent): the `open` calls the Editor handlers would have made, one JSON array per line. */
+export const TEST_OPENS_FILE = "test-opens.log";
 
 export { ServerStartError };
 
@@ -165,6 +167,8 @@ export interface StartServerOptions {
   readonly testMergeQueue?: boolean | undefined;
   /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
   readonly testNewChatSandbox?: "on" | undefined;
+  /** E2E only: onboarding counts as done until stored (see `ServerConfig.testOnboarding`). */
+  readonly testOnboarding?: "off" | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -442,7 +446,11 @@ export const startServer = (
         const service = yield* AccountService;
         return settingsServiceLayer(
           (path) => validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
-          { newChatSandboxDefault: opts.testNewChatSandbox, buildSha: opts.selfUpdate?.buildSha },
+          {
+            newChatSandboxDefault: opts.testNewChatSandbox,
+            buildSha: opts.selfUpdate?.buildSha,
+            onboardingDefault: opts.testOnboarding === "off" ? { status: "done", step: "welcome", finished: [] } : undefined,
+          },
         );
       }),
     );
@@ -952,8 +960,13 @@ export const startServer = (
         // Part 2 §S6: the ✨ draft runs on the default account through the agent registry.
         Layer.provide(Layer.succeedContext(engine)),
       ),
-      // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder.
-      makeEditorHandlers(process.env.AFTERMATH_TEST_SCRIPTED_AGENT ? { onOpen: () => undefined } : {}).pipe(
+      // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder:
+      // each `open` it would run is logged to `test-opens.log` in the data dir, for the test.
+      makeEditorHandlers(
+        process.env.AFTERMATH_TEST_SCRIPTED_AGENT
+          ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) }
+          : {},
+      ).pipe(
         Layer.provide(Layer.succeedContext(db)),
         Layer.provide(Layer.succeedContext(kanban)),
       ),

@@ -54,6 +54,30 @@ export const retryDecision = (p: {
   return { kind: "none" };
 };
 
+/*
+ * 2026-12-11 (board steward): a review that ended without a verdict (`REVIEW_NO_VERDICT_COPY`) is
+ * retried once on its own; a second one in the chain asks the owner (`review-error`). The card
+ * keeps `review-error` with `STEWARD_REVIEW_RETRY_NOTE` until the retry starts (the start clears
+ * it), so Metrics counts the stall, cleared with no owner action.
+ */
+
+/** The wait before the one automatic retry of a review that ended without a verdict. */
+export const NO_VERDICT_RETRY_MS = 5_000;
+/** The card's note while the retry waits (exact copy). */
+export const STEWARD_REVIEW_RETRY_NOTE = "The review ended without a verdict: retrying it once on its own.";
+/** Card activity of the retry (exact copy). */
+export const STEWARD_REVIEW_RETRY_LINE = "Review ended without a verdict → retried automatically";
+
+/** The decision for a review that ended without a verdict: retry once (the chain's first), else give up. */
+export const noVerdictRetryDecision = (p: {
+  readonly retryCount: number;
+  readonly nowMs: number;
+  readonly error: string;
+}): RetryDecision =>
+  p.retryCount === 0
+    ? { kind: "retry", notBefore: p.nowMs + NO_VERDICT_RETRY_MS }
+    : { kind: "give-up", message: giveUpMessage(p.retryCount, p.error) };
+
 /**
  * C1 §3: when a rate-limited run may start again: 60 s after a future reset (epoch ms or ISO);
  * a past, missing or unparsable reset waits 30 min.

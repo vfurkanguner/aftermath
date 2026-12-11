@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
+import { REVIEW_NO_VERDICT_COPY } from "@aftermath/contracts";
 import {
   giveUpMessage,
+  NO_VERDICT_RETRY_MS,
+  noVerdictRetryDecision,
   OVERLOADED_RETRY_MS,
   RATE_LIMIT_FALLBACK_MS,
   RATE_LIMIT_GRACE_MS,
@@ -16,6 +19,21 @@ import {
 } from "./retry.js";
 
 const NOW = Date.parse("2026-12-05T12:00:00.000Z");
+
+describe("board steward: a review that ended without a verdict", () => {
+  it("is retried once on its own", () => {
+    expect(noVerdictRetryDecision({ retryCount: 0, nowMs: NOW, error: REVIEW_NO_VERDICT_COPY })).toEqual({
+      kind: "retry",
+      notBefore: NOW + NO_VERDICT_RETRY_MS,
+    });
+  });
+  it("a second one in the chain asks the owner", () => {
+    expect(noVerdictRetryDecision({ retryCount: 1, nowMs: NOW, error: REVIEW_NO_VERDICT_COPY })).toEqual({
+      kind: "give-up",
+      message: giveUpMessage(1, REVIEW_NO_VERDICT_COPY),
+    });
+  });
+});
 
 describe("retryDecision", () => {
   it("transient: 30 s, 2 min, 10 min, then gives up", () => {

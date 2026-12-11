@@ -508,6 +508,45 @@ export const mergeReport = (kind: "conflict" | "check-failed", note: string): Re
   findings: [{ severity: "blocker", text: note }],
 });
 
+/*
+ * 2026-12-11 (board steward): a Review or Test run that stopped on a main conflict (`main-conflict`)
+ * gets one automatic run: the card goes to In progress with a fix run that merges main and resolves
+ * the conflicts (its own main update prepends the merge note), then on through Review as usual.
+ * Once per main commit (the activity line names it), and only with the pipeline on and a round
+ * left; otherwise, or when that run did not resolve it, the card waits for the owner as before.
+ */
+
+/** Card activity of the steward's resolve run; also its once-per-main-commit marker (exact copy). */
+export const mainConflictStewardLine = (main: string, mainSha: string): string =>
+  `Merging ${main} (${mainSha.slice(0, 7)}) conflicts → automatic run to resolve it`;
+
+/** Card activity when the resolve run could not be made: the card waits for its owner (exact copy). */
+export const MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE = "Automatic run to resolve the main conflict did not start → waits for the owner";
+
+/** The resolve run's prompt source: a `changes` report whose one blocker is the wait message. */
+export const mainConflictReport = (main: string, mainSha: string, message: string): ReviewReport => ({
+  verdict: "changes",
+  summary:
+    `This card's branch is behind ${main}, and merging ${main} into it conflicts. Run \`git merge ${mainSha}\`, ` +
+    `resolve the conflicts keeping both this card's change and ${main}'s, run the affected tests, and commit the merge. Change nothing else.`,
+  findings: [{ severity: "blocker", text: message }],
+});
+
+export type MainConflictStep = { readonly kind: "resolve"; readonly round: number } | { readonly kind: "owner" };
+
+/** What a main conflict does: the steward's resolve run (with its round), or wait for the owner. */
+export const mainConflictStep = (p: {
+  readonly autoPipeline: boolean;
+  /** The steward already ran for this main commit (`mainConflictStewardLine` on the card). */
+  readonly tried: boolean;
+  readonly used: number;
+  readonly limit: number;
+}): MainConflictStep => {
+  if (!p.autoPipeline || p.tried) return { kind: "owner" };
+  const next = nextRound(p.used, p.limit);
+  return next.kind === "fix" ? { kind: "resolve", round: next.round } : { kind: "owner" };
+};
+
 export type GateOutcome =
   | { readonly kind: "clean" }
   | {

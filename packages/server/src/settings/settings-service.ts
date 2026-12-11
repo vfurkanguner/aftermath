@@ -22,6 +22,10 @@ import {
   NOTIFY_DEFAULTS,
   NOTIFY_SETTINGS_KEY,
   NotifySettings,
+  ONBOARDING_DEFAULTS,
+  ONBOARDING_SETTINGS_KEY,
+  ONBOARDING_STEPS,
+  OnboardingPrefs,
   SANDBOX_DEFAULTS,
   SANDBOX_SETTINGS_KEY,
   type SandboxMode,
@@ -60,6 +64,7 @@ export interface SettingsPatch {
   readonly power?: PowerPrefs;
   readonly selfUpdate?: SelfUpdatePrefs;
   readonly attachments?: AttachmentPrefs;
+  readonly onboarding?: OnboardingPrefs;
 }
 
 export interface SettingsServiceShape {
@@ -97,6 +102,7 @@ const decodeComputer = Schema.decodeUnknownOption(Schema.fromJsonString(Computer
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
 const decodeSelfUpdate = Schema.decodeUnknownOption(Schema.fromJsonString(SelfUpdatePrefs));
 const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
+const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, Math.round(value)));
@@ -106,6 +112,13 @@ export const cleanAttachmentPrefs = (prefs: AttachmentPrefs): AttachmentPrefs =>
   pdfMaxBytes: clamp(prefs.pdfMaxBytes, ATTACHMENT_CAP_FLOOR, ATTACHMENT_CAP_CEILING),
   textInlineMaxBytes: clamp(prefs.textInlineMaxBytes, ATTACHMENT_CAP_FLOOR, TEXT_INLINE_CEILING),
   fileMaxBytes: clamp(prefs.fileMaxBytes, ATTACHMENT_CAP_FLOOR, ATTACHMENT_CAP_CEILING),
+});
+
+/** The onboarding state as stored: each finished step once, in the steps' order. */
+export const cleanOnboardingPrefs = (prefs: OnboardingPrefs): OnboardingPrefs => ({
+  status: prefs.status,
+  step: prefs.step,
+  finished: ONBOARDING_STEPS.filter((step) => prefs.finished.includes(step)),
 });
 
 /**
@@ -157,6 +170,11 @@ export const settingsServiceLayer = (
     readonly newChatSandboxDefault?: SandboxMode | undefined;
     /** The commit the running app was packaged from (`ServerConfig.buildSha`); shown in Settings. */
     readonly buildSha?: string | undefined;
+    /**
+     * E2E only (`ServerConfig.testOnboarding`): the onboarding state while none is stored, in
+     * place of `ONBOARDING_DEFAULTS` (`done`: specs written before onboarding never see it).
+     */
+    readonly onboardingDefault?: OnboardingPrefs | undefined;
   } = {},
 ) =>
   Layer.effect(
@@ -191,6 +209,7 @@ export const settingsServiceLayer = (
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
         selfUpdate: yield* load(SELF_UPDATE_SETTINGS_KEY, decodeSelfUpdate, SELF_UPDATE_DEFAULTS),
         attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
+        onboarding: yield* load(ONBOARDING_SETTINGS_KEY, decodeOnboarding, opts.onboardingDefault ?? ONBOARDING_DEFAULTS),
         keepingAwake: false,
         ...(opts.buildSha === undefined ? {} : { buildSha: opts.buildSha }),
       };
@@ -258,6 +277,7 @@ export const settingsServiceLayer = (
               power: patch.power ?? current.power,
               selfUpdate: patch.selfUpdate ?? current.selfUpdate,
               attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
+              onboarding: patch.onboarding === undefined ? current.onboarding : cleanOnboardingPrefs(patch.onboarding),
               keepingAwake: current.keepingAwake ?? false,
               ...(current.buildSha === undefined ? {} : { buildSha: current.buildSha }),
               ...(current.selfUpdateStatus === undefined ? {} : { selfUpdateStatus: current.selfUpdateStatus }),
@@ -299,6 +319,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.attachments !== undefined) {
                       yield* Settings.set(ATTACHMENTS_SETTINGS_KEY, encodeJson(next.attachments));
+                    }
+                    if (patch.onboarding !== undefined) {
+                      yield* Settings.set(ONBOARDING_SETTINGS_KEY, encodeJson(next.onboarding));
                     }
                   }),
                 )

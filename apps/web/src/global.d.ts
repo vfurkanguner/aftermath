@@ -23,6 +23,8 @@ declare global {
       onMenuCommand?: (listener: (command: string) => void) => () => void;
       /** Settings → Other Macs → Connect: opens (or focuses) that paired host's window. */
       openRemoteWindow?: (hostId: string) => Promise<boolean>;
+      /** Opens System Settings › Privacy & Security › Local Network (pairing could not reach a Mac). */
+      openLocalNetworkSettings?: () => Promise<boolean>;
       /** Dictation in the composer: the desktop's on-device recogniser (absent in a browser). */
       dictation?: DictationBridge;
       /** The browser pane (this Mac's own window only; absent in a host's window or a browser). */

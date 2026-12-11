@@ -131,6 +131,14 @@ const openMainRedCards = (projectId: string) =>
   });
 
 /**
+ * 2026-12-11 (board steward): whether the nightly says main is red: the title of the project's open
+ * "main is red" card other than `cardId` (the fixing card itself is never held for its own red),
+ * or null.
+ */
+export const openMainRedTitle = (projectId: string, cardId: string) =>
+  openMainRedCards(projectId).pipe(Effect.map((cards) => cards.find((c) => c.id !== cardId)?.title ?? null));
+
+/**
  * A red night's card write (in a transaction, under the project lock): the open "main is red"
  * card waiting in Backlog or To do gets the new title, description and Needs you note; one being
  * worked on (In progress and on) gets only an activity line (its run is not rewritten under it).

@@ -18,6 +18,7 @@ import { AttachmentsSection } from "./attachments-section";
 import { SelfUpdateSection } from "./self-update-section";
 import { RemoteAccessSection } from "./remote-access-section";
 import { SandboxSection } from "./sandbox-section";
+import { SetupSection } from "./setup-section";
 import {
   closeSettings,
   SETTINGS_TABS,
@@ -116,6 +117,8 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
           {remote ? null : (
             <SelfUpdateSection selfUpdate={settings.selfUpdate} buildSha={settings.buildSha} status={settings.selfUpdateStatus} />
           )}
+          {/* This Mac's own setup: a host's window never runs it. */}
+          {remote ? null : <SetupSection onboarding={settings.onboarding} />}
         </>
       ),
     appearance: () => <AppearanceSection />,
