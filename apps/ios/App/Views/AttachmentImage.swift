@@ -54,3 +54,48 @@ struct AttachmentImage: View {
         }
     }
 }
+
+/// A sent attachment that isn't an image (a video, PDF, text or other file, or a kind added later):
+/// its kind's icon, name and size. The file stays on the Mac.
+struct AttachmentFileRow: View {
+    let attachment: AttachmentRef
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s1_5) {
+            Icon(IconName(AttachmentKinds.glyph(kind: attachment.kind, name: attachment.name)), size: .sm)
+            Text(attachment.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let size = attachment.size {
+                Text(AttachmentKinds.formatBytes(size))
+            }
+        }
+        .font(Theme.Typeface.sm)
+        .foregroundStyle(Theme.textMuted)
+        .padding(.horizontal, Theme.Space.s2)
+        .padding(.vertical, Theme.Space.s1)
+        .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("attachment-\(attachment.id)")
+    }
+}
+
+extension IconName {
+    /// The icon for a file's kind (`AttachmentKinds.glyph`).
+    init(_ glyph: FileGlyph) {
+        switch glyph {
+        case .file: self = .file
+        case .fileText: self = .fileText
+        case .fileCode: self = .fileCode
+        case .fileData: self = .fileData
+        case .fileImage: self = .fileImage
+        case .fileVideo: self = .fileVideo
+        case .filePdf: self = .filePdf
+        case .fileZip: self = .fileZip
+        }
+    }
+}
+
+extension DraftAttachment {
+    var glyph: FileGlyph { AttachmentKinds.glyph(kind: kind, name: name) }
+}

@@ -17,6 +17,7 @@ public enum IconName: String, CaseIterable, Sendable {
     case chevronDown, chevronRight, arrowUp, dot, spinner
     // Things
     case folder, file, fileText, image, code, web, tool, computer, model
+    case fileCode, fileData, fileImage, fileVideo, filePdf, fileZip
     // Phone
     /// The camera (new chat).
     case camera
@@ -102,6 +103,12 @@ public enum IconName: String, CaseIterable, Sendable {
         case .folder: return .folder
         case .file: return .file
         case .fileText: return .fileText
+        case .fileCode: return .fileCode
+        case .fileData: return .bracketsCurly
+        case .fileImage: return .fileImage
+        case .fileVideo: return .fileVideo
+        case .filePdf: return .filePdf
+        case .fileZip: return .fileZip
         case .image: return .image
         case .code: return .code
         case .web: return .globe

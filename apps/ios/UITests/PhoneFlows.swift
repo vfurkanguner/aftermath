@@ -177,6 +177,44 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("sent")
     }
 
+    // MARK: 5b. attach a file
+
+    /// Any file from the phone: Attach files adds a PDF as a chip (its kind's icon, name and size);
+    /// Send uploads it (the host judges it `pdf`) with the first message, and the thread shows it as
+    /// a file row. The system document picker runs out of process, so the rig's PDF stands in for
+    /// the pick (`-AftermathTestPickFile`, Debug only); everything after the pick is the real path.
+    func testAttachFile() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let pdf = try Rig.env("AFTERMATH_E2E_PDF_PATH")
+        let name = (pdf as NSString).lastPathComponent
+        app.launchArguments += ["-AftermathTestPickFile", pdf]
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+        element("new-chat-button").tap()
+
+        let input = element("new-chat-input")
+        XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the new-chat sheet opens")
+        XCTAssertTrue(element("choice-model").waitForExistence(timeout: uiWait), "the Mac's options are read")
+        let files = element("new-chat-files")
+        XCTAssertTrue(files.exists, "Attach files sits next to the photo picker")
+        files.tap()
+        let chip = element("new-chat-file-\(name)")
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the picked PDF shows as a file chip")
+        XCTAssertTrue(chip.label.contains(name), "the chip names the file: \(chip.label)")
+        XCTAssertTrue(chip.label.contains(try Rig.env("AFTERMATH_E2E_PDF_SIZE")), "the chip shows its size: \(chip.label)")
+        attach("attach-file-chip")
+
+        input.tap()
+        input.typeText(try Rig.env("AFTERMATH_E2E_ATTACH_TEXT"))
+        element("new-chat-send").tap()
+
+        XCTAssertTrue(element("thread-screen").waitForExistence(timeout: uiWait), "the new thread opens")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'attachment-' AND label CONTAINS %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: turnWait), "the sent message shows the PDF as a file row")
+        attach("attach-file-thread")
+        try await rig.say("sent")
+    }
+
     // MARK: 6. notification switches
 
     /// Spec §6.5/§7.3: Settings → the host's Notifications group. The switches read `GetPushPrefs`
