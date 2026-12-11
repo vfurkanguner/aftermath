@@ -27,7 +27,7 @@ import { agoText } from "@/scm/scm-view";
 import { onTabClosed, type SideTab } from "../side-tabs-store";
 import type { SaveStatus } from "./autosave";
 import { NoteEditor } from "./note-editor";
-import { autosaveOf, beginEdit, discardDraft, noteTextNow, saveFailureOf } from "./note-drafts";
+import { adoptStored, autosaveOf, beginEdit, discardDraft, noteTextNow, saveFailureOf } from "./note-drafts";
 
 /*
  * The side panel's Notes tab (owner request 2026-12-10): the current project's markdown notes (or
@@ -262,6 +262,18 @@ function NoteView({
   draftRef.current = draft;
   const archived = note.archivedMs !== null;
   const titleInput = useRef<HTMLInputElement>(null);
+  /** Bumped when a newer stored version replaces the shown text (the editor takes it anew). */
+  const [adopted, setAdopted] = useState(0);
+
+  // A newer version arrived (the tab's reload, after another window's edit) while nothing here is
+  // unsaved: show it, and edit from it, instead of saving over it as `stale` on the next keystroke.
+  useEffect(() => {
+    if (!adoptStored(note)) return;
+    const d = { title: note.title, body: note.body };
+    draftRef.current = d;
+    setDraft(d);
+    setAdopted((n) => n + 1);
+  }, [note]);
 
   // Leaving the note (back, another tab, closing the column) saves what is unsaved at once.
   useEffect(() => () => void save.flush(), [save]);
@@ -280,7 +292,8 @@ function NoteView({
   /** Another window stored a newer version: drop this draft and show that one. */
   const loadLatest = async () => {
     discardDraft(note.id);
-    await loadNotes(note.projectId);
+    // Fresh: a load already running (the tab's own) may predate the version that refused the save.
+    await loadNotes(note.projectId, { fresh: true });
     onReload();
   };
 
@@ -376,7 +389,7 @@ function NoteView({
       {/* The editor stays mounted under the preview: its undo history and selection are kept. */}
       <div className="min-h-0 flex-1" hidden={mem.preview}>
         <NoteEditor
-          key={`${note.id}:${archived ? "ro" : "rw"}`}
+          key={`${note.id}:${archived ? "ro" : "rw"}:${adopted}`}
           initial={draft.body}
           label={`Edit note ${noteTitleOf(draft)}`}
           readOnly={archived}

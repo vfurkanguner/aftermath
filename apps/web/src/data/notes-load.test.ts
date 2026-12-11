@@ -14,6 +14,7 @@ vi.mock("@/data/connection", () => ({
 }));
 
 const { loadNotes, mergeLoaded, notesNow, updateNote } = await import("./notes");
+const { adoptStored, autosaveOf, beginEdit } = await import("@/side/notes/note-drafts");
 
 const note = (id: string, over: Partial<Note> = {}): Note => ({
   id,
@@ -80,5 +81,43 @@ describe("loadNotes", () => {
     const notes = notesNow("race").notes;
     expect(notes.find((n) => n.id === "n")?.body).toBe("saved");
     expect(notes.map((n) => n.id).sort()).toEqual(["m", "n"]);
+  });
+});
+
+describe("Load latest", () => {
+  test("a fresh load waits for the one running and reads again (that one may predate the edit)", async () => {
+    const early = held();
+    replies = [early.promise];
+    const tabLoad = loadNotes("fresh");
+    replies.push(Promise.resolve({ ok: true, value: [note("n", { projectId: "fresh", body: "from A", updatedMs: 5 })] }));
+    const latest = loadNotes("fresh", { fresh: true });
+    early.settle({ ok: true, value: [note("n", { projectId: "fresh", body: "old", updatedMs: 1 })] });
+    await tabLoad;
+    await latest;
+    expect(notesNow("fresh").notes[0]?.body).toBe("from A");
+    expect(replies).toHaveLength(0);
+  });
+
+  test("a plain load joins the one running", async () => {
+    const early = held();
+    replies = [early.promise];
+    const a = loadNotes("join");
+    const b = loadNotes("join");
+    early.settle({ ok: true, value: [] });
+    await Promise.all([a, b]);
+    expect(notesNow("join").load).toBe("done");
+  });
+});
+
+describe("adoptStored", () => {
+  test("an open note with nothing unsaved takes a newer stored version; a draft keeps its base", async () => {
+    const v1 = note("adopt", { body: "v1", updatedMs: 1 });
+    beginEdit(v1);
+    expect(adoptStored(v1)).toBe(false);
+    expect(adoptStored({ ...v1, body: "v2", updatedMs: 2 })).toBe(true);
+    expect(adoptStored({ ...v1, body: "v2", updatedMs: 2 })).toBe(false);
+    // An unsaved edit is never replaced.
+    autosaveOf("adopt").edit({ title: "adopt", body: "mine" });
+    expect(adoptStored({ ...v1, body: "v3", updatedMs: 3 })).toBe(false);
   });
 });

@@ -69,11 +69,27 @@ export const mergeLoaded = (held: readonly Note[], loaded: readonly Note[], fres
   return sortNotes([...loaded.filter((n) => !keptIds.has(n.id)), ...kept]);
 };
 
+/** Each scope's load in flight. */
+const inflight = new Map<string, Promise<void>>();
+
 /** (Re)loads a scope's notes from the server (one load at a time per scope). */
-export const loadNotes = async (projectId: string | null): Promise<void> => {
+export const loadNotes = async (projectId: string | null, opts: { readonly fresh?: boolean } = {}): Promise<void> => {
   const scope = scopeKey(projectId);
+  const running = inflight.get(scope);
+  if (running !== undefined) {
+    // A load already runs: wait for it. `fresh` (the owner asked for the latest) then reads again,
+    // since that load may have started before what it is asked for was stored.
+    await running;
+    if (opts.fresh !== true) return;
+    return loadNotes(projectId, opts);
+  }
+  const load = runLoad(projectId, scope).finally(() => inflight.delete(scope));
+  inflight.set(scope, load);
+  return load;
+};
+
+const runLoad = async (projectId: string | null, scope: string): Promise<void> => {
   const cur = scopes.get(scope) ?? EMPTY;
-  if (cur.load === "loading") return;
   const startedAt = writes;
   put(scope, { ...cur, load: "loading" });
   const r = await call((c) => c.ListNotes({ projectId }));

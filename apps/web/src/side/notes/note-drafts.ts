@@ -39,6 +39,19 @@ export const beginEdit = (note: Note): void => {
   if ((saves.get(note.id)?.pending() ?? null) === null) bases.set(note.id, note.updatedMs);
 };
 
+/**
+ * A version of the open note arrived: with nothing unsaved and the version newer than the draft's
+ * base (another window stored it), the edits to come start from it. True: show its text now.
+ */
+export const adoptStored = (note: Note): boolean => {
+  const save = saves.get(note.id);
+  if ((save?.pending() ?? null) !== null || save?.status() === "failed") return false;
+  const base = bases.get(note.id);
+  if (base === undefined || note.updatedMs <= base) return false;
+  bases.set(note.id, note.updatedMs);
+  return true;
+};
+
 /** Drops the note's unsaved text (and its failure), so it opens again as stored. */
 export const discardDraft = (id: string): void => {
   saves.get(id)?.discard();
