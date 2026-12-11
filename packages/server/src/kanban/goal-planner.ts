@@ -417,7 +417,9 @@ export const goalPlannerLayer = Layer.effect(
             Effect.gen(function* () {
               const now = yield* readPlan(goalId);
               if (Option.isNone(now) || now.value.state !== "draft") return null;
-              return yield* apply(goal.value, checked.plan, "auto", agentLabel);
+              // The draft as stored now: an owner's Save that landed before the claim is what applies.
+              const { cards, reasons, single } = now.value;
+              return yield* apply(goal.value, { cards, reasons, single }, "auto", agentLabel);
             }),
             Effect.succeed(null),
           );
