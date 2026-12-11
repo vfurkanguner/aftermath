@@ -6,7 +6,7 @@
 // - a path that exists stays plain code, or a missing one gets buttons;
 // - Open is offered for a script or an executable (`run.sh`, `/bin/ls`): opening would run it;
 // - a click does not reach the host's `open` (the scripted-agent server logs each call to
-//   `test-opens.jsonl` instead of starting Finder), or reaches it with the wrong arguments;
+//   `test-opens.log` instead of starting Finder), or reaches it with the wrong arguments;
 // - the actions cannot be reached with the keyboard;
 // - an unlabeled fence of commands gets no ▶, or prose / a labeled non-shell fence gets one;
 // - ▶ on the unlabeled fence does not type and run its command in the chat's terminal.
@@ -23,7 +23,7 @@ const tr = newTracker();
 /** The terminal starts the owner's login shell; a first prompt can take a while. */
 const TERMINAL_MS = 30_000;
 /** Mirrors the server's `TEST_OPENS_FILE`. */
-const OPENS_FILE = "test-opens.jsonl";
+const OPENS_FILE = "test-opens.log";
 
 test.afterEach(async ({}, info) => {
   const last = tr.apps.at(-1);

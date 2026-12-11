@@ -124,7 +124,7 @@ const HTTP_UNAUTHORIZED = 401;
 /** E2E with the fake tailnet interface: the tailnet poll runs this often, so a test sees a change quickly. */
 const TEST_TAILNET_POLL_MS = 500;
 /** E2E (scripted agent): the `open` calls the Editor handlers would have made, one JSON array per line. */
-export const TEST_OPENS_FILE = "test-opens.jsonl";
+export const TEST_OPENS_FILE = "test-opens.log";
 
 export { ServerStartError };
 
@@ -942,7 +942,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(engine)),
       ),
       // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder:
-      // each `open` it would run is logged to `test-opens.jsonl` in the data dir, for the test.
+      // each `open` it would run is logged to `test-opens.log` in the data dir, for the test.
       makeEditorHandlers(
         process.env.AFTERMATH_TEST_SCRIPTED_AGENT
           ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) }
