@@ -77,8 +77,12 @@ struct NewChatSheet: View {
             }
         }
         .onAppear { model.loadOptions() }
-        // Uploads kept for a Send that only warned go when the sheet does.
-        .onDisappear { model.discardUploaded() }
+        // Uploads kept for a Send that only warned go when the sheet does. Not when it is only
+        // covered by its own camera (a full-screen cover fires onDisappear too) or the file picker.
+        .onDisappear {
+            guard !showCamera, !showFiles else { return }
+            model.discardUploaded()
+        }
         // Opened offline: the options are read once the host is back. Back after a drop (the Mac may
         // have restarted): kept uploads are discarded, so the next Send never names ids it lost.
         .onChange(of: model.host.isConnected) { _, connected in

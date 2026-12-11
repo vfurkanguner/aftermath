@@ -153,4 +153,54 @@ final class AnyFileTests: XCTestCase {
         // Refused at Begin: no id, nothing to discard.
         XCTAssertEqual(socket.sentJSON.map { $0["tag"]?.stringValue ?? "" }, ["BeginAttachment"])
     }
+
+    /// A picked document's copy: the bytes and their size; a source that can't be read gives nil and
+    /// leaves nothing behind; a refused coordination copies nothing.
+    func testPickedFileCopyKeepsTheBytesAndCleansUpAFailure() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bytes = Data("# Notes\nhello\n".utf8)
+        let source = dir.appendingPathComponent("README.md")
+        try bytes.write(to: source)
+        let plain: PickedFile.Coordinate = { url, body in body(url); return nil }
+
+        let dest = dir.appendingPathComponent("kept.md")
+        XCTAssertEqual(PickedFile.copy(source, to: dest, coordinate: plain), bytes.count)
+        XCTAssertEqual(try Data(contentsOf: dest), bytes)
+
+        let missing = dir.appendingPathComponent("gone.md")
+        let nowhere = dir.appendingPathComponent("never.md")
+        XCTAssertNil(PickedFile.copy(missing, to: nowhere, coordinate: plain))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nowhere.path), "a failed copy leaves no file")
+
+        // A file already at the destination is never removed by a failed copy.
+        XCTAssertNil(PickedFile.copy(missing, to: dest, coordinate: plain))
+        XCTAssertEqual(try Data(contentsOf: dest), bytes, "a failed copy never removes a file it didn't write")
+
+        // The coordinator refused (an iCloud file that couldn't be downloaded): nothing copied.
+        let refused: PickedFile.Coordinate = { _, _ in NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError) }
+        XCTAssertNil(PickedFile.copy(source, to: nowhere, coordinate: refused))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nowhere.path))
+    }
+
+    /// The real coordinator, where the system's file coordination is reachable (a sandbox that
+    /// blocks its service skips this).
+    func testPickedFileCopiesThroughTheRealCoordinator() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("a.txt")
+        try Data("hi".utf8).write(to: source)
+        var reachable = false
+        _ = PickedFile.coordinatedRead(source) { _ in reachable = true }
+        try XCTSkipUnless(reachable, "file coordination is unavailable here")
+        let dest = dir.appendingPathComponent("b.txt")
+        XCTAssertEqual(PickedFile.copy(source, to: dest), 2)
+        XCTAssertEqual(try Data(contentsOf: dest), Data("hi".utf8))
+    }
+
+    private func tempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
 }
