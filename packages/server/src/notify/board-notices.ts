@@ -1,4 +1,5 @@
 import { type Board, type BoardNoticeKind, needsYouKey, needsYouOf } from "@aftermath/contracts";
+import { urgentStallOf } from "../kanban/card-fields.js";
 
 /*
  * "Needs you" (2026-12-07): which board changes become a notification. Pure and coalesced: it
@@ -27,6 +28,8 @@ interface CardSeen {
   readonly merged: boolean;
   /** Goals 3: a goal's plan auto-applied, as its `updatedAt` (null: not so). */
   readonly autoPlanned: string | null;
+  /** Card fields: why an Urgent card is stalled (`urgentStallOf`), or null. */
+  readonly stalled: string | null;
 }
 
 interface ProjectSeen {
@@ -56,6 +59,7 @@ export class BoardNoticeTracker {
         needs: needsYouKey(card, board.autoRounds),
         merged: card.merge?.state === "merged",
         autoPlanned: card.plan?.state === "applied" && card.plan.appliedBy === "auto" ? card.plan.updatedAt : null,
+        stalled: urgentStallOf(card),
       };
       cards.set(card.id, seen);
       const merge = card.merge;
@@ -74,6 +78,11 @@ export class BoardNoticeTracker {
       const base = { projectId: board.projectId, cardId: card.id, threadId: card.threadId, title: card.title };
       if (seen.needs !== null && seen.needs !== (was?.needs ?? null)) {
         notices.push({ ...base, kind: "needs-you", reason: needsYouOf(card, board.autoRounds)?.reason ?? null });
+      }
+      // Card fields: an Urgent card that stalls is told once per reason (not while it needs the
+      // owner: that is its needs-you notice).
+      if (seen.needs === null && seen.stalled !== null && seen.stalled !== (was?.stalled ?? null)) {
+        notices.push({ ...base, kind: "urgent-stalled", reason: seen.stalled });
       }
       if (seen.merged && was !== undefined && !was.merged) {
         notices.push({ ...base, kind: "merged", reason: null });

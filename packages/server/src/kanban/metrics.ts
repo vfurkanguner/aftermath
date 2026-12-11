@@ -1,5 +1,10 @@
 import {
   BOARD_COLUMNS,
+  CARD_PRIORITIES,
+  type CardPriority,
+  type CardType,
+  DEFAULT_CARD_PRIORITY,
+  type PriorityMetrics,
   type BoardColumn,
   type BoardOutcomes,
   type BoardMetricsAggregates,
@@ -83,6 +88,9 @@ export interface MetricsInput {
     readonly mergeState: string | null;
     /** Risk policy: the card's level (`CardRisk.level`); null: never read nor raised. */
     readonly risk?: RiskLevel | null;
+    /** Card fields: the card's priority and type (null: not set). */
+    readonly priority?: CardPriority;
+    readonly type?: CardType | null;
   };
   /** Oldest first. */
   readonly transitions: ReadonlyArray<MetricsTransition>;
@@ -222,6 +230,7 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
   const costUsd = turns === 0 ? 0 : turns === unknownCostTurns ? null : (known ?? 0);
 
   const stalls = stallsOf(transitions, input.runs, input.ownerLines, now);
+  const timeToStartMs = timeToStartOf(card.createdAt, columnMoves);
 
   return {
     cardId: card.id,
@@ -245,8 +254,27 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
     stalls,
     rateLimit: rateLimitOf(input.runs, now),
     risk: card.risk ?? null,
+    ...(card.priority === undefined ? {} : { priority: card.priority }),
+    ...(card.type === undefined ? {} : { type: card.type }),
+    timeToStartMs,
     recorded: false,
   };
+};
+
+/**
+ * Card fields: from the card's last entry into To do before its first start (else its creation)
+ * to that start (its first move into In progress); null: it never started.
+ */
+export const timeToStartOf = (
+  createdAt: string,
+  columnMoves: ReadonlyArray<Pick<MetricsTransition, "at" | "value">>,
+): number | null => {
+  const startIndex = columnMoves.findIndex((t) => t.value === "in_progress");
+  if (startIndex === -1) return null;
+  const start = ms(columnMoves[startIndex]!.at);
+  const todo = columnMoves.slice(0, startIndex).reverse().find((t) => t.value === "todo");
+  const from = ms(todo?.at ?? createdAt);
+  return span(from, start);
 };
 
 /** How long a rate-limit requeue waited: from its request to its start (else its end, else now). */
@@ -417,9 +445,21 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>, outcomes?: B
     rateLimit,
     behind,
     byRisk: riskSplit(cards),
+    byPriority: prioritySplit(cards),
     ...(outcomes === undefined ? {} : { outcomes }),
   };
 };
+
+/**
+ * Card fields: cards and time-to-start per priority, urgent → none. A row from before the fields
+ * counts as the default (Medium).
+ */
+export const prioritySplit = (cards: ReadonlyArray<CardMetrics>): ReadonlyArray<PriorityMetrics> =>
+  CARD_PRIORITIES.map((priority) => {
+    const mine = cards.filter((c) => (c.priority ?? DEFAULT_CARD_PRIORITY) === priority);
+    const waits = mine.map((c) => c.timeToStartMs ?? null).filter((v): v is number => v !== null);
+    return { priority, cards: mine.length, started: waits.length, timeToStart: spreadOf(waits) };
+  });
 
 /**
  * Risk policy: first-pass yield and cost per level, light → strict. A card whose level was never
@@ -537,6 +577,16 @@ export const metricsSummary = (m: {
               r.costPerFinishedCardUsd === null ? "" : `, ${usdText(r.costPerFinishedCardUsd)} per finished card`
             }`,
         )
+        .join("; ")}.`,
+    );
+  }
+  // Card fields: how long each priority waited to start (the priorities that started any), once
+  // there are two to compare.
+  const byPriority = (a.byPriority ?? []).filter((p) => p.timeToStart.medianMs !== null);
+  if (byPriority.length > 1) {
+    lines.push(
+      `Time to start by priority: ${byPriority
+        .map((p) => `${p.priority} median ${durationText(p.timeToStart.medianMs ?? 0)} (${p.started} started)`)
         .join("; ")}.`,
     );
   }

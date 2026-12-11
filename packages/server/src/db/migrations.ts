@@ -747,6 +747,21 @@ const cardRiskMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "risk_raised")) yield* sql`ALTER TABLE cards ADD COLUMN risk_raised TEXT`;
 });
 
+/**
+ * 0065 (card fields, 2026-12-12): `cards.priority` (`urgent`/`high`/`medium`/`low`/`none`; existing
+ * cards: Low for a follow-up card, else Medium), `cards.card_type` (`bug`/`feature`/`chore`; NULL:
+ * not set, the agent infers it at its next run) and `cards.bug_proof` (a bug card's regression test,
+ * JSON `BugProof`; NULL: none recorded). Idempotent.
+ */
+const cardFieldsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "priority")) yield* sql`ALTER TABLE cards ADD COLUMN priority TEXT`;
+  if (!columns.some((c) => c.name === "card_type")) yield* sql`ALTER TABLE cards ADD COLUMN card_type TEXT`;
+  if (!columns.some((c) => c.name === "bug_proof")) yield* sql`ALTER TABLE cards ADD COLUMN bug_proof TEXT`;
+  yield* sql`UPDATE cards SET priority = CASE WHEN kind = 'follow-up' THEN 'low' ELSE 'medium' END WHERE priority IS NULL`;
+});
+
 const cardProgressMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
@@ -1332,4 +1347,5 @@ export const migrations = {
   "0062_card_risk": cardRiskMigration,
   "0063_outcomes": outcomesMigration,
   "0064_problem_reports": problemReportsMigration,
+  "0065_card_fields": cardFieldsMigration,
 };

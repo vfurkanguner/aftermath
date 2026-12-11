@@ -200,11 +200,13 @@ export const reviewPrompt = (
   anchor: ReviewAnchor | null = null,
   followUp = false,
   risk: CardRisk | null = null,
+  /** Card fields: a bug card's section (`reviewBugSection`); null: none. */
+  bugSection: string | null = null,
 ): string => {
   const riskSection = reviewRiskSection(risk);
   const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha, followUp)}${
     riskSection === null ? "" : `\n\n${riskSection}`
-  }`;
+  }${bugSection === null ? "" : `\n\n${bugSection}`}`;
   if (anchor === null || anchor.report.findings.length === 0) return head;
   return [
     head,

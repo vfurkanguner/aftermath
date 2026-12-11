@@ -18,6 +18,13 @@ import {
   PROBLEM_KINDS,
   PROBLEM_MESSAGE_MAX,
   PROBLEM_TOOL_NAME,
+  BUG_PROOF_FIELD_MAX,
+  BUG_TEST_TOOL_NAME,
+  CARD_PRIORITIES,
+  CARD_TYPE_COPY,
+  CARD_TYPES,
+  DEFAULT_CARD_PRIORITY,
+  TYPE_TOOL_NAME,
   type BoardColumn,
   type BoardToolName,
   type TurnTool,
@@ -70,6 +77,18 @@ import {
   shownColumnOf,
 } from "./goals.js";
 import { GoalPlanner } from "./goal-planner.js";
+import {
+  agentPriorityRefusal,
+  BUG_RUN_ASK,
+  BUG_TEST_NOT_A_BUG,
+  BUG_TEST_RECORDED_NOTE,
+  bugTestLine,
+  parseBugTestInput,
+  priorityArg,
+  TYPE_INVALID,
+  typeArg,
+  URGENT_KEPT,
+} from "./card-fields.js";
 import { PLAN_NOT_A_GOAL, PLAN_OWNER_ONLY } from "./goal-plan.js";
 
 /*
@@ -93,7 +112,7 @@ const NO_CARD = "No card with that id on this project's board.";
 const COLUMN_NOT_ALLOWED = "That move is not allowed from the card's column.";
 const CARD_RUNNING = "The card's agent is running; it can be moved once its turn ends (or by the owner).";
 const TOOL_FAILED = "The board tool failed; nothing was changed.";
-const NOTHING_TO_EDIT = "Give a title, a body or dependsOn to change.";
+const NOTHING_TO_EDIT = "Give a title, a body, dependsOn, priority or type to change.";
 const DEPENDENCIES_NOT_SET = "The card's dependencies could not be saved.";
 const TITLE_INVALID = "The title must be 1 to 200 characters.";
 const BODY_TOO_LARGE = "The body is too large.";
@@ -178,7 +197,18 @@ const dependsOnArg = (input: Readonly<Record<string, unknown>>): ReadonlyArray<s
  */
 type ToolCard = Pick<
   CardRow,
-  "id" | "projectId" | "column" | "title" | "threadId" | "createdByThreadId" | "dependsOn" | "kind" | "parentId" | "attention"
+  | "id"
+  | "projectId"
+  | "column"
+  | "title"
+  | "threadId"
+  | "createdByThreadId"
+  | "dependsOn"
+  | "kind"
+  | "parentId"
+  | "attention"
+  | "priority"
+  | "cardType"
 >;
 
 /**
@@ -194,6 +224,8 @@ const cardView = (card: ToolCard, callerThreadId: string, cards?: ReadonlyArray<
     thisCard: card.threadId === callerThreadId,
     createdByYou: card.createdByThreadId === callerThreadId,
     dependsOn: card.dependsOn,
+    priority: card.priority,
+    ...(card.cardType === null ? {} : { type: card.cardType }),
     ...(card.kind === null ? {} : { kind: card.kind }),
     ...(card.parentId === null ? {} : { parentId: card.parentId }),
     ...(goal === null ? {} : { progress: goal.progress }),
@@ -534,6 +566,13 @@ export const agentToolsLayer = Layer.effectDiscard(
         // them again under the project lock and writes them with the card.
         const dependsOn = dependsOnArg(input);
         if (typeof dependsOn === "string") return refused(dependsOn);
+        // Card fields: any priority but Urgent (the owner's and the harness's); absent: the default.
+        const priority = priorityArg(input.priority);
+        if (typeof priority === "object") return refused(priority.refused);
+        const priorityRefused = agentPriorityRefusal(priority);
+        if (priorityRefused !== null) return refused(priorityRefused);
+        const cardType = typeArg(input.type);
+        if (typeof cardType === "object") return refused(cardType.refused);
         const max = parentId === null ? 0 : yield* goalChildrenMax;
         if (parentId !== null || (dependsOn !== undefined && dependsOn.length > 0)) {
           const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
@@ -583,6 +622,8 @@ export const agentToolsLayer = Layer.effectDiscard(
             ...nonOwnerAuthorFor(turn),
             ...(kind === null ? {} : { kind }),
             ...(parentId === null ? {} : { parentId }),
+            ...(priority === undefined ? {} : { priority }),
+            ...(cardType === undefined ? {} : { cardType }),
           })
           .pipe(
             Effect.map((card) => ({ card }) as const),
@@ -629,6 +670,8 @@ export const agentToolsLayer = Layer.effectDiscard(
                 kind,
                 parentId,
                 attention: null,
+                priority: made.card.priority ?? DEFAULT_CARD_PRIORITY,
+                cardType: made.card.type ?? null,
               } satisfies ToolCard),
           ),
         );
@@ -872,7 +915,16 @@ export const agentToolsLayer = Layer.effectDiscard(
         const body = typeof input.body === "string" ? input.body : undefined;
         const dependsOn = dependsOnArg(input);
         if (typeof dependsOn === "string") return refused(dependsOn);
-        if (title === undefined && body === undefined && dependsOn === undefined) return refused(NOTHING_TO_EDIT);
+        const priority = priorityArg(input.priority);
+        if (typeof priority === "object") return refused(priority.refused);
+        const cardType = typeArg(input.type);
+        if (typeof cardType === "object") return refused(cardType.refused);
+        if (title === undefined && body === undefined && dependsOn === undefined && priority === undefined && cardType === undefined) {
+          return refused(NOTHING_TO_EDIT);
+        }
+        // Card fields: an agent never sets Urgent, nor lowers a card the owner or the harness made Urgent.
+        const priorityRefused = agentPriorityRefusal(priority) ?? (priority !== undefined && target.priority === "urgent" && priority !== "urgent" ? URGENT_KEPT : null);
+        if (priorityRefused !== null) return refused(priorityRefused);
         // Goals: a goal and its cards are edited by the owner's own chat or the goal's planning run only.
         const goalOf = isGoal(target) ? target.id : target.parentId;
         if (goalOf !== null && !(yield* mayManage(turn, caller, goalOf))) return refused(GOAL_OWNER_ONLY);
@@ -916,9 +968,65 @@ export const agentToolsLayer = Layer.effectDiscard(
             `${dependsOn.length === 0 ? "Dependencies cleared" : "Dependencies changed"} ${byLine(caller, target)}`,
           );
         }
+        if (priority !== undefined || cardType !== undefined) {
+          yield* board
+            .setFields({
+              cardId: target.id,
+              ...(priority === undefined ? {} : { priority }),
+              ...(cardType === undefined ? {} : { type: cardType }),
+              by: byLine(caller, target),
+            })
+            .pipe(Effect.catchTag("CardNotFound", () => Effect.void));
+        }
         const now = yield* readBack(name, target);
         saw(turn, now);
         return ok({ card: cardView(now, turn.threadId) });
+      });
+
+    /**
+     * Card fields: `board_set_type`, the turn's own card's type (a review turn never may). Asked of
+     * a card's first run when the card has none; the owner can change it any time.
+     */
+    const setType = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        if (engine.isReviewThread(turn.threadId)) return refused(PROGRESS_NO_CARD);
+        const own = Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb));
+        if (own === null) return refused(PROGRESS_NO_CARD);
+        const type = typeArg(input.type);
+        if (type === undefined) return refused(TYPE_INVALID);
+        if (typeof type === "object") return refused(type.refused);
+        const caller = yield* callerOf(turn.threadId);
+        const card = yield* board
+          .setFields({ cardId: own.id, type, by: caller === null ? "by the card's agent" : byLine(caller, own) })
+          .pipe(
+            Effect.map((c) => c as typeof c | null),
+            Effect.catchTag("CardNotFound", () => Effect.succeed(null)),
+          );
+        if (card === null) return refused(PROGRESS_NO_CARD);
+        return ok({ type, ...(type === "bug" ? { note: BUG_RUN_ASK } : {}) });
+      });
+
+    /**
+     * Card fields: `board_record_bug_test`, the turn's own bug card's regression test (the review's
+     * approve is refused without it, `bugApproveRefusal`). A review turn never may.
+     */
+    const recordBugTest = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        if (engine.isReviewThread(turn.threadId)) return refused(PROGRESS_NO_CARD);
+        const own = Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb));
+        if (own === null) return refused(PROGRESS_NO_CARD);
+        if (own.cardType !== "bug") return refused(BUG_TEST_NOT_A_BUG);
+        const parsed = parseBugTestInput(input, new Date().toISOString());
+        if ("refused" in parsed) return refused(parsed.refused);
+        yield* engine.withProject(
+          own.projectId,
+          Effect.gen(function* () {
+            yield* Cards.setBugProof(own.id, JSON.stringify(parsed.proof));
+            yield* CardActivity.add(own.id, bugTestLine(parsed.proof));
+          }).pipe(withDb),
+        );
+        yield* engine.changed(own.projectId);
+        return ok({ recorded: true, testFile: parsed.proof.testFile, note: BUG_TEST_RECORDED_NOTE });
       });
 
     /**
@@ -1171,6 +1279,24 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
         problemTool,
+        {
+          name: TYPE_TOOL_NAME,
+          description: `Sets this card's type: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Set it at the card's first run when it has none, from what the card asks. A bug is done only with a regression test (${BUG_TEST_TOOL_NAME}); a chore may take the light review path.`,
+          params: [{ name: "type", description: `One of: ${CARD_TYPES.join(", ")}.`, values: CARD_TYPES, required: true }],
+          call: guarded(TYPE_TOOL_NAME, (input) => setType(turn, input), true),
+        },
+        {
+          name: BUG_TEST_TOOL_NAME,
+          description: `Records this bug card's regression test: a test in this card's change that fails without the fix and passes with it. Run it with your fix undone, then with it, and give both outputs (the relevant lines; each at most ${BUG_PROOF_FIELD_MAX} characters). The review cannot approve a bug without it, and checks it. Calling it again replaces the record.`,
+          params: [
+            { name: "testFile", description: "The test file, relative to the worktree root; it must be part of this card's change.", required: true },
+            { name: "testName", description: "The test's name (as the runner reports it).", required: true },
+            { name: "command", description: "The command that runs it.", required: true },
+            { name: "failedBefore", description: "What it printed without the fix (failing).", required: true },
+            { name: "passedAfter", description: "What it printed with the fix (passing).", required: true },
+          ],
+          call: guarded(BUG_TEST_TOOL_NAME, (input) => recordBugTest(turn, input), true),
+        },
       ];
       const manageTools: TurnTool[] = [
         {
@@ -1224,6 +1350,18 @@ export const agentToolsLayer = Layer.effectDiscard(
               required: false,
             },
             {
+              name: "priority",
+              description: `How urgent it is: ${CARD_PRIORITIES.filter((p) => p !== "urgent").join(", ")} (urgent is the owner's only). The dispatcher starts To do cards by priority, then order. Default: medium (a goal's card: its goal's).`,
+              values: CARD_PRIORITIES.filter((p) => p !== "urgent"),
+              required: false,
+            },
+            {
+              name: "type",
+              description: `What kind of work it is: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Default: left for the card's agent to set at its first run.`,
+              values: CARD_TYPES,
+              required: false,
+            },
+            {
               name: "parentId",
               description:
                 "The goal this card belongs to (two levels only: a goal has no parent, a goal's card is no goal). Only the owner's own chat or the goal's planning run adds cards to a goal; a card's own run never does. Such a card may depend only on cards of the same goal or on cards with no goal.",
@@ -1252,11 +1390,24 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_update_card",
           description:
-            "Changes the title, the body or the dependencies of any card of this project's board (omit cardId for this turn's own card).",
+            "Changes the title, the body, the dependencies, the priority or the type of any card of this project's board (omit cardId for this turn's own card).",
           params: [
             CARD_ID_PARAM,
             { name: "title", description: "The new title.", required: false },
             { name: "body", description: "The new description.", required: false },
+            {
+              name: "priority",
+              description: `How urgent it is: ${CARD_PRIORITIES.filter((p) => p !== "urgent").join(", ")} (urgent is the owner's only). The dispatcher starts To do cards by priority, then order. An Urgent card's priority stays as the owner set it.`,
+              values: CARD_PRIORITIES.filter((p) => p !== "urgent"),
+              required: false,
+            },
+            {
+              name: "type",
+              description: `What kind of work it is: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Omit it to leave the type alone.`,
+              values: CARD_TYPES,
+              required: false,
+            },
+
             {
               ...DEPENDS_ON_PARAM,
               description: `${DEPENDS_ON_PARAM.description} Replaces the card's list; an empty string clears it. Omit it to leave the list alone.`,

@@ -107,6 +107,8 @@ describe("board_card_status: one card's state for a chat", () => {
       tests: { passed: 12, failed: 1, skipped: 3, durationMs: 4_000, failures: [{ name: "login works", message: "expected 200" }] },
       sandboxSkipped: 0,
       risk: null,
+      priority: "medium",
+      type: null,
       merge: null,
       progress: "Fixed the parser; the reviewer still wants tests.",
       recentActivity: Array.from({ length: STATUS_ACTIVITY_MAX }, (_, k) => {

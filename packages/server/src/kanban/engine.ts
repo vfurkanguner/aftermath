@@ -7,6 +7,9 @@ import {
   type AgentId,
   type PermissionMode,
   type CardRisk,
+  type CardPriority,
+  DEFAULT_CARD_PRIORITY,
+  priorityIndex,
   actorActivityLine,
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
@@ -190,6 +193,7 @@ import {
   type DispatchProject,
   dispatchCaller,
   pickNext,
+  pickPriority,
   reachabilityKey,
   type RefreshStamp,
   refreshDue,
@@ -276,6 +280,7 @@ import {
   reviewFixPrompt,
   reviewFixRunPrompt,
   reviewPrompt,
+  fenced,
   type ReviewAnchor,
   setupPrompt,
   withCarriedFindings,
@@ -343,6 +348,7 @@ import {
   riskLine,
   STRICT_OWNER_HOLD_LINE,
 } from "./risk-policy.js";
+import { bugApproveRefusal, choreRisk, parseStoredBugProof, reviewBugSection, runTypeSection } from "./card-fields.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -462,6 +468,8 @@ const SETTLE_RETRY_MS = 1_000;
 const TIMER_MARGIN_MS = 250;
 /** A reply on a thread no run ever started on: every card field counts as unsent. */
 const NEVER_SENT_REV = -1;
+/** Card fields: the runs of the implementer's thread that get the card's type section. */
+const IMPLEMENT_KINDS: ReadonlySet<string> = new Set(["first", "continue", "resume", "fix"]);
 /**
  * Where a suite run writes e2e's output, relative to the worktree (e2e refuses an output outside
  * the project root). Under `.aftermath/`, which the app's own exclude line keeps out of git.
@@ -1142,6 +1150,8 @@ export interface KanbanEngineShape {
   readonly requestDispatch: () => Effect.Effect<void>;
   /** Why a Todo card of an auto-pull project is not being started (the last dispatch's answer), or null. */
   readonly todoWaitingOf: (cardId: string) => TodoWaiting | null;
+  /** Card fields: the priority aging raised a To do card to at the last dispatch (null: not raised). */
+  readonly agedPriorityOf: (cardId: string) => CardPriority | null;
   /** The project's "Auto-pull from Todo" (`board.autoPull.<projectId>`, default off). */
   readonly autoPullOf: (projectId: string) => Effect.Effect<boolean>;
   /** Writes the switch; turning it on dispatches at once. */
@@ -2515,7 +2525,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // pipeline fix the review's findings or the failed suite's report.
           const bodyText =
             run.kind === "review" && run.review !== null
-              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor, isFollowUpCard(card.value), run.review.risk)
+              ? reviewPrompt(
+                  card.value,
+                  run.review.baseSha,
+                  run.review.anchor,
+                  isFollowUpCard(card.value),
+                  run.review.risk,
+                  // Card fields: a bug's review checks its recorded regression test.
+                  card.value.cardType === "bug" ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced) : null,
+                )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
                 ? reviewFixRunPrompt(run.fix.report)
@@ -2535,9 +2553,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Review convergence: an implement-thread run after a `changes` verdict that is not the
           // automatic fix (a Resume, the owner's restart or move, a move from the owner's chat)
           // still gets that verdict's findings, so it never goes back to review having fixed nothing.
-          const body = carriesLastVerdict(run.kind)
+          const carried = carriesLastVerdict(run.kind)
             ? withCarriedFindings(bodyText, (yield* CardRuns.lastVerdict(run.cardId).pipe(withDb))?.report ?? null)
             : bodyText;
+          // Card fields: an implement-thread run is asked to set the card's type when it has none,
+          // and told what a bug's done needs (its regression test) or what a chore is.
+          const typeSection = IMPLEMENT_KINDS.has(run.kind)
+            ? runTypeSection({
+                type: card.value.cardType,
+                kind: card.value.kind,
+                bugProof: parseStoredBugProof(card.value.bugProof),
+              })
+            : null;
+          const body = typeSection === null ? carried : `${carried}\n\n${typeSection}`;
           // C1 §7: every run but an e2e set-up starts with the card's progress note (never a review:
           // the implementer's claims stay out of the independent review) and, when the
           // previous run failed, its failure class and error; not when the prompt itself is that
@@ -2696,10 +2724,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.map((i): RiskInputs | null => i),
           Effect.catch(() => Effect.succeed(null)),
         );
-        const computed = changeRiskFrom(inputs, paths);
-        const json = JSON.stringify(computed);
         const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
         if (row === null) return null;
+        // Card fields: a chore takes the light path unless its change touches strict paths.
+        const computed = choreRisk(changeRiskFrom(inputs, paths), row.cardType);
+        const json = JSON.stringify(computed);
         const risk = cardRiskOf(computed, row.riskRaised);
         if (row.risk !== json && risk !== null) {
           yield* Cards.setRisk(cardId, json).pipe(withDb);
@@ -3917,7 +3946,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           list.push(run);
           queues.set(row.projectId, list);
         }
-        for (const list of tests.values()) list.sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0));
+        // Card fields: the test queue serves higher priority first, then the oldest request.
+        const priorityOfRun = new Map<string, number>();
+        for (const row of order) priorityOfRun.set(row.id, priorityIndex(row.priority ?? DEFAULT_CARD_PRIORITY));
+        const testBefore = (a: LiveRun, b: LiveRun): number =>
+          (priorityOfRun.get(a.id) ?? 2) - (priorityOfRun.get(b.id) ?? 2) ||
+          (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0);
+        for (const list of tests.values()) list.sort(testBefore);
         const claimed: LiveRun[] = [];
         // C1 §2: a retry waiting for its `not_before` is passed over (its timer promotes again).
         const nowMs = Date.now();
@@ -3953,7 +3988,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // C1 §3: a test run's agent writes tests on the card's account (login stays exempt).
                 !runLimited(r),
             );
-            if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
+            if (head !== undefined && (best === undefined || testBefore(head, best) < 0)) best = head;
           }
           if (best === undefined) break;
           best.phase = "starting";
@@ -3997,6 +4032,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           ),
         );
       });
+    /** Card fields: the To do cards aging raised at the last dispatch (card id → the raised priority). */
+    const agedPriorities = new Map<string, CardPriority>();
     /** The last dispatch's waiting reasons, per auto-pull project (card id → why). */
     const todoWaiting = new Map<string, ReadonlyMap<string, TodoWaiting>>();
     /** Epoch ms of each project's last dispatched start (across projects, the longest idle goes first). */
@@ -4179,6 +4216,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
         }
         const entries = [];
+        // Card fields (aging): when each Todo card last entered To do.
+        const since = yield* Cards.todoSince(todo.map((c) => c.id)).pipe(withDb);
         for (const c of todo) {
           const depth = yield* startDepthOf(c);
           depths.set(c.id, depth);
@@ -4191,10 +4230,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             accountId: c.accountId,
             dependsOn: c.dependsOn,
             overDepth: agentMoveTooDeep({ toColumn: "in_progress", depth, agentRunDepth, ownCard: false, reviewStarts: false }),
+            priority: c.priority,
+            waitingSinceMs: since.get(c.id) ?? null,
           });
         }
         inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
       }
+      // Card fields: what aging raised, for the board (only a change is signalled).
+      const aged = new Map<string, CardPriority>();
+      for (const project of inputs) {
+        for (const t of project.todo) {
+          const p = pickPriority(t, nowMs);
+          if (p !== (t.priority ?? DEFAULT_CARD_PRIORITY)) aged.set(t.id, p);
+        }
+      }
+      const agedChanged =
+        aged.size !== agedPriorities.size || [...aged].some(([id, p]) => agedPriorities.get(id) !== p);
+      agedPriorities.clear();
+      for (const [id, p] of aged) agedPriorities.set(id, p);
+      if (agedChanged) for (const project of inputs) yield* changed(project.id);
       if (inputs.length === 0) return [];
       const accountBlock = yield* accountBlocks(nowMs);
       const pick = pickNext({
@@ -6892,6 +6946,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               yield* logRun(run.id, files === null ? "review refused:diff-unreadable" : "review refused:empty-diff");
               return { text: refusal, isError: true };
             }
+            // Card fields: a bug is approved only with its regression test recorded, in the change.
+            const card = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+            const bugRefusal =
+              card === null
+                ? null
+                : bugApproveRefusal({
+                    type: card.cardType,
+                    proof: parseStoredBugProof(card.bugProof),
+                    changedPaths: files === null ? null : files.map((f) => f.path),
+                  });
+            if (bugRefusal !== null) {
+              yield* logRun(run.id, "review refused:bug-proof");
+              return { text: bugRefusal, isError: true };
+            }
           }
           return yield* recordReview(run, turnId, report);
         });
@@ -7151,6 +7219,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         return null;
       },
+      agedPriorityOf: (cardId) => agedPriorities.get(cardId) ?? null,
       autoPullOf,
       setAutoPull,
       resumeAfterRestart,
