@@ -303,7 +303,7 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
-import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
+import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
 
 /*
@@ -5516,6 +5516,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (outcome === "gone") return yield* Effect.fail(new CardNotFound({ cardId }));
             if (outcome === "column") return yield* Effect.fail(new CardInvalid({ reason: "column" }));
             if (outcome === "unchanged") return null;
+            // Goals 4: an archived (or restored) card of a goal no longer (or again) holds back its follow-up child.
+            if (Option.isSome(before) && before.value.parentId !== null) {
+              yield* syncGoalFollowUp(first.projectId, before.value.parentId).pipe(withDb);
+            }
             // Archive replaces the card's earlier flag: its activity keeps what it said.
             return { cleared: outcome === "archived" && Option.isSome(before) ? archiveClearedLine(before.value) : null };
           }),

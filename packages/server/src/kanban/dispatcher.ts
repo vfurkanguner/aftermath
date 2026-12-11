@@ -12,10 +12,19 @@ import type { CardAttention, CardKind } from "@aftermath/contracts";
  * 2026-12-08: whether the dispatcher may pull this card from To do. A follow-up card
  * (`kind: "follow-up"`) never is, even when moved into To do: the weekly batch collects it. The
  * weekly card itself (`follow-up-batch`) is. Goals (2026-12-11): a goal never is either (it holds
- * no code; it is kept in Backlog, so this only guards against a stray row).
+ * no code; it is kept in Backlog, so this only guards against a stray row). Goals 4: a goal's
+ * follow-up child (a follow-up card with a goal) is an ordinary child: pulled once its
+ * dependencies (the goal's other open cards) are done.
  */
-export const autoPullable = (card: { readonly column: string; readonly kind?: CardKind | null | undefined }): boolean =>
-  card.column === "todo" && card.kind !== "follow-up" && card.kind !== "goal";
+export const autoPullable = (card: {
+  readonly column: string;
+  readonly kind?: CardKind | null | undefined;
+  readonly parentId?: string | null | undefined;
+}): boolean => card.column === "todo" && !looseFollowUp(card) && card.kind !== "goal";
+
+/** A follow-up card the weekly batch collects: one with no goal. */
+const looseFollowUp = (card: { readonly kind?: CardKind | null | undefined; readonly parentId?: string | null | undefined }): boolean =>
+  card.kind === "follow-up" && (card.parentId ?? null) === null;
 
 /** `CardRow.nonOwnerAuthor` for a non-owner whose account is not known (never expected): still a non-owner. */
 export const UNKNOWN_NON_OWNER = "remote";
@@ -126,12 +135,12 @@ export type TodoWaiting =
  * else the picker's last answer (`live`).
  */
 export const todoWaitingFor = (
-  card: { readonly column: string; readonly kind?: CardKind | null | undefined },
+  card: { readonly column: string; readonly kind?: CardKind | null | undefined; readonly parentId?: string | null | undefined },
   autoPull: boolean,
   live: () => TodoWaiting | null,
 ): TodoWaiting | null => {
   if (card.column !== "todo") return null;
-  if (card.kind === "follow-up") return { kind: "follow-up" };
+  if (looseFollowUp(card)) return { kind: "follow-up" };
   return autoPull ? live() : { kind: "auto-pull-off" };
 };
 
