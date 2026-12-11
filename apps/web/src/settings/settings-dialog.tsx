@@ -8,6 +8,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { AccountsSection } from "./accounts-section";
 import { AppearanceSection } from "./appearance-section";
 import { BrowserSection } from "./browser-section";
+import { ComputerSection } from "./computer-section";
 import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
 import { McpServersSection } from "./mcp-servers-section";
@@ -40,6 +41,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   sandbox: { label: "Sandbox", icon: "trusted", localOnly: false },
   device: { label: "Device", icon: "phone", localOnly: false },
   browser: { label: "Browser", icon: "web", localOnly: false },
+  // This Mac's apps and macOS permissions: the owner's own window only.
+  computer: { label: "Computer use", icon: "monitor", localOnly: true },
   // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
   mcp: { label: "MCP servers", icon: "mcp", localOnly: true },
   accounts: { label: "Accounts", icon: "accounts", localOnly: true },
@@ -121,6 +124,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
       settings === null ? loading : <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />,
     device: () => (settings === null ? loading : <DeviceSection device={settings.device} />),
     browser: () => (settings === null ? loading : <BrowserSection browser={settings.browser} />),
+    computer: () => (settings === null ? loading : <ComputerSection computer={settings.computer} />),
     mcp: () => <McpServersSection />,
     accounts: () => (
       <>

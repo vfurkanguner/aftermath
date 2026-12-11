@@ -2,10 +2,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LINK_COPY, pairingCopy, RPC_PATH } from "@aftermath/contracts";
-import { app, BrowserWindow, dialog, shell } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, shell, systemPreferences } from "electron";
 import { pinKeepAwake } from "./keep-awake.js";
 import {
+  COMPUTER_PERMISSIONS_CHANNEL,
+  type ComputerPermissions,
   CONFIG_CHANNEL,
+  OPEN_PRIVACY_PANE_CHANNEL,
   PICK_FOLDER_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
   type RemoteWindowConfig,
@@ -16,6 +19,32 @@ import {
 import { diagnosticsEnabled, type ServerEndpoint } from "./server-process.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** System Settings' privacy panes for computer use (fixed URLs; nothing from the renderer is opened). */
+const PRIVACY_PANES = {
+  screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+  accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+} as const;
+
+/**
+ * Screen Recording and Accessibility for Aftermath. Asking: Accessibility through its own prompt;
+ * Screen Recording by listing windows once, which makes macOS show its prompt (and list Aftermath
+ * in the pane) when it was never asked. Not macOS: nothing to grant.
+ */
+const computerPermissions = async (ask: boolean): Promise<ComputerPermissions> => {
+  if (process.platform !== "darwin") return { screenRecording: false, accessibility: false };
+  const accessibility = systemPreferences.isTrustedAccessibilityClient(ask);
+  let screenRecording = systemPreferences.getMediaAccessStatus("screen") === "granted";
+  if (!screenRecording && ask) {
+    try {
+      await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: 1, height: 1 } });
+    } catch {
+      // Refused: the owner grants it in System Settings.
+    }
+    screenRecording = systemPreferences.getMediaAccessStatus("screen") === "granted";
+  }
+  return { screenRecording, accessibility };
+};
 const BACKGROUND = "#0d0d0d";
 /** The last theme background the renderer reported, kept beside the profile's Electron data. */
 const BACKGROUND_FILE = "window-background";
@@ -187,6 +216,19 @@ export const openWindow = async (
       properties: ["openDirectory", "createDirectory"],
     });
     return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+  // Computer use (card 2026-12-11): macOS is asked for Screen Recording and Accessibility only when
+  // the owner turns "Let Claude use other apps" on (`ask`); otherwise the state is only read.
+  win.webContents.ipc.handle(COMPUTER_PERMISSIONS_CHANNEL, async (event, ask: unknown): Promise<ComputerPermissions> => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAllowed(frame.url)) return { screenRecording: false, accessibility: false };
+    return computerPermissions(ask === true);
+  });
+  win.webContents.ipc.on(OPEN_PRIVACY_PANE_CHANNEL, (event, pane: unknown) => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAllowed(frame.url)) return;
+    const url = PRIVACY_PANES[pane === "accessibility" ? "accessibility" : "screen"];
+    void shell.openExternal(url).catch(() => undefined);
   });
   const guard = (event: { preventDefault(): void }, url: string) => {
     if (!isAllowed(url)) event.preventDefault();
