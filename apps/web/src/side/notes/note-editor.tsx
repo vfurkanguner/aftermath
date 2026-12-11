@@ -6,11 +6,22 @@ import { drawSelection, EditorView, highlightActiveLine, keymap, placeholder } f
 import { useEffect, useRef } from "react";
 import { editorTheme } from "../editor/editor-theme";
 
-/** A note reads as prose: room at the sides, and the placeholder in the muted text token. */
+/**
+ * A note reads as prose: room at the sides, and the placeholder in the muted text token. The text
+ * area is the focused element, so it draws the focus ring itself (inset: the panel clips outside).
+ */
 const proseTheme = EditorView.theme({
   ".cm-content": { paddingInline: "var(--space-3)" },
+  ".cm-content:focus-visible, .cm-content:focus": { outline: "2px solid var(--tint)", outlineOffset: "-2px" },
   ".cm-placeholder": { color: "var(--text-muted)" },
 });
+
+/** The caret blinks unless the owner asked for reduced motion (then it stays drawn). */
+const CURSOR_BLINK_MS = 1200;
+const prefersReducedMotion = (): boolean =>
+  typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+/** Reduced motion: no blink at all (a 0 ms rate still leaves CodeMirror's animation set). */
+const steadyCursor = EditorView.theme({ ".cm-cursorLayer": { animation: "none !important" } });
 
 /*
  * A note's markdown editor: the Editor tab's CodeMirror and theme, without the code chrome (no
@@ -43,7 +54,7 @@ export function NoteEditor({
         extensions: [
           EditorView.contentAttributes.of({ "aria-label": label, "data-testid": "note-body" }),
           history(),
-          drawSelection(),
+          drawSelection({ cursorBlinkRate: prefersReducedMotion() ? 0 : CURSOR_BLINK_MS }),
           highlightActiveLine(),
           EditorView.lineWrapping,
           markdown(),
@@ -62,6 +73,7 @@ export function NoteEditor({
           }),
           editorTheme,
           proseTheme,
+          prefersReducedMotion() ? steadyCursor : [],
         ],
       }),
     });

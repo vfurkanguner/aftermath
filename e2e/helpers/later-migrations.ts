@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0056_notes: `notes` (its index goes with it);
  * - 0055_goal_cards: the index `cards_parent`, then `cards.parent_id`;
  * - 0054_auth_methods: an `auth_binding` rebuild only (its method CHECK gains `apple` and
  *   `magic-link`); the table goes with 0016's `auth_*` tables below, and the rebuild re-runs on any
@@ -71,8 +72,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0055_goal_cards`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 55;
+/** The newest migration this helper undoes (`0056_notes`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 56;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -95,6 +96,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0056: the table (its index goes with it).
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes'").get() !== undefined) {
+    db.exec('DROP TABLE "notes"');
+    dropped.push("notes");
+  }
   // 0055: the index first, since SQLite refuses to drop a column an index names.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'cards_parent'").get() !== undefined) {
     db.exec('DROP INDEX "cards_parent"');
