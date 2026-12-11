@@ -22,7 +22,7 @@ export const STATUS_LABEL: Readonly<Record<AccountStatus, string>> = {
   "needs-login": "Needs login",
   unknown: "Unknown",
 };
-const STATUS_TONE: Readonly<Record<AccountStatus, StatusTone>> = {
+export const STATUS_TONE: Readonly<Record<AccountStatus, StatusTone>> = {
   ok: "success",
   "needs-login": "warning",
   unknown: "neutral",

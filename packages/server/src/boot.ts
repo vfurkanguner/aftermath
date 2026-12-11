@@ -127,6 +127,7 @@ export const boot = (
       testPipelineDefault: config.testPipelineDefault,
       testMergeQueue: config.testMergeQueue,
       testNewChatSandbox: config.testNewChatSandbox,
+      testOnboarding: config.testOnboarding,
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,

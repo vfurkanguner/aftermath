@@ -61,7 +61,7 @@ const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method
  * Who is signed in (`AuthState`) and the newest attempt (`AuthAttempt`): both pushed by the server,
  * re-subscribed on every reconnect. Neither ever carries a token.
  */
-function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"] } {
+export function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"] } {
   const [state, setState] = useState<AuthState>(SIGNED_OUT);
   const [attempt, setAttempt] = useState<AuthAttemptState["status"]>("idle");
   useEffect(
@@ -81,12 +81,29 @@ function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"] } 
 }
 
 /**
+ * Starts a sign-in attempt and opens its page in the system browser. Resolves to why it could not
+ * start (copy to show), or `null` once the browser has it; the attempt then runs on the server
+ * (`AuthAttempt`), and a page that would not open cancels it.
+ */
+export async function startAuth(method: AuthMethod, purpose: AuthPurpose): Promise<string | null> {
+  const shell = window.aftermathShell;
+  const r = await call((c) => c.AuthStart({ method, purpose }));
+  if (!r.ok || shell?.openAuthUrl === undefined) {
+    const reason = r.ok ? undefined : (r.error as { reason?: unknown }).reason;
+    return (typeof reason === "string" ? START_FAILURE_COPY[reason] : undefined) ?? COPY_START_FAILED;
+  }
+  const opened = await shell.openAuthUrl(r.value.url).catch(() => false);
+  if (opened) return null;
+  void call((c) => c.AuthCancel({}));
+  return COPY_START_FAILED;
+}
+
+/**
  * The account line and its actions: `Sign in` (the Aftermath account, when this build has an auth
  * Worker) and `Sign in with a passkey` (signed out; with no owner and no Worker the passkey page
  * signs up), Cancel (pending), `Connect Aftermath account`, `Add a passkey` and `Sign out` (signed in).
  */
 function AccountRows() {
-  const shell = window.aftermathShell;
   const { state, attempt } = useSignIn();
   const [startFailed, setStartFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -118,19 +135,8 @@ function AccountRows() {
     setBusy(true);
     setStartFailed(null);
     setPurpose(purpose);
-    void call((c) => c.AuthStart({ method, purpose }))
-      .then(async (r) => {
-        if (!r.ok || shell?.openAuthUrl === undefined) {
-          const reason = r.ok ? undefined : (r.error as { reason?: unknown }).reason;
-          setStartFailed((typeof reason === "string" ? START_FAILURE_COPY[reason] : undefined) ?? COPY_START_FAILED);
-          return;
-        }
-        const opened = await shell.openAuthUrl(r.value.url).catch(() => false);
-        if (!opened) {
-          setStartFailed(COPY_START_FAILED);
-          void call((c) => c.AuthCancel({}));
-        }
-      })
+    void startAuth(method, purpose)
+      .then(setStartFailed)
       .finally(() => setBusy(false));
   };
   const signIn = () => start("account", "sign-in");
