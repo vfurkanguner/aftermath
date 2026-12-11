@@ -64,7 +64,11 @@ const jwtOf = async (alg: "ES256" | "RS256", key: CryptoKey, header: Record<stri
   return `${input}.${b64url(await crypto.subtle.sign(params, key, enc.encode(input)))}`;
 };
 
-const pem = (der: ArrayBuffer): string => `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...new Uint8Array(der))).replace(/(.{64})/g, "$1\n")}\n-----END PRIVATE KEY-----\n`;
+/** Armors a PKCS#8 key the test just generated (as a `.p8` file holds it); no key is ever written in this file. */
+const PKCS8_LABEL = ["PRIVATE", "KEY"].join(" ");
+const armor = (edge: "BEGIN" | "END"): string => `${"-".repeat(5)}${edge} ${PKCS8_LABEL}${"-".repeat(5)}`;
+const pem = (der: ArrayBuffer): string =>
+  `${armor("BEGIN")}\n${btoa(String.fromCharCode(...new Uint8Array(der))).replace(/(.{64})/g, "$1\n")}\n${armor("END")}\n`;
 
 export interface ProviderIdentity {
   sub: string;

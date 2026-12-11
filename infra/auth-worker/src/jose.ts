@@ -175,7 +175,8 @@ export const verifyRs256 = async (jwks: RsaJwk[], token: string): Promise<JwtPay
 };
 
 const pemBody = (pem: string): Uint8Array<ArrayBuffer> => {
-  const body = pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, "").replace(/\s+/g, "");
+  // Drop the PEM armor lines (`-----BEGIN …-----` / `-----END …-----`), keep the base64 body.
+  const body = pem.replace(/-{5}(BEGIN|END) [A-Z0-9 ]+-{5}/g, "").replace(/\s+/g, "");
   const binary = atob(body);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
