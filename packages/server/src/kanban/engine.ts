@@ -29,6 +29,7 @@ import {
   isE2eSpecPath,
   type TestReport,
   type TestTurnMode,
+  REVIEW_NO_VERDICT_COPY,
   REVIEW_THREAD_TITLE_PREFIX,
   type ReviewReport,
   type TestInstruction,
@@ -155,7 +156,10 @@ import {
   type WatchdogReason,
 } from "./failure-class.js";
 import {
+  noVerdictRetryDecision,
   type RetryDecision,
+  STEWARD_REVIEW_RETRY_LINE,
+  STEWARD_REVIEW_RETRY_NOTE,
   rateLimitDecision,
   rateLimitNotBefore,
   retryAllowed,
@@ -206,6 +210,10 @@ import {
   reviewFixLine,
   type GateOutcome,
   gateOutcome,
+  MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE,
+  mainConflictReport,
+  mainConflictStep,
+  mainConflictStewardLine,
   mergeReport,
   mergeSentBackLine,
   nextRound,
@@ -1468,6 +1476,18 @@ export const mainConflictWrite = (runId: string, cardId: string, message: string
       .pipe(Effect.orDie);
   });
 
+/**
+ * 2026-12-11 (board steward): the writes before the steward's resolve run of a main conflict: the
+ * card to In progress (its `main-conflict` stays until the run is made), the round counted, and
+ * the activity line that marks this main commit as tried.
+ */
+export const mainConflictStewardWrite = (card: CardRow, round: number, line: string) =>
+  Effect.gen(function* () {
+    yield* placeCard(card, "in_progress", 0);
+    yield* Cards.setAutoRounds(card.id, round);
+    yield* CardActivity.add(card.id, line);
+  });
+
 /** A gate stop's log tag: a secret's reason (`secret`, `secret-in-test`), else its kind. */
 const gateLogKind = (outcome: GateStopOutcome): string => (outcome.kind === "secret" ? outcome.reason : outcome.kind);
 
@@ -2076,7 +2096,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const resetsAt = known !== null && known > nowMs ? known : null;
         return rateLimitDecision({ streak: run.rateLimitStreak, resetsAt, nowMs, error });
       }
-      const decision = retryDecision({ cls, retryCount: run.retryCount, nowMs, error });
+      // 2026-12-11 (board steward): a review with no verdict is retried once, whatever its class.
+      const decision =
+        run.kind === "review" && error === REVIEW_NO_VERDICT_COPY
+          ? noVerdictRetryDecision({ retryCount: run.retryCount, nowMs, error })
+          : retryDecision({ cls, retryCount: run.retryCount, nowMs, error });
       return decision.kind === "retry" && opts.retryDelayMs !== undefined
         ? { kind: "retry", notBefore: nowMs + opts.retryDelayMs }
         : decision;
@@ -3326,7 +3350,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (step.base !== null) return { ...w, baseSha: step.base };
         if (step.note !== null) run.mainNote = step.note;
         if (step.wait !== null) {
-          yield* stopAtMainConflict(run, step.wait);
+          yield* stopAtMainConflict(run, step.wait, step.conflict);
           return null;
         }
         return w;
@@ -3341,8 +3365,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /**
      * A Review or Test run whose card cannot take main cleanly: the run ends `failed` (never
      * retried) and the card stays in its column with `main-conflict`, waiting for its owner.
+     * 2026-12-11 (board steward): unless `mainConflictStep` gives it one automatic run: then the
+     * card goes to In progress with a fix run that merges main and resolves the conflicts (the
+     * attention clears when that run is made, so Metrics counts the stall with no owner action).
      */
-    const stopAtMainConflict = (run: LiveRun, message: string) =>
+    const stopAtMainConflict = (
+      run: LiveRun,
+      message: string,
+      conflict: { readonly main: string; readonly mainSha: string } | null,
+    ) =>
       withProject(
         run.projectId,
         Effect.gen(function* () {
@@ -3352,7 +3383,38 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             mainConflictWrite(run.id, run.cardId, message, now(), run.turnId === null).pipe(Effect.asVoid, withDb),
           );
           yield* logRun(run.id, "main-conflict");
-        }),
+          if (conflict === null) return;
+          const current = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+          if (current === null || current.attention !== "main-conflict" || liveRunOf(run.cardId) !== undefined) return;
+          const line = mainConflictStewardLine(conflict.main, conflict.mainSha);
+          const tried = yield* CardActivity.hasLine(run.cardId, line).pipe(withDb);
+          const next = mainConflictStep({ autoPipeline, tried, used: current.autoRounds, limit: autoRounds });
+          if (next.kind === "owner") return;
+          yield* mainConflictStewardWrite(current, next.round, line).pipe(withDb);
+          // Undo of this run leaves the card waiting in In progress with the conflict's message.
+          yield* requestFix(
+            { ...current, column: "in_progress", attention: "main-conflict", lastError: message },
+            { cause: "review", report: mainConflictReport(conflict.main, conflict.mainSha, message) },
+            "local",
+            undefined,
+            { depth: 0 },
+          ).pipe(
+            Effect.tap(() => logRun(run.id, "main-conflict:steward")),
+            // The run could not be made: the card waits for its owner in In progress, and says so.
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.gen(function* () {
+                    yield* Cards.setAttention(run.cardId, "main-conflict", message);
+                    yield* CardActivity.add(run.cardId, MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE);
+                  }).pipe(withDb, Effect.andThen(log(`card run ${run.id} main-conflict steward run not started`))),
+            ),
+          );
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} main-conflict steward run not started`),
+          ),
+        ),
       ).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote));
 
     /** A claimed run: worktree, thread, then the turn. Forked; never awaited by an RPC. */
@@ -6312,6 +6374,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const plan = retryPlan(run, failureClass, decision.message, current, retry, activity.stuck);
           if (plan.kind === "retry") {
             yield* logRun(run.id, "failed:retry");
+            if (decision.message === REVIEW_NO_VERDICT_COPY && mayTouchCard) {
+              // Board steward: shown as a stall (cleared by the retry's start, no owner action).
+              yield* Cards.setAttention(run.cardId, "review-error", STEWARD_REVIEW_RETRY_NOTE);
+              yield* CardActivity.add(run.cardId, STEWARD_REVIEW_RETRY_LINE);
+            }
             const step: PipelineStep = {
               kind: "retry",
               notBefore: plan.notBefore,

@@ -206,6 +206,42 @@ describe("deriveCardMetrics", () => {
     ]);
   });
 
+  test("board steward: its automatic actions are stalls cleared with no owner action", () => {
+    const m = deriveCardMetrics(
+      input({
+        column: "merge",
+        transitions: [
+          col(0, "review"),
+          // A review with no verdict, retried once: the retry's start clears it.
+          att(5, "review-error"),
+          att(6, null),
+          // A main conflict: the steward's resolve run clears it.
+          att(10, "main-conflict"),
+          col(10, "in_progress"),
+          att(11, null),
+          col(30, "merge"),
+          // Held while main is red (the state's own row, then the steward's), until main moves.
+          merge(40, "waiting"),
+          merge(40, "main-red"),
+          merge(70, "merging"),
+          merge(71, "merged"),
+        ],
+        runs: [run("review", 6, 9), run("fix", 11, 25)],
+      }),
+      T0 + 90 * 60_000,
+    );
+    expect(m.stalls.map((s) => [s.reason, s.durationMs / 60_000, s.ownerActed])).toEqual([
+      ["review-error", 1, false],
+      ["main-conflict", 1, false],
+      ["main-red", 30, false],
+    ]);
+  });
+
+  test("a red-main hold still set is not a Needs-you stall", () => {
+    const m = deriveCardMetrics(input({ column: "merge", transitions: [col(0, "merge"), merge(10, "main-red")] }), T0 + 20 * 60_000);
+    expect(m.stalls).toEqual([{ reason: "main-red", startedAt: min(10), clearedAt: null, durationMs: 10 * 60_000, ownerActed: false }]);
+  });
+
   test("a stall still set counts to now and needs the owner when it is a Needs-you kind", () => {
     const m = deriveCardMetrics(
       input({ column: "review", transitions: [col(0, "review"), att(10, "rule-file")] }),

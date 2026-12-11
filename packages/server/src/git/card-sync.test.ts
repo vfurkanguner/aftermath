@@ -184,8 +184,14 @@ describe("the engine's wiring (pure): what a run does with the update", () => {
       recordBase: false,
       note: null,
       wait: null,
+      conflict: null,
       activity: null,
     });
+  });
+
+  plainTest("board steward: a Review or Test stop carries the conflict (main and its sha), a work turn none", () => {
+    expect(cardSyncStep("review", conflict).conflict).toEqual({ main: "main", mainSha: "a".repeat(40) });
+    expect(cardSyncStep("work", conflict).conflict).toBeNull();
   });
 });
 
